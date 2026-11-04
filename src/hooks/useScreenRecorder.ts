@@ -440,6 +440,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	const restarting = useRef(false);
 	const countdownRunId = useRef(0);
 	/**
+	 * The countdown run that owns the pending Linux portal prepare. Only its owner may
+	 * cancel it: a cancelled run's late cleanup must not discard a newer run's session.
+	 */
+	const linuxPrepareOwnerRunId = useRef<number | null>(null);
+	/**
 	 * Held from the press until the countdown shows. Neither `countdownActive` nor
 	 * `recording` is set before then, and on Linux the portal's picker is up for that
 	 * whole wait: a second press raised a second picker, whose prepare threw away the
@@ -1266,6 +1271,16 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		}
 	};
 
+	// Best-effort like every overlay call: a marquee that fails to play must not fail the
+	// take — the hide below still runs, and recording starts as it always did.
+	const safeRunRecordingMarquee = async (runId: number) => {
+		try {
+			await window.electronAPI.runRecordingMarquee(runId);
+		} catch (error) {
+			console.warn("Failed to play the recording marquee:", error);
+		}
+	};
+
 	const isCountdownRunActive = (runId?: number) =>
 		runId === undefined || countdownRunId.current === runId;
 
@@ -1872,6 +1887,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		// behaviour that shipped before this existed.
 		let preparedRecordingId: number | null = null;
 		if (portalOwnsSource) {
+			linuxPrepareOwnerRunId.current = runId;
 			try {
 				const prepared = await window.electronAPI.prepareNativeLinuxRecording(
 					buildNativeLinuxRequest(await shouldRecordMicrophone(microphoneEnabled)),
@@ -1891,7 +1907,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			// The user can dismiss the picker, or answer it slower than they change
 			// their mind about recording at all.
 			if (!isCountdownRunActive(runId)) {
-				void window.electronAPI.cancelNativeLinuxPrepare?.();
+				if (linuxPrepareOwnerRunId.current === runId) {
+					linuxPrepareOwnerRunId.current = null;
+					void window.electronAPI.cancelNativeLinuxPrepare?.();
+				}
 				return;
 			}
 		}
@@ -1936,6 +1955,18 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				return;
 			}
 
+			// After the last digit, the marquee sweeps the display about to be recorded —
+			// the user's cue for which screen the take lands on. It resolves once the sweep
+			// has faded; the capture arms only after the hide below, so the ring cannot
+			// reach the video.
+			if (overlayShown) {
+				await safeRunRecordingMarquee(runId);
+
+				if (countdownRunId.current !== runId) {
+					return;
+				}
+			}
+
 			setCountdownActive(false);
 			await safeHideCountdownOverlay(runId);
 			overlayHiddenBeforeStart = true;
@@ -1955,7 +1986,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			// this block — cancelled countdown, an overlay that threw, a source
 			// that vanished — would otherwise leave a live ScreenCast session and
 			// the compositor's sharing indicator up with nothing recording.
-			if (portalOwnsSource) {
+			// Scoped to this run's ownership so a superseded run cannot cancel the
+			// session a newer countdown has already prepared.
+			if (portalOwnsSource && linuxPrepareOwnerRunId.current === runId) {
+				linuxPrepareOwnerRunId.current = null;
 				void window.electronAPI.cancelNativeLinuxPrepare?.();
 			}
 		}

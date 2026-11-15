@@ -41,7 +41,8 @@
 			"increaseFontSize": "Yazıyı büyüt",
 			"mirror": "Yatay çevir",
 			"mirrorTip": "Metni aynada düz okunacak şekilde yatay çevir"
-		}
+		},
+		"addTimelineMarker": "Zaman çizelgesine işaret ekle (M)"
 	},
 	"audio": {
 		"systemAudio": "Sistem sesi",
@@ -78,7 +79,8 @@
 		"systemPicker": "Neyi paylaşacağınızı sistem soracak",
 		"start": "Kaydı başlat",
 		"stop": "Kaydı durdur ve dosyaya kaydet",
-		"saving": "Kaydediliyor..."
+		"saving": "Kaydediliyor...",
+		"markerCountLabel": "İşaret"
 	},
 	"language": "Dil",
 	"languageWithName": "Dil: {{language}}",

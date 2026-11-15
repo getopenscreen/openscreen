@@ -79,8 +79,7 @@
 		"systemPicker": "系統將提示您選擇要分享的內容",
 		"start": "開始錄製",
 		"stop": "停止錄製並儲存",
-		"saving": "正在儲存...",
-		"markerCountLabel": "標記"
+		"saving": "正在儲存..."
 	},
 	"language": "語言",
 	"languageWithName": "語言：{{language}}",

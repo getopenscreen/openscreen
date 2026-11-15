@@ -79,8 +79,7 @@
 		"systemPicker": "Neyi paylaşacağınızı sistem soracak",
 		"start": "Kaydı başlat",
 		"stop": "Kaydı durdur ve dosyaya kaydet",
-		"saving": "Kaydediliyor...",
-		"markerCountLabel": "İşaret"
+		"saving": "Kaydediliyor..."
 	},
 	"language": "Dil",
 	"languageWithName": "Dil: {{language}}",

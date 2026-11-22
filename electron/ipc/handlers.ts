@@ -120,14 +120,27 @@ import {
 	type LinuxCaptureSourceKind,
 	LinuxNativeCaptureSession,
 } from "../native-bridge/capture/linuxNativeCaptureSession";
-import { compactCursorTelemetryPauseRanges } from "../native-bridge/cursor/recording/cursorPauseRanges";
-import { createCursorRecordingSession } from "../native-bridge/cursor/recording/factory";
+import {
+	compactCursorTelemetryPauseRanges,
+	finalizeSampledCursorTelemetry,
+} from "../native-bridge/cursor/recording/cursorPauseRanges";
+import {
+	createCursorRecordingSession,
+	createX11PointerRecordingSession,
+	isX11PointerFallbackEnabled,
+} from "../native-bridge/cursor/recording/factory";
 import {
 	isMacCursorHelperUnavailable,
 	requestMacCursorAccessibilityAccess,
 } from "../native-bridge/cursor/recording/macNativeCursorRecordingSession";
 import { findLinuxCaptureHelperPath } from "../native-bridge/cursor/recording/pipeWireCursorRecordingSession";
 import type { CursorRecordingSession } from "../native-bridge/cursor/recording/session";
+import { resolveX11CaptureBounds } from "../native-bridge/cursor/recording/x11CaptureBounds";
+import {
+	decideX11PointerFallback,
+	X11_POINTER_FALLBACK_GRACE_MS,
+	X11_POINTER_FALLBACK_SAMPLE_INTERVAL_MS,
+} from "../native-bridge/cursor/recording/x11PointerFallback";
 import { toHelperRect } from "../native-bridge/helperCoordinates";
 import {
 	isMacPickerSourceId,
@@ -816,6 +829,8 @@ const MAX_CURSOR_SAMPLES = 60 * 60 * 30; // 1 hour @ 30Hz
 
 let cursorRecordingSession: CursorRecordingSession | null = null;
 let pendingCursorRecordingData: CursorRecordingData | null = null;
+// Pending check that decides whether a native Linux take needs the X11 sampler.
+let x11PointerFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 let nativeWindowsCaptureProcess: ChildProcessWithoutNullStreams | null = null;
 let nativeWindowsCaptureOutput = "";
 let nativeWindowsCaptureTargetPath: string | null = null;
@@ -1197,6 +1212,19 @@ function isMacWindowCaptureSourceId(sourceId: string | null | undefined) {
 	);
 }
 
+// Electron pointer positions and display bounds are DIP; helper origins may
+// instead be X11 pixels. Resolve conservatively, never mix those coordinate spaces.
+// Only native Linux capture runs this sampler, so the portal grant is the source of truth.
+function getX11CaptureBounds() {
+	if (!linuxNativeCaptureSession) return null;
+	return resolveX11CaptureBounds({
+		displays: screen.getAllDisplays(),
+		sourceKind: linuxNativeCaptureSession.grantedSourceKind,
+		origin: linuxNativeCaptureSession.grantedCaptureOrigin,
+		size: linuxNativeCaptureSession.grantedCaptureSize,
+	});
+}
+
 function getSelectedSourceBounds() {
 	// A window take is normalised against the rect the helper is recording. That
 	// rect is seeded from the source frame before the first cursor sample and
@@ -1394,11 +1422,22 @@ async function resolveDirectShowWebcamClsid(deviceName?: string) {
 async function startCursorRecording(recordingId?: number) {
 	// On Linux the native capture helper already produces cursor samples, from
 	// the SAME portal session that produces the pixels. Spawning the cursor-only
-	// helper alongside it would open a SECOND portal session — and since
+	// PipeWire helper alongside it would open a SECOND portal session — and since
 	// SelectSources may be called once per session, that means a second picker
 	// in front of the user, for a stream nothing consumes. The double prompt is
 	// precisely what the native path exists to remove.
+	//
+	// X11 is the exception: if the helper ends up with no cursor track of its own,
+	// sampling the pointer through X11 does not talk to the portal, so it can fill
+	// `<video>.cursor.json`. It only starts once the helper has shown it has no
+	// track: the sampler costs a process launch per sample.
 	if (linuxNativeCaptureSession) {
+		if (!isX11PointerFallbackEnabled()) {
+			return;
+		}
+		await stopCursorRecording();
+		pendingCursorRecordingData = null;
+		armX11PointerFallback(linuxNativeCaptureSession);
 		return;
 	}
 
@@ -1426,7 +1465,50 @@ async function startCursorRecording(recordingId?: number) {
 	}
 }
 
+function armX11PointerFallback(session: LinuxNativeCaptureSession) {
+	clearX11PointerFallback();
+	x11PointerFallbackTimer = setTimeout(() => {
+		x11PointerFallbackTimer = null;
+		// A stopped, discarded or newer take no longer wants this check.
+		if (linuxNativeCaptureSession !== session || cursorRecordingSession) return;
+		const decision = decideX11PointerFallback({
+			helperSamples: session.helperCursorSampleCount,
+			cursorMode: session.cursorMode,
+			paused: session.isPaused,
+		});
+		if (decision === "wait") {
+			armX11PointerFallback(session);
+		} else if (decision === "start") {
+			void startX11PointerFallback(session);
+		}
+	}, X11_POINTER_FALLBACK_GRACE_MS);
+}
+
+function clearX11PointerFallback() {
+	if (x11PointerFallbackTimer) clearTimeout(x11PointerFallbackTimer);
+	x11PointerFallbackTimer = null;
+}
+
+async function startX11PointerFallback(session: LinuxNativeCaptureSession) {
+	// Use the helper's capture-started epoch, not prepare/picker time or the
+	// later sampler start: pause ranges use that same epoch.
+	cursorRecordingSession = createX11PointerRecordingSession({
+		getDisplayBounds: getX11CaptureBounds,
+		maxSamples: MAX_CURSOR_SAMPLES,
+		sampleIntervalMs: X11_POINTER_FALLBACK_SAMPLE_INTERVAL_MS,
+		startTimeMs: session.cursorStartTimeMs,
+	});
+	try {
+		await cursorRecordingSession.start();
+		console.info("[cursor-x11] the capture helper has no cursor track; sampling the pointer");
+	} catch (error) {
+		console.error("Failed to start the X11 pointer sampler:", error);
+		cursorRecordingSession = null;
+	}
+}
+
 async function stopCursorRecording() {
+	clearX11PointerFallback();
 	if (!cursorRecordingSession) {
 		return;
 	}
@@ -2979,6 +3061,10 @@ export function registerIpcHandlers(
 				linuxNativeCaptureSourceLabel = linuxSourceLabel(session.grantedSourceKind);
 				setAppRecording(true, linuxNativeCaptureSourceLabel, recordingId);
 
+				if (cursorCaptureMode === "editable-overlay") {
+					await startCursorRecording(recordingId);
+				}
+
 				return { success: true, recordingId, path: outputPath };
 			} catch (error) {
 				console.error("Failed to start native Linux recording:", error);
@@ -3025,6 +3111,8 @@ export function registerIpcHandlers(
 
 		try {
 			if (discard) {
+				await stopCursorRecording();
+				pendingCursorRecordingData = null;
 				session.discard();
 				const discarded = path.join(RECORDINGS_DIR, `${RECORDING_FILE_PREFIX}${recordingId}.mp4`);
 				await Promise.all([
@@ -3036,7 +3124,11 @@ export function registerIpcHandlers(
 
 			let result: Awaited<ReturnType<LinuxNativeCaptureSession["stop"]>>;
 			try {
-				result = await session.stop();
+				// Stop sampling at the stop request, not after helper teardown.
+				[result] = await Promise.all([
+					session.stop(),
+					cursorCaptureMode === "editable-overlay" ? stopCursorRecording() : Promise.resolve(),
+				]);
 			} catch (error) {
 				// A Stop the user asked for fails as before, with the helper's reason.
 				if (!session.interrupted) {
@@ -3062,15 +3154,28 @@ export function registerIpcHandlers(
 				? { screenVideoPath: result.path, message: result.warning }
 				: null;
 
-			// The helper collects cursor samples itself, from the same portal
-			// session that produced the pixels, so there is no separate sampler
-			// to stop and no clock offset to correct — the two are one recording.
-			if (cursorCaptureMode === "editable-overlay" && result.cursor.samples.length > 0) {
-				await fs.writeFile(
-					`${result.path}.cursor.json`,
-					JSON.stringify(result.cursor, null, 2),
-					"utf-8",
-				);
+			if (cursorCaptureMode !== "editable-overlay") pendingCursorRecordingData = null;
+
+			// Prefer the helper's own samples — they share the portal session that
+			// produced the pixels, so there is no clock offset to correct. When
+			// the portal had no METADATA cursor mode the track is empty; the X11
+			// sampler started alongside the take then fills the sidecar so
+			// `--auto-zoom` still has clicks to work from. Those fallback samples
+			// still include paused time, which the video does not. Apply the same
+			// compaction and duration bound as browser video (also after interruption).
+			const cursor =
+				result.cursor.samples.length > 0
+					? result.cursor
+					: pendingCursorRecordingData
+						? finalizeSampledCursorTelemetry(
+								pendingCursorRecordingData,
+								result.cursorPauseRanges,
+								result.durationMs,
+							)
+						: null;
+			pendingCursorRecordingData = null;
+			if (cursorCaptureMode === "editable-overlay" && cursor && cursor.samples.length > 0) {
+				await fs.writeFile(`${result.path}.cursor.json`, JSON.stringify(cursor, null, 2), "utf-8");
 			}
 
 			const session_: RecordingSession = {
@@ -3108,6 +3213,8 @@ export function registerIpcHandlers(
 			console.error("Failed to stop native Linux recording:", error);
 			return { success: false, error: String(error) };
 		} finally {
+			await stopCursorRecording();
+			pendingCursorRecordingData = null;
 			linuxNativeCaptureSession = null;
 			linuxNativeCaptureRecordingId = null;
 			linuxNativeCaptureCursorMode = "editable-overlay";

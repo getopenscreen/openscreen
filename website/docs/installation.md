@@ -127,6 +127,10 @@ Home Manager users can use `openscreen.homeManagerModules.default` with the same
 
 You may need to grant screen-recording permission depending on your desktop environment.
 
+### Cursor fallback on X11
+
+On X11, OpenScreen can fall back to sampling the pointer itself when the capture helper delivers no cursor data for a take. That fallback uses `xdotool` for positions and `xinput` for mouse buttons (for example, `sudo apt install xdotool xinput`). Without them, such a take simply has no editable cursor data.
+
 ### Mouse clicks on Wayland
 
 Wayland exposes no portal for input events, so OpenScreen reads left-button presses straight from the kernel's evdev interface (`/dev/input/event*`) instead. By default, those device nodes are restricted to `root:input`, so a recording only distinguishes a click from ordinary cursor movement when your user has read access to them.

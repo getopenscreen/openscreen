@@ -42,7 +42,7 @@
 			"mirror": "Yatay çevir",
 			"mirrorTip": "Metni aynada düz okunacak şekilde yatay çevir"
 		},
-		"addTimelineMarker": "Zaman çizelgesine işaret ekle (M)"
+		"addTimelineMarker": "Zaman çizelgesine işaret ekle"
 	},
 	"audio": {
 		"systemAudio": "Sistem sesi",

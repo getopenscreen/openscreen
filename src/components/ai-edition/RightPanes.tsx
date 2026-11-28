@@ -3938,33 +3938,38 @@ export function CursorPane() {
 					}}
 					onCommit={() => void commit()}
 				/>
-				<SliderCell
-					label={ts("cursor.motionBlur")}
-					value={settings.cursor.motionBlur * 100}
-					min={0}
-					max={100}
-					defaultValue={DEFAULT_EDITOR_SETTINGS.cursor.motionBlur * 100}
-					suffix="%"
-					disabled={!hasDocument}
-					onChange={(v) => {
-						setLive({ cursor: { motionBlur: v / 100 } });
-						if (isNativeCompositorActive()) {
-							setNativeParam("cursorMotionBlur", v / 100);
-						}
-					}}
-					onCommit={() => void commit()}
-				/>
+				{/* Touch neither blurs nor bounces its disk (frame_geometry.rs), so both are hidden. */}
+				{settings.cursorTheme !== TOUCH_CURSOR_THEME_ID ? (
+					<SliderCell
+						label={ts("cursor.motionBlur")}
+						value={settings.cursor.motionBlur * 100}
+						min={0}
+						max={100}
+						defaultValue={DEFAULT_EDITOR_SETTINGS.cursor.motionBlur * 100}
+						suffix="%"
+						disabled={!hasDocument}
+						onChange={(v) => {
+							setLive({ cursor: { motionBlur: v / 100 } });
+							if (isNativeCompositorActive()) {
+								setNativeParam("cursorMotionBlur", v / 100);
+							}
+						}}
+						onCommit={() => void commit()}
+					/>
+				) : null}
 			</div>
-			{namedLevelRow(
-				ts("cursor.clickBounce"),
-				CLICK_BOUNCE_LEVELS.map((level) => ({ value: level.value, label: ts(level.labelKey) })),
-				settings.cursor.clickBounce,
-				!hasDocument,
-				(clickBounce) => {
-					void set({ cursor: { clickBounce } });
-					if (isNativeCompositorActive()) setNativeParam("cursorClickBounce", clickBounce);
-				},
-			)}
+			{settings.cursorTheme !== TOUCH_CURSOR_THEME_ID
+				? namedLevelRow(
+						ts("cursor.clickBounce"),
+						CLICK_BOUNCE_LEVELS.map((level) => ({ value: level.value, label: ts(level.labelKey) })),
+						settings.cursor.clickBounce,
+						!hasDocument,
+						(clickBounce) => {
+							void set({ cursor: { clickBounce } });
+							if (isNativeCompositorActive()) setNativeParam("cursorClickBounce", clickBounce);
+						},
+					)
+				: null}
 			{/* What the screen does on the click the bounce animates, so right under it. A hidden
 			    cursor has nothing to click with, so the row is not offered then. */}
 			{settings.cursorShow ? (

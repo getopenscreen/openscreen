@@ -228,13 +228,13 @@ electron/native/bin/linux-x64/openscreen-pipewire-helper '{"probeOnly":true}'
 ### Known gaps
 
 - **Mouse clicks need read access to evdev.** Wayland exposes no portal for input
-  events, so the helper reads left-button presses straight from evdev
+  events, so the helper reads left-button presses and releases straight from evdev
   (`/dev/input/event*`). Those nodes are `root:input`, so a user with neither a
   udev `uaccess` rule for pointer devices (recommended) nor membership in the
   `input` group gets no readable device and every sample's `interactionType`
-  stays `"move"` — the same as before. When a device is readable, the coinciding
-  sample is tagged `"click"`. Scope is deliberately narrow: `BTN_LEFT` only,
-  never keystrokes (see `pipewire-capture/src/input.rs`), and
+  stays `"move"` — the same as before. When a device is readable, a press tags the
+  coinciding sample `"click"` and a release `"mouseup"`. Scope is deliberately
+  narrow: `BTN_LEFT` presses and releases only, never keystrokes (see `pipewire-capture/src/input.rs`), and
   `OPENSCREEN_DISABLE_CLICK_CAPTURE=1` turns it off entirely. User setup:
   [Mouse clicks on Wayland](../../website/docs/installation.md#mouse-clicks-on-wayland).
 - **Window takes keep the client-side shadow as a black border, and a window

@@ -327,6 +327,8 @@ export function inactiveSettings(
 		if (s.cursorTheme === TOUCH_CURSOR_THEME_ID) {
 			out["cursor.model3d"] = "The touch theme is always flat.";
 			out["cursor.asArrow"] = "The touch theme draws every cursor kind as its disk.";
+			out["cursor.motionBlur"] = "The touch theme never blurs its disk.";
+			out["cursor.clickBounce"] = "The touch theme has its own fixed press.";
 		} else {
 			out["cursor.touchTrail"] = "Only used with the touch theme.";
 		}

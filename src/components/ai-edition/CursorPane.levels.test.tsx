@@ -54,6 +54,8 @@ describe("CursorPane touch style", () => {
 		);
 		expect(useProjectStore.getState().document?.legacyEditor?.cursorTheme).toBe("touch");
 		expect(screen.queryByRole("button", { name: "3D cursor" })).toBeNull();
+		expect(screen.queryByText("Motion blur")).toBeNull();
+		expect(screen.queryByRole("group", { name: "Click bounce" })).toBeNull();
 		const trail = screen.getByRole("button", { name: "Drag trail" });
 		expect(trail.getAttribute("aria-pressed")).toBe("false");
 		fireEvent.click(trail);
@@ -66,6 +68,8 @@ describe("CursorPane touch style", () => {
 		renderWithCursor({ cursorTheme: "default" });
 		expect(screen.queryByRole("button", { name: "Drag trail" })).toBeNull();
 		expect(screen.getByRole("button", { name: "3D cursor" })).toBeTruthy();
+		expect(screen.getByText("Motion blur")).toBeTruthy();
+		expect(screen.getByRole("group", { name: "Click bounce" })).toBeTruthy();
 	});
 });
 

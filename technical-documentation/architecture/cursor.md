@@ -39,6 +39,8 @@ rendered frames. Older click-only sidecars show a short press pulse; without rel
 cannot describe a held drag. New Wayland recordings also carry release events when the existing
 evdev click reader has input permission. Without that permission, Wayland still provides position
 only; touchpad taps synthesized by libinput are not captured.
+The Touch style draws the recorded mouse cursor: real touch or pen input hides the system cursor
+on Windows, and is not read on Wayland, so it does not show the disk.
 
 ## Auto-follow
 

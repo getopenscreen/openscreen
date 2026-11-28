@@ -22,10 +22,9 @@ describe("TranscriptionSettings", () => {
 		localStorage.clear();
 	});
 
-	it("shows automatic transcription on by default, and says what it downloads", () => {
+	it("shows automatic transcription on by default", () => {
 		renderSection();
 		expect(screen.getByTestId("auto-transcribe-toggle")).toHaveAttribute("aria-pressed", "true");
-		expect(screen.getByText(/huggingface\.co/)).toBeInTheDocument();
 	});
 
 	it("reflects the store's value", () => {

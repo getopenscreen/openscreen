@@ -266,6 +266,14 @@ unsafe fn catch_up(dec: &mut Decoder, target: f64, clip_start: f64) -> Result<()
     if target - dec.cur_time_sec() <= CATCH_UP_DECODE_SEC {
         return Ok(());
     }
+    // Far behind in time, but nothing to catch up: the source has no frame until after `target`
+    // (a still screen), so the held frame is already the one a walk without skips shows. A seek
+    // would round forward onto that future update.
+    match dec.peek_next_time_sec()? {
+        NextFrameTime::At(next) if next > target => return Ok(()),
+        NextFrameTime::Eof => return Ok(()),
+        _ => {}
+    }
     let mut back = CATCH_UP_DECODE_SEC;
     loop {
         let from = (target - back).max(clip_start);
@@ -299,10 +307,33 @@ fn accepts_clip_start(current: f64, target: f64, hold_tail_sec: f64) -> Option<b
     None
 }
 
-/// Seek a clip start within the tail margin. A sparse recording can have a
-/// nearby preceding frame even when the next update is far ahead. Recover
-/// that frame within the same margin, while still rejecting larger gaps and
-/// retaining the first-frame hold for an offset stream.
+/// How far before a clip start the next look-behind reaches, or `None` once the
+/// previous window already reached `hold_tail_sec` or the stream start. The
+/// first window is the tail margin; each later one doubles, so a screen held
+/// without bound finds its last update in a few seeks even when the screen
+/// stayed still for minutes.
+fn next_look_behind(back: f64, from: f64, hold_tail_sec: f64) -> Option<f64> {
+    if from <= 0.0 || back >= hold_tail_sec {
+        return None;
+    }
+    Some((back * 2.0).min(hold_tail_sec))
+}
+
+/// Whether a seek to `from` lands on a frame at or before `target`.
+unsafe fn lands_by(decoder: &mut Decoder, from: f64, target: f64) -> Result<bool> {
+    let frame = decoder.seek_to(from)?;
+    Ok(!frame.is_null() && decoder.cur_time_sec() <= target)
+}
+
+/// Seek a clip start. `seek_to` rounds forward, so a cut inside a stretch where
+/// the source delivered nothing lands on the NEXT update. ScreenCaptureKit
+/// writes no frame at all while the screen does not change, so on macOS that
+/// stretch can last minutes. Look behind for the last frame before the cut and
+/// hold it, as playback and the rest of the walk do (`advance_decoder_to`),
+/// without showing the future update early. The look-behind reaches as far as
+/// `hold_tail_sec`: without bound for a screen whose container covers the clip
+/// start, within the tail margin for a camera, where a larger hole is a missing
+/// recording. A stream that only starts after the cut keeps the first-frame hold.
 unsafe fn seek_clip_start(decoder: &mut Decoder, target: f64, hold_tail_sec: f64) -> Result<bool> {
     let frame = decoder.seek_to_or_last(target)?;
     if frame.is_null() {
@@ -311,16 +342,36 @@ unsafe fn seek_clip_start(decoder: &mut Decoder, target: f64, hold_tail_sec: f64
     if let Some(accepted) = accepts_clip_start(decoder.cur_time_sec(), target, hold_tail_sec) {
         return Ok(accepted);
     }
-    // `seek_to` rounds forward. Try the bounded preceding window before deciding
-    // that the clip starts in a hole; do not show the future update early.
-    let from = (target - CLIP_START_TAIL_TOLERANCE_SEC).max(0.0);
-    let previous = decoder.seek_to(from)?;
-    if !previous.is_null() && decoder.cur_time_sec() <= target {
-        return advance_decoder_to(decoder, target, 0.0);
+    // `hi`: a seek there lands past the cut. `lo`: a seek there lands at or before it.
+    let mut hi = target;
+    let mut back = CLIP_START_TAIL_TOLERANCE_SEC;
+    loop {
+        let from = (target - back).max(0.0);
+        if lands_by(decoder, from, target)? {
+            // The last update before the cut is in [from, hi). Narrow that window to the
+            // tail margin before decoding forward: on a long recording it can start minutes
+            // before a still stretch, and decoding all of that would stall the export.
+            let mut lo = from;
+            while hi - lo > CLIP_START_TAIL_TOLERANCE_SEC {
+                let mid = (lo + hi) / 2.0;
+                if lands_by(decoder, mid, target)? {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            decoder.seek_to(lo)?;
+            return advance_decoder_to(decoder, target, 0.0);
+        }
+        hi = from;
+        match next_look_behind(back, from, hold_tail_sec) {
+            Some(wider) => back = wider,
+            None => break,
+        }
     }
-    // Only a distant future result needs this extra seek. Distinguish a late
-    // stream origin from a missing interior interval using the actual first
-    // frame, without changing decoder timestamps or the normal seek path.
+    // Nothing before the cut within reach. Distinguish a late stream origin from
+    // a missing interior interval using the actual first frame, without changing
+    // decoder timestamps or the normal seek path.
     let first = decoder.seek_to(0.0)?;
     Ok(!first.is_null() && decoder.cur_time_sec() > target)
 }
@@ -610,9 +661,36 @@ unsafe fn walk_timeline(
 #[cfg(test)]
 mod tests {
     use super::{
-        accepts_clip_start, cover_container_duration, frame_step, FrameStep, NextFrameTime,
-        RenderedFrame, CLIP_START_TAIL_TOLERANCE_SEC,
+        accepts_clip_start, cover_container_duration, frame_step, next_look_behind, FrameStep,
+        NextFrameTime, RenderedFrame, CLIP_START_TAIL_TOLERANCE_SEC,
     };
+
+    /// A screen still for ten minutes before a cut at 20 min: the look-behind widens until it
+    /// reaches the last update, in a handful of seeks, and stops at the stream start.
+    #[test]
+    fn an_unbounded_look_behind_widens_to_the_stream_start() {
+        let target = 1_200.0;
+        let mut back = CLIP_START_TAIL_TOLERANCE_SEC;
+        let mut seeks = 1;
+        while target - back > 600.0 {
+            back = next_look_behind(back, target - back, f64::INFINITY).expect("keeps widening");
+            seeks += 1;
+        }
+        assert!(seeks <= 12, "{seeks} seeks");
+        assert_eq!(next_look_behind(2_048.0, 0.0, f64::INFINITY), None);
+    }
+
+    /// A camera keeps the single tail-margin look-behind: a larger hole is a missing recording.
+    #[test]
+    fn a_bounded_look_behind_stops_at_the_tail_margin() {
+        assert_eq!(
+            next_look_behind(CLIP_START_TAIL_TOLERANCE_SEC, 9.5, CLIP_START_TAIL_TOLERANCE_SEC),
+            None
+        );
+        assert_eq!(next_look_behind(0.5, 9.5, 1.5), Some(1.0));
+        assert_eq!(next_look_behind(1.0, 9.0, 1.5), Some(1.5));
+        assert_eq!(next_look_behind(1.5, 8.5, 1.5), None);
+    }
 
     /// Le fichier signalé, clip 5–15 s : la seule frame est à 0 s, le conteneur couvre le clip.
     /// Elle doit être tenue, pas refusée comme une queue de flux tronquée.

@@ -1,0 +1,98 @@
+//! A cut that ends inside a still stretch of a screen recording exports the image that was on
+//! screen, instead of failing with "the screen video has no readable frame at the clip's start".
+//!
+//! ScreenCaptureKit writes no frame at all while the screen does not change, so a macOS
+//! recording of a still screen has holes of seconds or minutes between two frames. Playback holds
+//! the last frame across them; the export's clip-start seek used to look back only half a second,
+//! so any cut that ended more than half a second after the last screen update failed.
+//!
+//! Runs on every platform with a device (lavapipe is enough on Linux), but needs the fixture:
+//! red frames until 1.983 s, nothing, then white frames from 8 s to 10 s.
+//!
+//! ```sh
+//! ffmpeg -f lavfi -i "color=c=red:size=640x360:rate=60:duration=5" \
+//!   -f lavfi -i "color=c=white:size=640x360:rate=60:duration=5" \
+//!   -filter_complex "[0][1]concat=n=2:v=1,select='lt(t,2)+gte(t,8)'" \
+//!   -fps_mode vfr -c:v libx264 -g 60 -pix_fmt yuv420p still_gap.mp4
+//! OPENSCREEN_STILL_GAP_SOURCE=/path/still_gap.mp4 \
+//!   cargo test -p openscreen-compositor --test still_screen_clip_start
+//! ```
+//!
+//! An equivalent H.264 encoder (libopenh264) is fine. The fixture must keep its timestamps.
+
+use openscreen_compositor::compositor::Compositor;
+use openscreen_compositor::config::Cfg;
+use openscreen_compositor::d3d::Gpu;
+use openscreen_compositor::pipeline::{self, ClipSource, ExportCodec, ExportParams};
+use openscreen_compositor::timeline_walk::render_frames;
+
+const FPS: i32 = 30;
+
+fn clip(source: &str, start: f64, end: f64) -> ClipSource {
+    ClipSource {
+        screen: source.to_string(),
+        webcam: String::new(),
+        source_start_sec: start,
+        source_end_sec: end,
+        webcam_offset_sec: 0.0,
+        has_audio: false,
+    }
+}
+
+#[test]
+fn a_cut_inside_a_still_stretch_holds_the_last_screen_update() {
+    let Some(source) = std::env::var_os("OPENSCREEN_STILL_GAP_SOURCE") else {
+        eprintln!("skipped: set OPENSCREEN_STILL_GAP_SOURCE");
+        return;
+    };
+    let source = source.to_string_lossy().replace('\\', "/");
+    let gpu = Gpu::create_auto(false).expect("device");
+    let comp = Compositor::new_sized(&gpu, 640, 360).expect("compositor");
+    // A first clip, then a cut from 1 s to 5 s: clip 2 starts three seconds after the last red
+    // frame (1.983 s) and three seconds before the first white one (8 s).
+    let clips = [clip(&source, 0.0, 1.0), clip(&source, 5.0, 9.0)];
+    let start = FPS as u64;
+    let frames = unsafe {
+        render_frames(&clips, &gpu, &comp, &Cfg::c8(), FPS, &[start, start + 89, start + 90])
+    }
+    .expect("a clip starting in a still stretch must export");
+    assert_eq!(frames.len(), 3);
+    let center = |i: usize| {
+        let f = &frames[i];
+        let at = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
+        [f.rgba[at], f.rgba[at + 1], f.rgba[at + 2]]
+    };
+    for i in [0, 1] {
+        let [r, g, b] = center(i);
+        assert!(r > 200 && g < 60 && b < 60, "frame {i} holds the red update: {:?}", center(i));
+    }
+    // 8 s is due on the 90th frame of the clip, not earlier.
+    let [r, g, b] = center(2);
+    assert!(r > 200 && g > 200 && b > 200, "frame 2 adopts the white update: {:?}", center(2));
+
+    // The export walks every frame, without the skips frame inspection takes.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let out = std::env::temp_dir().join(format!("openscreen-still-gap-{}-{nonce}.mp4", std::process::id()));
+    let params = ExportParams {
+        width: 640,
+        height: 360,
+        fps: Some(FPS as u32),
+        codec: ExportCodec::H264,
+        bit_rate: None,
+    };
+    let result = pipeline::run_composited_multi(
+        &clips,
+        &out.to_string_lossy(),
+        &gpu,
+        &comp,
+        &Cfg::c8(),
+        &params,
+        &mut |_| {},
+    );
+    let _ = std::fs::remove_file(&out);
+    let stats = result.expect("export a clip starting in a still stretch");
+    assert_eq!(stats.frames, (1 + 4) * FPS as u64);
+}

@@ -767,6 +767,9 @@ fn run<W: Write>(
     let mut shared_memory_fallback: Option<SharedMemoryFallback> = None;
     // DMA-BUF frames the producer marked corrupted before any usable one.
     let mut corrupted_frames = 0;
+    // Set when the DMA-BUF stream cannot record while the shm grant is still
+    // held; the retry runs at the top of the next pass.
+    let mut shm_retry: Option<String> = None;
     // `record` has been received. Latched, because it can arrive before the
     // picker has been answered.
     let mut armed = false;
@@ -831,6 +834,47 @@ fn run<W: Write>(
     let mut last_advance = Instant::now();
 
     loop {
+        if let Some(reason) = shm_retry.take() {
+            if let Some(fallback) = shared_memory_fallback.take() {
+                // Nothing of the retired stream carries over: a frame held for
+                // its crop, its crop wait, its streaming edge (the click gate),
+                // its run of import failures, and an encoder that one of its
+                // frames opened but never started, which may be bound to the
+                // DMA-BUF importer the shm stream cannot feed.
+                if let Some(held) = held_frame.take() {
+                    if let Some(mailbox) = frames.as_ref() {
+                        mailbox.recycle(held.pixels);
+                    }
+                }
+                crop_wait_since = None;
+                streaming_since = None;
+                consecutive_drops = 0;
+                // Its audio rings outlive it through `audio_sources`. A pause
+                // closed them; reopen them before it goes, or a Resume that lands
+                // before the replacement opens has no capture to resume and the
+                // new one records no audio. The replacement re-pauses them if
+                // `paused` still holds.
+                if let Some(mut retired) = capture.take() {
+                    retired.resume();
+                }
+                if let Err(()) = retry_on_shared_memory(
+                    emitter,
+                    &receiver,
+                    &sender,
+                    &frames,
+                    &mut session,
+                    &mut portal_stream,
+                    &mut granted_kind,
+                    fallback,
+                    &mut shared_memory_fallback,
+                    &reason,
+                ) {
+                    exit_code = 1;
+                    break;
+                }
+            }
+        }
+
         // THE HEARTBEAT, CHECKED ON EVERY PASS, NOT ONLY ON A TIMEOUT. `advance`
         // holds the last picture forward and drains the audio rings, and it used
         // to run only on a new frame or when `recv_timeout` expired. Any other
@@ -1029,6 +1073,20 @@ fn run<W: Write>(
                                         }
                                     }
                                 }
+                                // The DMA-BUF encoder is VA-API on the importer's
+                                // node; on shm the whole encoder ladder is open.
+                                Err(message)
+                                    if frame.dmabuf.is_some()
+                                        && shared_memory_fallback.is_some() =>
+                                {
+                                    mailbox.recycle(frame.pixels);
+                                    shm_retry = Some(format!(
+                                        "The encoder could not open on the DMA-BUF path \
+                                         ({message}); retrying screen capture with \
+                                         shared-memory buffers."
+                                    ));
+                                    continue;
+                                }
                                 Err(message) => {
                                     let _ = emitter.emit(&Event::Error {
                                         code: "encoder-unavailable".to_owned(),
@@ -1084,6 +1142,19 @@ fn run<W: Write>(
                         // out (the full auto-downgrade to shm remains a follow-up).
                         Ok(capture::StageOutcome::Dropped(reason)) => {
                             consecutive_drops += 1;
+                            // Before the first staged frame nothing is recorded
+                            // yet, so the shm stream can take over cleanly.
+                            if consecutive_drops >= MAX_CONSECUTIVE_IMPORT_FAILURES
+                                && !capture.started()
+                                && shared_memory_fallback.is_some()
+                            {
+                                shm_retry = Some(format!(
+                                    "The GPU could not import {consecutive_drops} DMA-BUF \
+                                     frames ({reason}); retrying screen capture with \
+                                     shared-memory buffers."
+                                ));
+                                continue;
+                            }
                             if consecutive_drops >= MAX_CONSECUTIVE_IMPORT_FAILURES {
                                 let _ = emitter.emit(&Event::Error {
                                     code: "encode-failed".to_owned(),
@@ -1339,42 +1410,11 @@ fn run<W: Write>(
                 if corrupted && shared_memory_fallback.is_some() {
                     corrupted_frames += 1;
                     if corrupted_frames >= CORRUPTED_FRAMES_BEFORE_RETRY {
-                        let fallback = shared_memory_fallback.take().expect("checked above");
-                        // Nothing of the retired stream carries over: a frame
-                        // held for its crop, its crop wait, its streaming edge
-                        // (the click gate), and an encoder that one of its
-                        // frames opened but never started, which may be bound to
-                        // the DMA-BUF importer the shm stream cannot feed.
-                        if let Some(held) = held_frame.take() {
-                            if let Some(mailbox) = frames.as_ref() {
-                                mailbox.recycle(held.pixels);
-                            }
-                        }
-                        crop_wait_since = None;
-                        streaming_since = None;
-                        // Its audio rings outlive it through `audio_sources`. A
-                        // pause closed them; reopen them before it goes, or a
-                        // Resume that lands before the replacement opens has no
-                        // capture to resume and the new one records no audio.
-                        // The replacement re-pauses them if `paused` still holds.
-                        if let Some(mut retired) = capture.take() {
-                            retired.resume();
-                        }
-                        if let Err(()) = retry_on_shared_memory(
-                            emitter,
-                            &receiver,
-                            &sender,
-                            &frames,
-                            &mut session,
-                            &mut portal_stream,
-                            &mut granted_kind,
-                            fallback,
-                            &mut shared_memory_fallback,
-                            "The compositor marks every DMA-BUF frame corrupted; retrying screen capture with shared-memory buffers.",
-                        ) {
-                            exit_code = 1;
-                            break;
-                        }
+                        shm_retry = Some(
+                            "The compositor marks every DMA-BUF frame corrupted; retrying \
+                             screen capture with shared-memory buffers."
+                                .to_owned(),
+                        );
                     }
                 }
             }

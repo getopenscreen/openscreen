@@ -479,13 +479,33 @@ impl VideoEncoder {
                 failures.push(format!("{}: {reason}", backend.as_str()));
                 continue;
             }
-            match Self::open_backend(backend, &params, None) {
-                Ok(encoder) => return Ok(encoder),
-                Err(error) => {
-                    on_attempt(backend, &error);
-                    failures.push(format!("{}: {error}", backend.as_str()));
+            // VA-API walks the render nodes in the dmabuf importer's order, so
+            // both settle on the same GPU. A node is kept only once its codec
+            // opens; other backends use their own default device.
+            let mut nodes: Vec<Option<CString>> = Vec::new();
+            if backend == Backend::Vaapi {
+                nodes.extend(
+                    render_node_candidates()
+                        .into_iter()
+                        .filter_map(|node| CString::new(node).ok().map(Some)),
+                );
+            }
+            if nodes.is_empty() {
+                nodes.push(None);
+            }
+            let mut errors = Vec::new();
+            for node in &nodes {
+                match Self::open_backend(backend, &params, None, node.as_deref()) {
+                    Ok(encoder) => return Ok(encoder),
+                    Err(error) => errors.push(match node {
+                        Some(node) => format!("{}: {error}", node.to_string_lossy()),
+                        None => error,
+                    }),
                 }
             }
+            let error = errors.join("; ");
+            on_attempt(backend, &error);
+            failures.push(format!("{}: {error}", backend.as_str()));
         }
 
         Err(format!(
@@ -514,7 +534,7 @@ impl VideoEncoder {
         device: *mut ff::AVBufferRef,
         frames_ctx: *mut ff::AVBufferRef,
     ) -> Result<Self, String> {
-        let mut encoder = Self::open_backend(Backend::Vaapi, &params, Some((device, frames_ctx)))?;
+        let mut encoder = Self::open_backend(Backend::Vaapi, &params, Some((device, frames_ctx)), None)?;
         encoder.upload_is_safe = vaapi_is_safe_to_probe();
         Ok(encoder)
     }
@@ -523,6 +543,7 @@ impl VideoEncoder {
         backend: Backend,
         params: &VideoParams,
         external: Option<(*mut ff::AVBufferRef, *mut ff::AVBufferRef)>,
+        node: Option<&CStr>,
     ) -> Result<Self, String> {
         // SAFETY: this whole function is a single ffmpeg setup sequence. Every
         // allocation is stored in `encoder` as soon as it succeeds, so the Drop
@@ -602,7 +623,7 @@ impl VideoEncoder {
             (*codec_ctx).flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
 
             if let Some(device_type) = backend.hw_device_type() {
-                encoder.attach_hardware(device_type, params, external)?;
+                encoder.attach_hardware(device_type, params, external, node)?;
             }
 
             let opened = ff::avcodec_open2(codec_ctx, codec, ptr::null_mut());
@@ -633,6 +654,7 @@ impl VideoEncoder {
         device_type: ff::AVHWDeviceType,
         params: &VideoParams,
         external: Option<(*mut ff::AVBufferRef, *mut ff::AVBufferRef)>,
+        node: Option<&CStr>,
     ) -> Result<(), String> {
         // The dmabuf importer already built a VAAPI device and an NV12 pool; the
         // encoder must consume from THAT pool, so take references to it instead of
@@ -662,80 +684,54 @@ impl VideoEncoder {
             return Ok(());
         }
 
-        // VA-API tries the nodes in the same order as the dmabuf importer, so
-        // both settle on the same GPU. Other backends use their own default.
-        let mut candidate_nodes: Vec<Option<CString>> = Vec::new();
-        if device_type == ff::AV_HWDEVICE_TYPE_VAAPI {
-            candidate_nodes.extend(
-                render_node_candidates()
-                    .into_iter()
-                    .filter_map(|node| CString::new(node).ok().map(Some)),
-            );
+        // `node` is the render node `open` is trying for VA-API; null lets the
+        // other backends pick their own default device. A failure here leaves
+        // what was reached on `self`, which Drop frees.
+        let created = ff::av_hwdevice_ctx_create(
+            &mut self.hw_device,
+            device_type,
+            node.map_or(ptr::null(), CStr::as_ptr),
+            ptr::null_mut(),
+            0,
+        );
+        if created < 0 {
+            return Err(format!(
+                "av_hwdevice_ctx_create: {}",
+                ff::err_to_string(created)
+            ));
         }
-        if candidate_nodes.is_empty() {
-            candidate_nodes.push(None);
+        if device_type == ff::AV_HWDEVICE_TYPE_VULKAN && !vulkan_can_encode_h264(self.hw_device) {
+            return Err("the Vulkan device has no H.264 encode queue".to_owned());
+        }
+        if device_type == ff::AV_HWDEVICE_TYPE_VULKAN {
+            let name = vulkan_device_name(self.hw_device);
+            if vulkan_encode_is_broken_on(&name) {
+                return Err(format!(
+                    "h264_vulkan corrupts its output on {name} (VCN 1.0, issue #1465)"
+                ));
+            }
         }
 
-        let mut last_err = String::from("no hardware device available");
-        let mut ready = false;
-        for node in &candidate_nodes {
-            let device_ptr = node.as_ref().map_or(ptr::null(), |c| c.as_ptr());
-            let created = ff::av_hwdevice_ctx_create(
-                &mut self.hw_device,
-                device_type,
-                device_ptr,
-                ptr::null_mut(),
-                0,
-            );
-            if created < 0 {
-                last_err = format!("av_hwdevice_ctx_create: {}", ff::err_to_string(created));
-                continue;
-            }
-            if device_type == ff::AV_HWDEVICE_TYPE_VULKAN
-                && !vulkan_can_encode_h264(self.hw_device)
-            {
-                ff::av_buffer_unref(&mut self.hw_device);
-                return Err("the Vulkan device has no H.264 encode queue".to_owned());
-            }
-            if device_type == ff::AV_HWDEVICE_TYPE_VULKAN {
-                let name = vulkan_device_name(self.hw_device);
-                if vulkan_encode_is_broken_on(&name) {
-                    ff::av_buffer_unref(&mut self.hw_device);
-                    return Err(format!(
-                        "h264_vulkan corrupts its output on {name} (VCN 1.0, issue #1465)"
-                    ));
-                }
-            }
-
-            self.hw_frames = ff::av_hwframe_ctx_alloc(self.hw_device);
-            if self.hw_frames.is_null() {
-                last_err = "av_hwframe_ctx_alloc returned null".to_owned();
-                ff::av_buffer_unref(&mut self.hw_device);
-                continue;
-            }
-            let frames_ctx = (*self.hw_frames).data as *mut ff::AVHWFramesContext;
-            (*frames_ctx).format = self.backend.codec_pixel_format();
-            (*frames_ctx).sw_format = self.backend.upload_format();
-            (*frames_ctx).width = params.width;
-            (*frames_ctx).height = params.height;
-            // Enough surfaces that the encoder can hold a few references while we
-            // are filling the next one. Too small a pool stalls; too large just
-            // wastes VRAM.
-            (*frames_ctx).initial_pool_size = 8;
-
-            let initialised = ff::av_hwframe_ctx_init(self.hw_frames);
-            if initialised < 0 {
-                last_err = format!("av_hwframe_ctx_init: {}", ff::err_to_string(initialised));
-                ff::av_buffer_unref(&mut self.hw_frames);
-                ff::av_buffer_unref(&mut self.hw_device);
-                continue;
-            }
-
-            ready = true;
-            break;
+        self.hw_frames = ff::av_hwframe_ctx_alloc(self.hw_device);
+        if self.hw_frames.is_null() {
+            return Err("av_hwframe_ctx_alloc returned null".to_owned());
         }
-        if !ready {
-            return Err(last_err);
+        let frames_ctx = (*self.hw_frames).data as *mut ff::AVHWFramesContext;
+        (*frames_ctx).format = self.backend.codec_pixel_format();
+        (*frames_ctx).sw_format = self.backend.upload_format();
+        (*frames_ctx).width = params.width;
+        (*frames_ctx).height = params.height;
+        // Enough surfaces that the encoder can hold a few references while we
+        // are filling the next one. Too small a pool stalls; too large just
+        // wastes VRAM.
+        (*frames_ctx).initial_pool_size = 8;
+
+        let initialised = ff::av_hwframe_ctx_init(self.hw_frames);
+        if initialised < 0 {
+            return Err(format!(
+                "av_hwframe_ctx_init: {}",
+                ff::err_to_string(initialised)
+            ));
         }
 
         (*self.codec_ctx).hw_frames_ctx = ff::av_buffer_ref(self.hw_frames);

@@ -937,8 +937,41 @@ fn run_multi_inner(
     };
     let hw = if hw_allowed && matches!(params.codec, ExportCodec::H264) {
         let adapter_node = gpu.render_node();
+        let (bpr_y, bpr_uv, off_uv, total) = comp.nv12_geometry();
+        let mut v_st = Vec::new();
+        // UN AUTRE GPU QUE CELUI DE WGPU DOIT PROUVER QU'IL IMPORTE SES
+        // DMABUFS, avant la premiere frame : sinon chaque `send_dmabuf`
+        // echouerait et l'export serait perdu au lieu de retomber sur le
+        // software. Meme chemin dmabuf, sans relecture CPU. Un noeud qui echoue
+        // est rejete et le balayage essaie le suivant.
+        let mut imports = |v: &VaapiEncoder| {
+            if adapter_node.as_deref() == Some(v.node()) {
+                return true;
+            }
+            if v_st.is_empty() {
+                match comp.create_exportable_staging(total) {
+                    Some(st) => v_st.push(st),
+                    None => return false,
+                }
+            }
+            let ok = unsafe { v.can_map(v_st[0].fd, bpr_y, bpr_uv, off_uv) };
+            if !ok {
+                eprintln!(
+                    "[pipeline] h264_vaapi sur {} n'importe pas les dmabufs du GPU de rendu",
+                    v.node()
+                );
+            }
+            ok
+        };
         unsafe {
-            VaapiEncoder::open(out_w as i32, out_h as i32, out_fps, bit_rate, adapter_node.clone())
+            VaapiEncoder::open(
+                out_w as i32,
+                out_h as i32,
+                out_fps,
+                bit_rate,
+                adapter_node.clone(),
+                &mut imports,
+            )
         }
             .and_then(|v| {
                 // PLUS DE TAMPONS QUE L'ENCODEUR N'A DE LATENCE. Deux suffisaient
@@ -952,24 +985,8 @@ fn run_multi_inner(
                 // Six, pas deux : c'est au-dessus de la latence observee, ca
                 // coute 6 x 3,3 Mo, et le garde-fou reste en place pour le cas ou
                 // un pilote irait plus loin.
-                let total = comp.nv12_geometry().3;
-                let mut v_st = Vec::new();
-                for _ in 0..6 {
+                while v_st.len() < 6 {
                     v_st.push(comp.create_exportable_staging(total)?);
-                }
-                // UN AUTRE GPU QUE CELUI DE WGPU DOIT PROUVER QU'IL IMPORTE SES
-                // DMABUFS, avant la premiere frame : sinon chaque `send_dmabuf`
-                // echouerait et l'export serait perdu au lieu de retomber sur le
-                // software. Meme chemin dmabuf, sans relecture CPU.
-                if adapter_node.as_deref() != Some(v.node()) {
-                    let (bpr_y, bpr_uv, off_uv, _) = comp.nv12_geometry();
-                    if !unsafe { v.can_map(v_st[0].fd, bpr_y, bpr_uv, off_uv) } {
-                        eprintln!(
-                            "[pipeline] h264_vaapi sur {} n'importe pas les dmabufs du GPU de rendu",
-                            v.node()
-                        );
-                        return None;
-                    }
                 }
                 eprintln!("[pipeline] h264_vaapi sur {}", v.node());
                 Some((v, v_st))
@@ -1384,12 +1401,17 @@ impl VaapiEncoder {
     ///
     /// `adapter_node` est le noeud DRM du GPU sur lequel wgpu rend
     /// (`Gpu::render_node`) : les dmabufs viennent de lui.
+    ///
+    /// `accept` juge chaque encodeur ouvert : refuse, son noeud est abandonne et
+    /// le balayage passe au suivant (un noeud qui n'importe pas les dmabufs de
+    /// wgpu, par exemple).
     pub unsafe fn open(
         w: i32,
         h: i32,
         fps: i32,
         bit_rate: i64,
         adapter_node: Option<String>,
+        mut accept: impl FnMut(&VaapiEncoder) -> bool,
     ) -> Option<VaapiEncoder> {
         use crate::ffi::*;
         // LE DEVICE DRM D'ABORD, PUIS VAAPI DERIVE DE LUI. L'ordre inverse
@@ -1517,7 +1539,7 @@ impl VaapiEncoder {
                 continue;
             }
             (*me.ctx).hw_frames_ctx = av_buffer_ref(out_frames);
-            if avcodec_open2(me.ctx, enc, ptr::null_mut()) < 0 {
+            if avcodec_open2(me.ctx, enc, ptr::null_mut()) < 0 || !accept(&me) {
                 continue;
             }
             return Some(me);
@@ -1932,7 +1954,7 @@ mod vaapi_tests {
         gpu.device.poll(wgpu::Maintain::Wait);
 
         unsafe {
-            let Some(mut enc) = VaapiEncoder::open(w, h, 60, 4_000_000, gpu.render_node()) else {
+            let Some(mut enc) = VaapiEncoder::open(w, h, 60, 4_000_000, gpu.render_node(), |_| true) else {
                 eprintln!("h264_vaapi indisponible — test saute");
                 return;
             };
@@ -1993,7 +2015,7 @@ mod vaapi_tests {
         gpu.device.poll(wgpu::Maintain::Wait);
 
         unsafe {
-            let Some(mut enc) = VaapiEncoder::open(w as i32, h as i32, 30, 8_000_000, gpu.render_node()) else {
+            let Some(mut enc) = VaapiEncoder::open(w as i32, h as i32, 30, 8_000_000, gpu.render_node(), |_| true) else {
                 eprintln!("h264_vaapi indisponible — test saute");
                 return;
             };
@@ -2102,7 +2124,7 @@ mod vaapi_tests {
     #[test]
     fn le_pilote_choisit_le_chemin() {
         unsafe {
-            let Some(enc) = VaapiEncoder::open(640, 480, 30, 4_000_000, None) else {
+            let Some(enc) = VaapiEncoder::open(640, 480, 30, 4_000_000, None, |_| true) else {
                 eprintln!("h264_vaapi indisponible — test saute");
                 return;
             };

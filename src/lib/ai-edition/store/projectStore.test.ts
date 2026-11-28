@@ -228,6 +228,80 @@ describe("useProjectStore", () => {
 		});
 	});
 
+	it("addAsset keeps the store's dirty flag when the probe adopts an unsaved document (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+			dirty: true,
+		});
+		durationMocks.probeVideoDuration.mockResolvedValue(null);
+		bridgeMocks.addAsset.mockResolvedValue({
+			assetId: "clip_b",
+			document: {
+				...sampleDoc,
+				assets: [
+					{ id: "clip_b", kind: "video", label: "clipB.mp4", originalPath: "/tmp/clipB.mp4" },
+				],
+			},
+		});
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({ success: false });
+
+		await useProjectStore.getState().addAsset("/tmp/clipB.mp4");
+
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+		expect(useProjectStore.getState().dirty).toBe(true);
+	});
+
+	it("addAsset does not bring back a camera-linked asset deleted during the probe (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		let resolveProbe: (v: number) => void = () => {};
+		durationMocks.probeVideoDuration.mockReturnValue(
+			new Promise<number>((r) => {
+				resolveProbe = r;
+			}),
+		);
+		bridgeMocks.addAsset.mockResolvedValue({
+			assetId: "asset_1",
+			document: {
+				...sampleDoc,
+				assets: [
+					{ id: "asset_1", kind: "video", label: "screen.mp4", originalPath: "/tmp/screen.mp4" },
+				],
+			},
+		});
+		bridgeMocks.save.mockImplementation(async (document) => ({ success: true, document }));
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({
+			success: true,
+			webcamVideoPath: "/tmp/screen-webcam.webm",
+			offsetMs: 0,
+		});
+
+		const pending = useProjectStore.getState().addAsset("/tmp/screen.mp4");
+		// The real camera dimension probe runs first and times out in jsdom (5 s).
+		await vi.waitFor(() => expect(durationMocks.probeVideoDuration).toHaveBeenCalled(), {
+			timeout: 8000,
+		});
+		expect(useProjectStore.getState().document?.assets).toHaveLength(1);
+		await useProjectStore.getState().saveDocument(sampleDoc, { history: true });
+		resolveProbe(15);
+		const asset = await pending;
+
+		expect(asset?.id).toBe("asset_1");
+		expect(useProjectStore.getState().document?.assets).toHaveLength(0);
+		expect(bridgeMocks.save.mock.lastCall?.[0]).toMatchObject({ assets: [] });
+	}, 15000);
+
 	it("addAsset resolves an independent camera for every asset added, not just the first", async () => {
 		useProjectStore.setState({
 			projectId: "proj_test",

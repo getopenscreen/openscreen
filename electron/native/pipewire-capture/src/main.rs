@@ -848,6 +848,7 @@ fn run<W: Write>(
                 }
                 crop_wait_since = None;
                 streaming_since = None;
+                cursor = None;
                 consecutive_drops = 0;
                 // Its audio rings outlive it through `audio_sources`. A pause
                 // closed them; reopen them before it goes, or a Resume that lands
@@ -1075,14 +1076,14 @@ fn run<W: Write>(
                                 }
                                 // The DMA-BUF encoder is VA-API on the importer's
                                 // node; on shm the whole encoder ladder is open.
+                                // Output and audio errors would recur there.
                                 Err(message)
-                                    if frame.dmabuf.is_some()
+                                    if message.starts_with(capture::DMABUF_SETUP_FAILED)
                                         && shared_memory_fallback.is_some() =>
                                 {
                                     mailbox.recycle(frame.pixels);
                                     shm_retry = Some(format!(
-                                        "The encoder could not open on the DMA-BUF path \
-                                         ({message}); retrying screen capture with \
+                                        "{message}; retrying screen capture with \
                                          shared-memory buffers."
                                     ));
                                     continue;

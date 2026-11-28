@@ -173,6 +173,11 @@ pub struct Selection {
 /// At 1920×1080/60 it comes to about 12 Mbit/s.
 const BITS_PER_PIXEL: f64 = 0.1;
 
+/// Starts a [`Capture::start`] error from the DMA-BUF importer or its encoder,
+/// the only failures a shared-memory stream can get past. Output and audio
+/// errors do not carry it.
+pub const DMABUF_SETUP_FAILED: &str = "DMA-BUF setup failed: ";
+
 /// Picks a video bitrate from the size the compositor actually negotiated.
 ///
 /// THE CALLER CANNOT DO THIS. On Wayland the app does not know the capture
@@ -312,7 +317,8 @@ impl Capture {
                     width,
                     height,
                     desc.drm_fourcc,
-                )?;
+                )
+                .map_err(|e| format!("{DMABUF_SETUP_FAILED}{e}"))?;
                 // SAFETY: the importer's device and NV12 frames context are live
                 // for as long as the returned encoder, which the Capture owns
                 // alongside it below.
@@ -321,7 +327,8 @@ impl Capture {
                         VideoParams { width, height, fps, bitrate },
                         importer.device(),
                         importer.output_frames_ctx(),
-                    )?
+                    )
+                    .map_err(|e| format!("{DMABUF_SETUP_FAILED}{e}"))?
                 };
                 (encoder, Some(importer))
             }

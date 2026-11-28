@@ -1954,14 +1954,12 @@ mod vaapi_tests {
         gpu.device.poll(wgpu::Maintain::Wait);
 
         unsafe {
-            let Some(mut enc) = VaapiEncoder::open(w, h, 60, 4_000_000, gpu.render_node(), |_| true) else {
-                eprintln!("h264_vaapi indisponible — test saute");
+            let Some(mut enc) = VaapiEncoder::open(w, h, 60, 4_000_000, gpu.render_node(), |e| {
+                e.can_map(st.fd, bpr_y, bpr_uv, off_uv)
+            }) else {
+                eprintln!("aucun noeud h264_vaapi n'importe les dmabufs de wgpu — test saute");
                 return;
             };
-            if !enc.can_map(st.fd, bpr_y, bpr_uv, off_uv) {
-                eprintln!("{} n'importe pas les dmabufs de wgpu — test saute", enc.node());
-                return;
-            }
             enc.send_dmabuf(st.fd, bpr_y, bpr_uv, off_uv, 0)
                 .expect("send_dmabuf");
             // Un encodeur peut legitimement retenir la premiere frame : on le
@@ -2015,14 +2013,12 @@ mod vaapi_tests {
         gpu.device.poll(wgpu::Maintain::Wait);
 
         unsafe {
-            let Some(mut enc) = VaapiEncoder::open(w as i32, h as i32, 30, 8_000_000, gpu.render_node(), |_| true) else {
-                eprintln!("h264_vaapi indisponible — test saute");
+            let Some(mut enc) = VaapiEncoder::open(w as i32, h as i32, 30, 8_000_000, gpu.render_node(), |e| {
+                e.can_map(st.fd, bpr_y, bpr_uv, off_uv)
+            }) else {
+                eprintln!("aucun noeud h264_vaapi n'importe les dmabufs de wgpu — test saute");
                 return;
             };
-            if !enc.can_map(st.fd, bpr_y, bpr_uv, off_uv) {
-                eprintln!("{} n'importe pas les dmabufs de wgpu — test saute", enc.node());
-                return;
-            }
             let mut held = Vec::new();
             for pts in 0..4 {
                 held.push(

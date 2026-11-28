@@ -646,9 +646,12 @@ fn mp4_export_recovers_a_nearby_frame_before_a_sparse_clip_start() {
 }
 
 /// A seek inside a multi-second hole must not show a frame from the future.
-/// Exercise both source roles and preservation after an earlier valid clip.
+/// A screen holds its last update across the hole, as playback does: that is a
+/// still screen, which ScreenCaptureKit records as no frames at all. A camera
+/// hole is missing footage and still fails. Exercise both source roles and
+/// preservation after an earlier valid clip.
 #[test]
-fn mp4_export_rejects_a_start_inside_a_multisecond_video_gap() {
+fn mp4_export_holds_a_screen_but_rejects_a_camera_inside_a_multisecond_video_gap() {
     let Some(dir) = media_dir() else {
         eprintln!("skipped: set OPENSCREEN_TEST_MEDIA");
         return;
@@ -700,6 +703,16 @@ fn mp4_export_rejects_a_start_inside_a_multisecond_video_gap() {
                     &params,
                     &mut |_| {},
                 );
+                if !camera_gap {
+                    // Red (0.983 s) is held until white (3.0 s) is due.
+                    let stats = result.expect("a screen holds its last update across the hole");
+                    let before = if after_valid_clip { 120 } else { 0 };
+                    // The offset fixture declares 4 s, which clamps its clip at 4 s, not 4.5 s.
+                    let clip = if timestamp_offset == 0.0 { 60 } else { 45 };
+                    assert_eq!(stats.frames, before + clip);
+                    std::fs::remove_file(out).expect("remove destination");
+                    continue;
+                }
                 let error = result
                     .err()
                     .expect("a future frame cannot stand in for a missing start");

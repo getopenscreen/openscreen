@@ -503,8 +503,7 @@
 	"transcriptionSettings": {
 		"title": "Transcription",
 		"autoLabel": "Transcription automatique",
-		"auto": "Transcrire automatiquement les nouveaux médias",
-		"autoHint": "Les médias sont transcrits sur cet ordinateur, mais la première transcription télécharge le modèle vocal Whisper depuis huggingface.co. Désactivez cette option pour ne transcrire qu’à votre demande."
+		"auto": "Transcrire automatiquement les nouveaux médias"
 	},
 	"cpuCompositor": {
 		"notice": "Aucun GPU compatible — rendu sur CPU, la lecture est donc plus lente.",

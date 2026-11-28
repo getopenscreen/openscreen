@@ -31,7 +31,6 @@ export function TranscriptionSettings() {
 				<ToggleField
 					label={te("transcriptionSettings.autoLabel")}
 					text={te("transcriptionSettings.auto")}
-					hint={te("transcriptionSettings.autoHint")}
 					testId="auto-transcribe-toggle"
 					on={autoTranscribe}
 					disabled={false}

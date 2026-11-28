@@ -503,8 +503,7 @@
 	"transcriptionSettings": {
 		"title": "Döküm",
 		"autoLabel": "Otomatik döküm",
-		"auto": "Yeni medyanın dökümünü otomatik çıkar",
-		"autoHint": "Döküm bu bilgisayarda çıkarılır, ancak ilk döküm Whisper konuşma modelini huggingface.co adresinden indirir. Yalnızca istediğinizde döküm çıkarmak için bunu kapatın."
+		"auto": "Yeni medyanın dökümünü otomatik çıkar"
 	},
 	"cpuCompositor": {
 		"notice": "Uyumlu GPU yok — işleme CPU üzerinde yapılıyor, bu yüzden oynatma daha yavaş.",

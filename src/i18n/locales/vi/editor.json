@@ -503,8 +503,7 @@
 	"transcriptionSettings": {
 		"title": "Chép lời",
 		"autoLabel": "Chép lời tự động",
-		"auto": "Tự động chép lời media mới",
-		"autoHint": "Media được chép lời ngay trên máy của bạn, nhưng lần chép lời đầu tiên sẽ tải mô hình giọng nói Whisper từ huggingface.co. Tắt tùy chọn này để chỉ chép lời khi bạn yêu cầu."
+		"auto": "Tự động chép lời media mới"
 	},
 	"cpuCompositor": {
 		"notice": "Không có GPU tương thích — kết xuất trên CPU nên phát lại chậm hơn.",

@@ -503,8 +503,7 @@
 	"transcriptionSettings": {
 		"title": "Transcription",
 		"autoLabel": "Automatic transcription",
-		"auto": "Transcribe new media automatically",
-		"autoHint": "Media is transcribed on this computer, but the first transcription downloads the Whisper speech model from huggingface.co. Turn this off to transcribe only when you ask."
+		"auto": "Transcribe new media automatically"
 	},
 	"cpuCompositor": {
 		"notice": "Running without a compatible GPU — rendering on CPU, so playback is slower.",

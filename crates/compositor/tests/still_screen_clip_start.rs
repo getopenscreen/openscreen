@@ -18,7 +18,19 @@
 //!   cargo test -p openscreen-compositor --test still_screen_clip_start
 //! ```
 //!
-//! An equivalent H.264 encoder (libopenh264) is fine. The fixture must keep its timestamps.
+//! An equivalent H.264 encoder (libopenh264) is fine. The fixtures must keep their timestamps.
+//!
+//! The second test needs updates at 0 s (red), 1 s (green) and 8 s (white):
+//!
+//! ```sh
+//! ffmpeg -f lavfi -i "color=c=red:size=640x360:rate=60:duration=1" \
+//!   -f lavfi -i "color=c=green:size=640x360:rate=60:duration=7" \
+//!   -f lavfi -i "color=c=white:size=640x360:rate=60:duration=2" \
+//!   -filter_complex "[0][1][2]concat=n=3:v=1,select='eq(n,0)+eq(n,60)+gte(t,8)'" \
+//!   -fps_mode vfr -c:v libx264 -g 600 -pix_fmt yuv420p three_updates.mp4
+//! OPENSCREEN_THREE_UPDATES_SOURCE=/path/three_updates.mp4 \
+//!   cargo test -p openscreen-compositor --test still_screen_clip_start
+//! ```
 
 use openscreen_compositor::compositor::Compositor;
 use openscreen_compositor::config::Cfg;
@@ -95,4 +107,27 @@ fn a_cut_inside_a_still_stretch_holds_the_last_screen_update() {
     let _ = std::fs::remove_file(&out);
     let stats = result.expect("export a clip starting in a still stretch");
     assert_eq!(stats.frames, (1 + 4) * FPS as u64);
+}
+
+/// Frame inspection that skips more than the catch-up window past a due update must still show
+/// it: at 2.1 s the 1 s update is due even though the next one is at 8 s. Looking at that update
+/// before seeking used to drop it, because the seek cleared the lookahead and then reused the
+/// current frame.
+#[test]
+fn frame_inspection_keeps_a_due_update_before_a_still_stretch() {
+    let Some(source) = std::env::var_os("OPENSCREEN_THREE_UPDATES_SOURCE") else {
+        eprintln!("skipped: set OPENSCREEN_THREE_UPDATES_SOURCE");
+        return;
+    };
+    let source = source.to_string_lossy().replace('\\', "/");
+    let gpu = Gpu::create_auto(false).expect("device");
+    let comp = Compositor::new_sized(&gpu, 640, 360).expect("compositor");
+    let clips = [clip(&source, 0.0, 9.0)];
+    let frames = unsafe { render_frames(&clips, &gpu, &comp, &Cfg::c8(), FPS, &[63]) }
+        .expect("inspect a frame after a skip");
+    assert_eq!(frames.len(), 1);
+    let f = &frames[0];
+    let at = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
+    let (r, g, b) = (f.rgba[at], f.rgba[at + 1], f.rgba[at + 2]);
+    assert!(g > 80 && r < 60 && b < 60, "frame 63 shows the green update: {:?}", (r, g, b));
 }

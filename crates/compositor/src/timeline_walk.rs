@@ -272,7 +272,15 @@ unsafe fn catch_up(dec: &mut Decoder, target: f64, clip_start: f64) -> Result<()
     match dec.peek_next_time_sec()? {
         NextFrameTime::At(next) if next > target => return Ok(()),
         NextFrameTime::Eof => return Ok(()),
-        _ => {}
+        // Due: adopt it now. A seek clears the lookahead, and one that reuses the current
+        // frame (`seek_to`'s same-frame path) would then skip this update for good.
+        NextFrameTime::At(_) => {
+            dec.commit_peek()?;
+            if target - dec.cur_time_sec() <= CATCH_UP_DECODE_SEC {
+                return Ok(());
+            }
+        }
+        NextFrameTime::Unknown => {}
     }
     let mut back = CATCH_UP_DECODE_SEC;
     loop {

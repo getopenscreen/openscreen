@@ -364,6 +364,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			document.assets.find((a) => a.originalPath === path && (label ? a.label === label : true)) ??
 			document.assets.at(-1) ??
 			null;
+		// Set when a save below put the asset in the store (the camera link), and when the
+		// probe rebases on the store's document without writing it back: see the probe block.
+		let installedAsset = false;
+		let adoptedUnsaved = false;
 
 		// P4 — auto-link the camera track from the recording-links registry (or
 		// its legacy sidecar) for EVERY asset added, not just the first one in
@@ -419,7 +423,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 					// `history: false`: linking a camera is part of adding the asset, not an
 					// edit of its own -- and `get().document` here is still the pre-add document,
 					// so recording it would make Ctrl+Z jump back past the import.
-					if (await get().saveDocument(next, { history: false })) document = parseDocument(next);
+					if (await get().saveDocument(next, { history: false })) {
+						document = parseDocument(next);
+						installedAsset = true;
+					}
 				}
 				// success:false just means no camera was found for this asset —
 				// the normal case for a plain imported video. Nothing to surface.
@@ -451,20 +458,33 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			// Rebase on the store's current document: an ordinary save (a rename) can land
 			// during the probe without bumping the epoch, and writing or installing the
 			// pre-probe `document` would revert it. The asset is not in the store yet unless
-			// the camera link installed it, so carry it over.
+			// the camera link installed it, so carry it over -- only then: once installed, its
+			// absence means the user deleted it during the probe.
 			const current = get().document;
 			if (current) {
 				const imported = document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
-				document = current.assets.some((a) => a.id === addedAsset.id)
-					? current
-					: { ...current, assets: [...current.assets, imported] };
+				const inStore = current.assets.some((a) => a.id === addedAsset.id);
+				document =
+					inStore || installedAsset
+						? current
+						: { ...current, assets: [...current.assets, imported] };
+				// The store's document may hold an edit not on disk yet: keep its `dirty` unless
+				// the save below writes it.
+				adoptedUnsaved = true;
 			}
-			if (durationSec != null && durationSec > 0) {
+			if (
+				durationSec != null &&
+				durationSec > 0 &&
+				document.assets.some((a) => a.id === addedAsset.id)
+			) {
 				const next: AxcutDocument = {
 					...document,
 					assets: document.assets.map((a) => (a.id === addedAsset.id ? { ...a, durationSec } : a)),
 				};
-				if (await get().saveDocument(next, { history: false })) document = parseDocument(next);
+				if (await get().saveDocument(next, { history: false })) {
+					document = parseDocument(next);
+					adoptedUnsaved = false;
+				}
 			}
 		}
 
@@ -472,8 +492,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		set({
 			document,
 			revision: get().revision + 1,
-			dirty: false,
-			lastSavedAt: new Date(),
+			...(adoptedUnsaved ? {} : { dirty: false, lastSavedAt: new Date() }),
 		});
 		return addedAsset ? (document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset) : null;
 	},

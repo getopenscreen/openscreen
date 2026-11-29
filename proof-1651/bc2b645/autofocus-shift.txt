@@ -1,0 +1,71 @@
+100 base dx=-0.00 dy=-0.00 head dx=-0.00 dy=-0.00
+105 base dx=-0.00 dy=-0.00 head dx=-0.00 dy=-0.00
+110 base dx=-0.00 dy=+0.00 head dx=-0.00 dy=+0.00
+115 base dx=-0.00 dy=+0.00 head dx=-0.00 dy=+0.00
+117 base dx=-0.00 dy=-0.00 head dx=-0.00 dy=-0.00
+118 base dx=+0.00 dy=+0.00 head dx=+0.00 dy=+0.00
+119 base dx=+0.00 dy=+0.00 head dx=+0.00 dy=+0.00
+120 base dx=-0.00 dy=+0.00 head dx=+0.00 dy=+0.00
+121 base dx=+0.00 dy=+0.00 head dx=+0.00 dy=+0.00
+122 base dx=+0.00 dy=+0.00 head dx=+0.00 dy=+0.00
+123 base dx=+0.00 dy=-0.00 head dx=-0.00 dy=-0.00
+124 base dx=-0.00 dy=+0.00 head dx=+0.00 dy=-0.00
+125 base dx=+0.16 dy=-0.00 head dx=+0.64 dy=-0.01
+126 base dx=+1.20 dy=-0.00 head dx=+2.57 dy=-0.02
+127 base dx=+3.07 dy=-0.00 head dx=+5.81 dy=-0.01
+128 base dx=+6.58 dy=-0.01 head dx=+10.91 dy=-0.02
+129 base dx=+8.87 dy=-0.03 head dx=+15.00 dy=-0.06
+130 base dx=+11.57 dy=-0.05 head dx=+18.82 dy=-0.06
+131 base dx=+13.97 dy=-0.01 head dx=+22.98 dy=-0.01
+132 base dx=+15.97 dy=-0.01 head dx=+26.15 dy=-0.00
+133 base dx=+17.83 dy=-0.01 head dx=+29.08 dy=-0.00
+134 base dx=+19.11 dy=+0.01 head dx=+31.82 dy=-0.02
+135 base dx=+20.57 dy=-0.01 head dx=+33.91 dy=-0.01
+136 base dx=+21.74 dy=-0.01 head dx=+35.77 dy=-0.02
+137 base dx=+22.61 dy=-0.01 head dx=+37.08 dy=+0.00
+138 base dx=+23.19 dy=+0.01 head dx=+38.34 dy=+0.01
+139 base dx=+23.96 dy=-0.00 head dx=+39.40 dy=+0.01
+140 base dx=+24.38 dy=+0.01 head dx=+40.19 dy=+0.00
+145 base dx=+25.94 dy=-0.00 head dx=+42.78 dy=-0.00
+150 base dx=+26.24 dy=-0.00 head dx=+43.37 dy=+0.00
+155 base dx=+25.95 dy=-0.00 head dx=+43.00 dy=-0.00
+160 base dx=+23.11 dy=-0.00 head dx=+40.18 dy=-0.00
+165 base dx=+17.80 dy=-0.00 head dx=+34.88 dy=-0.00
+170 base dx=+15.03 dy=+0.00 head dx=+32.08 dy=+0.00
+175 base dx=+14.23 dy=-0.00 head dx=+31.35 dy=-0.00
+180 base dx=-42.05 dy=-0.00 head dx=-29.01 dy=-0.00
+185 base dx=-51.73 dy=+0.00 head dx=-47.93 dy=+0.00
+190 base dx=-30.86 dy=+0.00 head dx=-29.81 dy=+0.00
+195 base dx=-80.09 dy=-0.00 head dx=-79.93 dy=+0.00
+200 base dx=-63.96 dy=+0.00 head dx=-63.91 dy=+0.00
+205 base dx=-53.12 dy=-0.00 head dx=-53.09 dy=-0.00
+210 base dx=-53.12 dy=-0.00 head dx=-53.09 dy=-0.00
+215 base dx=-53.12 dy=-0.00 head dx=-53.09 dy=-0.00
+220 base dx=-53.12 dy=-0.00 head dx=-53.09 dy=-0.00
+225 base dx=-53.12 dy=-0.00 head dx=-53.09 dy=-0.00
+230 base dx=-53.12 dy=-0.00 head dx=-53.09 dy=-0.00
+235 base dx=-53.12 dy=-0.00 head dx=-53.09 dy=-0.00
+240 base dx=-53.12 dy=-0.00 head dx=-53.09 dy=-0.00
+245 base dx=-53.12 dy=+0.00 head dx=-53.08 dy=+0.00
+250 base dx=-53.12 dy=-0.00 head dx=-53.09 dy=-0.00
+255 base dx=-44.07 dy=-0.00 head dx=-44.04 dy=+0.00
+260 base dx=+87.91 dy=-0.00 head dx=+87.94 dy=-0.00
+265 base dx=+203.22 dy=+0.00 head dx=+203.23 dy=+0.00
+270 base dx=+62.78 dy=-0.00 head dx=+62.79 dy=-0.00
+275 base dx=+49.90 dy=-0.00 head dx=+49.90 dy=-0.00
+280 base dx=+49.90 dy=-0.00 head dx=+49.90 dy=-0.00
+285 base dx=+49.90 dy=-0.00 head dx=+49.90 dy=-0.00
+290 base dx=+49.90 dy=-0.00 head dx=+49.90 dy=-0.00
+295 base dx=+49.90 dy=+0.00 head dx=+49.90 dy=+0.00
+300 base dx=+49.90 dy=-0.00 head dx=+49.90 dy=-0.00
+305 base dx=+49.90 dy=-0.00 head dx=+49.90 dy=-0.00
+310 base dx=+49.90 dy=+0.00 head dx=+49.90 dy=+0.00
+315 base dx=+49.90 dy=+0.00 head dx=+49.90 dy=+0.00
+320 base dx=+9.68 dy=+0.06 head dx=+9.69 dy=+0.06
+325 base dx=+0.30 dy=+0.03 head dx=+0.30 dy=+0.03
+330 base dx=+0.22 dy=+0.01 head dx=+0.22 dy=+0.01
+335 base dx=+0.06 dy=-0.00 head dx=+0.06 dy=-0.00
+340 base dx=+0.00 dy=+0.00 head dx=+0.00 dy=+0.00
+342 base dx=+0.00 dy=+0.00 head dx=+0.00 dy=+0.00
+343 base dx=+0.00 dy=+0.00 head dx=+0.00 dy=+0.00
+344 base dx=-0.00 dy=-0.00 head dx=-0.00 dy=-0.00

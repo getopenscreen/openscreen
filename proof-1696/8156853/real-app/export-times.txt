@@ -1,0 +1,7 @@
+base-1 state="done" wall=36.089241035s size=5947938
+head-1 state="done" wall=34.849339458s size=5947938
+base-2 state="done" wall=36.066161528s size=5947938
+head-2 state="done" wall=36.032791979s size=5947938
+base-3 state="done" wall=37.226739357s size=5947938
+head-3 state="done" wall=36.025380719s size=5947938
+real-done

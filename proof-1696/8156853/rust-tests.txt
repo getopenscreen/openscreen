@@ -1,0 +1,21 @@
+cargo.txt:test frame_inspection_stops_before_an_unrequested_unreadable_clip ... ok
+cargo.txt:test gif_export_cancelled_mid_render_publishes_nothing ... ok
+cargo.txt:test gif_export_spans_the_whole_timeline ... ok
+cargo.txt:test mp4_export_accepts_a_nonzero_first_video_timestamp ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_accepts_tail_clips_and_frame_inspection ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_bounds_tail_recovery_and_reports_the_correct_source ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_cancelled_mid_render_publishes_nothing ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_frame_count_follows_output_fps ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_holds_a_camera_that_ends_before_the_screen ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_holds_a_screen_but_rejects_a_camera_inside_a_multisecond_video_gap ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_keeps_the_last_frame_in_the_file ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_recovers_a_nearby_frame_before_a_sparse_clip_start ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_rejects_a_timeline_that_produces_no_frames ... (AMF unavailable, software encoder)
+cargo.txt:test mp4_export_rejects_an_unreadable_camera_without_publishing ... (AMF unavailable, software encoder)
+cargo.txt:test test_output_directory_is_removed_during_unwinding ... ok
+cargo.txt:test result: FAILED. 14 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.36s
+cargo2.txt:test a_cut_inside_a_still_stretch_holds_the_last_screen_update ... (AMF unavailable, software encoder)
+cargo2.txt:test frame_inspection_keeps_a_due_update_before_a_still_stretch ... ok
+cargo2.txt:test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s
+cargo-base.txt:test mp4_export_bounds_tail_recovery_and_reports_the_correct_source ... (AMF unavailable, software encoder)
+cargo-base.txt:test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.32s

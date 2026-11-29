@@ -1,0 +1,18 @@
+x=787 y=563 "0:11.5"
+saved out/base-1-preview.png 715 411
+"0:11.5"
+x=792 y=572 "0:11.5"
+saved out/head-1-preview.png 731 420
+"0:11.5"
+x=796 y=578 "0:11.5"
+saved out/base-2-preview.png 741 426
+"0:11.5"
+x=800 y=586 "0:11.5"
+saved out/head-2-preview.png 755 434
+"0:11.5"
+x=806 y=595 "0:11.5"
+saved out/base-3-preview.png 771 443
+"0:11.5"
+x=810 y=602 "0:11.5"
+saved out/head-3-preview.png 783 450
+"0:11.5"

@@ -1,0 +1,3 @@
+single: frames 564/564, differing 0
+cut: frames 345/345, differing 0
+heavy: frames 345/345, differing 0

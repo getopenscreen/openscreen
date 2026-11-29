@@ -913,27 +913,39 @@ fn serves(breaks: &[f32], (start, end): (f32, f32)) -> bool {
 /// The thread that smooths the tracks the scene will need (`SmoothedCursors::prebuild`), so the
 /// render thread does not. One job per track; a job a newer scene superseded is skipped, and
 /// what it built anyway is not taken: it may come from telemetry read before the file was read
-/// again.
+/// again. It also frees the tracks the render thread lets go: each is a whole recording, and
+/// freeing one there cost 1.6 ms an hour of recording at every edit.
 struct SmoothingWorker {
-    requests: std::sync::mpsc::Sender<(u64, SmoothedCursorKey, CursorTrack)>,
+    requests: std::sync::mpsc::Sender<SmoothingJob>,
     built: std::sync::mpsc::Receiver<(u64, SmoothedCursorKey, CursorTrack)>,
     generation: Arc<AtomicU64>,
 }
 
+enum SmoothingJob {
+    /// Smooth the raw track for `key`, unless a newer scene superseded the generation.
+    Build(u64, SmoothedCursorKey, CursorTrack),
+    Free(Vec<CursorTrack>),
+}
+
 impl SmoothingWorker {
     fn spawn() -> Option<SmoothingWorker> {
-        let (requests, jobs) = std::sync::mpsc::channel::<(u64, SmoothedCursorKey, CursorTrack)>();
+        let (requests, jobs) = std::sync::mpsc::channel::<SmoothingJob>();
         let (done, built) = std::sync::mpsc::channel();
         let generation = Arc::new(AtomicU64::new(0));
         let latest = generation.clone();
         std::thread::Builder::new()
             .name("cursor-smoothing".into())
             .spawn(move || {
-                for (generation, key, raw) in jobs {
+                for job in jobs {
+                    let SmoothingJob::Build(generation, key, raw) = job else { continue };
                     if generation != latest.load(Ordering::Relaxed) {
                         continue;
                     }
                     let track = raw.smoothed_with_breaks(key.smoothing, &key.breaks);
+                    // Superseded while it was built: freed here, not on the render thread.
+                    if generation != latest.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     if done.send((generation, key, track)).is_err() {
                         break;
                     }
@@ -978,10 +990,19 @@ impl SmoothedCursors {
     /// Keeps what the scene needs and the track on screen, nothing else.
     fn prune(&mut self) {
         let entries = std::mem::take(&mut self.entries);
-        self.entries = entries
+        let (kept, gone): (Vec<_>, Vec<_>) = entries
             .into_iter()
-            .filter(|(k, _)| self.is_wanted(k) || self.installed.as_ref() == Some(k))
-            .collect();
+            .partition(|(k, _)| self.is_wanted(k) || self.installed.as_ref() == Some(k));
+        self.entries = kept;
+        self.free(gone.into_iter().map(|(_, track)| track).collect());
+    }
+
+    /// Lets `tracks` go on the worker, where freeing a whole recording costs the render thread
+    /// nothing.
+    fn free(&self, tracks: Vec<CursorTrack>) {
+        if let (false, Some(worker)) = (tracks.is_empty(), &self.worker) {
+            let _ = worker.requests.send(SmoothingJob::Free(tracks));
+        }
     }
 
     /// Takes in what the worker built.
@@ -989,11 +1010,15 @@ impl SmoothedCursors {
         let Some(worker) = &self.worker else { return };
         let current = worker.generation.load(Ordering::Relaxed);
         let built: Vec<_> = worker.built.try_iter().collect();
+        let mut unused = Vec::new();
         for (generation, key, track) in built {
             if generation == current && self.is_wanted(&key) && self.find(&key).is_none() {
                 self.entries.push((key, track));
+            } else {
+                unused.push(track);
             }
         }
+        self.free(unused);
     }
 
     /// Asks the worker for every track the scene needs on `raw` that is not built yet. Cheap when
@@ -1012,7 +1037,7 @@ impl SmoothedCursors {
         for breaks in sets {
             let key = SmoothedCursorKey { track: track.to_string(), smoothing, breaks: breaks.clone() };
             if self.find(&key).is_none() {
-                let _ = worker.requests.send((generation, key, raw.clone()));
+                let _ = worker.requests.send(SmoothingJob::Build(generation, key, raw.clone()));
             }
         }
     }

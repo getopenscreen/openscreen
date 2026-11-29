@@ -31,8 +31,9 @@ fn smoothstep01(x: f32) -> f32 {
 #[derive(Clone)]
 pub struct CursorTrack {
     /// (t_secondes, cx, cy) normalisés dans le cadre screen, triés. Shared between clones, like
-    /// `follow_samples`: a smoothed track is the whole recording at 240 Hz, about 20 MB an hour,
-    /// and the preview hands the same one out at every cut it crosses.
+    /// every list here: a smoothed track is the whole recording at 240 Hz, about 10 MB a list an
+    /// hour, and the preview hands the same one out at every cut it crosses, and to its worker at
+    /// every edit (`SmoothedCursors`). A clone copies nothing.
     samples: std::sync::Arc<Vec<(f32, f32, f32)>>,
     /// Même piste après lissage exponentiel adaptatif — ce que le suivi auto du zoom doit
     /// consommer. `samples` reste la piste BRUTE : le rendu du curseur lui-même et le click
@@ -44,20 +45,20 @@ pub struct CursorTrack {
     /// exactly as it does without the restarts.
     camera_samples: std::sync::Arc<Vec<(f32, f32, f32)>>,
     /// instants de clic (secondes) dans la fenêtre.
-    clicks: Vec<f32>,
+    clicks: std::sync::Arc<Vec<f32>>,
     /// Position BRUTE de chaque clic (même ordre que `clicks`) : le pixel où l'utilisateur a
     /// réellement cliqué. `smoothed()` la garde telle quelle, alors que la piste lissée passe
     /// ailleurs à cet instant (cf. `pinned_at`).
-    click_points: Vec<(f32, f32)>,
+    click_points: std::sync::Arc<Vec<(f32, f32)>>,
     /// CHANGEMENTS de visibilité : `(instant, visible)`, triés. Comme `types`, c'est une
     /// fonction en escalier. Une piste ancienne sans champ `visible` reste visible.
-    visibility: Vec<(f32, bool)>,
+    visibility: std::sync::Arc<Vec<(f32, bool)>>,
     /// CHANGEMENTS d'état du curseur : (instant, `"arrow"` / `"text"` / `"pointer"` / …), triés.
     /// Une fonction en escalier, pas une valeur par échantillon : l'état tient sur des secondes
     /// entières alors que la position est échantillonnée toutes les 33 ms (~30 Hz, cf.
     /// `CURSOR_SAMPLE_INTERVAL_MS` côté Electron), donc n'enregistrer que les
     /// transitions garde cette liste minuscule et rend `type_at` trivial.
-    types: Vec<(f32, String)>,
+    types: std::sync::Arc<Vec<(f32, String)>>,
     /// Les vues du suivi à zone morte déjà rejouées, par `(t0, fin, échelle)` : une par région auto
     /// (`follow_in_view`). Partagé entre clones, qui ont les mêmes échantillons.
     view_cache:
@@ -175,10 +176,10 @@ impl CursorTrack {
             camera_samples: samples.clone(),
             samples,
             follow_samples,
-            clicks,
-            click_points,
-            visibility,
-            types,
+            clicks: std::sync::Arc::new(clicks),
+            click_points: std::sync::Arc::new(click_points),
+            visibility: std::sync::Arc::new(visibility),
+            types: std::sync::Arc::new(types),
             view_cache: Default::default(),
         }
     }
@@ -201,7 +202,9 @@ impl CursorTrack {
             camera_samples,
             follow_samples: flip(&self.follow_samples),
             clicks: self.clicks.clone(),
-            click_points: self.click_points.iter().map(|&(x, y)| (1.0 - x, 1.0 - y)).collect(),
+            click_points: std::sync::Arc::new(
+                self.click_points.iter().map(|&(x, y)| (1.0 - x, 1.0 - y)).collect(),
+            ),
             visibility: self.visibility.clone(),
             types: self.types.clone(),
             view_cache: Default::default(),
@@ -531,12 +534,7 @@ impl CursorTrack {
     /// bruts (le bounce est temporel, pas positionnel — ne doit pas suivre le lissage).
     pub fn smoothed(&self, factor: f32) -> CursorTrack {
         if self.samples.len() < 2 || factor <= 0.0 {
-            return CursorTrack::new_with_visibility(
-                self.samples.to_vec(),
-                self.clicks.clone(),
-                self.types.clone(),
-                self.visibility.clone(),
-            );
+            return self.clone();
         }
         const STEP_S: f32 = 1.0 / 240.0;
         let start = self.samples[0].0;
@@ -595,13 +593,11 @@ impl CursorTrack {
         // déplace la trajectoire, pas la chronologie de ce que faisait l'utilisateur. Les points
         // cliqués restent ceux de la piste brute.
         CursorTrack {
+            clicks: self.clicks.clone(),
             click_points: self.click_points.clone(),
-            ..CursorTrack::new_with_visibility(
-                samples,
-                self.clicks.clone(),
-                self.types.clone(),
-                self.visibility.clone(),
-            )
+            visibility: self.visibility.clone(),
+            types: self.types.clone(),
+            ..CursorTrack::new_with_visibility(samples, Vec::new(), Vec::new(), Vec::new())
         }
     }
 
@@ -1072,7 +1068,7 @@ mod tests {
         assert!(!track.visible_at(0.59));
         assert!(track.visible_at(0.6));
         assert_eq!(
-            track.clicks,
+            *track.clicks,
             vec![0.6],
             "le clic masqué ne doit pas animer le curseur"
         );

@@ -3117,6 +3117,10 @@ mod tests {
         // #1157: a voice clipped at the source, recorded through AAC (which puts its squared
         // crests back over full scale), raised by the loudness gain: the export read +0.5 dBTP.
         let mut recording = through_aac(&voice(8.0, 1.0, 2.0), "clipped-recording");
+        // Recorded 3 dB lower, so the gain the fixture needs does not hang on the encoder's
+        // build: Homebrew's ffmpeg 9.1 left it 0.95 dB from the target, 8.x over a decibel.
+        // Everything after the loudness gain is unchanged by this: it scales back out.
+        apply_gain_db(&mut recording, -3.0);
         let gain = loudness_gain_for(loudness_of(&recording));
         assert!(gain > 1.0, "the fixture needs raising, like #1157's +1.6 dB: {gain}");
         apply_gain_db(&mut recording, gain);

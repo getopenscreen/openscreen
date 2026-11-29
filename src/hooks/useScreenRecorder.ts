@@ -811,6 +811,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					if (discardRecordingId.current === activeRecordingId) {
 						discardRecordingId.current = null;
 					}
+					if (keepTakeTargetForRecordingId.current === activeRecordingId) {
+						keepTakeTargetForRecordingId.current = null;
+					}
 					setSaving(false);
 				}
 			})();
@@ -896,6 +899,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				);
 			if (discardRecordingId.current === activeNativeRecording.recordingId) {
 				discardRecordingId.current = null;
+			}
+			if (keepTakeTargetForRecordingId.current === activeNativeRecording.recordingId) {
+				keepTakeTargetForRecordingId.current = null;
 			}
 			setSaving(false);
 		}
@@ -1020,6 +1026,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				}
 				if (discardRecordingId.current === activeNativeRecording.recordingId) {
 					discardRecordingId.current = null;
+				}
+				if (keepTakeTargetForRecordingId.current === activeNativeRecording.recordingId) {
+					keepTakeTargetForRecordingId.current = null;
 				}
 				setSaving(false);
 			}
@@ -1150,6 +1159,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				}
 				if (discardRecordingId.current === activeNativeRecording.recordingId) {
 					discardRecordingId.current = null;
+				}
+				if (keepTakeTargetForRecordingId.current === activeNativeRecording.recordingId) {
+					keepTakeTargetForRecordingId.current = null;
 				}
 				setSaving(false);
 			}

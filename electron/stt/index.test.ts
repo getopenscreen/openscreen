@@ -69,6 +69,7 @@ describe("SttManager", () => {
 			segments: [{ text: "hello", startSec: 0, endSec: 0.5 }],
 			wordSegments: [{ word: "hello", startSec: 0, endSec: 0.5 }],
 			detectedLanguage: "en",
+			languageProbability: 0.95,
 			backend: "whispercpp-cpu",
 		});
 		_resetSttManagerForTests();
@@ -359,6 +360,29 @@ describe("SttManager", () => {
 		expect(languages.slice(0, 2)).toEqual([undefined, undefined]);
 		expect(languages.slice(2).every((l) => l === "en")).toBe(true);
 		expect(result.detectedLanguage).toBe("en");
+	});
+
+	it("does not pin on a detection that reports no probability", async () => {
+		fakeWhisperServer.transcribe
+			.mockResolvedValueOnce({
+				segments: [{ text: "annyeong", startSec: 0, endSec: 0.5 }],
+				wordSegments: [{ word: "annyeong", startSec: 0, endSec: 0.5 }],
+				detectedLanguage: "ko",
+				backend: "whispercpp-cpu",
+			})
+			.mockResolvedValue({
+				segments: [{ text: "hello", startSec: 0, endSec: 0.5 }],
+				wordSegments: [{ word: "hello", startSec: 0, endSec: 0.5 }],
+				detectedLanguage: "en",
+				languageProbability: 0.95,
+				backend: "whispercpp-cpu",
+			});
+		const mgr = new SttManager();
+		await mgr.init({ modelsBaseDir: "/tmp/fake-stt-models" });
+		await mgr.transcribe({ samples: new Float32Array(300 * 16000) });
+		const languages = fakeWhisperServer.transcribe.mock.calls.map(([req]) => req.language);
+		expect(languages.slice(0, 2)).toEqual([undefined, undefined]);
+		expect(languages.slice(2).every((l) => l === "en")).toBe(true);
 	});
 
 	it("hands the names and terms to every chunk, not only the first", async () => {

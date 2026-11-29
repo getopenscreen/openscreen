@@ -463,9 +463,10 @@ export class SttManager {
 				// Pin only on a confident detection (issue #1664): a chunk of room
 				// noise the VAD let through resolves to an arbitrary language, and
 				// pinning on it wrote the whole take in Korean. Until a chunk is sure,
-				// each one detects on its own. A helper that reports no probability
-				// predates the field: pin as before.
-				const confident = (result.languageProbability ?? 1) >= LANGUAGE_PIN_MIN_PROBABILITY;
+				// each one detects on its own. No probability means the helper could not
+				// measure it (its own detection failed and whisper_full detected
+				// alone): not confident.
+				const confident = (result.languageProbability ?? 0) >= LANGUAGE_PIN_MIN_PROBABILITY;
 				if (confident || !detectedLanguage) detectedLanguage = resolved;
 				if (confident) language = resolved;
 			} else if (resolved && !detectedLanguage) {

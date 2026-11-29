@@ -425,6 +425,9 @@ export type ImportPendingRecordingDeps = {
 	 * The project this take was armed for could not be opened, so the take became a
 	 * project of its own.
 	 *
+	 * Called only once the take is on that project: the caller's message says the take
+	 * was saved, so it must not run before the save that makes it true.
+	 *
 	 * A callback rather than a string for the same reason `appendTakeClip` is one: this
 	 * module has no hook access, and the message is user-facing, so the caller says it in
 	 * the user's language instead of this file carrying English into 17 locales.
@@ -499,10 +502,7 @@ export async function importPendingRecording(
 			const alreadyOpen = store().projectId === targetProjectId && store().document != null;
 			if (!alreadyOpen) await store().loadProject(targetProjectId);
 			joinsOpenProject = store().projectId === targetProjectId && store().document != null;
-			if (!joinsOpenProject) {
-				targetLost = true;
-				deps.onTargetUnavailable?.();
-			}
+			if (!joinsOpenProject) targetLost = true;
 		}
 		if (targetLost || !store().projectId) {
 			await store().createProject(`Recording ${new Date().toLocaleString()}`);
@@ -530,6 +530,11 @@ export async function importPendingRecording(
 				})}`
 			: screenPath.split(/[\\/]/).pop() || "Recording";
 		const added = await store().addAsset(screenPath, label);
+		// "The take was saved to a new project" is only true once that project exists AND
+		// holds the take, so the warning waits until here: a `createProject` or `addAsset`
+		// that failed is reported by this function's own catch, and saying it earlier
+		// would tell the user the take was safe when nothing was saved.
+		if (added && targetLost) deps.onTargetUnavailable?.();
 		// Mark before the video element can fire `loadedmetadata`. The asset path is
 		// already on the document; waiting until the 60s seed finished let the first
 		// metadata pass consume nothing and the second never arrive.

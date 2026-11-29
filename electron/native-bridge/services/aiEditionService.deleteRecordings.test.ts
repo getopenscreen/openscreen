@@ -174,6 +174,26 @@ describe("AiEditionService — deleting a project's recordings", () => {
 			await expect(fs.access(video)).resolves.toBeUndefined();
 		});
 
+		it("keeps a take of a project the editor opened while the delete ran", async () => {
+			const other = path.join(recordingsDir, "recording-43.mp4");
+			await fs.writeFile(other, "other");
+			// The editor opens the project using recording-42 once the first take is gone.
+			trashItem.mockImplementationOnce(async (filePath: string) => {
+				await fs.rm(filePath);
+				documents.markOpenInEditor(projectId);
+			});
+
+			const result = await service().deleteRecordings(
+				[path.join(recordingsDir, "recording-43"), path.join(recordingsDir, "recording-42")],
+				"trash",
+			);
+
+			expect(result).toMatchObject({ success: false, trashFailed: false });
+			await expect(fs.access(other)).rejects.toThrow();
+			await expect(fs.access(video)).resolves.toBeUndefined();
+			await expect(fs.access(cursor)).resolves.toBeUndefined();
+		});
+
 		it("deletes nothing when the open document does not parse", async () => {
 			await expect(
 				service().deleteRecordings([path.join(recordingsDir, "recording-42")], "permanent", {

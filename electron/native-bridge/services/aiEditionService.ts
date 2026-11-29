@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import { documentSchema } from "../../../src/lib/ai-edition/schema";
 import type {
 	AiEditionAssetResult,
@@ -41,6 +42,7 @@ import {
 	findProjectRecordings,
 	listRecordings,
 	openProjectRecordingKeys,
+	type RecordingSet,
 	removeRecordingSets,
 	resolveRecordingIds,
 } from "../../ai-edition/project-recordings";
@@ -235,19 +237,27 @@ export class AiEditionService {
 		const recordings = this.options.recordings;
 		if (!recordings) return { success: false, error: "No recordings folder" };
 		let sets: Awaited<ReturnType<typeof resolveRecordingIds>> = [];
+		let refused = false;
 		try {
 			const open = openDocument == null ? null : documentSchema.parse(openDocument);
-			const locked = openProjectRecordingKeys(
+			const locked = await openProjectRecordingKeys(
 				open,
 				(await this.options.documents.readAllProjectsReport()).documents,
 				recordings.dirs(),
 			);
 			sets = await resolveRecordingIds(ids, recordings.dirs(), locked);
-			await removeRecordingSets(sets, disposal, recordings.trashItem);
+			for (const set of sets) {
+				// The editor may have opened another project since the request started: its takes
+				// stay, so the check runs again right before each removal.
+				refused = true;
+				await this.refuseIfNowOpen(set, open?.project.id ?? null, recordings.dirs());
+				refused = false;
+				await removeRecordingSets([set], disposal, recordings.trashItem);
+			}
 		} catch (error) {
 			return {
 				success: false,
-				trashFailed: disposal === "trash" && sets.length > 0,
+				trashFailed: disposal === "trash" && sets.length > 0 && !refused,
 				error: error instanceof Error ? error.message : String(error),
 			};
 		} finally {
@@ -261,6 +271,20 @@ export class AiEditionService {
 			);
 		}
 		return { success: true };
+	}
+
+	/** Throws when the project open in the editor now, if not `startedWith`, uses `set`. */
+	private async refuseIfNowOpen(
+		set: RecordingSet,
+		startedWith: string | null,
+		dirs: string[],
+	): Promise<void> {
+		const openId = await this.options.documents.projectOpenInEditor();
+		if (openId === null || openId === startedWith) return;
+		// A project the editor holds but that cannot be read may use any take: refuse.
+		const now = await this.options.documents.getProject(openId);
+		const locked = await openProjectRecordingKeys(now, [], dirs);
+		await resolveRecordingIds([path.join(set.dir, set.stem)], dirs, locked);
 	}
 
 	async deleteProject(

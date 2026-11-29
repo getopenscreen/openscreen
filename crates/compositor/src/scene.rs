@@ -1000,6 +1000,22 @@ pub struct Scene {
     pub output: SceneOutput,
 }
 
+/// What `Scene::cursor_breaks` returns: the break sets a cursor track needs, one smoothed
+/// track each, which of them the clip reads, and the source window of the clip's chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CursorBreaks {
+    pub sets: Vec<Vec<f32>>,
+    pub active: usize,
+    pub window: (f32, f32),
+}
+
+impl CursorBreaks {
+    /// The breaks the clip's track is smoothed with.
+    pub fn active_set(&self) -> &[f32] {
+        &self.sets[self.active]
+    }
+}
+
 impl Scene {
     /// Whether clip `index` goes on exactly where the clip before it stopped, on the same file:
     /// a split with nothing removed between the two.
@@ -1035,6 +1051,72 @@ impl Scene {
     pub fn cursor_break_for_clip(&self, clip_index: usize) -> Option<f32> {
         let start = self.cursor_chain_start(clip_index)?;
         Some(self.clips[start].source_start_sec as f32)
+    }
+
+    /// Every chain of the timeline (`cursor_chain_start`) as its first clip and the source window
+    /// it plays, in timeline order.
+    fn cursor_chains(&self) -> Vec<(usize, f64, f64)> {
+        let mut chains: Vec<(usize, f64, f64)> = Vec::new();
+        for (index, clip) in self.clips.iter().enumerate() {
+            match chains.last_mut() {
+                Some(chain) if self.continues_previous_clip(index) => chain.2 = clip.source_end_sec,
+                _ => chains.push((index, clip.source_start_sec, clip.source_end_sec)),
+            }
+        }
+        chains
+    }
+
+    /// Whether clips `a` and `b` read one cursor track: the same file, turned the same way.
+    fn same_cursor_track(&self, a: usize, b: usize) -> bool {
+        let turned = |i: usize| self.rotation_by_clip.get(i) == Some(&180);
+        self.clips[a].screen_path.eq_ignore_ascii_case(&self.clips[b].screen_path)
+            && turned(a) == turned(b)
+    }
+
+    /// The smoothed cursor tracks the chains on clip `clip_index`'s track need, and the one it
+    /// reads. A track restarts its spring at every break it is given, so one track serves every
+    /// chain whose window holds no other chain's start: in a timeline of plain trims and cuts,
+    /// one track for the whole file, and crossing a cut changes no track. Only chains that
+    /// overlap, the same footage played twice, need a track of their own. Preview and export
+    /// both read this, so they smooth with the same breaks.
+    pub fn cursor_breaks(&self, clip_index: usize) -> Option<CursorBreaks> {
+        const EPS: f64 = 1e-3;
+        self.clips.get(clip_index)?;
+        let chains = self.cursor_chains();
+        let mine = chains.iter().rposition(|chain| chain.0 <= clip_index)?;
+        let inside = |t: f64, (start, end): (f64, f64)| t > start + EPS && t < end - EPS;
+        let mut groups: Vec<Vec<(f64, f64)>> = Vec::new();
+        let mut active = 0;
+        for (k, &(first, start, end)) in chains.iter().enumerate() {
+            if !self.same_cursor_track(first, chains[mine].0) {
+                continue;
+            }
+            let fits = |group: &Vec<(f64, f64)>| {
+                group.iter().all(|&other| !inside(other.0, (start, end)) && !inside(start, other))
+            };
+            let group = match groups.iter().position(fits) {
+                Some(group) => group,
+                None => {
+                    groups.push(Vec::new());
+                    groups.len() - 1
+                }
+            };
+            groups[group].push((start, end));
+            if k == mine {
+                active = group;
+            }
+        }
+        let sets = groups
+            .iter()
+            .map(|group| {
+                let mut breaks: Vec<f32> = group.iter().map(|&(start, _)| start as f32).collect();
+                breaks.sort_by(f32::total_cmp);
+                breaks.dedup();
+                breaks
+            })
+            .collect();
+        let (_, start, end) = chains[mine];
+        Some(CursorBreaks { sets, active, window: (start as f32, end as f32) })
     }
 
     pub fn layout_at(&self, t: f32) -> Option<SampledLayout<'_>> {
@@ -1545,5 +1627,34 @@ mod cursor_break_tests {
         assert_eq!(scene.cursor_chain_start(2), Some(1));
         assert_eq!(scene.cursor_break_for_clip(1), Some(2.0));
         assert_eq!(scene.cursor_break_for_clip(2), Some(2.0), "the chain's restart, not none");
+    }
+
+    #[test]
+    fn cuts_that_do_not_overlap_share_one_track() {
+        // Two trims on one file and another file between: one track per file, so crossing a
+        // cut never asks for another one.
+        let scene = scene_with_clips(&[
+            ("a.mp4", 0.0, 2.0),
+            ("a.mp4", 3.0, 5.0),
+            ("b.mp4", 0.0, 1.0),
+            ("a.mp4", 7.0, 9.0),
+        ]);
+        let first = scene.cursor_breaks(0).unwrap();
+        assert_eq!(first.sets, vec![vec![0.0, 3.0, 7.0]]);
+        assert_eq!(first.window, (0.0, 2.0));
+        assert_eq!(scene.cursor_breaks(3).unwrap().active_set(), first.active_set());
+        assert_eq!(scene.cursor_breaks(2).unwrap().sets, vec![vec![0.0]], "b's own track");
+    }
+
+    #[test]
+    fn footage_played_twice_gets_a_track_of_its_own() {
+        // B = [2, 4] plays inside A = [0, 6]: its restart at 2 must not reach A.
+        let scene = scene_with_clips(&[("a.mp4", 0.0, 6.0), ("a.mp4", 2.0, 4.0), ("a.mp4", 8.0, 9.0)]);
+        let a = scene.cursor_breaks(0).unwrap();
+        let b = scene.cursor_breaks(1).unwrap();
+        assert_eq!(a.sets, vec![vec![0.0, 8.0], vec![2.0]]);
+        assert_eq!((a.active_set(), b.active_set()), (&[0.0, 8.0][..], &[2.0][..]));
+        assert_eq!(scene.cursor_breaks(2).unwrap().active_set(), &[0.0, 8.0][..]);
+        assert_eq!(scene.cursor_breaks(3), None, "no such clip");
     }
 }

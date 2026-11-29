@@ -509,15 +509,17 @@ unsafe fn walk_timeline(
 
         if cursor_enabled {
             // Keyed by file AND turn: the same file turned is another track. The raw file is read
-            // once; the smoothed track is also keyed by where this clip's spring restarts
-            // (`Scene::cursor_break_for_clip`, as in preview), so one clip's start never resets
-            // the cursor inside another clip on the same file.
+            // once; the smoothed track is also keyed by where its spring restarts
+            // (`Scene::cursor_breaks`, as in preview): one track for every chain of the file
+            // unless two of them overlap, so one clip's start never resets the cursor inside
+            // another clip on the same file.
             let raw_key = cursor_key(&clip.screen, turned);
-            let clip_break = scene.as_ref().and_then(|s| s.cursor_break_for_clip(clip_index));
-            let key = match clip_break {
-                Some(at) => format!("{raw_key}#{}", at.to_bits()),
-                None => raw_key.clone(),
-            };
+            let breaks: Vec<f32> = scene
+                .as_ref()
+                .and_then(|s| s.cursor_breaks(clip_index))
+                .map(|b| b.active_set().to_vec())
+                .unwrap_or_default();
+            let key = breaks.iter().fold(raw_key.clone(), |key, at| format!("{key}#{}", at.to_bits()));
             if !cursor_tracks.contains_key(&key) {
                 if !raw_cursor_tracks.contains_key(&raw_key) {
                     let path = format!("{}.cursor.json", clip.screen);
@@ -527,11 +529,10 @@ unsafe fn walk_timeline(
                     raw_cursor_tracks.insert(raw_key.clone(), raw);
                 }
                 if let Some(Some(raw)) = raw_cursor_tracks.get(&raw_key) {
-                    let breaks: Vec<f32> = clip_break.into_iter().collect();
                     // One smoothed track at a time: each spans the whole recording (two 240 Hz
-                    // lists, about 20 MB per hour), and a timeline with many cuts would keep one
-                    // per cut until the export ends. Only the playing clip's is read; the raw
-                    // telemetry stays cached, so coming back to a chain costs one spring pass.
+                    // lists, about 20 MB per hour). Only the playing clip's is read; the raw
+                    // telemetry stays cached, so coming back to another track costs one spring
+                    // pass.
                     cursor_tracks.clear();
                     cursor_tracks.insert(key.clone(), raw.smoothed_with_breaks(cursor_smoothing, &breaks));
                 }

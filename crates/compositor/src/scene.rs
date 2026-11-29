@@ -1080,7 +1080,9 @@ impl Scene {
     /// overlap, the same footage played twice, need a track of their own. Preview and export
     /// both read this, so they smooth with the same breaks.
     pub fn cursor_breaks(&self, clip_index: usize) -> Option<CursorBreaks> {
-        const EPS: f64 = 1e-3;
+        // The smoother's own tolerance (`serves` in live.rs): a chain that ends even half a
+        // millisecond after another chain's start must not share its restart.
+        const EPS: f64 = 1e-6;
         self.clips.get(clip_index)?;
         let chains = self.cursor_chains();
         let mine = chains.iter().rposition(|chain| chain.0 <= clip_index)?;
@@ -1644,6 +1646,16 @@ mod cursor_break_tests {
         assert_eq!(first.window, (0.0, 2.0));
         assert_eq!(scene.cursor_breaks(3).unwrap().active_set(), first.active_set());
         assert_eq!(scene.cursor_breaks(2).unwrap().sets, vec![vec![0.0]], "b's own track");
+    }
+
+    #[test]
+    fn a_chain_that_ends_just_after_another_starts_does_not_share_its_restart() {
+        // [0, 2.0005) still plays at 2, where the chain [2, 4) restarts.
+        let scene = scene_with_clips(&[("a.mp4", 0.0, 2.0005), ("b.mp4", 0.0, 1.0), ("a.mp4", 2.0, 4.0)]);
+        assert_eq!(scene.cursor_breaks(0).unwrap().active_set(), &[0.0][..]);
+        assert_eq!(scene.cursor_breaks(2).unwrap().active_set(), &[2.0][..]);
+        let touching = scene_with_clips(&[("a.mp4", 0.0, 2.0), ("b.mp4", 0.0, 1.0), ("a.mp4", 2.0, 4.0)]);
+        assert_eq!(touching.cursor_breaks(0).unwrap().sets, vec![vec![0.0, 2.0]], "disjoint windows share");
     }
 
     #[test]

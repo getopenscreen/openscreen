@@ -408,7 +408,9 @@ unsafe fn walk_timeline(
     // le dessin (`cursor_alpha`), la parallaxe, l'impact du clic et l'orbite en focus auto.
     let cursor_enabled = scene.is_some();
     let cursor_smoothing = scene.as_ref().map(|s| s.cursor.smoothing).unwrap_or(0.0);
-    let mut cursor_tracks: HashMap<String, CursorTrack> = HashMap::new();
+    // One smoothed track per file and turn (`raw_key`), with the key of the breaks it was built
+    // for: as many as base kept, so alternating between files never smooths one twice.
+    let mut cursor_tracks: HashMap<String, (String, CursorTrack)> = HashMap::new();
     // `None`: the file has no readable telemetry, so it is not read again for the next clip.
     let mut raw_cursor_tracks: HashMap<String, Option<CursorTrack>> = HashMap::new();
     let mut cursor_active_path: Option<String> = None;
@@ -579,7 +581,7 @@ unsafe fn walk_timeline(
                 .map(|b| b.active_set().to_vec())
                 .unwrap_or_default();
             let key = breaks.iter().fold(raw_key.clone(), |key, at| format!("{key}#{}", at.to_bits()));
-            if !cursor_tracks.contains_key(&key) {
+            if cursor_tracks.get(&raw_key).is_none_or(|(built, _)| *built != key) {
                 if !raw_cursor_tracks.contains_key(&raw_key) {
                     let path = format!("{}.cursor.json", clip.screen);
                     let raw = CursorTrack::load(&path, 0.0, 24.0 * 3600.0)
@@ -588,18 +590,18 @@ unsafe fn walk_timeline(
                     raw_cursor_tracks.insert(raw_key.clone(), raw);
                 }
                 if let Some(Some(raw)) = raw_cursor_tracks.get(&raw_key) {
-                    // One smoothed track at a time: each spans the whole recording (two 240 Hz
-                    // lists, about 20 MB per hour). Only the playing clip's is read; the raw
-                    // telemetry stays cached, so coming back to another track costs one spring
-                    // pass.
-                    cursor_tracks.clear();
-                    cursor_tracks.insert(key.clone(), raw.smoothed_with_breaks(cursor_smoothing, &breaks));
+                    // One smoothed track per file: each spans the whole recording (240 Hz lists,
+                    // about 10 MB each per hour). Footage played twice on one file needs another
+                    // break set; coming back to the first then costs one spring pass, the raw
+                    // telemetry staying cached.
+                    let track = raw.smoothed_with_breaks(cursor_smoothing, &breaks);
+                    cursor_tracks.insert(raw_key.clone(), (key.clone(), track));
                 }
                 // absente/illisible → pas d'entrée : ce clip s'exporte sans curseur (visible,
                 // pas masqué en un curseur fantôme d'un autre clip).
             }
             if cursor_active_path.as_deref() != Some(key.as_str()) {
-                if let Some(track) = cursor_tracks.get(&key) {
+                if let Some((_, track)) = cursor_tracks.get(&raw_key).filter(|(built, _)| *built == key) {
                     comp.set_cursor(track.clone());
                     cursor_active_path = Some(key);
                 } else {

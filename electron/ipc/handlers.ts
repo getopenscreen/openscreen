@@ -2682,6 +2682,12 @@ export function registerIpcHandlers(
 	});
 
 	ipcMain.handle("switch-to-editor", () => {
+		// Opening Studio while the HUD waits on a countdown or a source picker tears the
+		// HUD down before any take exists, and no outcome follows to retire the project an
+		// editor-started take was armed for — the next HUD take would append itself to it.
+		// A take that just ended is not this case: it publishes its session before it
+		// switches, and that session's target is the one the import consumes.
+		if (!appRecording && !currentRecordingSession) pendingTakeTargetProjectId = null;
 		// createEditorWindow already closes the current mainWindow (the HUD) before
 		// opening the editor. Closing it here too double-closes, leaving ghost
 		// transparent windows and compounding the HUD shadow each cycle.

@@ -6,6 +6,7 @@ import { DocumentService } from "./document-service";
 import {
 	findProjectRecordings,
 	listRecordings,
+	openProjectRecordingKeys,
 	removeRecordingSets,
 	resolveRecordingIds,
 } from "./project-recordings";
@@ -22,7 +23,10 @@ describe("project recordings", () => {
 	let documents: DocumentService;
 
 	beforeEach(async () => {
-		root = await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-project-recordings-"));
+		// Real path: takes are keyed by where they really are, and the temp folder may be a link.
+		root = await fs.realpath(
+			await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-project-recordings-")),
+		);
 		recordingsDir = path.join(root, "recordings");
 		elsewhere = path.join(root, "Desktop");
 		await fs.mkdir(recordingsDir);
@@ -216,6 +220,28 @@ describe("project recordings", () => {
 			]);
 
 			expect(takes[0].inOpenProject).toBe(false);
+		});
+
+		it("treats a folder's alias as the folder, so the open project's take stays locked", async () => {
+			const alias = path.join(root, "alias");
+			// A junction on Windows needs no privilege; elsewhere the type is ignored.
+			await fs.symlink(recordingsDir, alias, "junction");
+			await touch(path.join(recordingsDir, "recording-3.mp4"));
+			// The project names the take through the alias.
+			const id = await projectWith("Open", path.join(alias, "recording-3.mp4"));
+			const open = await documents.getProject(id);
+			const dirs = [recordingsDir, alias];
+
+			const { takes } = await listRecordings(await documents.readAllProjectsReport(), dirs, open);
+			expect(takes).toHaveLength(1);
+			expect(takes[0]).toMatchObject({ usedBy: ["Open"], inOpenProject: true });
+
+			const locked = await openProjectRecordingKeys(open, [], dirs);
+			for (const named of [recordingsDir, alias]) {
+				await expect(
+					resolveRecordingIds([path.join(named, "recording-3")], dirs, locked),
+				).rejects.toThrow(/open project/);
+			}
 		});
 
 		it("skips a recordings folder that is gone", async () => {

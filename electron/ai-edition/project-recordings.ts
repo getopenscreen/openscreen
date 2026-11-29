@@ -40,18 +40,51 @@ function sameDir(a: string, b: string): boolean {
 	return path.relative(path.resolve(a), path.resolve(b)) === "";
 }
 
-function recordingKey(filePath: string, recordingsDirs: readonly string[]): string | null {
-	const dir = path.dirname(path.resolve(filePath));
-	const managedDir = recordingsDirs.find((candidate) => sameDir(candidate, dir));
-	if (!managedDir) return null;
-	const stem = RECORDING_STEM.exec(path.basename(filePath))?.[0];
-	return stem ? path.join(path.resolve(managedDir), stem) : null;
+/**
+ * The recordings folders with their physical location. A symlink or another alias of a folder
+ * names the same takes, so a take is keyed by where it really is: its real folder joined with
+ * its stem. `dir` is the folder as configured, which the listing shows.
+ */
+interface ManagedDirs {
+	dirs: { dir: string; real: string }[];
+	realDir: (dir: string) => Promise<string>;
 }
 
-function documentRecordingKeys(doc: AxcutDocument, recordingsDirs: readonly string[]): Set<string> {
+async function managedDirs(recordingsDirs: readonly string[]): Promise<ManagedDirs> {
+	const cache = new Map<string, Promise<string>>();
+	const realDir = (dir: string): Promise<string> => {
+		const resolved = path.resolve(dir);
+		let real = cache.get(resolved);
+		if (!real) {
+			// A folder that is gone has no other name to resolve to.
+			real = fs.realpath(resolved).catch(() => resolved);
+			cache.set(resolved, real);
+		}
+		return real;
+	};
+	const dirs: ManagedDirs["dirs"] = [];
+	for (const dir of recordingsDirs) {
+		const real = await realDir(dir);
+		if (!dirs.some((seen) => sameDir(seen.real, real))) dirs.push({ dir: path.resolve(dir), real });
+	}
+	return { dirs, realDir };
+}
+
+async function recordingKey(filePath: string, managed: ManagedDirs): Promise<string | null> {
+	const real = await managed.realDir(path.dirname(path.resolve(filePath)));
+	const managedDir = managed.dirs.find((candidate) => sameDir(candidate.real, real));
+	if (!managedDir) return null;
+	const stem = RECORDING_STEM.exec(path.basename(filePath))?.[0];
+	return stem ? path.join(managedDir.real, stem) : null;
+}
+
+async function documentRecordingKeys(
+	doc: AxcutDocument,
+	managed: ManagedDirs,
+): Promise<Set<string>> {
 	const keys = new Set<string>();
 	for (const mediaPath of documentMediaPaths(doc)) {
-		const key = recordingKey(mediaPath, recordingsDirs);
+		const key = await recordingKey(mediaPath, managed);
 		if (key) keys.add(key);
 	}
 	return keys;
@@ -106,14 +139,15 @@ export async function findProjectRecordings(
 	const target = documents.find((doc) => doc.project.id === projectId);
 	if (!target) return { owned: [], keptFor: [], unreadable: 0 };
 
-	const keys = documentRecordingKeys(target, recordingsDirs);
+	const managed = await managedDirs(recordingsDirs);
+	const keys = await documentRecordingKeys(target, managed);
 	if (keys.size > 0 && projects.unreadable.length > 0) {
 		return { owned: [], keptFor: [], unreadable: projects.unreadable.length };
 	}
 	const keptFor = new Set<string>();
 	for (const doc of documents) {
 		if (doc.project.id === projectId) continue;
-		const otherKeys = documentRecordingKeys(doc, recordingsDirs);
+		const otherKeys = await documentRecordingKeys(doc, managed);
 		for (const key of keys) {
 			if (otherKeys.has(key)) {
 				keys.delete(key);
@@ -124,7 +158,7 @@ export async function findProjectRecordings(
 
 	const owned: RecordingSet[] = [];
 	for (const key of keys) {
-		const set = await readRecordingSet(key);
+		const set = await readRecordingSet(configuredPath(key, managed));
 		if (set) owned.push(set);
 	}
 	return { owned, keptFor: [...keptFor], unreadable: 0 };
@@ -160,16 +194,24 @@ export interface RecordingTake extends RecordingSet {
  * The takes the project open in the editor uses, saved or not: its unsaved edits may have
  * added one, and its saved file may still name one that the edits removed.
  */
-export function openProjectRecordingKeys(
+export async function openProjectRecordingKeys(
 	openDocument: AxcutDocument | null,
 	documents: readonly AxcutDocument[],
 	recordingsDirs: readonly string[],
-): Set<string> {
+): Promise<Set<string>> {
+	return openKeys(openDocument, documents, await managedDirs(recordingsDirs));
+}
+
+async function openKeys(
+	openDocument: AxcutDocument | null,
+	documents: readonly AxcutDocument[],
+	managed: ManagedDirs,
+): Promise<Set<string>> {
 	if (!openDocument) return new Set();
-	const keys = documentRecordingKeys(openDocument, recordingsDirs);
+	const keys = await documentRecordingKeys(openDocument, managed);
 	const saved = documents.find((doc) => doc.project.id === openDocument.project.id);
 	if (saved) {
-		for (const key of documentRecordingKeys(saved, recordingsDirs)) keys.add(key);
+		for (const key of await documentRecordingKeys(saved, managed)) keys.add(key);
 	}
 	return keys;
 }
@@ -180,12 +222,10 @@ export interface RecordingsListing {
 	unreadable: number;
 }
 
-function uniqueDirs(recordingsDirs: readonly string[]): string[] {
-	const dirs: string[] = [];
-	for (const dir of recordingsDirs) {
-		if (!dirs.some((seen) => sameDir(seen, dir))) dirs.push(path.resolve(dir));
-	}
-	return dirs;
+/** A key's take under the folder as configured: what the listing shows and a delete names. */
+function configuredPath(key: string, managed: ManagedDirs): string {
+	const managedDir = managed.dirs.find((candidate) => sameDir(candidate.real, path.dirname(key)));
+	return managedDir ? path.join(managedDir.dir, path.basename(key)) : key;
 }
 
 /** Every take in OpenScreen's recordings folders, newest first. */
@@ -194,16 +234,17 @@ export async function listRecordings(
 	recordingsDirs: readonly string[],
 	openDocument: AxcutDocument | null = null,
 ): Promise<RecordingsListing> {
-	const locked = openProjectRecordingKeys(openDocument, projects.documents, recordingsDirs);
+	const managed = await managedDirs(recordingsDirs);
+	const locked = await openKeys(openDocument, projects.documents, managed);
 	const usedBy = new Map<string, string[]>();
 	for (const doc of projects.documents) {
-		for (const key of documentRecordingKeys(doc, recordingsDirs)) {
+		for (const key of await documentRecordingKeys(doc, managed)) {
 			usedBy.set(key, [...(usedBy.get(key) ?? []), doc.project.title]);
 		}
 	}
 
 	const takes: RecordingTake[] = [];
-	for (const dir of uniqueDirs(recordingsDirs)) {
+	for (const { dir, real } of managed.dirs) {
 		let names: string[];
 		try {
 			names = await fs.readdir(dir);
@@ -218,7 +259,8 @@ export async function listRecordings(
 			const set = await collectRecordingSet(dir, stem, names);
 			if (!set) continue;
 			const id = path.join(dir, stem);
-			takes.push({ ...set, id, usedBy: usedBy.get(id) ?? [], inOpenProject: locked.has(id) });
+			const key = path.join(real, stem);
+			takes.push({ ...set, id, usedBy: usedBy.get(key) ?? [], inOpenProject: locked.has(key) });
 		}
 	}
 	takes.sort((a, b) => b.recordedAt - a.recordedAt);
@@ -235,14 +277,15 @@ export async function resolveRecordingIds(
 	recordingsDirs: readonly string[],
 	locked: ReadonlySet<string> = new Set(),
 ): Promise<RecordingSet[]> {
+	const managed = await managedDirs(recordingsDirs);
 	const sets: RecordingSet[] = [];
 	for (const id of ids) {
 		const stem = path.basename(id);
 		if (RECORDING_STEM.exec(stem)?.[0] !== stem) throw new Error(`Not a recording: ${id}`);
-		const key = recordingKey(id, recordingsDirs);
+		const key = await recordingKey(id, managed);
 		if (key === null) throw new Error(`Not a recording: ${id}`);
 		if (locked.has(key)) throw new Error(`Used by the open project: ${id}`);
-		const set = await readRecordingSet(path.resolve(id));
+		const set = await readRecordingSet(configuredPath(key, managed));
 		if (set) sets.push(set);
 	}
 	return sets;

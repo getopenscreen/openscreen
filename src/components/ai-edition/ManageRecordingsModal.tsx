@@ -1,6 +1,6 @@
 import { FolderSearch, Loader2, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useScopedT } from "@/contexts/I18nContext";
+import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import type {
 	AiEditionRecording,
 	AiEditionRecordingsDeleteResult,
@@ -45,6 +45,7 @@ export function ManageRecordingsModal({
 	deleteRecordings,
 	onReveal,
 }: ManageRecordingsModalProps) {
+	const { locale } = useI18n();
 	const t = useScopedT("editor");
 	const tc = useScopedT("common");
 	const [listing, setListing] = useState<AiEditionRecordingsListResult | null>(null);
@@ -260,7 +261,7 @@ export function ManageRecordingsModal({
 					}}
 				>
 					{recordings.map((recording) => {
-						const label = new Date(recording.recordedAt).toLocaleString();
+						const label = new Date(recording.recordedAt).toLocaleString(locale);
 						const locked = recording.inOpenProject;
 						const checked = !locked && selected.has(recording.id);
 						return (

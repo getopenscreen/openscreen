@@ -1,0 +1,724 @@
+frame:0    pts:0       pts_time:0
+lavfi.signalstats.YAVG=0
+frame:1    pts:512     pts_time:0.0333333
+lavfi.signalstats.YAVG=0
+frame:2    pts:1024    pts_time:0.0666667
+lavfi.signalstats.YAVG=0
+frame:3    pts:1536    pts_time:0.1
+lavfi.signalstats.YAVG=0
+frame:4    pts:2048    pts_time:0.133333
+lavfi.signalstats.YAVG=0
+frame:5    pts:2560    pts_time:0.166667
+lavfi.signalstats.YAVG=0
+frame:6    pts:3072    pts_time:0.2
+lavfi.signalstats.YAVG=0
+frame:7    pts:3584    pts_time:0.233333
+lavfi.signalstats.YAVG=0
+frame:8    pts:4096    pts_time:0.266667
+lavfi.signalstats.YAVG=0
+frame:9    pts:4608    pts_time:0.3
+lavfi.signalstats.YAVG=0
+frame:10   pts:5120    pts_time:0.333333
+lavfi.signalstats.YAVG=0
+frame:11   pts:5632    pts_time:0.366667
+lavfi.signalstats.YAVG=0
+frame:12   pts:6144    pts_time:0.4
+lavfi.signalstats.YAVG=0
+frame:13   pts:6656    pts_time:0.433333
+lavfi.signalstats.YAVG=0
+frame:14   pts:7168    pts_time:0.466667
+lavfi.signalstats.YAVG=0
+frame:15   pts:7680    pts_time:0.5
+lavfi.signalstats.YAVG=0
+frame:16   pts:8192    pts_time:0.533333
+lavfi.signalstats.YAVG=0
+frame:17   pts:8704    pts_time:0.566667
+lavfi.signalstats.YAVG=0
+frame:18   pts:9216    pts_time:0.6
+lavfi.signalstats.YAVG=0
+frame:19   pts:9728    pts_time:0.633333
+lavfi.signalstats.YAVG=0
+frame:20   pts:10240   pts_time:0.666667
+lavfi.signalstats.YAVG=0
+frame:21   pts:10752   pts_time:0.7
+lavfi.signalstats.YAVG=0
+frame:22   pts:11264   pts_time:0.733333
+lavfi.signalstats.YAVG=0
+frame:23   pts:11776   pts_time:0.766667
+lavfi.signalstats.YAVG=0
+frame:24   pts:12288   pts_time:0.8
+lavfi.signalstats.YAVG=0
+frame:25   pts:12800   pts_time:0.833333
+lavfi.signalstats.YAVG=0
+frame:26   pts:13312   pts_time:0.866667
+lavfi.signalstats.YAVG=0
+frame:27   pts:13824   pts_time:0.9
+lavfi.signalstats.YAVG=0
+frame:28   pts:14336   pts_time:0.933333
+lavfi.signalstats.YAVG=0
+frame:29   pts:14848   pts_time:0.966667
+lavfi.signalstats.YAVG=0
+frame:30   pts:15360   pts_time:1
+lavfi.signalstats.YAVG=0
+frame:31   pts:15872   pts_time:1.03333
+lavfi.signalstats.YAVG=0
+frame:32   pts:16384   pts_time:1.06667
+lavfi.signalstats.YAVG=0
+frame:33   pts:16896   pts_time:1.1
+lavfi.signalstats.YAVG=0
+frame:34   pts:17408   pts_time:1.13333
+lavfi.signalstats.YAVG=0
+frame:35   pts:17920   pts_time:1.16667
+lavfi.signalstats.YAVG=0
+frame:36   pts:18432   pts_time:1.2
+lavfi.signalstats.YAVG=0
+frame:37   pts:18944   pts_time:1.23333
+lavfi.signalstats.YAVG=0
+frame:38   pts:19456   pts_time:1.26667
+lavfi.signalstats.YAVG=0
+frame:39   pts:19968   pts_time:1.3
+lavfi.signalstats.YAVG=0
+frame:40   pts:20480   pts_time:1.33333
+lavfi.signalstats.YAVG=0
+frame:41   pts:20992   pts_time:1.36667
+lavfi.signalstats.YAVG=0
+frame:42   pts:21504   pts_time:1.4
+lavfi.signalstats.YAVG=0
+frame:43   pts:22016   pts_time:1.43333
+lavfi.signalstats.YAVG=0
+frame:44   pts:22528   pts_time:1.46667
+lavfi.signalstats.YAVG=0
+frame:45   pts:23040   pts_time:1.5
+lavfi.signalstats.YAVG=0
+frame:46   pts:23552   pts_time:1.53333
+lavfi.signalstats.YAVG=0
+frame:47   pts:24064   pts_time:1.56667
+lavfi.signalstats.YAVG=0
+frame:48   pts:24576   pts_time:1.6
+lavfi.signalstats.YAVG=0
+frame:49   pts:25088   pts_time:1.63333
+lavfi.signalstats.YAVG=0
+frame:50   pts:25600   pts_time:1.66667
+lavfi.signalstats.YAVG=0
+frame:51   pts:26112   pts_time:1.7
+lavfi.signalstats.YAVG=0
+frame:52   pts:26624   pts_time:1.73333
+lavfi.signalstats.YAVG=0
+frame:53   pts:27136   pts_time:1.76667
+lavfi.signalstats.YAVG=0
+frame:54   pts:27648   pts_time:1.8
+lavfi.signalstats.YAVG=0
+frame:55   pts:28160   pts_time:1.83333
+lavfi.signalstats.YAVG=0
+frame:56   pts:28672   pts_time:1.86667
+lavfi.signalstats.YAVG=0
+frame:57   pts:29184   pts_time:1.9
+lavfi.signalstats.YAVG=0
+frame:58   pts:29696   pts_time:1.93333
+lavfi.signalstats.YAVG=0
+frame:59   pts:30208   pts_time:1.96667
+lavfi.signalstats.YAVG=0
+frame:60   pts:30720   pts_time:2
+lavfi.signalstats.YAVG=0
+frame:61   pts:31232   pts_time:2.03333
+lavfi.signalstats.YAVG=0
+frame:62   pts:31744   pts_time:2.06667
+lavfi.signalstats.YAVG=0
+frame:63   pts:32256   pts_time:2.1
+lavfi.signalstats.YAVG=0
+frame:64   pts:32768   pts_time:2.13333
+lavfi.signalstats.YAVG=0
+frame:65   pts:33280   pts_time:2.16667
+lavfi.signalstats.YAVG=0
+frame:66   pts:33792   pts_time:2.2
+lavfi.signalstats.YAVG=0
+frame:67   pts:34304   pts_time:2.23333
+lavfi.signalstats.YAVG=0
+frame:68   pts:34816   pts_time:2.26667
+lavfi.signalstats.YAVG=0
+frame:69   pts:35328   pts_time:2.3
+lavfi.signalstats.YAVG=0
+frame:70   pts:35840   pts_time:2.33333
+lavfi.signalstats.YAVG=0
+frame:71   pts:36352   pts_time:2.36667
+lavfi.signalstats.YAVG=0
+frame:72   pts:36864   pts_time:2.4
+lavfi.signalstats.YAVG=0
+frame:73   pts:37376   pts_time:2.43333
+lavfi.signalstats.YAVG=0
+frame:74   pts:37888   pts_time:2.46667
+lavfi.signalstats.YAVG=0
+frame:75   pts:38400   pts_time:2.5
+lavfi.signalstats.YAVG=0
+frame:76   pts:38912   pts_time:2.53333
+lavfi.signalstats.YAVG=0
+frame:77   pts:39424   pts_time:2.56667
+lavfi.signalstats.YAVG=0
+frame:78   pts:39936   pts_time:2.6
+lavfi.signalstats.YAVG=0
+frame:79   pts:40448   pts_time:2.63333
+lavfi.signalstats.YAVG=0
+frame:80   pts:40960   pts_time:2.66667
+lavfi.signalstats.YAVG=0
+frame:81   pts:41472   pts_time:2.7
+lavfi.signalstats.YAVG=0
+frame:82   pts:41984   pts_time:2.73333
+lavfi.signalstats.YAVG=0
+frame:83   pts:42496   pts_time:2.76667
+lavfi.signalstats.YAVG=0
+frame:84   pts:43008   pts_time:2.8
+lavfi.signalstats.YAVG=0
+frame:85   pts:43520   pts_time:2.83333
+lavfi.signalstats.YAVG=0
+frame:86   pts:44032   pts_time:2.86667
+lavfi.signalstats.YAVG=0
+frame:87   pts:44544   pts_time:2.9
+lavfi.signalstats.YAVG=0
+frame:88   pts:45056   pts_time:2.93333
+lavfi.signalstats.YAVG=0
+frame:89   pts:45568   pts_time:2.96667
+lavfi.signalstats.YAVG=0
+frame:90   pts:46080   pts_time:3
+lavfi.signalstats.YAVG=0
+frame:91   pts:46592   pts_time:3.03333
+lavfi.signalstats.YAVG=0
+frame:92   pts:47104   pts_time:3.06667
+lavfi.signalstats.YAVG=0
+frame:93   pts:47616   pts_time:3.1
+lavfi.signalstats.YAVG=0
+frame:94   pts:48128   pts_time:3.13333
+lavfi.signalstats.YAVG=0
+frame:95   pts:48640   pts_time:3.16667
+lavfi.signalstats.YAVG=0
+frame:96   pts:49152   pts_time:3.2
+lavfi.signalstats.YAVG=0
+frame:97   pts:49664   pts_time:3.23333
+lavfi.signalstats.YAVG=0
+frame:98   pts:50176   pts_time:3.26667
+lavfi.signalstats.YAVG=0
+frame:99   pts:50688   pts_time:3.3
+lavfi.signalstats.YAVG=0
+frame:100  pts:51200   pts_time:3.33333
+lavfi.signalstats.YAVG=0
+frame:101  pts:51712   pts_time:3.36667
+lavfi.signalstats.YAVG=0
+frame:102  pts:52224   pts_time:3.4
+lavfi.signalstats.YAVG=0
+frame:103  pts:52736   pts_time:3.43333
+lavfi.signalstats.YAVG=0
+frame:104  pts:53248   pts_time:3.46667
+lavfi.signalstats.YAVG=0
+frame:105  pts:53760   pts_time:3.5
+lavfi.signalstats.YAVG=0
+frame:106  pts:54272   pts_time:3.53333
+lavfi.signalstats.YAVG=0
+frame:107  pts:54784   pts_time:3.56667
+lavfi.signalstats.YAVG=0
+frame:108  pts:55296   pts_time:3.6
+lavfi.signalstats.YAVG=0
+frame:109  pts:55808   pts_time:3.63333
+lavfi.signalstats.YAVG=0
+frame:110  pts:56320   pts_time:3.66667
+lavfi.signalstats.YAVG=0
+frame:111  pts:56832   pts_time:3.7
+lavfi.signalstats.YAVG=0
+frame:112  pts:57344   pts_time:3.73333
+lavfi.signalstats.YAVG=0
+frame:113  pts:57856   pts_time:3.76667
+lavfi.signalstats.YAVG=0
+frame:114  pts:58368   pts_time:3.8
+lavfi.signalstats.YAVG=0
+frame:115  pts:58880   pts_time:3.83333
+lavfi.signalstats.YAVG=0
+frame:116  pts:59392   pts_time:3.86667
+lavfi.signalstats.YAVG=0
+frame:117  pts:59904   pts_time:3.9
+lavfi.signalstats.YAVG=0
+frame:118  pts:60416   pts_time:3.93333
+lavfi.signalstats.YAVG=0
+frame:119  pts:60928   pts_time:3.96667
+lavfi.signalstats.YAVG=0
+frame:120  pts:61440   pts_time:4
+lavfi.signalstats.YAVG=0
+frame:121  pts:61952   pts_time:4.03333
+lavfi.signalstats.YAVG=0
+frame:122  pts:62464   pts_time:4.06667
+lavfi.signalstats.YAVG=0
+frame:123  pts:62976   pts_time:4.1
+lavfi.signalstats.YAVG=0
+frame:124  pts:63488   pts_time:4.13333
+lavfi.signalstats.YAVG=0
+frame:125  pts:64000   pts_time:4.16667
+lavfi.signalstats.YAVG=0
+frame:126  pts:64512   pts_time:4.2
+lavfi.signalstats.YAVG=0
+frame:127  pts:65024   pts_time:4.23333
+lavfi.signalstats.YAVG=0
+frame:128  pts:65536   pts_time:4.26667
+lavfi.signalstats.YAVG=0
+frame:129  pts:66048   pts_time:4.3
+lavfi.signalstats.YAVG=0
+frame:130  pts:66560   pts_time:4.33333
+lavfi.signalstats.YAVG=0
+frame:131  pts:67072   pts_time:4.36667
+lavfi.signalstats.YAVG=0
+frame:132  pts:67584   pts_time:4.4
+lavfi.signalstats.YAVG=0
+frame:133  pts:68096   pts_time:4.43333
+lavfi.signalstats.YAVG=0
+frame:134  pts:68608   pts_time:4.46667
+lavfi.signalstats.YAVG=0
+frame:135  pts:69120   pts_time:4.5
+lavfi.signalstats.YAVG=0
+frame:136  pts:69632   pts_time:4.53333
+lavfi.signalstats.YAVG=0
+frame:137  pts:70144   pts_time:4.56667
+lavfi.signalstats.YAVG=0
+frame:138  pts:70656   pts_time:4.6
+lavfi.signalstats.YAVG=0
+frame:139  pts:71168   pts_time:4.63333
+lavfi.signalstats.YAVG=0
+frame:140  pts:71680   pts_time:4.66667
+lavfi.signalstats.YAVG=0
+frame:141  pts:72192   pts_time:4.7
+lavfi.signalstats.YAVG=0
+frame:142  pts:72704   pts_time:4.73333
+lavfi.signalstats.YAVG=0
+frame:143  pts:73216   pts_time:4.76667
+lavfi.signalstats.YAVG=0
+frame:144  pts:73728   pts_time:4.8
+lavfi.signalstats.YAVG=0
+frame:145  pts:74240   pts_time:4.83333
+lavfi.signalstats.YAVG=0
+frame:146  pts:74752   pts_time:4.86667
+lavfi.signalstats.YAVG=0
+frame:147  pts:75264   pts_time:4.9
+lavfi.signalstats.YAVG=0
+frame:148  pts:75776   pts_time:4.93333
+lavfi.signalstats.YAVG=0
+frame:149  pts:76288   pts_time:4.96667
+lavfi.signalstats.YAVG=0
+frame:150  pts:76800   pts_time:5
+lavfi.signalstats.YAVG=0
+frame:151  pts:77312   pts_time:5.03333
+lavfi.signalstats.YAVG=0
+frame:152  pts:77824   pts_time:5.06667
+lavfi.signalstats.YAVG=0
+frame:153  pts:78336   pts_time:5.1
+lavfi.signalstats.YAVG=0
+frame:154  pts:78848   pts_time:5.13333
+lavfi.signalstats.YAVG=0
+frame:155  pts:79360   pts_time:5.16667
+lavfi.signalstats.YAVG=0
+frame:156  pts:79872   pts_time:5.2
+lavfi.signalstats.YAVG=0
+frame:157  pts:80384   pts_time:5.23333
+lavfi.signalstats.YAVG=0
+frame:158  pts:80896   pts_time:5.26667
+lavfi.signalstats.YAVG=0
+frame:159  pts:81408   pts_time:5.3
+lavfi.signalstats.YAVG=0
+frame:160  pts:81920   pts_time:5.33333
+lavfi.signalstats.YAVG=0
+frame:161  pts:82432   pts_time:5.36667
+lavfi.signalstats.YAVG=0
+frame:162  pts:82944   pts_time:5.4
+lavfi.signalstats.YAVG=0
+frame:163  pts:83456   pts_time:5.43333
+lavfi.signalstats.YAVG=0
+frame:164  pts:83968   pts_time:5.46667
+lavfi.signalstats.YAVG=0
+frame:165  pts:84480   pts_time:5.5
+lavfi.signalstats.YAVG=0
+frame:166  pts:84992   pts_time:5.53333
+lavfi.signalstats.YAVG=0
+frame:167  pts:85504   pts_time:5.56667
+lavfi.signalstats.YAVG=0
+frame:168  pts:86016   pts_time:5.6
+lavfi.signalstats.YAVG=0
+frame:169  pts:86528   pts_time:5.63333
+lavfi.signalstats.YAVG=0
+frame:170  pts:87040   pts_time:5.66667
+lavfi.signalstats.YAVG=0
+frame:171  pts:87552   pts_time:5.7
+lavfi.signalstats.YAVG=0
+frame:172  pts:88064   pts_time:5.73333
+lavfi.signalstats.YAVG=0
+frame:173  pts:88576   pts_time:5.76667
+lavfi.signalstats.YAVG=0
+frame:174  pts:89088   pts_time:5.8
+lavfi.signalstats.YAVG=0
+frame:175  pts:89600   pts_time:5.83333
+lavfi.signalstats.YAVG=0
+frame:176  pts:90112   pts_time:5.86667
+lavfi.signalstats.YAVG=0
+frame:177  pts:90624   pts_time:5.9
+lavfi.signalstats.YAVG=0
+frame:178  pts:91136   pts_time:5.93333
+lavfi.signalstats.YAVG=0
+frame:179  pts:91648   pts_time:5.96667
+lavfi.signalstats.YAVG=0
+frame:180  pts:92160   pts_time:6
+lavfi.signalstats.YAVG=0
+frame:181  pts:92672   pts_time:6.03333
+lavfi.signalstats.YAVG=0
+frame:182  pts:93184   pts_time:6.06667
+lavfi.signalstats.YAVG=0
+frame:183  pts:93696   pts_time:6.1
+lavfi.signalstats.YAVG=0
+frame:184  pts:94208   pts_time:6.13333
+lavfi.signalstats.YAVG=0
+frame:185  pts:94720   pts_time:6.16667
+lavfi.signalstats.YAVG=0
+frame:186  pts:95232   pts_time:6.2
+lavfi.signalstats.YAVG=0
+frame:187  pts:95744   pts_time:6.23333
+lavfi.signalstats.YAVG=0
+frame:188  pts:96256   pts_time:6.26667
+lavfi.signalstats.YAVG=0
+frame:189  pts:96768   pts_time:6.3
+lavfi.signalstats.YAVG=0
+frame:190  pts:97280   pts_time:6.33333
+lavfi.signalstats.YAVG=0
+frame:191  pts:97792   pts_time:6.36667
+lavfi.signalstats.YAVG=0
+frame:192  pts:98304   pts_time:6.4
+lavfi.signalstats.YAVG=0
+frame:193  pts:98816   pts_time:6.43333
+lavfi.signalstats.YAVG=0
+frame:194  pts:99328   pts_time:6.46667
+lavfi.signalstats.YAVG=0
+frame:195  pts:99840   pts_time:6.5
+lavfi.signalstats.YAVG=0
+frame:196  pts:100352  pts_time:6.53333
+lavfi.signalstats.YAVG=0
+frame:197  pts:100864  pts_time:6.56667
+lavfi.signalstats.YAVG=0
+frame:198  pts:101376  pts_time:6.6
+lavfi.signalstats.YAVG=0
+frame:199  pts:101888  pts_time:6.63333
+lavfi.signalstats.YAVG=0
+frame:200  pts:102400  pts_time:6.66667
+lavfi.signalstats.YAVG=0
+frame:201  pts:102912  pts_time:6.7
+lavfi.signalstats.YAVG=0
+frame:202  pts:103424  pts_time:6.73333
+lavfi.signalstats.YAVG=0
+frame:203  pts:103936  pts_time:6.76667
+lavfi.signalstats.YAVG=0
+frame:204  pts:104448  pts_time:6.8
+lavfi.signalstats.YAVG=0
+frame:205  pts:104960  pts_time:6.83333
+lavfi.signalstats.YAVG=0
+frame:206  pts:105472  pts_time:6.86667
+lavfi.signalstats.YAVG=0
+frame:207  pts:105984  pts_time:6.9
+lavfi.signalstats.YAVG=0
+frame:208  pts:106496  pts_time:6.93333
+lavfi.signalstats.YAVG=0
+frame:209  pts:107008  pts_time:6.96667
+lavfi.signalstats.YAVG=0
+frame:210  pts:107520  pts_time:7
+lavfi.signalstats.YAVG=0
+frame:211  pts:108032  pts_time:7.03333
+lavfi.signalstats.YAVG=0
+frame:212  pts:108544  pts_time:7.06667
+lavfi.signalstats.YAVG=0
+frame:213  pts:109056  pts_time:7.1
+lavfi.signalstats.YAVG=0
+frame:214  pts:109568  pts_time:7.13333
+lavfi.signalstats.YAVG=0
+frame:215  pts:110080  pts_time:7.16667
+lavfi.signalstats.YAVG=0
+frame:216  pts:110592  pts_time:7.2
+lavfi.signalstats.YAVG=0
+frame:217  pts:111104  pts_time:7.23333
+lavfi.signalstats.YAVG=0
+frame:218  pts:111616  pts_time:7.26667
+lavfi.signalstats.YAVG=0
+frame:219  pts:112128  pts_time:7.3
+lavfi.signalstats.YAVG=0
+frame:220  pts:112640  pts_time:7.33333
+lavfi.signalstats.YAVG=0
+frame:221  pts:113152  pts_time:7.36667
+lavfi.signalstats.YAVG=0
+frame:222  pts:113664  pts_time:7.4
+lavfi.signalstats.YAVG=0
+frame:223  pts:114176  pts_time:7.43333
+lavfi.signalstats.YAVG=0
+frame:224  pts:114688  pts_time:7.46667
+lavfi.signalstats.YAVG=0
+frame:225  pts:115200  pts_time:7.5
+lavfi.signalstats.YAVG=0
+frame:226  pts:115712  pts_time:7.53333
+lavfi.signalstats.YAVG=0
+frame:227  pts:116224  pts_time:7.56667
+lavfi.signalstats.YAVG=0
+frame:228  pts:116736  pts_time:7.6
+lavfi.signalstats.YAVG=0
+frame:229  pts:117248  pts_time:7.63333
+lavfi.signalstats.YAVG=0
+frame:230  pts:117760  pts_time:7.66667
+lavfi.signalstats.YAVG=0
+frame:231  pts:118272  pts_time:7.7
+lavfi.signalstats.YAVG=0
+frame:232  pts:118784  pts_time:7.73333
+lavfi.signalstats.YAVG=0
+frame:233  pts:119296  pts_time:7.76667
+lavfi.signalstats.YAVG=0
+frame:234  pts:119808  pts_time:7.8
+lavfi.signalstats.YAVG=0
+frame:235  pts:120320  pts_time:7.83333
+lavfi.signalstats.YAVG=0
+frame:236  pts:120832  pts_time:7.86667
+lavfi.signalstats.YAVG=0
+frame:237  pts:121344  pts_time:7.9
+lavfi.signalstats.YAVG=0
+frame:238  pts:121856  pts_time:7.93333
+lavfi.signalstats.YAVG=0
+frame:239  pts:122368  pts_time:7.96667
+lavfi.signalstats.YAVG=0
+frame:240  pts:122880  pts_time:8
+lavfi.signalstats.YAVG=0
+frame:241  pts:123392  pts_time:8.03333
+lavfi.signalstats.YAVG=0
+frame:242  pts:123904  pts_time:8.06667
+lavfi.signalstats.YAVG=0
+frame:243  pts:124416  pts_time:8.1
+lavfi.signalstats.YAVG=0
+frame:244  pts:124928  pts_time:8.13333
+lavfi.signalstats.YAVG=0
+frame:245  pts:125440  pts_time:8.16667
+lavfi.signalstats.YAVG=0
+frame:246  pts:125952  pts_time:8.2
+lavfi.signalstats.YAVG=0
+frame:247  pts:126464  pts_time:8.23333
+lavfi.signalstats.YAVG=0
+frame:248  pts:126976  pts_time:8.26667
+lavfi.signalstats.YAVG=0
+frame:249  pts:127488  pts_time:8.3
+lavfi.signalstats.YAVG=0
+frame:250  pts:128000  pts_time:8.33333
+lavfi.signalstats.YAVG=0
+frame:251  pts:128512  pts_time:8.36667
+lavfi.signalstats.YAVG=0
+frame:252  pts:129024  pts_time:8.4
+lavfi.signalstats.YAVG=0
+frame:253  pts:129536  pts_time:8.43333
+lavfi.signalstats.YAVG=0
+frame:254  pts:130048  pts_time:8.46667
+lavfi.signalstats.YAVG=0
+frame:255  pts:130560  pts_time:8.5
+lavfi.signalstats.YAVG=0
+frame:256  pts:131072  pts_time:8.53333
+lavfi.signalstats.YAVG=0
+frame:257  pts:131584  pts_time:8.56667
+lavfi.signalstats.YAVG=0
+frame:258  pts:132096  pts_time:8.6
+lavfi.signalstats.YAVG=0
+frame:259  pts:132608  pts_time:8.63333
+lavfi.signalstats.YAVG=0
+frame:260  pts:133120  pts_time:8.66667
+lavfi.signalstats.YAVG=0
+frame:261  pts:133632  pts_time:8.7
+lavfi.signalstats.YAVG=0
+frame:262  pts:134144  pts_time:8.73333
+lavfi.signalstats.YAVG=0
+frame:263  pts:134656  pts_time:8.76667
+lavfi.signalstats.YAVG=0
+frame:264  pts:135168  pts_time:8.8
+lavfi.signalstats.YAVG=0
+frame:265  pts:135680  pts_time:8.83333
+lavfi.signalstats.YAVG=0
+frame:266  pts:136192  pts_time:8.86667
+lavfi.signalstats.YAVG=0
+frame:267  pts:136704  pts_time:8.9
+lavfi.signalstats.YAVG=0
+frame:268  pts:137216  pts_time:8.93333
+lavfi.signalstats.YAVG=0
+frame:269  pts:137728  pts_time:8.96667
+lavfi.signalstats.YAVG=0
+frame:270  pts:138240  pts_time:9
+lavfi.signalstats.YAVG=0
+frame:271  pts:138752  pts_time:9.03333
+lavfi.signalstats.YAVG=0
+frame:272  pts:139264  pts_time:9.06667
+lavfi.signalstats.YAVG=1.53672
+frame:273  pts:139776  pts_time:9.1
+lavfi.signalstats.YAVG=4.31738
+frame:274  pts:140288  pts_time:9.13333
+lavfi.signalstats.YAVG=6.72363
+frame:275  pts:140800  pts_time:9.16667
+lavfi.signalstats.YAVG=9.04257
+frame:276  pts:141312  pts_time:9.2
+lavfi.signalstats.YAVG=11.1334
+frame:277  pts:141824  pts_time:9.23333
+lavfi.signalstats.YAVG=13.1302
+frame:278  pts:142336  pts_time:9.26667
+lavfi.signalstats.YAVG=14.9007
+frame:279  pts:142848  pts_time:9.3
+lavfi.signalstats.YAVG=16.5316
+frame:280  pts:143360  pts_time:9.33333
+lavfi.signalstats.YAVG=17.9943
+frame:281  pts:143872  pts_time:9.36667
+lavfi.signalstats.YAVG=19.0617
+frame:282  pts:144384  pts_time:9.4
+lavfi.signalstats.YAVG=20.1505
+frame:283  pts:144896  pts_time:9.43333
+lavfi.signalstats.YAVG=20.9804
+frame:284  pts:145408  pts_time:9.46667
+lavfi.signalstats.YAVG=21.6994
+frame:285  pts:145920  pts_time:9.5
+lavfi.signalstats.YAVG=22.0499
+frame:286  pts:146432  pts_time:9.53333
+lavfi.signalstats.YAVG=22.6066
+frame:287  pts:146944  pts_time:9.56667
+lavfi.signalstats.YAVG=22.8769
+frame:288  pts:147456  pts_time:9.6
+lavfi.signalstats.YAVG=23.0115
+frame:289  pts:147968  pts_time:9.63333
+lavfi.signalstats.YAVG=23.2701
+frame:290  pts:148480  pts_time:9.66667
+lavfi.signalstats.YAVG=23.3138
+frame:291  pts:148992  pts_time:9.7
+lavfi.signalstats.YAVG=23.3102
+frame:292  pts:149504  pts_time:9.73333
+lavfi.signalstats.YAVG=23.3106
+frame:293  pts:150016  pts_time:9.76667
+lavfi.signalstats.YAVG=23.3102
+frame:294  pts:150528  pts_time:9.8
+lavfi.signalstats.YAVG=23.3102
+frame:295  pts:151040  pts_time:9.83333
+lavfi.signalstats.YAVG=23.3102
+frame:296  pts:151552  pts_time:9.86667
+lavfi.signalstats.YAVG=23.3102
+frame:297  pts:152064  pts_time:9.9
+lavfi.signalstats.YAVG=23.3102
+frame:298  pts:152576  pts_time:9.93333
+lavfi.signalstats.YAVG=23.3102
+frame:299  pts:153088  pts_time:9.96667
+lavfi.signalstats.YAVG=23.3102
+frame:300  pts:153600  pts_time:10
+lavfi.signalstats.YAVG=23.5737
+frame:301  pts:154112  pts_time:10.0333
+lavfi.signalstats.YAVG=23.6059
+frame:302  pts:154624  pts_time:10.0667
+lavfi.signalstats.YAVG=23.6059
+frame:303  pts:155136  pts_time:10.1
+lavfi.signalstats.YAVG=23.606
+frame:304  pts:155648  pts_time:10.1333
+lavfi.signalstats.YAVG=23.606
+frame:305  pts:156160  pts_time:10.1667
+lavfi.signalstats.YAVG=23.6063
+frame:306  pts:156672  pts_time:10.2
+lavfi.signalstats.YAVG=23.6075
+frame:307  pts:157184  pts_time:10.2333
+lavfi.signalstats.YAVG=23.6062
+frame:308  pts:157696  pts_time:10.2667
+lavfi.signalstats.YAVG=23.6062
+frame:309  pts:158208  pts_time:10.3
+lavfi.signalstats.YAVG=23.6062
+frame:310  pts:158720  pts_time:10.3333
+lavfi.signalstats.YAVG=23.6062
+frame:311  pts:159232  pts_time:10.3667
+lavfi.signalstats.YAVG=23.6062
+frame:312  pts:159744  pts_time:10.4
+lavfi.signalstats.YAVG=23.6062
+frame:313  pts:160256  pts_time:10.4333
+lavfi.signalstats.YAVG=23.6062
+frame:314  pts:160768  pts_time:10.4667
+lavfi.signalstats.YAVG=23.6062
+frame:315  pts:161280  pts_time:10.5
+lavfi.signalstats.YAVG=23.6062
+frame:316  pts:161792  pts_time:10.5333
+lavfi.signalstats.YAVG=23.6062
+frame:317  pts:162304  pts_time:10.5667
+lavfi.signalstats.YAVG=23.6062
+frame:318  pts:162816  pts_time:10.6
+lavfi.signalstats.YAVG=23.6062
+frame:319  pts:163328  pts_time:10.6333
+lavfi.signalstats.YAVG=23.6062
+frame:320  pts:163840  pts_time:10.6667
+lavfi.signalstats.YAVG=23.6062
+frame:321  pts:164352  pts_time:10.7
+lavfi.signalstats.YAVG=23.6062
+frame:322  pts:164864  pts_time:10.7333
+lavfi.signalstats.YAVG=23.6062
+frame:323  pts:165376  pts_time:10.7667
+lavfi.signalstats.YAVG=23.6062
+frame:324  pts:165888  pts_time:10.8
+lavfi.signalstats.YAVG=23.6062
+frame:325  pts:166400  pts_time:10.8333
+lavfi.signalstats.YAVG=23.6062
+frame:326  pts:166912  pts_time:10.8667
+lavfi.signalstats.YAVG=23.6062
+frame:327  pts:167424  pts_time:10.9
+lavfi.signalstats.YAVG=23.6062
+frame:328  pts:167936  pts_time:10.9333
+lavfi.signalstats.YAVG=23.6062
+frame:329  pts:168448  pts_time:10.9667
+lavfi.signalstats.YAVG=23.6062
+frame:330  pts:168960  pts_time:11
+lavfi.signalstats.YAVG=23.6062
+frame:331  pts:169472  pts_time:11.0333
+lavfi.signalstats.YAVG=23.6062
+frame:332  pts:169984  pts_time:11.0667
+lavfi.signalstats.YAVG=23.6062
+frame:333  pts:170496  pts_time:11.1
+lavfi.signalstats.YAVG=23.6062
+frame:334  pts:171008  pts_time:11.1333
+lavfi.signalstats.YAVG=23.6062
+frame:335  pts:171520  pts_time:11.1667
+lavfi.signalstats.YAVG=23.6062
+frame:336  pts:172032  pts_time:11.2
+lavfi.signalstats.YAVG=23.6062
+frame:337  pts:172544  pts_time:11.2333
+lavfi.signalstats.YAVG=23.6062
+frame:338  pts:173056  pts_time:11.2667
+lavfi.signalstats.YAVG=23.6062
+frame:339  pts:173568  pts_time:11.3
+lavfi.signalstats.YAVG=23.6062
+frame:340  pts:174080  pts_time:11.3333
+lavfi.signalstats.YAVG=23.6062
+frame:341  pts:174592  pts_time:11.3667
+lavfi.signalstats.YAVG=23.6062
+frame:342  pts:175104  pts_time:11.4
+lavfi.signalstats.YAVG=23.6062
+frame:343  pts:175616  pts_time:11.4333
+lavfi.signalstats.YAVG=23.6062
+frame:344  pts:176128  pts_time:11.4667
+lavfi.signalstats.YAVG=23.6062
+frame:345  pts:176640  pts_time:11.5
+lavfi.signalstats.YAVG=23.6062
+frame:346  pts:177152  pts_time:11.5333
+lavfi.signalstats.YAVG=23.6062
+frame:347  pts:177664  pts_time:11.5667
+lavfi.signalstats.YAVG=23.6062
+frame:348  pts:178176  pts_time:11.6
+lavfi.signalstats.YAVG=23.6062
+frame:349  pts:178688  pts_time:11.6333
+lavfi.signalstats.YAVG=23.6062
+frame:350  pts:179200  pts_time:11.6667
+lavfi.signalstats.YAVG=23.6062
+frame:351  pts:179712  pts_time:11.7
+lavfi.signalstats.YAVG=23.6062
+frame:352  pts:180224  pts_time:11.7333
+lavfi.signalstats.YAVG=23.6062
+frame:353  pts:180736  pts_time:11.7667
+lavfi.signalstats.YAVG=23.6062
+frame:354  pts:181248  pts_time:11.8
+lavfi.signalstats.YAVG=23.6062
+frame:355  pts:181760  pts_time:11.8333
+lavfi.signalstats.YAVG=23.2885
+frame:356  pts:182272  pts_time:11.8667
+lavfi.signalstats.YAVG=22.1895
+frame:357  pts:182784  pts_time:11.9
+lavfi.signalstats.YAVG=20.5016
+frame:358  pts:183296  pts_time:11.9333
+lavfi.signalstats.YAVG=17.6712
+frame:359  pts:183808  pts_time:11.9667
+lavfi.signalstats.YAVG=13.882
+frame:360  pts:184320  pts_time:12
+lavfi.signalstats.YAVG=9.08333
+frame:361  pts:184832  pts_time:12.0333
+lavfi.signalstats.YAVG=3.46123

@@ -460,14 +460,14 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			// pre-probe `document` would revert it. The asset is not in the store yet unless
 			// the camera link installed it, so carry it over -- only then: once installed, its
 			// absence means the user deleted it during the probe.
+			const imported = document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
+			const rebaseOn = (current: AxcutDocument) =>
+				current.assets.some((a) => a.id === addedAsset.id) || installedAsset
+					? current
+					: { ...current, assets: [...current.assets, imported] };
 			const current = get().document;
 			if (current) {
-				const imported = document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
-				const inStore = current.assets.some((a) => a.id === addedAsset.id);
-				document =
-					inStore || installedAsset
-						? current
-						: { ...current, assets: [...current.assets, imported] };
+				document = rebaseOn(current);
 				// The store's document may hold an edit not on disk yet: keep its `dirty` unless
 				// the save below writes it.
 				adoptedUnsaved = true;
@@ -477,13 +477,21 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				durationSec > 0 &&
 				document.assets.some((a) => a.id === addedAsset.id)
 			) {
-				const next: AxcutDocument = {
-					...document,
-					assets: document.assets.map((a) => (a.id === addedAsset.id ? { ...a, durationSec } : a)),
-				};
-				if (await get().saveDocument(next, { history: false })) {
+				const withDuration = (doc: AxcutDocument): AxcutDocument => ({
+					...doc,
+					assets: doc.assets.map((a) => (a.id === addedAsset.id ? { ...a, durationSec } : a)),
+				});
+				const next = withDuration(document);
+				const liveRevision = liveEditRevision;
+				if (await get().saveDocument(next, { history: false, protectLiveEdits: true })) {
 					document = parseDocument(next);
 					adoptedUnsaved = false;
+				} else if (liveEditRevision !== liveRevision) {
+					// A live edit landed during the save, which dropped its write so as not to
+					// overwrite it. Keep that edit, stamp the duration on it, and stay dirty: the
+					// edit's own save carries both to disk.
+					const live = get().document;
+					if (live) document = withDuration(rebaseOn(live));
 				}
 			}
 		}

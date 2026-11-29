@@ -482,7 +482,7 @@ export function NewEditorShell() {
 										project: take.projectTitle,
 									}),
 								);
-							} else if (take.takeNumber === 1 && !targetUnavailable) {
+							} else if (take.projectCreated && !targetUnavailable) {
 								toast.success(te("recording.addedToNewProject"));
 							}
 							// A later take with no clip placed: `saveDocument` already reported the

@@ -419,6 +419,13 @@ export type ImportedTake = {
 	takeNumber: number;
 	/** True when the clip was appended after an existing one. */
 	appended: boolean;
+	/**
+	 * True when this import created the project the take landed in, rather than adding it
+	 * to one that was already there. Not the same question as `takeNumber === 1`: an empty
+	 * project that the user opened has no takes either, and a take whose append failed is
+	 * still not "a new project".
+	 */
+	projectCreated: boolean;
 };
 
 export type ImportPendingRecordingDeps = {
@@ -516,6 +523,9 @@ export async function importPendingRecording(
 		// A lost target must not hand the take to whatever project the window already
 		// holds, which is what `loadProject` leaves behind when it fails.
 		let targetLost = false;
+		// Whether this import made the project, as opposed to landing in an existing one
+		// that happens to hold no takes yet.
+		let createsProject = false;
 		if (targetProjectId) {
 			// Normally the window was destroyed for the take (`switchToHudWrapper`), so the
 			// project has to be read back from disk. `alreadyOpen` is defence for a host
@@ -527,6 +537,7 @@ export async function importPendingRecording(
 			if (!joinsOpenProject) targetLost = true;
 		}
 		if (targetLost || !store().projectId) {
+			createsProject = true;
 			await store().createProject(`Recording ${new Date().toLocaleString()}`);
 		}
 		// The store is the authority here: `reportReadyRecording` compares the document's
@@ -635,6 +646,7 @@ export async function importPendingRecording(
 				projectTitle: latest.project.title,
 				takeNumber,
 				appended,
+				projectCreated: createsProject,
 			});
 		}
 		if (warning) {

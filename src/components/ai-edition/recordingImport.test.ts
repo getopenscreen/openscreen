@@ -315,6 +315,7 @@ describe("recording a take into the open project", () => {
 			projectTitle: "Open project",
 			takeNumber: 2,
 			appended: true,
+			projectCreated: false,
 		});
 	});
 
@@ -362,6 +363,7 @@ describe("recording a take into the open project", () => {
 			projectTitle: expect.any(String),
 			takeNumber: 1,
 			appended: false,
+			projectCreated: true,
 		});
 	});
 
@@ -438,6 +440,7 @@ describe("recording a take into the open project", () => {
 			projectTitle: expect.any(String),
 			takeNumber: 1,
 			appended: false,
+			projectCreated: true,
 		});
 	});
 
@@ -531,6 +534,35 @@ describe("recording a take into the open project", () => {
 		await importPendingRecording(undefined, { appendTakeClip: vi.fn(async () => "clip_2") });
 
 		expect(api.setCurrentRecordingSession).toHaveBeenCalledWith(null);
+	});
+
+	// The editor picks between "Take 2 added to …" and "added to a new project" from these
+	// two flags. A project the user opened that holds no takes and whose append failed is
+	// neither a new project nor an append — which `takeNumber === 1` could not tell apart.
+	it("reports no created project when the append fails in an existing empty project", async () => {
+		loadProject.mockImplementationOnce(async (projectId: string) => {
+			useProjectStore.setState({
+				projectId,
+				document: projectDocument(projectId, "Empty project"),
+				status: "ready",
+				error: null,
+			});
+		});
+		const onImported = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, OPEN_PROJECT_ID);
+
+		await importPendingRecording(undefined, {
+			appendTakeClip: async () => null,
+			onImported,
+		});
+
+		expect(createProject).not.toHaveBeenCalled();
+		expect(onImported).toHaveBeenCalledWith({
+			projectTitle: "Empty project",
+			takeNumber: 1,
+			appended: false,
+			projectCreated: false,
+		});
 	});
 });
 

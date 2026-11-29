@@ -450,59 +450,57 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		// arrives here as its generated still clip, a real video, so the same probe covers it.
 		// Non-fatal, like the audio probe: a failure leaves `durationSec` unset and placing the
 		// clip probes again. `history: false`: part of the import, not an edit of its own.
-		if (addedAsset && addedAsset.durationSec == null) {
-			const durationSec = await probeVideoDuration(toFileUrl(addedAsset.originalPath)).catch(
-				() => null,
-			);
-			if (superseded()) return null;
-			// Rebase on the store's current document: an ordinary save (a rename) can land
-			// during the probe without bumping the epoch, and writing or installing the
-			// pre-probe `document` would revert it. The asset is not in the store yet unless
-			// the camera link installed it, so carry it over -- only then: once installed, its
-			// absence means the user deleted it during the probe.
-			const imported = document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
-			const rebaseOn = (current: AxcutDocument) =>
-				current.assets.some((a) => a.id === addedAsset.id) || installedAsset
-					? current
-					: { ...current, assets: [...current.assets, imported] };
-			const current = get().document;
-			if (current) {
-				document = rebaseOn(current);
-				// The store's document may hold an edit not on disk yet: keep its `dirty` unless
-				// the save below writes it.
-				adoptedUnsaved = true;
-			}
-			if (
-				durationSec != null &&
-				durationSec > 0 &&
-				document.assets.some((a) => a.id === addedAsset.id)
-			) {
-				const withDuration = (doc: AxcutDocument): AxcutDocument => ({
-					...doc,
-					assets: doc.assets.map((a) => (a.id === addedAsset.id ? { ...a, durationSec } : a)),
-				});
-				const next = withDuration(document);
-				const liveRevision = liveEditRevision;
-				if (await get().saveDocument(next, { history: false, protectLiveEdits: true })) {
-					document = parseDocument(next);
-					adoptedUnsaved = false;
-				} else if (liveEditRevision !== liveRevision) {
-					// A live edit landed during the save, which dropped its write so as not to
-					// overwrite it. Keep that edit, stamp the duration on it, and stay dirty: the
-					// edit's own save carries both to disk.
-					const live = get().document;
-					if (live) document = withDuration(rebaseOn(live));
-				}
-			}
-		}
-
 		if (superseded()) return null;
+		// Install the asset before the probe and its save await. Every save the editor
+		// issues meanwhile (a rename, a timeline op) is built from the store, so it must
+		// already hold the asset: a save built without it removed the asset from disk.
+		// Rebased on the store's document, which may hold an edit not on disk yet: then
+		// its `dirty` stays.
+		const current = get().document;
+		if (current && addedAsset && !installedAsset) {
+			const imported = document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
+			document = current.assets.some((a) => a.id === addedAsset.id)
+				? current
+				: { ...current, assets: [...current.assets, imported] };
+			adoptedUnsaved = true;
+		}
 		set({
 			document,
 			revision: get().revision + 1,
 			...(adoptedUnsaved ? {} : { dirty: false, lastSavedAt: new Date() }),
 		});
-		return addedAsset ? (document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset) : null;
+		if (!addedAsset) return null;
+		if (addedAsset.durationSec != null)
+			return document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
+
+		const durationSec = await probeVideoDuration(toFileUrl(addedAsset.originalPath)).catch(
+			() => null,
+		);
+		if (superseded()) return null;
+		if (durationSec == null || durationSec <= 0)
+			return get().document?.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
+		const stamp = (doc: AxcutDocument): AxcutDocument => ({
+			...doc,
+			assets: doc.assets.map((a) => (a.id === addedAsset.id ? { ...a, durationSec } : a)),
+		});
+		// Stamped on the store's document, not on `document`: edits made during the probe
+		// live there. The asset's absence means the user deleted it during the probe.
+		const live = get().document;
+		if (live?.assets.some((a) => a.id === addedAsset.id)) {
+			const liveRevision = liveEditRevision;
+			await get().saveDocument(stamp(live), { history: false, protectLiveEdits: true });
+			if (superseded()) return null;
+			// A live edit landed during the save, which dropped its write so as not to revert
+			// it. Keep that edit and stamp the duration on it, dirty: its own save writes both.
+			// An ordinary save issued meanwhile lands after this one and wins, asset included
+			// since it is in the store; only the duration can go, and placing the clip probes
+			// again.
+			const after = get().document;
+			if (liveEditRevision !== liveRevision && after?.assets.some((a) => a.id === addedAsset.id)) {
+				set({ document: stamp(after), revision: get().revision + 1, dirty: true });
+			}
+		}
+		return get().document?.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
 	},
 
 	async addAudioAsset(path, label) {

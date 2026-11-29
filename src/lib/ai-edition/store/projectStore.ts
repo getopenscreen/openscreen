@@ -15,6 +15,8 @@ const documentSavesIdle: Array<() => void> = [];
 // Successful saves advance the public revision too. Only a newer live edit
 // supersedes a pending save; ordinary overlapping saves must still commit in order.
 let liveEditRevision = 0;
+// Native removals not returned yet: the store still holds the asset they are deleting.
+let assetRemovalsInFlight = 0;
 
 /** Outcome of `waitForDocumentSaves`: saves drained, or the wait gave up. */
 export type DocumentSavesWait = "idle" | "timeout";
@@ -484,9 +486,12 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			assets: doc.assets.map((a) => (a.id === addedAsset.id ? { ...a, durationSec } : a)),
 		});
 		// Stamped on the store's document, not on `document`: edits made during the probe
-		// live there. The asset's absence means the user deleted it during the probe.
+		// live there. The asset's absence means the user deleted it during the probe. While a
+		// removal is in flight the store is stale: a save built from it would write the
+		// removed asset back, so the duration is skipped. A removal issued after this save
+		// queues behind it in the project's native write queue, and wins.
 		const live = get().document;
-		if (live?.assets.some((a) => a.id === addedAsset.id)) {
+		if (assetRemovalsInFlight === 0 && live?.assets.some((a) => a.id === addedAsset.id)) {
 			const liveRevision = liveEditRevision;
 			await get().saveDocument(stamp(live), { history: false, protectLiveEdits: true });
 			if (superseded()) return null;
@@ -596,7 +601,13 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	async removeAsset(assetId) {
 		const { projectId } = get();
 		if (!projectId) throw new Error("No project loaded");
-		const result = await nativeBridgeClient.aiEdition.removeAsset(projectId, assetId);
+		assetRemovalsInFlight += 1;
+		let result: Awaited<ReturnType<typeof nativeBridgeClient.aiEdition.removeAsset>>;
+		try {
+			result = await nativeBridgeClient.aiEdition.removeAsset(projectId, assetId);
+		} finally {
+			assetRemovalsInFlight -= 1;
+		}
 		const document = parseDocument(result.document);
 		set({
 			document,

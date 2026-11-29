@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeBridgeClient } from "@/native";
 import type { NativePlatform } from "@/native/contracts";
 import { TooltipProvider } from "../ui/tooltip";
@@ -398,6 +398,15 @@ function resetLaunchMocks() {
 	updateCheckMock.mockResolvedValue(undefined);
 	stubElectronAPI(vi.fn(async () => null));
 }
+
+// Sonner schedules a dismissed toast's removal on a 1s timer whose cleanup it never ties
+// to unmount, so the last toast test in this file can leave one that fires after the
+// jsdom environment is gone — vitest counts that `window is not defined` as an unhandled
+// error and fails the whole run. Dismiss here and let that timer run while it is alive.
+afterAll(async () => {
+	toast.dismiss();
+	await new Promise((resolve) => setTimeout(resolve, 1100));
+});
 
 describe("LaunchWindow record button", () => {
 	beforeEach(() => {

@@ -1,0 +1,9 @@
+[
+ {"tool":"listSources"},
+ {"tool":"startRecording","args":{"window":"rusuban-pattern"}},
+ {"sleep":12000},
+ {"tool":"stopRecording"},
+ {"tool":"exportVideo","args":{"projectId":"{{projectId}}","path":"G:/rusuban-work/worker-20261129221826-4f7b/win/out/pr-video.mp4","quality":"medium"}},
+ {"tool":"exportVideo","args":{"projectId":"{{projectId}}","path":"G:/rusuban-work/worker-20261129221826-4f7b/win/out/x-video.mp4","quality":"good"}},
+ {"tool":"getFrames","args":{"path":"G:/rusuban-work/worker-20261129221826-4f7b/win/out/pr-video.mp4"}}
+]

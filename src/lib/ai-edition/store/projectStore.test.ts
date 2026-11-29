@@ -209,13 +209,15 @@ describe("useProjectStore", () => {
 
 		const pending = useProjectStore.getState().addAsset("/tmp/clipB.mp4");
 		await vi.waitFor(() => expect(durationMocks.probeVideoDuration).toHaveBeenCalled());
-		await useProjectStore.getState().saveDocument(
-			{
-				...sampleDoc,
-				project: { ...sampleDoc.project, title: "Renamed" },
-			},
-			{ history: true },
-		);
+		// Built from the store, as the editor does: the asset is already there.
+		const before = useProjectStore.getState().document as typeof sampleDoc;
+		expect(before.assets).toMatchObject([{ id: "clip_b" }]);
+		await useProjectStore
+			.getState()
+			.saveDocument(
+				{ ...before, project: { ...before.project, title: "Renamed" } },
+				{ history: true },
+			);
 		resolveProbe(15);
 		await pending;
 
@@ -282,13 +284,13 @@ describe("useProjectStore", () => {
 
 		const pending = useProjectStore.getState().addAsset("/tmp/clipB.mp4");
 		await vi.waitFor(() => expect(bridgeMocks.save).toHaveBeenCalled());
-		useProjectStore.getState().setDocument(
-			{
-				...sampleDoc,
-				project: { ...sampleDoc.project, title: "Live edit" },
-			},
-			{ history: false },
-		);
+		const live = useProjectStore.getState().document as typeof sampleDoc;
+		useProjectStore
+			.getState()
+			.setDocument(
+				{ ...live, project: { ...live.project, title: "Live edit" } },
+				{ history: false },
+			);
 		resolveSave();
 		await pending;
 
@@ -296,6 +298,54 @@ describe("useProjectStore", () => {
 		expect(state.document?.project.title).toBe("Live edit");
 		expect(state.document?.assets).toMatchObject([{ id: "clip_b", durationSec: 15 }]);
 		expect(state.dirty).toBe(true);
+	});
+
+	it("addAsset keeps the asset and an ordinary save made while the duration save is pending (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		durationMocks.probeVideoDuration.mockResolvedValue(15);
+		const videoDoc = {
+			...sampleDoc,
+			assets: [{ id: "clip_b", kind: "video", label: "clipB.mp4", originalPath: "/tmp/clipB.mp4" }],
+		};
+		bridgeMocks.addAsset.mockResolvedValue({ assetId: "clip_b", document: videoDoc });
+		// Saves resolve in the order they were issued, like the one IPC channel.
+		const queue: Array<() => void> = [];
+		bridgeMocks.save.mockImplementation(
+			(document: unknown) =>
+				new Promise((r) => {
+					queue.push(() => r({ success: true, document }));
+				}),
+		);
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({ success: false });
+
+		const pending = useProjectStore.getState().addAsset("/tmp/clipB.mp4");
+		await vi.waitFor(() => expect(queue).toHaveLength(1));
+		const before = useProjectStore.getState().document as typeof sampleDoc;
+		const rename = useProjectStore
+			.getState()
+			.saveDocument(
+				{ ...before, project: { ...before.project, title: "Renamed" } },
+				{ history: true },
+			);
+		for (const resolve of queue.splice(0)) resolve();
+		await pending;
+		for (const resolve of queue.splice(0)) resolve();
+		await rename;
+
+		const doc = useProjectStore.getState().document;
+		expect(doc?.project.title).toBe("Renamed");
+		expect(doc?.assets).toMatchObject([{ id: "clip_b" }]);
+		expect(bridgeMocks.save.mock.lastCall?.[0]).toMatchObject({
+			project: { title: "Renamed" },
+			assets: [{ id: "clip_b" }],
+		});
 	});
 
 	it("addAsset does not bring back a camera-linked asset deleted during the probe (#1663)", async () => {

@@ -367,6 +367,21 @@ export function NewEditorShell() {
 		saveDocument,
 	});
 
+	/**
+	 * `useTimeline.appendTakeClip` on the timeline write queue.
+	 *
+	 * The append reads the document, then awaits a whole-document save. Run outside the
+	 * queue, a trim or a media drop landing in that window reads the store before the
+	 * take is on it and saves a snapshot without the new clip — and the store does not
+	 * merge competing snapshots, so the take would be gone with no error. Queued, the
+	 * read and the save happen with no other edit between them.
+	 */
+	const appendTakeToProject = useCallback(
+		(assetId: string, reason: string) =>
+			enqueueTimelineWrite(() => tl.appendTakeClip(assetId, reason)),
+		[enqueueTimelineWrite, tl.appendTakeClip],
+	);
+
 	const promptUnsaved = useCallback(
 		(action: "close" | "new" | "open" | "record"): Promise<UnsavedChoice> => {
 			// A native close can supersede an Open/New prompt, including its pending Save.
@@ -445,7 +460,7 @@ export function NewEditorShell() {
 						// The append itself lives in `useTimeline` because it needs the clip
 						// selection and the background duration probe, and this module has no
 						// hook access.
-						appendTakeClip: tl.appendTakeClip,
+						appendTakeClip: appendTakeToProject,
 						// Same reason: the import knows the take lost its project, not what to
 						// call that in the user's language.
 						onTargetUnavailable: () => {
@@ -504,7 +519,7 @@ export function NewEditorShell() {
 				console.warn("[editor] auto-load failed", e);
 			}
 		})();
-	}, [loadProject, te, tl.appendTakeClip]);
+	}, [appendTakeToProject, loadProject, te]);
 
 	// Warn on close when dirty
 	useEffect(() => {

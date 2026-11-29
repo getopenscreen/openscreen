@@ -365,6 +365,34 @@ describe("recording a take into the open project", () => {
 		});
 	});
 
+	// The warning says the take was saved to a new project. Said before that project
+	// exists, it would claim a save that a failed `createProject` never made; the
+	// import's own catch reports the failure instead.
+	it("does not say the take was saved when the fallback project cannot be created", async () => {
+		loadProject.mockImplementationOnce(async () => {
+			useProjectStore.setState({
+				projectId: null,
+				document: null,
+				status: "error",
+				error: "Project not found",
+			});
+		});
+		createProject.mockImplementationOnce(async () => {
+			throw new Error("Disk is full");
+		});
+		const onTargetUnavailable = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, OPEN_PROJECT_ID);
+
+		await expect(
+			importPendingRecording(vi.fn(), {
+				appendTakeClip: vi.fn(),
+				onTargetUnavailable,
+			}),
+		).rejects.toThrow("Disk is full");
+
+		expect(onTargetUnavailable).not.toHaveBeenCalled();
+	});
+
 	// A host that keeps the editor alive can hold a different project when the target
 	// fails to open. `loadProject` leaves that project in place, so the fallback has to
 	// replace it rather than appending the take into a project it was not recorded for.

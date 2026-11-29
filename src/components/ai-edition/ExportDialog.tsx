@@ -187,6 +187,9 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 	const [progress, setProgress] = useState<ExportProgress | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [savedPath, setSavedPath] = useState<string | null>(null);
+	// Whether the file at `savedPath` carries the credit, as it was when that export started:
+	// flipping the switch afterwards does not change the file already written.
+	const [savedWithCredit, setSavedWithCredit] = useState(false);
 	// Null until the main process says this export is the one that earns the ask, and null again
 	// the moment the user answers. The renderer never sees the counters behind that decision.
 	const [starPrompt, setStarPrompt] = useState<{ store: boolean } | null>(null);
@@ -474,6 +477,7 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 					if (activeExport.current !== job) return;
 				}
 				setSavedPath(pickedPath);
+				setSavedWithCredit(credit);
 				setPhase("done");
 				// Reported after the export succeeded, so a cancelled or failed run never counts.
 				// Main owns the whole decision; a failure here simply means no ask, which is the
@@ -713,18 +717,7 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 				)}
 
 				<div className={styles.paneRow} style={{ margin: 0 }}>
-					<span className={styles.label}>
-						{t("exportDialog.madeWithCredit")}
-						<span
-							style={{
-								display: "block",
-								font: "500 12px/1.4 var(--font-body)",
-								color: "var(--muted)",
-							}}
-						>
-							{t("exportDialog.madeWithCreditHint")}
-						</span>
-					</span>
+					<span className={styles.label}>{t("exportDialog.madeWithCredit")}</span>
 					<Toggle
 						checked={credit}
 						ariaLabel={t("exportDialog.madeWithCredit")}
@@ -744,6 +737,7 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 					pct={pct}
 					savedPath={savedPath}
 					starPrompt={starPrompt}
+					credit={savedWithCredit}
 					onAnswerStarPrompt={() => {
 						// Starring and declining are the same answer here: the ask is over. Cleared
 						// locally first so the block goes away on the click, not on the round trip.
@@ -871,6 +865,7 @@ function ProgressBlock({
 	pct,
 	savedPath,
 	starPrompt,
+	credit,
 	onAnswerStarPrompt,
 }: {
 	format: ExportFormat;
@@ -880,6 +875,8 @@ function ProgressBlock({
 	pct: number;
 	savedPath: string | null;
 	starPrompt: { store: boolean } | null;
+	/** Whether this export carries the credit: sharing it on X only makes sense when it does. */
+	credit: boolean;
 	onAnswerStarPrompt: () => void;
 }) {
 	const t = useScopedT("editor");
@@ -923,15 +920,17 @@ function ProgressBlock({
 						{t("exportDialog.showInFolder")}
 					</button>
 				) : null}
-				<button
-					type="button"
-					data-testid="export-share-x"
-					className={`${styles.btn} ${styles.btnSecondary}`}
-					onClick={openShareOnX}
-				>
-					<Share2 size={14} />
-					{t("exportDialog.shareOnX")}
-				</button>
+				{credit ? (
+					<button
+						type="button"
+						data-testid="export-share-x"
+						className={`${styles.btn} ${styles.btnSecondary}`}
+						onClick={openShareOnX}
+					>
+						<Share2 size={14} />
+						{t("exportDialog.shareOnX")}
+					</button>
+				) : null}
 				{starPrompt ? (
 					<div className={styles.starPrompt} data-testid="export-star-prompt">
 						<span className={styles.starPromptText}>{t("exportDialog.starPrompt")}</span>

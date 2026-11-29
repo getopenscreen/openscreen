@@ -115,9 +115,10 @@ describe("ExportDialog Made with OpenScreen credit", () => {
 		vi.clearAllMocks();
 	});
 
-	it("exports without the credit by default", async () => {
+	it("exports without the credit by default, and offers no share on X then", async () => {
 		renderDialog();
 		expect(await exportedAnnotationIds()).toEqual([]);
+		expect(screen.queryByTestId("export-share-x")).not.toBeInTheDocument();
 	});
 
 	it("adds the credit to the export, not to the project, once turned on, and remembers it", async () => {
@@ -132,6 +133,7 @@ describe("ExportDialog Made with OpenScreen credit", () => {
 
 	it("opens X's composer with the credit link from the done panel", async () => {
 		renderDialog();
+		fireEvent.click(screen.getByRole("button", { name: /made with openscreen/i }));
 		await exportedAnnotationIds();
 		fireEvent.click(screen.getByTestId("export-share-x"));
 		expect(openExternalUrl).toHaveBeenCalledTimes(1);

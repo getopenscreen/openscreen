@@ -2718,7 +2718,12 @@ export function registerIpcHandlers(
 			}
 		}
 	}
-	ipcMain.handle("start-new-recording", (_, input?: { targetProjectId?: unknown }) => {
+	ipcMain.handle("start-new-recording", (event, input?: { targetProjectId?: unknown }) => {
+		// Only the editor hands a take over, and while it is open it IS the main window
+		// (`switchToEditor` sets it, `getMainWindow` reads it). Guarded because this
+		// channel now arms a project, and every neighbour that touches the take's state
+		// answers the main window alone.
+		if (event.sender !== getMainWindow()?.webContents) return { success: false };
 		const requested = input && typeof input === "object" ? input.targetProjectId : undefined;
 		startNewRecording(typeof requested === "string" ? requested : undefined);
 		return { success: true };

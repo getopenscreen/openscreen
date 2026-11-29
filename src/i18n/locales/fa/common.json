@@ -1,6 +1,7 @@
 {
 	"actions": {
 		"cancel": "لغو",
+		"tryAgain": "تلاش دوباره",
 		"save": "ذخیره",
 		"delete": "حذف",
 		"close": "بستن",
@@ -58,6 +59,9 @@
 		"blockedLocation": "پیش از به‌روزرسانی، OpenScreen را به پوشهٔ Applications منتقل کنید.",
 		"failed": "بررسی به‌روزرسانی ممکن نشد.",
 		"downloadFailed": "دریافت به‌روزرسانی ممکن نشد."
+	},
+	"usagePing": {
+		"notSaved": "OpenScreen نتوانست این انتخاب را ذخیره کند، بنابراین تغییری نکرد."
 	},
 	"units": {
 		"pixelsPerSecond": "{{value}} پیکسل بر ثانیه",

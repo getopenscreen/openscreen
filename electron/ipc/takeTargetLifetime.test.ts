@@ -116,6 +116,19 @@ describe("the take target's lifetime", () => {
 		expect(clear).toBeGreaterThan(guard);
 	});
 
+	it("retires it when the HUD hands over to Studio with no take running", () => {
+		// Route 3b: opening Studio during a countdown or an open picker tears the HUD down
+		// before a take exists, so no outcome will ever say the take is over. A take that
+		// just ended publishes its session first, which is why the clear is conditional.
+		const body = handlerBody("switch-to-editor");
+		const guard = body.indexOf("if (!appRecording && !currentRecordingSession)");
+		const clear = body.indexOf("pendingTakeTargetProjectId = null;");
+		const open = body.indexOf("createEditorWindow(");
+		expect(guard).toBeGreaterThan(-1);
+		expect(clear).toBeGreaterThan(guard);
+		expect(open).toBeGreaterThan(clear);
+	});
+
 	it.each([
 		"load-project-file",
 		"load-project-file-from-path",

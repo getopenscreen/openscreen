@@ -1,0 +1,108 @@
+import fs from "node:fs/promises";
+import {
+	ALL_FORMATS,
+	EncodedAudioPacketSource,
+	EncodedPacketSink,
+	EncodedVideoPacketSource,
+	FilePathSource,
+	FilePathTarget,
+	Input,
+	type InputAudioTrack,
+	type InputTrack,
+	type InputVideoTrack,
+	Mp4OutputFormat,
+	Output,
+} from "mediabunny";
+
+/**
+ * Adds a separately recorded microphone to a screen recording, as one more audio track.
+ *
+ * Before macOS 15 the ScreenCaptureKit helper has no microphone (#700, #1653): the renderer
+ * records it with getUserMedia, and this folds it into the helper's MP4. No re-encode: the
+ * packets are copied. The editor already plays and exports every audio track of a recording
+ * (see `mediaClockAudioArgs` and `prepareSupplementalPreviewAudioTrack`).
+ *
+ * `offsetMs` is where the microphone's first sample sits on the screen's clock: negative when
+ * its recorder started before the screen did. Packets that fall before zero are dropped.
+ *
+ * The screen file is replaced only once the new one is complete.
+ */
+export async function muxMicrophoneTrack(
+	screenPath: string,
+	microphonePath: string,
+	offsetMs: number,
+): Promise<void> {
+	const tmpPath = `${screenPath}.mic.tmp.mp4`;
+	const screen = new Input({ source: new FilePathSource(screenPath), formats: ALL_FORMATS });
+	const microphone = new Input({
+		source: new FilePathSource(microphonePath),
+		formats: ALL_FORMATS,
+	});
+	try {
+		const micTrack = await microphone.getPrimaryAudioTrack();
+		if (!micTrack?.codec) throw new Error("The microphone recording has no audio track.");
+
+		const output = new Output({
+			format: new Mp4OutputFormat(),
+			target: new FilePathTarget(tmpPath),
+		});
+		const copies: Array<() => Promise<void>> = [];
+		for (const track of await screen.getTracks()) {
+			const copy = addTrack(output, track, 0);
+			if (copy) copies.push(copy);
+		}
+		const micCopy = addTrack(output, micTrack, offsetMs / 1000);
+		if (!micCopy) throw new Error("The microphone recording has no audio track.");
+		copies.push(micCopy);
+
+		await output.start();
+		// Concurrently, so the muxer's backpressure interleaves the tracks instead of holding
+		// one whole track in memory while the other is read.
+		await Promise.all(copies.map((copy) => copy()));
+		await output.finalize();
+	} catch (error) {
+		await fs.rm(tmpPath, { force: true });
+		throw error;
+	} finally {
+		screen.dispose();
+		microphone.dispose();
+	}
+	await fs.rename(tmpPath, screenPath);
+}
+
+function addTrack(
+	output: Output,
+	track: InputTrack,
+	shiftSec: number,
+): (() => Promise<void>) | null {
+	if (track.isVideoTrack() && track.codec) {
+		const source = new EncodedVideoPacketSource(track.codec);
+		output.addVideoTrack(source, { rotation: track.rotation });
+		return () => copyPackets(track, source, 0);
+	}
+	if (track.isAudioTrack() && track.codec) {
+		const source = new EncodedAudioPacketSource(track.codec);
+		output.addAudioTrack(source);
+		return () => copyPackets(track, source, shiftSec);
+	}
+	return null;
+}
+
+async function copyPackets(
+	track: InputVideoTrack | InputAudioTrack,
+	source: EncodedVideoPacketSource | EncodedAudioPacketSource,
+	shiftSec: number,
+): Promise<void> {
+	const decoderConfig = await track.getDecoderConfig();
+	let first = true;
+	for await (const packet of new EncodedPacketSink(track).packets()) {
+		const timestamp = packet.timestamp + shiftSec;
+		if (timestamp < 0) continue;
+		const shifted = shiftSec === 0 ? packet : packet.clone({ timestamp });
+		const meta = first && decoderConfig ? { decoderConfig } : undefined;
+		// The two sources take the same packets; only their metadata types differ.
+		await (source as EncodedAudioPacketSource).add(shifted, meta as EncodedAudioChunkMetadata);
+		first = false;
+	}
+	source.close();
+}

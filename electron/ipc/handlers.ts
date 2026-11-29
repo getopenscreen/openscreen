@@ -148,6 +148,7 @@ import {
 	resetLinuxCaptureBackendProbe,
 	resolveX11CaptureSource,
 } from "../recording/linuxCaptureBackend";
+import { muxMicrophoneTrack } from "../recording/muxMicrophoneTrack";
 import {
 	describeSalvagedTake,
 	formatDuration,
@@ -4254,6 +4255,44 @@ export function registerIpcHandlers(
 				return { success: false, error: "Native macOS webcam attachment requires macOS." };
 			}
 			return attachNativeWebcamRecording("macOS", payload);
+		},
+	);
+
+	// Before macOS 15 the helper records no microphone: the renderer does (#1653).
+	ipcMain.handle(
+		"attach-native-mac-microphone-recording",
+		async (
+			_,
+			payload: {
+				screenVideoPath: string;
+				microphone: RecordedVideoAssetInput;
+				offsetMs: number;
+			},
+		) => {
+			try {
+				const screenVideoPath = normalizeVideoSourcePath(payload.screenVideoPath);
+				if (!screenVideoPath || !isPathWithinDir(screenVideoPath, RECORDINGS_DIR)) {
+					return { success: false, error: "The microphone needs a recording output path." };
+				}
+				const microphonePath = resolveRecordingOutputPath(payload.microphone.fileName);
+				await finalizeRecordingFile(
+					recordingStreams,
+					payload.microphone.fileName,
+					microphonePath,
+					payload.microphone.videoData,
+				);
+				await muxMicrophoneTrack(
+					screenVideoPath,
+					microphonePath,
+					Number.isFinite(payload.offsetMs) ? payload.offsetMs : 0,
+				);
+				await fs.rm(microphonePath, { force: true });
+				return { success: true };
+			} catch (error) {
+				// The microphone file stays on disk: the take's voice is not lost.
+				console.error("Failed to add the microphone to the macOS recording:", error);
+				return { success: false, error: error instanceof Error ? error.message : String(error) };
+			}
 		},
 	);
 

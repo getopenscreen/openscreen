@@ -49,6 +49,7 @@
 		"cameraCaptureUnavailable": "De camera kon niet worden geopend. Opnemen zonder camera.",
 		"microphoneDefaulted": "De gekozen microfoon kon niet worden geïdentificeerd. De standaardingang wordt opgenomen.",
 		"microphoneUnavailable": "Deze versie van macOS kan de microfoon niet opnemen. Opnemen zonder microfoon.",
+		"microphoneNotSaved": "De microfoon kon niet aan de opname worden toegevoegd. De schermopname is bewaard.",
 		"restartFailed": "De nieuwe opname kon niet starten. De vorige is verwijderd.",
 		"permissionDenied": "Opnamemachtiging geweigerd. Sta schermopname toe.",
 		"accessibilityAllowAndRetry": "Sta Toegankelijkheid toe voor OpenScreen en druk daarna opnieuw op opnemen om het aftellen te starten.",

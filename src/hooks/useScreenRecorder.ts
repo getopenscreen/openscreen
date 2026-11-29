@@ -21,7 +21,7 @@ import {
 } from "@/lib/nativeWindowsRecording";
 import type { CursorCaptureMode, RecordedVideoAssetInput } from "@/lib/recordingSession";
 import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
-import { canRecordMicrophone } from "@/utils/platformUtils";
+import { canRecordMicrophone, recordsMicrophoneInRenderer } from "@/utils/platformUtils";
 import { createRecorderHandle, type RecorderHandle } from "./recorderHandle";
 import {
 	DEFAULT_WEBCAM_QUALITY,
@@ -86,6 +86,10 @@ function effectiveBrowserCursorMode(
 }
 
 const AUDIO_BITRATE_VOICE = 128_000;
+// The microphone recorded beside a macOS 13/14 take (#1653). AAC first: the preview reads a
+// take's second audio track with afconvert (`prepareSupplementalPreviewAudioTrack`).
+const MICROPHONE_MIME_TYPE_AAC = "audio/mp4;codecs=mp4a.40.2";
+const MICROPHONE_MIME_TYPE_OPUS = "audio/webm;codecs=opus";
 const AUDIO_BITRATE_SYSTEM = 192_000;
 
 type UseScreenRecorderReturn = {
@@ -144,6 +148,11 @@ type NativeMacRecordingHandle = {
 	 * recorded via the browser sidecar for this session.
 	 */
 	webcamOffsetMs: number | null;
+	/**
+	 * Before macOS 15 the helper records no microphone, so the renderer does (#1653).
+	 * `offsetMs` is its recorder's start on the screen's clock, like `webcamOffsetMs`.
+	 */
+	microphone: { recorder: RecorderHandle; fileName: string; offsetMs: number } | null;
 };
 
 type NativeLinuxRecordingHandle = {
@@ -906,6 +915,21 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			}> = activeWebcamRecorder
 				? finalizeWebcamAsset(activeWebcamRecorder, webcamFileName, webcamDurationMs, "macOS")
 				: Promise.resolve({});
+			const activeMicrophone = activeNativeRecording.microphone;
+			const microphoneDataPromise: Promise<ArrayBuffer | null> = activeMicrophone
+				? (async () => {
+						const { recorder } = activeMicrophone.recorder;
+						if (recorder.state !== "inactive") recorder.stop();
+						recorder.stream.getTracks().forEach((track) => track.stop());
+						const blob = await activeMicrophone.recorder.recordedBlobPromise;
+						return activeMicrophone.recorder.isStreaming()
+							? new ArrayBuffer(0)
+							: await blob.arrayBuffer();
+					})().catch((error) => {
+						console.error("Failed to finalize the macOS microphone recording:", error);
+						return null;
+					})
+				: Promise.resolve(null);
 
 			const clearNativeRecordingState = () => {
 				nativeMacRecording.current = null;
@@ -917,10 +941,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			};
 
 			let webcamSaved = false;
+			let microphoneHandedOver = false;
 			let handedOver = false;
 			try {
 				const result = await window.electronAPI.stopNativeMacRecording(discard);
 				const webcamResult = await webcamResultPromise;
+				const microphoneData = await microphoneDataPromise;
 				if (discard || result.discarded) {
 					clearNativeRecordingState();
 					return true;
@@ -934,6 +960,23 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					// of (issue #252).
 					clearNativeRecordingState();
 					return true;
+				}
+
+				// Before the webcam: that attach writes the session for the screen file this
+				// rewrites in place.
+				if (activeMicrophone && result.path) {
+					microphoneHandedOver = microphoneData !== null;
+					const attached = microphoneHandedOver
+						? await window.electronAPI.attachNativeMacMicrophoneRecording({
+								screenVideoPath: result.path,
+								microphone: {
+									fileName: activeMicrophone.fileName,
+									videoData: microphoneData ?? new ArrayBuffer(0),
+								},
+								offsetMs: activeMicrophone.offsetMs,
+							})
+						: { success: false };
+					if (!attached.success) toast.error(tRef.current("recording.microphoneNotSaved"));
 				}
 
 				if (webcamResult.asset && result.path) {
@@ -985,6 +1028,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				// half-written .webm now that the bytes go to disk as they arrive.
 				if (activeWebcamRecorder && !webcamSaved) {
 					await activeWebcamRecorder.discard().catch(() => undefined);
+				}
+				if (activeMicrophone && !microphoneHandedOver) {
+					await activeMicrophone.recorder.discard().catch(() => undefined);
 				}
 				if (discardRecordingId.current === activeNativeRecording.recordingId) {
 					discardRecordingId.current = null;
@@ -1423,6 +1469,32 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		}
 	};
 
+	/** The microphone as getUserMedia gives it, or null (said with a toast) when refused. */
+	const captureMicrophone = async (): Promise<MediaStream | null> => {
+		try {
+			return await navigator.mediaDevices.getUserMedia({
+				audio: microphoneDeviceId
+					? {
+							deviceId: { exact: microphoneDeviceId },
+							echoCancellation: true,
+							noiseSuppression: true,
+							autoGainControl: true,
+						}
+					: {
+							echoCancellation: true,
+							noiseSuppression: true,
+							autoGainControl: true,
+						},
+				video: false,
+			});
+		} catch (audioError) {
+			console.warn("Failed to get microphone access:", audioError);
+			toast.error(t("recording.microphoneDenied"));
+			setMicrophoneEnabled(false);
+			return null;
+		}
+	};
+
 	const startNativeMacRecordingIfAvailable = async (
 		selectedSource: ProcessedDesktopSource,
 		recordMicrophone: boolean,
@@ -1430,6 +1502,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	) => {
 		// Out here so the `finally` sees it: a recorder not handed over to a take is discarded.
 		let nativeWebcamRecorder: RecorderHandle | null = null;
+		let nativeMicrophoneRecorder: RecorderHandle | null = null;
 		try {
 			const platform = window.electronAPI.getPlatform();
 			if (platform !== "darwin") {
@@ -1504,6 +1577,28 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			if (!isCountdownRunActive(countdownRunToken)) {
 				return true;
 			}
+			const rendererMicrophone = recordMicrophone && recordsMicrophoneInRenderer();
+			let microphoneFileName = "";
+			let nativeMicrophoneRecorderStartedAtMs: number | null = null;
+			if (rendererMicrophone) {
+				const micStream = await captureMicrophone();
+				if (!isCountdownRunActive(countdownRunToken)) {
+					micStream?.getTracks().forEach((track) => track.stop());
+					return true;
+				}
+				if (micStream) {
+					const aac = MediaRecorder.isTypeSupported(MICROPHONE_MIME_TYPE_AAC);
+					const microphoneMimeType = aac ? MICROPHONE_MIME_TYPE_AAC : MICROPHONE_MIME_TYPE_OPUS;
+					microphoneFileName = `${RECORDING_FILE_PREFIX}${activeRecordingId}.microphone.${aac ? "m4a" : "webm"}`;
+					microphoneStream.current = micStream;
+					nativeMicrophoneRecorderStartedAtMs = performance.now();
+					nativeMicrophoneRecorder = createRecorderHandle(
+						micStream,
+						{ mimeType: microphoneMimeType, audioBitsPerSecond: AUDIO_BITRATE_VOICE },
+						microphoneFileName,
+					);
+				}
+			}
 			const request: NativeMacRecordingRequest = {
 				schemaVersion: 1,
 				recordingId: activeRecordingId,
@@ -1527,7 +1622,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 						enabled: systemAudioEnabled,
 					},
 					microphone: {
-						enabled: recordMicrophone,
+						// Before macOS 15 the renderer records it (above), not the helper.
+						enabled: recordMicrophone && !rendererMicrophone,
 						deviceId: microphoneDeviceId,
 						deviceName: microphoneDeviceName,
 						// Boosted only over system audio, like the Windows request above.
@@ -1591,9 +1687,20 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					nativeWebcamRecorderStartedAtMs,
 					nativeRecordingConfirmedStartedAtMs,
 				),
+				microphone:
+					nativeMicrophoneRecorder && nativeMicrophoneRecorderStartedAtMs !== null
+						? {
+								recorder: nativeMicrophoneRecorder,
+								fileName: microphoneFileName,
+								offsetMs: -Math.round(
+									nativeRecordingConfirmedStartedAtMs - nativeMicrophoneRecorderStartedAtMs,
+								),
+							}
+						: null,
 			};
 			webcamRecorder.current = nativeWebcamRecorder;
 			nativeWebcamRecorder = null;
+			nativeMicrophoneRecorder = null;
 			accumulatedDurationMs.current = 0;
 			// From the file's first frame, not from this reply, so the timer reads what the
 			// file holds however late the reply arrives (#901).
@@ -1610,6 +1717,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		} finally {
 			startingNativeMacRecordingId.current = null;
 			if (nativeWebcamRecorder) discardUnstartedRecorder(nativeWebcamRecorder);
+			if (nativeMicrophoneRecorder) {
+				discardUnstartedRecorder(nativeMicrophoneRecorder);
+				nativeMicrophoneRecorder.recorder.stream.getTracks().forEach((track) => track.stop());
+			}
 		}
 	};
 
@@ -2094,30 +2205,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			})();
 
 			const micCapture: Promise<MediaStream | null> = recordMicrophone
-				? (async () => {
-						try {
-							return await navigator.mediaDevices.getUserMedia({
-								audio: microphoneDeviceId
-									? {
-											deviceId: { exact: microphoneDeviceId },
-											echoCancellation: true,
-											noiseSuppression: true,
-											autoGainControl: true,
-										}
-									: {
-											echoCancellation: true,
-											noiseSuppression: true,
-											autoGainControl: true,
-										},
-								video: false,
-							});
-						} catch (audioError) {
-							console.warn("Failed to get microphone access:", audioError);
-							toast.error(t("recording.microphoneDenied"));
-							setMicrophoneEnabled(false);
-							return null;
-						}
-					})()
+				? captureMicrophone()
 				: Promise.resolve(null);
 
 			// Await both in-flight captures. If the screen capture rejects it would
@@ -2390,6 +2478,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		if (activeNativeMacRecording && !activeNativeMacRecording.finalizing) {
 			void (async () => {
 				const activeWebcamRecorder = webcamRecorder.current?.recorder;
+				const activeMicrophoneRecorder = activeNativeMacRecording.microphone?.recorder.recorder;
 				try {
 					if (activeNativeMacRecording.paused) {
 						const result = await window.electronAPI.resumeNativeMacRecording();
@@ -2398,6 +2487,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 						}
 						if (activeWebcamRecorder?.state === "paused") {
 							activeWebcamRecorder.resume();
+						}
+						if (activeMicrophoneRecorder?.state === "paused") {
+							activeMicrophoneRecorder.resume();
 						}
 						activeNativeMacRecording.paused = false;
 						segmentStartedAt.current = Date.now();
@@ -2412,6 +2504,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					}
 					if (activeWebcamRecorder?.state === "recording") {
 						activeWebcamRecorder.pause();
+					}
+					if (activeMicrophoneRecorder?.state === "recording") {
+						activeMicrophoneRecorder.pause();
 					}
 					activeNativeMacRecording.paused = true;
 					accumulatedDurationMs.current = pausedAtMs;

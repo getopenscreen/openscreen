@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
-import { canRecordMicrophone, getPlatform, isMac } from "./platformUtils";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	canRecordMicrophone,
+	getPlatform,
+	isMac,
+	recordsMicrophoneInRenderer,
+} from "./platformUtils";
 
 // The renderer has no Node `process` global (contextIsolation: true), and
 // browser mode has no `electronAPI` at all. jsdom provides `process`, so a
@@ -35,11 +40,37 @@ describe("canRecordMicrophone", () => {
 		} as unknown as typeof window.electronAPI;
 	};
 
-	// ScreenCaptureKit's `captureMicrophone` is macOS 15 API (#700).
-	it("is false on macOS 13 and 14", () => {
+	// ScreenCaptureKit's `captureMicrophone` is macOS 15 API (#700): the renderer stands in
+	// for it with getUserMedia (#1653).
+	it("is true on macOS 13 and 14 when the renderer has getUserMedia", () => {
+		vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia: vi.fn() } });
 		for (const version of ["13.0", "13.7.4", "14.0", "14.6.1"]) {
 			pin("darwin", version);
+			expect(canRecordMicrophone(), version).toBe(true);
+			expect(recordsMicrophoneInRenderer(), version).toBe(true);
+		}
+		vi.unstubAllGlobals();
+	});
+
+	it("is false on macOS 13 and 14 without getUserMedia", () => {
+		vi.stubGlobal("navigator", { ...navigator, mediaDevices: undefined });
+		for (const version of ["13.0", "14.6.1"]) {
+			pin("darwin", version);
 			expect(canRecordMicrophone(), version).toBe(false);
+		}
+		vi.unstubAllGlobals();
+	});
+
+	it("leaves the microphone to the helper from macOS 15 and elsewhere", () => {
+		for (const [platform, version] of [
+			["darwin", "15.0"],
+			["darwin", "26.5.0"],
+			["darwin", undefined],
+			["win32", "10.0.26200"],
+			["linux", "6.8.0-45-generic"],
+		] as const) {
+			pin(platform, version);
+			expect(recordsMicrophoneInRenderer(), `${platform} ${version}`).toBe(false);
 		}
 	});
 

@@ -247,9 +247,9 @@ describe("useScreenRecorder native macOS start warnings", () => {
 		expect(toast.error).toHaveBeenCalledWith("recording.restartFailed");
 	});
 
-	// macOS 13 and 14 have no `captureMicrophone`: a saved "mic on" would ask for the
-	// microphone and record a take without it (#700).
-	it("does not apply a saved microphone on macOS 14", async () => {
+	// macOS 13 and 14 have no `captureMicrophone`, and without getUserMedia (jsdom here) the
+	// renderer cannot stand in for it: a saved "mic on" would record a take without it (#700).
+	it("does not apply a saved microphone on macOS 14 without getUserMedia", async () => {
 		api.getSystemVersion.mockReturnValue("14.6.1");
 		const view = renderHook(() => useScreenRecorder());
 		await settle();
@@ -267,6 +267,89 @@ describe("useScreenRecorder native macOS start warnings", () => {
 				}),
 			}),
 		);
+	});
+
+	// Before macOS 15 the renderer records the microphone and the main process adds it to the
+	// take (#1653): the helper is never asked for one it cannot record.
+	it("records the microphone in the renderer on macOS 14 and hands it over at stop", async () => {
+		api.getSystemVersion.mockReturnValue("14.6.1");
+		const track = { stop: vi.fn() };
+		const micStream = { getTracks: () => [track] } as unknown as MediaStream;
+		const getUserMedia = vi.fn(async () => micStream);
+		vi.stubGlobal("navigator", {
+			...navigator,
+			mediaDevices: {
+				getUserMedia,
+				enumerateDevices: vi.fn(async () => [{ kind: "audioinput" }]),
+			},
+		});
+		const recorders: Array<{ options: MediaRecorderOptions }> = [];
+		class FakeMediaRecorder {
+			static isTypeSupported = (type: string) => type.startsWith("audio/mp4");
+			state: RecordingState = "inactive";
+			ondataavailable: ((event: { data: Blob }) => void) | null = null;
+			onstop: (() => void) | null = null;
+			onerror: (() => void) | null = null;
+			constructor(
+				readonly stream: MediaStream,
+				readonly options: MediaRecorderOptions,
+			) {
+				recorders.push(this);
+			}
+			start() {
+				this.state = "recording";
+			}
+			stop() {
+				this.state = "inactive";
+				this.ondataavailable?.({ data: new Blob(["mic"]) });
+				this.onstop?.();
+			}
+		}
+		vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+		api.stopNativeMacRecording.mockResolvedValue({ success: true, path: "/rec/recording-7.mp4" });
+		api.attachNativeMacMicrophoneRecording = vi.fn(async () => ({ success: true }));
+		api.setCurrentVideoPath = vi.fn(async () => undefined);
+		api.switchToEditor = vi.fn(async () => undefined);
+		api.reportRecordingOutcome = vi.fn(async () => ({ success: true }));
+
+		const view = renderHook(() => useScreenRecorder());
+		await settle();
+		expect(view.result.current.microphoneEnabled).toBe(true);
+
+		await act(async () => {
+			view.result.current.toggleRecording();
+		});
+		await settle(3_500);
+
+		expect(getUserMedia).toHaveBeenCalledWith(
+			expect.objectContaining({
+				audio: expect.objectContaining({ deviceId: { exact: "chromium-device-id" } }),
+			}),
+		);
+		expect(recorders[0]?.options.mimeType).toBe("audio/mp4;codecs=mp4a.40.2");
+		expect(api.startNativeMacRecording).toHaveBeenCalledWith(
+			expect.objectContaining({
+				audio: expect.objectContaining({
+					microphone: expect.objectContaining({ enabled: false }),
+				}),
+			}),
+		);
+
+		await act(async () => {
+			view.result.current.toggleRecording();
+		});
+		await settle();
+
+		expect(track.stop).toHaveBeenCalled();
+		expect(api.attachNativeMacMicrophoneRecording).toHaveBeenCalledWith(
+			expect.objectContaining({
+				screenVideoPath: "/rec/recording-7.mp4",
+				microphone: expect.objectContaining({ fileName: expect.stringMatching(/\.m4a$/) }),
+				offsetMs: expect.any(Number),
+			}),
+		);
+		expect(toast.error).not.toHaveBeenCalledWith("recording.microphoneNotSaved");
+		vi.unstubAllGlobals();
 	});
 
 	it("continues recording with limited cursor effects when Accessibility is pending", async () => {

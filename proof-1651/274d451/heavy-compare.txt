@@ -1,0 +1,222 @@
+frames: 345 vs 345
+differing frames: 220
+120 bbox=(675, 992, 744, 1055) px=2781
+121 bbox=(680, 997, 743, 1056) px=2254
+122 bbox=(684, 1000, 743, 1056) px=2013
+123 bbox=(687, 1003, 742, 1056) px=1759
+124 bbox=(681, 1003, 737, 1055) px=1969
+125 bbox=(7, 0, 1920, 1080) px=338142
+126 bbox=(2, 0, 1920, 1080) px=417624
+127 bbox=(0, 0, 1920, 1080) px=486678
+128 bbox=(0, 0, 1920, 1080) px=540201
+129 bbox=(0, 0, 1920, 1080) px=578347
+130 bbox=(0, 0, 1920, 1080) px=573469
+131 bbox=(0, 0, 1920, 1080) px=608052
+132 bbox=(0, 0, 1920, 1080) px=627578
+133 bbox=(0, 0, 1920, 1080) px=622267
+134 bbox=(0, 0, 1920, 1080) px=626019
+135 bbox=(0, 0, 1920, 1080) px=637310
+136 bbox=(0, 0, 1920, 1080) px=645874
+137 bbox=(0, 0, 1920, 1080) px=652302
+138 bbox=(0, 0, 1920, 1079) px=661214
+139 bbox=(0, 0, 1920, 1078) px=666638
+140 bbox=(0, 0, 1920, 1054) px=670565
+141 no png
+142 no png
+143 no png
+144 no png
+145 bbox=(0, 0, 1920, 1054) px=671149
+146 no png
+147 no png
+148 no png
+149 no png
+150 bbox=(0, 0, 1920, 1054) px=673609
+151 no png
+152 no png
+153 no png
+154 no png
+155 bbox=(0, 0, 1920, 1054) px=667278
+156 no png
+157 no png
+158 no png
+159 no png
+160 bbox=(0, 0, 1920, 1054) px=666839
+161 no png
+162 no png
+163 no png
+164 no png
+165 bbox=(0, 0, 1920, 1054) px=667596
+166 no png
+167 no png
+168 no png
+169 no png
+170 bbox=(0, 0, 1920, 1054) px=671926
+171 no png
+172 no png
+173 no png
+174 no png
+175 bbox=(0, 0, 1920, 1054) px=672424
+176 no png
+177 no png
+178 no png
+179 no png
+180 bbox=(0, 0, 1920, 1054) px=659817
+181 no png
+182 no png
+183 no png
+184 no png
+185 bbox=(0, 0, 1920, 1054) px=509427
+186 no png
+187 no png
+188 no png
+189 no png
+190 bbox=(0, 0, 1920, 1054) px=391309
+191 no png
+192 no png
+193 no png
+194 no png
+195 bbox=(0, 0, 1920, 1054) px=323402
+196 no png
+197 no png
+198 no png
+199 no png
+200 bbox=(0, 0, 1920, 1054) px=224269
+201 no png
+202 no png
+203 no png
+204 no png
+205 bbox=(0, 0, 1920, 1054) px=195514
+206 no png
+207 no png
+208 no png
+209 no png
+210 bbox=(0, 0, 1920, 1054) px=195268
+211 no png
+212 no png
+213 no png
+214 no png
+215 bbox=(0, 0, 1920, 1054) px=195364
+216 no png
+217 no png
+218 no png
+219 no png
+220 bbox=(0, 0, 1920, 1054) px=195236
+221 no png
+222 no png
+223 no png
+224 no png
+225 bbox=(0, 0, 1920, 1054) px=195032
+226 no png
+227 no png
+228 no png
+229 no png
+230 bbox=(0, 0, 1920, 1054) px=195138
+231 no png
+232 no png
+233 no png
+234 no png
+235 bbox=(0, 0, 1920, 1054) px=195007
+236 no png
+237 no png
+238 no png
+239 no png
+240 bbox=(0, 0, 1920, 1054) px=191901
+241 no png
+242 no png
+243 no png
+244 no png
+245 bbox=(0, 0, 1920, 1054) px=190383
+246 no png
+247 no png
+248 no png
+249 no png
+250 bbox=(0, 0, 1920, 1054) px=190032
+251 no png
+252 no png
+253 no png
+254 no png
+255 bbox=(0, 0, 1920, 1054) px=192349
+256 no png
+257 no png
+258 no png
+259 no png
+260 bbox=(0, 0, 1920, 1054) px=191840
+261 no png
+262 no png
+263 no png
+264 no png
+265 bbox=(0, 0, 1920, 1054) px=150793
+266 no png
+267 no png
+268 no png
+269 no png
+270 bbox=(0, 0, 1920, 1070) px=116679
+271 no png
+272 no png
+273 no png
+274 no png
+275 bbox=(0, 0, 1920, 1078) px=98979
+276 no png
+277 no png
+278 no png
+279 no png
+280 bbox=(0, 0, 1920, 1078) px=99869
+281 no png
+282 no png
+283 no png
+284 no png
+285 bbox=(0, 0, 1920, 1078) px=99819
+286 no png
+287 no png
+288 no png
+289 no png
+290 bbox=(0, 0, 1920, 1078) px=98941
+291 no png
+292 no png
+293 no png
+294 no png
+295 bbox=(0, 0, 1920, 1078) px=98430
+296 no png
+297 no png
+298 no png
+299 no png
+300 bbox=(0, 0, 1920, 1078) px=98424
+301 no png
+302 no png
+303 no png
+304 no png
+305 bbox=(0, 0, 1920, 1078) px=98602
+306 no png
+307 no png
+308 no png
+309 no png
+310 bbox=(0, 0, 1920, 1078) px=98484
+311 no png
+312 no png
+313 no png
+314 no png
+315 bbox=(0, 0, 1920, 1078) px=98494
+316 no png
+317 no png
+318 no png
+319 no png
+320 bbox=(0, 0, 1920, 1080) px=59928
+321 no png
+322 no png
+323 no png
+324 no png
+325 bbox=(45, 0, 1920, 1054) px=4747
+326 no png
+327 no png
+328 no png
+329 no png
+330 bbox=(48, 0, 1916, 1054) px=1462
+331 no png
+332 no png
+333 no png
+334 no png
+335 bbox=(48, 29, 1865, 1050) px=553
+336 no png
+337 no png
+338 no png
+339 no png

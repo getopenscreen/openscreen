@@ -1,0 +1,48 @@
+== t-base-heavy-1.times
+0 frames=414 wall_s=1.6073 fps=257.58
+1 frames=414 wall_s=1.5619 fps=265.07
+2 frames=414 wall_s=1.4664 fps=282.33
+== t-base-heavy-2.times
+0 frames=414 wall_s=1.6105 fps=257.07
+1 frames=414 wall_s=1.5610 fps=265.22
+2 frames=414 wall_s=1.4623 fps=283.12
+== t-base-heavy-3.times
+0 frames=414 wall_s=1.6056 fps=257.85
+1 frames=414 wall_s=1.5575 fps=265.82
+2 frames=414 wall_s=1.4732 fps=281.02
+== t-base-light-1.times
+0 frames=677 wall_s=2.5125 fps=269.45
+1 frames=677 wall_s=2.2718 fps=298.00
+2 frames=677 wall_s=2.2563 fps=300.05
+== t-base-light-2.times
+0 frames=677 wall_s=2.5254 fps=268.08
+1 frames=677 wall_s=2.2822 fps=296.64
+2 frames=677 wall_s=2.2419 fps=301.97
+== t-base-light-3.times
+0 frames=677 wall_s=2.5370 fps=266.85
+1 frames=677 wall_s=2.2384 fps=302.45
+2 frames=677 wall_s=2.2957 fps=294.90
+== t-head-heavy-1.times
+0 frames=414 wall_s=1.5915 fps=260.13
+1 frames=414 wall_s=1.5273 fps=271.07
+2 frames=414 wall_s=1.4470 fps=286.11
+== t-head-heavy-2.times
+0 frames=414 wall_s=1.6081 fps=257.44
+1 frames=414 wall_s=1.5787 fps=262.25
+2 frames=414 wall_s=1.4461 fps=286.28
+== t-head-heavy-3.times
+0 frames=414 wall_s=1.6136 fps=256.57
+1 frames=414 wall_s=1.5848 fps=261.22
+2 frames=414 wall_s=1.4405 fps=287.40
+== t-head-light-1.times
+0 frames=677 wall_s=2.5005 fps=270.74
+1 frames=677 wall_s=2.2965 fps=294.80
+2 frames=677 wall_s=2.2640 fps=299.03
+== t-head-light-2.times
+0 frames=677 wall_s=2.5384 fps=266.70
+1 frames=677 wall_s=2.2597 fps=299.60
+2 frames=677 wall_s=2.2736 fps=297.77
+== t-head-light-3.times
+0 frames=677 wall_s=2.5078 fps=269.95
+1 frames=677 wall_s=2.2692 fps=298.34
+2 frames=677 wall_s=2.2672 fps=298.61

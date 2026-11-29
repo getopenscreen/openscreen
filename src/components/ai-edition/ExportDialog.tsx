@@ -6,7 +6,7 @@
 // Format/quality/GIF options live in the dialog's local state. The
 // dialog uses the new shell's modal style.
 
-import { Download, FileVideo, FolderOpen, Loader2, Star } from "lucide-react";
+import { Download, FileVideo, FolderOpen, Loader2, Share2, Star } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
@@ -35,8 +35,10 @@ import {
 } from "@/lib/exporter";
 import { exportIsSilent, removeAudioStream } from "@/lib/exporter/audioExport";
 import { gifPresetDims, gifSizeChoices } from "@/lib/exporter/gifSize";
+import { madeWithShareUrl, withMadeWithCredit } from "@/lib/exporter/madeWithCredit";
 import { calculateMp4ExportSettings, wouldUpscale } from "@/lib/exporter/mp4ExportSettings";
 import { outputFrameCount } from "@/lib/exporter/outputFrameCount";
+import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
 import {
 	cancelExportNative,
 	exportGifNative,
@@ -95,6 +97,14 @@ function openRepoPage(): void {
 	void window.electronAPI
 		?.openRepoPage?.()
 		.catch((err) => console.warn("[export] could not open the repo page:", err));
+}
+
+/** X's composer, prefilled with the credit line and its link. X cannot be handed the file: the
+ *  user drops the exported video into the post. */
+function openShareOnX(): void {
+	void window.electronAPI
+		?.openExternalUrl?.(madeWithShareUrl())
+		.catch((err) => console.warn("[export] could not open X:", err));
 }
 
 function revealExportedFile(filePath: string): void {
@@ -171,6 +181,8 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 	const [gifFrameRate, setGifFrameRate] = useState<GifFrameRate>(15);
 	const [gifSize, setGifSize] = useState<GifSizePreset>("medium");
 	const [gifLoop, setGifLoop] = useState(true);
+	// The "Made with OpenScreen" credit: off until the user turns it on, then remembered.
+	const [credit, setCredit] = useState(() => loadUserPreferences().exportCredit);
 	const [phase, setPhase] = useState<Phase>("idle");
 	const [progress, setProgress] = useState<ExportProgress | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -394,7 +406,11 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 			// region emits 80% of `duration * fps`, which is where the "frozen at ~80%" of
 			// OpenScreen#371 came from — the bar climbed to 80% and the export finished
 			// there. `outputFrameCount` mirrors the compositor's own span arithmetic.
-			const sceneDesc = buildSceneDescription(document);
+			// The credit is an annotation on a copy of the document, for this export only: the
+			// project never stores it, and the clip list and frame count do not change.
+			const sceneDesc = buildSceneDescription(
+				credit ? withMadeWithCredit(document, EXPORT_ASPECT) : document,
+			);
 			const totalFrames = outputFrameCount(clips, sceneDesc.speedRegions, outFps);
 			const startedAt = Date.now();
 			const unsubscribeProgress = window.electronAPI?.onNativeExportProgress?.(
@@ -696,6 +712,30 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 					</section>
 				)}
 
+				<div className={styles.paneRow} style={{ margin: 0 }}>
+					<span className={styles.label}>
+						{t("exportDialog.madeWithCredit")}
+						<span
+							style={{
+								display: "block",
+								font: "500 12px/1.4 var(--font-body)",
+								color: "var(--muted)",
+							}}
+						>
+							{t("exportDialog.madeWithCreditHint")}
+						</span>
+					</span>
+					<Toggle
+						checked={credit}
+						ariaLabel={t("exportDialog.madeWithCredit")}
+						disabled={isBusy}
+						onChange={(next) => {
+							setCredit(next);
+							saveUserPreferences({ exportCredit: next });
+						}}
+					/>
+				</div>
+
 				<ProgressBlock
 					format={format}
 					phase={phase}
@@ -883,6 +923,15 @@ function ProgressBlock({
 						{t("exportDialog.showInFolder")}
 					</button>
 				) : null}
+				<button
+					type="button"
+					data-testid="export-share-x"
+					className={`${styles.btn} ${styles.btnSecondary}`}
+					onClick={openShareOnX}
+				>
+					<Share2 size={14} />
+					{t("exportDialog.shareOnX")}
+				</button>
 				{starPrompt ? (
 					<div className={styles.starPrompt} data-testid="export-star-prompt">
 						<span className={styles.starPromptText}>{t("exportDialog.starPrompt")}</span>

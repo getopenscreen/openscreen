@@ -7,7 +7,7 @@ Build: CI run [46261227424](https://github.com/getopenscreen/openscreen/actions/
 | System | Result | What ran |
 |---|---|---|
 | Linux (vivobook) | **Pass** | Real recording and two exports through the PR build's MCP server, then the PR head's skill followed by a separate agent for six drafts |
-| macOS (mac) | **Not run** | The notarized arm64 build installs and passes Gatekeeper, but the app hangs in `rusuban`'s ssh session, even `--version`: no GUI login (the console belongs to another user) |
+| macOS (mac) | **Pass** | Same flow in the owner's GUI session (`m1`), the PR build's MCP server, then the PR head's skill for the PR comment and the X post. See [macOS](#macos-the-take-and-the-exports) |
 | Windows (main-pc) | **Not run** | The desktop lease waited 20 min for the owner's yes and timed out |
 
 ## Linux: the take and the exports
@@ -17,6 +17,18 @@ Build: CI run [46261227424](https://github.com/getopenscreen/openscreen/actions/
 - **PR export**, per the skill's table: `exportVideo` with `quality: "medium"` and an absolute path. 1168×720, 60 fps, H.264 and AAC, **8.3 MB**, under the 10 MB budget. Frames from `getFrames` on the file: [1](linux/frame-1.jpg) [2](linux/frame-2.jpg) [3](linux/frame-3.jpg) [4](linux/frame-4.jpg) [5](linux/frame-5.jpg) [6](linux/frame-6.jpg).
 - **X export**: `quality: "good"`, 1752×1080, 16.2 MB, 12.1 s. Inside X's 2 min 20 s and 512 MB.
 - The width is 1168 and 1752, not 1280 and 1920: the project keeps the take's framing. This PR does not touch it.
+
+## macOS: the take and the exports
+
+Run on 2026-11-29 at the owner's request, in `m1`'s logged-in GUI session.
+
+- **Build**: the same CI run's `openscreen-mac-arm64` zip, notarized, unpacked in a temp folder. Nothing installed.
+- **Setup**: macOS 27.0.1, arm64. The app ran as `mcp` through `open -n` with fifos for stdio ([run.sh](macos/run.sh), client [mcpf.mjs](macos/mcpf.mjs) run by the app's own Node). `--user-data-dir` pointed into the temp folder, `DO_NOT_TRACK=1`. `launchctl asuser` is refused without root.
+- **What was recorded**: only a Quick Look window of a test pattern started for the run (`startRecording` with `window: "qlmanage"`), never the owner's screen. Screen recording permission was already granted to the app's signature: no prompt.
+- **Recording**: 12.12 s take ([log](macos/client.log)).
+- **PR export**: `quality: "medium"`, 1092×720, 60 fps, H.264 and AAC, **9.0 MB**, under the 10 MB budget. Frames from `getFrames`: [1](macos/frame-1.jpg) [2](macos/frame-2.jpg) [3](macos/frame-3.jpg) [4](macos/frame-4.jpg) [5](macos/frame-5.jpg) [6](macos/frame-6.jpg).
+- **X export**: `quality: "good"`, 1638×1080, 18.2 MB, 12.1 s.
+- **Drafts** from the skill at b510cf9 with these facts: [PR comment](macos/drafts/a-pr.md) ends with the `utm_source=pr` credit under the video and says so; [X post](macos/drafts/b-x.md) ends with `🎬 Made with OpenScreen …utm_source=x` on its own line, about 175 characters, and says so. Both **Pass**. Nothing posted.
 
 ## The drafts
 

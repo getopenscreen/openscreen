@@ -1,0 +1,7 @@
+[
+ {"tool":"startRecording","args":{"window":"qlmanage"}},
+ {"sleep":12000},
+ {"tool":"stopRecording"},
+ {"tool":"exportVideo","args":{"projectId":"{{projectId}}","path":"/tmp/rusuban-e2e.6LHq/out/pr-video.mp4","quality":"medium"}},
+ {"tool":"exportVideo","args":{"projectId":"{{projectId}}","path":"/tmp/rusuban-e2e.6LHq/out/x-video.mp4","quality":"good"}},
+ {"tool":"getFrames","tag":"pr","args":{"path":"/tmp/rusuban-e2e.6LHq/out/pr-video.mp4"}}]

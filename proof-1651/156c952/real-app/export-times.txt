@@ -1,0 +1,7 @@
+# exp.sh: in-app Export MP4, 1080p (1878x1080), 30 fps, heavy cut scene, 345 frames, CPU export (lavapipe). Wall time from click to the done panel.
+head  36.065 s  5946653 bytes
+base  36.112 s  5947938 bytes
+head2 36.204 s
+base2 35.089 s
+head3 35.119 s
+base3 34.949 s

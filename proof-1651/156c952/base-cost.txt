@@ -1,0 +1,11 @@
+
+running 1 test
+base auto-advance 0: smoothed(0) 2.80 ms, + re-smooth = 76.89 ms
+base auto-advance 1: smoothed(0) 2.87 ms, + re-smooth = 78.07 ms
+base auto-advance 2: smoothed(0) 2.78 ms, + re-smooth = 75.82 ms
+base auto-advance 3: smoothed(0) 2.81 ms, + re-smooth = 74.53 ms
+base auto-advance 4: smoothed(0) 2.89 ms, + re-smooth = 78.23 ms
+test proof_base_cost ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+

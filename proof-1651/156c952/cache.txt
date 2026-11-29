@@ -1,0 +1,20 @@
+running 1 test
+test live::proof_cache::proof_cache_cut_cost ... 2 chains (one cut) (1 smoothed track(s)): load 75.99 ms | crossing before the worker is done: mean 0.004 ms, worst 0.004 ms | crossing, played: mean 0.000 ms, worst 0.000 ms | scrub over the first cut x40: mean 0.000 ms, worst 0.001 ms | ordinary turn worst 0.002 ms
+4 chains (1 smoothed track(s)): load 75.21 ms | crossing before the worker is done: mean 0.004 ms, worst 0.008 ms | crossing, played: mean 0.001 ms, worst 0.001 ms | scrub over the first cut x40: mean 0.001 ms, worst 0.001 ms | ordinary turn worst 0.003 ms
+6 chains (1 smoothed track(s)): load 76.91 ms | crossing before the worker is done: mean 0.002 ms, worst 0.005 ms | crossing, played: mean 0.001 ms, worst 0.001 ms | scrub over the first cut x40: mean 0.001 ms, worst 0.004 ms | ordinary turn worst 0.013 ms
+6 chains, 3 overlapping pairs (2 smoothed track(s)): load 82.69 ms | crossing before the worker is done: mean 0.003 ms, worst 0.009 ms | crossing, played: mean 0.001 ms, worst 0.001 ms | scrub over the first cut x40: mean 0.001 ms, worst 0.021 ms | ordinary turn worst 0.001 ms
+edit moving the playing chain's start by 1 s: 0.01 ms on the render thread
+edit moving the playing chain's start by 2 s: 0.02 ms on the render thread
+edit moving the playing chain's start by 3 s: 0.01 ms on the render thread
+edit moving the playing chain's start by 4 s: 0.01 ms on the render thread
+edit moving the playing chain's start by 5 s: 0.02 ms on the render thread
+edit trimming the other chain's end by 1 s: 0.016 ms
+edit trimming the other chain's end by 2 s: 0.003 ms
+edit trimming the other chain's end by 3 s: 0.003 ms
+smoothing change: 71.80 ms
+clips=1: per-turn cursor_breaks + prebuild = 0.36 us
+clips=2: per-turn cursor_breaks + prebuild = 0.37 us
+clips=20: per-turn cursor_breaks + prebuild = 1.25 us
+clips=200: per-turn cursor_breaks + prebuild = 25.85 us
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 548 filtered out; finished in 27.42s

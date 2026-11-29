@@ -1,0 +1,10 @@
+# perf.sh: fresh app, heavy cut scene, one playback from 0 (12.1 s), preview canvas paints counted in the renderer.
+# vivobook, Linux, Xvfb, lavapipe (llvmpipe, LLVM 21.1.8), no GPU access for the rusuban account. Base and head alternated.
+base-1 {"frames":159,"span_s":12.085,"fps":13.07,"med_ms":57.6,"p95_ms":181.2,"max_ms":254.3,"gaps_over_50ms":123}
+head-1 {"frames":157,"span_s":12.217,"fps":12.77,"med_ms":59.8,"p95_ms":170.8,"max_ms":290.3,"gaps_over_50ms":115}
+base-2 {"frames":152,"span_s":12.213,"fps":12.36,"med_ms":61.6,"p95_ms":164.5,"max_ms":323,"gaps_over_50ms":125}
+head-2 {"frames":161,"span_s":12.159,"fps":13.16,"med_ms":59.3,"p95_ms":155.6,"max_ms":280.9,"gaps_over_50ms":131}
+base-3 {"frames":155,"span_s":12.079,"fps":12.75,"med_ms":61,"p95_ms":171.3,"max_ms":274.4,"gaps_over_50ms":120}
+head-3 {"frames":157,"span_s":12.093,"fps":12.9,"med_ms":58.8,"p95_ms":161,"max_ms":270.1,"gaps_over_50ms":121}
+base-4 {"frames":154,"span_s":12.133,"fps":12.61,"med_ms":58.8,"p95_ms":171.2,"max_ms":252.3,"gaps_over_50ms":116}
+head-4 {"frames":156,"span_s":12.141,"fps":12.77,"med_ms":61.4,"p95_ms":160.3,"max_ms":265.7,"gaps_over_50ms":126}

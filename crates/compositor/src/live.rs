@@ -24,7 +24,7 @@
 
 use crate::compositor::{Compositor, LiveParams};
 use crate::regions::{speed_at, ProgrammeClock};
-use crate::scene::Scene;
+use crate::scene::{CursorBreaks, Scene};
 use crate::config::{self, Cfg};
 use crate::cursor::CursorTrack;
 use crate::d3d::{Backend, Gpu};
@@ -893,13 +893,8 @@ fn oriented_cursor(track: CursorTrack, turned: bool) -> CursorTrack {
     if turned { track.turned() } else { track }
 }
 
-/// How many smoothed tracks `SmoothedCursors` keeps. Each is the whole recording at 240 Hz, about
-/// 20 MB for an hour of footage, so the cap bounds memory. Scrubbing back and forth over a cut
-/// needs two.
-const SMOOTHED_CURSORS_CAP: usize = 4;
-
 /// What a smoothed track was built from: the telemetry (`cursor_key`), the smoothing, and where
-/// the spring restarts (`cursor_breaks`).
+/// the spring restarts (`Scene::cursor_breaks`).
 #[derive(Clone, PartialEq)]
 struct SmoothedCursorKey {
     track: String,
@@ -907,52 +902,160 @@ struct SmoothedCursorKey {
     breaks: Vec<f32>,
 }
 
-/// The smoothed cursor tracks the preview already built, the most recently used last.
+/// Whether a track smoothed with `breaks` shows the chain playing `window` exactly as the track
+/// made for it: the spring and the follow filter restart at the chain's start and nowhere inside
+/// it, so nothing before or after the window reaches it.
+fn serves(breaks: &[f32], (start, end): (f32, f32)) -> bool {
+    breaks.iter().any(|&b| (b - start).abs() < 1e-6)
+        && !breaks.iter().any(|&b| b > start + 1e-6 && b < end - 1e-6)
+}
+
+/// The thread that smooths the tracks the scene will need (`SmoothedCursors::prebuild`), so the
+/// render thread does not. One job per track; a job a newer scene superseded is skipped.
+struct SmoothingWorker {
+    requests: std::sync::mpsc::Sender<(u64, SmoothedCursorKey, CursorTrack)>,
+    built: std::sync::mpsc::Receiver<(SmoothedCursorKey, CursorTrack)>,
+    generation: Arc<AtomicU64>,
+}
+
+impl SmoothingWorker {
+    fn spawn() -> Option<SmoothingWorker> {
+        let (requests, jobs) = std::sync::mpsc::channel::<(u64, SmoothedCursorKey, CursorTrack)>();
+        let (done, built) = std::sync::mpsc::channel();
+        let generation = Arc::new(AtomicU64::new(0));
+        let latest = generation.clone();
+        std::thread::Builder::new()
+            .name("cursor-smoothing".into())
+            .spawn(move || {
+                for (generation, key, raw) in jobs {
+                    if generation != latest.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let track = raw.smoothed_with_breaks(key.smoothing, &key.breaks);
+                    if done.send((key, track)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| eprintln!("[live] cursor smoothing thread: {e}"))
+            .ok()?;
+        Some(SmoothingWorker { requests, built, generation })
+    }
+}
+
+/// The smoothed cursor tracks of the playing file, one per break set its clips need
+/// (`Scene::cursor_breaks`). With cuts that do not overlap that is one track for the whole file,
+/// so crossing a cut, played or scrubbed, installs nothing. A track is shared, not copied: each
+/// spans the whole recording at 240 Hz, about 20 MB an hour.
 ///
-/// Smoothing is one spring pass over the whole recording, on the render thread, and the break
-/// the spring restarts at changes with the chain of clips that plays. Without this, every
-/// crossing of a cut, played or scrubbed, paid that pass again: tens of milliseconds on an hour
-/// of footage, at the very frame the cut shows.
+/// Every track the scene needs is built ahead of time on `SmoothingWorker`. The render thread
+/// builds one itself only when nothing it holds can show the active clip: a new file or a new
+/// smoothing. After an edit, a track built for the old scene that still `serves` the active
+/// chain stays on screen until the new one is ready.
 #[derive(Default)]
 struct SmoothedCursors {
     entries: Vec<(SmoothedCursorKey, CursorTrack)>,
+    /// The telemetry, smoothing and break sets the scene needs now (`prebuild`).
+    wanted: Option<(String, f32, Vec<Vec<f32>>)>,
+    /// The track handed out last, and the one it stands in for until the worker builds it.
+    installed: Option<SmoothedCursorKey>,
+    awaited: Option<SmoothedCursorKey>,
+    worker: Option<SmoothingWorker>,
 }
 
 impl SmoothedCursors {
-    /// The track for `key`, from `build` the first time and from memory afterwards.
-    fn get_or_build(
-        &mut self,
-        key: SmoothedCursorKey,
-        build: impl FnOnce() -> CursorTrack,
-    ) -> CursorTrack {
-        if let Some(found) = self.entries.iter().position(|(k, _)| *k == key) {
-            let entry = self.entries.remove(found);
-            let track = entry.1.clone();
-            self.entries.push(entry);
-            return track;
-        }
-        let track = build();
-        if self.entries.len() >= SMOOTHED_CURSORS_CAP {
-            self.entries.remove(0);
-        }
-        self.entries.push((key, track.clone()));
-        track
+    fn is_wanted(&self, key: &SmoothedCursorKey) -> bool {
+        matches!(&self.wanted, Some((track, smoothing, sets))
+            if *track == key.track && *smoothing == key.smoothing && sets.contains(&key.breaks))
     }
 
-    /// `raw`, the telemetry `track_key` names, smoothed with these breaks.
+    fn find(&self, key: &SmoothedCursorKey) -> Option<CursorTrack> {
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, track)| track.clone())
+    }
+
+    /// Keeps what the scene needs and the track on screen, nothing else.
+    fn prune(&mut self) {
+        let entries = std::mem::take(&mut self.entries);
+        self.entries = entries
+            .into_iter()
+            .filter(|(k, _)| self.is_wanted(k) || self.installed.as_ref() == Some(k))
+            .collect();
+    }
+
+    /// Takes in what the worker built.
+    fn drain(&mut self) {
+        let Some(worker) = &self.worker else { return };
+        let built: Vec<_> = worker.built.try_iter().collect();
+        for (key, track) in built {
+            if self.is_wanted(&key) && self.find(&key).is_none() {
+                self.entries.push((key, track));
+            }
+        }
+    }
+
+    /// Asks the worker for every track the scene needs on `raw` that is not built yet. Cheap when
+    /// nothing changed, so the render thread calls it every turn.
+    fn prebuild(&mut self, raw: &CursorTrack, track: &str, smoothing: f32, sets: &[Vec<f32>]) {
+        if matches!(&self.wanted, Some((t, s, w)) if t == track && *s == smoothing && w == sets) {
+            return;
+        }
+        self.wanted = Some((track.to_string(), smoothing, sets.to_vec()));
+        self.prune();
+        if self.worker.is_none() {
+            self.worker = SmoothingWorker::spawn();
+        }
+        let Some(worker) = &self.worker else { return };
+        let generation = worker.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        for breaks in sets {
+            let key = SmoothedCursorKey { track: track.to_string(), smoothing, breaks: breaks.clone() };
+            if self.find(&key).is_none() {
+                let _ = worker.requests.send((generation, key, raw.clone()));
+            }
+        }
+    }
+
+    /// `raw`, the telemetry `track` names, smoothed with `breaks` for the chain playing `window`.
     fn smoothed(
         &mut self,
         raw: &CursorTrack,
-        track_key: &str,
+        track: &str,
         smoothing: f32,
         breaks: &[f32],
+        window: (f32, f32),
     ) -> CursorTrack {
-        let key = SmoothedCursorKey {
-            track: track_key.to_string(),
-            smoothing,
-            breaks: breaks.to_vec(),
-        };
-        self.get_or_build(key, || raw.smoothed_with_breaks(smoothing, breaks))
+        self.drain();
+        let key = SmoothedCursorKey { track: track.to_string(), smoothing, breaks: breaks.to_vec() };
+        self.awaited = None;
+        if let Some(found) = self.find(&key) {
+            self.installed = Some(key);
+            return found;
+        }
+        if self.is_wanted(&key) {
+            let stand_in = self.entries.iter().find(|(k, _)| {
+                k.track == key.track && k.smoothing == key.smoothing && serves(&k.breaks, window)
+            });
+            if let Some((k, found)) = stand_in {
+                let found = found.clone();
+                self.installed = Some(k.clone());
+                self.awaited = Some(key);
+                return found;
+            }
+        }
+        let built = raw.smoothed_with_breaks(smoothing, breaks);
+        self.entries.push((key.clone(), built.clone()));
+        self.installed = Some(key);
+        self.prune();
+        built
+    }
+
+    /// The track a stand-in was shown for, once the worker built it.
+    fn upgrade(&mut self) -> Option<CursorTrack> {
+        self.awaited.as_ref()?;
+        self.drain();
+        let found = self.find(self.awaited.as_ref()?)?;
+        self.installed = self.awaited.take();
+        self.prune();
+        Some(found)
     }
 }
 
@@ -968,7 +1071,7 @@ fn reload_cursor_if_changed(
     screen_path: &str,
     turned: bool,
     smoothing: f32,
-    breaks: &[f32],
+    breaks: &(Vec<f32>, (f32, f32)),
 ) -> bool {
     let key = cursor_key(screen_path, turned);
     if key == *loaded_cursor_path {
@@ -999,18 +1102,24 @@ fn reload_cursor_if_changed(
             track,
             loaded_cursor_path,
             smoothing,
-            breaks,
+            &breaks.0,
+            breaks.1,
         )),
         None => comp.clear_cursor(),
     }
     true
 }
 
-/// Where the cursor spring restarts while clip `clip_index` plays
-/// (`Scene::cursor_break_for_clip`). It changes with the chain of clips that plays, so the same
-/// file needs another smoothed track there: built once, then kept (`SmoothedCursors`).
-fn cursor_breaks(scene: Option<&Scene>, clip_index: usize) -> Vec<f32> {
-    scene.and_then(|s| s.cursor_break_for_clip(clip_index)).into_iter().collect()
+/// Where the cursor spring restarts while clip `clip_index` plays (`Scene::cursor_breaks`).
+fn cursor_breaks(scene: Option<&Scene>, clip_index: usize) -> Option<CursorBreaks> {
+    scene.and_then(|s| s.cursor_breaks(clip_index))
+}
+
+/// The breaks the active clip's track is smoothed with, and its chain's source window.
+fn active_breaks(breaks: &Option<CursorBreaks>) -> (Vec<f32>, (f32, f32)) {
+    breaks
+        .as_ref()
+        .map_or((Vec::new(), (f32::NAN, f32::NAN)), |b| (b.active_set().to_vec(), b.window))
 }
 
 fn scene_for_clip(scene: &Scene, clip_index: usize) -> Scene {
@@ -1675,13 +1784,14 @@ unsafe fn advance_to_next_scene_clip(
             *loaded_cursor_path = cursor_key(active_screen_path, turned);
             // Smoothed for the clip it lands on before its first frame is composed: installing
             // the raw track and correcting it on the next loop turn showed one frame elsewhere.
-            let breaks = cursor_breaks(Some(scene), next_index);
+            let (breaks, window) = active_breaks(&cursor_breaks(Some(scene), next_index));
             match raw_cursor {
                 Some(track) => comp.set_cursor(smoothed_cursors.smoothed(
                     track,
                     loaded_cursor_path,
                     smoothing,
                     &breaks,
+                    window,
                 )),
                 None => comp.clear_cursor(),
             }
@@ -1905,7 +2015,7 @@ unsafe fn render_thread(
                     // construction identique. Mesuré : 66 bascules sur un scrub de deux clips,
                     // donc 66 relectures du même fichier.
                     // The key also carries the clip's turn: the same file turned is another track.
-                    let breaks = cursor_breaks(full_scene.as_ref(), active_clip_index);
+                    let breaks = active_breaks(&cursor_breaks(full_scene.as_ref(), active_clip_index));
                     if reload_cursor_if_changed(
                         &comp,
                         &mut raw_cursor,
@@ -1917,7 +2027,7 @@ unsafe fn render_thread(
                         &breaks,
                     ) {
                         last_smoothing = ip.cursor_smoothing;
-                        last_breaks = breaks;
+                        last_breaks = breaks.0;
                     }
                     clip_changed = true;
                 }
@@ -1983,7 +2093,7 @@ unsafe fn render_thread(
             // here, mirrored the new way.
             let turned = scene.as_ref().is_some_and(Scene::screen_turned);
             comp.set_scene(scene);
-            let breaks = cursor_breaks(full_scene.as_ref(), active_clip_index);
+            let breaks = active_breaks(&cursor_breaks(full_scene.as_ref(), active_clip_index));
             if reload_cursor_if_changed(
                 &comp,
                 &mut raw_cursor,
@@ -1995,24 +2105,34 @@ unsafe fn render_thread(
                 &breaks,
             ) {
                 last_smoothing = ip.cursor_smoothing;
-                last_breaks = breaks;
+                last_breaks = breaks.0;
             }
         }
         // Lissage ressort-amortisseur : re-génère la piste (240 Hz) uniquement quand la valeur
         // change (pas à chaque frame — le resample+ressort parcourt tout l'enregistrement).
         // The clip breaks reshape it the same way, when the scene changes them: read here, after
         // the scene update above, so the frame composed below already uses the new ones.
+        // Every track the scene needs on this file is built ahead on the worker, so crossing a
+        // cut later finds its track ready.
         if let Some(raw) = &raw_cursor {
-            let breaks = cursor_breaks(full_scene.as_ref(), active_clip_index);
+            let all = cursor_breaks(full_scene.as_ref(), active_clip_index);
+            if let Some(all) = &all {
+                smoothed_cursors.prebuild(raw, &loaded_cursor_path, ip.cursor_smoothing, &all.sets);
+            }
+            let (breaks, window) = active_breaks(&all);
             if ip.cursor_smoothing != last_smoothing || breaks != last_breaks {
                 comp.set_cursor(smoothed_cursors.smoothed(
                     raw,
                     &loaded_cursor_path,
                     ip.cursor_smoothing,
                     &breaks,
+                    window,
                 ));
                 last_smoothing = ip.cursor_smoothing;
                 last_breaks = breaks;
+            } else if let Some(track) = smoothed_cursors.upgrade() {
+                // Same positions over the active chain as the stand-in it replaces (`serves`).
+                comp.set_cursor(track);
             }
         }
         // Le temps programme dépend du clip actif ET de la scène entière (durées des clips
@@ -2571,8 +2691,8 @@ pub fn run_standalone(_screen: &str, _webcam: &str, _cursor_json: &str) -> anyho
 #[cfg(test)]
 mod tests {
     use super::{
-        cursor_key, open_settle_window, should_settle, SmoothedCursorKey, SmoothedCursors,
-        SETTLE_STEP, SETTLE_WINDOW, SMOOTHED_CURSORS_CAP,
+        cursor_key, open_settle_window, serves, should_settle, SmoothedCursorKey,
+        SmoothedCursors, SETTLE_STEP, SETTLE_WINDOW,
     };
     use crate::cursor::CursorTrack;
     use std::time::Instant;
@@ -2589,71 +2709,85 @@ mod tests {
         CursorTrack::new(samples, Vec::new(), Vec::new())
     }
 
-    fn smoothed_key(track: &str, breaks: &[f32]) -> SmoothedCursorKey {
-        SmoothedCursorKey { track: track.to_string(), smoothing: 0.5, breaks: breaks.to_vec() }
+    fn key(breaks: &[f32]) -> SmoothedCursorKey {
+        SmoothedCursorKey { track: "a".to_string(), smoothing: 0.5, breaks: breaks.to_vec() }
     }
 
-    /// How many of `keys`, asked in order, had to be built.
-    fn builds(cache: &mut SmoothedCursors, keys: &[SmoothedCursorKey]) -> usize {
-        let mut built = 0;
-        for key in keys {
-            cache.get_or_build(key.clone(), || {
-                built += 1;
-                moving_cursor()
-            });
+    /// Waits for the worker to deliver `breaks`.
+    fn wait_built(cache: &mut SmoothedCursors, breaks: &[f32]) -> CursorTrack {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            cache.drain();
+            if let Some(track) = cache.find(&key(breaks)) {
+                return track;
+            }
+            assert!(Instant::now() < deadline, "the worker never built {breaks:?}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        built
-    }
-
-    /// The cost this removes: scrubbing back and forth over a cut asked for the same two tracks
-    /// again and again, and each request was a spring pass over the whole recording.
-    #[test]
-    fn a_smoothed_cursor_is_built_once_per_track_smoothing_and_breaks() {
-        let mut cache = SmoothedCursors::default();
-        let before_cut = smoothed_key("a", &[0.0]);
-        let after_cut = smoothed_key("a", &[2.0]);
-        let crossings =
-            [before_cut.clone(), after_cut.clone(), before_cut.clone(), after_cut.clone()];
-        assert_eq!(builds(&mut cache, &crossings), 2);
-
-        let turned = smoothed_key("a#turned", &[2.0]);
-        let stronger = SmoothedCursorKey { smoothing: 0.8, ..after_cut.clone() };
-        assert_eq!(builds(&mut cache, &[turned, stronger]), 2, "another track or smoothing");
     }
 
     #[test]
-    fn the_smoothed_cursors_kept_are_the_most_recently_used() {
-        let mut cache = SmoothedCursors::default();
-        let keys: Vec<SmoothedCursorKey> =
-            (0..=SMOOTHED_CURSORS_CAP).map(|i| smoothed_key("a", &[i as f32])).collect();
-        assert_eq!(builds(&mut cache, &keys[..SMOOTHED_CURSORS_CAP]), SMOOTHED_CURSORS_CAP);
-        // Using the oldest again makes the second oldest the one a new track pushes out.
-        assert_eq!(builds(&mut cache, &keys[..1]), 0);
-        assert_eq!(builds(&mut cache, &keys[SMOOTHED_CURSORS_CAP..]), 1);
-        assert_eq!(builds(&mut cache, &keys[..1]), 0, "the one used again is still there");
-        assert_eq!(builds(&mut cache, &keys[1..2]), 1, "the second oldest is gone");
+    fn a_track_serves_a_chain_whose_window_holds_no_other_break() {
+        assert!(serves(&[0.0, 3.0, 7.0], (3.0, 5.0)));
+        assert!(!serves(&[0.0, 7.0], (3.0, 5.0)), "no restart at the chain's start");
+        assert!(!serves(&[0.0, 3.0, 4.0], (3.0, 5.0)), "a restart inside the chain");
+        assert!(serves(&[3.0, 5.0], (3.0, 5.0)), "a restart where it ends is the next chain's");
     }
 
-    /// What comes out of the cache is the track the spring gives for those breaks, the first
-    /// time and every time after it.
+    /// The cost this removes: every crossing of a cut paid a spring pass over the whole
+    /// recording, then a copy of it. The tracks are built ahead off the render thread, and
+    /// handed out shared.
     #[test]
-    fn a_kept_smoothed_cursor_is_the_one_its_breaks_give() {
+    fn the_tracks_a_scene_needs_are_built_ahead_and_shared() {
         let raw = moving_cursor();
         let mut cache = SmoothedCursors::default();
-        for _ in 0..2 {
-            for breaks in [vec![], vec![2.0f32]] {
-                let expected = raw.smoothed_with_breaks(0.5, &breaks);
-                let got = cache.smoothed(&raw, "a", 0.5, &breaks);
-                for t in [0.5f32, 2.0, 2.1, 3.5] {
-                    assert_eq!(got.at(t), expected.at(t), "breaks {breaks:?} at {t}");
-                }
+        let sets: Vec<Vec<f32>> = (0..6).map(|i| vec![i as f32 * 0.5]).collect();
+        cache.prebuild(&raw, "a", 0.5, &sets);
+        let built: Vec<CursorTrack> = sets.iter().map(|b| wait_built(&mut cache, b)).collect();
+        // More chains than the old cap of four: every one is still there, on every pass.
+        for _ in 0..3 {
+            for (breaks, ahead) in sets.iter().zip(&built) {
+                let got = cache.smoothed(&raw, "a", 0.5, breaks, (breaks[0], breaks[0] + 0.5));
+                assert!(got.shares_samples_with(ahead), "{breaks:?} rebuilt or copied");
             }
         }
-        // The two differ where it matters: right after the break the restarted spring is on the
-        // pointer, the unbroken one still trails it.
-        let unbroken = cache.smoothed(&raw, "a", 0.5, &[]).at(2.0).unwrap();
-        let restarted = cache.smoothed(&raw, "a", 0.5, &[2.0]).at(2.0).unwrap();
-        assert!(restarted.0 - unbroken.0 > 0.01, "{restarted:?} against {unbroken:?}");
+        let expected = raw.smoothed_with_breaks(0.5, &[1.0]);
+        for t in [0.5f32, 1.0, 1.1, 3.5] {
+            assert_eq!(built[2].at(t), expected.at(t), "the worker's track at {t}");
+        }
+    }
+
+    /// After an edit, the track of the old scene still shows the active chain, identically,
+    /// while the worker builds the new one; nothing is built on the render thread.
+    #[test]
+    fn an_edit_keeps_a_track_that_still_serves_until_the_new_one_is_ready() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        cache.prebuild(&raw, "a", 0.5, &[vec![0.0, 2.0]]);
+        let before = wait_built(&mut cache, &[0.0, 2.0]);
+        assert!(cache.smoothed(&raw, "a", 0.5, &[0.0, 2.0], (0.0, 1.5)).shares_samples_with(&before));
+        // Another cut moved from 2 to 3: the chain [0, 1.5] reads the same positions either way.
+        cache.prebuild(&raw, "a", 0.5, &[vec![0.0, 3.0]]);
+        let shown = cache.smoothed(&raw, "a", 0.5, &[0.0, 3.0], (0.0, 1.5));
+        let after = wait_built(&mut cache, &[0.0, 3.0]);
+        if !shown.shares_samples_with(&after) {
+            assert!(shown.shares_samples_with(&before), "a stand-in, not a build");
+            assert!(cache.upgrade().unwrap().shares_samples_with(&after));
+        }
+        for t in [0.0f32, 0.5, 1.0, 1.4] {
+            assert_eq!(shown.at(t), after.at(t), "the stand-in at {t}");
+        }
+        assert_eq!(cache.entries.len(), 1, "the old track is let go once replaced");
+    }
+
+    /// A track no built track can stand in for (a new smoothing) is built on the spot.
+    #[test]
+    fn a_track_nothing_can_stand_in_for_is_built_on_the_spot() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        let got = cache.smoothed(&raw, "a", 0.8, &[2.0], (2.0, 4.0));
+        assert_eq!(got.at(2.5), raw.smoothed_with_breaks(0.8, &[2.0]).at(2.5));
+        assert!(cache.upgrade().is_none());
     }
 
     /// Le bug d'origine : en pause, un seul recompose par changement, donc le masque de

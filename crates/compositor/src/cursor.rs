@@ -678,11 +678,16 @@ impl CursorTrack {
             }
         }
         drawn.extend_from_slice(&unbroken[i..]);
-        // A cut at or after the last sample keeps the pointer where telemetry left it: the last
-        // sample is the raw one, not a spring still on its way there.
-        if breaks.last().is_some_and(|&b| b >= end - 1e-6) {
-            if let (Some(last), Some(&(_, x, y))) = (drawn.last_mut(), self.samples.last()) {
-                *last = (last.0, x, y);
+        // A cut at or after the last sample keeps the pointer where telemetry left it: from the
+        // cut on, the raw pointer, not a spring still on its way there. Up to the cut, the spring
+        // as it was, so an earlier clip that plays past the telemetry end keeps its own path
+        // whatever later cut the timeline holds: the step happens at the cut, not before it.
+        if let Some(&b) = breaks.iter().find(|&&b| b >= end - 1e-6) {
+            if let (Some((sx, sy)), Some(&(_, x, y))) = (sample_at(&drawn, b), self.samples.last())
+            {
+                drawn.truncate(drawn.partition_point(|s| s.0 < b - 1e-6));
+                drawn.push((b, sx, sy));
+                drawn.push((b, x, y));
             }
         }
         CursorTrack { samples: std::sync::Arc::new(drawn), ..camera }
@@ -1475,6 +1480,27 @@ mod break_tests {
         for at in [2.0, 2.5] {
             let x = raw.smoothed_with_breaks(0.5, &[at]).at(at).unwrap().0;
             assert!((x - 0.9).abs() < 1e-6, "{x} after a cut at {at}");
+        }
+    }
+
+    /// A cut after the telemetry end leaves the earlier clip's spring as it was: a clip that plays
+    /// past the last sample holds the smoothed endpoint until the later cut.
+    #[test]
+    fn a_break_after_the_last_sample_keeps_the_smoothed_endpoint_before_it() {
+        let samples: Vec<_> = (0..=60)
+            .map(|i| {
+                let t = i as f32 / 30.0;
+                (t, if t < 1.9 { 0.1 } else { 0.9 }, 0.5)
+            })
+            .collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        let unbroken = raw.smoothed(0.5);
+        let track = raw.smoothed_with_breaks(0.5, &[2.5]);
+        for t in [1.0, 2.0, 2.25, 2.49] {
+            assert_eq!(track.at(t), unbroken.at(t), "before the cut at {t}");
+        }
+        for t in [2.5, 3.0] {
+            assert!((track.at(t).unwrap().0 - 0.9).abs() < 1e-6, "after the cut at {t}");
         }
     }
 }

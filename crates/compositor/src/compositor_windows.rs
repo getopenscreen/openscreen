@@ -12,8 +12,7 @@ use crate::frame_geometry::{
     cover_crop_uv, cover_uv_rect, decode_data_uri, ease_in_out_cubic, lerp,
     lerp4, parse_hex, preset_placements, remap_box, screen_source_rect, timeline, CursorPlacement,
     FrameParams, Placement, ShadowCaster, SpriteShape, CURSOR_BASE_SIZE_FRAC, FPS,
-    SCREEN_SHADOW_SPREAD_FRAC, SHADOW_TUNING_REF_PX, WEBCAM_SHADOW_OFFSET_FRAC,
-    WEBCAM_SHADOW_OPACITY, WEBCAM_SHADOW_SPREAD_FRAC,
+    SCREEN_SHADOW_SPREAD_FRAC, SHADOW_TUNING_REF_PX,
 };
 use crate::cursor::CursorTrack;
 use crate::scene::{
@@ -2513,6 +2512,7 @@ impl Compositor {
         spread: f32,
         offset_px: [f32; 2],
         opacity: f32,
+        color: [f32; 3],
     ) {
         let sx = spread / self.rw();
         let sy = spread / self.rh();
@@ -2523,7 +2523,7 @@ impl Compositor {
             quad_px: [size_px[0] + 2.0 * spread, size_px[1] + 2.0 * spread],
             radius_px: radius,
             mode: 2.0,
-            color: [0.0, 0.0, 0.0, opacity],
+            color: [color[0], color[1], color[2], opacity],
             fx: [spread, 0.0, 0.0, 0.0],
             mb: [0.0, 1.0, 1.0, 0.0],
             ..Default::default()
@@ -2649,7 +2649,6 @@ impl Compositor {
         let s_dst_prev = g.s_dst_prev;
         let s_ann = g.s_ann;
         let s_radius = g.s_radius;
-        let frame_min_px = g.frame_min_px;
         let w_dst = g.w_dst;
         let w_dst_prev = g.w_dst_prev;
         let w_px = g.w_px;
@@ -2843,7 +2842,7 @@ impl Compositor {
                 } else {
                     match g.shadow_caster(render_px) {
                         ShadowCaster::Upright { dst, size_px, radius } => {
-                            self.draw_shadow(dst, size_px, radius, spread, offset, opacity)
+                            self.draw_shadow(dst, size_px, radius, spread, offset, opacity, [0.0; 3])
                         }
                         // Même rayon que le plan incliné lui-même (cf. le dessin du mode 8).
                         ShadowCaster::Tilted { corners, center_px, radius, mask } => self
@@ -3186,14 +3185,15 @@ impl Compositor {
                 Some(e) if e.shader_code() == 1.0
             ) && self.webcam_mask.borrow().is_some();
             if cfg.shadow && g.webcam_shadow > 0.0 && !is_cutout && shape_fade > 0.0 {
-                let strength = WEBCAM_SHADOW_OPACITY * shape_fade * g.webcam_shadow;
+                let shadow = g.webcam_shadow_draw();
                 self.draw_shadow(
-                    w_dst,
-                    w_px,
-                    w_radius,
-                    WEBCAM_SHADOW_SPREAD_FRAC * frame_min_px,
-                    [0.0, WEBCAM_SHADOW_OFFSET_FRAC * frame_min_px],
-                    strength,
+                    shadow.dst,
+                    shadow.size_px,
+                    shadow.radius_px,
+                    shadow.blur_px,
+                    shadow.offset_px,
+                    shadow.opacity,
+                    shadow.color,
                 );
             }
             // Effet d'arrière-plan : le mode vient de la scène, le masque par pixel de

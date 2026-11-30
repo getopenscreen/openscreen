@@ -1,0 +1,48 @@
+/* The camera shadow presets of the Layout pane. Tokens from design/tokens/v4.css; the one fixed
+   colour is the stage the tiles sit on, a stand-in for the wallpaper: it stays light in both
+   themes, because a shadow on the editor's own dark surface would show nothing. */
+
+.root {
+	--shadow-stage: #e7ecf2;
+	--shadow-stage-line: rgb(15 23 42 / 0.08);
+	--shadow-camera: linear-gradient(160deg, #f8fafc 0%, #cbd5e1 100%);
+	padding-bottom: 4px;
+}
+/* In the dark editor a light stage glares; a mid grey still shows a dark shadow plainly. */
+:global(:root[data-theme="dark"]) .root {
+	--shadow-stage: #9ba5b3;
+	--shadow-stage-line: rgb(15 23 42 / 0.14);
+	--shadow-camera: linear-gradient(160deg, #e2e8f0 0%, #aab4c2 100%);
+}
+
+/* ─── preset tiles ──────────────────────────────────────────────────────── */
+
+.tileStage {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 52px;
+	height: 34px;
+	margin-top: 2px;
+	border-radius: 7px;
+	background: var(--shadow-stage);
+	/* Concentric with the tile's 10px radius across its 3px inset. */
+	box-shadow: inset 0 0 0 1px var(--shadow-stage-line);
+	overflow: hidden;
+}
+
+.tileCamera {
+	width: 20px;
+	height: 20px;
+	border-radius: 6px;
+	background: var(--shadow-camera);
+	outline: 1px solid rgb(0 0 0 / 0.1);
+	outline-offset: -1px;
+	transition: box-shadow var(--motion-base) var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.tileCamera {
+		transition: none;
+	}
+}

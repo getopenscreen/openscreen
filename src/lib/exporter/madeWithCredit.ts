@@ -2,23 +2,45 @@
 // bottom-right corner over the last seconds of the video. Off unless the user turns it on in
 // the export dialog. OpenScreen never watermarks a video on its own (README, site).
 //
-// It is an ordinary text annotation added to a copy of the document for the export only, so
-// it goes through the same scene, the same compositor and the same text renderer as any
-// callout the user places, and the project on disk never sees it.
+// It is an ordinary text annotation added to a copy of the document the scene is built from,
+// in the preview and in the export alike, so it goes through the same scene, the same
+// compositor and the same text renderer as any callout the user places, and the project on
+// disk never sees it.
 
+import { resolveAspectRatioValue } from "@/lib/ai-edition/document/outputFormat";
+import { type PlaybackSpeedRegion, readSpeedRegions } from "@/lib/ai-edition/document/timeline";
 import type { AxcutAnnotationRegion, AxcutDocument } from "@/lib/ai-edition/schema";
+import { getEditorSettings } from "@/lib/ai-edition/store/editorSettings";
 import { resolveClipSourceEndSec } from "@/lib/ai-edition/timeline/clipDuration";
 import { anchoredToRawSpanSec } from "@/lib/ai-edition/timeline/timelineMap";
 import { findRawClipForSegment } from "@/lib/ai-edition/timeline/virtual-preview";
+import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
 import { resolveVisibleClips } from "@/native/sceneDescription";
 
 /** The brand name, so the same in every locale. */
 export const MADE_WITH_CREDIT_TEXT = "Made with OpenScreen";
 
-/** How long the credit stays on screen, in source seconds of the last kept segment. */
+/** How long the credit stays on screen, in seconds of the exported video. */
 export const MADE_WITH_CREDIT_SECONDS = 3;
 
 export const MADE_WITH_CREDIT_ID = "openscreen-made-with-credit";
+
+// The export dialog's switch, read by the preview too: it shows the credit while it is on.
+const listeners = new Set<() => void>();
+
+export function madeWithCreditOn(): boolean {
+	return loadUserPreferences().exportCredit;
+}
+
+export function setMadeWithCreditOn(on: boolean): void {
+	saveUserPreferences({ exportCredit: on });
+	for (const listener of listeners) listener();
+}
+
+export function subscribeMadeWithCredit(listener: () => void): () => void {
+	listeners.add(listener);
+	return () => listeners.delete(listener);
+}
 
 /** Where a visit from a shared video lands. `ref=made-with` is what the site's analytics count;
  *  `utm_source` names the place it was shared to. Nothing about the user rides along. */
@@ -47,10 +69,39 @@ const MARGIN = 28;
 const REFERENCE_HEIGHT = 1080;
 
 /**
- * `document` with the credit added over the end of its last kept segment, in a frame of
- * `aspect` (width / height). The same document when there is nothing to put it on.
+ * The raw second where an output window of `outputSec` ending at raw `endSec` starts, walking
+ * back through the speed regions (a 2x stretch plays twice as much raw time per output second)
+ * and never before `floorSec`.
  */
-export function withMadeWithCredit(document: AxcutDocument, aspect: number): AxcutDocument {
+export function rawStartForOutputWindow(
+	endSec: number,
+	floorSec: number,
+	outputSec: number,
+	speedRegions: PlaybackSpeedRegion[],
+): number {
+	const edges = speedRegions
+		.flatMap((r) => [r.startMs / 1000, r.endMs / 1000])
+		.filter((edge) => edge > floorSec && edge < endSec)
+		.sort((a, b) => b - a);
+	let cursor = endSec;
+	let left = outputSec;
+	for (const edge of [...edges, floorSec]) {
+		const mid = (cursor + edge) / 2;
+		const speed =
+			speedRegions.find((r) => mid >= r.startMs / 1000 && mid < r.endMs / 1000)?.speed ?? 1;
+		const piece = (cursor - edge) / speed;
+		if (piece >= left) return cursor - left * speed;
+		left -= piece;
+		cursor = edge;
+	}
+	return floorSec;
+}
+
+/**
+ * `document` with the credit added over the last 3 exported seconds of its last kept segment,
+ * sized for the document's output frame. The same document when there is nothing to put it on.
+ */
+export function withMadeWithCredit(document: AxcutDocument): AxcutDocument {
 	const segments = resolveVisibleClips(document);
 	const last = segments[segments.length - 1];
 	if (!last) return document;
@@ -58,9 +109,22 @@ export function withMadeWithCredit(document: AxcutDocument, aspect: number): Axc
 	if (!rawClip) return document;
 	const asset = document.assets.find((a) => a.id === last.assetId);
 	const sourceEndSec = resolveClipSourceEndSec(last, asset);
-	const sourceStartSec = Math.max(last.sourceStartSec, sourceEndSec - MADE_WITH_CREDIT_SECONDS);
+	// The segment on the raw ruler, where speed regions live; raw and source run 1:1 inside it.
+	const segmentSpan = anchoredToRawSpanSec(
+		{ clipId: rawClip.id, sourceStartSec: last.sourceStartSec, sourceEndSec },
+		document.timeline.clips,
+	);
+	if (!segmentSpan) return document;
+	const rawStartSec = rawStartForOutputWindow(
+		segmentSpan.endSec,
+		segmentSpan.startSec,
+		MADE_WITH_CREDIT_SECONDS,
+		readSpeedRegions(document),
+	);
+	const sourceStartSec = last.sourceStartSec + (rawStartSec - segmentSpan.startSec);
 	if (!(sourceEndSec > sourceStartSec)) return document;
 
+	const aspect = resolveAspectRatioValue(document, getEditorSettings(document).aspectRatio);
 	const frameWidth = REFERENCE_HEIGHT * (Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9);
 	const width = Math.min(90, (BOX_WIDTH / frameWidth) * 100);
 	const height = (BOX_HEIGHT / REFERENCE_HEIGHT) * 100;

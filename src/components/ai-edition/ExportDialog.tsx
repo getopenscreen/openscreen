@@ -7,7 +7,7 @@
 // dialog uses the new shell's modal style.
 
 import { Download, FileVideo, FolderOpen, Loader2, Share2, Star } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
 import { prepareClickSound } from "@/lib/ai-edition/clickSound";
@@ -35,10 +35,15 @@ import {
 } from "@/lib/exporter";
 import { exportIsSilent, removeAudioStream } from "@/lib/exporter/audioExport";
 import { gifPresetDims, gifSizeChoices } from "@/lib/exporter/gifSize";
-import { madeWithShareUrl, withMadeWithCredit } from "@/lib/exporter/madeWithCredit";
+import {
+	madeWithCreditOn,
+	madeWithShareUrl,
+	setMadeWithCreditOn,
+	subscribeMadeWithCredit,
+	withMadeWithCredit,
+} from "@/lib/exporter/madeWithCredit";
 import { calculateMp4ExportSettings, wouldUpscale } from "@/lib/exporter/mp4ExportSettings";
 import { outputFrameCount } from "@/lib/exporter/outputFrameCount";
-import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
 import {
 	cancelExportNative,
 	exportGifNative,
@@ -181,8 +186,9 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 	const [gifFrameRate, setGifFrameRate] = useState<GifFrameRate>(15);
 	const [gifSize, setGifSize] = useState<GifSizePreset>("medium");
 	const [gifLoop, setGifLoop] = useState(true);
-	// The "Made with OpenScreen" credit: off until the user turns it on, then remembered.
-	const [credit, setCredit] = useState(() => loadUserPreferences().exportCredit);
+	// The "Made with OpenScreen" credit: off until the user turns it on, then remembered. The
+	// preview shows it too while it is on.
+	const credit = useSyncExternalStore(subscribeMadeWithCredit, madeWithCreditOn, () => false);
 	const [phase, setPhase] = useState<Phase>("idle");
 	const [progress, setProgress] = useState<ExportProgress | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -409,11 +415,9 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 			// region emits 80% of `duration * fps`, which is where the "frozen at ~80%" of
 			// OpenScreen#371 came from — the bar climbed to 80% and the export finished
 			// there. `outputFrameCount` mirrors the compositor's own span arithmetic.
-			// The credit is an annotation on a copy of the document, for this export only: the
+			// The credit is an annotation on a copy of the document, as in the preview: the
 			// project never stores it, and the clip list and frame count do not change.
-			const sceneDesc = buildSceneDescription(
-				credit ? withMadeWithCredit(document, EXPORT_ASPECT) : document,
-			);
+			const sceneDesc = buildSceneDescription(credit ? withMadeWithCredit(document) : document);
 			const totalFrames = outputFrameCount(clips, sceneDesc.speedRegions, outFps);
 			const startedAt = Date.now();
 			const unsubscribeProgress = window.electronAPI?.onNativeExportProgress?.(
@@ -722,10 +726,7 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 						checked={credit}
 						ariaLabel={t("exportDialog.madeWithCredit")}
 						disabled={isBusy}
-						onChange={(next) => {
-							setCredit(next);
-							saveUserPreferences({ exportCredit: next });
-						}}
+						onChange={setMadeWithCreditOn}
 					/>
 				</div>
 

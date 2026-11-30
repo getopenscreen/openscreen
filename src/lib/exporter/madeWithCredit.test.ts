@@ -7,6 +7,7 @@ import {
 	MADE_WITH_CREDIT_TEXT,
 	madeWithLink,
 	madeWithShareUrl,
+	rawStartForOutputWindow,
 	withMadeWithCredit,
 } from "./madeWithCredit";
 
@@ -81,7 +82,7 @@ const oneClip = doc(
 
 describe("withMadeWithCredit", () => {
 	it("puts the credit over the last 3 seconds, in the frame's bottom-right corner", () => {
-		const out = withMadeWithCredit(oneClip, 16 / 9);
+		const out = withMadeWithCredit(oneClip);
 		const credit = out.annotations.find((a) => a.id === MADE_WITH_CREDIT_ID);
 		expect(credit).toMatchObject({
 			type: "text",
@@ -101,13 +102,15 @@ describe("withMadeWithCredit", () => {
 	});
 
 	it("never touches the document it is given", () => {
-		withMadeWithCredit(oneClip, 16 / 9);
+		withMadeWithCredit(oneClip);
 		expect(oneClip.annotations).toEqual([]);
 	});
 
 	it("is wider in a vertical frame, where the same text takes more of the width", () => {
-		const wide = withMadeWithCredit(oneClip, 16 / 9).annotations[0];
-		const tall = withMadeWithCredit(oneClip, 9 / 16).annotations[0];
+		const wide = withMadeWithCredit({ ...oneClip, legacyEditor: { aspectRatio: "16:9" } })
+			.annotations[0];
+		const tall = withMadeWithCredit({ ...oneClip, legacyEditor: { aspectRatio: "9:16" } })
+			.annotations[0];
 		expect(tall.size.width).toBeGreaterThan(wide.size.width * 2);
 		expect(tall.size.height).toBeCloseTo(wide.size.height, 6);
 		expect(tall.position.x).toBeGreaterThanOrEqual(0);
@@ -122,7 +125,7 @@ describe("withMadeWithCredit", () => {
 				],
 			},
 		});
-		const credit = withMadeWithCredit(trimmed, 16 / 9).annotations[0];
+		const credit = withMadeWithCredit(trimmed).annotations[0];
 		expect(credit.sourceEndSec).toBeCloseTo(15, 3);
 		expect(credit.sourceStartSec).toBeCloseTo(12, 3);
 	});
@@ -141,7 +144,7 @@ describe("withMadeWithCredit", () => {
 			],
 			[asset("a1", 2)],
 		);
-		const credit = withMadeWithCredit(short, 16 / 9).annotations[0];
+		const credit = withMadeWithCredit(short).annotations[0];
 		expect(credit.sourceStartSec).toBe(0);
 		expect(credit.sourceEndSec).toBe(2);
 	});
@@ -175,13 +178,13 @@ describe("withMadeWithCredit", () => {
 				},
 			],
 		});
-		const out = withMadeWithCredit(withCallout, 16 / 9);
+		const out = withMadeWithCredit(withCallout);
 		expect(out.annotations.map((a) => a.id)).toEqual(["mine", MADE_WITH_CREDIT_ID]);
 		expect(out.annotations[1].zIndex).toBe(5);
 	});
 
 	it("reaches the scene the compositor renders, as text on the last clip", () => {
-		const scene = buildSceneDescription(withMadeWithCredit(oneClip, 16 / 9));
+		const scene = buildSceneDescription(withMadeWithCredit(oneClip));
 		const credit = scene.annotations.find((a) => a.id === MADE_WITH_CREDIT_ID);
 		expect(credit).toMatchObject({
 			kind: "text",
@@ -193,9 +196,42 @@ describe("withMadeWithCredit", () => {
 		});
 	});
 
+	it("covers 3 exported seconds when the end of the take is sped up", () => {
+		const fast = {
+			...oneClip,
+			legacyEditor: { speedRegions: [{ startMs: 14000, endMs: 20000, speed: 2 }] },
+		};
+		const credit = withMadeWithCredit(fast).annotations[0];
+		expect(credit.sourceStartSec).toBeCloseTo(14, 6);
+		expect(credit.sourceEndSec).toBe(20);
+	});
+
+	it("covers 3 exported seconds when the end of the take is slowed down", () => {
+		const slow = {
+			...oneClip,
+			legacyEditor: { speedRegions: [{ startMs: 19000, endMs: 20000, speed: 0.5 }] },
+		};
+		// 1 raw second at 0.5x plays for 2 seconds, then 1 more second at 1x.
+		const credit = withMadeWithCredit(slow).annotations[0];
+		expect(credit.sourceStartSec).toBeCloseTo(18, 6);
+	});
+
 	it("returns an empty timeline unchanged", () => {
 		const empty = doc([], []);
-		expect(withMadeWithCredit(empty, 16 / 9)).toBe(empty);
+		expect(withMadeWithCredit(empty)).toBe(empty);
+	});
+});
+
+describe("rawStartForOutputWindow", () => {
+	it("walks back through several speeds and stops at the segment's start", () => {
+		const regions = [
+			{ startMs: 8000, endMs: 9000, speed: 4 },
+			{ startMs: 9000, endMs: 10000, speed: 2 },
+		];
+		// 1 s at 2x = 0.5 s, 1 s at 4x = 0.25 s, then 2.25 s at 1x.
+		expect(rawStartForOutputWindow(10, 0, 3, regions)).toBeCloseTo(5.75, 6);
+		expect(rawStartForOutputWindow(10, 9.5, 3, regions)).toBe(9.5);
+		expect(rawStartForOutputWindow(10, 0, 3, [])).toBe(7);
 	});
 });
 

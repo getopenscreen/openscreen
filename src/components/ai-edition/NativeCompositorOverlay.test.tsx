@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AxcutClip, AxcutDocument } from "@/lib/ai-edition/schema";
 import { axcutSchemaVersion } from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
+import { MADE_WITH_CREDIT_ID, setMadeWithCreditOn } from "@/lib/exporter/madeWithCredit";
 import { publishNativePosition } from "@/native/nativeSync";
 
 const native = vi.hoisted(() => ({
@@ -301,5 +302,47 @@ describe("NativeCompositorOverlay while playing", () => {
 		expect(editedScene.clips).toHaveLength(2);
 		expect(editedScene.speedRegions.length).toBeGreaterThan(0);
 		expect(native.setActiveClip).toHaveBeenCalledWith(7, "/take.mp4", "", 0, 1, 8);
+	});
+});
+
+describe("NativeCompositorOverlay and the Made with OpenScreen credit", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		localStorage.clear();
+		useProjectStore.setState({
+			projectId: "proj_sync",
+			document: makeDocument(),
+			revision: 1,
+			status: "ready",
+			error: null,
+			sourceDurationSec: 12,
+			currentTimeSec: 0,
+			playing: false,
+			dirty: false,
+			lastSavedAt: new Date(),
+		});
+	});
+
+	afterEach(() => {
+		cleanup();
+		useProjectStore.getState().clear();
+		localStorage.clear();
+	});
+
+	function pushedAnnotationIds(): string[] {
+		const json = native.setNativeScene.mock.calls.at(-1)?.[0] as string;
+		return (JSON.parse(json) as { annotations: { id: string }[] }).annotations.map((a) => a.id);
+	}
+
+	it("pushes the credit into the preview's scene while the export switch is on", () => {
+		render(<NativeCompositorOverlay />);
+		expect(pushedAnnotationIds()).toEqual([]);
+
+		act(() => setMadeWithCreditOn(true));
+		expect(pushedAnnotationIds()).toEqual([MADE_WITH_CREDIT_ID]);
+
+		act(() => setMadeWithCreditOn(false));
+		expect(pushedAnnotationIds()).toEqual([]);
+		expect(useProjectStore.getState().document?.annotations).toEqual([]);
 	});
 });

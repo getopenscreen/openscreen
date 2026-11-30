@@ -8,6 +8,11 @@ import { assetCameraSource } from "@/lib/ai-edition/timeline/camera";
 import { findActiveSpeedRegion, type SpeedRegion } from "@/lib/ai-edition/timeline/speed";
 import { resolveNativePosition } from "@/lib/ai-edition/timeline/timelineMap";
 import {
+	madeWithCreditOn,
+	subscribeMadeWithCredit,
+	withMadeWithCredit,
+} from "@/lib/exporter/madeWithCredit";
+import {
 	pushAllNativeParams,
 	setActiveClip,
 	setCurrentNativeViewId,
@@ -85,6 +90,13 @@ export function NativeCompositorOverlay({
 			legacyEditor: document.legacyEditor ? { ...document.legacyEditor, speedRegions: [] } : null,
 		};
 	}, [document, playUneditedTimeline]);
+	// The export's "Made with OpenScreen" credit, shown here while its switch is on, through
+	// the same scene the export builds.
+	const credit = useSyncExternalStore(subscribeMadeWithCredit, madeWithCreditOn, () => false);
+	const sceneDocument = useMemo(
+		() => (credit && playbackDocument ? withMadeWithCredit(playbackDocument) : playbackDocument),
+		[credit, playbackDocument],
+	);
 	const nativeClips = useMemo(
 		() => (playbackDocument ? resolveVisibleClips(playbackDocument) : []),
 		[playbackDocument],
@@ -156,12 +168,12 @@ export function NativeCompositorOverlay({
 	// quand on pousse.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: size revision
 	useEffect(() => {
-		if (viewId === null || !playbackDocument) {
+		if (viewId === null || !sceneDocument) {
 			return;
 		}
 		try {
 			const webcamSourceSize = cameraPath ? getWebcamNativeSize(cameraPath) : null;
-			const scene = buildSceneDescription(playbackDocument, webcamSourceSize);
+			const scene = buildSceneDescription(sceneDocument, webcamSourceSize);
 			setNativeScene(JSON.stringify(scene));
 		} catch (error) {
 			console.warn("[compositor-view] build/push scene failed:", error);
@@ -171,7 +183,7 @@ export function NativeCompositorOverlay({
 		// re-read fresh via getWebcamNativeSize() above on every run (biome flags this as
 		// an "unnecessary" dependency, but removing it would mean a probed webcam size
 		// arriving after mount never gets pushed to native).
-	}, [viewId, playbackDocument, sources, _webcamSizeRevision]);
+	}, [viewId, sceneDocument, sources, _webcamSizeRevision]);
 
 	// SYNCHRO COMPLETE DES PARAMS, en un seul endroit.
 	//

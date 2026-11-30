@@ -1,0 +1,43 @@
+# First lease (run2.sh, perf-more.sh). Its folder was removed when the lease lapsed; these lines were read off the machine before that.
+
+## preview-fps (heavy scene, one playback from 0)
+base-off-1 {"frames":23,"span_s":16.363,"fps":1.34,"med_ms":395.9,"p95_ms":3048.7,"max_ms":3722.5,"gaps_over_50ms":20}   <- cold first start, excluded
+head-off-1 {"frames":354,"span_s":12.394,"fps":28.48,"med_ms":33.4,"p95_ms":38.3,"max_ms":231.4,"gaps_over_50ms":9}
+head-on-1 {"frames":340,"span_s":12.658,"fps":26.78,"med_ms":33.4,"p95_ms":38.1,"max_ms":396.7,"gaps_over_50ms":13}
+base-off-2 {"frames":350,"span_s":12.764,"fps":27.34,"med_ms":33.4,"p95_ms":42.3,"max_ms":420,"gaps_over_50ms":14}
+head-off-2 {"frames":366,"span_s":12.56,"fps":29.06,"med_ms":33.4,"p95_ms":38.9,"max_ms":169,"gaps_over_50ms":8}
+head-on-2 {"frames":357,"span_s":12.789,"fps":27.84,"med_ms":33.4,"p95_ms":38,"max_ms":463.9,"gaps_over_50ms":9}
+base-off-3 {"frames":334,"span_s":12.721,"fps":26.18,"med_ms":33.4,"p95_ms":38.5,"max_ms":464.8,"gaps_over_50ms":14}
+head-off-3 {"frames":347,"span_s":12.627,"fps":27.4,"med_ms":33.4,"p95_ms":38.4,"max_ms":391.9,"gaps_over_50ms":13}
+head-on-3 {"frames":159,"span_s":12.874,"fps":12.27,"med_ms":54.4,"p95_ms":267.3,"max_ms":532.5,"gaps_over_50ms":83}
+base-off-6 {"frames":367,"span_s":12.59,"fps":29.07,"med_ms":33.4,"p95_ms":37.3,"max_ms":202.1,"gaps_over_50ms":7}
+head-off-6 {"frames":346,"span_s":12.647,"fps":27.28,"med_ms":33.5,"p95_ms":40.9,"max_ms":412.9,"gaps_over_50ms":15}
+head-on-6 {"frames":328,"span_s":12.837,"fps":25.47,"med_ms":33.5,"p95_ms":59,"max_ms":490.1,"gaps_over_50ms":20}
+head-off-7 {"frames":348,"span_s":12.724,"fps":27.27,"med_ms":33.4,"p95_ms":38.7,"max_ms":466.1,"gaps_over_50ms":12}
+(rounds 4, 5 and the rest of 7 were not read before the folder went)
+
+## export-times
+heavy-base-1 state="done" wall=36.827712439s size=13562744 credit=absent
+heavy-head-1 state="done" wall=36.805241031s size=13562744 credit="false"
+heavy-base-2 state="done" wall=36.797730523s size=13562744 credit=absent
+heavy-head-2 state="done" wall=36.731344464s size=13562744 credit="false"
+heavy-base-3 state="done" wall=32.378065198s size=13560949 credit=absent   <- scene half applied (round3-half-applied-scene.png)
+heavy-head-3 state="done" wall=33.344683196s size=12638378 credit="false"  <- same
+fast-base-1 state="done" wall=33.407728977s size=12071886 credit=absent
+fast-head-off-1 state="done" wall=33.541582423s size=12071886 credit="false"
+fast-head-on-1 state="done" wall=33.323638668s size=12065126 credit="true"
+fast-head-on-2 state="done" wall=33.404115645s size=12065126 credit="true"
+fast-head-on-3 state="done" wall=33.462721683s size=12065126 credit="true"
+
+## md5 of the MP4 files
+72b929be5294be748729de50823365a5  heavy-base-1, heavy-base-2, heavy-head-1, heavy-head-2
+82c2be6704fabd7f5bf8c223e782f85e  heavy-base-3 (half-applied scene)
+c408df1fe8f69a348f248e5ab81800b9  heavy-head-3 (half-applied scene)
+eec2d8a4a08fdf531c4b24bd2d872e37  fast-base-1, fast-head-off-1
+c3577dcfd9c2ad0f8b25aa184a622d72  fast-head-on-1, fast-head-on-2, fast-head-on-3
+
+## fmd5.sh
+fast-head-off-1 vs fast-head-on-{1,2,3}: frames=316 differ=89 first=227 (7.567s) last=315 (10.500s)
+heavy-base-{1,2} vs heavy-head-{1,2}: frames=355 differ=0
+
+## pv2.sh (pve-head-1.png): ruler 0:18.0 = output 9.5 s; mean abs luma difference preview vs export 4.24/255

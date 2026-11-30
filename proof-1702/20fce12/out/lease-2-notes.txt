@@ -1,0 +1,8 @@
+Second lease (rest.sh): out/export-times.txt, out/preview-fps.txt, out/pv.txt.
+md5 of the MP4 files:
+72b929be5294be748729de50823365a5  heavy-base-4/5/6, heavy-head-4/5/6   (same as lease 1)
+eec2d8a4a08fdf531c4b24bd2d872e37  fast-base-2                          (same as lease 1)
+c3577dcfd9c2ad0f8b25aa184a622d72  fast-head-on-4, pve-head-2           (same as lease 1)
+978e0de35bc54853751f29c2220830be  fast-head-off-2: 17.53 s long, the scene was half applied (harness race), excluded
+fast-base-2 vs fast-head-on-4: frames=316 differ=89 first=227 (7.567s) last=315 (10.500s)
+pve-head-2: mean abs luma difference preview vs export 4.24/255

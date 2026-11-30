@@ -1,0 +1,10 @@
+heavy-base-4 state="done" wall=36.768882639s size=13562744 credit=absent
+heavy-head-4 state="done" wall=36.795346335s size=13562744 credit="false"
+heavy-base-5 state="done" wall=36.804477509s size=13562744 credit=absent
+heavy-head-5 state="done" wall=36.814856068s size=13562744 credit="false"
+heavy-base-6 state="done" wall=36.789900915s size=13562744 credit=absent
+heavy-head-6 state="done" wall=36.826637901s size=13562744 credit="false"
+fast-base-2 state="done" wall=33.392937222s size=12071886 credit=absent
+fast-head-off-2 state="done" wall=47.298434007s size=19905308 credit="false"
+fast-head-on-4 state="done" wall=33.482672876s size=12065126 credit="true"
+rest-done

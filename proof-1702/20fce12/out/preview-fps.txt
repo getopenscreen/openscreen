@@ -1,0 +1,12 @@
+head-on-8 {"frames":331,"span_s":12.786,"fps":25.81,"med_ms":33.4,"p95_ms":45.3,"max_ms":532.5,"gaps_over_50ms":15}
+base-off-8 {"frames":333,"span_s":12.729,"fps":26.08,"med_ms":33.4,"p95_ms":63.3,"max_ms":429.5,"gaps_over_50ms":20}
+head-off-8 {"frames":353,"span_s":12.758,"fps":27.59,"med_ms":33.3,"p95_ms":37.2,"max_ms":465.8,"gaps_over_50ms":11}
+base-off-9 {"frames":329,"span_s":12.732,"fps":25.76,"med_ms":33.5,"p95_ms":43.2,"max_ms":459.2,"gaps_over_50ms":16}
+head-off-9 {"frames":324,"span_s":12.759,"fps":25.32,"med_ms":33.5,"p95_ms":57.2,"max_ms":455.2,"gaps_over_50ms":18}
+head-on-9 {"frames":326,"span_s":12.748,"fps":25.5,"med_ms":33.3,"p95_ms":51.6,"max_ms":496.2,"gaps_over_50ms":17}
+head-off-10 {"frames":356,"span_s":12.728,"fps":27.89,"med_ms":33.4,"p95_ms":37.7,"max_ms":462.9,"gaps_over_50ms":11}
+head-on-10 {"frames":153,"span_s":12.827,"fps":11.85,"med_ms":56.3,"p95_ms":295.1,"max_ms":520.4,"gaps_over_50ms":84}
+base-off-10 {"frames":335,"span_s":12.76,"fps":26.17,"med_ms":33.5,"p95_ms":44.2,"max_ms":413.7,"gaps_over_50ms":15}
+head-on-11 {"frames":366,"span_s":12.585,"fps":29,"med_ms":33.4,"p95_ms":38.1,"max_ms":205.4,"gaps_over_50ms":10}
+base-off-11 {"frames":316,"span_s":12.713,"fps":24.78,"med_ms":33.4,"p95_ms":68.8,"max_ms":403.2,"gaps_over_50ms":23}
+head-off-11 {"frames":353,"span_s":12.779,"fps":27.54,"med_ms":33.3,"p95_ms":38.1,"max_ms":492.4,"gaps_over_50ms":11}

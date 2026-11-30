@@ -1,0 +1,7 @@
+credit="true"
+dialog-open=false
+x=1068 y=475 "0:18.0"
+saved out/pve-head-2-preview.png 562 323
+"0:18.0"
+credit="true"
+pve-head-2 state="done" wall=33.434869131s size=12065126

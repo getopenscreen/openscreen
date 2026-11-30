@@ -532,8 +532,10 @@ interface Window {
 		/** Total pointer travel since `beginHudOverlayDrag`, not a per-frame delta. */
 		dragHudOverlayTo: (deltaX: number, deltaY: number) => void;
 		endHudOverlayDrag: () => void;
-		/** Resizes the overlay and reports the visible stack's rect inside the requested
-		 *  size (window-relative); positioning decisions are made on that rect. */
+		setHudNotificationHeight?: (height: number) => void;
+		onHudNotificationsClosed?: (callback: () => void) => () => void;
+		showHudLanguageMenu?: (activeLocale: string, x: number, y: number) => Promise<string | null>;
+		/** Resizes the overlay and reports the visible stack's window-relative rect. */
 		setHudOverlaySize: (
 			width: number,
 			height: number,

@@ -117,6 +117,12 @@ function getMessageValue(obj: unknown, dotPath: string): string | undefined {
 	return typeof current === "string" ? current : undefined;
 }
 
+export function getMainLocaleNames(): [id: string, label: string][] {
+	return Object.entries(messages)
+		.sort(([a], [b]) => (a === "en" ? -1 : b === "en" ? 1 : a.localeCompare(b)))
+		.map(([id, locale]) => [id, getMessageValue(locale.common, "locale.name") ?? id]);
+}
+
 function interpolate(str: string, vars?: Record<string, string | number>): string {
 	if (!vars) return str;
 	return str.replace(/\{\{(\w+)\}\}/g, (_, key: string) => String(vars[key] ?? `{{${key}}}`));

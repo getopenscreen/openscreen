@@ -299,6 +299,39 @@
 	gap: 8px;
 }
 
+/* Detached alerts share a scrollable stack with notices instead of overlaying their actions. */
+.hudDetachedNotifications {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+}
+
+.hudDetachedNotifications .hudNoticeColumn {
+	margin-top: 12px;
+}
+
+.hudDetachedNotifications [data-sonner-toaster] {
+	position: static;
+	display: flex;
+	width: var(--width);
+	flex-direction: column-reverse;
+	gap: var(--gap);
+	margin: 12px auto;
+	transform: none;
+}
+
+.hudDetachedNotifications [data-sonner-toaster] [data-sonner-toast] {
+	position: relative;
+	width: 100%;
+	transform: translate(var(--swipe-amount-x, 0px), var(--swipe-amount-y, 0px));
+}
+
+.hudDetachedNotifications [data-sonner-toaster]:not(:has([data-visible="true"][data-removed="false"])),
+.hudDetachedNotifications [data-sonner-toast][data-visible="false"],
+.hudDetachedNotifications [data-sonner-toast][data-removed="true"] {
+	display: none;
+}
+
 .languageMenuItem {
 	width: 100%;
 	display: flex;

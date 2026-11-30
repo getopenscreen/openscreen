@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { createPortal } from "react-dom";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { getAvailableLocales, getLocaleName } from "@/i18n/loader";
 import { offersEditableCursor } from "@/lib/editableCursorAvailability";
@@ -48,7 +57,6 @@ import {
 	addHudToastsToStack,
 	computeHudAvailableHeight,
 	computeHudBarMaxHeight,
-	computeHudLinuxStack,
 	computeHudModalMaxHeight,
 	computeHudPopoverMaxHeight,
 	computeHudToastBottom,
@@ -57,6 +65,7 @@ import {
 	HUD_BAR_BOTTOM,
 	HUD_POPOVER_GAP,
 	HUD_STACK_GAP,
+	HUD_TOOLTIP_STACK_HEIGHT,
 	hudGrowthReserve,
 } from "./hudGeometry";
 import styles from "./LaunchWindow.module.css";
@@ -64,12 +73,6 @@ import styles from "./LaunchWindow.module.css";
 // Locale list is computed once at module load; keeping the reference stable lets
 // the language menu sit behind a memo boundary.
 const AVAILABLE_LOCALES = getAvailableLocales();
-
-// Set by the main process when Chromium draws through Wayland, where the HUD cannot move its
-// own window: see computeHudLinuxStack.
-const IS_WAYLAND_HUD =
-	typeof window !== "undefined" &&
-	new URLSearchParams(window.location.search).get("hudWayland") === "1";
 
 // Used only when the renderer can't see a real display (tests, headless).
 const FALLBACK_SCREEN_HEIGHT = 1080;
@@ -92,7 +95,7 @@ function hudBarMaxHeightCss(): string {
 }
 
 /** Launches the floating recording HUD and its recorder controls. */
-export function LaunchWindow() {
+export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean }) {
 	const t = useScopedT("launch");
 	// The update-check label is shared with the app menu and the tray, which read it from
 	// `common`. A second copy under `launch` drifted from it in en and ar before it ever shipped.
@@ -169,8 +172,11 @@ export function LaunchWindow() {
 	// picking a different device — and checking it actually works — happens in the
 	// settings panel. Overloading one button with both jobs is what made turning a
 	// camera on take two clicks.
-	const [isDeviceSettingsOpen, setIsDeviceSettingsOpen] = useState(false);
+	const [deviceSettingsHost, setDeviceSettingsHost] = useState<Window | "inline" | null>(null);
 	const [isLanguageMenuOpen, setIsLanguageMenuOpen] = useState(false);
+	const [nativeLanguageMenuOpen, setNativeLanguageMenuOpen] = useState(false);
+	const [notificationWindow, setNotificationWindow] = useState<Window | null>(null);
+	const detachedNotificationsRef = useRef<HTMLDivElement | null>(null);
 	const [trayLayout, setTrayLayout] = useState<"horizontal" | "vertical">(
 		() => loadUserPreferences().trayLayout,
 	);
@@ -194,6 +200,12 @@ export function LaunchWindow() {
 	const portalOwnsSource = usePortalOwnsSource();
 
 	const isVertical = trayLayout === "vertical";
+	const hudLayout = useMemo(
+		() => ({ vertical: isVertical, nativeTooltips: isCompactHud }),
+		[isCompactHud, isVertical],
+	);
+	const isDeviceSettingsOpen = deviceSettingsHost !== null;
+	const settingsPopup = deviceSettingsHost === "inline" ? null : deviceSettingsHost;
 	const isPopoverOpen = isLanguageMenuOpen || isDeviceSettingsOpen;
 	const controlsLocked = recording || saving;
 
@@ -353,13 +365,17 @@ export function LaunchWindow() {
 
 	// One dismiss handler for both floating surfaces — they're mutually exclusive,
 	// so a single pointerdown/Escape/blur listener covers the pair instead of two.
+	const closeDeviceSettings = useCallback(() => {
+		setDeviceSettingsHost(null);
+		if (settingsPopup && !settingsPopup.closed) settingsPopup.close();
+	}, [settingsPopup]);
 	const closePopovers = useCallback(() => {
-		setIsDeviceSettingsOpen(false);
+		closeDeviceSettings();
 		setIsLanguageMenuOpen(false);
-	}, []);
+	}, [closeDeviceSettings]);
 
 	useEffect(() => {
-		if (!isPopoverOpen) return;
+		if (!isPopoverOpen || isCompactHud) return;
 
 		const handlePointerDown = (event: PointerEvent) => {
 			const target = event.target as Node;
@@ -398,7 +414,7 @@ export function LaunchWindow() {
 			window.removeEventListener("keydown", handleEscape);
 			window.removeEventListener("blur", closePopovers);
 		};
-	}, [closePopovers, isPopoverOpen, isLanguageMenuOpen]);
+	}, [closePopovers, isCompactHud, isPopoverOpen, isLanguageMenuOpen]);
 
 	// ---------------------------------------------------------------------------
 	// Overlay window sizing
@@ -412,9 +428,9 @@ export function LaunchWindow() {
 	//   1. On macOS and Windows, only the bar is measured. Everything floating
 	//      above it has a fixed width and a capped height, so its space is
 	//      *reserved* from the first frame — opening a popover costs zero native
-	//      resizes. On Linux, where the growth reserve is dropped to avoid
-	//      intercepting clicks, the anchor height drives the window size and
-	//      content height changes can resize it.
+	//      resizes. Linux sizes to the visible stack instead. On Wayland the
+	//      compact bar keeps device settings and the language menu outside
+	//      that stack, so opening either does not resize the toolbar.
 	//   2. No measured box may be sized against the viewport. Caps come from
 	//      screen.availHeight (which a window resize can't change) and are pushed
 	//      down as CSS custom properties.
@@ -462,10 +478,9 @@ export function LaunchWindow() {
 		// open would mean the window grows when the panel opens — and since the stack
 		// is bottom-anchored, growing upward moves every bit of content down in window
 		// coordinates, which the renderer repaints a frame or two after the native
-		// resize lands. That gap is visible as exactly the position judder this whole
-		// architecture exists to remove. Linux cannot afford that reserve: its HUD is
-		// not click-through, so the empty space intercepts desktop clicks whenever no
-		// panel is open. There the window follows the measured stack instead.
+		// resize lands. That gap is visible as position judder. X11 follows the
+		// measured stack and can reposition after a resize; Wayland keeps panels
+		// in separate windows so opening them doesn't shift the bar.
 		const popoverMaxHeight = computeHudPopoverMaxHeight(barHeight, availableHeight);
 		const modalMaxHeight = computeHudModalMaxHeight(barHeight, availableHeight);
 		const anchorEl = hudAnchorRef.current;
@@ -483,12 +498,9 @@ export function LaunchWindow() {
 		const isLinux = platform === "linux";
 		const growthReserve = hudGrowthReserve(platform);
 		const toastsHeight = hudToastsHeightRef.current;
-		const linuxStack = computeHudLinuxStack({
-			wayland: IS_WAYLAND_HUD,
-			openStackHeight: stackHeight - barHeight,
-			toastsHeight,
-			reserveHeight: HUD_POPOVER_GAP + Math.max(popoverMaxHeight, modalMaxHeight),
-		});
+		const openStackHeight = isLinux
+			? Math.max(stackHeight - barHeight, isCompactHud ? 0 : HUD_TOOLTIP_STACK_HEIGHT)
+			: undefined;
 		const { required, granted } = computeHudWindowSize({
 			barWidth,
 			barHeight,
@@ -497,8 +509,9 @@ export function LaunchWindow() {
 			noticeHeight: isLinux ? 0 : noticeHeight,
 			availableHeight,
 			stackMaxHeight: Math.max(popoverMaxHeight, modalMaxHeight),
-			openStackHeight: isLinux ? linuxStack.openStackHeight : undefined,
-			toastsHeight: isLinux ? linuxStack.toastsHeight : toastsHeight,
+			openStackHeight,
+			toastsHeight,
+			compactStackWidth: isCompactHud ? barWidth : undefined,
 			growthReserve,
 		});
 
@@ -530,9 +543,7 @@ export function LaunchWindow() {
 		// produce is computed exactly rather than measured a frame late.
 		// Toasts sit above the stack, and they are just as visible: a toast pushed off the top
 		// of the screen is an error nobody reads.
-		setHudToastBottom(
-			computeHudToastBottom(isLinux ? barHeight + linuxStack.toastLift : stackHeight),
-		);
+		setHudToastBottom(computeHudToastBottom(stackHeight));
 		const visible = addHudToastsToStack(
 			{ width: stackRect.width || barWidth, height: stackHeight },
 			toastsHeight,
@@ -571,7 +582,7 @@ export function LaunchWindow() {
 		allocated.height = granted.height;
 		lastSentHudContentRef.current = grantedContent;
 		window.electronAPI.setHudOverlaySize(granted.width, granted.height, grantedContent);
-	}, [trayLayout]);
+	}, [isCompactHud, trayLayout]);
 
 	// One persistent observer; elements wire themselves up via callback refs as
 	// they mount/unmount. On Windows and macOS, the bar and the notice column size
@@ -597,6 +608,36 @@ export function LaunchWindow() {
 	// own markup: a toast added or marked removed, and the front toast's height it measures
 	// and writes on the list. Watch that, and re-measure when the height they take changes.
 	useEffect(() => {
+		if (!isCompactHud || !window.electronAPI?.setHudNotificationHeight) return;
+		let popup: Window | null = null;
+		const open = () => {
+			popup = window.open("about:blank", "openscreen-hud-notifications", "popup");
+			setNotificationWindow(popup);
+		};
+		const unsubscribe = window.electronAPI.onHudNotificationsClosed?.(open);
+		open();
+		return () => {
+			unsubscribe?.();
+			popup?.close();
+		};
+	}, [isCompactHud]);
+
+	useEffect(() => {
+		if (!notificationWindow) return;
+		const content = detachedNotificationsRef.current;
+		if (!content) return;
+		const resize = () => {
+			window.electronAPI?.setHudNotificationHeight?.(content.getBoundingClientRect().height);
+		};
+		const view = notificationWindow as Window & typeof globalThis;
+		const Observer = view.ResizeObserver ?? ResizeObserver;
+		const observer = new Observer(resize);
+		observer.observe(content);
+		resize();
+		return () => observer.disconnect();
+	}, [notificationWindow]);
+
+	useEffect(() => {
 		const toaster = hudToasterRef.current;
 		if (!toaster) return;
 		const onToastsChange = () => {
@@ -619,6 +660,7 @@ export function LaunchWindow() {
 			attributes: true,
 			attributeFilter: ["style", "data-removed"],
 		});
+		onToastsChange();
 		return () => observer.disconnect();
 	}, [measureHudSize]);
 
@@ -1074,19 +1116,17 @@ export function LaunchWindow() {
 
 	const toggleDeviceSettings = useCallback(() => {
 		if (controlsLocked) return;
+		if (isDeviceSettingsOpen) {
+			closeDeviceSettings();
+			return;
+		}
+		const host = isCompactHud
+			? window.open("about:blank", "openscreen-hud-settings", "popup")
+			: "inline";
+		if (!host) return;
 		setIsLanguageMenuOpen(false);
-		setIsDeviceSettingsOpen((open) => !open);
-	}, [controlsLocked]);
-
-	const closeDeviceSettings = useCallback(() => {
-		setIsDeviceSettingsOpen(false);
-	}, []);
-
-	const toggleLanguageMenu = useCallback(() => {
-		if (saving) return;
-		setIsDeviceSettingsOpen(false);
-		setIsLanguageMenuOpen((open) => !open);
-	}, [saving]);
+		setDeviceSettingsHost(host);
+	}, [closeDeviceSettings, controlsLocked, isCompactHud, isDeviceSettingsOpen]);
 
 	const handleSelectLocale = useCallback(
 		(nextLocale: string) => {
@@ -1096,6 +1136,29 @@ export function LaunchWindow() {
 		},
 		[resolveSystemLocaleSuggestion, setLocale],
 	);
+
+	const toggleLanguageMenu = useCallback(() => {
+		if (saving) return;
+		closeDeviceSettings();
+		if (isCompactHud) {
+			const trigger = languageTriggerRef.current?.getBoundingClientRect();
+			const menu = window.electronAPI?.showHudLanguageMenu?.(
+				locale,
+				Math.round(trigger?.left ?? 0),
+				Math.round(trigger?.top ?? 0),
+			);
+			if (!menu) return;
+			setNativeLanguageMenuOpen(true);
+			void menu
+				.then((selection) => {
+					if (selection) handleSelectLocale(selection);
+				})
+				.catch(console.warn)
+				.finally(() => setNativeLanguageMenuOpen(false));
+			return;
+		}
+		setIsLanguageMenuOpen((open) => !open);
+	}, [closeDeviceSettings, handleSelectLocale, isCompactHud, locale, saving]);
 
 	const enableHudMouseEvents = useCallback(() => {
 		setHudMouseEventsEnabled(true);
@@ -1232,6 +1295,82 @@ export function LaunchWindow() {
 		Boolean(systemLocaleSuggestion) ||
 		softwareEncoderFallbackNoticeVisible ||
 		showPresenterOverlayWarning;
+	const notices = hasNotices ? (
+		<div
+			ref={isCompactHud ? undefined : setHudNoticesEl}
+			data-testid="hud-notice-column"
+			className={styles.hudNoticeColumn}
+		>
+			{showPresenterOverlayWarning && (
+				<div
+					role="alert"
+					data-hud-interactive="true"
+					data-testid="presenter-overlay-notice"
+					className={`${styles.hudNotice} w-full p-3 ${styles.electronNoDrag}`}
+				>
+					<div className="text-[14px] font-semibold text-amber-300">
+						{tCommon("presenterOverlay.interruptedTitle")}
+					</div>
+					<div className="mt-1 text-[12.5px] leading-relaxed text-white/75">
+						{tCommon("presenterOverlay.interruptedDescription")}
+					</div>
+				</div>
+			)}
+			{systemLocaleSuggestion && (
+				<HudNotice
+					title={t("systemLanguagePrompt.title")}
+					description={t("systemLanguagePrompt.description", {
+						language: suggestedLanguageName,
+					})}
+					dismissLabel={t("systemLanguagePrompt.keepDefault")}
+					confirmLabel={t("systemLanguagePrompt.switch", {
+						language: suggestedLanguageName,
+					})}
+					onDismiss={dismissSystemLocaleSuggestion}
+					onConfirm={acceptSystemLocaleSuggestion}
+					confirmOnEnter={!isPopoverOpen}
+				/>
+			)}
+
+			{softwareEncoderFallbackNoticeVisible && (
+				<HudNotice
+					title={t("softwareEncoderFallback.title")}
+					description={t("softwareEncoderFallback.description")}
+					dismissLabel={t("softwareEncoderFallback.dontShowAgain")}
+					confirmLabel={t("softwareEncoderFallback.dismiss")}
+					onDismiss={dismissSoftwareFallbackForever}
+					onConfirm={dismissSoftwareFallbackOnce}
+				/>
+			)}
+		</div>
+	) : null;
+
+	const deviceSettings = isDeviceSettingsOpen ? (
+		<HudDeviceSettings
+			showMicrophone={microphoneOffered}
+			micDevices={micDevices}
+			cameraDevices={cameraDevices}
+			activeMicId={microphoneDeviceId || selectedMicId}
+			activeCameraId={webcamDeviceId || selectedCameraId}
+			cameraLoading={isCameraDevicesLoading}
+			cameraError={cameraDevicesError}
+			labels={deviceSettingsLabels}
+			versionLabel={versionLabel}
+			// `canCheckForUpdates` is the install channel's answer, fixed for the
+			// process. The recording veto is applied here because the gear is
+			// disabled mid-take but a panel already open stays mounted, and the
+			// main process refuses the check then — an offered button would be dead.
+			canCheckForUpdates={(appInfo?.canCheckForUpdates ?? false) && !recording}
+			checkingForUpdates={isCheckingForUpdates}
+			cameraQuality={webcamQuality}
+			onSelectCameraQuality={handleSelectCameraQuality}
+			onSelectMic={handleSelectMicDevice}
+			onSelectCamera={handleSelectCameraDevice}
+			onCheckForUpdates={handleCheckForUpdates}
+			onClose={closeDeviceSettings}
+			panelRef={setPopoverEl}
+		/>
+	) : null;
 
 	return (
 		// Avoid w-screen/h-screen: 100vw can exceed the inner layout width when scrollbars
@@ -1248,11 +1387,18 @@ export function LaunchWindow() {
 			onPointerMove={handleRootPointerMove}
 			onPointerLeave={handlePointerLeave}
 		>
-			{/* One bottom-anchored stack: the bar, then whatever floats above it.
-			    Everything is laid out by flexbox relative to the bar, so no popover
-			    needs a measured position and none of them can move the window. */}
+			{settingsPopup && deviceSettings && (
+				<HudDetachedWindow
+					popup={settingsPopup}
+					title={deviceSettingsLabels.title}
+					onClose={closeDeviceSettings}
+				>
+					{deviceSettings}
+				</HudDetachedWindow>
+			)}
+			{/* Flex layout places in-window panels above the bar without positioning them individually. */}
 			<div ref={hudAnchorRef} className={styles.hudAnchor}>
-				<HudLayoutProvider value={isVertical}>
+				<HudLayoutProvider value={hudLayout}>
 					<div
 						ref={setHudBarEl}
 						data-hud-interactive="true"
@@ -1426,7 +1572,7 @@ export function LaunchWindow() {
 								code={languageCode}
 								label={t("languageWithName", { language: activeLanguageLabel })}
 								disabled={saving}
-								expanded={isLanguageMenuOpen}
+								expanded={isLanguageMenuOpen || nativeLanguageMenuOpen}
 								onClick={toggleLanguageMenu}
 							/>
 
@@ -1436,7 +1582,7 @@ export function LaunchWindow() {
 								vertical={isVertical}
 								disabled={saving}
 								hideLabel={t("tooltips.hideHUD")}
-								hideTooltip={t("tooltips.hideHUDTip")}
+								hideTooltip={t(isCompactHud ? "tooltips.hideHUD" : "tooltips.hideHUDTip")}
 								closeLabel={t("tooltips.closeApp")}
 								onHide={sendHudOverlayHide}
 								onClose={sendHudOverlayClose}
@@ -1445,35 +1591,10 @@ export function LaunchWindow() {
 					</div>
 				</HudLayoutProvider>
 
-				{(isPopoverOpen || hasNotices) && (
+				{!isCompactHud && (isPopoverOpen || hasNotices) && (
 					// column-reverse: first child sits closest to the bar.
 					<div className={styles.hudAbove}>
-						{isDeviceSettingsOpen && (
-							<HudDeviceSettings
-								showMicrophone={microphoneOffered}
-								micDevices={micDevices}
-								cameraDevices={cameraDevices}
-								activeMicId={microphoneDeviceId || selectedMicId}
-								activeCameraId={webcamDeviceId || selectedCameraId}
-								cameraLoading={isCameraDevicesLoading}
-								cameraError={cameraDevicesError}
-								labels={deviceSettingsLabels}
-								versionLabel={versionLabel}
-								// `canCheckForUpdates` is the install channel's answer, fixed for the
-								// process. The recording veto is applied here because the gear is
-								// disabled mid-take but a panel already open stays mounted, and the
-								// main process refuses the check then — an offered button would be dead.
-								canCheckForUpdates={(appInfo?.canCheckForUpdates ?? false) && !recording}
-								checkingForUpdates={isCheckingForUpdates}
-								cameraQuality={webcamQuality}
-								onSelectCameraQuality={handleSelectCameraQuality}
-								onSelectMic={handleSelectMicDevice}
-								onSelectCamera={handleSelectCameraDevice}
-								onCheckForUpdates={handleCheckForUpdates}
-								onClose={closeDeviceSettings}
-								panelRef={setPopoverEl}
-							/>
-						)}
+						{deviceSettings}
 
 						{isLanguageMenuOpen && (
 							<HudLanguageMenu
@@ -1486,55 +1607,7 @@ export function LaunchWindow() {
 							/>
 						)}
 
-						{hasNotices && (
-							<div
-								ref={setHudNoticesEl}
-								data-testid="hud-notice-column"
-								className={styles.hudNoticeColumn}
-							>
-								{showPresenterOverlayWarning && (
-									<div
-										role="alert"
-										data-hud-interactive="true"
-										data-testid="presenter-overlay-notice"
-										className={`${styles.hudNotice} w-full p-3 ${styles.electronNoDrag}`}
-									>
-										<div className="text-[14px] font-semibold text-amber-300">
-											{tCommon("presenterOverlay.interruptedTitle")}
-										</div>
-										<div className="mt-1 text-[12.5px] leading-relaxed text-white/75">
-											{tCommon("presenterOverlay.interruptedDescription")}
-										</div>
-									</div>
-								)}
-								{systemLocaleSuggestion && (
-									<HudNotice
-										title={t("systemLanguagePrompt.title")}
-										description={t("systemLanguagePrompt.description", {
-											language: suggestedLanguageName,
-										})}
-										dismissLabel={t("systemLanguagePrompt.keepDefault")}
-										confirmLabel={t("systemLanguagePrompt.switch", {
-											language: suggestedLanguageName,
-										})}
-										onDismiss={dismissSystemLocaleSuggestion}
-										onConfirm={acceptSystemLocaleSuggestion}
-										confirmOnEnter={!isPopoverOpen}
-									/>
-								)}
-
-								{softwareEncoderFallbackNoticeVisible && (
-									<HudNotice
-										title={t("softwareEncoderFallback.title")}
-										description={t("softwareEncoderFallback.description")}
-										dismissLabel={t("softwareEncoderFallback.dontShowAgain")}
-										confirmLabel={t("softwareEncoderFallback.dismiss")}
-										onDismiss={dismissSoftwareFallbackForever}
-										onConfirm={dismissSoftwareFallbackOnce}
-									/>
-								)}
-							</div>
-						)}
+						{notices}
 					</div>
 				)}
 			</div>
@@ -1544,13 +1617,75 @@ export function LaunchWindow() {
 			    window is click-through everywhere else, so without it a toast's close button
 			    passed the click to the app behind. It has no box of its own, the toasts are
 			    `fixed`, so it adds nothing to the hit area but the toasts themselves. */}
-			<div ref={hudToasterRef} data-hud-interactive="true" data-testid="hud-toaster">
-				<Toaster
-					position="bottom-center"
-					offset={{ bottom: hudToastBottom }}
-					mobileOffset={{ bottom: hudToastBottom }}
-				/>
-			</div>
+			{isCompactHud ? (
+				notificationWindow && (
+					<HudDetachedWindow popup={notificationWindow}>
+						<div className="h-screen overflow-auto">
+							<div ref={detachedNotificationsRef} className={styles.hudDetachedNotifications}>
+								{notices}
+								<Toaster position="bottom-center" expand />
+							</div>
+						</div>
+					</HudDetachedWindow>
+				)
+			) : (
+				<div ref={hudToasterRef} data-hud-interactive="true" data-testid="hud-toaster">
+					<Toaster
+						position="bottom-center"
+						offset={{ bottom: hudToastBottom }}
+						mobileOffset={{ bottom: hudToastBottom }}
+					/>
+				</div>
+			)}
 		</div>
+	);
+}
+
+/** Keep settings and notifications in the HUD renderer when they need their own toplevel. */
+function HudDetachedWindow({
+	popup,
+	title,
+	onClose,
+	children,
+}: {
+	popup: Window;
+	title?: string;
+	onClose?: () => void;
+	children: ReactNode;
+}) {
+	const doc = popup.document;
+
+	useLayoutEffect(() => {
+		if (title) doc.title = title;
+		doc.documentElement.lang = document.documentElement.lang;
+		doc.documentElement.dir = document.documentElement.dir;
+		doc.documentElement.className = document.documentElement.className;
+		const styles = Array.from(document.querySelectorAll('link[rel="stylesheet"], style'), (node) =>
+			doc.importNode(node, true),
+		);
+		doc.head.append(...styles);
+		const handleKey = (event: KeyboardEvent) => {
+			if (event.key === "Escape") onClose?.();
+		};
+		popup.addEventListener("keydown", handleKey);
+		if (onClose) popup.addEventListener("pagehide", onClose);
+		return () => {
+			popup.removeEventListener("keydown", handleKey);
+			if (onClose) popup.removeEventListener("pagehide", onClose);
+			for (const style of styles) style.remove();
+		};
+	}, [doc, popup, title, onClose]);
+
+	return createPortal(
+		<div
+			className={
+				onClose
+					? "dark flex h-screen items-center justify-center overflow-auto bg-[#15191e]"
+					: "dark"
+			}
+		>
+			{children}
+		</div>,
+		doc.body,
 	);
 }

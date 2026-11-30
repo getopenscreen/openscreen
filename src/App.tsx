@@ -85,7 +85,11 @@ export default function App() {
 	const content = (() => {
 		switch (windowType) {
 			case "hud-overlay":
-				return <LaunchWindow />;
+				return (
+					<LaunchWindow
+						isCompactHud={new URLSearchParams(window.location.search).get("hudWayland") === "1"}
+					/>
+				);
 			case "camera-preview":
 				return <FloatingCameraPreview />;
 			case "source-selector":

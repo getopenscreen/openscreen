@@ -242,10 +242,10 @@ vi.mock("@/contexts/I18nContext", () => ({
 	},
 }));
 
-function renderLaunchWindow() {
+function renderLaunchWindow(isCompactHud = false) {
 	return render(
 		<TooltipProvider>
-			<LaunchWindow />
+			<LaunchWindow isCompactHud={isCompactHud} />
 		</TooltipProvider>,
 	);
 }
@@ -1476,6 +1476,72 @@ describe("LaunchWindow overlay sizing", () => {
 		expect(window.electronAPI.setHudOverlaySize).not.toHaveBeenCalled();
 	});
 
+	it("opens device settings without enlarging the compact Wayland toolbar", async () => {
+		platformState.value = "linux";
+		const popup = document.body.appendChild(document.createElement("iframe"));
+		const open = vi.spyOn(window, "open").mockReturnValue(popup.contentWindow);
+		const hud = renderLaunchWindow(true);
+		try {
+			const bar = (await screen.findByTestId("hud-drag-handle")).closest(
+				"[data-tray-layout]",
+			) as HTMLElement;
+			stubBox(bar, 400, 56);
+			await flushResizeObservers();
+			const idleSize = lastRequestedHudSize();
+
+			fireEvent.click(screen.getByTestId("launch-device-settings-button"));
+			await within(popup.contentDocument?.body as HTMLElement).findByTestId("hud-device-settings");
+			await flushResizeObservers();
+
+			expect(lastRequestedHudSize()).toEqual(idleSize);
+			expect(screen.queryByTestId("hud-device-settings")).not.toBeInTheDocument();
+		} finally {
+			hud.unmount();
+			open.mockRestore();
+			popup.remove();
+		}
+	});
+
+	it("shows the next compact Wayland alert after the notification window closes", async () => {
+		platformState.value = "linux";
+		const first = document.body.appendChild(document.createElement("iframe"));
+		const replacement = document.body.appendChild(document.createElement("iframe"));
+		let windowClosed: (() => void) | undefined;
+		window.electronAPI.setHudNotificationHeight = vi.fn();
+		window.electronAPI.onHudNotificationsClosed = (callback) => {
+			windowClosed = callback;
+			return () => {
+				windowClosed = undefined;
+			};
+		};
+		const open = vi
+			.spyOn(window, "open")
+			.mockReturnValueOnce(first.contentWindow)
+			.mockReturnValueOnce(replacement.contentWindow);
+		const hud = renderLaunchWindow(true);
+		try {
+			act(() => {
+				toast.error("First alert", { id: "hud-close-check" });
+			});
+			await within(first.contentDocument?.body as HTMLElement).findByText("First alert");
+			act(() => windowClosed?.());
+			act(() => {
+				toast.error("Next alert", { id: "hud-close-check" });
+			});
+			await within(replacement.contentDocument?.body as HTMLElement).findByText("Next alert");
+		} finally {
+			act(() => {
+				toast.dismiss("hud-close-check");
+			});
+			hud.unmount();
+			open.mockRestore();
+			delete window.electronAPI.setHudNotificationHeight;
+			delete window.electronAPI.onHudNotificationsClosed;
+			first.remove();
+			replacement.remove();
+		}
+	});
+
 	it("reports an opened popover as part of the rect kept on screen", async () => {
 		renderLaunchWindow();
 
@@ -2389,6 +2455,27 @@ describe("LaunchWindow system language prompt", () => {
 
 		expect(i18nState.value.acceptSystemLocaleSuggestion).toHaveBeenCalledTimes(1);
 		expect(i18nState.value.dismissSystemLocaleSuggestion).not.toHaveBeenCalled();
+	});
+
+	it("accepts a detached suggestion only from its own window", async () => {
+		platformState.value = "linux";
+		const popup = document.body.appendChild(document.createElement("iframe"));
+		const body = popup.contentDocument?.body as HTMLElement;
+		const open = vi.spyOn(window, "open").mockReturnValue(popup.contentWindow);
+		window.electronAPI.setHudNotificationHeight = vi.fn();
+		const hud = renderLaunchWindow(true);
+		try {
+			await within(body).findByRole("button", { name: "Switch to English" });
+			fireEvent.keyDown(document.body, { key: "Enter" });
+			expect(i18nState.value.acceptSystemLocaleSuggestion).not.toHaveBeenCalled();
+			fireEvent.keyDown(body, { key: "Enter" });
+			expect(i18nState.value.acceptSystemLocaleSuggestion).toHaveBeenCalledOnce();
+		} finally {
+			hud.unmount();
+			open.mockRestore();
+			delete window.electronAPI.setHudNotificationHeight;
+			popup.remove();
+		}
 	});
 
 	it("leaves Enter to a control that has focus", async () => {

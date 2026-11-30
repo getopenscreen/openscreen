@@ -142,6 +142,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	endHudOverlayDrag: () => {
 		ipcRenderer.send("hud-overlay-drag-end");
 	},
+	setHudNotificationHeight: (height: number) => ipcRenderer.send("hud-notification-height", height),
+	onHudNotificationsClosed: (callback: () => void) => {
+		const listener = () => callback();
+		ipcRenderer.on("hud-notifications-closed", listener);
+		return () => ipcRenderer.removeListener("hud-notifications-closed", listener);
+	},
+	showHudLanguageMenu: (activeLocale: string, x: number, y: number) =>
+		ipcRenderer.invoke("hud-overlay-language-menu", activeLocale, x, y) as Promise<string | null>,
 	setHudOverlaySize: (
 		width: number,
 		height: number,

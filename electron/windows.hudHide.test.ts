@@ -1,8 +1,13 @@
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const electron = vi.hoisted(() => {
 	class FakeWindow {
-		webContents = { on: vi.fn(), send: vi.fn() };
+		webContents = {
+			on: vi.fn(),
+			send: vi.fn(),
+			ipc: { handle: vi.fn(), on: vi.fn() },
+			setWindowOpenHandler: vi.fn(),
+		};
 		setContentProtection = vi.fn();
 		setVisibleOnAllWorkspaces = vi.fn();
 		setAlwaysOnTop = vi.fn();
@@ -22,7 +27,7 @@ const electron = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
-	app: {},
+	app: { commandLine: { getSwitchValue: () => "" } },
 	BrowserWindow: electron.FakeWindow,
 	ipcMain: {
 		on: (channel: string, handler: () => void) => electron.handlers.set(channel, handler),
@@ -35,13 +40,16 @@ vi.mock("electron", () => ({
 
 const REAL_PLATFORM = process.platform;
 
-afterAll(() => {
+afterEach(() => {
+	vi.unstubAllEnvs();
 	Object.defineProperty(process, "platform", { value: REAL_PLATFORM, configurable: true });
 	Reflect.deleteProperty(process, "getSystemVersion");
 });
 
 /** Opens a HUD on `platform` (windows.ts decides at import) and presses "Hide recording bar". */
-async function hideHudOn(platform: NodeJS.Platform) {
+async function hideHudOn(platform: NodeJS.Platform, wayland = false) {
+	vi.stubEnv("XDG_SESSION_TYPE", wayland ? "wayland" : "x11");
+	vi.stubEnv("WAYLAND_DISPLAY", undefined);
 	Object.defineProperty(process, "platform", { value: platform, configurable: true });
 	Object.defineProperty(process, "getSystemVersion", {
 		value: () => (platform === "darwin" ? "15.5.0" : "10.0.26100"),
@@ -56,8 +64,8 @@ async function hideHudOn(platform: NodeJS.Platform) {
 }
 
 describe("Hide recording bar", () => {
-	it("hides the HUD on Linux, where a Wayland client cannot un-minimize itself", async () => {
-		const win = await hideHudOn("linux");
+	it.each(["x11", "wayland"])("hides rather than minimizes on Linux %s", async (backend) => {
+		const win = await hideHudOn("linux", backend === "wayland");
 		expect(win.hide).toHaveBeenCalledOnce();
 		expect(win.minimize).not.toHaveBeenCalled();
 	});

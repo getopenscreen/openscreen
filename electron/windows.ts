@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, ipcMain, screen } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, screen } from "electron";
 import { cameraPreviewBounds, resizedCameraPreviewBounds } from "../src/lib/cameraPreview";
 import {
 	fitEditorRect,
@@ -23,6 +23,7 @@ import {
 	parseHudContentRect,
 	sameRect,
 } from "./hudWindowBounds";
+import { getMainLocaleNames } from "./i18n";
 import { keepAlwaysOnTop, reassertAlwaysOnTop } from "./keepOnTop";
 import { followAcrossSpaces } from "./macSpaces";
 import { markSheetless } from "./messageBox";
@@ -153,6 +154,33 @@ export const ASSET_BASE_URL_ARG = `--asset-base-url=${pathToFileURL(`${ASSET_BAS
 
 let hudOverlayWindow: BrowserWindow | null = null;
 
+function showHudLanguageMenu(win: BrowserWindow, activeLocale: unknown, x: unknown, y: unknown) {
+	if (win.isDestroyed()) return null;
+	return new Promise<string | null>((resolve) => {
+		let selected: string | null = null;
+		const menu = Menu.buildFromTemplate(
+			getMainLocaleNames().map(([id, label]) => ({
+				label,
+				checked: id === activeLocale,
+				type: "radio",
+				click: () => {
+					selected = id;
+				},
+			})),
+		);
+		const position =
+			typeof x === "number" &&
+			typeof y === "number" &&
+			Number.isInteger(x) &&
+			Number.isInteger(y) &&
+			x >= 0 &&
+			y >= 0
+				? { x, y }
+				: {};
+		menu.popup({ window: win, ...position, callback: () => resolve(selected) });
+	});
+}
+
 // The HUD's size in DIP, as last given: at creation, then by "hud-overlay-set-size".
 // Every move re-applies this size, never one read back from the window, because the
 // read-back drifts: on Windows, getBounds() converts the physical rect to DIP by
@@ -197,9 +225,6 @@ let hudDragOrigin: { x: number; y: number } | null = null;
 // reserve that may overhang any edge (see hudWindowBounds.ts). Null until the
 // renderer's first measurement.
 let hudContentRect: HudContentRect | null = null;
-// The same rect on every platform, Linux included, where positioning ignores it: Notes is
-// sized from it on Wayland (createNotesWindow).
-let hudStackRect: HudContentRect | null = null;
 
 // Where the user left the bar: its bottom-centre on screen, set by a drag and by the first
 // resize. A re-clamp places the bar from here, never from where the window was last pushed:
@@ -439,9 +464,7 @@ ipcMain.on("hud-overlay-set-size", (_event, width: number, height: number, conte
 	}
 
 	const bounds = hudBounds(hudOverlayWindow);
-	const parsed = parseHudContentRect(content);
-	hudStackRect = parsed ?? hudStackRect;
-	const nextContent = HUD_CLAMPS_CONTENT ? parsed : null;
+	const nextContent = HUD_CLAMPS_CONTENT ? parseHudContentRect(content) : null;
 	hudBarHome ??= hudBarAnchor(bounds, hudContentRect);
 	const next = hudResizeBounds({
 		bounds,
@@ -468,9 +491,7 @@ ipcMain.on("hud-overlay-set-size", (_event, width: number, height: number, conte
 // The visible stack changed without a resize: the bar grew into its reserve, or a
 // popover or notice opened above it. Re-clamp so none of it is left off screen.
 ipcMain.on("hud-overlay-content", (_event, content: unknown) => {
-	const parsed = parseHudContentRect(content);
-	hudStackRect = parsed ?? hudStackRect;
-	const nextContent = HUD_CLAMPS_CONTENT ? parsed : null;
+	const nextContent = HUD_CLAMPS_CONTENT ? parseHudContentRect(content) : null;
 	if (!nextContent) return;
 	hudContentRect = nextContent;
 	reclampHud();
@@ -487,14 +508,12 @@ export function createHudOverlayWindow(): BrowserWindow {
 
 	// Close to what the renderer asks for on its very first measurement, so the HUD
 	// doesn't visibly resize itself the instant it becomes visible. Windows and macOS
-	// ask for the bar plus the reserved space above it; Linux hugs the bar (the HUD
-	// is not click-through there, so a reserve would swallow desktop clicks until the
-	// first measurement). See src/components/launch/hudGeometry.ts.
-	// Wayland is the exception: the HUD cannot move its window there, so it keeps the reserve.
+	// keep room for popovers above the bar; Linux fits the visible stack instead.
+	// The compact Wayland window keeps panels outside it so it can start bar-sized.
 	const isLinux = process.platform === "linux";
 	const wayland = usesWaylandBackend(process.platform, app.commandLine, process.env);
 	const windowWidth = isLinux ? 600 : 820;
-	const windowHeight = isLinux && !wayland ? 190 : 560;
+	const windowHeight = wayland ? 90 : isLinux ? 190 : 560;
 
 	const x = Math.floor(workArea.x + (workArea.width - windowWidth) / 2);
 	const y = Math.floor(workArea.y + workArea.height - windowHeight - 5);
@@ -574,14 +593,81 @@ export function createHudOverlayWindow(): BrowserWindow {
 			hudDragOrigin = null;
 			// The next HUD is a new window: a rect measured in this one would misplace it.
 			hudContentRect = null;
-			hudStackRect = null;
 			hudBarHome = null;
 			stopHudCursorPoll();
 		}
 	});
 
 	const query: Record<string, string> = { windowType: "hud-overlay" };
-	if (wayland) query.hudWayland = "1";
+	if (wayland) {
+		query.hudWayland = "1";
+		win.webContents.ipc.handle("hud-overlay-language-menu", (event, activeLocale, x, y) =>
+			event.senderFrame === win.webContents.mainFrame
+				? showHudLanguageMenu(win, activeLocale, x, y)
+				: null,
+		);
+		let notifications: BrowserWindow | undefined;
+		win.webContents.on("did-create-window", (child, { frameName }) => {
+			if (frameName !== "openscreen-hud-notifications") return;
+			notifications = child;
+			let closing = false;
+			const allowClose = () => {
+				closing = true;
+			};
+			app.once("before-quit", allowClose);
+			win.once("close", allowClose);
+			child.once("closed", () => {
+				app.removeListener("before-quit", allowClose);
+				if (!win.isDestroyed()) win.removeListener("close", allowClose);
+				if (notifications !== child) return;
+				notifications = undefined;
+				if (!closing && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+					win.webContents.send("hud-notifications-closed");
+				}
+			});
+		});
+		win.webContents.ipc.on("hud-notification-height", (event, height: unknown) => {
+			if (
+				event.senderFrame !== win.webContents.mainFrame ||
+				!notifications ||
+				notifications.isDestroyed() ||
+				typeof height !== "number" ||
+				!Number.isFinite(height)
+			)
+				return;
+			if (height <= 0) {
+				notifications.hide();
+				return;
+			}
+			const size = Math.min(Math.ceil(height), 480);
+			if (notifications.getContentSize()[1] !== size) {
+				setUnresizableWindowBounds(notifications, {
+					...notifications.getBounds(),
+					width: 420,
+					height: size,
+				});
+			}
+			if (!notifications.isVisible()) notifications.showInactive();
+		});
+		win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+			const isNotifications = frameName === "openscreen-hud-notifications";
+			if (url !== "about:blank" || (!isNotifications && frameName !== "openscreen-hud-settings")) {
+				return { action: "deny" };
+			}
+			return {
+				action: "allow",
+				overrideBrowserWindowOptions: {
+					parent: win,
+					width: isNotifications ? 420 : 360,
+					height: isNotifications ? 100 : 560,
+					backgroundColor: isNotifications ? "#00000000" : "#15191e",
+					...(isNotifications
+						? { show: false, frame: false, transparent: true, resizable: false, skipTaskbar: true }
+						: {}),
+				},
+			};
+		});
+	}
 	if (VITE_DEV_SERVER_URL) {
 		win.loadURL(`${VITE_DEV_SERVER_URL}?${new URLSearchParams(query)}`);
 	} else {
@@ -979,16 +1065,9 @@ export function parkCameraPreviewWindow(win: BrowserWindow): void {
 // Frameless Notes Window for taking notes during a recording.
 export function createNotesWindow(): BrowserWindow {
 	const wayland = usesWaylandBackend(process.platform, app.commandLine, process.env);
-	// Read again when the Wayland window shrinks: the HUD may report a new stack top meanwhile.
-	const notesSize = () => {
-		const height = notesWindowHeight(wayland, hudStackRect?.y ?? null);
-		return {
-			size: { width: 400, height },
-			min: { width: 360, height: Math.min(NOTES_WINDOW_MIN_HEIGHT, height) },
-			max: { width: 640, height: 720 },
-		};
-	};
-	const { size, min, max } = notesSize();
+	const size = { width: 400, height: notesWindowHeight(wayland) };
+	const min = { width: 360, height: NOTES_WINDOW_MIN_HEIGHT };
+	const max = { width: 640, height: 720 };
 	const win = new BrowserWindow({
 		width: size.width,
 		// On Wayland it opens taller than the screen, so mutter can only put it at the top edge,
@@ -1024,7 +1103,7 @@ export function createNotesWindow(): BrowserWindow {
 	win.once("ready-to-show", () => {
 		applyContentProtection(win, "Notes");
 		win.show();
-		if (wayland) shrinkOncePlaced(win, notesSize);
+		if (wayland) shrinkOncePlaced(win, () => ({ size, min, max }));
 	});
 
 	if (VITE_DEV_SERVER_URL) {

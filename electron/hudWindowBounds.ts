@@ -20,8 +20,8 @@
 
 import {
 	HUD_EDGE_SLACK,
+	HUD_MIN_WINDOW_WIDTH,
 	HUD_MODAL_MAX_HEIGHT,
-	HUD_MODAL_MIN_HEIGHT,
 	HUD_POPOVER_GAP,
 	HUD_TOOLTIP_STACK_HEIGHT,
 } from "../src/components/launch/hudGeometry";
@@ -36,31 +36,18 @@ export const NOTES_WINDOW_HEIGHT = 540;
 export const NOTES_WINDOW_MIN_HEIGHT = 400;
 
 /**
- * Where the bar's top sits in the Wayland HUD window, from the window's top edge: the window
- * keeps the tallest panel's room above the bar (`computeHudLinuxStack`), so this is that room
- * plus the edge slack. Measured 503px on a 1080p GNOME desktop.
+ * Notes' estimate before the first Wayland HUD measurement. It comes from the old
+ * HUD's panel reserve plus edge slack (~503 px on GNOME), not a screen position.
  */
-export const WAYLAND_HUD_BAR_TOP = HUD_EDGE_SLACK + HUD_POPOVER_GAP + HUD_MODAL_MAX_HEIGHT;
+const WAYLAND_HUD_BAR_TOP = HUD_EDGE_SLACK + HUD_POPOVER_GAP + HUD_MODAL_MAX_HEIGHT;
 
-/** Below this Notes is too short to read from: a screen with less room above the bar gets the bar covered. */
-export const NOTES_WINDOW_FLOOR_HEIGHT = HUD_MODAL_MIN_HEIGHT;
-
-/**
- * The height Notes settles at. On Wayland, Notes opens at the work area's top edge, which the
- * HUD's window cannot rise above (notesPlacement.ts), so the HUD's visible stack is at least
- * `stackTop` below Notes' top: the stack's top in the HUD window, as the renderer last reported
- * it. The room above the bar shrinks on a short screen or with the tall vertical bar, so the
- * reported top is used when there is one, and the full reserve's otherwise. Notes stops short of
- * the room the bar's tooltips take above it, so it covers neither; the user can make it taller.
- */
-export function notesWindowHeight(wayland: boolean, stackTop: number | null = null): number {
-	if (!wayland) return NOTES_WINDOW_HEIGHT;
-	const clearOfBar = (stackTop ?? WAYLAND_HUD_BAR_TOP) - HUD_TOOLTIP_STACK_HEIGHT;
-	return Math.floor(Math.max(NOTES_WINDOW_FLOOR_HEIGHT, Math.min(NOTES_WINDOW_HEIGHT, clearOfBar)));
+/** Wayland doesn't report the gap above the HUD; keep the previous default with tooltip room. */
+export function notesWindowHeight(wayland: boolean): number {
+	return wayland ? WAYLAND_HUD_BAR_TOP - HUD_TOOLTIP_STACK_HEIGHT : NOTES_WINDOW_HEIGHT;
 }
 
 /** The HUD's own floor, matching `minWidth`/`minHeight` at construction. */
-export const HUD_WINDOW_MIN = { width: 120, height: 80 };
+export const HUD_WINDOW_MIN = { width: HUD_MIN_WINDOW_WIDTH, height: 80 };
 
 /**
  * The visible stack's rect relative to the window, as measured by the renderer:

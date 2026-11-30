@@ -8,6 +8,7 @@ import {
 	Settings,
 } from "lucide-react";
 import {
+	cloneElement,
 	createContext,
 	memo,
 	type ReactElement,
@@ -55,8 +56,8 @@ const hudLockedClasses =
 // over the controls above the one under the pointer, the ones the user reaches for next, so the
 // tooltips go beside it: the bar is centred in a window about 650px wide or more (hudGeometry.ts),
 // so the 260px maximum fits on either side.
-const HudVerticalContext = createContext(false);
-export const HudLayoutProvider = HudVerticalContext.Provider;
+const HudLayoutContext = createContext({ vertical: false, nativeTooltips: false });
+export const HudLayoutProvider = HudLayoutContext.Provider;
 
 // Keeps a tooltip off the window's own edge, where its shadow would be cut.
 const HUD_TOOLTIP_EDGE_PADDING = 8;
@@ -67,7 +68,34 @@ const HUD_TOOLTIP_EDGE_PADDING = 8;
 // edge is measured when the tooltip opens (hence the controlled `open`: the offset has to be
 // right in the render that shows it, not one effect later) and added to the primitive's gap.
 function HudTooltip({ content, children }: { content: string; children: ReactElement }) {
-	const vertical = useContext(HudVerticalContext);
+	const { nativeTooltips, vertical } = useContext(HudLayoutContext);
+	if (nativeTooltips) {
+		const control = children as ReactElement<{
+			title?: string;
+			"aria-label"?: string;
+			"aria-description"?: string;
+		}>;
+		return cloneElement(control, {
+			title: content,
+			"aria-description": control.props["aria-label"] === content ? undefined : content,
+		});
+	}
+	return (
+		<HudFloatingTooltip content={content} vertical={vertical}>
+			{children}
+		</HudFloatingTooltip>
+	);
+}
+
+function HudFloatingTooltip({
+	content,
+	vertical,
+	children,
+}: {
+	content: string;
+	vertical: boolean;
+	children: ReactElement;
+}) {
 	const side = vertical ? "right" : "top";
 	const triggerRef = useRef<HTMLButtonElement | null>(null);
 	const [open, setOpen] = useState(false);
@@ -797,19 +825,23 @@ export const HudNotice = memo(function HudNotice({
 	/** Enter confirms while no control has focus; a focused control keeps its own Enter. */
 	confirmOnEnter?: boolean;
 }) {
+	const noticeRef = useRef<HTMLDivElement>(null);
 	useEffect(() => {
-		if (!confirmOnEnter) return;
+		const doc = noticeRef.current?.ownerDocument;
+		const view = doc?.defaultView;
+		if (!confirmOnEnter || !view) return;
 		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== "Enter" || event.repeat || event.target !== document.body) return;
+			if (event.key !== "Enter" || event.repeat || event.target !== doc.body) return;
 			if (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
 			onConfirm();
 		};
-		window.addEventListener("keydown", handleKeyDown);
-		return () => window.removeEventListener("keydown", handleKeyDown);
+		view.addEventListener("keydown", handleKeyDown);
+		return () => view.removeEventListener("keydown", handleKeyDown);
 	}, [confirmOnEnter, onConfirm]);
 
 	return (
 		<div
+			ref={noticeRef}
 			data-hud-interactive="true"
 			className={`${styles.hudNotice} w-full p-3 text-white animate-in fade-in-0 zoom-in-95 duration-200 ${styles.electronNoDrag}`}
 		>

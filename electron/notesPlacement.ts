@@ -9,11 +9,9 @@
 // What mutter does not vary is where a window as tall as the work area goes: its top edge. A
 // cascade step would push it off the bottom, so mutter starts the next cascade along the top
 // edge, and its first-fit search must fit the whole window too. A resize then keeps the window's
-// top-left. So Notes opens that tall and shrinks once the compositor has placed it. The HUD's
-// window cannot rise above that edge, and everything it draws sits at least
-// WAYLAND_HUD_BAR_TOP below its own top, so a Notes window shorter than that ends above the bar
-// wherever the HUD is. Measured on GNOME 46 (v2.3.0-rc.3): Notes at x 50–450, y 32–433 with the
-// bar at y 535, where it had opened at y 183–583.
+// top-left. So Notes opens that tall and shrinks once the compositor has placed it. On GNOME 46
+// (v2.3.0-rc.3), Notes opened at y 32–433 instead of y 183–583, clearing the bar at y 535.
+// The compact HUD can open elsewhere, so this reduces overlap without guaranteeing clearance.
 
 /** The slice of `BrowserWindow` this needs, so the rule can be tested without Electron. */
 export type PlacedWindow = {

@@ -168,8 +168,12 @@ describe("HUD topmost on Windows (#1193)", () => {
 	])("is put back once Windows took it and %s", (_name, step) => {
 		const win = openHud();
 		win.topmost = false;
-		step();
-		expect(win.topmost).toBe(true);
+		try {
+			step();
+			expect(win.topmost).toBe(true);
+		} finally {
+			send("hud-overlay-ignore-mouse-events", false);
+		}
 	});
 
 	it("is put back once Windows took it and the source picker closes", () => {

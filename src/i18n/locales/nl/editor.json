@@ -500,6 +500,11 @@
 		"copyFailed": "Kon niet kopiëren",
 		"updateFailed": "Kon de MCP-server niet bijwerken"
 	},
+	"transcriptionSettings": {
+		"title": "Transcriptie",
+		"autoLabel": "Automatische transcriptie",
+		"auto": "Nieuwe media automatisch transcriberen"
+	},
 	"cpuCompositor": {
 		"notice": "Zonder compatibele GPU: renderen op de CPU, dus het afspelen is trager.",
 		"exportWarning": "Geen compatibele GPU: deze export draait op de CPU en duurt veel langer dan normaal."

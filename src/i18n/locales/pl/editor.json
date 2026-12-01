@@ -500,6 +500,11 @@
 		"copyFailed": "Nie udało się skopiować",
 		"updateFailed": "Nie udało się zaktualizować serwera MCP"
 	},
+	"transcriptionSettings": {
+		"title": "Transkrypcja",
+		"autoLabel": "Automatyczna transkrypcja",
+		"auto": "Automatycznie transkrybuj nowe multimedia"
+	},
 	"cpuCompositor": {
 		"notice": "Działa bez zgodnej karty graficznej — renderowanie na procesorze, więc odtwarzanie jest wolniejsze.",
 		"exportWarning": "Brak zgodnej karty graficznej: ten eksport działa na procesorze i potrwa znacznie dłużej niż zwykle."

@@ -770,9 +770,27 @@ impl Inset {
 /// be the upgrade if that ever matters.
 const OPAQUE_ALPHA: u8 = 128;
 
+/// A shadow is black: no colour byte of one of its pixels goes above this.
+const SHADOW_COLOR_MAX: u8 = 16;
+/// How much opposite sides of a shadow may differ: GTK drops its shadow a few
+/// pixels down, and scales that offset with the display.
+const SHADOW_ASYMMETRY_MAX: i32 = 16;
+/// Alpha noise tolerated in a shadow's outward fade.
+const SHADOW_ALPHA_NOISE: u8 = 2;
+
 /// The inset from `crop` to the bounding box of its opaque pixels, in 32-bit
-/// pixels whose alpha is the fourth byte (BGRA, RGBA). `None` when nothing in
-/// the crop is opaque or the crop does not fit in `pixels`.
+/// pixels whose alpha is the fourth byte (BGRA, RGBA), when what lies between
+/// is a shadow. `None` when nothing in the crop is opaque, the crop does not fit
+/// in `pixels`, or the margin is not verified as shadow.
+///
+/// A translucent part of the window itself (a body under an opaque title bar,
+/// a see-through terminal) is also below [`OPAQUE_ALPHA`], so the bounding box
+/// alone would crop it off. The margin only counts as shadow when it looks like
+/// one: black, fading outward on every line, and about as deep on opposite
+/// sides. Anything else keeps the crop as it is.
+/// ponytail: a black, symmetric, outward-fading translucent border would still
+/// pass for shadow; a client's real geometry (xdg_surface window geometry) is
+/// the upgrade, and PipeWire does not carry it today.
 pub fn opaque_inset(pixels: &[u8], stride: usize, crop: shim::CropRect) -> Option<Inset> {
     if crop.x < 0 || crop.y < 0 || crop.width <= 0 || crop.height <= 0 {
         return None;
@@ -791,12 +809,35 @@ pub fn opaque_inset(pixels: &[u8], stride: usize, crop: shim::CropRect) -> Optio
         top = top.min(y);
         bottom = y;
     }
-    (bottom >= 0).then_some(Inset {
-        left,
-        top,
-        right: crop.width - 1 - right,
-        bottom: crop.height - 1 - bottom,
-    })
+    if bottom < 0 {
+        return None;
+    }
+    let inset = Inset { left, top, right: crop.width - 1 - right, bottom: crop.height - 1 - bottom };
+    let symmetric = (inset.left - inset.right).abs() <= SHADOW_ASYMMETRY_MAX
+        && (inset.top - inset.bottom).abs() <= SHADOW_ASYMMETRY_MAX;
+    // Every line across the margin, walked outward from the window:
+    // (start x, start y, step x, step y, length), in crop coordinates.
+    let mut lines = (left..=right)
+        .flat_map(|x| [(x, top - 1, 0, -1, inset.top), (x, bottom + 1, 0, 1, inset.bottom)])
+        .chain((top..=bottom).flat_map(|y| {
+            [(left - 1, y, -1, 0, inset.left), (right + 1, y, 1, 0, inset.right)]
+        }));
+    let pixel = |x: i32, y: i32| {
+        let start = (crop.y + y) as usize * stride + (crop.x + x) as usize * BYTES_PER_SOURCE_PIXEL;
+        &pixels[start..start + BYTES_PER_SOURCE_PIXEL]
+    };
+    let faded = symmetric
+        && lines.all(|(x, y, dx, dy, length)| {
+            let mut lowest = u8::MAX;
+            (0..length).all(|i| {
+                let px = pixel(x + dx * i, y + dy * i);
+                let black = px[3] == 0 || px[..3].iter().all(|&c| c <= SHADOW_COLOR_MAX);
+                let fading = px[3] <= lowest.saturating_add(SHADOW_ALPHA_NOISE);
+                lowest = lowest.min(px[3]);
+                black && fading
+            })
+        });
+    faded.then_some(inset)
 }
 
 /// Measures a window frame's shadow, once, from its alpha. A shared-memory
@@ -906,6 +947,63 @@ mod tests {
         // A crop that does not fit the buffer is refused, not read past.
         let past = shim::CropRect { x: 4, y: 4, width: 16, height: 8 };
         assert_eq!(opaque_inset(&vec![255u8; 16 * 4 * 8], 16 * 4, past), None);
+    }
+
+    /// A mutter-like window surface: a `body` alpha and colour under an opaque
+    /// title bar `bar` rows tall, inside a black shadow fading out over `margin`
+    /// pixels. Returns the pixels and their stride.
+    fn shadowed_window(margin: usize, bar: usize, body: [u8; 4]) -> (Vec<u8>, usize) {
+        let (window_w, window_h) = (40usize, 30usize);
+        let (width, height) = (window_w + 2 * margin, window_h + 2 * margin);
+        let stride = width * 4;
+        let mut pixels = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let (wx, wy) = (x as i32 - margin as i32, y as i32 - margin as i32);
+                let px = &mut pixels[y * stride + x * 4..y * stride + x * 4 + 4];
+                if (0..window_w as i32).contains(&wx) && (0..window_h as i32).contains(&wy) {
+                    px.copy_from_slice(if (wy as usize) < bar { &[200, 200, 200, 255] } else { &body });
+                } else {
+                    // Distance out of the window, fading from alpha 90 to 0.
+                    let dx = (-wx).max(wx - window_w as i32 + 1).max(0);
+                    let dy = (-wy).max(wy - window_h as i32 + 1).max(0);
+                    let out = dx.max(dy) as usize;
+                    px[3] = (90 * (margin + 1 - out.min(margin + 1)) / (margin + 1)) as u8;
+                }
+            }
+        }
+        (pixels, stride)
+    }
+
+    #[test]
+    fn a_faded_black_shadow_around_an_opaque_window_is_cropped() {
+        let (pixels, stride) = shadowed_window(8, 30, [0; 4]);
+        let crop = shim::CropRect { x: 0, y: 0, width: 56, height: 46 };
+        assert_eq!(
+            opaque_inset(&pixels, stride, crop),
+            Some(Inset { left: 8, top: 8, right: 8, bottom: 8 })
+        );
+    }
+
+    /// CodeRabbit on #1710: an opaque title bar over a translucent body must
+    /// keep the whole window, not shrink to the title bar.
+    #[test]
+    fn a_translucent_body_under_an_opaque_title_bar_is_not_shadow() {
+        let crop = shim::CropRect { x: 0, y: 0, width: 56, height: 46 };
+        // A coloured body at alpha 100: not black.
+        let (pixels, stride) = shadowed_window(8, 4, [60, 40, 20, 100]);
+        assert_eq!(opaque_inset(&pixels, stride, crop), None);
+        // A black body at alpha 100, a dark terminal: the margin under the
+        // title bar is far deeper than the one above it.
+        let (pixels, stride) = shadowed_window(8, 4, [0, 0, 0, 100]);
+        assert_eq!(opaque_inset(&pixels, stride, crop), None);
+    }
+
+    #[test]
+    fn a_wholly_translucent_window_measures_nothing() {
+        let (pixels, stride) = shadowed_window(8, 0, [60, 40, 20, 100]);
+        let crop = shim::CropRect { x: 0, y: 0, width: 56, height: 46 };
+        assert_eq!(opaque_inset(&pixels, stride, crop), None);
     }
 
     #[test]

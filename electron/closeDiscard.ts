@@ -85,7 +85,8 @@ export function createEditorCloseController(deps: EditorCloseControllerDeps) {
 	let hasDiscardableProject = false;
 	let isForceClosing = false;
 	let isCloseConfirmInFlight = false;
-	let pendingDiscard: Promise<void> | null = null;
+	// A second editor window can be discarded while the first one still deletes: quit waits for both.
+	let activeDiscards = 0;
 
 	function waitForWindowClosed(win: CloseableEditorWindow): Promise<void> {
 		if (win.isDestroyed()) return Promise.resolve();
@@ -163,8 +164,8 @@ export function createEditorCloseController(deps: EditorCloseControllerDeps) {
 				})
 				.catch(() => undefined);
 		} finally {
-			pendingDiscard = null;
-			deps.onDiscardSettled();
+			activeDiscards--;
+			if (activeDiscards === 0) deps.onDiscardSettled();
 		}
 	}
 
@@ -182,7 +183,7 @@ export function createEditorCloseController(deps: EditorCloseControllerDeps) {
 			return hasDiscardableProject;
 		},
 		isDiscarding() {
-			return pendingDiscard !== null;
+			return activeDiscards > 0;
 		},
 		isForceClosingWindow() {
 			return isForceClosing;
@@ -245,7 +246,8 @@ export function createEditorCloseController(deps: EditorCloseControllerDeps) {
 				}
 
 				if (typeof rawChoice === "object" && rawChoice.choice === "discard-project") {
-					pendingDiscard = performDiscard(win, senderId, rawChoice.projectId, rawChoice.recordings);
+					activeDiscards++;
+					void performDiscard(win, senderId, rawChoice.projectId, rawChoice.recordings);
 				}
 			};
 

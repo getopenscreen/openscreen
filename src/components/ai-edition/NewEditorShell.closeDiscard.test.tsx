@@ -234,6 +234,21 @@ describe("NewEditorShell close discard flow", () => {
 		expect(setHasDiscardableProject).not.toHaveBeenCalledWith(true);
 	});
 
+	it("does not mark the imported project discardable when the user left it during the import", async () => {
+		const imported = createEmptyDocument({ projectId: "proj_left", title: "Fresh" });
+		const otherDoc = createEmptyDocument({ projectId: "proj_other", title: "Other" });
+		importMock.importPendingRecording.mockImplementationOnce(async () => {
+			for (const doc of [imported, otherDoc, imported]) {
+				useProjectStore.setState({ document: doc, projectId: doc.project.id, dirty: false });
+			}
+			return "proj_left";
+		});
+
+		renderShell();
+		await waitFor(() => expect(importMock.importPendingRecording).toHaveBeenCalledOnce());
+		expect(setHasDiscardableProject).not.toHaveBeenCalledWith(true);
+	});
+
 	it("does not restore discardable state when explicit save happened while import was pending", async () => {
 		const doc = createEmptyDocument({ projectId: "proj_saved_mid_import", title: "Fresh" });
 		let resolveImport!: (id: string | null) => void;

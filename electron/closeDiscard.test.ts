@@ -217,6 +217,37 @@ describe("createEditorCloseController", () => {
 		expect(showMessageBox).not.toHaveBeenCalled();
 	});
 
+	it("stays discarding until the last of two overlapping discards settles", async () => {
+		const resolvers: Array<(result: { success: boolean }) => void> = [];
+		deleteProject.mockImplementation(() => new Promise((resolve) => resolvers.push(resolve)));
+		const controller = makeController();
+		const second = new MockWindow();
+		second.webContents.id = 102;
+
+		for (const [w, id] of [
+			[win, "proj_a"],
+			[second, "proj_b"],
+		] as const) {
+			controller.setHasDiscardableProject(true);
+			controller.handleWindowClose({ preventDefault: vi.fn() }, w);
+			ipcMain.emit(
+				"close-confirm-response",
+				{ sender: { id: w.webContents.id } },
+				{ choice: "discard-project", projectId: id, recordings: "keep" },
+			);
+			await vi.waitFor(() => expect(deleteProject).toHaveBeenCalledWith(id, "keep"));
+		}
+
+		resolvers[0]({ success: true });
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(controller.isDiscarding()).toBe(true);
+		expect(onDiscardSettled).not.toHaveBeenCalled();
+
+		resolvers[1]({ success: true });
+		await vi.waitFor(() => expect(onDiscardSettled).toHaveBeenCalledOnce());
+		expect(controller.isDiscarding()).toBe(false);
+	});
+
 	it("offers permanent deletion when trash fails and retries on confirm", async () => {
 		deleteProject
 			.mockResolvedValueOnce({ success: false, trashFailed: true, error: "no trash" })

@@ -474,9 +474,24 @@ export function NewEditorShell() {
 		void (async () => {
 			if (!window.electronAPI) return;
 			try {
-				const importedProjectId = await importPendingRecording((warning) => toast.warning(warning));
+				// Every project the editor opens while the import runs: a project the user left
+				// and came back to before the import finished is no longer a fresh recording.
+				const opened: Array<string | null> = [];
+				const unsubscribe = useProjectStore.subscribe((state, prev) => {
+					if (state.projectId !== prev.projectId) opened.push(state.projectId);
+				});
+				let importedProjectId: string | null;
+				try {
+					importedProjectId = await importPendingRecording((warning) => toast.warning(warning));
+				} finally {
+					unsubscribe();
+				}
 				if (importedProjectId) {
+					const left = opened
+						.slice(opened.indexOf(importedProjectId) + 1)
+						.some((id) => id !== importedProjectId);
 					if (
+						!left &&
 						useProjectStore.getState().projectId === importedProjectId &&
 						!explicitlyKeptProjectIdsRef.current.has(importedProjectId)
 					) {

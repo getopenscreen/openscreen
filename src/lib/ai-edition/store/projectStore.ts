@@ -492,18 +492,12 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		// queues behind it in the project's native write queue, and wins.
 		const live = get().document;
 		if (assetRemovalsInFlight === 0 && live?.assets.some((a) => a.id === addedAsset.id)) {
-			const liveRevision = liveEditRevision;
+			// A live edit landing during the save drops its write so as not to revert it. The
+			// store then keeps that exact document, unstamped: the live gesture's commit checks
+			// it by identity to record its undo step. Placing the clip probes the length again.
+			// An ordinary save issued meanwhile lands after this one and wins, asset included.
 			await get().saveDocument(stamp(live), { history: false, protectLiveEdits: true });
 			if (superseded()) return null;
-			// A live edit landed during the save, which dropped its write so as not to revert
-			// it. Keep that edit and stamp the duration on it, dirty: its own save writes both.
-			// An ordinary save issued meanwhile lands after this one and wins, asset included
-			// since it is in the store; only the duration can go, and placing the clip probes
-			// again.
-			const after = get().document;
-			if (liveEditRevision !== liveRevision && after?.assets.some((a) => a.id === addedAsset.id)) {
-				set({ document: stamp(after), revision: get().revision + 1, dirty: true });
-			}
 		}
 		return get().document?.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
 	},

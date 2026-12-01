@@ -661,9 +661,11 @@ export function createHudOverlayWindow(): BrowserWindow {
 					width: isNotifications ? 420 : 360,
 					height: isNotifications ? 100 : 560,
 					backgroundColor: isNotifications ? "#00000000" : "#15191e",
-					...(isNotifications
-						? { show: false, frame: false, transparent: true, resizable: false, skipTaskbar: true }
-						: {}),
+					// On tiling Wayland compositors, the requested size alone isn't enough:
+					// Hyprland tiled the resizable settings window across the work area.
+					resizable: false,
+					frame: false,
+					...(isNotifications ? { show: false, transparent: true, skipTaskbar: true } : {}),
 				},
 			};
 		});

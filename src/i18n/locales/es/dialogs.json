@@ -108,6 +108,8 @@
 		"discardErrorTitle": "No se pudo descartar el proyecto",
 		"trashFailed": "No se pudieron mover las grabaciones a la Papelera. ¿Eliminarlas definitivamente?",
 		"recycleFailed": "No se pudieron mover las grabaciones a la Papelera de reciclaje. ¿Eliminarlas definitivamente?",
+		"alreadyTrashed": "Ya se movieron a la Papelera: {{files}}. Restáuralos desde la Papelera si conservas el proyecto.",
+		"alreadyRecycled": "Ya se movieron a la Papelera de reciclaje: {{files}}. Restáuralos desde la Papelera de reciclaje si conservas el proyecto.",
 		"deletePermanently": "Eliminar definitivamente"
 	}
 }

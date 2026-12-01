@@ -108,6 +108,8 @@
 		"discardErrorTitle": "Kan project niet verwijderen",
 		"trashFailed": "Kon de opnames niet naar de Prullenmand verplaatsen. Definitief verwijderen?",
 		"recycleFailed": "Kon de opnames niet naar de Prullenbak verplaatsen. Definitief verwijderen?",
+		"alreadyTrashed": "Al naar de Prullenmand verplaatst: {{files}}. Zet ze terug uit de Prullenmand als je het project houdt.",
+		"alreadyRecycled": "Al naar de Prullenbak verplaatst: {{files}}. Zet ze terug uit de Prullenbak als je het project houdt.",
 		"deletePermanently": "Definitief verwijderen"
 	}
 }

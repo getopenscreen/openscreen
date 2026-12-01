@@ -108,6 +108,8 @@
 		"discardErrorTitle": "無法捨棄專案",
 		"trashFailed": "無法將錄製檔案移到垃圾桶。要永久刪除嗎？",
 		"recycleFailed": "無法將錄製檔案移到資源回收筒。要永久刪除嗎？",
+		"alreadyTrashed": "已移到垃圾桶：{{files}}。若要保留專案，請從垃圾桶還原它們。",
+		"alreadyRecycled": "已移到資源回收筒：{{files}}。若要保留專案，請從資源回收筒還原它們。",
 		"deletePermanently": "永久刪除"
 	}
 }

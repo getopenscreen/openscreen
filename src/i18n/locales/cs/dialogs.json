@@ -108,6 +108,8 @@
 		"discardErrorTitle": "Projekt se nepodařilo zahodit",
 		"trashFailed": "Nahrávky se nepodařilo přesunout do koše. Smazat je trvale?",
 		"recycleFailed": "Nahrávky se nepodařilo přesunout do koše. Smazat je trvale?",
+		"alreadyTrashed": "Již přesunuto do Koše: {{files}}. Pokud projekt ponecháte, obnovte je z Koše.",
+		"alreadyRecycled": "Již přesunuto do Koše: {{files}}. Pokud projekt ponecháte, obnovte je z Koše.",
 		"deletePermanently": "Smazat trvale"
 	}
 }

@@ -97,7 +97,7 @@ describe("createEditorCloseController", () => {
 			destroyViewsForSender,
 			forceClose,
 			showMessageBox,
-			t: (ns, key) => `${ns}:${key}`,
+			t: (ns, key, vars) => `${ns}:${key}${vars ? JSON.stringify(vars) : ""}`,
 			platform,
 			onDiscardSettled,
 		});
@@ -265,6 +265,33 @@ describe("createEditorCloseController", () => {
 		await vi.waitFor(() => expect(onDiscardSettled).toHaveBeenCalledOnce());
 		expect(deleteProject).toHaveBeenCalledTimes(1);
 		expect(showMessageBox).toHaveBeenCalledTimes(1);
+	});
+
+	it("names the recordings already in the Trash before the user chooses", async () => {
+		deleteProject.mockResolvedValueOnce({
+			success: false,
+			trashFailed: true,
+			trashed: ["take.webm", "take.cursor.json"],
+			error: "no trash",
+		});
+		showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+
+		const controller = makeController("linux");
+		controller.setHasDiscardableProject(true);
+		controller.handleWindowClose({ preventDefault: vi.fn() }, win);
+		ipcMain.emit(
+			"close-confirm-response",
+			{ sender: { id: 101 } },
+			{ choice: "discard-project", projectId: "proj_trash", recordings: "trash" },
+		);
+
+		await vi.waitFor(() => expect(onDiscardSettled).toHaveBeenCalledOnce());
+		expect(showMessageBox).toHaveBeenCalledWith(
+			expect.objectContaining({
+				detail: `dialogs:closeProject.alreadyTrashed${JSON.stringify({ files: "take.webm, take.cursor.json" })}`,
+			}),
+		);
+		expect(deleteProject).toHaveBeenCalledTimes(1);
 	});
 
 	it("shows redacted error dialog on non-trash failure and still settles", async () => {

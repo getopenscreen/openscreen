@@ -71,7 +71,11 @@ export interface EditorCloseControllerDeps {
 	destroyViewsForSender: (senderId: number) => void;
 	forceClose: (win: CloseableEditorWindow) => void;
 	showMessageBox: (options: MessageBoxOptions) => Promise<MessageBoxReturnValue>;
-	t: (namespace: "common" | "dialogs", key: string) => string;
+	t: (
+		namespace: "common" | "dialogs",
+		key: string,
+		vars?: Record<string, string | number>,
+	) => string;
 	platform: NodeJS.Platform;
 	onDiscardSettled: () => void;
 }
@@ -105,12 +109,24 @@ export function createEditorCloseController(deps: EditorCloseControllerDeps) {
 
 			let result = await deps.deleteProject(projectId, recordings);
 			if (!result.success && result.trashFailed && recordings === "trash") {
-				const trashKey =
-					deps.platform === "win32" ? "closeProject.recycleFailed" : "closeProject.trashFailed";
+				const recycleBin = deps.platform === "win32";
+				const trashKey = recycleBin ? "closeProject.recycleFailed" : "closeProject.trashFailed";
+				// Some files may already be in the Trash: a kept project would miss them, so the
+				// user sees which ones before choosing.
+				const trashed = result.trashed ?? [];
 				const prompt = await deps.showMessageBox({
 					type: "warning",
 					title: deps.t("dialogs", "closeProject.discardErrorTitle"),
 					message: deps.t("dialogs", trashKey),
+					...(trashed.length > 0
+						? {
+								detail: deps.t(
+									"dialogs",
+									recycleBin ? "closeProject.alreadyRecycled" : "closeProject.alreadyTrashed",
+									{ files: trashed.join(", ") },
+								),
+							}
+						: {}),
 					buttons: [
 						deps.t("dialogs", "closeProject.deletePermanently"),
 						deps.t("dialogs", "closeProject.keepProject"),

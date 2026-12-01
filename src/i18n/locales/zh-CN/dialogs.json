@@ -108,6 +108,8 @@
 		"discardErrorTitle": "无法丢弃项目",
 		"trashFailed": "无法将录制文件移到废纸篓。要永久删除吗？",
 		"recycleFailed": "无法将录制文件移到回收站。要永久删除吗？",
+		"alreadyTrashed": "已移到废纸篓：{{files}}。如果保留项目，请从废纸篓中恢复它们。",
+		"alreadyRecycled": "已移到回收站：{{files}}。如果保留项目，请从回收站中恢复它们。",
 		"deletePermanently": "永久删除"
 	}
 }

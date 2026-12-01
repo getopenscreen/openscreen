@@ -108,6 +108,8 @@
 		"discardErrorTitle": "プロジェクトを破棄できませんでした",
 		"trashFailed": "録画をゴミ箱に移動できませんでした。完全に削除しますか？",
 		"recycleFailed": "録画をごみ箱に移動できませんでした。完全に削除しますか？",
+		"alreadyTrashed": "すでにゴミ箱に移動済み: {{files}}。プロジェクトを残す場合は、ゴミ箱から復元してください。",
+		"alreadyRecycled": "すでにごみ箱に移動済み: {{files}}。プロジェクトを残す場合は、ごみ箱から復元してください。",
 		"deletePermanently": "完全に削除"
 	}
 }

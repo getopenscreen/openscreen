@@ -108,6 +108,8 @@
 		"discardErrorTitle": "프로젝트를 폐기할 수 없습니다",
 		"trashFailed": "녹화 파일을 휴지통으로 이동하지 못했습니다. 영구적으로 삭제할까요?",
 		"recycleFailed": "녹화 파일을 휴지통으로 이동하지 못했습니다. 영구적으로 삭제할까요?",
+		"alreadyTrashed": "이미 휴지통으로 이동됨: {{files}}. 프로젝트를 유지하려면 휴지통에서 복원하세요.",
+		"alreadyRecycled": "이미 휴지통으로 이동됨: {{files}}. 프로젝트를 유지하려면 휴지통에서 복원하세요.",
 		"deletePermanently": "영구 삭제"
 	}
 }

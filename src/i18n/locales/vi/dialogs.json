@@ -108,6 +108,8 @@
 		"discardErrorTitle": "Không thể hủy dự án",
 		"trashFailed": "Không thể chuyển các bản ghi vào Thùng rác. Xóa vĩnh viễn?",
 		"recycleFailed": "Không thể chuyển các bản ghi vào Thùng rác. Xóa vĩnh viễn?",
+		"alreadyTrashed": "Đã chuyển vào Thùng rác: {{files}}. Hãy khôi phục chúng từ Thùng rác nếu bạn giữ dự án.",
+		"alreadyRecycled": "Đã chuyển vào Thùng rác: {{files}}. Hãy khôi phục chúng từ Thùng rác nếu bạn giữ dự án.",
 		"deletePermanently": "Xóa vĩnh viễn"
 	}
 }

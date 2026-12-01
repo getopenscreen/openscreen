@@ -108,6 +108,8 @@
 		"discardErrorTitle": "Impossible de supprimer le projet",
 		"trashFailed": "Impossible de placer les enregistrements dans la Corbeille. Les supprimer définitivement ?",
 		"recycleFailed": "Impossible de placer les enregistrements dans la Corbeille. Les supprimer définitivement ?",
+		"alreadyTrashed": "Déjà placés dans la Corbeille : {{files}}. Restaurez-les depuis la Corbeille si vous conservez le projet.",
+		"alreadyRecycled": "Déjà placés dans la Corbeille : {{files}}. Restaurez-les depuis la Corbeille si vous conservez le projet.",
 		"deletePermanently": "Supprimer définitivement"
 	}
 }

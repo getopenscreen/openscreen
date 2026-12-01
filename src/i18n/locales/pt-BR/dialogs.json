@@ -108,6 +108,8 @@
 		"discardErrorTitle": "Não foi possível descartar o projeto",
 		"trashFailed": "Não foi possível mover as gravações para a Lixeira. Excluí-las permanentemente?",
 		"recycleFailed": "Não foi possível mover as gravações para a Lixeira. Excluí-las permanentemente?",
+		"alreadyTrashed": "Já movidos para a Lixeira: {{files}}. Restaure-os da Lixeira se mantiver o projeto.",
+		"alreadyRecycled": "Já movidos para a Lixeira: {{files}}. Restaure-os da Lixeira se mantiver o projeto.",
 		"deletePermanently": "Excluir permanentemente"
 	}
 }

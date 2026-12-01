@@ -108,6 +108,8 @@
 		"discardErrorTitle": "Impossibile eliminare il progetto",
 		"trashFailed": "Impossibile spostare le registrazioni nel Cestino. Eliminarle definitivamente?",
 		"recycleFailed": "Impossibile spostare le registrazioni nel Cestino. Eliminarle definitivamente?",
+		"alreadyTrashed": "Già spostati nel Cestino: {{files}}. Ripristinali dal Cestino se mantieni il progetto.",
+		"alreadyRecycled": "Già spostati nel Cestino: {{files}}. Ripristinali dal Cestino se mantieni il progetto.",
 		"deletePermanently": "Elimina definitivamente"
 	}
 }

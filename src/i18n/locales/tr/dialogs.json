@@ -108,6 +108,8 @@
 		"discardErrorTitle": "Proje atılamadı",
 		"trashFailed": "Kayıtlar Çöp Sepeti'ne taşınamadı. Kalıcı olarak silinsin mi?",
 		"recycleFailed": "Kayıtlar Geri Dönüşüm Kutusu'na taşınamadı. Kalıcı olarak silinsin mi?",
+		"alreadyTrashed": "Zaten Çöp Kutusu'na taşındı: {{files}}. Projeyi tutarsanız bunları Çöp Kutusu'ndan geri yükleyin.",
+		"alreadyRecycled": "Zaten Geri Dönüşüm Kutusu'na taşındı: {{files}}. Projeyi tutarsanız bunları Geri Dönüşüm Kutusu'ndan geri yükleyin.",
 		"deletePermanently": "Kalıcı olarak sil"
 	}
 }

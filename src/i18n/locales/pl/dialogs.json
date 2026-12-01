@@ -108,6 +108,8 @@
 		"discardErrorTitle": "Nie udało się odrzucić projektu",
 		"trashFailed": "Nie udało się przenieść nagrań do Kosza. Usunąć je trwale?",
 		"recycleFailed": "Nie udało się przenieść nagrań do Kosza. Usunąć je trwale?",
+		"alreadyTrashed": "Już przeniesione do Kosza: {{files}}. Przywróć je z Kosza, jeśli zachowasz projekt.",
+		"alreadyRecycled": "Już przeniesione do Kosza: {{files}}. Przywróć je z Kosza, jeśli zachowasz projekt.",
 		"deletePermanently": "Usuń trwale"
 	}
 }

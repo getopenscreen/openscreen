@@ -296,6 +296,9 @@ export class AiEditionService {
 		// kept, so the user can retry, instead of leaving takes that nothing points at any more.
 		if (disposal !== "keep" && recordings) {
 			let removing = false;
+			// What reached the Trash before it refused: the project comes back, and the user must
+			// know which of its recordings to restore before keeping it.
+			const trashed: string[] = [];
 			try {
 				const { owned, unreadable } = await findProjectRecordings(
 					projectId,
@@ -314,7 +317,10 @@ export class AiEditionService {
 				// cannot be deleted never ends up pointing at recordings that are gone.
 				await this.options.documents.deleteProjectAfter(projectId, async () => {
 					removing = true;
-					await removeRecordingSets(owned, disposal, recordings.trashItem);
+					await removeRecordingSets(owned, disposal, async (filePath) => {
+						await recordings.trashItem(filePath);
+						trashed.push(path.basename(filePath));
+					});
 					removing = false;
 				});
 				await forgetMediaLinks(
@@ -326,6 +332,7 @@ export class AiEditionService {
 					success: false,
 					// Only the Trash refusing earns the offer to delete permanently, not a failed scan.
 					trashFailed: removing && disposal === "trash",
+					...(trashed.length > 0 ? { trashed } : {}),
 					error: error instanceof Error ? error.message : String(error),
 				};
 			}

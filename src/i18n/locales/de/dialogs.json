@@ -108,6 +108,8 @@
 		"discardErrorTitle": "Projekt konnte nicht verworfen werden",
 		"trashFailed": "Die Aufnahmen konnten nicht in den Papierkorb gelegt werden. Endgültig löschen?",
 		"recycleFailed": "Die Aufnahmen konnten nicht in den Papierkorb verschoben werden. Endgültig löschen?",
+		"alreadyTrashed": "Bereits im Papierkorb: {{files}}. Stellen Sie sie aus dem Papierkorb wieder her, wenn Sie das Projekt behalten.",
+		"alreadyRecycled": "Bereits im Papierkorb: {{files}}. Stellen Sie sie aus dem Papierkorb wieder her, wenn Sie das Projekt behalten.",
 		"deletePermanently": "Endgültig löschen"
 	}
 }

@@ -4,6 +4,7 @@ import {
 	classifyAsset,
 	delta,
 	storeDaysToSend,
+	storeDayUuid,
 	summarizeReleases,
 } from "./growth-metrics.mjs";
 
@@ -65,7 +66,7 @@ describe("delta", () => {
 });
 
 describe("storeDaysToSend", () => {
-	const now = new Date("2026-12-10T06:00:00Z");
+	const now = new Date("2026-12-17T06:00:00Z");
 
 	it("sends settled days once, oldest first, summing rows of the same day", () => {
 		const rows = [
@@ -120,6 +121,7 @@ describe("buildEvents", () => {
 			downloads,
 			stars: 8500,
 			storeDays: [{ day: "2026-12-06", acquisitions: 234 }],
+			storeProductId: "9MXQ1HQJL5G5",
 			previous,
 			now,
 		});
@@ -128,9 +130,19 @@ describe("buildEvents", () => {
 		expect(events[2]).toMatchObject({
 			event: "msstore_acquisitions",
 			timestamp: "2026-12-06T12:00:00.000Z",
+			uuid: storeDayUuid("9MXQ1HQJL5G5", "2026-12-06"),
 			properties: { delta: 234 },
 		});
 		// Days older than sixty days drop out of the snapshot.
 		expect(snapshot.storeSentDays).toEqual(["2026-12-05", "2026-12-06"]);
+	});
+});
+
+describe("storeDayUuid", () => {
+	it("is a stable UUID per product and day", () => {
+		const id = storeDayUuid("9MXQ1HQJL5G5", "2026-12-06");
+		expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+		expect(storeDayUuid("9MXQ1HQJL5G5", "2026-12-06")).toBe(id);
+		expect(storeDayUuid("9MXQ1HQJL5G5", "2026-12-07")).not.toBe(id);
 	});
 });

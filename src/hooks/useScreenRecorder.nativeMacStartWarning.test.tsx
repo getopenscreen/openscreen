@@ -285,7 +285,6 @@ describe("useScreenRecorder native macOS start warnings", () => {
 		});
 		const recorders: Array<{ options: MediaRecorderOptions }> = [];
 		class FakeMediaRecorder {
-			static isTypeSupported = (type: string) => type.startsWith("audio/mp4");
 			state: RecordingState = "inactive";
 			ondataavailable: ((event: { data: Blob }) => void) | null = null;
 			onstop: (() => void) | null = null;

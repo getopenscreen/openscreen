@@ -86,10 +86,9 @@ function effectiveBrowserCursorMode(
 }
 
 const AUDIO_BITRATE_VOICE = 128_000;
-// The microphone recorded beside a macOS 13/14 take (#1653). AAC first: the preview reads a
+// The microphone recorded beside a macOS 13/14 take (#1653). AAC only: the preview reads a
 // take's second audio track with afconvert (`prepareSupplementalPreviewAudioTrack`).
-const MICROPHONE_MIME_TYPE_AAC = "audio/mp4;codecs=mp4a.40.2";
-const MICROPHONE_MIME_TYPE_OPUS = "audio/webm;codecs=opus";
+const MICROPHONE_MIME_TYPE = "audio/mp4;codecs=mp4a.40.2";
 const AUDIO_BITRATE_SYSTEM = 192_000;
 
 type UseScreenRecorderReturn = {
@@ -1587,14 +1586,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					return true;
 				}
 				if (micStream) {
-					const aac = MediaRecorder.isTypeSupported(MICROPHONE_MIME_TYPE_AAC);
-					const microphoneMimeType = aac ? MICROPHONE_MIME_TYPE_AAC : MICROPHONE_MIME_TYPE_OPUS;
-					microphoneFileName = `${RECORDING_FILE_PREFIX}${activeRecordingId}.microphone.${aac ? "m4a" : "webm"}`;
+					microphoneFileName = `${RECORDING_FILE_PREFIX}${activeRecordingId}.microphone.m4a`;
 					microphoneStream.current = micStream;
 					nativeMicrophoneRecorderStartedAtMs = performance.now();
 					nativeMicrophoneRecorder = createRecorderHandle(
 						micStream,
-						{ mimeType: microphoneMimeType, audioBitsPerSecond: AUDIO_BITRATE_VOICE },
+						{ mimeType: MICROPHONE_MIME_TYPE, audioBitsPerSecond: AUDIO_BITRATE_VOICE },
 						microphoneFileName,
 					);
 				}

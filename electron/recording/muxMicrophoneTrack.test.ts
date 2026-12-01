@@ -34,15 +34,15 @@ describe("muxMicrophoneTrack", () => {
 	};
 
 	it("adds the microphone as a second audio track and keeps the screen's tracks", async () => {
-		await muxMicrophoneTrack(screen, path.join(fixtures, "microphone.webm"), 0);
+		await muxMicrophoneTrack(screen, path.join(fixtures, "microphone.m4a"), 0);
 		const tracks = await tracksOf(screen);
 		expect(tracks.video).toEqual(["avc"]);
-		expect(tracks.audio).toEqual(["aac", "opus"]);
+		expect(tracks.audio).toEqual(["aac", "aac"]);
 		await expect(fs.readdir(dir)).resolves.toEqual(["recording.mp4"]);
 	});
 
 	it("drops the microphone's head start", async () => {
-		await muxMicrophoneTrack(screen, path.join(fixtures, "microphone.webm"), -200);
+		await muxMicrophoneTrack(screen, path.join(fixtures, "microphone.m4a"), -200);
 		const { micStart } = await tracksOf(screen);
 		expect(micStart).not.toBeNull();
 		expect(micStart as number).toBeGreaterThanOrEqual(0);

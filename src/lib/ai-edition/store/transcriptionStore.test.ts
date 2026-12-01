@@ -723,6 +723,21 @@ describe("useTranscriptionStore", () => {
 		}
 	});
 
+	it("drops a manual request issued before a reset, even once the same project reopens", async () => {
+		const doc = makeDoc(["a"]);
+		loadDocument(doc);
+		const disk = deferred();
+		const imported = runTranscriptImport("proj_1", "a", () => disk.promise);
+		const requested = useTranscriptionStore.getState().request("a");
+		useTranscriptionStore.getState().reset();
+		loadDocument(doc);
+		disk.release();
+		await imported;
+		await requested;
+		expect(useTranscriptionStore.getState().jobs.a?.manual).not.toBe(true);
+		expect(transcribeMocks.transcribeAsset).not.toHaveBeenCalled();
+	});
+
 	it("retains imported A when unrelated B finishes during A's deferred save", async () => {
 		loadDocument(makeDoc(["a", "b"]));
 		delete (window as unknown as { electronAPI?: unknown }).electronAPI;

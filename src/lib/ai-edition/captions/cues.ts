@@ -110,12 +110,20 @@ export function captionLinesForAsset(
 ): CaptionSegment[] {
 	// External cues are authored boundaries, including intentional repeated lines.
 	if (transcript.importSource?.format === "srt") {
+		// Indexed once: filtering every word per cue is quadratic on a long subtitle file.
+		const wordIndex = new Map(transcript.words.map((word, i) => [word.id, i]));
 		return transcript.segments.flatMap((segment) => {
+			const indices = new Set<number>();
+			for (const id of segment.wordIds) {
+				const i = wordIndex.get(id);
+				if (i !== undefined) indices.add(i);
+			}
 			const isolated = {
 				...transcript,
 				importSource: undefined,
 				segments: [segment],
-				words: transcript.words.filter((word) => segment.wordIds.includes(word.id)),
+				// Transcript order, as the filter it replaces kept it.
+				words: [...indices].sort((a, b) => a - b).map((i) => transcript.words[i]),
 			};
 			const stream =
 				settings.language === null

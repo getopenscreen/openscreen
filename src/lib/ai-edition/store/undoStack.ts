@@ -73,7 +73,19 @@ export function popFuture(): Snapshot | undefined {
 export function clearHistory() {
 	pastStack.length = 0;
 	futureStack.length = 0;
+	sessionEpoch += 1;
 	supersedeInFlightWrites();
+}
+
+// Moves only with `clearHistory`, so on a project close or (re)open, and not on undo
+// or redo. A background probe keyed to it survives an undo, whose document it still
+// fits, but not a reopen of the same project, whose ids all match yet whose document
+// it never saw.
+let sessionEpoch = 0;
+
+/** The project session a background write should still belong to when it lands. */
+export function currentSessionEpoch(): number {
+	return sessionEpoch;
 }
 
 // The write epoch. `saveDocument` reads it before its `await` and again after,

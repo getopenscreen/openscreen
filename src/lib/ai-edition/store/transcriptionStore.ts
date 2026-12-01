@@ -57,6 +57,7 @@ import {
 	transcriptImportPending,
 	waitForProjectTranscriptImports,
 	waitForTranscriptImport,
+	writeWhenDocumentQuiet,
 } from "./transcriptImport";
 
 export interface TranscriptionJob {
@@ -182,7 +183,10 @@ export const useTranscriptionStore = create<TranscriptionState>((set, get) => ({
 	async request(assetId, language = "auto") {
 		const importProject = useProjectStore.getState().document?.project.id;
 		if (importProject && transcriptImportPending(importProject, assetId)) {
+			// A reset while waiting (project closed, even if reopened since) voids this request.
+			const generation = resetGeneration;
 			await waitForTranscriptImport(importProject, assetId);
+			if (generation !== resetGeneration) return;
 			if (useProjectStore.getState().document?.project.id !== importProject) return;
 		}
 		// A manual run can be the first thing that happens in a project (the
@@ -262,6 +266,7 @@ export const useTranscriptionStore = create<TranscriptionState>((set, get) => ({
 	},
 
 	reset() {
+		resetGeneration += 1;
 		abortActiveRun();
 		const pending = Object.keys(get().jobs);
 		set({ projectId: null, jobs: {} });
@@ -274,6 +279,7 @@ export const useTranscriptionStore = create<TranscriptionState>((set, get) => ({
 // the store means a re-render can never observe a half-started run.
 
 let pumping: Promise<void> | null = null;
+let resetGeneration = 0;
 let activeRun: { assetId: string; controller: AbortController } | null = null;
 const settleWaiters = new Map<string, Array<() => void>>();
 
@@ -469,30 +475,41 @@ async function runJob(assetId: string, job: TranscriptionJob): Promise<void> {
 		}
 		// The user may have switched projects while whisper was working — writing
 		// the transcript now would attach it to the document that is loaded today.
-		// A new import can reserve between waits; recheck synchronously before reading the document.
-		while (!controller.signal.aborted && projectTranscriptImportPending(projectId))
-			await waitForProjectTranscriptImports(projectId, controller.signal);
-		if (!isCurrentRun(assetId, runId) || controller.signal.aborted) return;
-		const current = useProjectStore.getState().document;
-		if (!current || current.project.id !== projectId) {
-			dropJob(assetId, runId);
+		// The read and the save happen with no import reserved and no other save in
+		// flight: a probe saving its own snapshot meanwhile would erase this transcript.
+		const written = await writeWhenDocumentQuiet(
+			projectId,
+			async () => {
+				if (!isCurrentRun(assetId, runId)) return "superseded" as const;
+				const current = useProjectStore.getState().document;
+				if (!current || current.project.id !== projectId) return "gone" as const;
+				// A run REPLACES the asset's transcript, so any word the user had corrected by
+				// hand would go with it. Carry those corrections onto the new words first —
+				// strictly, so nothing is invented (see `carryOverWordEdits`). What could not be
+				// carried is lost; telling the user so is the UI's job, and there is no surface
+				// for it yet. The same save clears the verdict remembered on the asset.
+				const landed = applyTranscriptionResult(current, transcript);
+				if (landed.dropped > 0) {
+					console.warn(
+						`[transcription] ${landed.dropped} word correction(s) on asset ${assetId} could not be carried over to the new transcript.`,
+					);
+				}
+				// `history: false`: a transcript landing from a background job is not an edit
+				// the user made, and making it the target of the next Ctrl+Z would both surprise
+				// them and throw the transcript away.
+				await useProjectStore.getState().saveDocument(landed.document, { history: false });
+				return "saved" as const;
+			},
+			controller.signal,
+		);
+		if (written !== "saved") {
+			// Superseded or aborted: the newer run or the abort owns the job.
+			const orphaned =
+				written === "gone" ||
+				(written === undefined && !controller.signal.aborted && isCurrentRun(assetId, runId));
+			if (orphaned) dropJob(assetId, runId);
 			return;
 		}
-		// A run REPLACES the asset's transcript, so any word the user had corrected by
-		// hand would go with it. Carry those corrections onto the new words first —
-		// strictly, so nothing is invented (see `carryOverWordEdits`). What could not be
-		// carried is lost; telling the user so is the UI's job, and there is no surface
-		// for it yet. The same save clears the verdict remembered on the asset.
-		const landed = applyTranscriptionResult(current, transcript);
-		if (landed.dropped > 0) {
-			console.warn(
-				`[transcription] ${landed.dropped} word correction(s) on asset ${assetId} could not be carried over to the new transcript.`,
-			);
-		}
-		// `history: false`: a transcript landing from a background job is not an edit
-		// the user made, and making it the target of the next Ctrl+Z would both surprise
-		// them and throw the transcript away.
-		await useProjectStore.getState().saveDocument(landed.document, { history: false });
 		dropJob(assetId, runId);
 		if (job.manual) toast.success(toastText("mediaStage.transcriptReady"));
 	} catch (error) {

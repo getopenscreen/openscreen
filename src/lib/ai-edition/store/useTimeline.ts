@@ -80,11 +80,8 @@ import { MAX_ZOOM_SCALE, MIN_ZOOM_SCALE } from "../timeline/zoom-scale";
 import type { AutoZoomSuggestion } from "../timeline/zoom-suggestions";
 import { getEditorSettings } from "./editorSettings";
 import { saveWithDeadline, useProjectStore, waitForDocumentSaves } from "./projectStore";
-import {
-	projectTranscriptImportPending,
-	waitForProjectTranscriptImports,
-} from "./transcriptImport";
-import { currentWriteEpoch } from "./undoStack";
+import { writeWhenDocumentQuiet } from "./transcriptImport";
+import { currentSessionEpoch, currentWriteEpoch } from "./undoStack";
 import { useSequentialTimelineOps } from "./useSequentialTimelineOps";
 
 // How long a region lasts when the caller doesn't say. The timeline's toolbar
@@ -303,8 +300,9 @@ export function useTimeline() {
 		// measured duration, camera link, auto-zoom). A cancel dropped the result while the
 		// asset was already marked attempted, so nothing ever probed it again that session and
 		// the take was exported with no dims. The write below re-reads the store instead, and
-		// the project check is the only staleness that matters.
+		// the project and session checks are the only staleness that matters.
 		const originatingProjectId = document.project.id;
+		const originatingSession = currentSessionEpoch();
 		void (async () => {
 			type Dims = { width: number; height: number };
 			const probed: Record<string, { video?: Dims; camera?: Dims }> = {};
@@ -347,44 +345,48 @@ export function useTimeline() {
 			dimsWriteRef.current = dimsWriteRef.current
 				.then(async () => {
 					// The store only takes a document once its save returns, so a write still in flight
-					// (the fresh-recording auto-zooms, typically) is invisible here. Building on the store
-					// before it lands and saving after it would erase it. Wait it out; on a timeout,
-					// write nothing and let a later run probe again.
+					// (the fresh-recording auto-zooms, typically) is invisible here, and so is an SRT
+					// import that has reserved its write. Building on the store before they land and
+					// saving after would erase them. Wait them out; on a timeout, write nothing and let
+					// a later run probe again.
 					if ((await waitForDocumentSaves()) === "timeout") {
 						for (const id of Object.keys(probed)) probedAssetIdsRef.current.delete(id);
 						return;
 					}
-					// An SRT import reserves its write before saveDocument starts, so waiting
-					// for saves alone can still read the pre-import snapshot. Check synchronously
-					// when idle so an import cannot reserve between the check and snapshot save.
-					while (projectTranscriptImportPending(originatingProjectId))
-						await waitForProjectTranscriptImports(originatingProjectId);
-					// Re-read fresh state so a concurrent edit made while probing isn't stomped.
-					const current = useProjectStore.getState().document;
-					if (!current || current.project.id !== originatingProjectId) return;
-					// `history: false` — see the comment above: a backfill nobody asked for must
-					// not become the thing the next Ctrl+Z reverses.
-					const saved = await saveWithDeadline(
-						useProjectStore.getState().saveDocument(
-							{
-								...current,
-								assets: current.assets.map((a) => {
-									const found = probed[a.id];
-									if (!found) return a;
-									return {
-										...a,
-										...(found.video
-											? { video: { codec: "unknown", fps: 0, ...a.video, ...found.video } }
-											: {}),
-										...(found.camera && a.cameraTrack
-											? { cameraTrack: { ...a.cameraTrack, ...found.camera } }
-											: {}),
-									};
-								}),
-							},
-							{ history: false },
-						),
-					);
+					const saved = await writeWhenDocumentQuiet(originatingProjectId, async () => {
+						// Re-read fresh state so a concurrent edit made while probing isn't stomped.
+						const current = useProjectStore.getState().document;
+						if (
+							!current ||
+							current.project.id !== originatingProjectId ||
+							currentSessionEpoch() !== originatingSession
+						)
+							return "gone" as const;
+						// `history: false` — see the comment above: a backfill nobody asked for must
+						// not become the thing the next Ctrl+Z reverses.
+						return saveWithDeadline(
+							useProjectStore.getState().saveDocument(
+								{
+									...current,
+									assets: current.assets.map((a) => {
+										const found = probed[a.id];
+										if (!found) return a;
+										return {
+											...a,
+											...(found.video
+												? { video: { codec: "unknown", fps: 0, ...a.video, ...found.video } }
+												: {}),
+											...(found.camera && a.cameraTrack
+												? { cameraTrack: { ...a.cameraTrack, ...found.camera } }
+												: {}),
+										};
+									}),
+								},
+								{ history: false },
+							),
+						);
+					});
+					if (saved === "gone") return;
 					// A failed save (disk full, say), or one that never settles, leaves the dims unwritten:
 					// a later change retries them without counting a failed probe. The deadline keeps a
 					// hung save from stalling every batch queued behind it.
@@ -420,10 +422,11 @@ export function useTimeline() {
 		// came meant a document change that re-entered this effect while asset #1 was
 		// still awaiting found #2+ unmarked and probed them a second time.
 		for (const a of missing) probedAudioAssetIdsRef.current.add(a.id);
-		// Document changes, including the import itself, must not cancel the result.
-		// Navigation and undo still invalidate it through the captured project and epoch.
+		// Document changes, including the import itself, must not cancel the result: a
+		// file's duration does not go stale, even across an undo. Only navigation, or a
+		// reopen of the same project, discards it.
 		const originatingProjectId = document.project.id;
-		const originatingEpoch = currentWriteEpoch();
+		const originatingSession = currentSessionEpoch();
 		void (async () => {
 			const probed: Record<string, number> = {};
 			for (const a of missing) {
@@ -431,29 +434,29 @@ export function useTimeline() {
 				if (durationSec != null && durationSec > 0) probed[a.id] = durationSec;
 			}
 			if (Object.keys(probed).length === 0) return;
-			while (projectTranscriptImportPending(originatingProjectId))
-				await waitForProjectTranscriptImports(originatingProjectId);
-			const current = useProjectStore.getState().document;
-			if (
-				!current ||
-				current.project.id !== originatingProjectId ||
-				currentWriteEpoch() !== originatingEpoch
-			)
-				return;
-			await useProjectStore.getState().saveDocument(
-				{
-					...current,
-					assets: current.assets.map((a) =>
-						probed[a.id] ? { ...a, durationSec: probed[a.id] } : a,
-					),
-					audioTracks: current.audioTracks.map((t) =>
-						probed[t.assetId] && !(t.durationSec > 0)
-							? { ...t, durationSec: probed[t.assetId] }
-							: t,
-					),
-				},
-				{ history: false },
-			);
+			await writeWhenDocumentQuiet(originatingProjectId, async () => {
+				const current = useProjectStore.getState().document;
+				if (
+					!current ||
+					current.project.id !== originatingProjectId ||
+					currentSessionEpoch() !== originatingSession
+				)
+					return;
+				await useProjectStore.getState().saveDocument(
+					{
+						...current,
+						assets: current.assets.map((a) =>
+							probed[a.id] ? { ...a, durationSec: probed[a.id] } : a,
+						),
+						audioTracks: current.audioTracks.map((t) =>
+							probed[t.assetId] && !(t.durationSec > 0)
+								? { ...t, durationSec: probed[t.assetId] }
+								: t,
+						),
+					},
+					{ history: false },
+				);
+			});
 		})();
 	}, [document]);
 
@@ -1489,7 +1492,7 @@ export function useTimeline() {
 	const probeAndCorrectClip = useCallback(
 		async (assetId: string, clipId: string, originalPath: string) => {
 			const originatingProjectId = useProjectStore.getState().projectId;
-			const originatingEpoch = currentWriteEpoch();
+			const originatingSession = currentSessionEpoch();
 			if (!originatingProjectId) return;
 			const fileUrl = toFileUrl(originalPath);
 			// Dims probed alongside duration — otherwise `asset.video` stays permanently unset for
@@ -1499,72 +1502,77 @@ export function useTimeline() {
 				probeVideoDuration(fileUrl),
 				probeVideoDimensions(fileUrl),
 			]);
-			while (projectTranscriptImportPending(originatingProjectId))
-				await waitForProjectTranscriptImports(originatingProjectId);
-			const state = useProjectStore.getState();
-			const doc = state.document;
-			if (
-				!doc ||
-				state.projectId !== originatingProjectId ||
-				currentWriteEpoch() !== originatingEpoch
-			)
-				return;
-			const asset = doc.assets.find((a) => a.id === assetId);
-			const needsDims = probedDims != null && !asset?.video;
-			if (probedDuration == null && !needsDims) return;
+			// Read and saved with no import reserved and no other save in flight: a snapshot
+			// taken while transcription is still saving would erase the transcript. An undo
+			// meanwhile does not void the result: the placeholder guard below still applies,
+			// and a clip the undo removed is simply not found.
+			await writeWhenDocumentQuiet(originatingProjectId, async () => {
+				const state = useProjectStore.getState();
+				const doc = state.document;
+				if (
+					!doc ||
+					state.projectId !== originatingProjectId ||
+					currentSessionEpoch() !== originatingSession
+				)
+					return;
+				const asset = doc.assets.find((a) => a.id === assetId);
+				const needsDims = probedDims != null && !asset?.video;
+				if (probedDuration == null && !needsDims) return;
 
-			// Guard: only correct clips still sitting at the 0..60s placeholder.
-			// If the user has since trimmed the clip or moved on, leave it alone.
-			const clip = doc.timeline.clips.find((c) => c.id === clipId);
-			const stillPlaceholder =
-				clip != null &&
-				clip.sourceStartSec === 0 &&
-				Math.abs((clip.sourceEndSec ?? 0) - PLACEHOLDER_DURATION_SEC) < 0.01;
-			const correctDuration = probedDuration != null && stillPlaceholder;
-			if (!correctDuration && !needsDims) return;
+				// Guard: only correct clips still sitting at the 0..60s placeholder.
+				// If the user has since trimmed the clip or moved on, leave it alone.
+				const clip = doc.timeline.clips.find((c) => c.id === clipId);
+				const stillPlaceholder =
+					clip != null &&
+					clip.sourceStartSec === 0 &&
+					Math.abs((clip.sourceEndSec ?? 0) - PLACEHOLDER_DURATION_SEC) < 0.01;
+				const correctDuration = probedDuration != null && stillPlaceholder;
+				if (!correctDuration && !needsDims) return;
 
-			// Only correct the probed clip's own length here — do NOT hand-shift
-			// every sibling by the delta, since that has no notion of which clips
-			// sit before vs. after this one in timeline order (it used to shift
-			// earlier clips too, corrupting their positions). resequenceClips lays
-			// everything back-to-back from t=0 using each clip's own (now correct)
-			// length, so it's the correct + already-shared way to renormalize.
-			const oldClips = doc.timeline.clips;
-			const nextClips = correctDuration
-				? resequenceClips(
-						oldClips.map((c) =>
-							c.id === clipId
-								? {
-										...c,
-										sourceEndSec: probedDuration as number,
-										timelineEndSec: c.timelineStartSec + (probedDuration as number),
-									}
-								: c,
-						),
-					)
-				: oldClips;
-			const nextAssets = doc.assets.map((a) => {
-				if (a.id !== assetId) return a;
-				return {
-					...a,
-					...(correctDuration ? { durationSec: probedDuration as number } : {}),
-					...(needsDims ? { video: { codec: "unknown", fps: 0, ...a.video, ...probedDims } } : {}),
-				};
+				// Only correct the probed clip's own length here — do NOT hand-shift
+				// every sibling by the delta, since that has no notion of which clips
+				// sit before vs. after this one in timeline order (it used to shift
+				// earlier clips too, corrupting their positions). resequenceClips lays
+				// everything back-to-back from t=0 using each clip's own (now correct)
+				// length, so it's the correct + already-shared way to renormalize.
+				const oldClips = doc.timeline.clips;
+				const nextClips = correctDuration
+					? resequenceClips(
+							oldClips.map((c) =>
+								c.id === clipId
+									? {
+											...c,
+											sourceEndSec: probedDuration as number,
+											timelineEndSec: c.timelineStartSec + (probedDuration as number),
+										}
+									: c,
+							),
+						)
+					: oldClips;
+				const nextAssets = doc.assets.map((a) => {
+					if (a.id !== assetId) return a;
+					return {
+						...a,
+						...(correctDuration ? { durationSec: probedDuration as number } : {}),
+						...(needsDims
+							? { video: { codec: "unknown", fps: 0, ...a.video, ...probedDims } }
+							: {}),
+					};
+				});
+				// `history: false`. Nothing about this write is a user action: an asset without
+				// known duration lands at the 60s placeholder and fires this probe. Recording it put a placeholder-length clip
+				// on the undo stack a beat after the drop, so the first Ctrl+Z snapped the clip
+				// back to 60s instead of removing it — and a probe resolving after the user
+				// had already undone wiped `future`, destroying redo from a background write.
+				await state.saveDocument(
+					{
+						...doc,
+						assets: nextAssets,
+						timeline: { ...doc.timeline, clips: nextClips },
+					},
+					{ history: false },
+				);
 			});
-			// `history: false`. Nothing about this write is a user action: an asset whose
-			// import probe failed (or one from an older project) has no `durationSec`, so it
-			// lands at the 60s placeholder and fires this probe. Recording it put a placeholder-length clip
-			// on the undo stack a beat after the drop, so the first Ctrl+Z snapped the clip
-			// back to 60s instead of removing it — and a probe resolving after the user
-			// had already undone wiped `future`, destroying redo from a background write.
-			await state.saveDocument(
-				{
-					...doc,
-					assets: nextAssets,
-					timeline: { ...doc.timeline, clips: nextClips },
-				},
-				{ history: false },
-			);
 		},
 		[],
 	);

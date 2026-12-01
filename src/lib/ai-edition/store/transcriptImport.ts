@@ -1,3 +1,5 @@
+import { documentSavesPending, waitForDocumentSaves } from "./projectStore";
+
 // Keep the automatic speech queue from starting while an imported transcript is saving.
 // Scoped to project + asset so an old project's disk write cannot block a new project.
 const pending = new Map<string, Map<string, Promise<void>>>();
@@ -33,6 +35,30 @@ export async function waitForProjectTranscriptImports(
 			signal.addEventListener("abort", settle, { once: true });
 			void imports.then(settle);
 		});
+	}
+}
+/**
+ * Run a background whole-document write once no import is reserved for the project and
+ * no save of it is in flight. `write` is called in the same tick as that check, so it
+ * reads a store no other writer is about to replace: two background writers that each
+ * snapshot the store and save it can otherwise erase each other's change. `undefined`
+ * when the wait was aborted or a save never settled; the caller keeps whatever lets it
+ * retry.
+ */
+export async function writeWhenDocumentQuiet<T>(
+	projectId: string,
+	write: () => Promise<T>,
+	signal?: AbortSignal,
+): Promise<T | undefined> {
+	for (;;) {
+		if (signal?.aborted) return undefined;
+		if (projectTranscriptImportPending(projectId)) {
+			await waitForProjectTranscriptImports(projectId, signal);
+			continue;
+		}
+		// Checked in the same tick as the write: no await between them for another writer.
+		if (!documentSavesPending(projectId)) return write();
+		if ((await waitForDocumentSaves()) === "timeout") return undefined;
 	}
 }
 export async function runTranscriptImport<T>(

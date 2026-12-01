@@ -242,6 +242,38 @@ describe("useTimeline.insertClipAt background duration probe", () => {
 			timelineEndSec: 15,
 		});
 	});
+
+	it("still corrects a surviving placeholder clip after an unrelated undo", async () => {
+		let landProbe!: (durationSec: number) => void;
+		probeVideoDurationMock.mockReturnValue(
+			new Promise<number>((resolve) => {
+				landProbe = resolve;
+			}),
+		);
+		const { result } = renderTimeline();
+		await act(async () => {
+			await result.current.insertClipAt("asset_2", 1);
+		});
+		// An edit made and undone while the probe is out moves the write epoch but
+		// leaves the inserted clip, still at its placeholder length, on the timeline.
+		await act(async () => {
+			const doc = useProjectStore.getState().document!;
+			await useProjectStore
+				.getState()
+				.saveDocument({ ...doc, project: { ...doc.project, title: "renamed" } }, { history: true });
+		});
+		act(() => {
+			expect(undo()).toBe(true);
+		});
+		await act(async () => {
+			landProbe(5);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		const inserted = useProjectStore
+			.getState()
+			.document?.timeline.clips.find((c) => c.assetId === "asset_2");
+		expect(inserted).toMatchObject({ sourceEndSec: 5, timelineEndSec: 15 });
+	});
 });
 
 describe("useTimeline background probes during transcript imports", () => {

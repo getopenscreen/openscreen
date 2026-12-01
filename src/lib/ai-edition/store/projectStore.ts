@@ -24,16 +24,29 @@ export type DocumentSavesWait = "idle" | "timeout";
 /** How long a waiter sits before it stops believing a save will ever settle. */
 export const DOCUMENT_SAVES_WAIT_TIMEOUT_MS = 10_000;
 
-function beginDocumentSave() {
+// The same count per project, so a background writer in one project is not held by a
+// save of another (an old project's save still out after a switch, say).
+const projectSavesInFlight = new Map<string, number>();
+
+function beginDocumentSave(projectId: string) {
 	documentSavesInFlight += 1;
+	projectSavesInFlight.set(projectId, (projectSavesInFlight.get(projectId) ?? 0) + 1);
 }
 
-function endDocumentSave() {
+function endDocumentSave(projectId: string) {
+	const left = (projectSavesInFlight.get(projectId) ?? 1) - 1;
+	if (left > 0) projectSavesInFlight.set(projectId, left);
+	else projectSavesInFlight.delete(projectId);
 	documentSavesInFlight = Math.max(0, documentSavesInFlight - 1);
 	if (documentSavesInFlight > 0) return;
 	while (documentSavesIdle.length > 0) {
 		documentSavesIdle.shift()?.();
 	}
+}
+
+/** True while a `saveDocument` of this project is still waiting on IPC or installing its result. */
+export function documentSavesPending(projectId: string): boolean {
+	return projectSavesInFlight.has(projectId);
 }
 
 /**
@@ -612,7 +625,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	},
 
 	async saveDocument(document, opts) {
-		beginDocumentSave();
+		const savingProjectId = document.project.id;
+		beginDocumentSave(savingProjectId);
 		try {
 			// Read BEFORE the await, while `get().document` is still the pre-edit one.
 			// This is where undo history actually comes from: the editor writes through
@@ -676,7 +690,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				return false;
 			}
 		} finally {
-			endDocumentSave();
+			endDocumentSave(savingProjectId);
 		}
 	},
 

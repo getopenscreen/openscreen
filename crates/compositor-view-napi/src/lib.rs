@@ -664,6 +664,8 @@ impl Task for ExportMultiTask {
     type JsValue = ExportStats;
 
     fn compute(&mut self) -> Result<Self::Output> {
+        // Drains what the export leaves autoreleased on this libuv thread (#1693).
+        let _pool = openscreen_compositor::autorelease::FramePool::new();
         self.control.check().map_err(mp4_task_error)?;
         // Previews paused for the whole render (GPU 3D engine freed) and restored
         // exactly as found when this guard drops, including on the error paths.
@@ -815,6 +817,7 @@ impl Task for RenderFramesTask {
     type JsValue = Vec<RenderedFrameOutput>;
 
     fn compute(&mut self) -> Result<Self::Output> {
+        let _pool = openscreen_compositor::autorelease::FramePool::new();
         let reason = |e: anyhow::Error| Error::from_reason(format!("{e:#}"));
         let gpu = Gpu::create_auto(false).map_err(reason)?;
         let (cfg, scene) = export_cfg_and_scene(self.scene_json.as_deref());
@@ -966,6 +969,7 @@ impl Task for ExportGifTask {
     type JsValue = GifExportStats;
 
     fn compute(&mut self) -> Result<Self::Output> {
+        let _pool = openscreen_compositor::autorelease::FramePool::new();
         self.control.check().map_err(gif_task_error)?;
         // Mêmes garanties que `ExportMultiTask` : previews paused for the
         // whole render et restored exactement comme trouvées, y compris

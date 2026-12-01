@@ -591,6 +591,8 @@ unsafe fn walk_timeline(
         let frames_before_clip = frames;
         'clip_frames: for segment in &speed_segments {
             for segment_frame in 0..segment.frame_count {
+                // Drained every frame: the export runs on a thread macOS never drains (#1693).
+                let _pool = crate::autorelease::FramePool::new();
                 let target_source_time = segment.source_time(segment_frame, out_fps as f64);
                 if let Some(only) = only {
                     if only.last().is_none_or(|&last| frames > last) {

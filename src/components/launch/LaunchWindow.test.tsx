@@ -1542,6 +1542,49 @@ describe("LaunchWindow overlay sizing", () => {
 		}
 	});
 
+	it("updates the language of the open Wayland notification window", async () => {
+		platformState.value = "linux";
+		const previousLocale = i18nState.value.locale;
+		const previousLanguage = document.documentElement.lang;
+		i18nState.value.locale = "en";
+		document.documentElement.lang = "en";
+		const popup = document.body.appendChild(document.createElement("iframe"));
+		const open = vi.spyOn(window, "open").mockReturnValue(popup.contentWindow);
+		window.electronAPI.setHudNotificationHeight = vi.fn();
+		const hud = renderLaunchWindow(true);
+		try {
+			act(() => {
+				toast.error("Current alert", { id: "hud-locale-check" });
+			});
+			const doc = popup.contentDocument;
+			if (!doc) throw new Error("Missing notification window document");
+			const alert = await within(doc.body).findByText("Current alert");
+			expect(alert.closest("[lang]")).toHaveAttribute("lang", "en");
+
+			i18nState.value.locale = "fr";
+			document.documentElement.lang = "fr";
+			hud.rerender(
+				<TooltipProvider>
+					<LaunchWindow isCompactHud />
+				</TooltipProvider>,
+			);
+
+			expect(alert.closest("[lang]")).toHaveAttribute("lang", "fr");
+			expect(alert).toBeInTheDocument();
+			expect(open).toHaveBeenCalledOnce();
+		} finally {
+			act(() => {
+				toast.dismiss("hud-locale-check");
+			});
+			hud.unmount();
+			open.mockRestore();
+			delete window.electronAPI.setHudNotificationHeight;
+			popup.remove();
+			i18nState.value.locale = previousLocale;
+			document.documentElement.lang = previousLanguage;
+		}
+	});
+
 	it("reports an opened popover as part of the rect kept on screen", async () => {
 		renderLaunchWindow();
 

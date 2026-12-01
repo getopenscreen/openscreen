@@ -1,0 +1,21 @@
+noshadow-r0	base	{"wallSec":4.509779917,"stats":{"frames":720,"wallS":4.45710525,"fps":161.53982453073104,"videoDurationS":12}}
+noshadow-r0	head	{"wallSec":4.5382675,"stats":{"frames":720,"wallS":4.460868,"fps":161.4035654047598,"videoDurationS":12}}
+noshadow-r1	head	{"wallSec":4.509254417,"stats":{"frames":720,"wallS":4.457364333,"fps":161.53043507561085,"videoDurationS":12}}
+noshadow-r1	base	{"wallSec":4.524813625,"stats":{"frames":720,"wallS":4.4720785,"fps":160.99896278654322,"videoDurationS":12}}
+noshadow-r2	base	{"wallSec":4.513581458000001,"stats":{"frames":720,"wallS":4.461138167,"fps":161.39379078774004,"videoDurationS":12}}
+noshadow-r2	head	{"wallSec":4.497140125,"stats":{"frames":720,"wallS":4.445211083,"fps":161.9720608439777,"videoDurationS":12}}
+noshadow-r3	head	{"wallSec":4.501061917,"stats":{"frames":720,"wallS":4.449916834,"fps":161.80077670188658,"videoDurationS":12}}
+noshadow-r3	base	{"wallSec":4.508462582999999,"stats":{"frames":720,"wallS":4.457617166,"fps":161.52127317969862,"videoDurationS":12}}
+noshadow-r4	base	{"wallSec":4.5171628329999995,"stats":{"frames":720,"wallS":4.462536292,"fps":161.34322566535667,"videoDurationS":12}}
+noshadow-r4	head	{"wallSec":4.51052475,"stats":{"frames":720,"wallS":4.457562625,"fps":161.5232494910826,"videoDurationS":12}}
+noshadow-r5	head	{"wallSec":4.509711,"stats":{"frames":720,"wallS":4.45789,"fps":161.5113876744379,"videoDurationS":12}}
+noshadow-r5	base	{"wallSec":4.507998166999999,"stats":{"frames":720,"wallS":4.455254875,"fps":161.60691592307614,"videoDurationS":12}}
+legacy03	base	{"wallSec":4.503693166,"stats":{"frames":720,"wallS":4.452997833,"fps":161.6888278418347,"videoDurationS":12}}
+legacy03	head	{"wallSec":4.520700833,"stats":{"frames":720,"wallS":4.469029417,"fps":161.10880748762816,"videoDurationS":12}}
+preset-none	head	{"wallSec":4.508135209,"stats":{"frames":720,"wallS":4.457556125,"fps":161.52348502398274,"videoDurationS":12}}
+preset-close	head	{"wallSec":4.501800458,"stats":{"frames":720,"wallS":4.451106833,"fps":161.75751942460735,"videoDurationS":12}}
+preset-soft	head	{"wallSec":4.558763334,"stats":{"frames":720,"wallS":4.505755292,"fps":159.7956287769034,"videoDurationS":12}}
+preset-lifted	head	{"wallSec":4.505252917,"stats":{"frames":720,"wallS":4.454021958,"fps":161.65165030378594,"videoDurationS":12}}
+preset-floating	head	{"wallSec":4.504461916,"stats":{"frames":720,"wallS":4.453808834,"fps":161.65938567088486,"videoDurationS":12}}
+preset-ambient	head	{"wallSec":4.504906916000001,"stats":{"frames":720,"wallS":4.451443958,"fps":161.7452689044951,"videoDurationS":12}}
+ALL_DONE

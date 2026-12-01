@@ -1,0 +1,16 @@
+pnoshadow-r0	base	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}},"play":{"frames":601,"fps":60.08116138787532,"mediaSec":9.983333333333333,"p50Ms":15.48333300000013,"p95Ms":21.714334000000235,"over50ms":0}}
+pnoshadow-r0	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}},"play":{"frames":601,"fps":60.09090677967626,"mediaSec":9.983333333333333,"p50Ms":15.52666699999827,"p95Ms":21.715582999999242,"over50ms":0}}
+pnoshadow-r1	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}},"play":{"frames":601,"fps":60.10163988459344,"mediaSec":9.983333333333333,"p50Ms":15.443042000000787,"p95Ms":21.7862499999992,"over50ms":0}}
+pnoshadow-r1	base	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}},"play":{"frames":602,"fps":60.11988790541065,"mediaSec":10,"p50Ms":15.500792000000729,"p95Ms":20.62054200000057,"over50ms":0}}
+pnoshadow-r2	base	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}},"play":{"frames":601,"fps":60.077109721291166,"mediaSec":9.983333333333333,"p50Ms":15.494958000001134,"p95Ms":20.657541000000492,"over50ms":0}}
+pnoshadow-r2	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}},"play":{"frames":601,"fps":60.08743898884933,"mediaSec":9.983333333333333,"p50Ms":15.586500000001251,"p95Ms":20.632541999999376,"over50ms":0}}
+pnoshadow-r3	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}},"play":{"frames":601,"fps":60.07015994046712,"mediaSec":9.983333333333333,"p50Ms":15.54950000000008,"p95Ms":21.711833999999726,"over50ms":0}}
+pnoshadow-r3	base	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}},"play":{"frames":601,"fps":60.066583309045434,"mediaSec":9.983333333333333,"p50Ms":15.559000000000196,"p95Ms":21.715707999999722,"over50ms":0}}
+plegacy03	base	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}}}
+plegacy03	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}}}
+ppreset-none	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}}}
+ppreset-close	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}}}
+ppreset-soft	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}}}
+ppreset-lifted	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}}}
+ppreset-floating	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}}}
+ppreset-ambient	head	{"seeks":{"2":{"w":960,"h":540,"sourceTimeSec":2},"7":{"w":960,"h":540,"sourceTimeSec":7}}}

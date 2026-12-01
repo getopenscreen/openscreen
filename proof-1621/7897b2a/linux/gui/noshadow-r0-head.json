@@ -1,0 +1,29 @@
+{
+ "project": "ref-noshadow.openscreen",
+ "dropped": true,
+ "canvas": {
+  "w": 1030,
+  "h": 580,
+  "cssW": 983,
+  "cssH": 553,
+  "dpr": 1.046875
+ },
+ "backend": "native",
+ "videoTimeAt2": 2,
+ "videoTimeAt7": 7,
+ "play": {
+  "wallSec": 20.03410000000894,
+  "mediaSec": 11.969531,
+  "draws": 68,
+  "rafs": 1176,
+  "fps": 3.394212867060145,
+  "rafFps": 58.69991664209898,
+  "p50Ms": 103.89999999999782,
+  "p95Ms": 483.40000000000146,
+  "over50ms": 59,
+  "longTasks": 0,
+  "shared": 0,
+  "readback": 68
+ },
+ "ok": true
+}

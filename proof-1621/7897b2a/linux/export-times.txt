@@ -1,0 +1,18 @@
+Real-app CLI export of ref-noshadow (12 s, 1080p60, 720 frames), vivobook, lavapipe, wall seconds.
+Base and head alternate inside each round. Copied from the console of run-exports.sh and run-more.sh:
+their out/ folder was lost when the first lease ended and the worktree was removed.
+
+round  first  base     head     note
+r0     base   142.69   140.32   outside load on the host, not used
+r1     head   134.03   131.39   outside load, not used
+r2     base   134.04    74.12   the outside load stopped between the two runs: pair not used
+r3     head    74.21    74.04
+r4     base    73.86    74.53   load average 7.53 / 7.56 (the export itself, 8 threads)
+r5     head    74.05    74.02   load 7.63 / 7.32
+r6     base    73.98    73.97   load 7.29 / 7.38
+
+Clean pairs r3-r6: median base 74.015 s, head 74.030 s, +0.02 %.
+Even the loaded pairs r0-r1 stay inside 5 % (head -1.7 % and -2.0 %).
+
+exports3.tsv is the later pixel series (one run each, after the re-lease). Outside load came back
+during its head runs (load 7.6 to 10.2 before they started), so its times are not used for timing.

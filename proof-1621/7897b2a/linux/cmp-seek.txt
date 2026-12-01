@@ -1,0 +1,19 @@
+preview ref-noshadow t=2 base vs head: identical
+preview ref-noshadow t=7 base vs head: identical
+preview ref-legacy03 t=2 base vs head: identical
+preview ref-legacy03 t=7 base vs head: identical
+preset-none t=2 preview vs export ssim All:0.942853
+preset-none t=7 preview vs export ssim All:0.967235
+preset-close t=2 preview vs export ssim All:0.942931
+preset-close t=7 preview vs export ssim All:0.967099
+preset-soft t=2 preview vs export ssim All:0.942852
+preset-soft t=7 preview vs export ssim All:0.967134
+preset-lifted t=2 preview vs export ssim All:0.942858
+preset-lifted t=7 preview vs export ssim All:0.966983
+preset-floating t=2 preview vs export ssim All:0.942858
+preset-floating t=7 preview vs export ssim All:0.966852
+preset-ambient t=2 preview vs export ssim All:0.942884
+preset-ambient t=7 preview vs export ssim All:0.967081
+base noshadow t=2 preview vs export ssim All:0.942852
+base noshadow t=7 preview vs export ssim All:0.967134
+SEEK_DONE

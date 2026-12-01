@@ -1,0 +1,36 @@
+== export noshadow base vs head
+sha256 base 9ec2a666f1a2e202  head 9ec2a666f1a2e202
+frames base=720 head=720 identical=720
+== export legacy03 base vs head
+sha256 base c19fa9ea539f6192  head c19fa9ea539f6192
+frames base=720 head=720 identical=720
+== export soft (head) vs noshadow (head)
+frames base=720 head=720 identical=720
+== export soft vs none (head): frames base=720 head=720 identical=0
+== export soft vs close (head): frames base=720 head=720 identical=0
+== export soft vs lifted (head): frames base=720 head=720 identical=0
+== export soft vs floating (head): frames base=720 head=720 identical=0
+== export soft vs ambient (head): frames base=720 head=720 identical=0
+preview noshadow-r0 t=2 base vs head: identical
+preview noshadow-r0 t=7 base vs head: identical
+preview noshadow-r1 t=2 base vs head: identical
+preview noshadow-r1 t=7 base vs head: identical
+preview noshadow-r2 t=2 base vs head: identical
+preview noshadow-r2 t=7 base vs head: identical
+preview legacy03 t=2 base vs head: identical
+preview legacy03 t=7 base vs head: identical
+preset-none t=2 preview vs export ssim All:0.862408
+preset-none t=7 preview vs export ssim All:0.787946
+preset-close t=2 preview vs export ssim All:0.862488
+preset-close t=7 preview vs export ssim All:0.787270
+preset-soft t=2 preview vs export ssim All:0.862420
+preset-soft t=7 preview vs export ssim All:0.787727
+preset-lifted t=2 preview vs export ssim All:0.862459
+preset-lifted t=7 preview vs export ssim All:0.788210
+preset-floating t=2 preview vs export ssim All:0.862497
+preset-floating t=7 preview vs export ssim All:0.788519
+preset-ambient t=2 preview vs export ssim All:0.862592
+preset-ambient t=7 preview vs export ssim All:0.788309
+base noshadow t=2 preview vs export ssim All:0.862420
+base noshadow t=7 preview vs export ssim All:0.787727
+CMP_DONE

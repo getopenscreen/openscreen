@@ -1,0 +1,11 @@
+noshadow	base	ref-noshadow	74.95	"success":true	load=0.09
+legacy03	base	ref-legacy03	73.60	"success":true	load=5.53
+noshadow	head	ref-noshadow	88.29	"success":true	load=7.60
+legacy03	head	ref-legacy03	77.61	"success":true	load=10.20
+preset-none	head	preset-none	74.40	"success":true	load=8.81
+preset-close	head	preset-close	74.52	"success":true	load=7.53
+preset-soft	head	preset-soft	74.51	"success":true	load=8.21
+preset-lifted	head	preset-lifted	74.51	"success":true	load=8.70
+preset-floating	head	preset-floating	74.64	"success":true	load=8.39
+preset-ambient	head	preset-ambient	74.52	"success":true	load=8.12
+EXPORTS_DONE

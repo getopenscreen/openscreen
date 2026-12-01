@@ -55,7 +55,16 @@ export async function muxMicrophoneTrack(
 				target: new StreamTarget(
 					new WritableStream({
 						write: async (chunk) => {
-							await handle.write(chunk.data, 0, chunk.data.byteLength, chunk.position);
+							const { bytesWritten } = await handle.write(
+								chunk.data,
+								0,
+								chunk.data.byteLength,
+								chunk.position,
+							);
+							// A full disk can write part of a chunk: never replace the screen file then.
+							if (bytesWritten !== chunk.data.byteLength) {
+								throw new Error("The merged recording could not be written in full.");
+							}
 						},
 					}),
 					{ chunked: true },

@@ -418,24 +418,52 @@ void osc_pw_constants(struct osc_pw_constants *out)
  * formats that Stage 2 may well want. What matters here is that the stream
  * negotiates at all, because SPA_META_Cursor rides on the video buffers.
  */
-static const struct spa_pod *osc_build_enum_format(struct spa_pod_builder *builder)
+/*
+ * The pixel formats we accept, in preference order. A window stream asks for
+ * alpha first (issue #1665): mutter sizes a window stream to the whole surface,
+ * client-side shadow included, and only an alpha format tells that shadow apart
+ * from the window (see opaque_inset in capture.rs). Everything else keeps BGRx
+ * first.
+ */
+static void osc_add_video_formats(struct spa_pod_builder *builder, int want_alpha)
 {
-    return spa_pod_builder_add_object(
-        builder, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat, SPA_FORMAT_mediaType,
-        SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype,
-        SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format,
-        /* SPA_POD_CHOICE_ENUM counts the DEFAULT plus the alternatives, and the
-         * default is repeated as the first alternative. BGRx appearing twice is
-         * the idiom, not a typo: 5 values = default BGRx + {BGRx,RGBx,BGRA,RGBA}. */
-        SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
-                               SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_BGRA,
-                               SPA_VIDEO_FORMAT_RGBA),
+    /* SPA_POD_CHOICE_ENUM counts the DEFAULT plus the alternatives, and the
+     * default is repeated as the first alternative. The first format appearing
+     * twice is the idiom, not a typo: 5 values = default + four formats. */
+    if (want_alpha) {
+        spa_pod_builder_add(builder, SPA_FORMAT_VIDEO_format,
+                            SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRA, SPA_VIDEO_FORMAT_BGRA,
+                                                   SPA_VIDEO_FORMAT_RGBA, SPA_VIDEO_FORMAT_BGRx,
+                                                   SPA_VIDEO_FORMAT_RGBx),
+                            0);
+    } else {
+        spa_pod_builder_add(builder, SPA_FORMAT_VIDEO_format,
+                            SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
+                                                   SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_BGRA,
+                                                   SPA_VIDEO_FORMAT_RGBA),
+                            0);
+    }
+}
+
+static const struct spa_pod *osc_build_enum_format(struct spa_pod_builder *builder, int want_alpha)
+{
+    struct spa_pod_frame object_frame;
+
+    spa_pod_builder_push_object(builder, &object_frame, SPA_TYPE_OBJECT_Format,
+                                SPA_PARAM_EnumFormat);
+    spa_pod_builder_add(builder, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
+                        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), 0);
+    osc_add_video_formats(builder, want_alpha);
+    spa_pod_builder_add(
+        builder,
         SPA_FORMAT_VIDEO_size,
         SPA_POD_CHOICE_RANGE_Rectangle(&SPA_RECTANGLE(1920, 1080), &SPA_RECTANGLE(1, 1),
                                        &SPA_RECTANGLE(16384, 16384)),
         SPA_FORMAT_VIDEO_framerate,
         SPA_POD_CHOICE_RANGE_Fraction(&SPA_FRACTION(30, 1), &SPA_FRACTION(0, 1),
-                                      &SPA_FRACTION(240, 1)));
+                                      &SPA_FRACTION(240, 1)),
+        0);
+    return spa_pod_builder_pop(builder, &object_frame);
 }
 
 /*
@@ -501,7 +529,8 @@ static int osc_egl_common_modifiers(uint64_t *out, int max_out)
 }
 
 static const struct spa_pod *osc_build_enum_format_dmabuf(struct spa_pod_builder *builder,
-                                                          int prefer_dmabuf, int egl_readback)
+                                                          int prefer_dmabuf, int egl_readback,
+                                                          int want_alpha)
 {
     struct spa_pod_frame object_frame;
     struct spa_pod_frame choice_frame;
@@ -509,12 +538,8 @@ static const struct spa_pod *osc_build_enum_format_dmabuf(struct spa_pod_builder
     spa_pod_builder_push_object(builder, &object_frame, SPA_TYPE_OBJECT_Format,
                                 SPA_PARAM_EnumFormat);
     spa_pod_builder_add(builder, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video),
-                        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
-                        SPA_FORMAT_VIDEO_format,
-                        SPA_POD_CHOICE_ENUM_Id(5, SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_BGRx,
-                                               SPA_VIDEO_FORMAT_RGBx, SPA_VIDEO_FORMAT_BGRA,
-                                               SPA_VIDEO_FORMAT_RGBA),
-                        0);
+                        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), 0);
+    osc_add_video_formats(builder, want_alpha);
 
     /* Built with the explicit prop/choice calls rather than the varargs macro
      * because the macro has no way to set a property flag, and MANDATORY here is
@@ -660,8 +685,8 @@ int osc_pw_enum_format_accepts_dmabuf_producer(int with_modifier, int64_t produc
     const struct spa_pod *producer;
 
     /* The unit test exercises the full tiled offer, so enumerate unconditionally. */
-    consumer =
-        with_modifier ? osc_build_enum_format_dmabuf(&ours, 1, 0) : osc_build_enum_format(&ours);
+    consumer = with_modifier ? osc_build_enum_format_dmabuf(&ours, 1, 0, 0)
+                             : osc_build_enum_format(&ours, 0);
     if (consumer == NULL) {
         return -1;
     }
@@ -1474,8 +1499,12 @@ static int osc_read_frame_through_egl(struct osc_pw_session *session, struct osc
     out->data = session->egl_pixels;
     out->size = need;
     out->stride = (int32_t)row;
-    /* GL_RGBA bytes whatever the source layout, alpha ignored downstream. */
-    out->video_format = SPA_VIDEO_FORMAT_RGBx;
+    /* GL_RGBA bytes whatever the source layout. The alpha is real only when the
+     * source has one, which a window's shadow crop reads (issue #1665). */
+    out->video_format = (out->drm_fourcc == OSC_DRM_FORMAT_ARGB8888 ||
+                         out->drm_fourcc == OSC_DRM_FORMAT_ABGR8888)
+                            ? SPA_VIDEO_FORMAT_RGBA
+                            : SPA_VIDEO_FORMAT_RGBx;
     return 1;
 }
 
@@ -1858,7 +1887,7 @@ static const struct pw_stream_events osc_stream_events = {
 };
 
 struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
-                                    int prefer_dmabuf, int shm_only,
+                                    int prefer_dmabuf, int shm_only, int want_alpha,
                                     const struct osc_pw_callbacks *callbacks, char *err,
                                     size_t err_len)
 {
@@ -1945,9 +1974,9 @@ struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
      * niri and the other Smithay/wlroots compositors of issue #287, which
      * previously failed the whole negotiation with "no more input formats".
      */
-    params[0] = osc_build_enum_format(&builder);
-    params[1] =
-        osc_build_enum_format_dmabuf(&builder, session->prefer_dmabuf, session->egl_readback);
+    params[0] = osc_build_enum_format(&builder, want_alpha);
+    params[1] = osc_build_enum_format_dmabuf(&builder, session->prefer_dmabuf,
+                                             session->egl_readback, want_alpha);
 
     /*
      * When the GPU import path is available (prefer_dmabuf), offer dmabuf FIRST

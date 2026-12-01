@@ -606,6 +606,7 @@ fn begin_stream<W: Write>(
         frames.clone(),
         prefer_dmabuf,
         shared_memory_only,
+        source_kind == Some(portal::SourceKind::Window),
     ) {
         Ok(started) => {
             *session = Some(started);
@@ -760,6 +761,9 @@ fn run<W: Write>(
     let mut held_frame: Option<shim::Frame> = None;
     // A crop change is reported once, not once per frame.
     let mut crop_change_reported = false;
+    // A window's shadow, measured on the frame that opens the encoder and taken
+    // off every crop after it (issue #1665).
+    let mut shadow: Option<capture::Inset> = None;
     // A `deferStart` grant held while the caller runs its countdown.
     let mut pending_portal: Option<portal::PortalStream> = None;
     // Retain the portal grant while the preferred DMA-BUF format is starting,
@@ -935,7 +939,10 @@ fn run<W: Write>(
                     }
                     None => held_frame.take(),
                 };
-                if let Some(frame) = next {
+                if let Some(mut frame) = next {
+                    if let (Some(_), Some(inset)) = (capture.as_ref(), shadow) {
+                        inset.apply(&mut frame.crop);
+                    }
                     // Opening the encoder is deferred to here because only a
                     // frame carries the crop, and the crop — not the negotiated
                     // format — is the size of a window.
@@ -966,6 +973,22 @@ fn run<W: Write>(
                                         frame.width,
                                         frame.height
                                     ),
+                                });
+                            }
+
+                            shadow = (granted_kind == Some(portal::SourceKind::Window))
+                                .then(|| capture::window_shadow(&frame))
+                                .flatten();
+                            if let Some(inset) = shadow {
+                                inset.apply(&mut frame.crop);
+                                let _ = emitter.emit(&Event::Debug {
+                                    code: "window-shadow".to_owned(),
+                                    data: json_map([
+                                        ("left", inset.left.into()),
+                                        ("top", inset.top.into()),
+                                        ("right", inset.right.into()),
+                                        ("bottom", inset.bottom.into()),
+                                    ]),
                                 });
                             }
 

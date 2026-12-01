@@ -10,7 +10,7 @@
 //! letting a Rust panic unwind into C.
 
 use std::ffi::{c_char, c_void, CStr};
-use std::os::fd::{BorrowedFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[repr(C)]
@@ -176,11 +176,26 @@ extern "C" {
         want_video: i32,
         prefer_dmabuf: i32,
         shm_only: i32,
+        want_alpha: i32,
         callbacks: *const RawCallbacks,
         err: *mut c_char,
         err_len: usize,
     ) -> *mut RawSession;
     fn osc_pw_stop(session: *mut RawSession);
+    fn osc_egl_import_available() -> i32;
+    fn osc_egl_readback(
+        width: i32,
+        height: i32,
+        fourcc: u32,
+        modifier: u64,
+        n_planes: i32,
+        fds: *const i32,
+        offsets: *const i32,
+        strides: *const i32,
+        dst: *mut u8,
+        err: *mut c_char,
+        err_len: usize,
+    ) -> i32;
     fn osc_pw_requeue_buffer(
         session: *mut RawSession,
         buffer_handle: *mut c_void,
@@ -307,6 +322,42 @@ impl Drop for DmabufDesc {
                 queue.push(self.buffer_handle);
             }
         }
+    }
+}
+
+impl DmabufDesc {
+    /// Reads the whole buffer back to tightly packed R,G,B,A bytes through EGL,
+    /// or `None` where EGL cannot import it. Costs a GPU round trip: only for
+    /// the one frame a window's shadow crop is measured on (issue #1665).
+    pub fn read_back(&self) -> Option<Vec<u8>> {
+        // SAFETY: no arguments; opens the process-wide EGL display once.
+        if unsafe { osc_egl_import_available() } == 0 {
+            return None;
+        }
+        let fds: Vec<i32> = self.planes.iter().map(|p| p.fd.as_raw_fd()).collect();
+        let offsets: Vec<i32> = self.planes.iter().map(|p| p.offset).collect();
+        let strides: Vec<i32> = self.planes.iter().map(|p| p.stride).collect();
+        let mut pixels = vec![0u8; self.width.max(0) as usize * self.height.max(0) as usize * 4];
+        let mut err = [0 as c_char; ERR_LEN];
+        // SAFETY: the plane fds are owned by `self` and live for the call; the
+        // three arrays hold `planes.len()` entries and `pixels` width*height*4
+        // bytes, which is what osc_egl_readback writes.
+        let ok = unsafe {
+            osc_egl_readback(
+                self.width,
+                self.height,
+                self.drm_fourcc,
+                self.modifier,
+                fds.len() as i32,
+                fds.as_ptr(),
+                offsets.as_ptr(),
+                strides.as_ptr(),
+                pixels.as_mut_ptr(),
+                err.as_mut_ptr(),
+                ERR_LEN,
+            )
+        };
+        (ok != 0).then_some(pixels)
     }
 }
 
@@ -1019,6 +1070,9 @@ impl Session {
         // Offer the shm format alone: the retry after a failed buffer
         // allocation (issue #1445). Overrides `prefer_dmabuf`.
         shared_memory_only: bool,
+        // Ask for an alpha format first: a window stream, whose transparent
+        // shadow is cropped off by alpha (issue #1665).
+        want_alpha: bool,
     ) -> Result<Self, String> {
         let want_video = i32::from(frames.is_some());
         let prefer_dmabuf = i32::from(want_video != 0 && prefer_dmabuf);
@@ -1044,6 +1098,7 @@ impl Session {
                 want_video,
                 prefer_dmabuf,
                 i32::from(shared_memory_only),
+                i32::from(want_alpha),
                 &callbacks,
                 err.as_mut_ptr(),
                 ERR_LEN,
@@ -1768,6 +1823,7 @@ mod tests {
             // and about which metadata survives, neither of which needs pixels.
             None,
             // Cursor-only, so dmabuf preference is irrelevant.
+            false,
             false,
             false,
         )

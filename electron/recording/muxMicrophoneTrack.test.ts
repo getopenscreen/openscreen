@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ALL_FORMATS, FilePathSource, Input } from "mediabunny";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { muxMicrophoneTrack } from "./muxMicrophoneTrack";
 
 const fixtures = path.resolve(__dirname, "../../tests/fixtures");
@@ -17,7 +17,10 @@ describe("muxMicrophoneTrack", () => {
 		// 1 s of H.264 + AAC, the shape the ScreenCaptureKit helper writes.
 		await fs.copyFile(path.join(fixtures, "native-mac-screen.mp4"), screen);
 	});
-	afterEach(() => fs.rm(dir, { recursive: true, force: true }));
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		await fs.rm(dir, { recursive: true, force: true });
+	});
 
 	const tracksOf = async (file: string) => {
 		const input = new Input({ source: new FilePathSource(file), formats: ALL_FORMATS });
@@ -56,5 +59,15 @@ describe("muxMicrophoneTrack", () => {
 		await expect(muxMicrophoneTrack(screen, broken, 0)).rejects.toThrow();
 		expect(Buffer.compare(await fs.readFile(screen), before)).toBe(0);
 		await expect(fs.readdir(dir)).resolves.toEqual(["broken.webm", "recording.mp4"].sort());
+	});
+
+	it("removes the temporary file when replacing the screen file fails", async () => {
+		const before = await fs.readFile(screen);
+		vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("EBUSY"));
+		await expect(
+			muxMicrophoneTrack(screen, path.join(fixtures, "microphone.m4a"), 0),
+		).rejects.toThrow("EBUSY");
+		expect(Buffer.compare(await fs.readFile(screen), before)).toBe(0);
+		await expect(fs.readdir(dir)).resolves.toEqual(["recording.mp4"]);
 	});
 });

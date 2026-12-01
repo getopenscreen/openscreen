@@ -38,36 +38,47 @@ export async function muxMicrophoneTrack(
 		source: new FilePathSource(microphonePath),
 		formats: ALL_FORMATS,
 	});
+	let output: Output | undefined;
+	let copying: Promise<unknown> = Promise.resolve();
 	try {
-		const micTrack = await microphone.getPrimaryAudioTrack();
-		if (!micTrack?.codec) throw new Error("The microphone recording has no audio track.");
+		try {
+			const micTrack = await microphone.getPrimaryAudioTrack();
+			if (!micTrack?.codec) throw new Error("The microphone recording has no audio track.");
 
-		const output = new Output({
-			format: new Mp4OutputFormat(),
-			target: new FilePathTarget(tmpPath),
-		});
-		const copies: Array<() => Promise<void>> = [];
-		for (const track of await screen.getTracks()) {
-			const copy = addTrack(output, track, 0);
-			if (copy) copies.push(copy);
+			output = new Output({
+				format: new Mp4OutputFormat(),
+				target: new FilePathTarget(tmpPath),
+			});
+			const copies: Array<() => Promise<void>> = [];
+			for (const track of await screen.getTracks()) {
+				const copy = addTrack(output, track, 0);
+				if (copy) copies.push(copy);
+			}
+			const micCopy = addTrack(output, micTrack, offsetMs / 1000);
+			if (!micCopy) throw new Error("The microphone recording has no audio track.");
+			copies.push(micCopy);
+
+			await output.start();
+			// Concurrently, so the muxer's backpressure interleaves the tracks instead of holding
+			// one whole track in memory while the other is read.
+			const running = copies.map((copy) => copy());
+			copying = Promise.allSettled(running);
+			await Promise.all(running);
+			await output.finalize();
+		} catch (error) {
+			// Canceling closes the temporary file and makes the remaining copies reject.
+			if (output?.state === "started") await output.cancel();
+			await copying;
+			throw error;
+		} finally {
+			screen.dispose();
+			microphone.dispose();
 		}
-		const micCopy = addTrack(output, micTrack, offsetMs / 1000);
-		if (!micCopy) throw new Error("The microphone recording has no audio track.");
-		copies.push(micCopy);
-
-		await output.start();
-		// Concurrently, so the muxer's backpressure interleaves the tracks instead of holding
-		// one whole track in memory while the other is read.
-		await Promise.all(copies.map((copy) => copy()));
-		await output.finalize();
+		await fs.rename(tmpPath, screenPath);
 	} catch (error) {
 		await fs.rm(tmpPath, { force: true });
 		throw error;
-	} finally {
-		screen.dispose();
-		microphone.dispose();
 	}
-	await fs.rename(tmpPath, screenPath);
 }
 
 function addTrack(

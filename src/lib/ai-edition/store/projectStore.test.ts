@@ -285,18 +285,15 @@ describe("useProjectStore", () => {
 		const pending = useProjectStore.getState().addAsset("/tmp/clipB.mp4");
 		await vi.waitFor(() => expect(bridgeMocks.save).toHaveBeenCalled());
 		const live = useProjectStore.getState().document as typeof sampleDoc;
-		useProjectStore
-			.getState()
-			.setDocument(
-				{ ...live, project: { ...live.project, title: "Live edit" } },
-				{ history: false },
-			);
+		const edited = { ...live, project: { ...live.project, title: "Live edit" } };
+		useProjectStore.getState().setDocument(edited, { history: false });
 		resolveSave();
 		await pending;
 
+		// The exact live object: a live gesture's commit checks it by identity to record its
+		// undo step, so a stamped copy would lose that step.
 		const state = useProjectStore.getState();
-		expect(state.document?.project.title).toBe("Live edit");
-		expect(state.document?.assets).toMatchObject([{ id: "clip_b", durationSec: 15 }]);
+		expect(state.document).toBe(edited);
 		expect(state.dirty).toBe(true);
 	});
 

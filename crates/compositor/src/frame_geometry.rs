@@ -5636,7 +5636,7 @@ mod tests {
             for cover in [false, true] {
                 let old = framed_plan(&framed_scene("", "null", 1.0, cover));
                 let g = framed_plan(&framed_scene(frame, "null", 1.0, cover));
-                let wf = g.window_frame.expect("un cadre");
+                let wf = g.window_frame.expect("a frame");
                 assert_eq!(wf.dark, dark);
                 assert_eq!(g.screen_square_top(), 1.0);
                 assert_eq!(g.s_dst.map(f32::to_bits), old.s_dst.map(f32::to_bits), "le cadre a touché au métrage");
@@ -5671,7 +5671,7 @@ mod tests {
     fn the_tilted_frame_is_the_screen_plane_extended() {
         for preset in [r#""iso""#, r#""left""#, r#""right""#] {
             let g = framed_plan(&framed_scene(r#","frame":"window-light""#, preset, 1.0, false));
-            let wf = g.window_frame.expect("un cadre");
+            let wf = g.window_frame.expect("a frame");
             let quad = g.screen_tilt_in(RENDER).expect("incliné");
             let ShadowCaster::Tilted { corners: frame, center_px, radius, .. } = g.shadow_caster(RENDER) else {
                 panic!("un cadre incliné porte une ombre inclinée");
@@ -5758,7 +5758,7 @@ mod tests {
     fn each_device_setting_round_trips() {
         for (name, kind) in DEVICES {
             let g = device_plan(name, "null", 1.0);
-            let frame = g.window_frame.expect("un cadre");
+            let frame = g.window_frame.expect("a frame");
             assert_eq!(frame.kind, kind, "{name}");
             assert!(kind.is_device(), "{name}");
             assert_eq!(device_kind_id(kind), 1.0 + DEVICES.iter().position(|d| d.1 == kind).unwrap() as f32);
@@ -5900,7 +5900,7 @@ mod tests {
         for (name, kind) in DEVICES {
             for rotation in ["null", r#""iso""#, r#""left""#, r#""right""#, ORBIT] {
                 let g = device_plan(name, rotation, 1.0);
-                let frame = g.window_frame.expect("un cadre");
+                let frame = g.window_frame.expect("a frame");
                 let view = g.device_view(RENDER).expect("caméra");
                 let (c, h) = view.body_rect(frame.margins);
                 let cb = g.device_frame_cb(RENDER).expect("calque");
@@ -5961,7 +5961,7 @@ mod tests {
             ("monitor", [0.0231, 0.0231, 0.0231, 0.2446]),
         ] {
             let g = device_plan(name, "null", 1.0);
-            let frame = g.window_frame.expect("un cadre");
+            let frame = g.window_frame.expect("a frame");
             let view = g.device_view(RENDER).expect("caméra");
             let (c, h) = view.body_rect(frame.margins);
             let thick = device_thickness(frame.kind);
@@ -6019,7 +6019,7 @@ mod tests {
     fn the_window_rounds_the_top_once_and_the_bottom_with_the_slider() {
         for roundness in [0.0f32, 0.02, 0.25] {
             let g = framed_plan_round(r#","frame":"window""#, roundness);
-            let wf = g.window_frame.expect("un cadre");
+            let wf = g.window_frame.expect("a frame");
             let s_px = [g.s_dst[2] * RENDER[0], g.s_dst[3] * RENDER[1]];
             let (bar, line) = (wf.margins[1] * s_px[1], wf.margins[0] * s_px[0]);
             assert_eq!(g.screen_square_top(), 1.0, "r{roundness}");
@@ -6066,7 +6066,7 @@ mod tests {
             let mut input = golden_input(&scene, &cfg);
             input.render_px = render;
             let g = plan_frame(&input);
-            let frame = g.window_frame.expect("un cadre");
+            let frame = g.window_frame.expect("a frame");
             let cb = g.device_frame_cb(render).expect("calque");
             let view = g.device_view(render).expect("caméra");
             let thick = device_thickness(frame.kind);
@@ -6125,7 +6125,7 @@ mod tests {
                 assert!((cb.radius_px - top).abs() < 1e-5, "{name} r{roundness}: haut");
                 assert!((cb.color[2] - bottom).abs() < 1e-5, "{name} r{roundness}: bas");
                 if r >= ov {
-                    let wf = g.window_frame.expect("un cadre");
+                    let wf = g.window_frame.expect("a frame");
                     assert!((cb.radius_px * u - wf.radius[0]).abs() < 1e-2, "{name} r{roundness}: deux rayons du corps");
                     assert!((cb.color[2] * u - wf.radius[1]).abs() < 1e-2, "{name} r{roundness}: deux rayons du corps");
                 }
@@ -6176,7 +6176,7 @@ mod tests {
                 let mut first: Option<([f32; 4], [f32; 2], f32, f32)> = None;
                 for (label, ar) in CLIP_RATIOS {
                     let g = ratio_plan(&format!(r#","frame":"{frame}""#), ar, roundness);
-                    let wf = g.window_frame.expect("un cadre");
+                    let wf = g.window_frame.expect("a frame");
                     let s_px = [g.s_dst[2] * RENDER[0], g.s_dst[3] * RENDER[1]];
                     assert!(((s_px[0] / s_px[1]) - ar).abs() < 1e-3, "{label}: le métrage a changé de ratio");
                     let u = g.frame_unit_px(RENDER);
@@ -6214,7 +6214,7 @@ mod tests {
                         }
                     }
                 }
-                let (m, r, s, t) = first.expect("un ratio");
+                let (m, r, s, t) = first.expect("a ratio");
                 println!("{frame:<8} r{roundness:<5} bordures {m:.1?} px, corps {r:.1?} px, métrage {s:.1} px, épaisseur {t:.1} px");
             }
         }
@@ -6250,7 +6250,7 @@ mod tests {
             assert!((full.s_radius - cap).abs() < 1e-3, "{frame}: {} au lieu de {cap}", full.s_radius);
             assert_eq!(beyond.s_radius, full.s_radius, "{frame}: le plafond est dépassé");
             for g in [&zero, &mid, &full] {
-                let wf = g.window_frame.expect("un cadre");
+                let wf = g.window_frame.expect("a frame");
                 if let Some(shell) = device_shell_radius(kind) {
                     let want = shell.map(|r| r * u);
                     assert!(
@@ -6266,7 +6266,7 @@ mod tests {
                 assert!((wf.radius[0] - top).abs() < 1e-3, "{frame}: haut {:?} au lieu de {top}", wf.radius);
                 assert!((wf.radius[1] - (g.s_radius + 0.5 * (l + b))).abs() < 1e-3, "{frame}: bas {:?}", wf.radius);
             }
-            let wf = full.window_frame.expect("un cadre");
+            let wf = full.window_frame.expect("a frame");
             let s_px = [full.s_dst[2] * RENDER[0], full.s_dst[3] * RENDER[1]];
             match kind {
                 F::Window => {
@@ -6319,7 +6319,7 @@ mod tests {
             for zoom in [1.0f32, 1.5, 2.2, 3.5, 5.0] {
                 for (x, y) in [(0.5f32, 0.98f32), (0.02, 0.98), (0.98, 0.98), (0.5, 0.5), (0.02, 0.02), (0.98, 0.02), (0.5, 0.02)] {
                     let g = orbit_plan("laptop", ar, zoom, x, y);
-                    let frame = g.window_frame.expect("un cadre");
+                    let frame = g.window_frame.expect("a frame");
                     let cb = g.device_frame_cb(RENDER).expect("calque");
                     let view = g.device_view(RENDER).expect("caméra");
                     let eye = view.model_eye();
@@ -6353,7 +6353,7 @@ mod tests {
     fn the_near_plane_spares_the_rest_and_comes_in_with_the_orbit_camera() {
         // La plus haute hauteur du socle au-dessus de l'écran, sa tranche avant comprise.
         let deck_top = |g: &FrameGeometry| {
-            let frame = g.window_frame.expect("un cadre");
+            let frame = g.window_frame.expect("a frame");
             let cb = g.device_frame_cb(RENDER).expect("calque");
             let view = g.device_view(RENDER).expect("caméra");
             let (c, h) = view.body_rect(frame.margins);
@@ -7000,7 +7000,7 @@ mod tests {
             (a.w, a.h) = (0.04, 0.04);
             (a.x, a.y) = (p.0 - 0.02, p.1 - 0.02);
             let m = g.privacy_mask(&a, render).expect("masque");
-            let pts = m.warp.expect("incliné").map(|[x, y]| [m.dst[0] * render[0] + x, m.dst[1] * render[1] + y]);
+            let pts = m.warp.expect("tilted").map(|[x, y]| [m.dst[0] * render[0] + x, m.dst[1] * render[1] + y]);
             let cross = |a: [f32; 2], b: [f32; 2], q: [f32; 2]| (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
             let sides: Vec<f32> = (0..4).map(|i| cross(pts[i], pts[(i + 1) % 4], seen)).collect();
             assert!(
@@ -7057,7 +7057,7 @@ mod tests {
         let g = slot_plan(&slot_scene("null", 2.0, true), None);
         let free = slot_plan(&slot_scene("null", 2.0, false), None);
         assert_eq!(free.screen_mask, None, "sans slot, pas de masque");
-        let mask = g.screen_mask.expect("un layout en bloc masque son écran");
+        let mask = g.screen_mask.expect("a block layout masks its screen");
         assert_eq!(mask.rect, SLOT);
         assert!((mask.radius_px - rest.s_radius).abs() < 1e-3, "coins {} au lieu de {}", mask.radius_px, rest.s_radius);
 
@@ -7103,7 +7103,7 @@ mod tests {
         for rotation in [r#""iso""#, r#""right""#, ORBIT] {
             let g = slot_plan(&slot_scene(rotation, 2.0, true), Some((0.8, 0.3)));
             let free = slot_plan(&slot_scene(rotation, 2.0, false), Some((0.8, 0.3)));
-            let mask = g.screen_mask.expect("masque");
+            let mask = g.screen_mask.expect("mask");
             assert!(g.tilted(), "{rotation} : garde, l'écran doit pencher");
             let s_px = [g.s_dst[2] * RENDER[0], g.s_dst[3] * RENDER[1]];
             let quad = g.screen_tilt(s_px).expect("incliné");
@@ -7169,13 +7169,13 @@ mod tests {
         for frame in ["window", "laptop", "phone", "monitor"] {
             let extra = format!(r#","frame":"{frame}""#);
             let rest = slot_plan(&slot_scene_with("null", 1.0, true, &extra), pointer);
-            let rest_mask = rest.screen_mask.expect("un bloc masque son écran, sous un cadre aussi");
+            let rest_mask = rest.screen_mask.expect("a block masks its screen, under a frame too");
             let rest_off = rest.screen_shadow_offset();
             for rotation in ["null", r#""iso""#, ORBIT] {
                 let case = format!("{frame} {rotation}");
                 let g = slot_plan(&slot_scene_with(rotation, 2.0, true, &extra), pointer);
                 let bare = slot_plan(&slot_scene(rotation, 2.0, true), pointer);
-                let mask = g.screen_mask.expect("masque");
+                let mask = g.screen_mask.expect("mask");
                 assert_eq!(mask, rest_mask, "{case}: le slot a bougé");
                 assert_eq!(mask.rect, SLOT, "{case}");
 
@@ -7237,7 +7237,7 @@ mod tests {
         for (name, _) in DEVICES {
             for (theme, dark) in [("", false), (r#","frameTheme":"dark""#, true)] {
                 let g = slot_plan(&slot_scene_with(r#""iso""#, 2.0, true, &format!(r#","frame":"{name}"{theme}"#)), None);
-                let mask = g.screen_mask.expect("masque");
+                let mask = g.screen_mask.expect("mask");
                 let cb = g.window_frame_cb(RENDER).expect("verre");
                 assert_eq!((cb.mode, cb.dst, cb.radius_px), (1.0, SLOT, mask.radius_px), "{name}");
                 assert_eq!(cb.quad_px, [SLOT[2] * RENDER[0], SLOT[3] * RENDER[1]], "{name}");
@@ -7283,7 +7283,7 @@ mod tests {
         (a.x, a.y) = (0.45, 0.5);
         let (m, f) = (t.privacy_mask(&a, RENDER).expect("masque incliné"), tf.privacy_mask(&a, RENDER).expect("masque"));
         assert!(contains(SLOT, m.dst, 1e-6), "incliné : {:?} sort du slot", m.dst);
-        let abs = |p: &PrivacyMask| p.warp.expect("incliné").map(|[x, y]| [p.dst[0] * RENDER[0] + x, p.dst[1] * RENDER[1] + y]);
+        let abs = |p: &PrivacyMask| p.warp.expect("tilted").map(|[x, y]| [p.dst[0] * RENDER[0] + x, p.dst[1] * RENDER[1] + y]);
         for (x, y) in abs(&m).iter().zip(abs(&f).iter()) {
             assert!((x[0] - y[0]).abs() < 0.5 && (x[1] - y[1]).abs() < 0.5, "incliné : coin {x:?} au lieu de {y:?}");
         }
@@ -7566,7 +7566,7 @@ mod tests {
                 break;
             }
         }
-        let g = handover.expect("une frame où seule la frame d'avant a la caméra");
+        let g = handover.expect("a frame where only the previous frame has the camera");
         let trail = g.tilt_trail(render).expect("traînée");
         let d = g.s_dst_prev;
         let px = [d[2] * render[0], d[3] * render[1]];
@@ -7855,7 +7855,7 @@ mod tests {
         // que dans l'image entière ce serait presque le centre.
         let right = plan(&scene, parked(0.55, vec![]));
         let left = plan(&scene, parked(0.05, vec![]));
-        let (cr, cl) = (right.camera.expect("caméra"), left.camera.expect("caméra"));
+        let (cr, cl) = (right.camera.expect("camera"), left.camera.expect("camera"));
         assert_eq!(cr.weight, 1.0);
         // Zoom 2 : la visée va jusqu'à [0,25 ; 0,75], la portée du gimbal.
         assert!(cr.aim[0] > 0.74 && cl.aim[0] < 0.26, "{:?} {:?}", cr.aim, cl.aim);
@@ -7888,16 +7888,16 @@ mod tests {
         // Un clic ne presse pas l'écran immobile : l'œil recule, au creux de `tap` 50 ms après.
         let clicked = plan(&scene, parked(0.55, vec![1.45]));
         assert_eq!((clicked.zoom_rotation, clicked.zoom_rotation_dyn), ([0.0; 3], [0.0; 3]));
-        let pose = clicked.camera.expect("caméra");
+        let pose = clicked.camera.expect("camera");
         assert!(pose.press < -0.9, "{pose:?}");
         assert_eq!(clicked.s_dst, right.s_dst, "la boîte ne recule pas, l'œil si");
         let pushed = clicked.screen_tilt(s_px).expect("caméra");
         assert!(pushed.half_extents_px().0 < 0.98 * qr.half_extents_px().0);
         let off = Scene::from_json(&json.replace(r#""clickImpact":true,"#, "")).expect("scène");
-        assert_eq!(plan(&off, parked(0.55, vec![1.45])).camera.expect("caméra").press, 0.0);
+        assert_eq!(plan(&off, parked(0.55, vec![1.45])).camera.expect("camera").press, 0.0);
 
         let hidden = Scene::from_json(&json.replace(r#""show":true"#, r#""show":false"#)).expect("scène");
-        let front = plan(&hidden, parked(0.55, vec![])).camera.expect("caméra au repos");
+        let front = plan(&hidden, parked(0.55, vec![])).camera.expect("camera at rest");
         assert!((front.aim[0] - 0.5).abs() < 1e-4 && (front.aim[1] - 0.5).abs() < 1e-4, "{:?}", front.aim);
         assert!((front.orbit[0] - 0.5).abs() < 1e-4 && (front.orbit[1] - 0.5).abs() < 1e-4, "{:?}", front.orbit);
     }
@@ -7944,7 +7944,7 @@ mod tests {
         let a = blur_annotation("");
         let render = [1170.0, 658.0];
         let m = g.privacy_mask(&a, render).expect("masque");
-        let warp = m.warp.expect("un écran incliné demande un masque warpé");
+        let warp = m.warp.expect("a tilted screen needs a warped mask");
 
         // Le même quad et le même centre que le dessin du mode 8 (`compose_frame`).
         let s_px = [g.s_dst[2] * render[0], g.s_dst[3] * render[1]];
@@ -8041,7 +8041,7 @@ mod tests {
         assert_ne!(trail.corners, quad.corners, "garde : la caméra doit bouger d'une frame à l'autre");
         let a = blur_annotation("");
         let m = g.privacy_mask(&a, render).expect("masque");
-        let warp = m.warp.expect("le masque d'un écran incliné qui bouge reste un quad warpé");
+        let warp = m.warp.expect("the mask of a moving tilted screen stays a warped quad");
         let origin = [m.dst[0] * render[0], m.dst[1] * render[1]];
         let mask = warp.map(|[x, y]| [origin[0] + x, origin[1] + y]);
         let centre = [(g.s_dst[0] + g.s_dst[2] * 0.5) * render[0], (g.s_dst[1] + g.s_dst[3] * 0.5) * render[1]];
@@ -9141,7 +9141,7 @@ mod tests {
         let press = (0..260).min_by(|&a, &b| {
             track.bounce(0.5 + a as f32 / 1000.0).total_cmp(&track.bounce(0.5 + b as f32 / 1000.0))
         });
-        assert_eq!(at(press.expect("un creux") as f32, 1.0).clearance, 0.0, "au creux du rebond 2D");
+        assert_eq!(at(press.expect("a trough") as f32, 1.0).clearance, 0.0, "au creux du rebond 2D");
         assert!(at(200.0, 1.0).clearance > MODEL_HOVER, "il remonte au-delà du survol");
         assert_eq!(at(450.0, 1.0), rest);
         // Animé : à 30 i/s, une vingtaine d'images différentes, dont trois pendant la plongée.
@@ -9176,7 +9176,7 @@ mod tests {
                 // Au repos avant l'élan du clic, puis au contact.
                 for (t, want) in [(0.1, MODEL_HOVER), (0.5 + CONTACT_S, 0.0)] {
                     let plan = model_plan(rot, &scene, &track, t, true).expect("plan");
-                    let pose = plan.model.expect("modèle");
+                    let pose = plan.model.expect("model");
                     let view = ModelView::new(plan.placement, plan.size_px, pose, shape).expect("vue");
                     let gap = lowest_point(&view, &sdf) - want;
                     println!("{key} {rot:?} t={t}: point le plus bas à {want} + {gap:.4} u");
@@ -9371,7 +9371,7 @@ mod tests {
     #[test]
     fn the_modelled_hotspot_lands_on_the_content_pixel() {
         for (name, plan, shape, _) in model_cases() {
-            let pose = plan.model.expect("modèle");
+            let pose = plan.model.expect("model");
             let view = ModelView::new(plan.placement, plan.size_px, pose, shape).expect("vue");
             let CursorPlacement::Tilted { plane_pt, quad, center_px, .. } = plan.placement else {
                 unreachable!()
@@ -9536,8 +9536,8 @@ mod tests {
                             for k in 0..=15 {
                                 let t = TC + 0.02 + k as f32 * 0.004;
                                 let (g, plan) = model_frame(rotation, impact, 1.0, track, t);
-                                let plan = plan.expect("curseur visible au contact");
-                                let pose = plan.model.expect("modèle");
+                                let plan = plan.expect("cursor visible at contact");
+                                let pose = plan.model.expect("model");
                                 if pose.clearance > 0.0 {
                                     continue;
                                 }
@@ -9572,13 +9572,13 @@ mod tests {
         let quiet: &'static crate::cursor::CursorTrack =
             Box::leak(Box::new(crate::cursor::CursorTrack::new(vec![(0.0, 0.3, 0.18), (4.0, 0.3, 0.18)], vec![], vec![])));
         for rotation in [r#""rotation":"none""#, r#""rotation":"iso""#, r#""rotation":"orbit","focusMode":"auto""#] {
-            let impacts = |track, t| model_frame(rotation, false, 0.0, track, t).1.expect("curseur").impacts;
+            let impacts = |track, t| model_frame(rotation, false, 0.0, track, t).1.expect("cursor").impacts;
             assert!(impacts(quiet, TC + 0.1).is_empty(), "{rotation}: pas de clic, pas d'impact");
             assert!(impacts(track, TC + 0.04).is_empty(), "{rotation}: avant le contact");
             assert!(impacts(track, TC + IMPACT_DELAY_S + IMPACT_S + 0.001).is_empty(), "{rotation}: après");
             for age in [0.06, 0.1, 0.2, 0.4] {
                 let (g, plan) = model_frame(rotation, false, 0.0, track, TC + age);
-                let cb = &plan.expect("curseur").impacts;
+                let cb = &plan.expect("cursor").impacts;
                 assert_eq!(cb.len(), 1, "{rotation} +{age}");
                 let cb = cb[0];
                 assert_eq!(cb.mode, 16.0);
@@ -9634,7 +9634,7 @@ mod tests {
     #[test]
     fn the_model_box_holds_the_model_and_its_shadow() {
         for (name, plan, shape, sdf) in model_cases() {
-            let pose = plan.model.expect("modèle");
+            let pose = plan.model.expect("model");
             let view = ModelView::new(plan.placement, plan.size_px, pose, shape).expect("vue");
             let cb = cursor_model_cb(plan.placement, plan.size_px, pose, shape, 1.0, [0.0; 4]).expect("cb");
             let (x0, y0) = (cb.dst[0] * 1920.0, cb.dst[1] * 1080.0);
@@ -9802,7 +9802,7 @@ mod tests {
         let track = clicked_track(None);
         let fx = |t: f32| effect_pointer(&fg, &cursor_input(&scene, &cfg, &track, t));
         assert!(fx(0.5).clicks.is_empty(), "pas encore de clic");
-        let (first, second) = (fx(1.0).cursor.expect("pointe"), fx(1.2).cursor.expect("pointe"));
+        let (first, second) = (fx(1.0).cursor.expect("tip"), fx(1.2).cursor.expect("tip"));
         let clicks = fx(1.5).clicks;
         assert_eq!(clicks.len(), 2);
         assert_eq!((clicks[0].0, clicks[1].0), (second, first), "le plus récent d'abord, au point du clic");
@@ -9828,7 +9828,7 @@ mod tests {
             for ms in [0, 40, 100] {
                 let input = cursor_input(&scene, &cfg, &track, TC + ms as f32 / 1000.0);
                 let fx = effect_pointer(&fg, &input);
-                let (cursor, click) = (fx.cursor.expect("pointe"), fx.clicks[0].0);
+                let (cursor, click) = (fx.cursor.expect("tip"), fx.clicks[0].0);
                 let drawn = plan_cursor(&fg, &input).expect("visible").placement.upright_center();
                 let off = |a: [f32; 2], b: [f32; 2]| ((a[0] - b[0]) * 1920.0).hypot((a[1] - b[1]) * 1080.0);
                 assert!(off(cursor, click) < 0.5, "lissage {smoothing}, {ms} ms : {} px", off(cursor, click));
@@ -9892,7 +9892,7 @@ mod tests {
             };
             let plan = plan_cursor(&g, &input).expect("plan");
             let (_, shape) = sprite_model("arrow");
-            let view = ModelView::new(plan.placement, plan.size_px, plan.model.expect("modèle"), shape).expect("vue");
+            let view = ModelView::new(plan.placement, plan.size_px, plan.model.expect("model"), shape).expect("vue");
             let e = 0.05 * view.unit;
             let span = |d: [f32; 3]| {
                 let p = |k: f32| view.project([0, 1, 2].map(|i| view.tip[i] + k * d[i])).expect("projection");

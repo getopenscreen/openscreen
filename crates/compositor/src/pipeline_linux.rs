@@ -254,8 +254,8 @@ impl VideoEncoder {
             }
         }
         match forced {
-            Some(name) => bail!("OPENSCREEN_EXPORT_ENCODER={name} inutilisable : {}", refused.join(" ; ")),
-            None => bail!("aucun encodeur video utilisable : {}", refused.join(" ; ")),
+            Some(name) => bail!("OPENSCREEN_EXPORT_ENCODER={name} unusable: {}", refused.join(" ; ")),
+            None => bail!("no usable video encoder: {}", refused.join(" ; ")),
         }
     }
 
@@ -264,7 +264,7 @@ impl VideoEncoder {
         let cname = CString::new(name)?;
         let enc = avcodec_find_encoder_by_name(cname.as_ptr());
         if enc.is_null() {
-            bail!("absent de ce build ffmpeg");
+            bail!("missing from this ffmpeg build");
         }
         let mut ctx = avcodec_alloc_context3(enc);
         if ctx.is_null() {
@@ -403,11 +403,11 @@ impl VideoEncoder {
         // serait recalculee depuis rw/rh et l'image sortirait silencieusement
         // decalee, bien plus difficile a diagnostiquer qu'un echec franc.
         if rw != enc_w || rh != enc_h {
-            bail!("copy_into {rw}x{rh} != encodeur {enc_w}x{enc_h}");
+            bail!("copy_into {rw}x{rh} != encoder {enc_w}x{enc_h}");
         }
         let lay = YuvLayout::for_size(rw, rh);
         if planes.len() < lay.total {
-            bail!("plans YUV tronques : {} octets pour {}", planes.len(), lay.total);
+            bail!("truncated YUV planes: {} bytes for {}", planes.len(), lay.total);
         }
         // REND LA FRAME ECRIVABLE AVANT DE LA REECRIRE. `avcodec_send_frame`
         // prend une reference sur le buffer ; un encodeur qui garde la frame —
@@ -511,7 +511,7 @@ unsafe fn alloc_padded_yuv_frame(w: i32, h: i32) -> Result<*mut AVFrame> {
     let buf = crate::ffi::av_buffer_alloc(lay.total);
     if buf.is_null() {
         crate::ffi::av_frame_free(&mut frame);
-        bail!("av_buffer_alloc {} octets", lay.total);
+        bail!("av_buffer_alloc {} bytes", lay.total);
     }
     let base = (*buf).data;
     (*frame).buf[0] = buf;
@@ -654,7 +654,7 @@ impl EncodeWorker {
             let f = unsafe { alloc_padded_yuv_frame(enc.w, enc.h)? };
             empty_tx
                 .send(FreeFrame(f))
-                .map_err(|_| anyhow::anyhow!("pool d'encodage: canal ferme a l'amorcage"))?;
+                .map_err(|_| anyhow::anyhow!("encoding pool: channel closed at startup"))?;
         }
         let fatal = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
         let fatal_worker = std::sync::Arc::clone(&fatal);
@@ -720,14 +720,14 @@ impl EncodeWorker {
             Some(tx) => tx
                 .send(EncJob { frame, pts })
                 .map_err(|_| self.fatal_error("le thread d'encodage s'est arrete")),
-            None => Err(anyhow::anyhow!("submit apres finish")),
+            None => Err(anyhow::anyhow!("submit after finish")),
         }
     }
 
     /// Prefere l'erreur reelle du worker au symptome (« canal ferme »).
     fn fatal_error(&self, fallback: &str) -> anyhow::Error {
         match self.fatal.lock().unwrap().clone() {
-            Some(e) => anyhow::anyhow!("encodage: {e}"),
+            Some(e) => anyhow::anyhow!("encoding: {e}"),
             None => anyhow::anyhow!("{fallback}"),
         }
     }
@@ -740,7 +740,7 @@ impl EncodeWorker {
         let handle = self
             .handle
             .take()
-            .ok_or_else(|| anyhow::anyhow!("finish appele deux fois"))?;
+            .ok_or_else(|| anyhow::anyhow!("finish called twice"))?;
         match handle.join() {
             Ok(r) => r,
             // Un panic du worker ne passe pas par `fatal` : le relayer en erreur
@@ -898,7 +898,7 @@ fn run_multi_inner(
     control: &ExportControl,
 ) -> Result<Stats> {
     if clips.is_empty() {
-        bail!("run_composited_multi: aucun clip a exporter");
+        bail!("run_composited_multi: no clip to export");
     }
     let (out_w, out_h) = (params.width, params.height);
     let out_fps = params.fps.unwrap_or(30) as i32;
@@ -982,7 +982,7 @@ fn run_multi_inner(
     let ectx = match (&hw, &enc) {
         (Some((v, _)), _) => v.ctx(),
         (None, Some(e)) => e.ctx,
-        (None, None) => bail!("aucun encodeur video disponible"),
+        (None, None) => bail!("no video encoder available"),
     };
     eprintln!(
         "[pipeline] encodeur video : {}",
@@ -1047,7 +1047,7 @@ fn run_multi_inner(
             next: 0,
         },
         None => {
-            let enc = enc.ok_or_else(|| anyhow::anyhow!("aucun encodeur video disponible"))?;
+            let enc = enc.ok_or_else(|| anyhow::anyhow!("no video encoder available"))?;
             Sink::Software(Box::new(EncodeWorker::spawn(enc, mux, 3)?))
         }
     };
@@ -1113,7 +1113,7 @@ fn run_multi_inner(
                                     mux.drain(enc.ctx())?;
                                     spins += 1;
                                     if spins > 1000 {
-                                        bail!("l'encodeur retient la surface du slot {slot}");
+                                        bail!("the encoder still holds the surface of slot {slot}");
                                     }
                                 }
                                 let mut f = frame;
@@ -1919,7 +1919,7 @@ mod vaapi_tests {
             av_frame_free(&mut d);
             avcodec_free_context(&mut dctx);
 
-            let (y, u, v) = seen.expect("aucune image decodee");
+            let (y, u, v) = seen.expect("no decoded image");
             let near = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 2;
             assert!(
                 near(y, y0) && near(u, u0) && near(v, v0),

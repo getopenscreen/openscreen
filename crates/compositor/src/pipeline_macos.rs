@@ -176,7 +176,7 @@ impl Decoder {
                 0,
             );
             if vidx < 0 {
-                bail!("aucun flux vidéo dans {path}");
+                bail!("no video stream in {path}");
             }
             let stream = crate::ffi::sn_fmt_stream(fmt, vidx);
             let codecpar = (*stream).codecpar;
@@ -580,7 +580,7 @@ impl Decoder {
         // et l'échange promouvait un `AVFrame` jamais rempli, avec un
         // `best_effort_timestamp` indéterminé, jusque dans le chemin de présentation.
         if !self.has_peek {
-            anyhow::bail!("commit_peek sans peek_next_time_sec préalable");
+            anyhow::bail!("commit_peek without a prior peek_next_time_sec");
         }
         std::mem::swap(&mut self.frame, &mut self.peek_frame);
         self.has_peek = false;
@@ -919,11 +919,11 @@ impl VideoEncoder {
         }
         match forced {
             Some(name) if refused.is_empty() => {
-                bail!("OPENSCREEN_EXPORT_ENCODER={name} ne nomme aucun candidat de ce codec")
+                bail!("OPENSCREEN_EXPORT_ENCODER={name} names no candidate for this codec")
             }
-            Some(name) => bail!("OPENSCREEN_EXPORT_ENCODER={name} inutilisable ici : {}", refused[0]),
+            Some(name) => bail!("OPENSCREEN_EXPORT_ENCODER={name} unusable here: {}", refused[0]),
             None => bail!(
-                "aucun encodeur vidéo utilisable sur cette machine : {}",
+                "no usable video encoder on this machine: {}",
                 refused.join(" ; ")
             ),
         }
@@ -939,7 +939,7 @@ impl VideoEncoder {
         let cname = std::ffi::CString::new(candidate.name)?;
         let enc = crate::ffi::avcodec_find_encoder_by_name(cname.as_ptr());
         if enc.is_null() {
-            bail!("absent de ce build ffmpeg");
+            bail!("missing from this ffmpeg build");
         }
         let mut ctx = crate::ffi::avcodec_alloc_context3(enc);
         if ctx.is_null() {
@@ -978,7 +978,7 @@ impl VideoEncoder {
             );
             if r < 0 || hw_device.is_null() {
                 crate::ffi::avcodec_free_context(&mut ctx);
-                bail!("av_hwdevice_ctx_create (VT, encodeur) : {r}");
+                bail!("av_hwdevice_ctx_create (VT, encoder): {r}");
             }
             let hw_frames = crate::ffi::av_hwframe_ctx_alloc(hw_device);
             if hw_frames.is_null() {
@@ -1089,13 +1089,13 @@ impl VideoEncoder {
                     frame = f;
                     if crate::ffi::av_hwframe_get_buffer((*self.ctx).hw_frames_ctx, frame, 0) < 0 {
                         crate::ffi::av_frame_free(&mut frame);
-                        bail!("av_hwframe_get_buffer (pool VT épuisé)");
+                        bail!("av_hwframe_get_buffer (VT pool exhausted)");
                     }
                 }
                 let pb = (*frame).data[3] as *mut std::ffi::c_void;
                 if pb.is_null() {
                     crate::ffi::av_frame_free(&mut frame);
-                    bail!("frame VT sans CVPixelBuffer dans data[3]");
+                    bail!("VT frame without CVPixelBuffer in data[3]");
                 }
                 let rendered = compositor.rgb_to_nv12(pb, 0);
                 if let Err(e) = rendered {
@@ -1164,14 +1164,14 @@ unsafe fn alloc_sw_frame(
 ) -> Result<*mut crate::ffi::AVFrame> {
     let mut frame = crate::ffi::av_frame_alloc();
     if frame.is_null() {
-        bail!("av_frame_alloc (encodeur)");
+        bail!("av_frame_alloc (encoder)");
     }
     (*frame).format = pix_fmt as i32;
     (*frame).width = w;
     (*frame).height = h;
     if crate::ffi::av_frame_get_buffer(frame, 32) < 0 {
         crate::ffi::av_frame_free(&mut frame);
-        bail!("av_frame_get_buffer (encodeur) {}x{} pix_fmt={}", w, h, pix_fmt);
+        bail!("av_frame_get_buffer (encoder) {}x{} pix_fmt={}", w, h, pix_fmt);
     }
     Ok(frame)
 }
@@ -1188,15 +1188,15 @@ unsafe fn nv12_to_yuv420p(_src: *mut crate::ffi::AVFrame, _dst: *mut crate::ffi:
 
 /// C0 (§9) — stub symétrique à `pipeline_windows::run_c0`.
 pub fn decode_frame_n(_path: &str, _gpu: &Gpu, _n: u32) -> Result<FrameGuard> {
-    Err(anyhow!("pipeline_macos::decode_frame_n: non implémenté"))
+    Err(anyhow!("pipeline_macos::decode_frame_n: not implemented"))
 }
 
 pub fn run_c0(_screen: &str, _out: &str, _gpu: &Gpu) -> Result<Stats> {
-    Err(anyhow!("pipeline_macos::run_c0: non implémenté"))
+    Err(anyhow!("pipeline_macos::run_c0: not implemented"))
 }
 
 pub fn run_preview_bench(_gpu: &Gpu) -> Result<Stats> {
-    Err(anyhow!("pipeline_macos::run_preview_bench: non implémenté"))
+    Err(anyhow!("pipeline_macos::run_preview_bench: not implemented"))
 }
 
 pub fn run_composited(
@@ -1205,7 +1205,7 @@ pub fn run_composited(
     _gpu: &Gpu,
     _scene_json: &str,
 ) -> Result<Stats> {
-    Err(anyhow!("pipeline_macos::run_composited: non implémenté"))
+    Err(anyhow!("pipeline_macos::run_composited: not implemented"))
 }
 
 /// Multi-clip : orchestre `Decoder::open` → `Decoder::next` → `Compositor::compose_frame`
@@ -1264,7 +1264,7 @@ fn run_multi_inner(
     control: &ExportControl,
 ) -> Result<Stats> {
     if clips.is_empty() {
-        bail!("run_composited_multi: aucun clip à exporter");
+        bail!("run_composited_multi: no clip to export");
     }
     let (out_w, out_h) = (params.width, params.height);
     crate::export_probe::reset();

@@ -110,11 +110,11 @@ impl Drop for RemuxGuard {
 /// `avformat_write_header` plutôt que de dégrader proprement.
 pub fn remux_to_seekable_matroska(input: &str, output: &str) -> Result<RemuxStats> {
     if input == output {
-        bail!("remux : entrée et sortie identiques ({input}) — le caller doit passer un chemin temporaire");
+        bail!("remux: input and output are the same ({input}); the caller must pass a temporary path");
     }
     let t0 = std::time::Instant::now();
-    let cin = CString::new(input).context("chemin d'entrée non convertible en CString")?;
-    let cout = CString::new(output).context("chemin de sortie non convertible en CString")?;
+    let cin = CString::new(input).context("input path cannot be converted to a CString")?;
+    let cout = CString::new(output).context("output path cannot be converted to a CString")?;
     // Nom du muxer, PAS une extension : c'est l'équivalent de `-f matroska`.
     let cfmt = CString::new("matroska").expect("littéral sans NUL");
 
@@ -145,7 +145,7 @@ pub fn remux_to_seekable_matroska(input: &str, output: &str) -> Result<RemuxStat
             "avformat_alloc_output_context2(matroska)",
         )?;
         if guard.octx.is_null() {
-            bail!("avformat_alloc_output_context2 n'a pas alloué de contexte matroska");
+            bail!("avformat_alloc_output_context2 did not allocate a matroska context");
         }
 
         // `stream_map[i]` = index de sortie de la piste d'entrée `i`, ou -1 si
@@ -168,7 +168,7 @@ pub fn remux_to_seekable_matroska(input: &str, output: &str) -> Result<RemuxStat
             }
             let ostream = avformat_new_stream(guard.octx, ptr::null());
             if ostream.is_null() {
-                bail!("avformat_new_stream a rendu NULL pour la piste {i}");
+                bail!("avformat_new_stream returned NULL for track {i}");
             }
             averr(
                 avcodec_parameters_copy((*ostream).codecpar, (*istream).codecpar),
@@ -182,7 +182,7 @@ pub fn remux_to_seekable_matroska(input: &str, output: &str) -> Result<RemuxStat
             nb_out += 1;
         }
         if nb_out == 0 {
-            bail!("remux : aucune piste vidéo/audio/sous-titre dans {input}");
+            bail!("remux: no video/audio/subtitle track in {input}");
         }
 
         averr(
@@ -197,7 +197,7 @@ pub fn remux_to_seekable_matroska(input: &str, output: &str) -> Result<RemuxStat
 
         guard.pkt = av_packet_alloc();
         if guard.pkt.is_null() {
-            bail!("av_packet_alloc a rendu NULL");
+            bail!("av_packet_alloc returned NULL");
         }
 
         let mut packets: u64 = 0;

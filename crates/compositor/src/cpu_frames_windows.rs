@@ -79,7 +79,7 @@ impl CpuFrames {
     pub(crate) unsafe fn present(&mut self, src: *mut AVFrame) -> Result<*mut AVFrame> {
         let (w, h) = ((*src).width, (*src).height);
         if w <= 0 || h <= 0 {
-            bail!("frame décodée sans dimensions ({w}x{h})");
+            bail!("decoded frame has no dimensions ({w}x{h})");
         }
         let full = (*src).color_range == AVColorRange::AVCOL_RANGE_JPEG;
         self.ensure_sws(w, h, (*src).format, full)?;
@@ -98,7 +98,7 @@ impl CpuFrames {
             (*self.nv12).linesize.as_ptr(),
         );
         if converted <= 0 {
-            bail!("sws_scale a converti {converted} lignes");
+            bail!("sws_scale converted {converted} lines");
         }
 
         self.upload(w, h)?;
@@ -139,7 +139,7 @@ impl CpuFrames {
                 (*c).dst_range = 0;
                 if sws_init_context(c, ptr::null_mut(), ptr::null_mut()) < 0 {
                     sws_freeContext(c);
-                    bail!("sws_init_context plage pleine {w}x{h} fmt {src_fmt} → NV12");
+                    bail!("sws_init_context full range {w}x{h} fmt {src_fmt} → NV12");
                 }
             }
             c
@@ -204,7 +204,7 @@ impl CpuFrames {
         };
         let mut tex: Option<d3d11::ID3D11Texture2D> = None;
         self.dev.CreateTexture2D(&desc, None, Some(&mut tex))?;
-        self.tex = Some(tex.ok_or_else(|| anyhow::anyhow!("CreateTexture2D NV12 sans texture"))?);
+        self.tex = Some(tex.ok_or_else(|| anyhow::anyhow!("CreateTexture2D NV12 returned no texture"))?);
         self.tex_dims = dims;
         Ok(())
     }

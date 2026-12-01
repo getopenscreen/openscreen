@@ -62,7 +62,7 @@ extern "C" {
 /// recherche directement dans les sources ffmpeg.
 pub fn averr(ret: i32, ctx: &str) -> anyhow::Result<()> {
     if ret < 0 {
-        anyhow::bail!("{ctx} a échoué (ret={ret})");
+        anyhow::bail!("{ctx} failed (ret={ret})");
     }
     Ok(())
 }

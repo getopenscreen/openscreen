@@ -535,7 +535,7 @@ impl AudioResampler {
         if input_rate <= 0 {
             av_channel_layout_uninit(&mut output_layout);
             av_channel_layout_uninit(&mut fallback_layout);
-            bail!("fréquence audio source invalide");
+            bail!("invalid source audio sample rate");
         }
 
         let mut ctx: *mut SwrContext = ptr::null_mut();
@@ -554,7 +554,7 @@ impl AudioResampler {
         av_channel_layout_uninit(&mut fallback_layout);
         averr(ret, "swr_alloc_set_opts2")?;
         if ctx.is_null() {
-            bail!("swr_alloc_set_opts2: contexte nul");
+            bail!("swr_alloc_set_opts2: null context");
         }
         averr(swr_init(ctx), "swr_init")?;
         Ok(Self { ctx, input_rate })
@@ -728,7 +728,7 @@ unsafe fn decode_clip_audio_inner(
     if tracks.is_empty() {
         avformat_close_input(&mut fmt);
         if audio_stream_count > 0 {
-            bail!("audio : {audio_stream_count} piste(s) présentes, aucune décodable");
+            bail!("audio: {audio_stream_count} track(s) present, none decodable");
         }
         return Ok(None);
     }
@@ -2144,7 +2144,7 @@ impl AacEncoder {
         let name = CString::new("aac")?;
         let codec = avcodec_find_encoder_by_name(name.as_ptr());
         if codec.is_null() {
-            bail!("encodeur aac introuvable");
+            bail!("aac encoder not found");
         }
         let context = avcodec_alloc_context3(codec);
         if context.is_null() {

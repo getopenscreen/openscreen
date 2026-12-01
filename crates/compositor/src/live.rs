@@ -173,7 +173,7 @@ unsafe fn open_and_seek_clip(
         wdec.seek_to_or_last(webcam_seek_time(source_time_sec, webcam_offset_sec))?;
     }
     if sf.is_null() {
-        anyhow::bail!("clip préchargé vide au temps source {source_time_sec:.3}s (screen=\"{screen_path}\")");
+        anyhow::bail!("preloaded clip empty at source time {source_time_sec:.3}s (screen=\"{screen_path}\")");
     }
     let idx = (source_time_sec * sdec.fps()).round().max(0.0) as u32;
     let cursor_track = CursorTrack::load(&format!("{screen_path}.cursor.json"), 0.0, 24.0 * 3600.0).ok();
@@ -2449,7 +2449,7 @@ pub use standalone_harness::run_standalone;
 /// est ajouté dans un commit ultérieur.
 #[cfg(target_os = "macos")]
 pub fn run_standalone(_screen: &str, _webcam: &str, _cursor_json: &str) -> anyhow::Result<()> {
-    anyhow::bail!("run_standalone: pas d'équivalent macOS — `poc-d3d` est un outil dev Windows")
+    anyhow::bail!("run_standalone: no macOS equivalent; `poc-d3d` is a Windows dev tool")
 }
 
 #[cfg(test)]

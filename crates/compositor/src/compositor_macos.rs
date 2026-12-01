@@ -132,7 +132,7 @@ impl CVMetalTextureCache {
         };
         if status != 0 || cache.is_null() {
             return Err(anyhow!(
-                "CVMetalTextureCacheCreate a échoué (CVReturn={status}, cache={cache:?})"
+                "CVMetalTextureCacheCreate failed (CVReturn={status}, cache={cache:?})"
             ));
         }
         Ok(CVMetalTextureCache(unsafe {
@@ -161,7 +161,7 @@ impl CVMetalTextureCache {
         };
         if w == 0 || h == 0 {
             return Err(anyhow!(
-                "CVPixelBuffer plan {plane_index} vide ({w}x{h}) — buffer non planaire ?"
+                "CVPixelBuffer plane {plane_index} empty ({w}x{h}): non-planar buffer?"
             ));
         }
         let mut cv_texture: *mut std::ffi::c_void = std::ptr::null_mut();
@@ -180,14 +180,14 @@ impl CVMetalTextureCache {
         };
         if status != 0 || cv_texture.is_null() {
             return Err(anyhow!(
-                "CVMetalTextureCacheCreateTextureFromImage a échoué (CVReturn={status}, plane={plane_index}, {w}x{h}, fmt={pixel_format:?})"
+                "CVMetalTextureCacheCreateTextureFromImage failed (CVReturn={status}, plane={plane_index}, {w}x{h}, fmt={pixel_format:?})"
             ));
         }
         let borrowed = unsafe { CVMetalTextureGetTexture(cv_texture) };
         if borrowed.is_null() {
             unsafe { CFRelease(cv_texture) };
             return Err(anyhow!(
-                "CVMetalTextureGetTexture a renvoyé un id<MTLTexture> nul (plane={plane_index})"
+                "CVMetalTextureGetTexture returned a null id<MTLTexture> (plane={plane_index})"
             ));
         }
         // retain la texture, puis relâche le CVMetalTextureRef : la `metal::Texture`
@@ -715,10 +715,10 @@ pub(crate) fn make_pipeline(
 ) -> Result<metal::RenderPipelineState> {
     let vs_fn = library
         .get_function(vs, None)
-        .map_err(|e| anyhow!("MTLLibrary::get_function('{vs}') : {e}"))?;
+        .map_err(|e| anyhow!("MTLLibrary::get_function('{vs}'): {e}"))?;
     let fs_fn = library
         .get_function(fs, None)
-        .map_err(|e| anyhow!("MTLLibrary::get_function('{fs}') : {e}"))?;
+        .map_err(|e| anyhow!("MTLLibrary::get_function('{fs}'): {e}"))?;
 
     let desc = metal::RenderPipelineDescriptor::new();
     desc.set_vertex_function(Some(&vs_fn));
@@ -729,7 +729,7 @@ pub(crate) fn make_pipeline(
     let ca = desc
         .color_attachments()
         .object_at(0)
-        .ok_or_else(|| anyhow!("RenderPipelineDescriptor::color_attachments(0) est nul"))?;
+        .ok_or_else(|| anyhow!("RenderPipelineDescriptor::color_attachments(0) is null"))?;
     ca.set_pixel_format(format);
     if blend != Blend::Replace {
         ca.set_blending_enabled(true);
@@ -747,7 +747,7 @@ pub(crate) fn make_pipeline(
     }
     device
         .new_render_pipeline_state(&desc)
-        .map_err(|e| anyhow!("new_render_pipeline_state({vs}+{fs}) : {e}"))
+        .map_err(|e| anyhow!("new_render_pipeline_state({vs}+{fs}): {e}"))
 }
 
 impl Compositor {
@@ -786,7 +786,7 @@ impl Compositor {
         let msl_source = include_str!("shaders.metal");
         let library = device
             .new_library_with_source(msl_source, &metal::CompileOptions::new())
-            .map_err(|e| anyhow!("MTLDevice::new_library_with_source a échoué : {e}"))?;
+            .map_err(|e| anyhow!("MTLDevice::new_library_with_source failed: {e}"))?;
 
         let pipeline_main = make_pipeline(
             device,
@@ -830,7 +830,7 @@ impl Compositor {
         )?;
         let library_models = device
             .new_library_with_source(&msl_source_with_models(), &metal::CompileOptions::new())
-            .map_err(|e| anyhow!("MTLDevice::new_library_with_source (modèles) a échoué : {e}"))?;
+            .map_err(|e| anyhow!("MTLDevice::new_library_with_source (models) failed: {e}"))?;
         let pipeline_main_models = make_pipeline(
             device,
             &library_models,
@@ -1234,7 +1234,7 @@ impl Compositor {
     ) -> Result<(metal::Texture, metal::Texture)> {
         let pb = Self::pixel_buffer_of(frame).ok_or_else(|| {
             anyhow!(
-                "nv12_srvs: pas de CVPixelBufferRef (format={}, ni sentinel D3D11 ni VIDEOTOOLBOX)",
+                "nv12_srvs: no CVPixelBufferRef (format={}, neither D3D11 sentinel nor VIDEOTOOLBOX)",
                 if frame.is_null() { -1 } else { (*frame).format }
             )
         })?;
@@ -1361,11 +1361,11 @@ impl Compositor {
     fn load_image_texture(&self, path: &str) -> Result<(metal::Texture, u32, u32)> {
         let img = if let Some(bytes) = crate::frame_geometry::decode_data_uri(path) {
             image::load_from_memory(&bytes)
-                .map_err(|e| anyhow!("data URI image ({} octets) : {e}", bytes.len()))?
+                .map_err(|e| anyhow!("data URI image ({} bytes): {e}", bytes.len()))?
                 .to_rgba8()
         } else {
             image::open(path)
-                .map_err(|e| anyhow!("wallpaper {path} : {e}"))?
+                .map_err(|e| anyhow!("wallpaper {path}: {e}"))?
                 .to_rgba8()
         };
         let (w, h) = (img.width(), img.height());
@@ -2207,7 +2207,7 @@ impl Compositor {
     ) -> Result<()> {
         if width == 0 || height == 0 {
             return Err(anyhow!(
-                "capture webcam de dimensions nulles ({width}x{height})"
+                "webcam capture with zero dimensions ({width}x{height})"
             ));
         }
         {
@@ -2312,12 +2312,12 @@ impl Compositor {
     /// `pump_segmentation`. C'est ce qui dispense d'un double buffer, pas la chance.
     pub fn set_webcam_mask(&self, data: &[u8], width: u32, height: u32) -> Result<()> {
         if width == 0 || height == 0 {
-            return Err(anyhow!("masque webcam de dimensions nulles ({width}x{height})"));
+            return Err(anyhow!("webcam mask with zero dimensions ({width}x{height})"));
         }
         let expected = (width as usize) * (height as usize);
         if data.len() < expected {
             return Err(anyhow!(
-                "masque webcam trop court : {} octets pour {width}x{height}",
+                "webcam mask too short: {} bytes for {width}x{height}",
                 data.len()
             ));
         }
@@ -2551,7 +2551,7 @@ impl Compositor {
         let ca = desc
             .color_attachments()
             .object_at(0)
-            .ok_or_else(|| anyhow!("RenderPassDescriptor::color_attachments(0) est nul"))?;
+            .ok_or_else(|| anyhow!("RenderPassDescriptor::color_attachments(0) is null"))?;
         ca.set_texture(Some(target));
         match clear {
             Some(c) => {
@@ -3264,7 +3264,7 @@ impl Compositor {
         let ca = pass_desc
             .color_attachments()
             .object_at(0)
-            .ok_or_else(|| anyhow!("RenderPassDescriptor::color_attachments(0) est nul"))?;
+            .ok_or_else(|| anyhow!("RenderPassDescriptor::color_attachments(0) is null"))?;
         ca.set_texture(Some(&self.rt));
         ca.set_load_action(metal::MTLLoadAction::Clear);
         ca.set_clear_color(metal::MTLClearColor::new(0.0, 0.0, 0.0, 1.0));
@@ -3295,7 +3295,7 @@ impl Compositor {
         _frame: u32,
         _cfg: &Cfg,
     ) -> Result<()> {
-        Err(anyhow!("compositor_macos::compose_frame_mb: non implémenté"))
+        Err(anyhow!("compositor_macos::compose_frame_mb: not implemented"))
     }
 
     /// First-pass engine : la cible est toujours le NV12 interne. L'argument `out_tex`
@@ -3370,7 +3370,7 @@ impl Compositor {
             let ca = pass
                 .color_attachments()
                 .object_at(0)
-                .ok_or_else(|| anyhow!("RenderPassDescriptor::color_attachments(0) est nul"))?;
+                .ok_or_else(|| anyhow!("RenderPassDescriptor::color_attachments(0) is null"))?;
             ca.set_texture(Some(target));
             ca.set_load_action(metal::MTLLoadAction::Clear);
             ca.set_clear_color(metal::MTLClearColor::new(0.0, 0.0, 0.0, 1.0));
@@ -3456,7 +3456,7 @@ impl Compositor {
         let h = target_h.min(self.render_h);
         if w == 0 || h == 0 {
             return Err(anyhow!(
-                "read_nv12_scaled: cible vide ({target_w}x{target_h})"
+                "read_nv12_scaled: empty target ({target_w}x{target_h})"
             ));
         }
         self.nv12_read_y.get_bytes(
@@ -3494,11 +3494,11 @@ impl Compositor {
     }
 
     pub unsafe fn dump_nv12(&self, _path: &str) -> Result<()> {
-        Err(anyhow!("compositor_macos::dump_nv12: non implémenté"))
+        Err(anyhow!("compositor_macos::dump_nv12: not implemented"))
     }
 
     pub unsafe fn dump_raw(&self, _path: &str) -> Result<()> {
-        Err(anyhow!("compositor_macos::dump_raw: non implémenté"))
+        Err(anyhow!("compositor_macos::dump_raw: not implemented"))
     }
 
     pub unsafe fn blit_to(&self, _rtv: *mut std::ffi::c_void, _x: f32, _y: f32, _w: f32, _h: f32) {

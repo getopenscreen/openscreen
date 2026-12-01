@@ -108,7 +108,7 @@ pub fn create_backend(backend: Backend) -> Result<Gpu> {
 /// lisiblement, pas silencieusement".
 fn create_metal_device() -> Result<Gpu> {
     let device = metal::Device::system_default()
-        .ok_or_else(|| anyhow!("aucun MTLDevice disponible (Metal indisponible ou VM sans GPU)"))?;
+        .ok_or_else(|| anyhow!("no MTLDevice available (Metal unavailable or VM without GPU)"))?;
     let queue = device.new_command_queue();
     Ok(Gpu {
         device,

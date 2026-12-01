@@ -42,14 +42,16 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: growth-metrics-state.json
-          key: growth-metrics-state-${{ github.run_id }}
+          key: growth-metrics-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: growth-metrics-state-
 
       - name: Read and send
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GROWTH_METRICS_STATE: growth-metrics-state.json
-          DRY_RUN: ${{ inputs.dry_run == true }}
+          # Only main sends: a branch cannot see main's snapshot, so its deltas would
+          # count the same downloads twice. Elsewhere it is always a dry run.
+          DRY_RUN: ${{ inputs.dry_run == true || github.ref != 'refs/heads/main' }}
           # Same Azure AD app as publish-msstore.yml. When these are not visible to
           # this job, the Store part is skipped and the rest still goes out.
           AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
@@ -60,8 +62,8 @@ jobs:
 
       # Only after a real send, so a failed or dry run leaves the last good snapshot.
       - name: Save the snapshot
-        if: success() && inputs.dry_run != true
+        if: success() && inputs.dry_run != true && github.ref == 'refs/heads/main'
         uses: actions/cache/save@v6
         with:
           path: growth-metrics-state.json
-          key: growth-metrics-state-${{ github.run_id }}
+          key: growth-metrics-state-${{ github.run_id }}-${{ github.run_attempt }}

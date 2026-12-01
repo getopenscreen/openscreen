@@ -13,6 +13,7 @@
 // Nothing here identifies anyone: these are aggregate counters, sent under one fixed
 // distinct_id with person profiles and GeoIP off.
 
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 
 // Public by design: a project token can only send events. Same one as electron/usage-ping.ts.
@@ -20,10 +21,10 @@ const POSTHOG_TOKEN = "phc_zhJDJHBBRDAJBwSb7zf2JuQ59v6RwBN96ZksM2y4oq8C";
 const POSTHOG_BATCH_URL = "https://eu.i.posthog.com/batch/";
 const DISTINCT_ID = "openscreen-growth-metrics";
 
-/** Days the Store needs before a day's acquisitions stop moving. */
-export const STORE_SETTLE_DAYS = 3;
+/** Days before a Store day is sent: Microsoft adjusts acquisitions for up to ten days. */
+export const STORE_SETTLE_DAYS = 10;
 /** How far back each run asks the Store, so a few missed runs still catch up. */
-const STORE_LOOKBACK_DAYS = 14;
+const STORE_LOOKBACK_DAYS = 24;
 
 /**
  * What a release asset is, or null for files nobody downloads to install
@@ -91,7 +92,17 @@ export function storeDaysToSend(rows, sentDays, now) {
 }
 
 /** Builds the PostHog events for one run, and the snapshot the next run compares against. */
-export function buildEvents({ downloads, stars, storeDays, previous, now }) {
+/**
+ * A UUID fixed by the Store product and day, so a day sent twice (say after the snapshot
+ * was lost) is deduplicated by PostHog instead of counted twice.
+ */
+export function storeDayUuid(productId, day) {
+	const h = createHash("sha1").update(`msstore_acquisitions:${productId}:${day}`).digest("hex");
+	const variant = ((Number.parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
+	return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+export function buildEvents({ downloads, stars, storeDays, storeProductId, previous, now }) {
 	const timestamp = now.toISOString();
 	const common = { $process_person_profile: false, $geoip_disable: true };
 	const prevDownloads = previous?.downloads ?? {};
@@ -131,6 +142,7 @@ export function buildEvents({ downloads, stars, storeDays, previous, now }) {
 	for (const { day, acquisitions } of storeDays) {
 		events.push({
 			event: "msstore_acquisitions",
+			uuid: storeDayUuid(storeProductId, day),
 			distinct_id: DISTINCT_ID,
 			// Noon UTC on the day counted, so a daily chart puts it on that day.
 			timestamp: `${day}T12:00:00.000Z`,
@@ -252,6 +264,7 @@ async function main() {
 		downloads,
 		stars: repoInfo.stargazers_count,
 		storeDays,
+		storeProductId: store.productId,
 		previous,
 		now,
 	});
@@ -273,7 +286,8 @@ async function main() {
 		if (!res.ok) throw new Error(`PostHog answered ${res.status}: ${await res.text()}`);
 		console.log(`Sent ${events.length} events to PostHog.`);
 	}
-	await writeFile(statePath, `${JSON.stringify(snapshot, null, "\t")}\n`);
+	// A dry run leaves the snapshot alone, so the next real run still sends what it saw.
+	if (!dryRun) await writeFile(statePath, `${JSON.stringify(snapshot, null, "\t")}\n`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

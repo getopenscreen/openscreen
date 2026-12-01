@@ -1347,6 +1347,7 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 
 	const deviceSettings = isDeviceSettingsOpen ? (
 		<HudDeviceSettings
+			detached={settingsPopup !== null}
 			showMicrophone={microphoneOffered}
 			micDevices={micDevices}
 			cameraDevices={cameraDevices}
@@ -1677,15 +1678,7 @@ function HudDetachedWindow({
 	}, [doc, popup, title, onClose]);
 
 	return createPortal(
-		<div
-			className={
-				onClose
-					? "dark flex h-screen items-center justify-center overflow-auto bg-[#15191e]"
-					: "dark"
-			}
-		>
-			{children}
-		</div>,
+		<div className={onClose ? "dark h-screen overflow-hidden" : "dark"}>{children}</div>,
 		doc.body,
 	);
 }

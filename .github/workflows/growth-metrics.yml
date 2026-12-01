@@ -1,0 +1,67 @@
+name: Growth Metrics
+
+# Once a day, sends GitHub release downloads (per OS and file type), the star count and,
+# when the Store credentials are available, Microsoft Store acquisitions to PostHog, so
+# they sit next to the app's own usage on one dashboard. See .github/scripts/growth-metrics.mjs.
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Read and print the numbers without sending them
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: growth-metrics
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    name: Send the daily snapshot to PostHog
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # The previous run's totals, to send the change since then. A missed run only
+      # widens the next delta; a missing snapshot sends totals without deltas.
+      - name: Restore the previous snapshot
+        uses: actions/cache/restore@v6
+        with:
+          path: growth-metrics-state.json
+          key: growth-metrics-state-${{ github.run_id }}
+          restore-keys: growth-metrics-state-
+
+      - name: Read and send
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GROWTH_METRICS_STATE: growth-metrics-state.json
+          DRY_RUN: ${{ inputs.dry_run == true }}
+          # Same Azure AD app as publish-msstore.yml. When these are not visible to
+          # this job, the Store part is skipped and the rest still goes out.
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          MSSTORE_PRODUCT_ID: ${{ vars.MSSTORE_PRODUCT_ID || '9MXQ1HQJL5G5' }}
+        run: node .github/scripts/growth-metrics.mjs
+
+      # Only after a real send, so a failed or dry run leaves the last good snapshot.
+      - name: Save the snapshot
+        if: success() && inputs.dry_run != true
+        uses: actions/cache/save@v6
+        with:
+          path: growth-metrics-state.json
+          key: growth-metrics-state-${{ github.run_id }}

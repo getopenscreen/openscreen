@@ -282,7 +282,7 @@ const char *osc_pw_library_version(void);
  * Returns NULL on failure, with a message in `err`.
  */
 struct osc_pw_session *osc_pw_start(int fd, uint32_t node_id, int want_video,
-                                    int prefer_dmabuf, int shm_only,
+                                    int prefer_dmabuf, int shm_only, int want_alpha,
                                     const struct osc_pw_callbacks *callbacks, char *err,
                                     size_t err_len);
 

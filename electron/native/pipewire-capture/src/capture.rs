@@ -736,6 +736,94 @@ impl Capture {
 /// `osc_build_enum_format` advertises can appear here; anything else means the
 /// two lists drifted apart, which is worth an error rather than a guess at the
 /// channel order.
+/// The margin a window stream carries around the window itself: on GNOME, the
+/// client-side shadow (issue #1665). mutter's crop rectangle covers the whole
+/// surface, shadow included, and no PipeWire metadata gives the window's own
+/// rectangle, so it is measured from the alpha of the first frame and taken
+/// off every crop from then on. Relative to the crop, so it follows a moved
+/// or resized window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inset {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Inset {
+    /// Narrows `crop` by the inset, unless that would leave nothing.
+    pub fn apply(self, crop: &mut shim::CropRect) {
+        let width = crop.width - self.left - self.right;
+        let height = crop.height - self.top - self.bottom;
+        if width > 0 && height > 0 {
+            *crop = shim::CropRect { x: crop.x + self.left, y: crop.y + self.top, width, height };
+        }
+    }
+}
+
+/// The alpha from which a pixel belongs to the window. Not 1: a GTK4 shadow is
+/// itself partly opaque, up to about a third, so "alpha > 0" keeps it whole.
+/// Measured on mutter 46 with libadwaita, a 700x520 window has 780x600 pixels
+/// above 0 and exactly 700x520 from 128 up.
+/// ponytail: a window translucent below half (a very see-through terminal)
+/// measures nothing and keeps its crop as before; a per-app threshold would
+/// be the upgrade if that ever matters.
+const OPAQUE_ALPHA: u8 = 128;
+
+/// The inset from `crop` to the bounding box of its opaque pixels, in 32-bit
+/// pixels whose alpha is the fourth byte (BGRA, RGBA). `None` when nothing in
+/// the crop is opaque or the crop does not fit in `pixels`.
+pub fn opaque_inset(pixels: &[u8], stride: usize, crop: shim::CropRect) -> Option<Inset> {
+    if crop.x < 0 || crop.y < 0 || crop.width <= 0 || crop.height <= 0 {
+        return None;
+    }
+    let (mut left, mut top, mut right, mut bottom) = (i32::MAX, i32::MAX, -1, -1);
+    for y in 0..crop.height {
+        let start = (crop.y + y) as usize * stride + crop.x as usize * BYTES_PER_SOURCE_PIXEL;
+        let row = pixels.get(start..start + crop.width as usize * BYTES_PER_SOURCE_PIXEL)?;
+        let opaque = |px: &[u8]| px[3] >= OPAQUE_ALPHA;
+        let Some(first) = row.chunks_exact(BYTES_PER_SOURCE_PIXEL).position(opaque) else {
+            continue;
+        };
+        let last = row.chunks_exact(BYTES_PER_SOURCE_PIXEL).rposition(opaque).unwrap_or(first);
+        left = left.min(first as i32);
+        right = right.max(last as i32);
+        top = top.min(y);
+        bottom = y;
+    }
+    (bottom >= 0).then_some(Inset {
+        left,
+        top,
+        right: crop.width - 1 - right,
+        bottom: crop.height - 1 - bottom,
+    })
+}
+
+/// Measures a window frame's shadow, once, from its alpha. A shared-memory
+/// frame is read in place; a DMA-BUF frame is read back through EGL, the only
+/// readback of the recording. `None` (no crop) for a format without alpha, or
+/// a buffer EGL cannot import.
+pub fn window_shadow(frame: &shim::Frame) -> Option<Inset> {
+    const DRM_FORMAT_ARGB8888: u32 = 0x3432_5241;
+    const DRM_FORMAT_ABGR8888: u32 = 0x3432_4241;
+    let constants = shim::constants();
+    match &frame.dmabuf {
+        Some(desc) => {
+            if desc.drm_fourcc != DRM_FORMAT_ARGB8888 && desc.drm_fourcc != DRM_FORMAT_ABGR8888 {
+                return None;
+            }
+            let pixels = desc.read_back()?;
+            opaque_inset(&pixels, desc.width as usize * BYTES_PER_SOURCE_PIXEL, frame.crop)
+        }
+        None if frame.video_format == constants.video_format_bgra
+            || frame.video_format == constants.video_format_rgba =>
+        {
+            opaque_inset(&frame.pixels, frame.stride, frame.crop)
+        }
+        None => None,
+    }
+}
+
 /// Bytes per pixel in every format [`pixel_format`] accepts.
 ///
 /// All four that `osc_build_enum_format` advertises are 32-bit, so this is a
@@ -783,6 +871,48 @@ mod tests {
             has_crop: false,
             dmabuf: None,
         }
+    }
+
+    /// Issue #1665: a GNOME window arrives with its shadow around it, a soft
+    /// alpha ramp that never reaches half. Only the opaque window is kept.
+    #[test]
+    fn the_opaque_inset_leaves_out_a_soft_shadow() {
+        let (width, height) = (40usize, 30usize);
+        let stride = width * 4;
+        let mut pixels = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                // Window at x 8..=29, y 5..=21; a shadow up to alpha 100 around it.
+                let inside = (8..=29).contains(&x) && (5..=21).contains(&y);
+                let near = (4..=33).contains(&x) && (2..=25).contains(&y);
+                pixels[y * stride + x * 4 + 3] = if inside { 255 } else if near { 100 } else { 0 };
+            }
+        }
+        // A rounded corner: transparent, but its row and column stay in the box.
+        pixels[5 * stride + 8 * 4 + 3] = 0;
+        let crop = shim::CropRect { x: 2, y: 1, width: 36, height: 28 };
+        let inset = opaque_inset(&pixels, stride, crop).expect("the window is opaque");
+        assert_eq!(inset, Inset { left: 6, top: 4, right: 8, bottom: 7 });
+        let mut cropped = crop;
+        inset.apply(&mut cropped);
+        assert_eq!(cropped, shim::CropRect { x: 8, y: 5, width: 22, height: 17 });
+    }
+
+    #[test]
+    fn nothing_opaque_measures_no_inset() {
+        let pixels = vec![0x40u8; 16 * 4 * 8];
+        let crop = shim::CropRect { x: 0, y: 0, width: 16, height: 8 };
+        assert_eq!(opaque_inset(&pixels, 16 * 4, crop), None);
+        // A crop that does not fit the buffer is refused, not read past.
+        let past = shim::CropRect { x: 4, y: 4, width: 16, height: 8 };
+        assert_eq!(opaque_inset(&vec![255u8; 16 * 4 * 8], 16 * 4, past), None);
+    }
+
+    #[test]
+    fn an_inset_that_would_empty_the_crop_is_not_applied() {
+        let mut crop = shim::CropRect { x: 10, y: 10, width: 20, height: 20 };
+        Inset { left: 15, top: 0, right: 5, bottom: 0 }.apply(&mut crop);
+        assert_eq!(crop, shim::CropRect { x: 10, y: 10, width: 20, height: 20 });
     }
 
     /// A window's frame: a monitor-sized buffer whose content is the rectangle

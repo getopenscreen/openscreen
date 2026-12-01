@@ -201,8 +201,6 @@
 			"target": "Target media",
 			"chooseTarget": "Choose a recording or voiceover",
 			"file": "SRT file",
-			"busy": "Transcribing",
-			"estimated": "Imported subtitle word timings are estimated. Word highlighting and word-based cuts may be approximate.",
 			"replaceWarning": "Replace the existing transcript for {{name}}? This can be undone.",
 			"stale": "The project, media or transcript changed, or transcription started. Close and reopen the import dialog.",
 			"saveFailed": "Could not save the transcript. Try again.",

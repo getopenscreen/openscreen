@@ -201,8 +201,6 @@
 			"target": "Zielmedium",
 			"chooseTarget": "Aufnahme oder Sprachaufnahme wählen",
 			"file": "SRT-Datei",
-			"busy": "Transkription läuft",
-			"estimated": "Wortzeiten importierter Untertitel sind geschätzt. Worthervorhebung und wortbasierte Schnitte können ungenau sein.",
 			"replaceWarning": "Transkript für {{name}} ersetzen? Dies kann rückgängig gemacht werden.",
 			"stale": "Projekt, Medium oder Transkript wurde geändert oder eine Transkription gestartet. Importdialog erneut öffnen.",
 			"saveFailed": "Transkript konnte nicht gespeichert werden. Erneut versuchen.",

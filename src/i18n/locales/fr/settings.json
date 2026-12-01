@@ -201,8 +201,6 @@
 			"target": "Média cible",
 			"chooseTarget": "Choisir un enregistrement ou une voix off",
 			"file": "Fichier SRT",
-			"busy": "Transcription en cours",
-			"estimated": "Les temps des mots importés sont estimés. Le surlignage et les coupes par mot peuvent être approximatifs.",
 			"replaceWarning": "Remplacer la transcription de {{name}} ? Cette action peut être annulée.",
 			"stale": "Le projet, le média ou la transcription a changé, ou une transcription a démarré. Rouvrez la fenêtre d’import.",
 			"saveFailed": "Impossible d’enregistrer la transcription. Réessayez.",

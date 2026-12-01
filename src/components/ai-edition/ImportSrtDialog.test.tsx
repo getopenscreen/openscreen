@@ -182,12 +182,12 @@ it("asks to replace and rejects transcript changes while awaiting confirmation",
 	await screen.findByRole("alert");
 	expect(mocks.save).not.toHaveBeenCalled();
 });
-it("disables a queued transcription target", () => {
+it.each(["queued", "running"] as const)("hides a %s transcription target", (status) => {
 	useTranscriptionStore.setState({
-		jobs: { a: { status: "queued", language: "auto", manual: false } },
+		jobs: { a: { status, language: "auto", manual: false } },
 	});
 	show();
-	expect(screen.getByRole("option", { name: /Recording/ })).toBeDisabled();
+	expect(screen.queryByRole("option", { name: /Recording/ })).toBeNull();
 });
 
 it("abandons a file read when the dialog unmounts", async () => {

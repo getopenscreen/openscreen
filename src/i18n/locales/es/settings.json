@@ -201,8 +201,6 @@
 			"target": "Medio de destino",
 			"chooseTarget": "Elige una grabación o voz en off",
 			"file": "Archivo SRT",
-			"busy": "Transcribiendo",
-			"estimated": "Los tiempos de palabras importadas son estimados. El resaltado y los cortes por palabras pueden ser imprecisos.",
 			"replaceWarning": "¿Reemplazar la transcripción de {{name}}? Se puede deshacer.",
 			"stale": "El proyecto, el medio o la transcripción cambió, o comenzó una transcripción. Vuelve a abrir la importación.",
 			"saveFailed": "No se pudo guardar. Inténtalo de nuevo.",

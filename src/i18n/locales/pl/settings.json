@@ -201,8 +201,6 @@
 			"target": "Materiał docelowy",
 			"chooseTarget": "Wybierz nagranie lub narrację",
 			"file": "Plik SRT",
-			"busy": "Trwa transkrypcja",
-			"estimated": "Czasy słów w importowanych napisach są szacunkowe. Podświetlanie słów i cięcia według słów mogą być niedokładne.",
 			"replaceWarning": "Zastąpić istniejącą transkrypcję dla {{name}}? Tę zmianę można cofnąć.",
 			"stale": "Projekt, materiał lub transkrypcja uległy zmianie albo rozpoczęto transkrypcję. Zamknij i ponownie otwórz okno importu.",
 			"saveFailed": "Nie udało się zapisać transkrypcji. Spróbuj ponownie.",

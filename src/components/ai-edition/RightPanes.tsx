@@ -989,9 +989,6 @@ export function TranscriptPane({
 			>
 				{srtActions}
 				{laneSwitch}
-				{transcripts.some((t) => t.importSource?.format === "srt") ? (
-					<p className={styles.hint}>{ts("transcript.srt.estimated")}</p>
-				) : null}
 				<div
 					style={{
 						display: "flex",
@@ -1044,9 +1041,6 @@ export function TranscriptPane({
 		>
 			{srtActions}
 			{laneSwitch}
-			{transcripts.some((t) => t.importSource?.format === "srt") ? (
-				<p className={styles.hint}>{ts("transcript.srt.estimated")}</p>
-			) : null}
 			{/* The gestures are invisible until tried: nothing on a plain word stream says
 			 * that double-click corrects and Backspace cuts. One muted line names them; the
 			 * ? popover above carries the long version (amber inserts, hover-bin restore). */}

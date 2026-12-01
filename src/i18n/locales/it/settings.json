@@ -201,8 +201,6 @@
 			"target": "Media di destinazione",
 			"chooseTarget": "Scegli una registrazione o voce fuori campo",
 			"file": "File SRT",
-			"busy": "Trascrizione in corso",
-			"estimated": "I tempi delle parole importate sono stimati. Evidenziazione e tagli per parola possono essere approssimativi.",
 			"replaceWarning": "Sostituire la trascrizione di {{name}}? Puoi annullare questa azione.",
 			"stale": "Il progetto, il media o la trascrizione è cambiato, oppure è iniziata una trascrizione. Riapri l’importazione.",
 			"saveFailed": "Impossibile salvare la trascrizione. Riprova.",

@@ -43,7 +43,10 @@ export function ImportSrtDialog({ onClose }: { onClose: () => void }) {
 	const document = useProjectStore((s) => s.document);
 	const jobs = useTranscriptionStore((s) => s.jobs);
 	const initialProject = useRef(document?.project.id);
-	const assets = importTargets(document);
+	// An asset being transcribed cannot take an import, so it is left out of the list.
+	const assets = importTargets(document).filter(
+		(a) => jobs[a.id]?.status !== "queued" && jobs[a.id]?.status !== "running",
+	);
 	const [assetId, setAssetId] = useState(assets.length === 1 ? assets[0].id : "");
 	const [file, setFile] = useState<File | null>(null);
 	const [pending, setPending] = useState<PendingImport | null>(null);
@@ -197,15 +200,8 @@ export function ImportSrtDialog({ onClose }: { onClose: () => void }) {
 				>
 					<option value="">{ts("transcript.srt.chooseTarget")}</option>
 					{assets.map((a) => (
-						<option
-							key={a.id}
-							value={a.id}
-							disabled={jobs[a.id]?.status === "queued" || jobs[a.id]?.status === "running"}
-						>
+						<option key={a.id} value={a.id}>
 							{a.label}
-							{jobs[a.id]?.status === "queued" || jobs[a.id]?.status === "running"
-								? ` (${ts("transcript.srt.busy")})`
-								: ""}
 						</option>
 					))}
 				</select>

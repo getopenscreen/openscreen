@@ -1,17 +1,17 @@
-import fs from "node:fs/promises";
+import fs, { type FileHandle } from "node:fs/promises";
 import {
 	ALL_FORMATS,
 	EncodedAudioPacketSource,
 	EncodedPacketSink,
 	EncodedVideoPacketSource,
 	FilePathSource,
-	FilePathTarget,
 	Input,
 	type InputAudioTrack,
 	type InputTrack,
 	type InputVideoTrack,
 	Mp4OutputFormat,
 	Output,
+	StreamTarget,
 } from "mediabunny";
 
 /**
@@ -39,15 +39,27 @@ export async function muxMicrophoneTrack(
 		formats: ALL_FORMATS,
 	});
 	let output: Output | undefined;
+	let file: FileHandle | undefined;
 	let copying: Promise<unknown> = Promise.resolve();
 	try {
 		try {
 			const micTrack = await microphone.getPrimaryAudioTrack();
 			if (!micTrack?.codec) throw new Error("The microphone recording has no audio track.");
 
+			// Our own handle rather than a FilePathTarget: mediabunny does not close that one when
+			// finalize fails, and the handle would hold the file's disk space until the app quits.
+			const handle = await fs.open(tmpPath, "w");
+			file = handle;
 			output = new Output({
 				format: new Mp4OutputFormat(),
-				target: new FilePathTarget(tmpPath),
+				target: new StreamTarget(
+					new WritableStream({
+						write: async (chunk) => {
+							await handle.write(chunk.data, 0, chunk.data.byteLength, chunk.position);
+						},
+					}),
+					{ chunked: true },
+				),
 			});
 			const copies: Array<() => Promise<void>> = [];
 			for (const track of await screen.getTracks()) {
@@ -71,6 +83,7 @@ export async function muxMicrophoneTrack(
 			await copying;
 			throw error;
 		} finally {
+			await file?.close();
 			screen.dispose();
 			microphone.dispose();
 		}

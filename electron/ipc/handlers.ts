@@ -4275,6 +4275,12 @@ export function registerIpcHandlers(
 					return { success: false, error: "The microphone needs a recording output path." };
 				}
 				const microphonePath = resolveRecordingOutputPath(payload.microphone.fileName);
+				// Lowercased: the default macOS volume ignores case.
+				const micKey = path.resolve(microphonePath).toLowerCase();
+				const screenKey = path.resolve(screenVideoPath).toLowerCase();
+				if (micKey === screenKey || micKey === `${screenKey}.mic.tmp.mp4`) {
+					return { success: false, error: "The microphone needs its own recording file." };
+				}
 				await finalizeRecordingFile(
 					recordingStreams,
 					payload.microphone.fileName,
@@ -4286,7 +4292,10 @@ export function registerIpcHandlers(
 					microphonePath,
 					Number.isFinite(payload.offsetMs) ? payload.offsetMs : 0,
 				);
-				await fs.rm(microphonePath, { force: true });
+				// The screen file already holds the microphone: a leftover file is not a failure.
+				await fs.rm(microphonePath, { force: true }).catch((error) => {
+					console.warn("Could not remove the merged microphone file:", microphonePath, error);
+				});
 				return { success: true };
 			} catch (error) {
 				// The microphone file stays on disk: the take's voice is not lost.

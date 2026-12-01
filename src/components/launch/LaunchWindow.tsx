@@ -1655,10 +1655,10 @@ function HudDetachedWindow({
 	children: ReactNode;
 }) {
 	const doc = popup.document;
+	const { locale } = useI18n();
 
 	useLayoutEffect(() => {
 		if (title) doc.title = title;
-		doc.documentElement.lang = document.documentElement.lang;
 		doc.documentElement.dir = document.documentElement.dir;
 		doc.documentElement.className = document.documentElement.className;
 		const styles = Array.from(document.querySelectorAll('link[rel="stylesheet"], style'), (node) =>
@@ -1678,7 +1678,9 @@ function HudDetachedWindow({
 	}, [doc, popup, title, onClose]);
 
 	return createPortal(
-		<div className={onClose ? "dark h-screen overflow-hidden" : "dark"}>{children}</div>,
+		<div lang={locale} className={onClose ? "dark h-screen overflow-hidden" : "dark"}>
+			{children}
+		</div>,
 		doc.body,
 	);
 }

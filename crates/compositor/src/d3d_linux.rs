@@ -243,7 +243,7 @@ impl Gpu {
         // `OPENSCREEN_EXPORT_ENCODER` cote pipeline).
         if let Some(want) = forced_backend() {
             return create_backend(want).with_context(|| {
-                format!("{FORCE_VAR}={} inutilisable sur cet hote", want.as_str())
+                format!("{FORCE_VAR}={} unusable on this host", want.as_str())
             });
         }
         let hw_err = match create_backend(Backend::Hardware) {

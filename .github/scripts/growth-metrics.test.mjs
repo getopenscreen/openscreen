@@ -4,6 +4,7 @@ import {
 	classifyAsset,
 	delta,
 	historyDownloadEvents,
+	historyStarDays,
 	starDays,
 	storeDaysToSend,
 	storeDayUuid,
@@ -96,28 +97,25 @@ describe("storeDaysToSend", () => {
 
 describe("starDays", () => {
 	const now = new Date("2026-03-18T06:00:00Z");
-	const starredAt = [
-		"2026-03-14T10:20:00Z",
-		"2026-03-14T23:59:00Z",
-		"2026-03-16T08:00:00Z",
-		"2026-03-18T01:00:00Z",
-	];
+	// Every star given after 2026-03-14, oldest first, with 100 stars in all today.
+	const recent = ["2026-03-14T23:59:00Z", "2026-03-16T08:00:00Z", "2026-03-18T01:00:00Z"];
 
-	it("gives every complete day since the first star, empty days included", () => {
-		expect(starDays(starredAt, null, now)).toEqual([
-			{ day: "2026-03-14", gained: 2, total: 2 },
-			{ day: "2026-03-15", gained: 0, total: 2 },
-			{ day: "2026-03-16", gained: 1, total: 3 },
-			{ day: "2026-03-17", gained: 0, total: 3 },
+	it("gives every complete day after the last one sent, empty days included", () => {
+		expect(starDays(recent, "2026-03-14", now, 100)).toEqual([
+			{ day: "2026-03-15", gained: 0, total: 98 },
+			{ day: "2026-03-16", gained: 1, total: 99 },
+			{ day: "2026-03-17", gained: 0, total: 99 },
 		]);
+		expect(starDays(recent, "2026-03-17", now, 100)).toEqual([]);
 	});
+});
 
-	it("starts after the last day already sent, with the running total", () => {
-		expect(starDays(starredAt, "2026-03-15", now)).toEqual([
-			{ day: "2026-03-16", gained: 1, total: 3 },
-			{ day: "2026-03-17", gained: 0, total: 3 },
+describe("historyStarDays", () => {
+	it("adds the running total", () => {
+		expect(historyStarDays({ "2026-06-18": 3, "2026-06-17": 2 })).toEqual([
+			{ day: "2026-06-17", gained: 2, total: 2 },
+			{ day: "2026-06-18", gained: 3, total: 5 },
 		]);
-		expect(starDays(starredAt, "2026-03-17", now)).toEqual([]);
 	});
 });
 

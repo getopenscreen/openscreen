@@ -7,8 +7,8 @@
 // missing, as on the first run, the totals still go out and the deltas are left out.
 //
 // Stars are sent twice: the current total each run, and the stars gained per UTC day,
-// read from each stargazer's `starred_at`. The daily series goes back to the repository's
-// creation; it counts the people starring today, so a star later removed is not in it.
+// read from each stargazer's `starred_at`. The daily series goes back to the first star;
+// it counts the people starring today, so a star later removed is not in it.
 //
 // Microsoft Store acquisitions and installs come per day from the Store analytics API,
 // which lags by a few days. Each run sends the settled days it has not sent yet,
@@ -16,9 +16,9 @@
 // credentials are set.
 //
 // History: the first run that does not find a series marked as sent in the snapshot sends
-// its whole past (Store days since the listing went live, stars since the repository was
-// created, and the download totals read by hand before this workflow existed, kept in
-// growth-metrics-history.json). Every past event has a UUID fixed by what it counts, so a
+// its whole past: Store days since the listing went live, and from
+// growth-metrics-history.json the stars per day up to 2026-12-01 and the download totals
+// read by hand before this workflow existed. Later runs read only the newest stargazers. Every past event has a UUID fixed by what it counts, so a
 // day sent twice is deduplicated by PostHog instead of counted twice.
 //
 // Nothing here identifies anyone: these are aggregate counters, sent under one fixed
@@ -140,28 +140,35 @@ export function storeDaysToSend(rows, sentDays, now, field = "acquisitionQuantit
 		.map(([day, count]) => ({ day, count }));
 }
 
-/**
- * Stars gained per UTC day, from the stargazers' `starred_at`, for the complete days after
- * `afterDay` (exclusive, null for all) and before today. Days without a star are included,
- * so a chart shows them as zero, and each day carries the running total at its end.
- */
-export function starDays(starredAt, afterDay, now) {
-	const today = dayString(now);
-	const perDay = new Map();
-	for (const at of starredAt) {
-		const day = String(at).slice(0, 10);
-		perDay.set(day, (perDay.get(day) ?? 0) + 1);
-	}
-	const days = [...perDay.keys()].sort();
-	if (days.length === 0) return [];
-	const result = [];
+/** The stars-per-day history kept in growth-metrics-history.json, with running totals. */
+export function historyStarDays(perDay) {
 	let total = 0;
-	for (let d = new Date(`${days[0]}T00:00:00Z`); dayString(d) < today; ) {
+	return Object.keys(perDay)
+		.sort()
+		.map((day) => {
+			total += perDay[day];
+			return { day, gained: perDay[day], total };
+		});
+}
+
+/**
+ * Stars gained per UTC day, for the complete days after `afterDay` and before today.
+ * `starredAt` must hold every star given after `afterDay`; the total at the end of a day
+ * is the current count minus the stars given since. Days without a star are included,
+ * so a chart shows them as zero.
+ */
+export function starDays(starredAt, afterDay, now, currentTotal) {
+	const today = dayString(now);
+	const days = starredAt.map((at) => String(at).slice(0, 10));
+	const result = [];
+	let d = new Date(new Date(`${afterDay}T00:00:00Z`).getTime() + 86_400_000);
+	for (; dayString(d) < today; d = new Date(d.getTime() + 86_400_000)) {
 		const day = dayString(d);
-		const gained = perDay.get(day) ?? 0;
-		total += gained;
-		if (afterDay == null || day > afterDay) result.push({ day, gained, total });
-		d = new Date(d.getTime() + 86_400_000);
+		result.push({
+			day,
+			gained: days.filter((x) => x === day).length,
+			total: currentTotal - days.filter((x) => x > day).length,
+		});
 	}
 	return result;
 }
@@ -314,39 +321,34 @@ async function fetchAllReleases(repo, token) {
 }
 
 /**
- * When each current stargazer starred the repository. Through GraphQL: the REST list
- * answers 403 to the workflow's read-only token.
+ * When the most recent stargazers starred the repository, back to the first page that
+ * starts on or before `afterDay`. The list is oldest first, so this reads its last pages.
+ * Without a token: the list answers 403 to the workflow's token, and only a few pages
+ * are read each day.
  */
-async function fetchStarredAt(repo, token) {
-	const [owner, name] = repo.split("/");
-	const query = `query($owner: String!, $name: String!, $after: String) {
-		repository(owner: $owner, name: $name) {
-			stargazers(first: 100, after: $after) {
-				edges { starredAt }
-				pageInfo { hasNextPage endCursor }
-			}
-		}
-	}`;
-	const all = [];
-	let after = null;
-	for (;;) {
-		const res = await fetch("https://api.github.com/graphql", {
-			method: "POST",
-			headers: {
-				"content-type": "application/json",
-				"user-agent": "openscreen-growth-metrics",
-				authorization: `Bearer ${token}`,
+async function fetchRecentStarredAt(repo, afterDay) {
+	const page = async (n) => {
+		const res = await fetch(
+			`https://api.github.com/repos/${repo}/stargazers?per_page=100&page=${n}`,
+			{
+				headers: {
+					accept: "application/vnd.github.star+json",
+					"user-agent": "openscreen-growth-metrics",
+				},
 			},
-			body: JSON.stringify({ query, variables: { owner, name, after } }),
-		});
-		if (!res.ok) throw new Error(`GitHub GraphQL answered ${res.status}`);
-		const body = await res.json();
-		if (body.errors) throw new Error(`GitHub GraphQL: ${JSON.stringify(body.errors)}`);
-		const page = body.data.repository.stargazers;
-		all.push(...page.edges.map((e) => e.starredAt));
-		if (!page.pageInfo.hasNextPage) return all;
-		after = page.pageInfo.endCursor;
+		);
+		if (!res.ok) throw new Error(`GitHub stargazers page ${n} answered ${res.status}`);
+		return { link: res.headers.get("link") ?? "", stars: await res.json() };
+	};
+	const first = await page(1);
+	const last = Number(first.link.match(/[?&]page=(\d+)>; rel="last"/)?.[1] ?? 1);
+	const all = [];
+	for (let n = last; n >= 1; n--) {
+		const { stars } = n === 1 ? first : await page(n);
+		all.unshift(...stars.map((s) => s.starred_at));
+		if (stars.length && String(stars[0].starred_at).slice(0, 10) <= afterDay) break;
 	}
+	return all;
 }
 
 async function storeToken({ tenantId, clientId, clientSecret }) {
@@ -371,7 +373,13 @@ async function fetchStoreRows({ accessToken, path, productId, start, end }) {
 		"&aggregationLevel=day&top=10000";
 	const rows = [];
 	while (url) {
-		const res = await fetch(url, { headers: { authorization: `Bearer ${accessToken}` } });
+		let res;
+		for (let attempt = 1; ; attempt++) {
+			res = await fetch(url, { headers: { authorization: `Bearer ${accessToken}` } });
+			if (res.status !== 429 || attempt === 5) break;
+			// The Store allows few requests a minute; wait and try the same page again.
+			await new Promise((r) => setTimeout(r, attempt * 5000));
+		}
 		if (!res.ok) throw new Error(`Store ${path} answered ${res.status}: ${await res.text()}`);
 		const body = await res.json();
 		rows.push(...(body.Value ?? []));
@@ -419,16 +427,22 @@ async function main() {
 		github(`/repos/${repo}`, token),
 	]);
 	const downloads = summarizeReleases(releases);
+	const history = await readJson(HISTORY_FILE);
+	const downloadHistory = previous?.downloadHistorySent ? null : history.downloads;
+
 	let starHistory = [];
+	let starsThrough = previous?.starsDailyThrough;
+	if (!starsThrough) {
+		starHistory = historyStarDays(history.starsPerDay);
+		starsThrough = starHistory.at(-1).day;
+	}
 	try {
-		const starredAt = await fetchStarredAt(repo, token);
-		starHistory = starDays(starredAt, previous?.starsDailyThrough ?? null, now);
+		const recent = await fetchRecentStarredAt(repo, starsThrough);
+		starHistory.push(...starDays(recent, starsThrough, now, repoInfo.stargazers_count));
 	} catch (err) {
 		// The rest still goes out; the missing days are sent by the next run that can read them.
-		console.log(`::warning::Stars per day skipped: ${err.message}`);
+		console.log(`::warning::Recent stars per day skipped: ${err.message}`);
 	}
-
-	const downloadHistory = previous?.downloadHistorySent ? null : await readJson(HISTORY_FILE);
 
 	const store = {};
 	let storeHistoryDone = false;
@@ -493,7 +507,7 @@ async function main() {
 	console.log(`Events: ${JSON.stringify(counts)}`);
 	for (const e of events) {
 		const p = e.properties;
-		if (p.backfill || e.event === "github_stars_daily") continue;
+		if (p.backfill || p.day) continue;
 		console.log(
 			`${e.event} ${p.os ?? ""} ${p.file_type ?? p.day ?? ""} total=${p.total ?? "-"} delta=${p.delta ?? "-"}`,
 		);

@@ -125,6 +125,7 @@ export class LinuxNativeCaptureSession {
 	private readonly cursor: PipeWireCursorAccumulator;
 	private readonly lines = new NdjsonLineReader();
 	private process: ChildProcessByStdio<Writable, Readable, Readable> | null = null;
+	private attempt = 0;
 
 	private readyResolve: (() => void) | null = null;
 	private readyReject: ((error: Error) => void) | null = null;
@@ -157,6 +158,7 @@ export class LinuxNativeCaptureSession {
 	private stoppedReject: ((error: Error) => void) | null = null;
 
 	private sourceKind: LinuxCaptureSourceKind | undefined;
+	private attemptedCursorMode: LinuxCaptureConfig["cursorMode"] | undefined;
 	private negotiatedCursorMode: LinuxCaptureConfig["cursorMode"] | undefined;
 	private reportedCursorSupport: LinuxCursorSupport | undefined;
 	private videoEncoder: string | undefined;
@@ -179,7 +181,7 @@ export class LinuxNativeCaptureSession {
 	 * the portal picker is raised. Call [`waitUntilCapturing`] to wait for the
 	 * user to answer it.
 	 */
-	async start(): Promise<void> {
+	async start(shouldRetry: () => boolean = () => true): Promise<void> {
 		const helperPath = findLinuxCaptureHelperPath();
 		if (!helperPath) {
 			throw new Error(
@@ -187,6 +189,33 @@ export class LinuxNativeCaptureSession {
 			);
 		}
 
+		try {
+			await this.startAttempt(helperPath, this.config.cursorMode);
+		} catch (error) {
+			// Pre-fallback helpers reject METADATA before opening the picker.
+			// Retry once, with the same recording settings and no preference change.
+			if (
+				this.config.cursorMode !== "metadata" ||
+				(error as { code?: unknown } | null)?.code !== "cursor-metadata-unsupported" ||
+				!shouldRetry()
+			) {
+				throw error;
+			}
+			await this.startAttempt(helperPath, "embedded");
+		}
+	}
+
+	private async startAttempt(
+		helperPath: string,
+		cursorMode: LinuxCaptureConfig["cursorMode"],
+	): Promise<void> {
+		// The child can exit before stdout is drained. Keep reading the current
+		// attempt after exit, but never let an earlier attempt touch the retry.
+		const attempt = ++this.attempt;
+		this.attemptedCursorMode = cursorMode;
+		this.lastError = null;
+		this.exitReason = null;
+		this.sourceSelectionError = null;
 		this.cursor.reset(Date.now());
 		this.lines.reset();
 		this.cursorRecordingStartMs = 0;
@@ -197,7 +226,7 @@ export class LinuxNativeCaptureSession {
 		const request = {
 			outputPath: this.config.outputPath,
 			...(this.config.source ? { source: this.config.source } : {}),
-			cursorMode: this.config.cursorMode,
+			cursorMode,
 			video: {
 				fps: this.config.fps,
 				...(this.config.bitrate ? { bitrate: this.config.bitrate } : {}),
@@ -212,9 +241,12 @@ export class LinuxNativeCaptureSession {
 		this.process = child;
 
 		child.stdout.setEncoding("utf8");
-		child.stdout.on("data", (chunk: string) => this.handleStdout(chunk));
+		child.stdout.on("data", (chunk: string) => {
+			if (this.attempt === attempt) this.handleStdout(chunk);
+		});
 		child.stderr.setEncoding("utf8");
 		child.stderr.on("data", (chunk: string) => {
+			if (this.attempt !== attempt) return;
 			this.appendHelperOutput(chunk);
 			const message = chunk.trim();
 			if (message) {
@@ -222,6 +254,7 @@ export class LinuxNativeCaptureSession {
 			}
 		});
 		child.once("exit", (code, signal) => {
+			if (this.attempt !== attempt) return;
 			this.process = null;
 			const reason =
 				this.lastError ??
@@ -254,6 +287,7 @@ export class LinuxNativeCaptureSession {
 			}
 		});
 		child.once("error", (error) => {
+			if (this.attempt !== attempt) return;
 			this.process = null;
 			this.rejectReady(error);
 		});
@@ -443,7 +477,7 @@ export class LinuxNativeCaptureSession {
 	 * to be drawn by the editor even though the system cursor was asked for.
 	 */
 	get cursorMode(): LinuxCaptureConfig["cursorMode"] {
-		return this.negotiatedCursorMode ?? this.config.cursorMode;
+		return this.negotiatedCursorMode ?? this.attemptedCursorMode ?? this.config.cursorMode;
 	}
 
 	get cursorSupport(): LinuxCursorSupport | undefined {

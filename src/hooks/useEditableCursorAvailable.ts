@@ -1,25 +1,23 @@
 import { useEffect, useState } from "react";
-import { offersEditableCursor } from "@/lib/editableCursorAvailability";
+import {
+	type EditableCursorAvailability,
+	editableCursorAvailability,
+} from "@/lib/editableCursorAvailability";
 import { getPlatform } from "@/utils/platformUtils";
 
-/**
- * Whether the editable cursor is worth offering here (see `offersEditableCursor`).
- *
- * `false` until the answer arrives, so the row waits for the native helper's answer and a failed
- * one keeps it hidden: showing a control that does nothing is the worse mistake.
- */
-export function useEditableCursorAvailable(): boolean {
-	const [available, setAvailable] = useState(false);
+/** Hide the row until the native helper answers. */
+export function useEditableCursorAvailability(): EditableCursorAvailability {
+	const [availability, setAvailability] = useState<EditableCursorAvailability>("hidden");
 
 	useEffect(() => {
 		let cancelled = false;
-		void offersEditableCursor(getPlatform(), window.electronAPI).then((offered) => {
-			if (!cancelled) setAvailable(offered);
+		void editableCursorAvailability(getPlatform(), window.electronAPI).then((result) => {
+			if (!cancelled) setAvailability(result);
 		});
 		return () => {
 			cancelled = true;
 		};
 	}, []);
 
-	return available;
+	return availability;
 }

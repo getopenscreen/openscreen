@@ -144,7 +144,9 @@ import { scoreDeviceNameMatch } from "../recording/deviceNameMatching";
 import { recordingStorageProblem } from "../recording/diskSpaceCheck";
 import {
 	linuxCaptureBackend,
+	linuxEditableCursorSupported,
 	linuxPortalOwnsSources,
+	linuxRecordingCursorMode,
 	resetLinuxCaptureBackendProbe,
 	resolveX11CaptureSource,
 } from "../recording/linuxCaptureBackend";
@@ -2765,6 +2767,7 @@ export function registerIpcHandlers(
 					available: true,
 					helperPath,
 					backend: await linuxCaptureBackend(helperPath, process.env),
+					editableCursorSupported: await linuxEditableCursorSupported(helperPath, process.env),
 				}
 			: { success: true, available: false, reason: "missing-helper" };
 	});
@@ -2806,10 +2809,16 @@ export function registerIpcHandlers(
 						? request.recordingId
 						: Date.now();
 				const outputPath = path.join(RECORDINGS_DIR, `${RECORDING_FILE_PREFIX}${recordingId}.mp4`);
-				const cursorCaptureMode =
-					normalizeCursorCaptureMode(request?.cursor?.mode) ?? "editable-overlay";
+				const cursorCaptureMode = await linuxRecordingCursorMode(
+					helperPath,
+					process.env,
+					normalizeCursorCaptureMode(request?.cursor?.mode),
+				);
 
 				await fs.mkdir(RECORDINGS_DIR, { recursive: true });
+				if (preparingLinuxCaptureToken !== token) {
+					return { success: false, reason: "cancelled" };
+				}
 
 				const session = new LinuxNativeCaptureSession({
 					outputPath,
@@ -2846,7 +2855,11 @@ export function registerIpcHandlers(
 				preparingLinuxCaptureToken = null;
 
 				cameraPreview.setCaptureAllowed(session.grantedSourceKind === "window");
-				preparedLinuxCapture = { session, outputPath, request };
+				preparedLinuxCapture = {
+					session,
+					outputPath,
+					request: { ...request, cursor: { mode: cursorCaptureMode } },
+				};
 				return {
 					success: true,
 					recordingId,
@@ -2892,7 +2905,8 @@ export function registerIpcHandlers(
 				if (linuxNativeCaptureSession) {
 					return { success: false, error: "Native Linux capture is already running." };
 				}
-				if (!findLinuxCaptureHelperPath()) {
+				const helperPath = findLinuxCaptureHelperPath();
+				if (!helperPath) {
 					return { success: false, error: "Native Linux capture helper is not available." };
 				}
 
@@ -2901,8 +2915,11 @@ export function registerIpcHandlers(
 						? request.recordingId
 						: Date.now();
 				outputPath = path.join(RECORDINGS_DIR, `${RECORDING_FILE_PREFIX}${recordingId}.mp4`);
-				const cursorCaptureMode =
-					normalizeCursorCaptureMode(request?.cursor?.mode) ?? "editable-overlay";
+				const cursorCaptureMode = await linuxRecordingCursorMode(
+					helperPath,
+					process.env,
+					normalizeCursorCaptureMode(request?.cursor?.mode),
+				);
 
 				await fs.mkdir(RECORDINGS_DIR, { recursive: true });
 
@@ -2911,7 +2928,10 @@ export function registerIpcHandlers(
 				// working: a path that never prepared still gets a full start
 				// below, just with the picker after its countdown instead of
 				// before. Nothing has to know which path it is on.
-				const prepared = takePreparedLinuxSession(outputPath, request);
+				const prepared = takePreparedLinuxSession(outputPath, {
+					...request,
+					cursor: { mode: cursorCaptureMode },
+				});
 				const session =
 					prepared ??
 					new LinuxNativeCaptureSession({
@@ -2967,10 +2987,10 @@ export function registerIpcHandlers(
 						hudWindow.webContents.send("stop-recording-from-tray");
 					}
 				};
-				// The portal may lack EMBEDDED and get METADATA instead (#1357): the
-				// pointer is then not in the pixels, so the editor has to draw it.
+				// Store what the helper actually negotiated so the editor doesn't draw
+				// another cursor over an embedded one (or omit one on portals like #1357).
 				linuxNativeCaptureCursorMode =
-					session.cursorMode === "metadata" ? "editable-overlay" : cursorCaptureMode;
+					session.cursorMode === "metadata" ? "editable-overlay" : "system";
 
 				// The portal's answer, not an in-app selection — on Wayland there
 				// is none to have. This used to read `selectedSource || { name:

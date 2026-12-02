@@ -62,7 +62,8 @@
 	"cursor": {
 		"name": "Bewerkbare cursor",
 		"editableTip": "Bewerkbare cursor: apart opgenomen, zodat je hem in de editor kunt aanpassen en automatisch kunt inzoomen",
-		"systemTip": "Systeemcursor: je echte cursor, opgenomen in de video. Geen aanpassingen, geen automatische zoom."
+		"systemTip": "Systeemcursor: je echte cursor, opgenomen in de video. Geen aanpassingen, geen automatische zoom.",
+		"unsupportedTip": "Je systeem ondersteunt geen bewerkbare cursor. De systeemcursor wordt in de video opgenomen."
 	},
 	"sourceSelector": {
 		"loading": "Schermen en vensters laden…",

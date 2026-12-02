@@ -1,0 +1,88 @@
+=====================================================================
+ OPENSCREEN - HUONG DAN CAI DAT & CAU HINH OCR TIENG VIET
+=====================================================================
+
+Phim chup man hinh (Text actions) cua OpenScreen hoat dong voi nhieu
+engine OCR. De doc tieng Viet chinh xac nhat, hay lam theo huong dan
+duoi day. Moi buoc deu co the lam doc lap, khong buoc nao bat buoc.
+
+---------------------------------------------------------------------
+ 1. KIEM TRA NHANH (KHONG CAN QUYEN ADMIN)
+---------------------------------------------------------------------
+Mo Start Menu -> chon shortcut "OpenScreen - Cai OCR tieng Viet".
+Script se tu kiem tra va tu yeu cau quyen admin neu can.
+
+Hoac kiem tra thu cong:
+
+  - Thu muc OCR cua Windows: C:\Windows\OCR
+    - Co thu muc "vi-vn"  => OCR tieng Viet DA SAN SANG.
+    - Chi co "en-us"      => chua co, lam Buoc 2.
+
+---------------------------------------------------------------------
+ 2. CAI OCR TIENG VIET CHO WINDOWS (CAN QUYEN ADMIN, 1 LAN)
+---------------------------------------------------------------------
+Cach A - bang lenh (nhanh nhat):
+  1. Nhan Start, go "powershell", chot phai chuot -> Run as administrator
+  2. Dan lenh sau va nhan Enter:
+
+     Add-WindowsCapability -Online -Name "Language.OCR~~~vi-VN~0.0.1.0"
+
+     (Tai khoang 20-60 MB tu Windows Update, xong ngay khong can
+      khoi dong lai. Neu bao loi, chay them:
+
+     Add-WindowsCapability -Online -Name "Language.Basic~~~vi-VN~0.0.1.0" )
+
+Cach B - bang Settings (khong can mo PowerShell):
+  1. Settings -> Time & language -> Language & region
+  2. Neu chua co tieng Viet: nhan "Add a language" -> chon Vietnamese
+  3. Bam hang "Vietnamese" -> "Language options"
+  4. Trong phan Language features, nhan Download cho:
+     - Basic typing
+     - OCR (neu hien)
+  5. Dang xuat / Dang nhap lai de Windows nhan ngon ngu moi.
+
+---------------------------------------------------------------------
+ 3. THEM TIENG VIET VAO DANH SACH NGON NGU (KHONG CAN ADMIN)
+---------------------------------------------------------------------
+OpenScreen tu dung OCR ngon ngu ma ban dang su dung. De nhan tieng
+Viet, dam bao "vi" co trong danh sach ngon ngu:
+
+  Settings -> Time & language -> Language & region
+  -> Preferred languages phai co "Vietnamese"
+
+Hoac bang PowerShell (binh thuong, khong can admin):
+
+  $list = Get-WinUserLanguageList
+  if ($list.LanguageTag -notcontains 'vi-VN') {
+    $list.Add('vi-VN'); Set-WinUserLanguageList $list -Force
+  }
+
+---------------------------------------------------------------------
+ 4. KIEM TRA SAU KHI CAI
+---------------------------------------------------------------------
+Mo PowerShell (binh thuong) va dan:
+
+  powershell -Command "[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime] | Out-Null; ([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | % { $_.LanguageTag }) -join ', '"
+
+Ket qua chua "vi-VN" la thanh cong. Neu chua thay, DANG XUAT/DANG
+NHAP LAI mot lan (danh sach OCR cua Windows refresh theo phien).
+
+Luu y: sau khi cai moi, lan OCR dau tien co the cham hon vai giay.
+
+---------------------------------------------------------------------
+ 5. ENGINE OCR CUA OPENSCREEN HOAT DONG THEU THU TU NAO?
+---------------------------------------------------------------------
+OpenScreen tu chay chuoi cac engine, khong can cau hinh:
+
+  1. Tesseract (vie+eng)  - di kem app
+  2. ONNX (PP-OCR tieng Viet) - di kem app
+  3. PaddleOCR service    - di kem app (Windows)
+  4. Windows.Media.Ocr    - dung thu vien he thong, CAN Buoc 2 de
+                            doc dung tieng Viet
+
+Nghia la: khong lam Buoc 2 thi van chup - copy duoc tieng Viet binh
+thuong (engine 1-3), chi rieng engine he thong chua toi uu.
+
+Chi tiet ky thuat: docs/ocr-architecture.md trong kho nguon
+https://gittea.softs.business/sso-admin/openscreen
+=====================================================================

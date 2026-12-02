@@ -24,7 +24,7 @@ const DISTINCT_ID = "openscreen-growth-metrics";
 /** Days before a Store day is sent: Microsoft adjusts acquisitions for up to ten days. */
 export const STORE_SETTLE_DAYS = 10;
 /** How far back each run asks the Store, so a few missed runs still catch up. */
-const STORE_LOOKBACK_DAYS = 24;
+const STORE_LOOKBACK_DAYS = 60;
 
 /**
  * What a release asset is, or null for files nobody downloads to install
@@ -151,7 +151,8 @@ export function buildEvents({ downloads, stars, storeDays, storeProductId, previ
 	}
 
 	const sentDays = [...(previous?.storeSentDays ?? []), ...storeDays.map((s) => s.day)];
-	const keepFrom = dayString(new Date(now.getTime() - 60 * 86_400_000));
+	// Kept longer than the Store lookback, so a day never drops out while it can still come back.
+	const keepFrom = dayString(new Date(now.getTime() - 90 * 86_400_000));
 	const snapshot = {
 		at: timestamp,
 		downloads: Object.fromEntries(Object.entries(downloads).map(([k, d]) => [k, d.total])),
@@ -228,6 +229,12 @@ async function main() {
 	const token = env.GITHUB_TOKEN;
 	const statePath = env.GROWTH_METRICS_STATE || "growth-metrics-state.json";
 	const dryRun = env.DRY_RUN === "true";
+	// "github" (downloads and stars), "store", or both by default. The Store part runs as
+	// its own weekly job because its credentials sit behind the release environment's
+	// approval, and each part keeps its own snapshot.
+	const parts = (env.GROWTH_METRICS_PARTS || "github,store").split(",").map((p) => p.trim());
+	const withGithub = parts.includes("github");
+	const storeOnly = parts.includes("store") && !withGithub;
 	const now = new Date();
 
 	const previous = await readSnapshot(statePath);
@@ -235,11 +242,16 @@ async function main() {
 		previous ? `Previous snapshot from ${previous.at}` : "No previous snapshot: totals only.",
 	);
 
-	const [releases, repoInfo] = await Promise.all([
-		fetchAllReleases(repo, token),
-		github(`/repos/${repo}`, token),
-	]);
-	const downloads = summarizeReleases(releases);
+	let downloads = {};
+	let stars;
+	if (withGithub) {
+		const [releases, repoInfo] = await Promise.all([
+			fetchAllReleases(repo, token),
+			github(`/repos/${repo}`, token),
+		]);
+		downloads = summarizeReleases(releases);
+		stars = repoInfo.stargazers_count;
+	}
 
 	let storeDays = [];
 	const store = {
@@ -248,21 +260,27 @@ async function main() {
 		clientSecret: env.AZURE_AD_APPLICATION_SECRET,
 		productId: env.MSSTORE_PRODUCT_ID,
 	};
-	if (Object.values(store).every(Boolean)) {
+	if (!parts.includes("store")) {
+		// Not this job's part.
+	} else if (Object.values(store).every(Boolean)) {
 		try {
 			const rows = await fetchStoreRows({ ...store, now });
 			storeDays = storeDaysToSend(rows, previous?.storeSentDays ?? [], now);
 		} catch (err) {
+			// A Store-only job has nothing else to do: fail so someone sees it.
+			if (storeOnly) throw err;
 			// The GitHub numbers still go out; the Store days are retried next run.
 			console.log(`::warning::Store acquisitions skipped: ${err.message}`);
 		}
+	} else if (storeOnly) {
+		throw new Error("Store credentials or MSSTORE_PRODUCT_ID not set.");
 	} else {
 		console.log("Store credentials or MSSTORE_PRODUCT_ID not set: Store acquisitions skipped.");
 	}
 
 	const { events, snapshot } = buildEvents({
 		downloads,
-		stars: repoInfo.stargazers_count,
+		stars,
 		storeDays,
 		storeProductId: store.productId,
 		previous,
@@ -277,6 +295,8 @@ async function main() {
 
 	if (dryRun) {
 		console.log(`Dry run: ${events.length} events not sent.`);
+	} else if (events.length === 0) {
+		console.log("Nothing new to send.");
 	} else {
 		const res = await fetch(POSTHOG_BATCH_URL, {
 			method: "POST",

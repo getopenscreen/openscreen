@@ -115,7 +115,7 @@ describe("buildEvents", () => {
 			at: "2026-12-09T06:00:00Z",
 			downloads: { "windows:exe": 400 },
 			stars: 8490,
-			storeSentDays: ["2026-10-01", "2026-12-05"],
+			storeSentDays: ["2026-09-01", "2026-12-05"],
 		};
 		const { events, snapshot } = buildEvents({
 			downloads,
@@ -133,7 +133,7 @@ describe("buildEvents", () => {
 			uuid: storeDayUuid("9MXQ1HQJL5G5", "2026-12-06"),
 			properties: { delta: 234 },
 		});
-		// Days older than sixty days drop out of the snapshot.
+		// Days older than ninety days drop out of the snapshot.
 		expect(snapshot.storeSentDays).toEqual(["2026-12-05", "2026-12-06"]);
 	});
 });

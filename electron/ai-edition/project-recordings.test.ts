@@ -71,6 +71,53 @@ describe("project recordings", () => {
 		expect(keptFor).toEqual([]);
 	});
 
+	it("includes earlier voice derivatives on project deletion and preserves derivatives used by other projects", async () => {
+		const input = await touch(path.join(elsewhere, "imported.mp4"));
+		const id = await projectWith("Mine", input);
+		const rootDir = path.join(recordingsDir, "voice-treatment");
+		const oldTake = path.join(rootDir, "take-Old123");
+		const sharedTake = path.join(rootDir, "take-New123");
+		await fs.mkdir(oldTake, { recursive: true });
+		await fs.mkdir(sharedTake, { recursive: true });
+		const oldDerivative = await touch(path.join(oldTake, "treated.mp4"));
+		const sharedDerivative = await touch(path.join(sharedTake, "treated.mp4"));
+		for (const take of [oldTake, sharedTake]) {
+			await touch(path.join(take, "voice-project.json"), JSON.stringify({ projectId: id }));
+		}
+		const report = await documents.readAllProjectsReport();
+		const target = report.documents[0];
+		const copied = {
+			...target,
+			project: { ...target.project, id: "other", title: "Copied" },
+			assets: target.assets.map((asset) => ({
+				...asset,
+				voiceTreatment: { mode: "fast" as const, path: sharedDerivative },
+			})),
+		};
+		const { owned, keptFor } = await findProjectRecordings(
+			id,
+			{
+				...report,
+				documents: [...report.documents, copied],
+			},
+			[recordingsDir],
+		);
+		expect(owned.flatMap((item) => item.files)).toContain(oldDerivative);
+		expect(owned.flatMap((item) => item.files)).not.toContain(sharedDerivative);
+		expect(keptFor).toEqual(["Copied"]);
+		const oldId = path.join(oldTake, "treated");
+		const opened = await listRecordings(report, [recordingsDir], target);
+		expect(opened.takes.find((take) => take.id === oldId)?.inOpenProject).toBe(true);
+		const locked = await openProjectRecordingKeys(target, report.documents, [recordingsDir]);
+		await expect(resolveRecordingIds([oldId], [recordingsDir], locked)).rejects.toThrow(
+			"Used by the open project",
+		);
+		const kept = await listRecordings({ documents: [copied], unreadable: [] }, [recordingsDir]);
+		expect(kept.takes.find((take) => take.id === oldId)?.inOpenProject).toBe(false);
+		const removable = await resolveRecordingIds([oldId], [recordingsDir]);
+		expect(removable[0].files).toContain(oldDerivative);
+	});
+
 	it("keeps a recording another project uses, and names that project", async () => {
 		const shared = await touch(path.join(recordingsDir, "recording-1.mp4"));
 		const own = await touch(path.join(recordingsDir, "recording-2.mp4"));

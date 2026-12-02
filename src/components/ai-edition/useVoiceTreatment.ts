@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { create } from "zustand";
 import { useScopedT } from "@/contexts/I18nContext";
 import type { AxcutAsset } from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
@@ -13,6 +14,19 @@ type Action = "preview" | "apply";
 type PreviewSide = "original" | "treated";
 type Preview = Record<PreviewSide, string>;
 
+type Application = {
+	id: string;
+	assetId: string;
+	projectId: string | null;
+	phase: "apply" | "save";
+	progress: VoiceTreatmentProgress;
+};
+
+const useVoiceApplication = create<{
+	active: Application | null;
+	error: { assetId: string; projectId: string | null; message: string } | null;
+}>(() => ({ active: null, error: null }));
+
 export function useVoiceTreatment(
 	asset: AxcutAsset,
 	commit: CommitVoiceTreatment,
@@ -25,9 +39,21 @@ export function useVoiceTreatment(
 	const [noiseChoice, setNoiseChoice] = useState<"fast" | "quality" | null>(null);
 	const [confirmed, setConfirmed] = useState(false);
 	const [confirmation, setConfirmation] = useState<Action | null>(null);
-	const [working, setWorking] = useState<Action | "save" | null>(null);
-	const [progress, setProgress] = useState<VoiceTreatmentProgress | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const [localWorking, setWorking] = useState<"preview" | "save" | null>(null);
+	const [localProgress, setProgress] = useState<VoiceTreatmentProgress | null>(null);
+	const [localError, setError] = useState<string | null>(null);
+	const projectId = useProjectStore.getState().projectId;
+	const application = useVoiceApplication((state) => state.active);
+	const applicationError = useVoiceApplication((state) => state.error);
+	const ownApplication =
+		application?.assetId === asset.id && application.projectId === projectId ? application : null;
+	const working = localWorking ?? ownApplication?.phase ?? null;
+	const progress = localProgress ?? ownApplication?.progress ?? null;
+	const error =
+		localError ??
+		(applicationError?.assetId === asset.id && applicationError.projectId === projectId
+			? applicationError.message
+			: null);
 	const scope = useMemo(() => ({ timelineKey, id: crypto.randomUUID() }), [timelineKey]);
 	const previewScope = scope.id;
 	const [cache, setCache] = useState<{
@@ -37,6 +63,7 @@ export function useVoiceTreatment(
 	const job = useRef<{ id: string; previewScope?: string } | null>(null);
 	const api = window.electronAPI;
 	const video = asset.kind === "video";
+	const includesSystemAudio = video && asset.hasSystemAudio === true;
 	const appliedMode = asset.voiceTreatment?.mode;
 	const enabled = panelOpen ?? Boolean(appliedMode);
 	const defaultNoiseMode = modes?.includes("quality") ? "quality" : "fast";
@@ -88,63 +115,113 @@ export function useVoiceTreatment(
 		void api?.discardVoicePreview?.(previewScope);
 	}
 
-	function failure(result: Extract<VoiceTreatmentResult, { success: false }>) {
-		if (result.cancelled) return;
-		setError(
-			result.code === "unavailable"
-				? t("voiceTreatment.unavailable")
-				: result.code === "busy"
-					? t("voiceTreatment.busy")
-					: result.code === "unsupported"
-						? t("voiceTreatment.unsupported")
-						: t("voiceTreatment.failed"),
-		);
+	function failureMessage(result: Extract<VoiceTreatmentResult, { success: false }>) {
+		if (result.cancelled) return null;
+		return result.code === "unavailable"
+			? t("voiceTreatment.unavailable")
+			: result.code === "busy"
+				? t("voiceTreatment.busy")
+				: result.code === "unsupported"
+					? t("voiceTreatment.unsupported")
+					: t("voiceTreatment.failed");
+	}
+
+	async function apply(selectedMode: VoiceTreatmentMode) {
+		const id = crypto.randomUUID();
+		const assetId = asset.id;
+		const state = useVoiceApplication;
+		state.setState({
+			active: { id, assetId, projectId, phase: "apply", progress: { id, phase: "preparing" } },
+			error: null,
+		});
+		const unsubscribe = api.onVoiceTreatmentProgress?.((progress) => {
+			const { active } = state.getState();
+			if (active?.id === id && progress.id === id)
+				state.setState({ active: { ...active, progress } });
+		});
+		let keepOutput = false;
+		let hasOutput = false;
+		let message: string | null = null;
+		try {
+			const result = await api.runVoiceTreatment({
+				id,
+				sourcePath: asset.originalPath,
+				mode: selectedMode,
+				preview: false,
+				projectId: projectId ?? undefined,
+				video,
+			});
+			if (!result.success) {
+				message = failureMessage(result);
+				return;
+			}
+			hasOutput = true;
+			const { active } = state.getState();
+			if (active?.id === id) state.setState({ active: { ...active, phase: "save" } });
+			keepOutput = true;
+			const saved = await commit(projectId, asset, { mode: selectedMode, path: result.path });
+			keepOutput = saved !== false;
+			if (saved === true) {
+				setChoice(null);
+				if (selectedMode !== "enhance") setNoiseChoice(selectedMode);
+			} else message = t("voiceTreatment.changed");
+		} catch {
+			message = t("voiceTreatment.failed");
+		} finally {
+			unsubscribe?.();
+			try {
+				if (hasOutput) await api.releaseVoiceTreatment?.(id, keepOutput).catch(() => undefined);
+			} finally {
+				state.setState({ active: null, error: message ? { assetId, projectId, message } : null });
+			}
+		}
 	}
 
 	async function process(action: Action, selectedMode = mode) {
-		if (job.current || working || !modes?.includes(selectedMode)) return;
-		const id = crypto.randomUUID();
-		const { projectId } = useProjectStore.getState();
-		job.current = { id, previewScope: action === "preview" ? previewScope : undefined };
+		if (
+			includesSystemAudio ||
+			job.current ||
+			working ||
+			useVoiceApplication.getState().active ||
+			!modes?.includes(selectedMode)
+		)
+			return;
 		setError(null);
-		setWorking(action);
+		useVoiceApplication.setState({ error: null });
+		if (action === "apply") {
+			await apply(selectedMode);
+			return;
+		}
+		const id = crypto.randomUUID();
+		job.current = { id, previewScope };
+		setWorking("preview");
 		setProgress({ id, phase: "preparing" });
 		try {
 			const result = await api.runVoiceTreatment({
 				id,
 				sourcePath: asset.originalPath,
 				mode: selectedMode,
-				preview: action === "preview",
+				preview: true,
 				previewScope,
 				video,
 			});
 			if (job.current?.id !== id) return;
 			if (!result.success) {
-				failure(result);
+				setError(failureMessage(result));
 				return;
 			}
-			if (action === "preview") {
-				const original = result.originalPreviewPath;
-				if (!original) {
-					setError(t("voiceTreatment.failed"));
-					return;
-				}
-				setCache((previous) => ({
-					scope: previewScope,
-					entries: {
-						...(previous?.scope === previewScope ? previous.entries : {}),
-						[selectedMode]: { original, treated: result.path },
-					},
-				}));
+			const original = result.originalPreviewPath;
+			if (!original) {
+				setError(t("voiceTreatment.failed"));
 				return;
 			}
-			setWorking("save");
-			if (!(await commit(projectId, asset, { mode: selectedMode, path: result.path }))) {
-				setError(t("voiceTreatment.changed"));
-				return;
-			}
-			setChoice(null);
-			if (selectedMode !== "enhance") setNoiseChoice(selectedMode);
+			setCache((previous) => ({
+				scope: previewScope,
+				entries: {
+					...(previous?.scope === previewScope ? previous.entries : {}),
+					[selectedMode]: { original, treated: result.path },
+				},
+			}));
 		} catch {
 			if (job.current?.id === id) setError(t("voiceTreatment.failed"));
 		} finally {
@@ -158,6 +235,7 @@ export function useVoiceTreatment(
 
 	function request(action: Action, selectedMode = mode) {
 		if (
+			includesSystemAudio ||
 			job.current ||
 			working ||
 			confirmation ||
@@ -184,14 +262,14 @@ export function useVoiceTreatment(
 
 	function cancel() {
 		setConfirmation(null);
-		if (job.current && working !== "save") {
-			void api.cancelVoiceTreatment(job.current.id);
-		}
+		const id = job.current?.id ?? (application?.phase === "apply" ? application.id : undefined);
+		if (id && working !== "save") void api.cancelVoiceTreatment(id);
 	}
 
 	async function restore(resetAudio = false) {
 		discardPreview();
 		setError(null);
+		useVoiceApplication.setState({ error: null });
 		if (appliedMode || resetAudio) {
 			setWorking("save");
 			try {
@@ -199,7 +277,7 @@ export function useVoiceTreatment(
 				const saved = resetAudio
 					? await commit(projectId, asset, undefined, true)
 					: await commit(projectId, asset);
-				if (!saved) {
+				if (saved !== true) {
 					setError(t("voiceTreatment.changed"));
 					return;
 				}
@@ -239,6 +317,9 @@ export function useVoiceTreatment(
 		enabled,
 		confirmation,
 		working,
+		includesSystemAudio,
+		busyElsewhere: Boolean(application && !ownApplication),
+		canCancelElsewhere: Boolean(application?.phase === "apply" && !ownApplication),
 		progress,
 		error,
 		preview,

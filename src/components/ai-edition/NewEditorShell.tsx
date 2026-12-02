@@ -387,10 +387,11 @@ export function NewEditorShell() {
 						item.id === asset.id ? { ...item, voiceTreatment: treatment } : item,
 					),
 				};
-				return saveDocument(
+				const saved = await saveDocument(
 					resetAudio ? applySettingsPatch(next, { audioGainDb: 0, recordingMuted: false }) : next,
 					{ history: true },
 				);
+				return saved || "uncertain";
 			}),
 		[enqueueTimelineWrite, saveDocument],
 	);

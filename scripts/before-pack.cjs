@@ -519,7 +519,12 @@ function checkWinNoRedistDependency(dir) {
 function checkWinShippedRedist(binDir) {
 	for (const entry of fs.readdirSync(binDir, { withFileTypes: true })) {
 		if (entry.isDirectory() && /^win32-/.test(entry.name)) {
-			checkWinNoRedistDependency(path.join(binDir, entry.name));
+			const archDir = path.join(binDir, entry.name);
+			checkWinNoRedistDependency(archDir);
+			for (const engine of ["dpdfnet", "sidon"]) {
+				const sidecar = path.join(archDir, "voice-treatment", engine);
+				if (fs.existsSync(sidecar)) checkWinNoRedistDependency(sidecar);
+			}
 		}
 	}
 }
@@ -1192,9 +1197,40 @@ function checkThirdPartyLicenses() {
 	}
 }
 
+function checkVoiceTreatmentPayload(platform, arch) {
+	const target = platform + "-" + arch;
+	const { targets } = require("./voice-treatment-runtimes.json");
+	const release = targets[target];
+	if (!release) return;
+	const root = path.join(ROOT, "electron", "native", "bin", target, "voice-treatment");
+	const windows = platform === "win32";
+	const files = [
+		windows
+			? "dpdfnet/sherpa-onnx-offline-denoiser.exe"
+			: "dpdfnet/bin/sherpa-onnx-offline-denoiser",
+		"dpdfnet/LICENSE-sherpa-onnx",
+		"dpdfnet/LICENSE-onnxruntime",
+		"dpdfnet/THIRD-PARTY-NOTICES-onnxruntime.txt",
+	];
+	if (release.crisp) files.push(windows ? "sidon/crispasr.exe" : "sidon/crispasr");
+	const missing = files.filter((file) => !fs.existsSync(path.join(root, file)));
+	if (missing.length) {
+		throw new Error(
+			"Voice treatment resources missing for " +
+				target +
+				": " +
+				missing.join(", ") +
+				". Run npm run fetch:voice-treatment -- " +
+				target +
+				" before packaging.",
+		);
+	}
+}
+
 exports.default = async function beforePack(context) {
 	checkThirdPartyLicenses();
 	const platform = context?.electronPlatformName ?? process.platform;
+	checkVoiceTreatmentPayload(platform, archTagFor(context));
 	if (platform === "win32") {
 		// The copy that ships is the arch-tagged one under electron/native/bin/
 		// (win.extraResources), beside its ffmpeg DLLs — not the dev copy this hook

@@ -435,6 +435,7 @@ interface Window {
 				progress: import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentProgress,
 			) => void,
 		) => () => void;
+		releaseVoiceTreatment: (id: string, adopted: boolean) => Promise<void>;
 		cancelVoiceTreatment: (id: string) => Promise<void>;
 		discardVoicePreview: (scope: string) => Promise<void>;
 		preparePreviewAudioTrack: (filePath: string) => Promise<{

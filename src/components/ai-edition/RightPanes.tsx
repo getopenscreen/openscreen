@@ -3505,8 +3505,8 @@ function VoiceTreatmentPanel({
 		/>
 	);
 	if (!voice.apiAvailable) return reset || null;
-	const ready = Boolean(voice.modes?.includes(voice.mode));
-	const blocked = Boolean(voice.working || voice.confirmation);
+	const ready = !voice.includesSystemAudio && Boolean(voice.modes?.includes(voice.mode));
+	const blocked = Boolean(voice.working || voice.confirmation || voice.busyElsewhere);
 	const noiseOnly = voice.mode !== "enhance";
 	const hasNoiseOnly = voice.modes?.includes(voice.noiseMode) ?? false;
 	const canApply = ready && voice.mode !== voice.appliedMode;
@@ -3576,10 +3576,23 @@ function VoiceTreatmentPanel({
 						</div>
 					</div>
 				)}
-				{(voice.error || voice.modes?.length === 0) && (
+				{(voice.error ||
+					voice.includesSystemAudio ||
+					voice.busyElsewhere ||
+					voice.modes?.length === 0) && (
 					<p role="alert" className={styles.voiceTreatmentError}>
-						{voice.error ?? t("voiceTreatment.unavailable")}
+						{voice.error ??
+							(voice.includesSystemAudio
+								? t("voiceTreatment.systemAudio")
+								: voice.busyElsewhere
+									? t("voiceTreatment.busy")
+									: t("voiceTreatment.unavailable"))}
 					</p>
+				)}
+				{voice.canCancelElsewhere && (
+					<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
+						{t("voiceTreatment.cancel")}
+					</button>
 				)}
 				{voice.enabled && (
 					<div className={styles.voiceTreatmentOptions}>

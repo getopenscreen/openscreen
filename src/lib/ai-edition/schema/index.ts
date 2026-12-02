@@ -184,6 +184,7 @@ export const assetSchema = z.object({
 	kind: z.enum(["video", "audio"]).default("video"),
 	label: z.string().min(1),
 	originalPath: z.string().min(1),
+	hasSystemAudio: z.boolean().optional(),
 	voiceTreatment: z
 		.object({
 			path: z.string().min(1),

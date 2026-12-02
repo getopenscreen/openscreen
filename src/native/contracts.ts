@@ -745,7 +745,13 @@ export type NativeBridgeRequest =
 	| {
 			domain: "aiEdition";
 			action: "document.addAsset";
-			payload: { projectId: string; path: string; label?: string; kind?: "video" | "audio" };
+			payload: {
+				projectId: string;
+				path: string;
+				label?: string;
+				kind?: "video" | "audio";
+				hasSystemAudio?: boolean;
+			};
 			requestId?: string;
 	  }
 	| {

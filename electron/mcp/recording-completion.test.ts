@@ -161,7 +161,10 @@ describe("the saved recording result", () => {
 		const { read, videoPath } = await savedProject();
 		await fs.writeFile(videoPath, "test media");
 		completion.started(1, 123);
-		completion.saved(1, videoPath);
+		completion.saved(1, videoPath, {
+			cursorCaptureMode: "system",
+			warnings: ['Requested cursor mode "editable-overlay", but recorded with "system" instead.'],
+		});
 		const waiting = completion.wait(100, abort.signal);
 		await completion.projectReady(1, "proj_saved", read);
 		expect(await waiting).toEqual({
@@ -169,6 +172,8 @@ describe("the saved recording result", () => {
 			videoPath,
 			durationSec: 12,
 			autoZooms: 0,
+			cursorCaptureMode: "system",
+			warnings: ['Requested cursor mode "editable-overlay", but recorded with "system" instead.'],
 			recordingStartedAt: 123,
 		});
 	});

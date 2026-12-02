@@ -12,6 +12,7 @@ import type { CliRecordRequest } from "@/lib/cliContracts";
 import { pickRecordingSource } from "@/lib/cliSourcePick";
 import { portalOwnsSourceSelection } from "@/lib/nativeLinuxRecording";
 import { DEFAULT_PROJECT_APPEARANCE } from "@/lib/projectDefaults";
+import { cursorModeMismatchWarning } from "@/lib/recordingSession";
 
 type Phase = "init" | "recording" | "stopping" | "done";
 
@@ -377,12 +378,10 @@ export function CliRecordRunner() {
 				const durationMs = Date.now() - (recordingStartedAtRef.current ?? Date.now());
 				const request = requestRef.current;
 				const cursorCaptureMode = session.cursorCaptureMode;
-				const warnings = sessionResult.warning ? [sessionResult.warning] : [];
-				if (cursorCaptureMode && request && request.cursorMode !== cursorCaptureMode) {
-					warnings.push(
-						`Requested cursor mode "${request.cursorMode}", but recorded with "${cursorCaptureMode}" instead.`,
-					);
-				}
+				const warnings = [
+					sessionResult.warning,
+					cursorModeMismatchWarning(request?.cursorMode, cursorCaptureMode),
+				].filter((warning) => warning !== undefined);
 				await window.electronAPI.cliDone({
 					success: true,
 					screenVideoPath: session.screenVideoPath,

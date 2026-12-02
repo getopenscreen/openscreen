@@ -12,6 +12,7 @@ interface Take {
 	id: number;
 	startedAt: number;
 	videoPath?: string;
+	savedDetails?: Pick<RecordedTake, "cursorCaptureMode" | "warnings">;
 	listeners: Set<(outcome: Outcome) => void>;
 }
 
@@ -28,8 +29,10 @@ export class RecordingCompletion {
 		this.current = { id, startedAt, listeners: new Set() };
 	}
 
-	saved(id: number, videoPath: string): void {
-		if (this.current?.id === id) this.current.videoPath = videoPath;
+	saved(id: number, videoPath: string, details?: Take["savedDetails"]): void {
+		if (this.current?.id !== id) return;
+		this.current.videoPath = videoPath;
+		this.current.savedDetails = details;
 	}
 
 	videoPath(id: number): string | undefined {
@@ -39,7 +42,9 @@ export class RecordingCompletion {
 	completed(id: number, result: RecordedTake): void {
 		const take = this.current;
 		if (!take || take.id !== id || take.videoPath !== result.videoPath) return;
-		this.finish(take, { result: { ...result, recordingStartedAt: take.startedAt } });
+		this.finish(take, {
+			result: { ...result, ...take.savedDetails, recordingStartedAt: take.startedAt },
+		});
 	}
 
 	/** The editor has acknowledged its saves. Verify against the persisted project. */

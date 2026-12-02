@@ -3007,6 +3007,7 @@ export function registerIpcHandlers(
 				// "Screen" }`, so the tray confidently displayed the name of a
 				// window the capture had never been told about.
 				linuxNativeCaptureSourceLabel = linuxSourceLabel(session.grantedSourceKind);
+				pendingRecordingMarkers = [];
 				setAppRecording(true, linuxNativeCaptureSourceLabel, recordingId);
 
 				return { success: true, recordingId, path: outputPath };
@@ -3102,6 +3103,9 @@ export function registerIpcHandlers(
 					"utf-8",
 				);
 			}
+			await writePendingRecordingMarkers(result.path).catch((error) => {
+				console.error("Failed to write timeline markers for native Linux recording:", error);
+			});
 
 			const session_: RecordingSession = {
 				screenVideoPath: result.path,
@@ -3368,6 +3372,7 @@ export function registerIpcHandlers(
 				});
 
 				const source = selectedSource || { name: "Screen" };
+				pendingRecordingMarkers = [];
 				setAppRecording(true, source.name, recordingId);
 
 				// Reported at start, not at stop: the helper decides the camera is a
@@ -3681,6 +3686,7 @@ export function registerIpcHandlers(
 					: 0;
 
 			const source = selectedSource || { name: "Screen" };
+			pendingRecordingMarkers = [];
 			setAppRecording(true, source.name, recordingId);
 
 			return {

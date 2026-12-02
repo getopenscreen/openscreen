@@ -3594,3 +3594,188 @@ describe("useTimeline.addZoomsBulk reads the document at write time", () => {
 		expect(bridgeMocks.save).not.toHaveBeenCalled();
 	});
 });
+
+// "Cut silences" (`V4Timeline.runSilenceCuts`) captures this callback, awaits a decode per
+// recording, and only then calls it, so it has the same two stale-read hazards as `addZoomsBulk`
+// above. It also answers the caller's toast: "wrote nothing" (null) and "nothing to write"
+// (zero) must stay apart, or a failed save is followed by a cheerful "no silences found".
+type SilenceCutResult = { count: number; seconds: number } | null | undefined;
+
+describe("useTimeline.addSilenceCuts", () => {
+	// Two silences inside the first clip (source 0-10 of a 30 s recording).
+	const silences = new Map([
+		[
+			"asset_1",
+			{
+				silences: [
+					{ startSec: 3, endSec: 5 },
+					{ startSec: 7, endSec: 9 },
+				],
+				durationSec: 30,
+			},
+		],
+	]);
+
+	beforeEach(() => {
+		useProjectStore.getState().clear();
+		clearHistory();
+		for (const mock of Object.values(bridgeMocks)) mock.mockReset();
+		toastErrorMock.mockReset();
+		bridgeMocks.save.mockImplementation(async (document: AxcutDocument) => ({
+			success: true,
+			document,
+		}));
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+	});
+
+	afterEach(() => {
+		useProjectStore.getState().clear();
+		clearHistory();
+	});
+
+	it("writes every cut in one save, as one undo step", async () => {
+		const { result } = renderTimeline();
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await result.current.addSilenceCuts(silences);
+		});
+
+		expect(added?.count).toBe(2);
+		expect(added?.seconds).toBeCloseTo(3.4, 6);
+		expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
+		const saved = bridgeMocks.save.mock.calls.at(-1)?.[0] as AxcutDocument;
+		expect(saved.timeline.trimRanges).toHaveLength(2);
+		for (const row of saved.timeline.trimRanges) {
+			expect(row).toMatchObject({
+				assetId: "asset_1",
+				clipId: "clip_a",
+				reason: "silence",
+				origin: "user",
+			});
+		}
+		// One entry for the batch, and Ctrl+Z takes all of it back.
+		expect(past).toHaveLength(1);
+		act(() => undo());
+		expect(useProjectStore.getState().document?.timeline.trimRanges).toEqual([]);
+	});
+
+	it("cuts against the document at write time and keeps what the user did during the wait", async () => {
+		const { result } = renderTimeline();
+		// Captured the way the wand captures it: before the wait, not after.
+		const addSilenceCuts = result.current.addSilenceCuts;
+
+		// While the recording was being analysed the user cut 3-4 s by hand and renamed the project.
+		const edited: AxcutDocument = {
+			...sampleDoc,
+			project: { ...sampleDoc.project, title: "Edited while the wand was busy" },
+			timeline: {
+				...sampleDoc.timeline,
+				trimRanges: [
+					{
+						id: "trim_by_hand",
+						assetId: "asset_1",
+						clipId: "clip_a",
+						startSec: 3,
+						endSec: 4,
+						reason: "manual",
+						origin: "user",
+					},
+				],
+			},
+		};
+		act(() => {
+			useProjectStore.setState({ document: edited, revision: 2 });
+		});
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await addSilenceCuts(silences);
+		});
+
+		expect(added?.count).toBe(2);
+		const saved = bridgeMocks.save.mock.calls.at(-1)?.[0] as AxcutDocument;
+		expect(saved.project.title).toBe("Edited while the wand was busy");
+		// The hand-made cut is intact, and the first silence's cut starts where it ends.
+		expect(saved.timeline.trimRanges[0]).toBe(edited.timeline.trimRanges[0]);
+		const [, first, second] = saved.timeline.trimRanges;
+		expect(first.startSec).toBeCloseTo(4, 6);
+		expect(first.endSec).toBeCloseTo(4.85, 6);
+		expect(second.startSec).toBeCloseTo(7.15, 6);
+	});
+
+	it("writes nothing when the project changed during the wait", async () => {
+		const { result } = renderTimeline();
+		const addSilenceCuts = result.current.addSilenceCuts;
+
+		act(() => {
+			useProjectStore.setState({
+				projectId: "proj_switched_to",
+				document: sampleDoc,
+				revision: 2,
+			});
+		});
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await addSilenceCuts(silences);
+		});
+
+		expect(added).toBeNull();
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+	});
+
+	it("writes nothing without a document", async () => {
+		const { result } = renderTimeline();
+		const addSilenceCuts = result.current.addSilenceCuts;
+		act(() => {
+			useProjectStore.setState({ document: null });
+		});
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await addSilenceCuts(silences);
+		});
+
+		expect(added).toBeNull();
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+	});
+
+	it("reports zero, and saves nothing, when there is nothing to cut", async () => {
+		const { result } = renderTimeline();
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await result.current.addSilenceCuts(
+				new Map([["asset_1", { silences: [], durationSec: 30 }]]),
+			);
+		});
+
+		expect(added).toEqual({ count: 0, seconds: 0 });
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+		expect(past).toHaveLength(0);
+	});
+
+	// A failed write has already toasted. Answering "nothing to cut" as well would stack a
+	// success-shaped message on a failure, which is what `null` is there to prevent.
+	it("answers null, not zero, when the save fails", async () => {
+		bridgeMocks.save.mockResolvedValue({ success: false, error: "disk full" });
+		const { result } = renderTimeline();
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await result.current.addSilenceCuts(silences);
+		});
+
+		expect(added).toBeNull();
+		expect(past).toHaveLength(0);
+		expect(useProjectStore.getState().document).toBe(sampleDoc);
+		expect(toastErrorMock).toHaveBeenCalled();
+	});
+});

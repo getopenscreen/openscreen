@@ -107,6 +107,7 @@ import {
 import { storeEffectImage } from "../media/effectImage";
 import { findMediaLinksByFingerprint, registerMediaLinks } from "../media/mediaLinksRegistry";
 import { relinkProjectMedia } from "../media/projectMediaRelinker";
+import { type DetectSilencesResult, detectSilences } from "../media/silenceDetection";
 import {
 	DEFAULT_HOLD_SEC,
 	ensureStillClip,
@@ -4870,6 +4871,22 @@ export function registerIpcHandlers(
 			}
 		},
 	);
+
+	// Silent stretches of a clip's own audio, for the editor's "cut the silences" offer
+	// (see media/silenceDetection). The audio is streamed through ffmpeg, so a long recording
+	// costs no more memory than a short one; a file with no audio is `success` with nothing.
+	ipcMain.handle("detect-silences", async (_, filePath: string): Promise<DetectSilencesResult> => {
+		try {
+			// Same approval gate as every other read of a renderer-supplied path.
+			const normalizedPath = readableApprovedPath(filePath);
+			if (!normalizedPath) {
+				return { success: false, message: "File path is not approved" };
+			}
+			return await detectSilences(normalizedPath);
+		} catch (error) {
+			return { success: false, message: String(error) };
+		}
+	});
 
 	// The loudness-normalisation gain the export applies to a voice file, measured by the
 	// compositor over the whole file and cached there, so the preview plays the voice at the

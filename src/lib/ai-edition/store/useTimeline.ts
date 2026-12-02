@@ -69,6 +69,11 @@ import {
 	annotationTrackPills,
 } from "../timeline/regionTracks";
 import {
+	type DetectedSilences,
+	silenceCutsForDocument,
+	totalCutSeconds,
+} from "../timeline/silence-cuts";
+import {
 	anchorRegionsWithDerivedMs,
 	dropPillsByIds,
 	replacePillSpan,
@@ -505,6 +510,39 @@ export function useTimeline() {
 			const next = appendAutoZoomSuggestions(doc, suggestions);
 			if (!(await saveDocument(next, { history: true }))) return 0;
 			return suggestions.length;
+		},
+		[projectId, saveDocument],
+	);
+
+	// Cut the silent stretches the detector found, as ordinary trim rows in one save, so one
+	// Ctrl+Z takes the whole batch back. Reached from the wand after a per-recording decode that
+	// can take seconds, so it reads the store at write time for the reasons `addZoomsBulk`
+	// does: the render closure predates the wait, and the project may have changed under it.
+	//
+	// `null` is "nothing was written, and the reason was already shown": no document, another
+	// project, or a save that failed (it has toasted). `{ count: 0 }` is the one honest "nothing
+	// to cut". The caller must tell them apart or a failed save is followed by a cheerful
+	// "no silences found".
+	const addSilenceCuts = useCallback(
+		async (
+			silencesByAsset: ReadonlyMap<string, DetectedSilences>,
+		): Promise<{ count: number; seconds: number } | null> => {
+			const doc = useProjectStore.getState().document;
+			if (!doc) return null;
+			// The silences were read from the recordings of the project the click started in.
+			if (useProjectStore.getState().projectId !== projectId) return null;
+			// Cuts are worked out against the document as it is NOW. The silences are in source
+			// time, which a reorder or trim during the wait cannot move; the trims and clips
+			// they are laid against are the fresh ones, so nothing the user did meanwhile is
+			// cut twice or written over.
+			const rows = silenceCutsForDocument(doc, silencesByAsset);
+			if (rows.length === 0) return { count: 0, seconds: 0 };
+			const next: AxcutDocument = {
+				...doc,
+				timeline: { ...doc.timeline, trimRanges: [...doc.timeline.trimRanges, ...rows] },
+			};
+			if (!(await saveDocument(next, { history: true }))) return null;
+			return { count: rows.length, seconds: totalCutSeconds(rows) };
 		},
 		[projectId, saveDocument],
 	);
@@ -1882,6 +1920,7 @@ export function useTimeline() {
 		clipSelection,
 		addZoom,
 		addZoomsBulk,
+		addSilenceCuts,
 		addTrim,
 		addAnnotation,
 		addSpeed,

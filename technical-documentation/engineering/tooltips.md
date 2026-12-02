@@ -69,7 +69,7 @@ If the icon has to swap and the wording has to follow (Play, Pause), it is an ac
 
 ## 6. Disabled and inoperative controls
 
-* **Inoperative here: hide it.** Add Full Camera in a project with no camera, the cursor toggle when the app records through the browser and cannot separate the cursor, the Auto-zoom row when the cursor is not editable. No greyed control, no sentence explaining why.
+* **Inoperative here: hide it.** Add Full Camera in a project with no camera, the cursor toggle when the app records through the browser and cannot separate the cursor, the Auto-zoom after recording row when the cursor is not editable, the Cut silences row when no clip plays recorded sound or the timeline has a voiceover. No greyed control, no sentence explaining why.
 * **Temporarily locked but still informative: keep it.** The HUD toggles during a recording show what is being recorded. Use `aria-disabled="true"` instead of `disabled`, keep it focusable and hoverable, and keep the same tooltip. Dim it. Say nothing more.
 * A tooltip on a natively `disabled` button never opens. Do not rely on one.
 

@@ -211,6 +211,26 @@ cut. The plans are then settled over the whole timeline, every recording at once
 zooms must leave a wide shot between them, even across a cut, and the edit's first and
 last seconds stay wide.
 
+### Silence cuts are ordinary trims, found in source time
+
+Auto-enhance → Cut silences detects in the main process: the `detect-silences` IPC (approved
+paths only) runs [`silenceDetection.ts`](../../electron/media/silenceDetection.ts), which
+streams the file through `streamMono16kPcm`
+([`extractAudio.ts`](../../electron/stt/extractAudio.ts)), the transcript's decode on the
+media-clock ffmpeg arguments it shares with the waveform, so the times are on the media
+clock. The threshold is derived per recording from one level per 20 ms window: the floor is
+the 5th percentile of the levels above -90 dBFS, the loud end the 99th, and the threshold
+sits a quarter of the spread above the floor, kept between 6 and 10 dB. Under 15 dB of spread nothing is a pause against the rest, and only
+digital silence is reported.
+
+The answer is in the file's own seconds, which a reorder or a trim cannot move, so unlike the
+zooms above nothing is collected twice. `silenceCutsForDocument`
+([`silence-cuts.ts`](../../src/lib/ai-edition/timeline/silence-cuts.ts)) runs at write time
+against the document the store holds then and appends ordinary `trimRanges` rows, one per
+clip per silence (a trim names one clip, see "Trims carry a clip anchor too"), with `reason: "silence"` and
+`origin: "user"`. Existing trims are subtracted, so a second run adds nothing, and no rendering
+path changes.
+
 ### The same ambiguity in the transcript pane
 
 Two clips over one media do not only share a source coordinate space — they share the

@@ -18,13 +18,17 @@
 // project open; extraction feeds one transcription, whose RESULT is what gets
 // persisted (`document.transcripts[]`). Caching the PCM would trade disk for work
 // that is already never repeated.
+//
+// The decode itself is `streamMono16kPcm`, which hands the samples over as they come:
+// silence detection (`electron/media/silenceDetection.ts`) measures them that way and
+// never holds the track, while `extractMono16kPcm` collects them for the transcriber.
 
 import { spawn } from "node:child_process";
 import { mediaClockAudioArgs, resolveFfmpeg } from "../media/audioPeaks";
 import { STT_MEDIA_UNREADABLE } from "./transcriptionContract";
 
 /** What whisper.cpp wants, and what `decodePeaks` already asks ffmpeg for. */
-const SAMPLE_RATE = 16_000;
+export const SAMPLE_RATE = 16_000;
 
 /** Past this, it is not a recording — it is a wedged ffmpeg. Matches the peaks path. */
 const EXTRACT_TIMEOUT_MS = 60_000;
@@ -70,18 +74,24 @@ export class MediaUnreadableError extends Error {
 const ACCESS_DENIED = /operation not permitted|permission denied/i;
 
 /**
- * Decode `filePath` to mono 16 kHz float samples.
+ * Decode `filePath` to mono 16 kHz float samples and hand them to `onSamples` as
+ * they arrive, in order, without ever holding the whole track. Resolves with the
+ * number of samples delivered.
  *
- * Streams `f32le` straight off ffmpeg's stdout, so the only full-size allocation is
- * the result itself. Chunk boundaries do not respect sample boundaries — a 4-byte
- * float can straddle two `data` events — so a partial tail is carried into the next
- * chunk rather than dropped, which would shift every following sample and detune the
- * whole track.
+ * Streams `f32le` straight off ffmpeg's stdout. Chunk boundaries do not respect
+ * sample boundaries — a 4-byte float can straddle two `data` events — so a partial
+ * tail is carried into the next chunk rather than dropped, which would shift every
+ * following sample and detune the whole track.
+ *
+ * Each chunk is its own copy, so `onSamples` may keep it. A throw from `onSamples`
+ * stops the decode and rejects with that error: it would otherwise surface from
+ * inside a stdout `data` handler, where nothing can catch it.
  */
-export async function extractMono16kPcm(
+export async function streamMono16kPcm(
 	filePath: string,
+	onSamples: (chunk: Float32Array) => void,
 	options: { signal?: AbortSignal } = {},
-): Promise<Float32Array> {
+): Promise<number> {
 	const ffmpeg = resolveFfmpeg();
 	if (!ffmpeg) throw new FfmpegUnavailableError();
 	if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
@@ -109,8 +119,7 @@ export async function extractMono16kPcm(
 		{ stdio: ["ignore", "pipe", "pipe"] },
 	);
 
-	return new Promise<Float32Array>((resolve, reject) => {
-		const chunks: Float32Array[] = [];
+	return new Promise<number>((resolve, reject) => {
 		let total = 0;
 		/** Bytes of a float that arrived split across two chunks. */
 		let carry: Buffer | null = null;
@@ -147,16 +156,23 @@ export async function extractMono16kPcm(
 		options.signal?.addEventListener("abort", onAbort, { once: true });
 
 		child.stdout.on("data", (c: Buffer) => {
+			// Bytes that arrive after a rejection are for nobody.
+			if (settled) return;
 			const buf = carry ? Buffer.concat([carry, c]) : c;
 			const usable = buf.length - (buf.length % 4);
+			carry = usable < buf.length ? Buffer.from(buf.subarray(usable)) : null;
 			if (usable > 0) {
 				// Copy rather than view: a Buffer's memory is rarely 4-byte aligned, and
 				// `byteOffset` is almost never 0.
 				const view = new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + usable));
-				chunks.push(view);
 				total += view.length;
+				try {
+					onSamples(view);
+				} catch (error) {
+					child.kill("SIGKILL");
+					finish(() => reject(error));
+				}
 			}
-			carry = usable < buf.length ? Buffer.from(buf.subarray(usable)) : null;
 		});
 		child.stderr.on("data", (c: Buffer) => {
 			stderr = (stderr + c.toString()).slice(-2048);
@@ -176,13 +192,27 @@ export async function extractMono16kPcm(
 				finish(() => reject(error));
 				return;
 			}
-			const out = new Float32Array(total);
-			let at = 0;
-			for (const part of chunks) {
-				out.set(part, at);
-				at += part.length;
-			}
-			finish(() => resolve(out));
+			finish(() => resolve(total));
 		});
 	});
+}
+
+/**
+ * Decode `filePath` to mono 16 kHz float samples, all of them in one array. The
+ * transcriber wants the whole track; anything that only measures it should stream
+ * through `streamMono16kPcm` instead.
+ */
+export async function extractMono16kPcm(
+	filePath: string,
+	options: { signal?: AbortSignal } = {},
+): Promise<Float32Array> {
+	const chunks: Float32Array[] = [];
+	const total = await streamMono16kPcm(filePath, (chunk) => chunks.push(chunk), options);
+	const out = new Float32Array(total);
+	let at = 0;
+	for (const part of chunks) {
+		out.set(part, at);
+		at += part.length;
+	}
+	return out;
 }

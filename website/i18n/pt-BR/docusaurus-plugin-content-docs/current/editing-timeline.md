@@ -42,8 +42,9 @@ Selecionar uma região na linha do tempo (um bloco de zoom, recorte, anotação,
 
 ## Barra de ferramentas da linha do tempo {#timeline-toolbar}
 
-- **Melhoria automática** (ícone de varinha) — um menu com duas ações pontuais:
+- **Melhoria automática** (ícone de varinha) — um menu com três ações pontuais:
   - **Zooms automáticos** — lê os cliques gravados e dá zoom neles. Sem rede, sem modelo. [Zoom automático](/features/auto-zoom/) explica como os zooms são posicionados.
+  - **Cortar silêncios** — lê o áudio gravado e corta toda pausa de pelo menos meio segundo como uma [região de recorte](#trim-regions). Uma pausa é medida em relação ao ruído de fundo da própria gravação, e um breve trecho de som permanece de cada lado do corte. Os cortes que você já tem são mantidos, então uma segunda execução não acrescenta nada, e nenhum clipe é cortado por inteiro. Sem rede, sem modelo. A opção não aparece quando nenhum clipe reproduz som gravado, nem quando a linha do tempo tem uma narração, porque as pausas são medidas no som da própria gravação e não na narração.
   - **Cortes inteligentes** (marcado *Com IA*) — em vez disso, passa o trabalho para o agente de IA, que precisa de um [provedor conectado](./ai-editing.md).
 - **Velocidade** (`S`) — adiciona uma região de mudança de velocidade no cursor de reprodução.
 - **Comentário** (`A`) — adiciona uma anotação no cursor de reprodução.
@@ -68,7 +69,7 @@ As regiões de zoom colocadas por **Melhoria automática → Zooms automáticos*
 
 ### Regiões de recorte {#trim-regions}
 
-Um trecho recortado é removido da reprodução e da exportação. O inspetor mostra quanto da mídia de origem ele oculta e uma única ação, **Restaurar (excluir corte)**, que exclui o recorte — ou pressione `Del`. Os mesmos cortes também podem ser feitos pelo texto, na [transcrição](./captions.md#transcript-editing).
+Um trecho recortado é removido da reprodução e da exportação. O inspetor mostra quanto da mídia de origem ele oculta e uma única ação, **Restaurar (excluir corte)**, que exclui o recorte — ou pressione `Del`. Os mesmos cortes também podem ser feitos pelo texto, na [transcrição](./captions.md#transcript-editing). **Melhoria automática → Cortar silêncios** também grava regiões de recorte: redimensione ou exclua qualquer uma delas, e um único desfazer remove o lote inteiro.
 
 ### Regiões de velocidade {#speed-regions}
 

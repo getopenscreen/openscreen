@@ -60,6 +60,7 @@ import {
 	MAX_ZOOM_SCALE,
 	maxZoomScaleFor,
 } from "@/lib/ai-edition/timeline/zoom-scale";
+import { voicePlaybackPath } from "@/lib/ai-edition/voiceTreatment";
 import {
 	computeCompositeLayout,
 	isWebcamBlockLayout,
@@ -749,7 +750,7 @@ export function buildNativeClipList(document: AxcutDocument): CompositorClipInpu
 		// native side degrades cleanly on a stream-less file.
 		return [
 			{
-				screenPath: asset.originalPath,
+				screenPath: voicePlaybackPath(asset),
 				webcamPath: camera.path,
 				sourceStartSec: clip.sourceStartSec,
 				sourceEndSec,
@@ -973,7 +974,7 @@ export function buildSceneDescription(
 		const spanSec = trimmedSpanSec;
 		if (spanSec <= 0) return [];
 		const base = {
-			path: asset.originalPath,
+			path: voicePlaybackPath(asset),
 			gainDb: track.gainDb,
 			fadeInSec: track.fadeInMs / 1000,
 			fadeOutSec: track.fadeOutMs / 1000,
@@ -1084,7 +1085,7 @@ export function buildSceneDescription(
 		// probe fills it in.
 		return [
 			{
-				screenPath: asset.originalPath,
+				screenPath: voicePlaybackPath(asset),
 				webcamPath: camera.path,
 				sourceStartSec: clip.sourceStartSec,
 				sourceEndSec: resolveClipSourceEndSec(clip, asset),

@@ -110,6 +110,7 @@ import {
 	type AssetTranscriptionView,
 	type TranscriptGateReason,
 } from "@/lib/ai-edition/transcription/status";
+import type { CommitVoiceTreatment } from "@/lib/ai-edition/voiceTreatment";
 import { getAssetPath } from "@/lib/assetPath";
 import { resolveWebcamLayoutPreset, supportsWebcamReactiveZoom } from "@/lib/compositeLayout";
 import {
@@ -162,6 +163,7 @@ import styles from "./NewEditorShell.module.css";
 import { useRecordedCursorTypes } from "./recordedCursorTypes";
 import { useTranscriptionLabel } from "./TranscriptionStatus";
 import { transcriptionBusyLabel } from "./transcriptionBusyLabel";
+import { VoiceTreatmentButton } from "./VoiceTreatmentButton";
 import { LayoutPicker } from "./v4/LayoutPicker";
 
 interface PaneProps {
@@ -3450,9 +3452,23 @@ function WebcamFraming({
 
 // ─── Audio ────────────────────────────────────────────────────────
 
-export function AudioPane() {
+export function AudioPane({
+	commitVoiceTreatment,
+}: {
+	commitVoiceTreatment?: CommitVoiceTreatment;
+}) {
 	const ts = useScopedT("settings");
 	const { settings, set, setLive, commit, hasDocument } = useEditorSettings();
+	const source = useProjectStore((s) => {
+		const doc = s.document;
+		const clips = doc?.timeline.clips ?? [];
+		const clip =
+			clips.find(
+				(item) =>
+					s.currentTimeSec >= item.timelineStartSec && s.currentTimeSec < item.timelineEndSec,
+			) ?? clips[0];
+		return doc?.assets.find((asset) => asset.id === clip?.assetId && asset.kind === "video");
+	});
 	return (
 		<Pane title={ts("audio.title")} icon={<AudioLines size={16} />} helpText={ts("audio.help")}>
 			<div className={styles.sliderGrid}>
@@ -3487,6 +3503,9 @@ export function AudioPane() {
 			>
 				{ts("audio.reset")}
 			</button>
+			{source && commitVoiceTreatment && (
+				<VoiceTreatmentButton key={source.id} asset={source} commit={commitVoiceTreatment} />
+			)}
 		</Pane>
 	);
 }
@@ -3506,7 +3525,15 @@ type TimelineApi = ReturnType<typeof useTimeline>;
  * with the file name, then the volume, fade in/out, mute, and loop controls,
  * with actions to reset all parameters or delete the track.
  */
-export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () => void }) {
+export function AudioTrackPane({
+	tl,
+	onClose,
+	commitVoiceTreatment,
+}: {
+	tl: TimelineApi;
+	onClose?: () => void;
+	commitVoiceTreatment?: CommitVoiceTreatment;
+}) {
 	const ts = useScopedT("settings");
 	const trackId = tl.selectedAudioTrackId;
 	// The document stores one clip-anchored fragment per clip the track covers;
@@ -3569,6 +3596,9 @@ export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () 
 			>
 				{fileName}
 			</div>
+			{asset && track.kind === "voiceover" && commitVoiceTreatment && (
+				<VoiceTreatmentButton key={asset.id} asset={asset} commit={commitVoiceTreatment} />
+			)}
 			<div className={styles.sliderGrid}>
 				<SliderCell
 					label={ts("audio.outputGain")}

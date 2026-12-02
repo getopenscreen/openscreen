@@ -310,7 +310,7 @@ export interface DownloadOptions {
  * skips the download; otherwise a replacement is fetched and the stale copy is
  * only displaced once that replacement has itself been verified.
  */
-async function ensureFile(
+export async function ensureFile(
 	filePath: string,
 	fileUrl: string,
 	expectedSha256: string | null,

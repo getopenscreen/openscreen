@@ -1,0 +1,65 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { availableVoiceTreatments, processVoiceTreatment } from "./voiceTreatment";
+import { readVoiceWav } from "./voiceWav";
+
+const profile = process.env.OPENSCREEN_TEST_VOICE_PROFILE;
+const recording = process.env.OPENSCREEN_TEST_VOICE_RECORDING;
+const ffmpeg = process.env.OPENSCREEN_TEST_VOICE_FFMPEG;
+
+vi.mock("electron", () => ({
+	app: {
+		isPackaged: false,
+		getAppPath: () => process.cwd(),
+		getPath: () => process.env.OPENSCREEN_TEST_VOICE_PROFILE,
+	},
+}));
+vi.mock("./audioPeaks", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./audioPeaks")>()),
+	resolveFfmpeg: () => process.env.OPENSCREEN_TEST_VOICE_FFMPEG,
+}));
+
+it.runIf(Boolean(profile && recording && ffmpeg))(
+	"uses the three actual CPU engines and preserves the video stream when applying treatment",
+	async () => {
+		if (!profile || !recording || !ffmpeg) throw new Error("Missing test media");
+		const output = await mkdtemp(path.join(profile, "voice-smoke-"));
+		const signal = new AbortController().signal;
+		try {
+			const modes = availableVoiceTreatments();
+			expect(modes).toEqual(["fast", "quality", "enhance"]);
+			for (const mode of modes) {
+				const result = await processVoiceTreatment(
+					{ id: "preview", sourcePath: recording, mode, preview: true, video: true },
+					output,
+					signal,
+				);
+				expect(result.originalPreviewPath).toBeDefined();
+				if (!result.originalPreviewPath) throw new Error("Missing original preview");
+				const original = await readVoiceWav(result.originalPreviewPath);
+				const treated = await readVoiceWav(result.path);
+				expect(original.length).toBe(8 * 48_000 * 2);
+				expect(treated.length).toBe(original.length);
+				expect(treated.equals(original)).toBe(false);
+				expect(treated.some((byte) => byte !== 0)).toBe(true);
+			}
+			const applied = await processVoiceTreatment(
+				{ id: "full", sourcePath: recording, mode: "fast", preview: false, video: true },
+				output,
+				signal,
+			);
+			const videoHash = (file: string) =>
+				execFileSync(
+					ffmpeg,
+					["-v", "error", "-i", file, "-map", "0:v:0", "-c:v", "copy", "-f", "hash", "-"],
+					{ encoding: "utf8" },
+				);
+			expect(videoHash(applied.path)).toBe(videoHash(recording));
+		} finally {
+			await rm(output, { recursive: true, force: true });
+		}
+	},
+	120_000,
+);

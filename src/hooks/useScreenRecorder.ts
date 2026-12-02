@@ -1295,10 +1295,30 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		}
 	};
 
+	/**
+	 * Drops the HUD gain lock and replays the newest gain snapshot received while
+	 * it was held, so the next take uses the saved levels. The take that held the
+	 * lock keeps the gains its `startRecording` closure captured.
+	 */
+	const releaseGainLock = () => {
+		startingCountdownOwner.current = null;
+		setStartingCountdown(false);
+		const pendingGains = pendingGainPrefs.current;
+		pendingGainPrefs.current = null;
+		if (pendingGains) {
+			setMicGainDb(pendingGains.micGainDb);
+			setSystemAudioGainDb(pendingGains.systemAudioGainDb);
+		}
+	};
+
 	const cancelCountdown = () => {
 		const activeRunId = countdownRunId.current;
 		countdownRunId.current += 1;
 		setCountdownActive(false);
+		// Release now, not in the cancelled run's `finally`: that waits out the
+		// current 1 s tick, and a countdown started in between would capture the
+		// stale gains while the saved pair stays pending.
+		releaseGainLock();
 		void safeHideCountdownOverlay(activeRunId);
 	};
 
@@ -1840,18 +1860,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			// must leave B's lock intact; otherwise a gain edit during B would move
 			// the slider but be ignored by B's captured startRecording closure.
 			if (startingCountdownOwner.current === owner) {
-				startingCountdownOwner.current = null;
-				setStartingCountdown(false);
-				// Replay the newest gain snapshot received during the lock so a take
-				// that was cancelled (or a following take) uses the saved levels. The
-				// take that just unwound still used its own captured gains, so this
-				// only affects what is recorded next.
-				const pendingGains = pendingGainPrefs.current;
-				pendingGainPrefs.current = null;
-				if (pendingGains) {
-					setMicGainDb(pendingGains.micGainDb);
-					setSystemAudioGainDb(pendingGains.systemAudioGainDb);
-				}
+				releaseGainLock();
 			}
 			if (countdownStarting.current === starting) {
 				countdownStarting.current = null;

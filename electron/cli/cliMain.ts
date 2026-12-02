@@ -608,6 +608,7 @@ export function runCli(command: CliCommand): void {
 					output.info(`Exported ${result.format ?? ""} → ${result.outputPath}`);
 				} else {
 					output.info(`Recording saved → ${result.screenVideoPath}`);
+					if (result.cursorCaptureMode) output.info(`Cursor mode: ${result.cursorCaptureMode}`);
 					if (result.cursorDataPath) output.info(`Cursor data → ${result.cursorDataPath}`);
 					if (result.projectPath) output.info(`Project → ${result.projectPath}`);
 				}

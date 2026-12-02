@@ -67,7 +67,7 @@ openscreen record --display 1 --cursor system
 | `--system-audio` | Systemaudio aufnehmen |
 | `--camera` | Die Standard-Webcam neben dem Bildschirm aufnehmen |
 | `--camera-device <name>` | Die Kamera aufnehmen, deren Name `<name>` enthält, ohne Beachtung der Groß- und Kleinschreibung. Impliziert `--camera` |
-| `--cursor <editable-overlay\|system>` | `editable-overlay` (Standard) blendet den Systemzeiger aus und zeichnet ihn als Daten auf, damit der Editor ihn neu gestalten kann. `system` zeichnet den Zeiger ins Video |
+| `--cursor <editable-overlay\|system>` | `editable-overlay` (Standard) blendet den Systemzeiger aus und zeichnet ihn als Daten auf, damit der Editor ihn neu gestalten kann. `system` zeichnet den Zeiger ins Video. Wenn das Portal unter Wayland nur einen Systemzeiger und keine bearbeitbaren Zeigerdaten anbietet, wird auch bei angefordertem `editable-overlay` der Systemzeiger aufgezeichnet. |
 | `--duration <seconds>` | Nach dieser Dauer automatisch stoppen |
 | `--project <out.openscreen>` | Am Ende eine Projektdatei schreiben, die auf die Aufnahme verweist, bereit für `export` oder den Editor. Muss auf `.openscreen` enden |
 | `--json` | NDJSON-Ereignisse auf stdout |
@@ -219,7 +219,7 @@ Mit `--json` enthält stdout ein JSON-Objekt pro Zeile. stderr enthält nur Diag
 Was `done` enthält:
 
 - **export:** `outputPath`, `format`, `width`, `height`.
-- **record:** `screenVideoPath`, `cursorDataPath` (wohin die Telemetriedatei geschrieben wird; sie existiert eventuell nicht), `durationMs`; mit `--project` außerdem `projectPath` und `projectData`, das geschriebene Projekt.
+- **record:** `screenVideoPath`, `cursorCaptureMode` (der tatsächlich verwendete Modus, sofern bekannt), `cursorDataPath` (wohin die Telemetriedatei geschrieben wird; sie existiert eventuell nicht), `durationMs`; mit `--project` außerdem `projectPath` und `projectData`, das geschriebene Projekt.
 - **sources:** `sources`.
 - **captions:** `projectPath`, `captionCount`.
 - **pack:** `projectPath`, `files`, `cursorData`. `pack` sendet kein `started`-Ereignis.

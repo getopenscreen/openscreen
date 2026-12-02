@@ -77,6 +77,17 @@ export function linuxEditableCursorHint(environment: SessionEnvironment): boolea
 		: undefined;
 }
 
+/** Only the most recently requested capture can publish its startup result. */
+export function createLinuxCursorSupportPublisher(publish: (supported: boolean) => void) {
+	let latest = 0;
+	return () => {
+		const request = ++latest;
+		return (supported: boolean | undefined) => {
+			if (request === latest && supported !== undefined) publish(supported);
+		};
+	};
+}
+
 /** The recording helper's answer is newer than any outstanding background probe. */
 export function updateLinuxEditableCursorSupport(supported: boolean): void {
 	cursorProbeResult = supported;

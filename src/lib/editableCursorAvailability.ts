@@ -26,7 +26,8 @@ export async function editableCursorAvailability(
 			const result = await api.isNativeLinuxCaptureAvailable();
 			if (!result.success || !result.available) return "hidden";
 			const hint = result.editableCursorHint === false ? "unsupported" : "supported";
-			if (result.editableCursorHint !== undefined) onHint?.(hint);
+			// Keep the control in place while the optional probe checks an unknown desktop.
+			onHint?.(hint);
 			const supported = await api.probeLinuxEditableCursorSupport?.().catch(() => undefined);
 			if (supported === undefined) return hint;
 			return supported ? "supported" : "unsupported";

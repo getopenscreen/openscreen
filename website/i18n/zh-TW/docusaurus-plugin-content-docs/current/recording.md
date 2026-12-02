@@ -52,6 +52,8 @@ keywords:
 - **macOS**：游標形狀與點擊，這需要「輔助使用」權限。在這個模式下，若沒有這項權限就按下錄製，不會開始錄影，而是開啟權限視窗（請參閱 [macOS 安裝](./installation.md#macos)）。
 - **Linux**：透過 ScreenCast portal 取得位置與形狀；若你的使用者透過 udev 規則（建議）或 `input` 群組取得滑鼠的讀取權限，還會記錄左鍵點擊（請參閱 [Wayland 上的滑鼠點擊](./installation.md#mouse-clicks-on-wayland)）。
 
+在 Wayland 上，如果確認 ScreenCast 入口網站不提供可編輯的游標資料，OpenScreen 會停用錄製列和錄製模式中的**可編輯游標**。如果入口網站能將系統游標嵌入畫面，錄製就會使用該游標，但不會根據游標自動縮放。
+
 在 Linux 上，若某次錄影改用了[瀏覽器擷取](#native-vs-browser-capture)，無論你選擇哪種模式，都會錄下系統游標。
 
 ## 錄影控制項 {#recording-controls}

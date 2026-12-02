@@ -52,6 +52,8 @@ What the editable overlay captures depends on the platform:
 - **macOS** — the cursor shape and clicks, which need the Accessibility permission. In this mode, pressing record without it opens the permissions window instead of starting (see [macOS installation](./installation.md#macos)).
 - **Linux** — position and shape through the ScreenCast portal, plus left clicks when your user can read the mouse, through a udev rule (recommended) or the `input` group (see [Mouse clicks on Wayland](./installation.md#mouse-clicks-on-wayland)).
 
+On Wayland, if the ScreenCast portal does not provide editable cursor data, OpenScreen disables **Editable cursor** in the recording bar and in Record mode once it confirms the limitation. If the portal can embed the system cursor, the take records with it and has no cursor-driven auto-zoom.
+
 A Linux take that falls back to [browser capture](#native-vs-browser-capture) records the system cursor, whichever mode you picked.
 
 ## Recording controls

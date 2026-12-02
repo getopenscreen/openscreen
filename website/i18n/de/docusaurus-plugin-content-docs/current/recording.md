@@ -52,6 +52,8 @@ Was das bearbeitbare Overlay erfasst, hängt von der Plattform ab:
 - **macOS**: Cursorform und Klicks, wofür die Berechtigung „Bedienungshilfen“ nötig ist. Fehlt sie, öffnet ein Klick auf Aufnahme in diesem Modus das Berechtigungsfenster, statt die Aufnahme zu starten (siehe [Installation unter macOS](./installation.md#macos)).
 - **Linux**: Position und Form über das ScreenCast-Portal, dazu Linksklicks, wenn dein Benutzer Lesezugriff auf die Maus hat, über eine udev-Regel (empfohlen) oder die Gruppe `input` (siehe [Mausklicks unter Wayland](./installation.md#mouse-clicks-on-wayland)).
 
+Wenn das ScreenCast-Portal unter Wayland keine bearbeitbaren Zeigerdaten liefert, deaktiviert OpenScreen nach der Prüfung den **Bearbeitbaren Cursor** in der Aufnahmeleiste und im Aufnahmemodus. Kann das Portal den Systemzeiger einbetten, wird er mit aufgezeichnet. Der automatische Zoom anhand des Zeigers entfällt.
+
 Ein Linux-Take, der auf die [Browser-Aufnahme](#native-vs-browser-capture) ausweicht, zeichnet den Systemcursor auf, egal welchen Modus du gewählt hast.
 
 ## Aufnahmesteuerung {#recording-controls}

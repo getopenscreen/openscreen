@@ -52,6 +52,8 @@ keywords:
 - **macOS**：光标形状和点击，这需要“辅助功能”权限。在此模式下，如果没有该权限就按下录制，不会开始录制，而是打开权限窗口（参见 [macOS 安装](./installation.md#macos)）。
 - **Linux**：通过 ScreenCast 门户获取位置和形状；如果你的用户通过 udev 规则（推荐）或 `input` 组获得了鼠标的读取权限，还会记录左键点击（参见 [Wayland 上的鼠标点击](./installation.md#mouse-clicks-on-wayland)）。
 
+在 Wayland 上，如果确认 ScreenCast 门户不提供可编辑的光标数据，OpenScreen 会禁用录制栏和录制模式中的**可编辑光标**。如果门户能将系统光标嵌入画面，录制就会使用该光标，但不会根据光标自动缩放。
+
 如果某次 Linux 录制回退到了[浏览器采集](#native-vs-browser-capture)，无论你选择了哪种模式，录下的都是系统光标。
 
 ## 录制控件 {#recording-controls}

@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { ipcMain } from "electron";
 import {
+	type VoiceTreatmentMode,
 	type VoiceTreatmentProgress,
 	type VoiceTreatmentRequest,
 	type VoiceTreatmentResult,
@@ -19,6 +20,10 @@ interface Options {
 	measurePreviewGain(path: string): Promise<number | null>;
 }
 
+function validScope(scope: unknown): scope is string {
+	return typeof scope === "string" && /^[a-zA-Z0-9-]{1,80}$/.test(scope);
+}
+
 function validRequest(value: unknown): value is VoiceTreatmentRequest {
 	if (!value || typeof value !== "object") return false;
 	const input = value as Partial<VoiceTreatmentRequest>;
@@ -28,25 +33,38 @@ function validRequest(value: unknown): value is VoiceTreatmentRequest {
 		typeof input.sourcePath === "string" &&
 		voiceTreatmentModes.some((mode) => mode === input.mode) &&
 		typeof input.video === "boolean" &&
-		typeof input.preview === "boolean"
+		typeof input.preview === "boolean" &&
+		(!input.preview || validScope(input.previewScope))
 	);
 }
 
 export function registerVoiceTreatment(options: Options) {
-	let active: { id: string; owner: number; abort: AbortController } | undefined;
-	const previews = new Map<number, string>();
+	let active:
+		| { id: string; owner: number; abort: AbortController; previewScope?: string }
+		| undefined;
+	const previews = new Map<string, Map<VoiceTreatmentMode, string>>();
 	const owners = new Set<number>();
-	const discard = async (owner: number) => {
-		const directory = previews.get(owner);
-		previews.delete(owner);
-		if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
-	};
+	async function discard(key: string) {
+		const directories = previews.get(key);
+		previews.delete(key);
+		if (directories) {
+			await Promise.all(
+				[...directories.values()].map((directory) =>
+					rm(directory, { recursive: true, force: true }).catch(() => undefined),
+				),
+			);
+		}
+	}
 
 	ipcMain.handle("available-voice-treatments", () => availableVoiceTreatments());
 	ipcMain.handle("cancel-voice-treatment", (event, id: unknown) => {
 		if (active && active.owner === event.sender.id && active.id === id) active.abort.abort();
 	});
-	ipcMain.handle("discard-voice-preview", (event) => discard(event.sender.id));
+	ipcMain.handle("discard-voice-preview", (event, scope: unknown) => {
+		if (!validScope(scope)) return;
+		if (active?.owner === event.sender.id && active.previewScope === scope) active.abort.abort();
+		return discard(event.sender.id + ":" + scope);
+	});
 	ipcMain.handle(
 		"run-voice-treatment",
 		async (event, request: unknown): Promise<VoiceTreatmentResult> => {
@@ -57,19 +75,25 @@ export function registerVoiceTreatment(options: Options) {
 
 			const owner = event.sender.id;
 			const abort = new AbortController();
-			active = { owner, id: request.id, abort };
+			active = {
+				owner,
+				id: request.id,
+				abort,
+				previewScope: request.preview ? request.previewScope : undefined,
+			};
 			if (!owners.has(owner)) {
 				owners.add(owner);
 				event.sender.once("destroyed", () => {
 					if (active?.owner === owner) active.abort.abort();
-					void discard(owner);
+					for (const key of previews.keys()) {
+						if (key.startsWith(owner + ":")) void discard(key);
+					}
 					owners.delete(owner);
 				});
 			}
 			let lastPhase: VoiceTreatmentProgress["phase"] | undefined;
 			let lastUpdate = 0;
 			try {
-				if (request.preview) await discard(owner);
 				const result = await processVoiceTreatment(
 					{ ...request, sourcePath },
 					options.outputRoot(),
@@ -97,7 +121,12 @@ export function registerVoiceTreatment(options: Options) {
 				options.approveFilePath(result.path);
 				if (result.originalPreviewPath) {
 					options.approveFilePath(result.originalPreviewPath);
-					previews.set(owner, result.directory);
+					const key = owner + ":" + request.previewScope;
+					const entries = previews.get(key) ?? new Map<VoiceTreatmentMode, string>();
+					const previous = entries.get(request.mode);
+					entries.set(request.mode, result.directory);
+					previews.set(key, entries);
+					if (previous) void rm(previous, { recursive: true, force: true }).catch(() => undefined);
 				}
 				return {
 					success: true,

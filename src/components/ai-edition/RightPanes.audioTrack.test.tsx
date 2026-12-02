@@ -237,8 +237,8 @@ describe("AudioTrackPane reset button", () => {
 			const toggle = screen.getByRole("button", { name: "Noise reduction" });
 			await waitFor(() => expect(toggle).toBeEnabled());
 			fireEvent.click(toggle);
-			await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
-			const apply = screen.getByRole("button", { name: "Apply" });
+			await waitFor(() => expect(screen.getByRole("button", { name: /^Apply/ })).toBeEnabled());
+			const apply = screen.getByRole("button", { name: /^Apply/ });
 			expect(apply.className).toMatch(/btnPrimary/);
 			expect(runVoiceTreatment).toHaveBeenCalledOnce();
 			expect(runVoiceTreatment).toHaveBeenCalledWith(

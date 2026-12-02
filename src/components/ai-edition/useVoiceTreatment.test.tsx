@@ -101,6 +101,38 @@ describe("inline voice treatment", () => {
 		expect(result.current.preview).toBeNull();
 	});
 
+	it("reuses previews by mode until the timeline changes", async () => {
+		run.mockImplementation(async ({ mode }) => ({
+			success: true,
+			path: "/" + mode + ".wav",
+			originalPreviewPath: "/original.wav",
+		}));
+		const { result, rerender } = renderHook(
+			({ timelineKey }) => useVoiceTreatment(treated, commit, timelineKey),
+			{ initialProps: { timelineKey: "first cut" } },
+		);
+		await waitFor(() => expect(result.current.modes).not.toBeNull());
+		act(() => result.current.selectMode("quality"));
+		await waitFor(() => expect(result.current.preview?.treated).toBe("/quality.wav"));
+		act(() => result.current.selectMode("enhance"));
+		await waitFor(() => expect(result.current.preview?.treated).toBe("/enhance.wav"));
+		act(() => result.current.selectMode("quality"));
+		expect(result.current.preview?.treated).toBe("/quality.wav");
+		act(() => result.current.selectMode("enhance"));
+		expect(result.current.preview?.treated).toBe("/enhance.wav");
+		expect(run).toHaveBeenCalledTimes(2);
+
+		rerender({ timelineKey: "new cut" });
+		expect(result.current.preview).toBeNull();
+		expect(window.electronAPI.discardVoicePreview).toHaveBeenCalledWith(
+			run.mock.calls[0][0].previewScope,
+		);
+		act(() => result.current.selectMode("enhance"));
+		await waitFor(() => expect(result.current.preview?.treated).toBe("/enhance.wav"));
+		expect(run).toHaveBeenCalledTimes(3);
+		expect(run.mock.calls[2][0].previewScope).not.toBe(run.mock.calls[0][0].previewScope);
+	});
+
 	it("keeps the applied mode when changing treatment fails", async () => {
 		run.mockRejectedValue(new Error("Failed to process"));
 		const { result } = renderHook(() => useVoiceTreatment(treated, commit));

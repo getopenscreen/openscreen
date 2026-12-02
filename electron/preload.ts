@@ -467,7 +467,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		return () => ipcRenderer.off("voice-treatment-progress", handler);
 	},
 	cancelVoiceTreatment: (id: string) => ipcRenderer.invoke("cancel-voice-treatment", id),
-	discardVoicePreview: () => ipcRenderer.invoke("discard-voice-preview"),
+	discardVoicePreview: (scope: string) => ipcRenderer.invoke("discard-voice-preview", scope),
 	/** Loudness-normalisation gain the export applies to a voice file. See the handler. */
 	getLoudnessGain: (filePath: string) => {
 		return ipcRenderer.invoke("get-loudness-gain", filePath);

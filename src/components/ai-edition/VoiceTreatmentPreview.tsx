@@ -86,6 +86,7 @@ export function VoiceTreatmentPreview({ preview }: { preview: Record<Side, strin
 			role="group"
 			aria-label={t("voiceTreatment.preview")}
 		>
+			<span className={styles.voicePreviewLabel}>{t("voiceTreatment.preview")}</span>
 			<div className={styles.voicePreviewSides} role="group" aria-label={t("voiceTreatment.mode")}>
 				{(["original", "treated"] as const).map((item) => (
 					<button

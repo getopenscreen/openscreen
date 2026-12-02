@@ -273,7 +273,7 @@
 		"apply": "Apply",
 		"appliedMode": "{{mode}} already applied",
 		"seekPreview": "Preview position",
-		"estimate": "About {{duration}}",
+		"applyWithEstimate": "Apply (about {{duration}})",
 		"estimateHelp": "Reference estimate. Time varies by computer. The first run may need an additional download.",
 		"preparing": "Preparing audio…",
 		"downloading": "Downloading model…",

@@ -3468,20 +3468,30 @@ function ResetAudioButton({ disabled, onClick }: { disabled: boolean; onClick: (
 	);
 }
 
+interface VoiceTreatmentPanelProps {
+	asset: AxcutAsset;
+	commit: CommitVoiceTreatment;
+	resetAudio?: boolean;
+	duration?: number;
+}
+
 function VoiceTreatmentPanel({
 	asset,
 	commit,
 	resetAudio = false,
 	duration = asset.durationSec,
-}: {
-	asset: AxcutAsset;
-	commit: CommitVoiceTreatment;
-	resetAudio?: boolean;
-	duration?: number;
-}) {
+}: VoiceTreatmentPanelProps) {
 	const t = useScopedT("settings");
 	const { locale } = useI18n();
-	const voice = useVoiceTreatment(asset, commit);
+	const projectId = useProjectStore((s) => s.projectId);
+	const timeline = useProjectStore((s) => s.document?.timeline);
+	const tracks = useProjectStore((s) => s.document?.audioTracks);
+	const speedRegions = useProjectStore((s) => s.document?.legacyEditor?.speedRegions);
+	const timelineKey = useMemo(
+		() => JSON.stringify([projectId, asset.originalPath, timeline, tracks, speedRegions]),
+		[projectId, asset.originalPath, timeline, tracks, speedRegions],
+	);
+	const voice = useVoiceTreatment(asset, commit, timelineKey);
 	const reset = resetAudio && (
 		<ResetAudioButton
 			disabled={Boolean(voice.working || voice.confirmation)}
@@ -3615,11 +3625,8 @@ function VoiceTreatmentPanel({
 								onCancel={voice.working !== "save" ? voice.cancel : undefined}
 							/>
 						)}
-						{voice.preview && <VoiceTreatmentPreview preview={voice.preview} />}
-						{canApply && !voice.working && estimate && (
-							<p className={styles.voiceTreatmentEstimate}>
-								{t("voiceTreatment.estimate", { duration: estimate })}
-							</p>
+						{voice.preview && (
+							<VoiceTreatmentPreview key={voice.preview.treated} preview={voice.preview} />
 						)}
 						<div className={styles.voiceTreatmentActions}>
 							{voice.mode !== voice.appliedMode && (
@@ -3630,7 +3637,9 @@ function VoiceTreatmentPanel({
 										disabled={blocked || !canApply}
 										onClick={() => voice.request("apply")}
 									>
-										{t("voiceTreatment.apply")}
+										{estimate
+											? t("voiceTreatment.applyWithEstimate", { duration: estimate })
+											: t("voiceTreatment.apply")}
 									</button>
 								</Tooltip>
 							)}

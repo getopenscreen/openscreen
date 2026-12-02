@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useScopedT } from "@/contexts/I18nContext";
 import type { AxcutAsset } from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
@@ -13,7 +13,11 @@ type Action = "preview" | "apply";
 type PreviewSide = "original" | "treated";
 type Preview = Record<PreviewSide, string>;
 
-export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatment) {
+export function useVoiceTreatment(
+	asset: AxcutAsset,
+	commit: CommitVoiceTreatment,
+	timelineKey = "",
+) {
 	const t = useScopedT("settings");
 	const [modes, setModes] = useState<VoiceTreatmentMode[] | null>(null);
 	const [panelOpen, setPanelOpen] = useState<boolean | null>(null);
@@ -24,14 +28,21 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 	const [working, setWorking] = useState<Action | "save" | null>(null);
 	const [progress, setProgress] = useState<VoiceTreatmentProgress | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const [preview, setPreview] = useState<Preview | null>(null);
-	const job = useRef<string | null>(null);
+	const scope = useMemo(() => ({ timelineKey, id: crypto.randomUUID() }), [timelineKey]);
+	const previewScope = scope.id;
+	const [cache, setCache] = useState<{
+		scope: string;
+		entries: Partial<Record<VoiceTreatmentMode, Preview>>;
+	} | null>(null);
+	const job = useRef<{ id: string; previewScope?: string } | null>(null);
 	const api = window.electronAPI;
 	const video = asset.kind === "video";
 	const appliedMode = asset.voiceTreatment?.mode;
 	const enabled = panelOpen ?? Boolean(appliedMode);
 	const defaultNoiseMode = modes?.includes("quality") ? "quality" : "fast";
 	const mode = choice ?? appliedMode ?? defaultNoiseMode;
+	const previews = cache?.scope === previewScope ? cache.entries : undefined;
+	const preview = previews?.[mode] ?? null;
 	const noiseMode =
 		mode !== "enhance" && modes?.includes(mode)
 			? mode
@@ -52,20 +63,29 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 			},
 		);
 		const unsubscribe = api.onVoiceTreatmentProgress?.((update) => {
-			if (job.current === update.id) setProgress(update);
+			if (job.current?.id === update.id) setProgress(update);
 		});
 		return () => {
 			unsubscribe?.();
 			mounted = false;
-			if (job.current) void api.cancelVoiceTreatment(job.current);
+			if (job.current) void api.cancelVoiceTreatment(job.current.id);
 			job.current = null;
-			void api?.discardVoicePreview?.();
 		};
 	}, []);
 
+	useEffect(() => {
+		const api = window.electronAPI;
+		return () => {
+			if (job.current?.previewScope === previewScope) {
+				void api?.cancelVoiceTreatment(job.current.id);
+			}
+			void api?.discardVoicePreview?.(previewScope);
+		};
+	}, [previewScope]);
+
 	function discardPreview() {
-		setPreview(null);
-		void api?.discardVoicePreview?.();
+		setCache(null);
+		void api?.discardVoicePreview?.(previewScope);
 	}
 
 	function failure(result: Extract<VoiceTreatmentResult, { success: false }>) {
@@ -85,8 +105,7 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 		if (job.current || working || !modes?.includes(selectedMode)) return;
 		const id = crypto.randomUUID();
 		const { projectId } = useProjectStore.getState();
-		job.current = id;
-		if (action === "preview") discardPreview();
+		job.current = { id, previewScope: action === "preview" ? previewScope : undefined };
 		setError(null);
 		setWorking(action);
 		setProgress({ id, phase: "preparing" });
@@ -96,19 +115,27 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 				sourcePath: asset.originalPath,
 				mode: selectedMode,
 				preview: action === "preview",
+				previewScope,
 				video,
 			});
-			if (job.current !== id) return;
+			if (job.current?.id !== id) return;
 			if (!result.success) {
 				failure(result);
 				return;
 			}
 			if (action === "preview") {
-				if (!result.originalPreviewPath) {
+				const original = result.originalPreviewPath;
+				if (!original) {
 					setError(t("voiceTreatment.failed"));
 					return;
 				}
-				setPreview({ original: result.originalPreviewPath, treated: result.path });
+				setCache((previous) => ({
+					scope: previewScope,
+					entries: {
+						...(previous?.scope === previewScope ? previous.entries : {}),
+						[selectedMode]: { original, treated: result.path },
+					},
+				}));
 				return;
 			}
 			setWorking("save");
@@ -119,9 +146,9 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 			setChoice(null);
 			if (selectedMode !== "enhance") setNoiseChoice(selectedMode);
 		} catch {
-			if (job.current === id) setError(t("voiceTreatment.failed"));
+			if (job.current?.id === id) setError(t("voiceTreatment.failed"));
 		} finally {
-			if (job.current === id) {
+			if (job.current?.id === id) {
 				job.current = null;
 				setProgress(null);
 				setWorking(null);
@@ -137,6 +164,10 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 			(action === "apply" && selectedMode === appliedMode)
 		)
 			return;
+		if (action === "preview" && previews?.[selectedMode]) {
+			setError(null);
+			return;
+		}
 		if (video && !confirmed && !appliedMode) {
 			setConfirmation(action);
 			return;
@@ -154,7 +185,7 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 	function cancel() {
 		setConfirmation(null);
 		if (job.current && working !== "save") {
-			void api.cancelVoiceTreatment(job.current);
+			void api.cancelVoiceTreatment(job.current.id);
 		}
 	}
 

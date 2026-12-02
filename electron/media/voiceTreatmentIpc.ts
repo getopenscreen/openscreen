@@ -1,5 +1,6 @@
+import { rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { ipcMain } from "electron";
+import { app, ipcMain } from "electron";
 import {
 	type VoiceTreatmentMode,
 	type VoiceTreatmentProgress,
@@ -56,6 +57,25 @@ export function registerVoiceTreatment(options: Options) {
 		}
 	}
 
+	// Electron can exit immediately after the last window closes. Finish removing these
+	// small, tracked preview files before the process goes away.
+	function discardClosingPreviews(owner?: number) {
+		for (const [key, directories] of previews) {
+			if (owner !== undefined && !key.startsWith(owner + ":")) continue;
+			previews.delete(key);
+			for (const directory of directories.values()) {
+				try {
+					rmSync(directory, { recursive: true, force: true, maxRetries: 2, retryDelay: 25 });
+				} catch {
+					// A file still held by the renderer may be removed after it releases its handle.
+					void rm(directory, { recursive: true, force: true }).catch(() => undefined);
+				}
+			}
+		}
+	}
+
+	app.once("will-quit", () => discardClosingPreviews());
+
 	ipcMain.handle("available-voice-treatments", () => availableVoiceTreatments());
 	ipcMain.handle("cancel-voice-treatment", (event, id: unknown) => {
 		if (active && active.owner === event.sender.id && active.id === id) active.abort.abort();
@@ -85,9 +105,7 @@ export function registerVoiceTreatment(options: Options) {
 				owners.add(owner);
 				event.sender.once("destroyed", () => {
 					if (active?.owner === owner) active.abort.abort();
-					for (const key of previews.keys()) {
-						if (key.startsWith(owner + ":")) void discard(key);
-					}
+					discardClosingPreviews(owner);
 					owners.delete(owner);
 				});
 			}

@@ -270,7 +270,8 @@
 	},
 	"voiceTreatment": {
 		"apply": "Apply",
-		"applied": "Applied",
+		"appliedMode": "{{mode}} already applied",
+		"seekPreview": "Preview position",
 		"estimate": "About {{duration}}",
 		"estimateHelp": "Reference estimate. Time varies by computer. The first run may need an additional download.",
 		"preparing": "Preparing audio…",
@@ -423,6 +424,8 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Playback volume",
+		"playbackVolumeHelp": "Adjusts the listening level in the editor.",
 		"outputGain": "输出电平",
 		"muteRecording": "静音录制音频",
 		"help": "人声会自动统一到标准响度。在此基础上调整输出电平；它在预览和导出中的效果完全一致。",

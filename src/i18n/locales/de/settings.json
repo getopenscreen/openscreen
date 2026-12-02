@@ -270,7 +270,8 @@
 	},
 	"voiceTreatment": {
 		"apply": "Apply",
-		"applied": "Applied",
+		"appliedMode": "{{mode}} already applied",
+		"seekPreview": "Preview position",
 		"estimate": "About {{duration}}",
 		"estimateHelp": "Reference estimate. Time varies by computer. The first run may need an additional download.",
 		"preparing": "Preparing audio…",
@@ -423,6 +424,8 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Playback volume",
+		"playbackVolumeHelp": "Adjusts the listening level in the editor.",
 		"outputGain": "Ausgangspegel",
 		"muteRecording": "Aufnahme stummschalten",
 		"help": "Stimmen werden automatisch auf eine Standardlautheit gebracht. Passe den Ausgangspegel davon ausgehend an; er gilt in der Vorschau und im Export identisch.",

@@ -270,7 +270,8 @@
 	},
 	"voiceTreatment": {
 		"apply": "Apply",
-		"applied": "Applied",
+		"appliedMode": "{{mode}} already applied",
+		"seekPreview": "Preview position",
 		"estimate": "About {{duration}}",
 		"estimateHelp": "Reference estimate. Time varies by computer. The first run may need an additional download.",
 		"preparing": "Preparing audio…",
@@ -423,6 +424,8 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Playback volume",
+		"playbackVolumeHelp": "Adjusts the listening level in the editor.",
 		"outputGain": "출력 레벨",
 		"muteRecording": "녹화 오디오 음소거",
 		"help": "음성은 표준 라우드니스로 자동 조정됩니다. 거기서부터 출력 레벨을 조정하세요. 미리보기와 내보내기에 동일하게 적용됩니다.",

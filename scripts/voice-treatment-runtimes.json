@@ -1,0 +1,71 @@
+{
+	"targets": {
+		"win32-x64": {
+			"sherpa": {
+				"url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MD-Release-no-tts.tar.bz2",
+				"sha256": "88adaac47d3b3fe5b341634fd17f8287340d1b99e23ba1b5a57ffc0a2a38d0bc"
+			},
+			"crisp": {
+				"url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.55/crispasr-windows-x86_64-cpu.zip",
+				"sha256": "f3b9643b7874e66cd366cda81d37d101677f18ab6e3a3255ff65dae19a439740"
+			}
+		},
+		"win32-arm64": {
+			"sherpa": {
+				"url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-arm64-shared-MD-Release-no-tts.tar.bz2",
+				"sha256": "8060e1cb8bfc27ec9b30152837208c400b763761c83ce183c0a372f34917a106"
+			}
+		},
+		"linux-x64": {
+			"sherpa": {
+				"url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-linux-x64-shared-no-tts.tar.bz2",
+				"sha256": "c16987540bc90cd10bab271023b2dcfb0864892b5af74cb1c9a9c7f1c4efe3af"
+			},
+			"crisp": {
+				"url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.55/crispasr-linux-x86_64.tar.gz",
+				"sha256": "93fae68ebd8d22e705447ce01d4953003628ec6b42fddf446ea6892a9c6899ed"
+			}
+		},
+		"linux-arm64": {
+			"sherpa": {
+				"url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-linux-aarch64-shared-cpu.tar.bz2",
+				"sha256": "c42748225180235bdd4ba10f8c4575b54beb8d5b26a5303bb3051026a0fe4e53"
+			},
+			"crisp": {
+				"url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.55/crispasr-linux-arm64.tar.gz",
+				"sha256": "9d70561bb67d6ff2e6922ea4ebc871b1951e3ede353c44b78a34cd1e1f801697"
+			}
+		},
+		"darwin-x64": {
+			"sherpa": {
+				"url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-osx-universal2-shared-no-tts.tar.bz2",
+				"sha256": "9fa9f41b28b961a32ff538ae640dd54f7e92c3c2942d1a41728f36153e747ce5"
+			},
+			"crisp": {
+				"url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.55/crispasr-macos-x86_64.tar.gz",
+				"sha256": "a2378f2631cdb06f397dc9692d0556c217470950b839f24d9d519af8830e14a1"
+			}
+		},
+		"darwin-arm64": {
+			"sherpa": {
+				"url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-osx-universal2-shared-no-tts.tar.bz2",
+				"sha256": "9fa9f41b28b961a32ff538ae640dd54f7e92c3c2942d1a41728f36153e747ce5"
+			},
+			"crisp": {
+				"url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.55/crispasr-macos-arm64.tar.gz",
+				"sha256": "859b22e9af4114633ddd8d6d02d6ed4c88288fa9fe908306d9c9c93deac00ef2"
+			}
+		}
+	},
+	"notices": [
+		{
+			"url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/38016c6/LICENSE",
+			"sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+			"name": "LICENSE-sherpa-onnx"
+		}
+	],
+	"onnxruntimeNotices": {
+		"url": "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-linux-x64-glibc2_17-Release-1.28.2.zip",
+		"sha256": "c4f8994d56191d9d2c92a961b39fe790459f2c5d155f912b239506ea31359534"
+	}
+}

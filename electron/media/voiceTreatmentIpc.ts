@@ -1,5 +1,6 @@
 import { rmSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { app, ipcMain } from "electron";
 import {
 	type VoiceTreatmentMode,
@@ -35,7 +36,9 @@ function validRequest(value: unknown): value is VoiceTreatmentRequest {
 		voiceTreatmentModes.some((mode) => mode === input.mode) &&
 		typeof input.video === "boolean" &&
 		typeof input.preview === "boolean" &&
-		(!input.preview || validScope(input.previewScope))
+		(!input.preview || validScope(input.previewScope)) &&
+		(input.projectId === undefined ||
+			(typeof input.projectId === "string" && /^[a-zA-Z0-9_-]{1,120}$/.test(input.projectId)))
 	);
 }
 
@@ -45,6 +48,7 @@ export function registerVoiceTreatment(options: Options) {
 		| undefined;
 	const previews = new Map<string, Map<VoiceTreatmentMode, string>>();
 	const owners = new Set<number>();
+	const pendingOutputs = new Map<string, string>();
 	async function discard(key: string) {
 		const directories = previews.get(key);
 		previews.delete(key);
@@ -85,6 +89,15 @@ export function registerVoiceTreatment(options: Options) {
 		if (active?.owner === event.sender.id && active.previewScope === scope) active.abort.abort();
 		return discard(event.sender.id + ":" + scope);
 	});
+	ipcMain.handle("release-voice-treatment", async (event, id: unknown, adopted: unknown) => {
+		if (!validScope(id) || typeof adopted !== "boolean") return;
+		const key = event.sender.id + ":" + id;
+		const directory = pendingOutputs.get(key);
+		if (!directory) return;
+		pendingOutputs.delete(key);
+		if (!adopted) await rm(directory, { recursive: true, force: true });
+	});
+
 	ipcMain.handle(
 		"run-voice-treatment",
 		async (event, request: unknown): Promise<VoiceTreatmentResult> => {
@@ -106,6 +119,11 @@ export function registerVoiceTreatment(options: Options) {
 				event.sender.once("destroyed", () => {
 					if (active?.owner === owner) active.abort.abort();
 					discardClosingPreviews(owner);
+					// An acknowledged save may already be on disk even if the renderer closed
+					// before replying. Leave its files and drop only the in-memory IPC lease.
+					for (const key of pendingOutputs.keys()) {
+						if (key.startsWith(owner + ":")) pendingOutputs.delete(key);
+					}
 					owners.delete(owner);
 				});
 			}
@@ -145,6 +163,23 @@ export function registerVoiceTreatment(options: Options) {
 					entries.set(request.mode, result.directory);
 					previews.set(key, entries);
 					if (previous) void rm(previous, { recursive: true, force: true }).catch(() => undefined);
+				} else {
+					if (request.projectId) {
+						try {
+							await writeFile(
+								path.join(result.directory, "voice-project.json"),
+								JSON.stringify({ projectId: request.projectId }),
+							);
+						} catch (error) {
+							await rm(result.directory, { recursive: true, force: true }).catch(() => undefined);
+							throw error;
+						}
+					}
+					if (abort.signal.aborted) {
+						await rm(result.directory, { recursive: true, force: true });
+						return { success: false, cancelled: true };
+					}
+					pendingOutputs.set(owner + ":" + request.id, result.directory);
 				}
 				return {
 					success: true,

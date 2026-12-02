@@ -161,7 +161,7 @@ export interface ProjectState {
 	loadProject: (projectId: string) => Promise<void>;
 	createProject: (title: string) => Promise<AxcutDocument>;
 	refresh: () => Promise<void>;
-	addAsset: (path: string, label?: string) => Promise<AxcutAsset | null>;
+	addAsset: (path: string, label?: string, hasSystemAudio?: boolean) => Promise<AxcutAsset | null>;
 	/**
 	 * Import an external audio file (voiceover / BGM / SFX) as a `kind: "audio"`
 	 * asset — issue #350. Unlike {@link addAsset} it never looks for a camera
@@ -346,7 +346,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		await get().loadProject(projectId);
 	},
 
-	async addAsset(path, label) {
+	async addAsset(path, label, hasSystemAudio) {
 		const { projectId } = get();
 		if (!projectId) throw new Error("No project loaded");
 		// Everything below awaits: the native add, a camera lookup, a dimension probe and a
@@ -357,7 +357,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		// superseded the write while it was in flight.
 		const epoch = currentWriteEpoch();
 		const superseded = () => get().projectId !== projectId || currentWriteEpoch() !== epoch;
-		const result = await nativeBridgeClient.aiEdition.addAsset(projectId, path, label);
+		const result = hasSystemAudio
+			? await nativeBridgeClient.aiEdition.addAsset(projectId, path, label, "video", true)
+			: await nativeBridgeClient.aiEdition.addAsset(projectId, path, label);
 		if (superseded()) return null;
 		let document = parseDocument(result.document);
 		const addedAsset =

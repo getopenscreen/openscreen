@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { type FileHandle, mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -25,9 +25,11 @@ import {
 
 const run = promisify(execFile);
 const BPS = VOICE_SAMPLE_RATE * 2;
-// Keep working memory bounded on long clips, and cross-fade between chunks.
-const SIDON_CHUNK = BPS * 10;
-const SIDON_OVERLAP = BPS / 4;
+// Bound the input to both native CLIs. Their offline interfaces load a WAV at once.
+const NATIVE_WINDOWS = {
+	quality: { bytes: BPS * 30, overlap: BPS },
+	enhance: { bytes: BPS * 10, overlap: BPS / 4 },
+};
 const MODELS = {
 	quality: {
 		filename: "dpdfnet2_48khz_hr.onnx",
@@ -101,52 +103,94 @@ export function availableVoiceTreatments(): VoiceTreatmentMode[] {
 
 async function command(file: string, args: string[], signal: AbortSignal) {
 	signal.throwIfAborted();
-	await run(file, args, { signal, windowsHide: true, maxBuffer: 1024 * 1024 });
+	await new Promise<void>((resolve, reject) => {
+		const child = spawn(file, args, {
+			signal,
+			windowsHide: true,
+			stdio: ["ignore", "ignore", "pipe"],
+		});
+		let failure: Error | undefined;
+		let diagnostic = "";
+		child.stderr.setEncoding("utf8").on("data", (message: string) => {
+			diagnostic = (diagnostic + message).slice(-8192);
+		});
+		child.once("error", (error) => {
+			failure = error;
+		});
+		// Wait for the executable and its handles to close before the caller removes its files.
+		child.once("close", (code) => {
+			if (failure) reject(failure);
+			else if (code !== 0)
+				reject(new Error(diagnostic.trim() || "Voice engine exited with code " + code));
+			else resolve();
+		});
+	});
 }
 
 type ReportProgress = (phase: VoiceTreatmentProgress["phase"], fraction?: number) => void;
 
+async function readPcm(file: FileHandle, start: number, length: number): Promise<Buffer> {
+	const samples = Buffer.allocUnsafe(length);
+	let offset = 0;
+	while (offset < length) {
+		const { bytesRead } = await file.read(samples, offset, length - offset, start + offset);
+		if (!bytesRead) throw new Error("Unexpected end of decoded PCM");
+		offset += bytesRead;
+	}
+	return samples;
+}
+
 async function denoiseFast(
-	input: Buffer,
+	source: FileHandle,
+	destination: FileHandle,
+	bytes: number,
 	signal: AbortSignal,
 	report: ReportProgress,
-): Promise<Buffer> {
-	const weights = await readFile(findRnnoiseWeights());
-	const state = rnnoise(weights);
+) {
+	const state = rnnoise(await readFile(findRnnoiseWeights()));
 	const frame = new Float32Array(FRAME);
 	const cleaned = new Float32Array(FRAME);
-	const output = Buffer.alloc(input.length);
 	const frameBytes = frame.length * 2;
-	// Drain and compensate the model's two 10 ms frames of latency.
+	const batchBytes = frameBytes * 128;
+	const output = Buffer.allocUnsafe(batchBytes);
+	// Drain and compensate the model's two 10 ms frames of latency without resetting its state.
 	const delay = state.latency * 2;
 	report("processing");
-	for (let offset = 0; offset < input.length + delay; offset += frameBytes) {
-		for (let i = 0; i < frame.length; i++) {
-			const index = offset + i * 2;
-			frame[i] = index < input.length ? input.readInt16LE(index) : 0;
-		}
-		state.run(frame, cleaned);
-		for (let i = 0; i < frame.length; i++) {
-			const index = offset - delay + i * 2;
-			if (index >= 0 && index < output.length) {
-				output.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(cleaned[i]))), index);
+	for (let start = 0; start < bytes + delay; start += batchBytes) {
+		signal.throwIfAborted();
+		const input = await readPcm(source, start, Math.max(0, Math.min(batchBytes, bytes - start)));
+		let written = 0;
+		const end = Math.min(start + batchBytes, bytes + delay);
+		for (let offset = start; offset < end; offset += frameBytes) {
+			for (let i = 0; i < frame.length; i++) {
+				const index = offset - start + i * 2;
+				frame[i] = index < input.length ? input.readInt16LE(index) : 0;
+			}
+			state.run(frame, cleaned);
+			for (let i = 0; i < frame.length; i++) {
+				const index = offset - delay + i * 2;
+				if (index >= 0 && index < bytes) {
+					output.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(cleaned[i]))), written);
+					written += 2;
+				}
+			}
+			if (offset % (frameBytes * 32) === 0) {
+				// Let Electron serve progress, cancel requests and other IPC during inference.
+				await setImmediate();
+				signal.throwIfAborted();
 			}
 		}
-		// Yield between batches so the main process can handle cancellation.
-		if (offset % (frameBytes * 32) === 0) {
-			if (offset > 0 && offset < input.length) report("processing", offset / input.length);
-			await setImmediate();
-			signal.throwIfAborted();
-		}
+		await destination.writeFile(output.subarray(0, written));
+		if (end < bytes) report("processing", end / bytes);
 	}
-	return output;
 }
 
 async function denoiseNative(
 	mode: "quality" | "enhance",
 	dir: string,
-	source: string,
-	pcm: Buffer,
+	source: FileHandle,
+	destination: FileHandle,
+	bytes: number,
 	signal: AbortSignal,
 	report: ReportProgress,
 ) {
@@ -158,59 +202,59 @@ async function denoiseNative(
 		stallMs: DOWNLOAD_STALL_MS,
 		onProgress: () => report("downloading"),
 	});
-	report("processing");
-	const output = path.join(dir, "engine.wav");
-	if (mode === "quality") {
-		await command(
-			engine,
-			[
-				"--num-threads=1",
-				"--speech-denoiser-dpdfnet-model=" + weights,
-				"--input-wav=" + source,
-				"--output-wav=" + output,
-			],
-			signal,
-		);
-		return fitVoiceLength(await readVoiceWav(output), pcm.length);
-	}
 
 	const segment = path.join(dir, "segment.wav");
-	const restored = Buffer.alloc(pcm.length);
-	for (let start = 0; start < pcm.length; start += SIDON_CHUNK - SIDON_OVERLAP) {
-		const end = Math.min(start + SIDON_CHUNK, pcm.length);
-		await writeVoiceWav(segment, pcm.subarray(start, end));
+	const output = path.join(dir, "engine.wav");
+	const window = NATIVE_WINDOWS[mode];
+	let tail: Buffer | undefined;
+	report("processing");
+	for (let start = 0; start < bytes; start += window.bytes - window.overlap) {
+		signal.throwIfAborted();
+		const end = Math.min(start + window.bytes, bytes);
+		await writeVoiceWav(segment, await readPcm(source, start, end - start));
+		await rm(output, { force: true });
 		await command(
 			engine,
-			[
-				"--s2s",
-				"--gpu-backend",
-				"cpu",
-				"-t",
-				"4",
-				"-m",
-				weights,
-				"-f",
-				segment,
-				"--s2s-output",
-				output,
-			],
+			mode === "quality"
+				? [
+						"--num-threads=1",
+						"--speech-denoiser-dpdfnet-model=" + weights,
+						"--input-wav=" + segment,
+						"--output-wav=" + output,
+					]
+				: [
+						"--s2s",
+						"--gpu-backend",
+						"cpu",
+						"-t",
+						"4",
+						"-m",
+						weights,
+						"-f",
+						segment,
+						"--s2s-output",
+						output,
+					],
 			signal,
 		);
 		const samples = fitVoiceLength(await readVoiceWav(output), end - start);
-		if (start > 0) {
-			for (let i = 0; i < Math.min(SIDON_OVERLAP, samples.length); i += 2) {
-				const weight = i / SIDON_OVERLAP;
-				const value =
-					restored.readInt16LE(start + i) * (1 - weight) + samples.readInt16LE(i) * weight;
+		if (tail) {
+			for (let i = 0; i < tail.length; i += 2) {
+				const weight = i / window.overlap;
+				const value = tail.readInt16LE(i) * (1 - weight) + samples.readInt16LE(i) * weight;
 				samples.writeInt16LE(Math.round(value), i);
 			}
 		}
-		samples.copy(restored, start);
-		if (end === pcm.length) break;
-		report("processing", end / pcm.length);
+		const final = end === bytes;
+		const writeLength = final ? samples.length : samples.length - window.overlap;
+		await destination.writeFile(samples.subarray(0, writeLength));
+		if (final) break;
+		tail = samples.subarray(writeLength);
+		report("processing", (end - window.overlap) / bytes);
 	}
-	return restored;
 }
+
+const RAW_PCM = ["-f", "s16le", "-ar", String(VOICE_SAMPLE_RATE), "-ac", "1"];
 
 export async function processVoiceTreatment(
 	input: VoiceTreatmentRequest,
@@ -245,7 +289,8 @@ export async function processVoiceTreatment(
 	}
 	await mkdir(outputRoot, { recursive: true });
 	const dir = await mkdtemp(path.join(outputRoot, "take-"));
-	const source = path.join(dir, "original.wav");
+	const source = path.join(dir, "original.pcm");
+	const output = path.join(dir, "treated.pcm");
 	const treated = path.join(dir, "treated.wav");
 	try {
 		await command(
@@ -260,10 +305,7 @@ export async function processVoiceTreatment(
 				"0:a:0",
 				"-af",
 				"aresample=first_pts=0",
-				"-ar",
-				"48000",
-				"-ac",
-				"1",
+				...RAW_PCM,
 				"-c:a",
 				"pcm_s16le",
 				...(input.preview ? ["-t", String(VOICE_PREVIEW_SECONDS)] : []),
@@ -271,21 +313,37 @@ export async function processVoiceTreatment(
 			],
 			signal,
 		);
-		const pcm = await readVoiceWav(source);
-		const output =
-			input.mode === "fast"
-				? await denoiseFast(pcm, signal, report)
-				: await denoiseNative(input.mode, dir, source, pcm, signal, report);
+		const bytes = (await stat(source)).size;
+		if (!bytes || bytes % 2 !== 0) throw new VoiceTreatmentError("unsupported");
+		const sourceFile = await open(source, "r");
+		try {
+			const outputFile = await open(output, "w");
+			try {
+				if (input.mode === "fast") {
+					await denoiseFast(sourceFile, outputFile, bytes, signal, report);
+				} else {
+					await denoiseNative(input.mode, dir, sourceFile, outputFile, bytes, signal, report);
+				}
+			} finally {
+				await outputFile.close();
+			}
+		} finally {
+			await sourceFile.close();
+		}
 		signal.throwIfAborted();
 		report("finishing");
 		if (input.preview) {
-			const gain = await measurePreviewGain?.(source).catch(() => null);
+			// Only this branch reads the full files. FFmpeg limits them to the preview window.
+			const original = path.join(dir, "original.wav");
+			const [pcm, wet] = await Promise.all([readFile(source), readFile(output)]);
+			await writeVoiceWav(original, pcm);
+			const gain = await measurePreviewGain?.(original).catch(() => null);
 			signal.throwIfAborted();
-			const [dry, wet] = matchVoicePreview(pcm, output, gain);
-			await Promise.all([writeVoiceWav(source, dry), writeVoiceWav(treated, wet)]);
-			return { path: treated, originalPreviewPath: source, directory: dir };
+			const [dry, matched] = matchVoicePreview(pcm, wet, gain);
+			await Promise.all([writeVoiceWav(original, dry), writeVoiceWav(treated, matched)]);
+			await cleanScratch(dir);
+			return { path: treated, originalPreviewPath: original, directory: dir };
 		}
-		await writeVoiceWav(treated, output);
 
 		let result = treated;
 		if (input.video) {
@@ -304,8 +362,9 @@ export async function processVoiceTreatment(
 					"error",
 					"-i",
 					input.sourcePath,
+					...RAW_PCM,
 					"-i",
-					treated,
+					output,
 					"-map",
 					"0:v:0",
 					"-map",
@@ -319,18 +378,25 @@ export async function processVoiceTreatment(
 				],
 				signal,
 			);
+		} else {
+			await command(
+				ffmpeg,
+				["-nostdin", "-v", "error", ...RAW_PCM, "-i", output, "-rf64", "auto", treated],
+				signal,
+			);
 		}
-		for (const name of [
-			"original.wav",
-			"segment.wav",
-			"engine.wav",
-			...(input.video ? ["treated.wav"] : []),
-		]) {
-			await rm(path.join(dir, name), { force: true });
-		}
+		await cleanScratch(dir);
 		return { path: result, directory: dir };
 	} catch (error) {
 		await rm(dir, { recursive: true, force: true }).catch(() => undefined);
 		throw error;
 	}
+}
+
+async function cleanScratch(dir: string): Promise<void> {
+	await Promise.all(
+		["original.pcm", "treated.pcm", "segment.wav", "engine.wav"].map((name) =>
+			rm(path.join(dir, name), { force: true }),
+		),
+	);
 }

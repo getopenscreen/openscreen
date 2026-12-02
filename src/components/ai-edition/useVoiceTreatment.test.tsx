@@ -20,12 +20,14 @@ const source: AxcutAsset = {
 };
 const run = vi.fn();
 const cancel = vi.fn();
+const release = vi.fn();
 const commit = vi.fn<CommitVoiceTreatment>();
 const subscribe = vi.fn<(update: (progress: VoiceTreatmentProgress) => void) => () => void>();
 
 beforeEach(() => {
 	run.mockReset();
 	cancel.mockReset();
+	release.mockReset().mockResolvedValue(undefined);
 	subscribe.mockReset().mockReturnValue(() => undefined);
 	commit.mockReset().mockResolvedValue(true);
 	vi.stubGlobal("electronAPI", {
@@ -33,6 +35,7 @@ beforeEach(() => {
 		runVoiceTreatment: run,
 		onVoiceTreatmentProgress: subscribe,
 		cancelVoiceTreatment: cancel,
+		releaseVoiceTreatment: release,
 		discardVoicePreview: vi.fn().mockResolvedValue(undefined),
 	});
 });
@@ -142,6 +145,48 @@ describe("inline voice treatment", () => {
 		expect(result.current.appliedMode).toBe("quality");
 		expect(result.current.mode).toBe("enhance");
 		expect(commit).not.toHaveBeenCalled();
+	});
+
+	it("keeps an Apply running when the source panel unmounts and releases a rejected result", async () => {
+		let finish!: (result: { success: true; path: string }) => void;
+		run
+			.mockResolvedValueOnce({
+				success: true,
+				path: "/preview.wav",
+				originalPreviewPath: "/original.wav",
+			})
+			.mockReturnValueOnce(
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+			);
+		commit.mockResolvedValue(false);
+		const { result, unmount } = renderHook(() => useVoiceTreatment(treated, commit));
+		await waitFor(() => expect(result.current.modes).not.toBeNull());
+		act(() => result.current.selectMode("fast"));
+		await waitFor(() => expect(result.current.preview).not.toBeNull());
+		act(() => result.current.request("apply"));
+		const id = run.mock.calls[1][0].id;
+		unmount();
+		expect(cancel).not.toHaveBeenCalledWith(id);
+		await act(async () => finish({ success: true, path: "/candidate.mp4" }));
+		await waitFor(() => expect(release).toHaveBeenCalledWith(id, false));
+		expect(commit).toHaveBeenCalledWith("project", treated, {
+			mode: "fast",
+			path: "/candidate.mp4",
+		});
+	});
+
+	it("leaves known system-audio recordings untouched", async () => {
+		const { result } = renderHook(() =>
+			useVoiceTreatment({ ...source, hasSystemAudio: true }, commit),
+		);
+		await waitFor(() => expect(result.current.modes).not.toBeNull());
+		act(() => result.current.toggle(true));
+		act(() => result.current.request("apply"));
+		expect(result.current.includesSystemAudio).toBe(true);
+		expect(result.current.confirmation).toBeNull();
+		expect(run).not.toHaveBeenCalled();
 	});
 
 	it("tracks progress only for the current job and clears it after cancelling", async () => {

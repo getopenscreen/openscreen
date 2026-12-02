@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import type { VoiceTreatmentProgress } from "../../src/lib/ai-edition/voiceTreatment";
@@ -141,4 +141,150 @@ it.runIf(Boolean(profile && recording && ffmpeg))(
 			await rm(output, { recursive: true, force: true });
 		}
 	},
+);
+
+function repeatedPcm(
+	ffmpeg: string,
+	recording: string,
+	directory: string,
+	seconds: number,
+): string {
+	const source = path.join(directory, "long.wav");
+	const loop = path.join(directory, "fixture.wav");
+	execFileSync(ffmpeg, [
+		"-v",
+		"error",
+		"-i",
+		recording,
+		"-vn",
+		"-t",
+		"8",
+		"-ar",
+		"48000",
+		"-ac",
+		"1",
+		"-c:a",
+		"pcm_s16le",
+		loop,
+	]);
+	execFileSync(ffmpeg, [
+		"-v",
+		"error",
+		"-stream_loop",
+		"-1",
+		"-i",
+		loop,
+		"-t",
+		String(seconds),
+		"-c:a",
+		"pcm_s16le",
+		source,
+	]);
+	return source;
+}
+
+const longSeconds = Number(process.env.OPENSCREEN_TEST_VOICE_LONG_FAST_SECONDS ?? 0);
+
+it.runIf(Boolean(profile && recording && ffmpeg && longSeconds > 30))(
+	"processes a long take without materializing the full PCM in Electron",
+	async () => {
+		if (!profile || !recording || !ffmpeg) throw new Error("Missing test media");
+		const directory = await mkdtemp(path.join(profile, "voice-long-smoke-"));
+		const abort = new AbortController();
+		try {
+			const source = repeatedPcm(ffmpeg, recording, directory, longSeconds);
+			const sourceBytes = (await stat(source)).size;
+			const before = process.resourceUsage().maxRSS;
+			const started = performance.now();
+			let lastProgress = 0;
+			const result = await processVoiceTreatment(
+				{ id: "long", sourcePath: source, mode: "fast", preview: false, video: false },
+				directory,
+				abort.signal,
+				{
+					report: (_phase, fraction) => {
+						if (fraction !== undefined) lastProgress = fraction;
+					},
+				},
+			);
+			const total = (await stat(result.path)).size;
+			const expected = longSeconds * 48_000 * 2;
+			expect(Math.abs(total - sourceBytes)).toBeLessThan(256);
+			expect(Math.abs(sourceBytes - expected)).toBeLessThan(256);
+			expect(lastProgress).toBeGreaterThan(0.98);
+			expect(await readdir(result.directory)).toEqual(["treated.wav"]);
+			const metrics = {
+				mode: "fast",
+				sourceSeconds: longSeconds,
+				seconds: (performance.now() - started) / 1000,
+				rssBeforeMiB: before / 1024,
+				peakRssMiB: process.resourceUsage().maxRSS / 1024,
+				outputBytes: total,
+			};
+			const report = process.env.OPENSCREEN_TEST_VOICE_METRICS;
+			if (report) await writeFile(report, JSON.stringify(metrics, null, 2) + "\n");
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	},
+	360_000,
+);
+
+it.runIf(Boolean(profile && recording && ffmpeg))(
+	"cancels after partially processing the audio and removes the scratch files",
+	async () => {
+		if (!profile || !recording) throw new Error("Missing test media");
+		const directory = await mkdtemp(path.join(profile, "voice-cancel-smoke-"));
+		const abort = new AbortController();
+		try {
+			await expect(
+				processVoiceTreatment(
+					{ id: "cancel", sourcePath: recording, mode: "fast", preview: false, video: true },
+					directory,
+					abort.signal,
+					{
+						report: (_phase, fraction) => {
+							if (fraction !== undefined) abort.abort();
+						},
+					},
+				),
+			).rejects.toMatchObject({ name: "AbortError" });
+			expect(await readdir(directory)).toEqual([]);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	},
+);
+
+it.runIf(Boolean(profile && recording && ffmpeg && process.env.OPENSCREEN_TEST_VOICE_CHUNKED))(
+	"crossfades native chunks without changing the sample count",
+	async () => {
+		if (!profile || !recording || !ffmpeg) throw new Error("Missing test media");
+		for (const [mode, seconds] of [
+			["quality", 34],
+			["enhance", 13],
+		] as const) {
+			const directory = await mkdtemp(path.join(profile, "voice-chunk-smoke-"));
+			try {
+				const source = repeatedPcm(ffmpeg, recording, directory, seconds);
+				const progress: number[] = [];
+				const result = await processVoiceTreatment(
+					{ id: "chunks", sourcePath: source, mode, preview: false, video: false },
+					directory,
+					new AbortController().signal,
+					{
+						report: (_phase, fraction) => {
+							if (fraction !== undefined) progress.push(fraction);
+						},
+					},
+				);
+				expect(progress.length).toBeGreaterThan(0);
+				expect((await readVoiceWav(result.path)).byteLength).toBe(seconds * 48_000 * 2);
+				expect(await readdir(result.directory)).toEqual(["treated.wav"]);
+			} finally {
+				await rm(directory, { recursive: true, force: true });
+			}
+		}
+	},
+	120_000,
 );

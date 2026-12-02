@@ -269,6 +269,7 @@
 		"medium": "Média"
 	},
 	"voiceTreatment": {
+		"systemAudio": "Esta gravação contém áudio do sistema. Escolha uma faixa que contenha somente voz.",
 		"estimatedProgress": "Progresso estimado: {{percent}}%",
 		"apply": "Aplicar",
 		"appliedMode": "{{mode}} já aplicado",

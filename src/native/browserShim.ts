@@ -554,7 +554,13 @@ function createShimBridgeClient() {
 			listRecordings: () => Promise.resolve({ success: true, recordings: [], unreadable: 0 }),
 			deleteRecordings: (_ids: string[], _disposal: "trash" | "permanent") =>
 				Promise.resolve({ success: true }),
-			addAsset: (projectId: string, path: string, label?: string, kind?: "video" | "audio") => {
+			addAsset: (
+				projectId: string,
+				path: string,
+				label?: string,
+				kind?: "video" | "audio",
+				hasSystemAudio?: boolean,
+			) => {
 				const doc = documentsByProject[projectId];
 				if (!doc) return Promise.resolve({ assetId: "", document: null });
 				const assetId = `asset_${Math.random().toString(36).slice(2, 10)}`;
@@ -564,6 +570,7 @@ function createShimBridgeClient() {
 					kind: assetKind,
 					label: label || path.split(/[\\/]/).pop() || "Recording",
 					originalPath: path,
+					...(hasSystemAudio ? { hasSystemAudio } : {}),
 				};
 				// Mirror the main-process rule: an audio import never claims the empty
 				// primary slot (see document-service.addAsset).

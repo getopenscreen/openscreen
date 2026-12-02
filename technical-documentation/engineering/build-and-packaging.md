@@ -3,11 +3,11 @@
 OpenScreen builds its renderer, Electron main process, preload bridge, native helpers, and installers from the root npm scripts, `vite.config.ts`, `electron-builder.json5`, and platform-native projects under `electron/native/`. Nix provides a separate Linux package and development shell.
 
 
-### Optional local voice treatment runtimes
+### Local voice treatment runtimes
 
-Run **npm run fetch:voice-treatment** from the repo root before testing or packaging the editor with all available voice treatment modes. The script verifies the published SHA-256 digests and stages runtime binaries alongside the other native resources. To stage a different architecture, pass its platform and architecture after **--**, for example **npm run fetch:voice-treatment -- win32-arm64**. Model weights are verified and downloaded on first use by the app. RNNoise uses the bundled package and requires no model download.
+The platform build commands and the macOS release job stage the voice engines before packaging. Nix uses the same pinned catalog through fixed-output downloads. For development, run **npm run fetch:voice-treatment** from the repository root. On Windows, stage the matching Visual C++ redistributable first with **npm run stage:vcomp**. The voice staging script verifies the archives, stages the license notices, and puts the Windows runtimes beside each executable. To stage a different architecture, pass its platform and architecture after **--**, for example **npm run fetch:voice-treatment -- win32-arm64**. Model weights are verified and downloaded on first use by the app. RNNoise uses the bundled package and requires no model download.
 
-The CrispASR release used here has no native Windows ARM64 binary. The editor offers the available modes for each build. For a standalone smoke test with a staged runtime and model cache, set **OPENSCREEN_TEST_VOICE_PROFILE**, **OPENSCREEN_TEST_VOICE_RECORDING** (a local video with one narration stream and at least eight seconds of audio), and **OPENSCREEN_TEST_VOICE_FFMPEG** (a local FFmpeg executable), then run **npx vitest --run electron/media/voiceTreatment.integration.test.ts**.
+The CrispASR release used here has no native Windows ARM64 binary. The editor offers the available modes for each build. For a standalone smoke test with a staged runtime and model cache, set **OPENSCREEN_TEST_VOICE_PROFILE**, **OPENSCREEN_TEST_VOICE_RECORDING** (a local video with one narration stream and at least eight seconds of audio), and **OPENSCREEN_TEST_VOICE_FFMPEG** (a local FFmpeg executable), then run **npx vitest --run electron/media/voiceTreatment.integration.test.ts**. To also run the long RNNoise case, set **OPENSCREEN_TEST_VOICE_LONG_FAST_SECONDS** to the duration of the generated fixture, such as 3000 seconds.
 
 
 ## Commands

@@ -4,12 +4,14 @@ export const voiceTreatmentModes = ["fast", "quality", "enhance"] as const;
 export type VoiceTreatmentMode = (typeof voiceTreatmentModes)[number];
 export type VoiceTreatment = { path: string; mode: VoiceTreatmentMode };
 
+// False is a rejection before saving. An interrupted save may have reached disk and must
+// keep its derivative until the project can be read again.
 export type CommitVoiceTreatment = (
 	projectId: string | null,
 	asset: { id: string; originalPath: string; voiceTreatment?: VoiceTreatment },
 	treatment?: VoiceTreatment,
 	resetAudio?: boolean,
-) => Promise<boolean>;
+) => Promise<boolean | "uncertain">;
 
 export function voicePlaybackPath(asset: {
 	originalPath: string;
@@ -24,6 +26,7 @@ export interface VoiceTreatmentRequest {
 	mode: VoiceTreatmentMode;
 	preview: boolean;
 	previewScope?: string;
+	projectId?: string;
 	video: boolean;
 }
 

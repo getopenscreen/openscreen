@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"voiceTreatment": {
+		"systemAudio": "This recording contains system audio. Choose a track that contains only speech.",
 		"estimatedProgress": "Estimated progress: {{percent}}%",
 		"apply": "Apply",
 		"appliedMode": "{{mode}} already applied",

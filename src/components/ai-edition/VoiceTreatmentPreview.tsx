@@ -10,6 +10,9 @@ import { formatTimePadded } from "@/utils/timeUtils";
 import styles from "./NewEditorShell.module.css";
 
 type Side = "original" | "treated";
+const sides = ["original", "treated"] as const;
+// An eight-second mono WAV at 48 kHz is under 1 MiB, including its header.
+const MAX_PREVIEW_BYTES = 1024 * 1024;
 
 export function VoiceTreatmentPreview({ preview }: { preview: Record<Side, string> }) {
 	const t = useScopedT("settings");
@@ -20,10 +23,43 @@ export function VoiceTreatmentPreview({ preview }: { preview: Record<Side, strin
 	const [time, setTime] = useState(0);
 	const [duration, setDuration] = useState(0);
 	const [playing, setPlaying] = useState(false);
+	const [sources, setSources] = useState<Record<Side, string> | null>(null);
+	const [loadFailed, setLoadFailed] = useState(false);
 	const audio = useRef<HTMLAudioElement | null>(null);
 	const resume = useRef<{ time: number; playing: boolean } | null>(null);
 	const route = useRef<{ context: AudioContext; gain: GainNode } | null>(null);
 	const gainScalar = audioGainScalar(playbackDb);
+	const { original, treated } = preview;
+
+	useEffect(() => {
+		const read = window.electronAPI?.readFileChunk;
+		if (!read) {
+			setSources({ original: toFileUrl(original), treated: toFileUrl(treated) });
+			return;
+		}
+		let disposed = false;
+		const objectUrls: string[] = [];
+		// Load both short previews through the approved-file bridge so playback can
+		// use Blob URLs even when the native media player cannot open a file URL.
+		void Promise.all([read(original, 0, MAX_PREVIEW_BYTES), read(treated, 0, MAX_PREVIEW_BYTES)])
+			.then(([dry, wet]) => {
+				if (disposed) return;
+				if (!dry.success || !wet.success || !dry.data?.byteLength || !wet.data?.byteLength)
+					throw new Error("Could not read voice preview");
+				const dryUrl = URL.createObjectURL(new Blob([dry.data], { type: "audio/wav" }));
+				objectUrls.push(dryUrl);
+				const wetUrl = URL.createObjectURL(new Blob([wet.data], { type: "audio/wav" }));
+				objectUrls.push(wetUrl);
+				setSources({ original: dryUrl, treated: wetUrl });
+			})
+			.catch(() => {
+				if (!disposed) setLoadFailed(true);
+			});
+		return () => {
+			disposed = true;
+			for (const url of objectUrls) URL.revokeObjectURL(url);
+		};
+	}, [original, treated]);
 
 	useEffect(() => {
 		const player = audio.current;
@@ -88,7 +124,7 @@ export function VoiceTreatmentPreview({ preview }: { preview: Record<Side, strin
 		>
 			<span className={styles.voicePreviewLabel}>{t("voiceTreatment.preview")}</span>
 			<div className={styles.voicePreviewSides} role="group" aria-label={t("voiceTreatment.mode")}>
-				{(["original", "treated"] as const).map((item) => (
+				{sides.map((item) => (
 					<button
 						key={item}
 						type="button"
@@ -141,9 +177,10 @@ export function VoiceTreatmentPreview({ preview }: { preview: Record<Side, strin
 					{formatTimePadded(Math.floor(time))} / {formatTimePadded(Math.floor(duration))}
 				</span>
 			</div>
+			{loadFailed && <span role="alert">{t("voiceTreatment.failed")}</span>}
 			<audio
 				ref={audio}
-				src={toFileUrl(preview[side])}
+				src={sources?.[side]}
 				preload="auto"
 				onPlay={() => {
 					useProjectStore.getState().setPlaying(false);

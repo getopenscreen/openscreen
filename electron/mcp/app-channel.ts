@@ -143,13 +143,14 @@ export async function serveAppChannel(options: {
 			session.registerTool(
 				POINTER_TRACK_TOOL,
 				{ inputSchema: FORWARDED_POINTER_TRACK_SCHEMA },
-				({ projectId, events, takes, recordingStartedAt }) =>
+				({ projectId, events, takes, recordingStartedAt, systemCursorVideos }) =>
 					options.runTool(
 						POINTER_TRACK_TOOL,
 						{ projectId },
 						{
 							editsAllowed: true,
-							edit: (document) => pointerTrackEdit(document, events, takes, recordingStartedAt),
+							edit: (document) =>
+								pointerTrackEdit(document, events, takes, recordingStartedAt, systemCursorVideos),
 						},
 					),
 			);

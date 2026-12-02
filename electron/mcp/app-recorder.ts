@@ -12,6 +12,7 @@ import path from "node:path";
 import { clipAwaitsProbedDuration } from "../../src/lib/ai-edition/document/timeline";
 import { type AxcutDocument, documentSchema } from "../../src/lib/ai-edition/schema";
 import type { CliSourcesResult } from "../../src/lib/cliContracts";
+import { type CursorCaptureMode, cursorModeMismatchWarning } from "../../src/lib/recordingSession";
 import type { RecordingPreferences } from "../app-settings";
 import {
 	NO_WEBCAM_PICTURE,
@@ -121,7 +122,11 @@ export interface AppRecorder extends TakeRecorder {
 	/** A completed or failed app take no longer owns the recording bar. */
 	recordingFinished(recordingId: number): void;
 	/** The recording bar handed a saved take to the editor (`set-current-recording-session`). */
-	takeSaved(videoPath: string): void;
+	takeSaved(
+		videoPath: string,
+		cursorCaptureMode?: CursorCaptureMode,
+		recordingId?: number,
+	): string | undefined;
 }
 
 function deferred<T>(): Deferred<T> {
@@ -160,15 +165,21 @@ interface Deferred<T> {
 	resolve(value: T): void;
 }
 
+interface SavedTake {
+	videoPath: string;
+	cursorCaptureMode?: CursorCaptureMode;
+	cursorWarning?: string;
+}
+
 interface ClientTake {
 	recordingId?: number;
 	/** The client asked for the webcam. */
 	camera: boolean;
+	requestedCursorMode: CursorCaptureMode;
 	phase: "starting" | "recording" | "saving";
 	/** Resolves with when capture started. */
 	started: Deferred<number>;
-	/** Resolves with the saved take's video. */
-	saved: Deferred<string>;
+	saved: Deferred<SavedTake>;
 	restore(): void;
 }
 
@@ -206,13 +217,13 @@ export function createAppRecorder(deps: AppRecorderDeps): AppRecorder {
 	async function stop(take: ClientTake, title: string | undefined) {
 		try {
 			if (take.phase === "recording") deps.stopTake();
-			const videoPath = await within(take.saved.promise, timing.saveMs);
-			if (videoPath === null) {
+			const saved = await within(take.saved.promise, timing.saveMs);
+			if (!saved) {
 				throw new Error(
 					`The recording failed: OpenScreen did not hand the take to its editor within ${seconds(timing.saveMs)} s. The recording bar says why.`,
 				);
 			}
-			const opened = await openedInEditor(videoPath);
+			const opened = await openedInEditor(saved.videoPath);
 			const { asset, revision } = opened;
 			let { document } = opened;
 			if (title && title !== document.project.title) {
@@ -220,12 +231,17 @@ export function createAppRecorder(deps: AppRecorderDeps): AppRecorder {
 				// A user edit that lands first keeps the editor's title: nothing else depends on it.
 				if ((await deps.host.apply(renamed, revision)) === "applied") document = renamed;
 			}
+			const warnings = [
+				saved.cursorWarning,
+				take.camera && !asset.cameraTrack ? NO_WEBCAM_PICTURE : undefined,
+			].filter((warning) => warning !== undefined);
 			return {
 				projectId: document.project.id,
 				videoPath: asset.originalPath,
 				durationSec: asset.durationSec ?? 0,
 				autoZooms: document.zoomRanges?.length ?? 0,
-				...(take.camera && !asset.cameraTrack ? { warnings: [NO_WEBCAM_PICTURE] } : {}),
+				...(saved.cursorCaptureMode ? { cursorCaptureMode: saved.cursorCaptureMode } : {}),
+				...(warnings.length ? { warnings } : {}),
 			} satisfies RecordedTake;
 		} finally {
 			take.restore();
@@ -251,8 +267,18 @@ export function createAppRecorder(deps: AppRecorderDeps): AppRecorder {
 				current.restore();
 			}
 		},
-		takeSaved(videoPath) {
-			if (current?.phase === "saving") current.saved.resolve(videoPath);
+		takeSaved(videoPath, cursorCaptureMode, recordingId) {
+			if (
+				current?.phase !== "saving" ||
+				(recordingId !== undefined && current.recordingId !== recordingId)
+			)
+				return;
+			const cursorWarning = cursorModeMismatchWarning(
+				current.requestedCursorMode,
+				cursorCaptureMode,
+			);
+			current.saved.resolve({ videoPath, cursorCaptureMode, cursorWarning });
+			return cursorWarning;
 		},
 		async start(request): Promise<RunningTake> {
 			if (current || deps.isRecording()) throw new Error("OpenScreen is already recording a take.");
@@ -265,9 +291,10 @@ export function createAppRecorder(deps: AppRecorderDeps): AppRecorder {
 			let restored = false;
 			const take: ClientTake = {
 				camera: request.camera,
+				requestedCursorMode: request.cursorMode,
 				phase: "starting",
 				started: deferred<number>(),
-				saved: deferred<string>(),
+				saved: deferred<SavedTake>(),
 				restore() {
 					if (restored) return;
 					restored = true;

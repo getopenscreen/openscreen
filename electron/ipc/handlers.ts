@@ -180,6 +180,10 @@ import {
 	waitForNativeWindowsCaptureStop,
 } from "../recording/nativeWindowsCaptureStop";
 import { removeEmptyCaptureOutput } from "../recording/removeEmptyCaptureOutput";
+import {
+	getSessionManifestPathForVideo,
+	RECORDING_SESSION_SUFFIX,
+} from "../recording/sessionManifest";
 import { patchWebmDurationOnDisk } from "../recording/webm-duration";
 import { reindexRecordingOnDisk } from "../recording/webm-seek-index";
 import {
@@ -222,7 +226,6 @@ import { type SelectSourceContext, selectSourceWithOwnership } from "./selectSou
 const PROJECT_FILE_EXTENSION = "openscreen";
 export const SHORTCUTS_FILE = path.join(app.getPath("userData"), "shortcuts.json");
 const RECORDING_FILE_PREFIX = "recording-";
-const RECORDING_SESSION_SUFFIX = ".session.json";
 const ALLOWED_IMPORT_VIDEO_EXTENSIONS = new Set([
 	".webm",
 	".mp4",
@@ -1838,14 +1841,6 @@ function waitForNativeMacCaptureStart(proc: ChildProcessWithoutNullStreams) {
 function setCurrentRecordingSessionState(session: RecordingSession | null) {
 	currentRecordingSession = session;
 	currentVideoPath = session?.screenVideoPath ?? null;
-}
-
-function getSessionManifestPathForVideo(videoPath: string) {
-	const parsedPath = path.parse(videoPath);
-	const baseName = parsedPath.name.endsWith("-webcam")
-		? parsedPath.name.slice(0, -"-webcam".length)
-		: parsedPath.name;
-	return path.join(parsedPath.dir, `${baseName}${RECORDING_SESSION_SUFFIX}`);
 }
 
 async function loadRecordedSessionForVideoPath(
@@ -5259,11 +5254,14 @@ export function registerIpcHandlers(
 		currentVideoPath = normalizedSession?.screenVideoPath ?? null;
 		currentProjectPath = null;
 		if (normalizedSession) {
-			mcpAppRecorder.takeSaved(normalizedSession.screenVideoPath);
+			const { createdAt, screenVideoPath, cursorCaptureMode } = normalizedSession;
+			const cursorWarning = mcpAppRecorder.takeSaved(screenVideoPath, cursorCaptureMode, createdAt);
 			// Every capture path stamps the session's `createdAt` with its recordingId (the
-			// `Date.now()` it started at), so it names the take `recordingCompletion` tracks.
-			// Any other session (an opened file) carries a fresh `Date.now()` and matches none.
-			recordingCompletion.saved(normalizedSession.createdAt, normalizedSession.screenVideoPath);
+			// `Date.now()` it started at), so an opened file matches no waiting take.
+			recordingCompletion.saved(createdAt, screenVideoPath, {
+				...(cursorCaptureMode ? { cursorCaptureMode } : {}),
+				...(cursorWarning ? { warnings: [cursorWarning] } : {}),
+			});
 		}
 		return { success: true, session: currentRecordingSession };
 	});

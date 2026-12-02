@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import type { VoiceTreatmentProgress } from "../../src/lib/ai-edition/voiceTreatment";
 import { availableVoiceTreatments, processVoiceTreatment } from "./voiceTreatment";
 import { readVoiceWav } from "./voiceWav";
 
@@ -31,11 +32,21 @@ it.runIf(Boolean(profile && recording && ffmpeg))(
 			const modes = availableVoiceTreatments();
 			expect(modes).toEqual(["fast", "quality", "enhance"]);
 			for (const mode of modes) {
+				const reports: Pick<VoiceTreatmentProgress, "phase" | "fraction">[] = [];
 				const result = await processVoiceTreatment(
 					{ id: "preview", sourcePath: recording, mode, preview: true, video: true },
 					output,
 					signal,
+					{ report: (phase, fraction) => reports.push({ phase, fraction }) },
 				);
+				expect(reports[0]?.phase).toBe("preparing");
+				expect(reports.at(-1)?.phase).toBe("finishing");
+				expect(reports).toContainEqual({ phase: "processing", fraction: undefined });
+				const measured = reports.flatMap(({ fraction }) =>
+					fraction === undefined ? [] : [fraction],
+				);
+				expect(measured.every((fraction) => fraction > 0 && fraction < 1)).toBe(true);
+				expect(measured.length > 0).toBe(mode === "fast");
 				expect(result.originalPreviewPath).toBeDefined();
 				if (!result.originalPreviewPath) throw new Error("Missing original preview");
 				const original = await readVoiceWav(result.originalPreviewPath);

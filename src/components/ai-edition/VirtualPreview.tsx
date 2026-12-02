@@ -28,7 +28,11 @@ import type {
 } from "@/lib/ai-edition/schema";
 import { audioGainScalar } from "@/lib/ai-edition/store/editorSettings";
 import { useEditorSettings } from "@/lib/ai-edition/store/useEditorSettings";
-import { removedHeadSec, removedRawSpans } from "@/lib/ai-edition/timeline/programme-time";
+import {
+	type RemovedRawSpan,
+	removedHeadSec,
+	removedRawSpans,
+} from "@/lib/ai-edition/timeline/programme-time";
 import { findActiveSpeedRegion, type SpeedRegion } from "@/lib/ai-edition/timeline/speed";
 import {
 	consumedSourceSec,
@@ -940,7 +944,9 @@ export function VirtualPreview({
 	const takePiecesRef = useRef<Map<string, TakePiece[]>>(new Map());
 	// Each take keyed by the fragment whose element plays it, as the export mixes it.
 	const takesRef = useRef<Map<string, AxcutAudioTrack>>(new Map());
-	const removedRef = useRef(removedRawSpans(clips, playbackTrimRanges));
+	// Empty to start: an initial-value argument is evaluated on every render, and the walk
+	// is O(trims²) per clip. The memo below fills it in this same render.
+	const removedRef = useRef<RemovedRawSpan[]>([]);
 	removedRef.current = useMemo(
 		() => removedRawSpans(clips, playbackTrimRanges),
 		[clips, playbackTrimRanges],

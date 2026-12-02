@@ -273,7 +273,7 @@
 		"apply": "Aplicar",
 		"appliedMode": "{{mode}} já aplicado",
 		"seekPreview": "Posição da prévia",
-		"estimate": "Cerca de {{duration}}",
+		"applyWithEstimate": "Aplicar (cerca de {{duration}})",
 		"estimateHelp": "Estimativa de referência. O tempo varia com o computador. O primeiro uso pode exigir um download adicional.",
 		"preparing": "Preparando áudio…",
 		"downloading": "Baixando modelo…",

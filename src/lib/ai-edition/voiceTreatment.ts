@@ -23,6 +23,7 @@ export interface VoiceTreatmentRequest {
 	sourcePath: string;
 	mode: VoiceTreatmentMode;
 	preview: boolean;
+	previewScope?: string;
 	video: boolean;
 }
 

@@ -436,7 +436,7 @@ interface Window {
 			) => void,
 		) => () => void;
 		cancelVoiceTreatment: (id: string) => Promise<void>;
-		discardVoicePreview: () => Promise<void>;
+		discardVoicePreview: (scope: string) => Promise<void>;
 		preparePreviewAudioTrack: (filePath: string) => Promise<{
 			success: boolean;
 			path?: string | null;

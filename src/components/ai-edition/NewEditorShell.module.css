@@ -951,6 +951,10 @@
 	border-radius: var(--r-md);
 	background: var(--surface-1);
 }
+.voicePreviewLabel {
+	color: var(--fg-2);
+	font: 600 var(--fs-app) var(--font-body);
+}
 .voicePreviewSides {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -984,11 +988,11 @@
 	height: 34px;
 	border: 0;
 	border-radius: 8px;
-	background: var(--accent);
-	color: var(--accent-on);
+	background: var(--surface-2);
+	color: var(--fg-2);
 	cursor: pointer;
 }
-.voicePreviewPlay:hover:not(:disabled) { background: var(--brand-lo); }
+.voicePreviewPlay:hover:not(:disabled) { background: var(--surface-3); }
 .voicePreviewPlay:disabled { opacity: 0.5; cursor: default; }
 .voicePreviewSeek {
 	flex: 1;

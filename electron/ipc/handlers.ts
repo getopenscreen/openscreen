@@ -146,7 +146,6 @@ import {
 	linuxCaptureBackend,
 	linuxEditableCursorHint,
 	linuxPortalOwnsSources,
-	linuxRecordingCursorMode,
 	probeLinuxEditableCursorSupport,
 	resetLinuxCaptureBackendProbe,
 	resolveX11CaptureSource,
@@ -969,7 +968,7 @@ let linuxNativeCaptureSourceLabel: string | null = null;
 let preparedLinuxCapture: {
 	session: LinuxNativeCaptureSession;
 	outputPath: string;
-	/** The requested settings, before any cursor fallback. See [`captureSettingsOf`]. */
+	/** What the helper was actually spawned with. See [`captureSettingsOf`]. */
 	request: NativeLinuxRecordingRequest;
 } | null = null;
 /**
@@ -1009,8 +1008,8 @@ function takePreparedLinuxSession(
 	// prepared helper is already running with the audio and cursor settings it
 	// was created with — and the HUD does not lock its controls during the
 	// countdown, so the user really can change them in between. Reusing the
-	// session would ignore the new preferences. Compare requested settings so a
-	// late background cursor probe cannot force the picker to open a second time.
+	// session would record one thing while the app believed another, including
+	// the cursor mode that decides whether the editor draws its own pointer.
 	if (captureSettingsOf(prepared.request) !== captureSettingsOf(request)) {
 		console.info("[native-linux] settings changed during the countdown; renegotiating");
 		prepared.session.discard();
@@ -1019,7 +1018,7 @@ function takePreparedLinuxSession(
 	return prepared.session;
 }
 
-/** The request fields that determine the helper's spawn arguments, canonicalised. */
+/** The request fields baked into the helper's spawn arguments, canonicalised. */
 function captureSettingsOf(request: NativeLinuxRecordingRequest): string {
 	return JSON.stringify({
 		fps: request.video?.fps ?? null,
@@ -2816,15 +2815,10 @@ export function registerIpcHandlers(
 						? request.recordingId
 						: Date.now();
 				const outputPath = path.join(RECORDINGS_DIR, `${RECORDING_FILE_PREFIX}${recordingId}.mp4`);
-				const cursorCaptureMode = linuxRecordingCursorMode(
-					process.env,
-					normalizeCursorCaptureMode(request?.cursor?.mode),
-				);
+				const cursorCaptureMode =
+					normalizeCursorCaptureMode(request?.cursor?.mode) ?? "editable-overlay";
 
 				await fs.mkdir(RECORDINGS_DIR, { recursive: true });
-				if (preparingLinuxCaptureToken !== token) {
-					return { success: false, reason: "cancelled" };
-				}
 
 				const session = new LinuxNativeCaptureSession({
 					outputPath,
@@ -2916,10 +2910,8 @@ export function registerIpcHandlers(
 						? request.recordingId
 						: Date.now();
 				outputPath = path.join(RECORDINGS_DIR, `${RECORDING_FILE_PREFIX}${recordingId}.mp4`);
-				const cursorCaptureMode = linuxRecordingCursorMode(
-					process.env,
-					normalizeCursorCaptureMode(request?.cursor?.mode),
-				);
+				const cursorCaptureMode =
+					normalizeCursorCaptureMode(request?.cursor?.mode) ?? "editable-overlay";
 
 				await fs.mkdir(RECORDINGS_DIR, { recursive: true });
 

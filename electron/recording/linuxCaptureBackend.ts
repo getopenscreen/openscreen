@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import type { NativeLinuxCaptureSource } from "../../src/lib/nativeLinuxRecording";
-import type { CursorCaptureMode } from "../../src/lib/recordingSession";
+import type { PipeWireHelperEvent } from "../native-bridge/cursor/recording/pipeWireCursorAccumulator";
 
 type SessionEnvironment = Readonly<Record<string, string | undefined>>;
 type Backend = "x11" | "pipewire";
@@ -34,25 +34,11 @@ export function backendFromProbe(stdout: string): Backend {
 	return !ready || ready.backend === "x11" ? "x11" : "pipewire";
 }
 
-function readyFromProbe(
-	stdout: string,
-): { backend?: string; cursorMetadataSupported?: boolean } | undefined {
+function readyFromProbe(stdout: string) {
 	for (const line of stdout.split("\n")) {
 		try {
-			const event = JSON.parse(line) as {
-				event?: string;
-				backend?: string;
-				cursorMetadataSupported?: unknown;
-			};
-			if (event.event === "ready") {
-				return {
-					backend: event.backend,
-					cursorMetadataSupported:
-						typeof event.cursorMetadataSupported === "boolean"
-							? event.cursorMetadataSupported
-							: undefined,
-				};
-			}
+			const event = JSON.parse(line) as PipeWireHelperEvent;
+			if (event.event === "ready") return event;
 		} catch {
 			// Not an event line: the helper also prints logs.
 		}
@@ -65,7 +51,7 @@ function runProbe(helperPath: string, timeout: number, cursorMode?: "embedded"):
 			helperPath,
 			[JSON.stringify({ probeOnly: true, cursorMode })],
 			{ timeout },
-			(_, stdout) => resolve(String(stdout ?? "")),
+			(_, stdout) => resolve(stdout),
 		);
 	});
 }
@@ -78,7 +64,7 @@ let probed: Promise<Backend> | null = null;
 let cursorProbe: Promise<boolean | undefined> | undefined;
 let cursorProbeResult: boolean | undefined;
 
-/** Cheap answer for the UI's initial state and recording; never starts or waits for a probe. */
+/** Initial state for the cursor control; never starts or waits for a probe. */
 export function linuxEditableCursorHint(environment: SessionEnvironment): boolean | undefined {
 	// X11's backend probe tries METADATA, falling back to direct X11 cursor capture.
 	if (isX11Session(environment)) return true;
@@ -99,29 +85,15 @@ export function probeLinuxEditableCursorSupport(
 ): Promise<boolean | undefined> {
 	if (isX11Session(environment)) return Promise.resolve(true);
 	if (cursorProbeResult !== undefined) return Promise.resolve(cursorProbeResult);
-	if (cursorProbe) return cursorProbe;
 	// METADATA would fail before ready on Hyprland. EMBEDDED lets the helper
 	// report what it detected without opening a picker.
-	const pending = probe(helperPath, WAYLAND_CURSOR_PROBE_TIMEOUT_MS, "embedded").then((stdout) => {
-		const supported = readyFromProbe(stdout)?.cursorMetadataSupported;
-		if (cursorProbe === pending) {
-			cursorProbeResult = supported;
-			// Don't cache a timeout or transient failure as an answer. A later window can retry.
-			cursorProbe = undefined;
-		}
-		return supported;
+	cursorProbe ??= probe(helperPath, WAYLAND_CURSOR_PROBE_TIMEOUT_MS, "embedded").then((stdout) => {
+		cursorProbeResult = readyFromProbe(stdout)?.cursorMetadataSupported;
+		// Don't cache a timeout or transient failure as an answer. A later window can retry.
+		cursorProbe = undefined;
+		return cursorProbeResult;
 	});
-	cursorProbe = pending;
-	return pending;
-}
-
-export function linuxRecordingCursorMode(
-	environment: SessionEnvironment,
-	requested: CursorCaptureMode = "editable-overlay",
-): CursorCaptureMode {
-	// If the answer is still unknown, the capture helper checks the actual portal
-	// before negotiating and can fall back to EMBEDDED on its own.
-	return linuxEditableCursorHint(environment) === false ? "system" : requested;
+	return cursorProbe;
 }
 
 /**
@@ -149,11 +121,9 @@ export async function linuxPortalOwnsSources(
 	return (await linuxCaptureBackend(helperPath, environment)) === "pipewire";
 }
 
-/** Forget the cached probe, so the next take asks the helper again. */
+/** Forget the X11 backend choice, so the next take asks the helper again. */
 export function resetLinuxCaptureBackendProbe(): void {
 	probed = null;
-	cursorProbe = undefined;
-	cursorProbeResult = undefined;
 }
 
 type Display = {

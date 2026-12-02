@@ -2105,7 +2105,7 @@ impl Compositor {
                         // Meme contrat que le fond d'ecran : un chemin casse est
                         // logge puis remplace par du noir. Un repli silencieux
                         // redonnerait le bug qu'on corrige.
-                        eprintln!("[fond webcam] \"{path}\" : {e:#}");
+                        eprintln!("[webcam background] \"{path}\": {e:#}");
                         flat(solid(BLACK))
                     }
                 }
@@ -2196,7 +2196,7 @@ impl Compositor {
             }
         }
         let slot = self.seg_capture.borrow();
-        let cap = slot.as_ref().expect("cree juste au-dessus");
+        let cap = slot.as_ref().expect("created just above");
 
         // Plein cadre de la cible, sans coins ni motion blur : le modele veut
         // l'image, pas la mise en forme. `fx` reste a zero — la branche de masque
@@ -2335,7 +2335,7 @@ impl Compositor {
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
             *slot = Some(WebcamMask { tex, view, width, height });
         }
-        let mask = slot.as_ref().expect("alloue juste au-dessus");
+        let mask = slot.as_ref().expect("allocated just above");
         self.gpu.context.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &mask.tex,
@@ -2395,7 +2395,7 @@ impl Compositor {
         if self.seg_worker.borrow().is_none() && self.seg_sync.borrow().is_none() {
             let Some(path) = model_path else { return Ok(()) };
             if let Err(e) = self.enable_segmentation(std::path::Path::new(&path)) {
-                eprintln!("[segmentation] desactivee : {e}");
+                eprintln!("[segmentation] disabled: {e}");
                 // Une scene qui reste identique retenterait a chaque frame ; on
                 // leve le verrou plutot que de journaliser 60 fois par seconde.
                 *self.seg_failed.borrow_mut() = true;
@@ -2461,7 +2461,7 @@ impl Compositor {
                             crate::segmentation::MODEL_HEIGHT,
                         )?;
                     }
-                    Err(e) => eprintln!("[segmentation] frame ignoree : {e}"),
+                    Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             }
         } else if let Some(w) = self.seg_worker.borrow().as_ref() {
@@ -2841,7 +2841,7 @@ impl Compositor {
                 match self.image_bg_draw(&path, full, [0.0, 0.0], 0.0, rw / rh, motion, t, &dummy) {
                     Ok(d) => Some(d),
                     Err(e) => {
-                        eprintln!("[fond image] \"{path}\" : {e:#}");
+                        eprintln!("[background image] \"{path}\": {e:#}");
                         None
                     }
                 }
@@ -3215,7 +3215,7 @@ impl Compositor {
                         let glyphs = match raster.rasterize(&self.gpu, &spec) {
                             Ok(gl) => gl,
                             Err(e) => {
-                                eprintln!("[annotation texte] {}: {e:#}", a.id);
+                                eprintln!("[text annotation] {}: {e:#}", a.id);
                                 continue;
                             }
                         };
@@ -3431,7 +3431,7 @@ impl Compositor {
             let (tex, iw, ih) = match self.cached_image(&sprite.path) {
                 Ok(v) => v,
                 Err(e) => {
-                    eprintln!("[curseur] sprite \"{}\" : {e:#}", sprite.path);
+                    eprintln!("[cursor] sprite \"{}\": {e:#}", sprite.path);
                     return None;
                 }
             };
@@ -3482,7 +3482,7 @@ impl Compositor {
                             glass: plan.glass,
                         });
                     }
-                    Err(e) => eprintln!("[curseur] champ de \"{}\" : {e:#}", sprite.path),
+                    Err(e) => eprintln!("[cursor] distance field of \"{}\": {e:#}", sprite.path),
                 }
             }
 

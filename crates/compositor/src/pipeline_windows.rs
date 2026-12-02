@@ -1631,7 +1631,7 @@ impl VideoEncoder {
         h: u32,
         pts: i64,
     ) -> Result<()> {
-        debug_assert!(!self.sw.is_null(), "backend CPU : aucun candidat D3D11 ne doit gagner");
+        debug_assert!(!self.sw.is_null(), "CPU backend: no D3D11 candidate may win");
         averr(av_frame_make_writable(self.sw), "frame_make_writable")?;
         let landing = if self.nv12.is_null() { self.sw } else { self.nv12 };
         comp.read_nv12_scaled(
@@ -1659,7 +1659,7 @@ unsafe fn alloc_sw_frame(pix_fmt: AVPixelFormat::Type, w: i32, h: i32) -> Result
     (*frame).format = pix_fmt;
     (*frame).width = w;
     (*frame).height = h;
-    if let Err(error) = averr(av_frame_get_buffer(frame, 0), "av_frame_get_buffer (tampon encodeur)")
+    if let Err(error) = averr(av_frame_get_buffer(frame, 0), "av_frame_get_buffer (encoder buffer)")
     {
         av_frame_free(&mut (frame as *mut _));
         return Err(error);

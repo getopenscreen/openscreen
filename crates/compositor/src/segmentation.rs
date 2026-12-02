@@ -392,16 +392,16 @@ impl SegmentationWorker {
                             }
                         }
                     }
-                    guard.take().expect("non vide, la boucle vient de le vérifier")
+                    guard.take().expect("not empty, the loop just checked")
                 };
                 match segmenter.run(&frame) {
                     Ok(mask) => on_mask(mask, MODEL_WIDTH, MODEL_HEIGHT),
                     // Une frame ratée est sautée, pas fatale : le masque précédent reste
                     // affiché, ce qui vaut mieux qu'un effet qui clignote.
-                    Err(e) => eprintln!("[segmentation] frame ignorée : {e}"),
+                    Err(e) => eprintln!("[segmentation] frame skipped: {e}"),
                 }
             })
-            .expect("le thread de segmentation doit démarrer");
+            .expect("the segmentation thread must start");
         Self { slot, handle: Some(handle) }
     }
 

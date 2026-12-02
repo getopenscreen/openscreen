@@ -6,6 +6,7 @@ export type CommitVoiceTreatment = (
 	projectId: string | null,
 	asset: { id: string; originalPath: string; voiceTreatment?: VoiceTreatment },
 	treatment?: VoiceTreatment,
+	resetAudio?: boolean,
 ) => Promise<boolean>;
 
 export function voicePlaybackPath(asset: {
@@ -21,6 +22,12 @@ export interface VoiceTreatmentRequest {
 	mode: VoiceTreatmentMode;
 	preview: boolean;
 	video: boolean;
+}
+
+export interface VoiceTreatmentProgress {
+	id: string;
+	phase: "preparing" | "downloading" | "processing" | "finishing";
+	fraction?: number;
 }
 
 export type VoiceTreatmentResult =

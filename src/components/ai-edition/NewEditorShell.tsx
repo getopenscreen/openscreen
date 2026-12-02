@@ -29,6 +29,7 @@ import type {
 import { withPastedShaderEffect } from "@/lib/ai-edition/shaderEffects";
 import { useMcpDocumentHost } from "@/lib/ai-edition/store/mcpDocumentHost";
 import { saveWithDeadline, useProjectStore } from "@/lib/ai-edition/store/projectStore";
+import { applySettingsPatch } from "@/lib/ai-edition/store/settingsPatch";
 import {
 	useAssetTranscriptions,
 	useAutoTranscription,
@@ -368,7 +369,7 @@ export function NewEditorShell() {
 		saveDocument,
 	});
 	const commitVoiceTreatment = useCallback<CommitVoiceTreatment>(
-		(projectId, expected, treatment) =>
+		(projectId, expected, treatment, resetAudio) =>
 			enqueueTimelineWrite(async () => {
 				const { document, projectId: currentId } = useProjectStore.getState();
 				const asset = document?.assets.find((item) => item.id === expected.id);
@@ -380,13 +381,14 @@ export function NewEditorShell() {
 					asset.voiceTreatment?.path !== expected.voiceTreatment?.path
 				)
 					return false;
+				const next = {
+					...document,
+					assets: document.assets.map((item) =>
+						item.id === asset.id ? { ...item, voiceTreatment: treatment } : item,
+					),
+				};
 				return saveDocument(
-					{
-						...document,
-						assets: document.assets.map((item) =>
-							item.id === asset.id ? { ...item, voiceTreatment: treatment } : item,
-						),
-					},
+					resetAudio ? applySettingsPatch(next, { audioGainDb: 0, recordingMuted: false }) : next,
 					{ history: true },
 				);
 			}),

@@ -895,10 +895,11 @@
 }
 .paneRow .label { font: 500 var(--fs-app) var(--font-body); color: var(--fg-2); }
 .voiceTreatment {
+	margin: 0 var(--sp-4) var(--sp-2);
 	display: grid;
 	gap: var(--sp-2);
 }
-.voiceTreatment .paneRow { margin-bottom: 0; }
+.voiceTreatment .paneRow { margin-inline: 0; margin-bottom: 0; }
 .voiceTreatmentOptions { display: grid; gap: var(--sp-2); }
 .voiceTreatmentActions {
 	display: flex;
@@ -908,6 +909,39 @@
 }
 .voiceTreatmentActions > button { width: auto; margin: 0; flex: 1 1 auto; }
 .voiceTreatmentActions > p { margin: 0; }
+.voiceTreatmentEstimate,
+.voiceTreatmentStatus {
+	margin: 0;
+	color: var(--muted);
+	font: 500 var(--fs-app) var(--font-body);
+}
+.voiceTreatmentStatus {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: var(--sp-2);
+}
+.voiceTreatmentStatus > p { margin: 0; }
+.voiceTreatmentProgress {
+	height: 4px;
+	overflow: hidden;
+	border-radius: 999px;
+	background: var(--surface-3);
+}
+.voiceTreatmentProgress > div {
+	height: 100%;
+	border-radius: inherit;
+	background: var(--accent);
+	transition: width 200ms linear;
+}
+.voiceTreatmentProgress[data-indeterminate] > div {
+	width: 30%;
+	animation: voiceProgress 1.4s ease-in-out infinite alternate;
+}
+@keyframes voiceProgress { to { transform: translateX(233%); } }
+@media (prefers-reduced-motion: reduce) {
+	.voiceTreatmentProgress > div { animation: none; transition: none; }
+}
 .voiceTreatmentPlayer { display: block; width: 100%; min-width: 0; height: 34px; }
 .voiceTreatmentError {
 	margin: 0;

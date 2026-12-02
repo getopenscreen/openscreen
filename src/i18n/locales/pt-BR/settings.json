@@ -269,6 +269,13 @@
 		"medium": "Média"
 	},
 	"voiceTreatment": {
+		"apply": "Aplicar",
+		"applied": "Aplicado",
+		"estimate": "Cerca de {{duration}}",
+		"estimateHelp": "Estimativa de referência. O tempo varia com o computador. O primeiro uso pode exigir um download adicional.",
+		"preparing": "Preparando áudio…",
+		"downloading": "Baixando modelo…",
+		"finishing": "Finalizando áudio…",
 		"title": "Redução de ruído",
 		"voiceOnly": "Esta gravação contém só voz?",
 		"fast": "Rápido",

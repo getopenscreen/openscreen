@@ -269,6 +269,13 @@
 		"medium": "1080p"
 	},
 	"voiceTreatment": {
+		"apply": "Apply",
+		"applied": "Applied",
+		"estimate": "About {{duration}}",
+		"estimateHelp": "Reference estimate. Time varies by computer. The first run may need an additional download.",
+		"preparing": "Preparing audio…",
+		"downloading": "Downloading model…",
+		"finishing": "Finishing audio…",
 		"title": "Noise reduction",
 		"voiceOnly": "Does this recording contain voice only?",
 		"fast": "Fast",

@@ -151,6 +151,20 @@ describe("NewEditorShell timeline height", () => {
 		expect(root.style.gridTemplateRows).toBe("58px 1fr 450px");
 	});
 
+	it("gives the main clip track only the height dragged past the default (#1628)", () => {
+		// The default keeps its 66px track; 450px is 58px past it, all of it the track's.
+		const clipGrow = () =>
+			(document.querySelector("[class*=tlTracks]") as HTMLElement).style.getPropertyValue(
+				"--tl-clip-grow",
+			);
+		renderShell();
+		expect(clipGrow()).toBe("");
+		cleanup();
+		localStorage.setItem("os-editor-timeline-height", "450");
+		renderShell();
+		expect(clipGrow()).toBe("58px");
+	});
+
 	it("clamps out-of-bounds custom heights from localStorage at lower and upper bounds", () => {
 		localStorage.setItem("os-editor-timeline-height-migrated", "true");
 		localStorage.setItem("os-editor-timeline-height", "50");

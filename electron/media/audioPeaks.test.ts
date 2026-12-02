@@ -63,10 +63,13 @@ describe("peakBlockCount", () => {
 		// not change shape depending on which pipeline drew it.
 		expect(peakBlockCount(10)).toBe(2000);
 		expect(peakBlockCount(60)).toBe(12000);
-		// Capped, so a 30-minute recording costs the same DOM/array budget as a
-		// 2-minute one.
-		expect(peakBlockCount(1951)).toBe(24000);
-		expect(peakBlockCount(99999)).toBe(24000);
+		// Still 5 ms blocks at 30 minutes; the cap is one hour at the full 200/s, so the
+		// array stays at most 720 000 blocks (5.76 MB) however long the recording is.
+		expect(peakBlockCount(1951)).toBe(390200);
+		expect(peakBlockCount(3600)).toBe(720000);
+		// An hour and a second would be 720 200 uncapped.
+		expect(peakBlockCount(3601)).toBe(720000);
+		expect(peakBlockCount(99999)).toBe(720000);
 	});
 
 	it("never returns zero blocks for a sliver of audio", () => {

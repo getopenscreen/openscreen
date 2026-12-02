@@ -250,6 +250,14 @@ OpenScreen is community-driven. If you need help, want to report a bug, or just 
 - 🗺️ **[Roadmap](./ROADMAP.md)** — see what we're building next
 - ❤️ **Support the project** — [GitHub Sponsors](https://github.com/sponsors/EtienneLescot) or [Ko-fi](https://ko-fi.com/etiennelescot)
 
+## Contributors
+
+Thanks to everyone who has contributed to OpenScreen!
+
+[![Contributors](https://contrib.rocks/image?repo=getopenscreen/openscreen)](https://github.com/getopenscreen/openscreen/graphs/contributors)
+
+Contributor image by [contrib.rocks](https://contrib.rocks).
+
 ---
 
 ## License

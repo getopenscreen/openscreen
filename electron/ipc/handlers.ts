@@ -2866,7 +2866,7 @@ export function registerIpcHandlers(
 				lastLinuxCaptureSession = session;
 
 				cameraPreview.setCaptureAllowed(false);
-				await session.start();
+				await session.start(() => preparingLinuxCaptureToken === token);
 				if (preparingLinuxCaptureToken !== token) {
 					session.discard();
 					return { success: false, reason: "cancelled" };
@@ -2987,7 +2987,7 @@ export function registerIpcHandlers(
 
 				if (!prepared) {
 					cameraPreview.setCaptureAllowed(false);
-					await session.start();
+					await session.start(() => lastLinuxCaptureSession === session);
 					reportCursorSupport(session.cursorSupport);
 					// Blocks until the user answers the portal picker, which has no
 					// upper bound. On this path the countdown has already run.

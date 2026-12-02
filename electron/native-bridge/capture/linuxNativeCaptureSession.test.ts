@@ -184,6 +184,50 @@ afterEach(() => {
 });
 
 describe("LinuxNativeCaptureSession", () => {
+	it("retries an older helper once before the picker, retaining the same capture settings", async () => {
+		const older = helper;
+		const fallback = new FakeHelper();
+		spawnMock.mockReturnValueOnce(older as unknown as ReturnType<typeof spawn>);
+		spawnMock.mockReturnValueOnce(fallback as unknown as ReturnType<typeof spawn>);
+		const session = newSession(true);
+		const starting = session.start();
+
+		older.emitEvent({
+			event: "error",
+			code: "cursor-metadata-unsupported",
+			message: "No editable cursor",
+		});
+		await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2));
+		const [first, second] = spawnMock.mock.calls.map(([, args]) =>
+			JSON.parse((args as string[])[0]),
+		);
+		expect(first.cursorMode).toBe("metadata");
+		expect(second).toEqual({ ...first, cursorMode: "embedded" });
+		expect(older.killed).toBe(true);
+		older.emit("exit", 1, null);
+
+		// A legacy ready without cursorMode still records as System.
+		fallback.emitEvent({ event: "ready", timestampMs: 1_000 });
+		await starting;
+		expect(session.cursorMode).toBe("embedded");
+		const selecting = session.waitUntilSourceSelected();
+		fallback.emitEvent({ event: "source-selected", timestampMs: 1_100, nodeId: 7 });
+		await expect(selecting).resolves.toBeUndefined();
+	});
+
+	it("does not start a second helper if the prepare was cancelled before the old error arrived", async () => {
+		const session = newSession();
+		const starting = session.start(() => false);
+		const failed = expect(starting).rejects.toMatchObject({ code: "cursor-metadata-unsupported" });
+		helper.emitEvent({
+			event: "error",
+			code: "cursor-metadata-unsupported",
+			message: "No editable cursor",
+		});
+		await failed;
+		expect(spawnMock).toHaveBeenCalledTimes(1);
+	});
+
 	it.each([true, false])("exposes the recording helper's cursor support: %s", async (supported) => {
 		const session = newSession();
 		const starting = session.start();

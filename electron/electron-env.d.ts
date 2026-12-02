@@ -256,6 +256,7 @@ interface Window {
 			error?: string;
 		}>;
 		probeLinuxEditableCursorSupport?: () => Promise<boolean | undefined>;
+		onLinuxEditableCursorSupportChanged?: (callback: (supported: boolean) => void) => () => void;
 		/**
 		 * Raises the compositor's picker and holds the grant until the recording
 		 * actually starts, so a countdown can run AFTER the user has chosen.

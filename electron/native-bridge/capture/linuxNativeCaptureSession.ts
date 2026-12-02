@@ -157,6 +157,7 @@ export class LinuxNativeCaptureSession {
 
 	private sourceKind: LinuxCaptureSourceKind | undefined;
 	private negotiatedCursorMode: LinuxCaptureConfig["cursorMode"] | undefined;
+	private metadataSupported: boolean | undefined;
 	private videoEncoder: string | undefined;
 	private lastError: string | null = null;
 	/** Why the helper exited, once it has: its error, or its exit code and signal. */
@@ -444,6 +445,10 @@ export class LinuxNativeCaptureSession {
 		return this.negotiatedCursorMode ?? this.config.cursorMode;
 	}
 
+	get cursorMetadataSupported(): boolean | undefined {
+		return this.metadataSupported;
+	}
+
 	/**
 	 * What the helper said in this session, for Save Diagnostics' `helperOutput.linux`:
 	 * its stderr as written and every stdout line except `cursor-sample`, which comes
@@ -608,6 +613,7 @@ export class LinuxNativeCaptureSession {
 	private handleEvent(payload: PipeWireHelperEvent) {
 		switch (payload.event) {
 			case "ready":
+				this.metadataSupported = payload.cursorMetadataSupported;
 				if (payload.cursorMode === "metadata" || payload.cursorMode === "embedded") {
 					this.negotiatedCursorMode = payload.cursorMode;
 				}

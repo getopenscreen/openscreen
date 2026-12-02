@@ -149,6 +149,7 @@ import {
 	probeLinuxEditableCursorSupport,
 	resetLinuxCaptureBackendProbe,
 	resolveX11CaptureSource,
+	updateLinuxEditableCursorSupport,
 } from "../recording/linuxCaptureBackend";
 import {
 	describeSalvagedTake,
@@ -2793,6 +2794,17 @@ export function registerIpcHandlers(
 		return helperPath ? probeLinuxEditableCursorSupport(helperPath, process.env) : undefined;
 	});
 
+	const publishLinuxCursorSupport = (session: LinuxNativeCaptureSession) => {
+		const supported = session.cursorMetadataSupported;
+		if (supported === undefined) return;
+		updateLinuxEditableCursorSupport(supported);
+		for (const window of BrowserWindow.getAllWindows()) {
+			if (!window.isDestroyed()) {
+				window.webContents.send("linux-editable-cursor-support-changed", supported);
+			}
+		}
+	};
+
 	/**
 	 * Raises the compositor's picker and stops there, holding the grant.
 	 *
@@ -2857,6 +2869,7 @@ export function registerIpcHandlers(
 
 				cameraPreview.setCaptureAllowed(false);
 				await session.start();
+				publishLinuxCursorSupport(session);
 				// The picker is up now. No timeout: a human is reading a dialog.
 				await session.waitUntilSourceSelected();
 
@@ -2972,6 +2985,7 @@ export function registerIpcHandlers(
 				if (!prepared) {
 					cameraPreview.setCaptureAllowed(false);
 					await session.start();
+					publishLinuxCursorSupport(session);
 					// Blocks until the user answers the portal picker, which has no
 					// upper bound. On this path the countdown has already run.
 					await session.waitUntilSourceSelected();

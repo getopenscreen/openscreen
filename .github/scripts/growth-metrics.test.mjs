@@ -5,7 +5,7 @@ import {
 	delta,
 	historyDownloadEvents,
 	historyStarDays,
-	starDays,
+	starDaysFromTotal,
 	storeDaysToSend,
 	storeDayUuid,
 	summarizeReleases,
@@ -95,18 +95,22 @@ describe("storeDaysToSend", () => {
 	});
 });
 
-describe("starDays", () => {
-	const now = new Date("2026-03-18T06:00:00Z");
-	// Every star given after 2026-03-14, oldest first, with 100 stars in all today.
-	const recent = ["2026-03-14T23:59:00Z", "2026-03-16T08:00:00Z", "2026-03-18T01:00:00Z"];
+describe("starDaysFromTotal", () => {
+	const now = new Date("2026-12-04T00:17:00Z");
 
-	it("gives every complete day after the last one sent, empty days included", () => {
-		expect(starDays(recent, "2026-03-14", now, 100)).toEqual([
-			{ day: "2026-03-15", gained: 0, total: 98 },
-			{ day: "2026-03-16", gained: 1, total: 99 },
-			{ day: "2026-03-17", gained: 0, total: 99 },
+	it("sends yesterday's gain once", () => {
+		expect(starDaysFromTotal("2026-12-02", 8640, 8700, now)).toEqual([
+			{ day: "2026-12-03", gained: 60, total: 8700, days_covered: 1 },
 		]);
-		expect(starDays(recent, "2026-03-17", now, 100)).toEqual([]);
+		expect(starDaysFromTotal("2026-12-03", 8700, 8710, now)).toEqual([]);
+	});
+
+	it("puts missed days on the last one and needs a starting total", () => {
+		expect(starDaysFromTotal("2026-12-01", 8561, 8700, now)[0]).toMatchObject({
+			gained: 139,
+			days_covered: 2,
+		});
+		expect(starDaysFromTotal(null, null, 8700, now)).toEqual([]);
 	});
 });
 
@@ -229,6 +233,7 @@ describe("buildEvents", () => {
 		});
 		expect(snapshot).toMatchObject({
 			starsDailyThrough: "2026-12-09",
+			starsDailyTotal: 8500,
 			downloadHistorySent: true,
 			storeHistorySent: true,
 		});

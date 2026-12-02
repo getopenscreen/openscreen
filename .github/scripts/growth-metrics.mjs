@@ -6,9 +6,9 @@
 // snapshot travels between runs in the Actions cache (see growth-metrics.yml). When it is
 // missing, as on the first run, the totals still go out and the deltas are left out.
 //
-// Stars are sent twice: the current total each run, and the stars gained per UTC day,
-// read from each stargazer's `starred_at`. The daily series goes back to the first star;
-// it counts the people starring today, so a star later removed is not in it.
+// Stars are sent twice: the current total each run, and the stars gained per UTC day. The
+// days up to 2026-12-01 were counted from each stargazer's `starred_at` (so a star later
+// removed is not in them); later days are the change of the total over the day.
 //
 // Microsoft Store acquisitions and installs come per day from the Store analytics API,
 // which lags by a few days. Each run sends the settled days it has not sent yet,
@@ -18,7 +18,7 @@
 // History: the first run that does not find a series marked as sent in the snapshot sends
 // its whole past: Store days since the listing went live, and from
 // growth-metrics-history.json the stars per day up to 2026-12-01 and the download totals
-// read by hand before this workflow existed. Later runs read only the newest stargazers. Every past event has a UUID fixed by what it counts, so a
+// read by hand before this workflow existed. Every past event has a UUID fixed by what it counts, so a
 // day sent twice is deduplicated by PostHog instead of counted twice.
 //
 // Nothing here identifies anyone: these are aggregate counters, sent under one fixed
@@ -152,25 +152,24 @@ export function historyStarDays(perDay) {
 }
 
 /**
- * Stars gained per UTC day, for the complete days after `afterDay` and before today.
- * `starredAt` must hold every star given after `afterDay`; the total at the end of a day
- * is the current count minus the stars given since. Days without a star are included,
- * so a chart shows them as zero.
+ * The stars gained on the last complete UTC day, when it has not been sent: the current
+ * total minus the total at the end of the last day sent. The workflow runs just after
+ * midnight UTC so the current total is the day's closing one. After missed runs, the
+ * gain of every missed day lands on the last one, and `days_covered` says how many.
+ * GitHub does not let the workflow list stargazers, so only the total is known.
  */
-export function starDays(starredAt, afterDay, now, currentTotal) {
-	const today = dayString(now);
-	const days = starredAt.map((at) => String(at).slice(0, 10));
-	const result = [];
-	let d = new Date(new Date(`${afterDay}T00:00:00Z`).getTime() + 86_400_000);
-	for (; dayString(d) < today; d = new Date(d.getTime() + 86_400_000)) {
-		const day = dayString(d);
-		result.push({
-			day,
-			gained: days.filter((x) => x === day).length,
-			total: currentTotal - days.filter((x) => x > day).length,
-		});
-	}
-	return result;
+export function starDaysFromTotal(through, throughTotal, currentTotal, now) {
+	const yesterday = dayString(new Date(now.getTime() - 86_400_000));
+	if (!through || typeof throughTotal !== "number" || yesterday <= through) return [];
+	const daysCovered = Math.round((new Date(yesterday) - new Date(through)) / 86_400_000);
+	return [
+		{
+			day: yesterday,
+			gained: Math.max(0, currentTotal - throughTotal),
+			total: currentTotal,
+			days_covered: daysCovered,
+		},
+	];
 }
 
 /** Download events for the totals read before this workflow existed, oldest first. */
@@ -259,14 +258,14 @@ export function buildEvents({
 			},
 		});
 	}
-	for (const { day, gained, total } of starHistory) {
+	for (const { day, gained, total, days_covered = 1 } of starHistory) {
 		events.push({
 			event: "github_stars_daily",
 			uuid: stableUuid(`github_stars_daily:${day}`),
 			distinct_id: DISTINCT_ID,
 			// Noon UTC on the day counted, so a daily chart puts it on that day.
 			timestamp: `${day}T12:00:00.000Z`,
-			properties: { ...common, day, delta: gained, total },
+			properties: { ...common, day, delta: gained, total, days_covered },
 		});
 	}
 	const keepFrom = dayString(new Date(now.getTime() - STORE_SENT_KEEP_DAYS * 86_400_000));
@@ -286,13 +285,17 @@ export function buildEvents({
 		sentState[series.stateKey] = [...new Set(sent)].filter((d) => d >= keepFrom).sort();
 	}
 
-	const lastStarDay = starHistory.at(-1)?.day ?? previous?.starsDailyThrough ?? null;
+	const lastStarDay = starHistory.at(-1) ?? {
+		day: previous?.starsDailyThrough ?? null,
+		total: previous?.starsDailyTotal ?? null,
+	};
 	const snapshot = {
 		at: timestamp,
 		downloads: Object.fromEntries(Object.entries(downloads).map(([k, d]) => [k, d.total])),
 		stars: typeof stars === "number" ? stars : previous?.stars,
 		...sentState,
-		starsDailyThrough: lastStarDay,
+		starsDailyThrough: lastStarDay.day,
+		starsDailyTotal: lastStarDay.total,
 		downloadHistorySent: Boolean(downloadHistory) || Boolean(previous?.downloadHistorySent),
 		storeHistorySent: storeHistoryDone || Boolean(previous?.storeHistorySent),
 	};
@@ -318,37 +321,6 @@ async function fetchAllReleases(repo, token) {
 		all.push(...batch);
 		if (batch.length < 100) return all;
 	}
-}
-
-/**
- * When the most recent stargazers starred the repository, back to the first page that
- * starts on or before `afterDay`. The list is oldest first, so this reads its last pages.
- * Without a token: the list answers 403 to the workflow's token, and only a few pages
- * are read each day.
- */
-async function fetchRecentStarredAt(repo, afterDay) {
-	const page = async (n) => {
-		const res = await fetch(
-			`https://api.github.com/repos/${repo}/stargazers?per_page=100&page=${n}`,
-			{
-				headers: {
-					accept: "application/vnd.github.star+json",
-					"user-agent": "openscreen-growth-metrics",
-				},
-			},
-		);
-		if (!res.ok) throw new Error(`GitHub stargazers page ${n} answered ${res.status}`);
-		return { link: res.headers.get("link") ?? "", stars: await res.json() };
-	};
-	const first = await page(1);
-	const last = Number(first.link.match(/[?&]page=(\d+)>; rel="last"/)?.[1] ?? 1);
-	const all = [];
-	for (let n = last; n >= 1; n--) {
-		const { stars } = n === 1 ? first : await page(n);
-		all.unshift(...stars.map((s) => s.starred_at));
-		if (stars.length && String(stars[0].starred_at).slice(0, 10) <= afterDay) break;
-	}
-	return all;
 }
 
 async function storeToken({ tenantId, clientId, clientSecret }) {
@@ -430,19 +402,15 @@ async function main() {
 	const history = await readJson(HISTORY_FILE);
 	const downloadHistory = previous?.downloadHistorySent ? null : history.downloads;
 
-	let starHistory = [];
-	let starsThrough = previous?.starsDailyThrough;
-	if (!starsThrough) {
-		starHistory = historyStarDays(history.starsPerDay);
-		starsThrough = starHistory.at(-1).day;
-	}
-	try {
-		const recent = await fetchRecentStarredAt(repo, starsThrough);
-		starHistory.push(...starDays(recent, starsThrough, now, repoInfo.stargazers_count));
-	} catch (err) {
-		// The rest still goes out; the missing days are sent by the next run that can read them.
-		console.log(`::warning::Recent stars per day skipped: ${err.message}`);
-	}
+	// Stars per day: the history up to 2026-12-01 once, then one day per run from the total.
+	const starHistory = previous?.starsDailyThrough ? [] : historyStarDays(history.starsPerDay);
+	const through = starHistory.at(-1) ?? {
+		day: previous?.starsDailyThrough,
+		total: previous?.starsDailyTotal,
+	};
+	starHistory.push(
+		...starDaysFromTotal(through.day, through.total, repoInfo.stargazers_count, now),
+	);
 
 	const store = {};
 	let storeHistoryDone = false;
@@ -470,6 +438,7 @@ async function main() {
 						end,
 					});
 					console.log(`Store ${series.path}: ${rows.length} rows from ${start} to ${end}.`);
+					if (rows.length < 20) console.log(`Store ${series.path} rows: ${JSON.stringify(rows)}`);
 					store[series.event] = storeDaysToSend(
 						rows,
 						previous?.[series.stateKey] ?? [],

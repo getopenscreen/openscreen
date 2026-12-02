@@ -779,4 +779,31 @@ describe("useTranscriptionStore", () => {
 				.sort(),
 		).toEqual(["a", "b"]);
 	});
+
+	it.each([
+		["ensureTranscript", () => useTranscriptionStore.getState().ensureTranscript("a")],
+		[
+			"requestTimelineTranscripts",
+			() => useTranscriptionStore.getState().requestTimelineTranscripts(),
+		],
+	] as const)("%s leaves the transcript an import was saving in place", async (_, ask) => {
+		loadDocument(makeDoc(["a"]));
+		delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+		const disk = deferred();
+		const imported = runTranscriptImport("proj_1", "a", async () => {
+			await disk.promise;
+			return useProjectStore
+				.getState()
+				.saveDocument(withTranscript(useProjectStore.getState().document!, transcriptFor("a")), {
+					history: true,
+				});
+		});
+		const asked = ask();
+		disk.release();
+		await imported;
+		await asked;
+		await whenTranscriptionIdle();
+		expect(transcribeMocks.transcribeAsset).not.toHaveBeenCalled();
+		expect(useTranscriptionStore.getState().jobs.a).toBeUndefined();
+	});
 });

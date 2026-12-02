@@ -52,6 +52,9 @@ export function ImportSrtDialog({ onClose }: { onClose: () => void }) {
 	const [pending, setPending] = useState<PendingImport | null>(null);
 	const [error, setError] = useState("");
 	const [working, setWorking] = useState(false);
+	// Outlives `working`: a save past the dialog's deadline still holds the import open,
+	// and a second Import would only collide with it.
+	const [saving, setSaving] = useState(false);
 	const generation = useRef(0);
 	useEffect(
 		() => () => {
@@ -102,6 +105,9 @@ export function ImportSrtDialog({ onClose }: { onClose: () => void }) {
 			});
 			// A deadline releases the dialog, not the reservation: a late disk write
 			// must still settle before transcription or a probe reads its document.
+			setSaving(true);
+			const settled = () => setSaving(false);
+			void operation.then(settled, settled);
 			const saved = await saveWithDeadline(operation);
 			if (token !== generation.current) return;
 			if (saved === true) close();
@@ -179,7 +185,7 @@ export function ImportSrtDialog({ onClose }: { onClose: () => void }) {
 					<button
 						type="button"
 						className={`${styles.btn} ${styles.btnPrimary}`}
-						disabled={working || !assetId || !file || busy(assetId)}
+						disabled={working || saving || !assetId || !file || busy(assetId)}
 						onClick={() => void (pending ? commit(pending) : read())}
 					>
 						{ts(pending ? "transcript.srt.replace" : "transcript.srt.import")}

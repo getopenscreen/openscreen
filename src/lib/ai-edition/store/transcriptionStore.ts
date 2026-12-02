@@ -207,9 +207,15 @@ export const useTranscriptionStore = create<TranscriptionState>((set, get) => ({
 		return settled;
 	},
 
-	requestTimelineTranscripts() {
+	async requestTimelineTranscripts() {
+		// Imports being saved count as transcripts: pick the missing ones once they land.
+		const importProject = useProjectStore.getState().document?.project.id;
+		if (importProject && projectTranscriptImportPending(importProject)) {
+			await waitForProjectTranscriptImports(importProject);
+			if (useProjectStore.getState().document?.project.id !== importProject) return;
+		}
 		const document = useProjectStore.getState().document;
-		if (!document) return Promise.resolve();
+		if (!document) return;
 		get().sync(document);
 		const targets = transcriptRelevantAssetIds(document).filter((assetId) => {
 			if (findAssetTranscript(document, assetId)) return false;
@@ -218,8 +224,8 @@ export const useTranscriptionStore = create<TranscriptionState>((set, get) => ({
 			// regenerate in the media stage stays available for the stubborn case.
 			return !document.assets.find((a) => a.id === assetId)?.transcriptionFailure;
 		});
-		if (targets.length === 0) return Promise.resolve();
-		return Promise.all(
+		if (targets.length === 0) return;
+		await Promise.all(
 			targets.map((assetId) => {
 				// Already queued or running: the background pass owns that run, so
 				// wait for it instead of superseding it with an identical one.
@@ -227,10 +233,20 @@ export const useTranscriptionStore = create<TranscriptionState>((set, get) => ({
 				if (job && job.status !== "failed") return waitForSettle(assetId);
 				return get().request(assetId);
 			}),
-		).then(() => undefined);
+		);
 	},
 
-	ensureTranscript(assetId, language) {
+	async ensureTranscript(assetId, language) {
+		// An import being saved may be the transcript this asks for: decide once it lands.
+		const importProject = useProjectStore.getState().document?.project.id;
+		if (
+			language === undefined &&
+			importProject &&
+			transcriptImportPending(importProject, assetId)
+		) {
+			await waitForTranscriptImport(importProject, assetId);
+			if (useProjectStore.getState().document?.project.id !== importProject) return;
+		}
 		const document = useProjectStore.getState().document;
 		if (document && document.project.id !== get().projectId) get().sync(document);
 		const job = get().jobs[assetId];
@@ -394,27 +410,33 @@ function dropJob(assetId: string, runId?: number): void {
 async function persistPermanentFailure(
 	projectId: string,
 	assetId: string,
+	runId: number,
 	failure: TranscriptionFailure,
 	signal: AbortSignal,
 ): Promise<void> {
-	if (!isPermanentFailure(failure.kind) || signal.aborted) return;
-	// A new import can reserve between waits; recheck synchronously before reading the document.
-	while (!signal.aborted && projectTranscriptImportPending(projectId))
-		await waitForProjectTranscriptImports(projectId, signal);
-	if (signal.aborted) return;
-	const project = useProjectStore.getState();
-	const doc = project.document;
-	if (!doc || doc.project.id !== projectId) return;
-	if (!doc.assets.some((a) => a.id === assetId)) return;
-	// Best-effort bookkeeping: `saveDocument` reports its own failures and resolves
-	// false rather than throwing, and a note on the asset is not worth a second
-	// message on top of the one the user already got.
-	const persisted = await project.saveDocument(
-		withTranscriptionFailure(doc, assetId, failure),
-		// Bookkeeping, not an edit — it must not become an undo step.
-		{ history: false },
+	if (!isPermanentFailure(failure.kind)) return;
+	// Behind the same barrier as every other background write: a snapshot read while
+	// another save (a probe's duration fix, an import) is still out would erase it.
+	const persisted = await writeWhenDocumentQuiet(
+		projectId,
+		async () => {
+			if (!isCurrentRun(assetId, runId)) return true;
+			const project = useProjectStore.getState();
+			const doc = project.document;
+			if (!doc || doc.project.id !== projectId) return true;
+			if (!doc.assets.some((a) => a.id === assetId)) return true;
+			// Best-effort bookkeeping: `saveDocument` reports its own failures and resolves
+			// false rather than throwing, and a note on the asset is not worth a second
+			// message on top of the one the user already got.
+			return project.saveDocument(
+				withTranscriptionFailure(doc, assetId, failure),
+				// Bookkeeping, not an edit — it must not become an undo step.
+				{ history: false },
+			);
+		},
+		signal,
 	);
-	if (!persisted) {
+	if (persisted === false) {
 		console.warn("[transcription] could not persist the failure on the asset");
 	}
 }
@@ -503,7 +525,8 @@ async function runJob(assetId: string, job: TranscriptionJob): Promise<void> {
 			controller.signal,
 		);
 		if (written !== "saved") {
-			// Superseded or aborted: the newer run or the abort owns the job.
+			// Superseded or aborted: the newer run or the abort owns the job. A save that
+			// outlives its deadline does not land here: the write keeps waiting for it.
 			const orphaned =
 				written === "gone" ||
 				(written === undefined && !controller.signal.aborted && isCurrentRun(assetId, runId));
@@ -524,7 +547,7 @@ async function runJob(assetId: string, job: TranscriptionJob): Promise<void> {
 		console.warn(`[transcription] asset ${assetId} failed:`, error);
 		patchJob(assetId, runId, { status: "failed", phase: undefined, progress: undefined, failure });
 		flushSettleWaiters(assetId);
-		await persistPermanentFailure(projectId, assetId, failure, controller.signal);
+		await persistPermanentFailure(projectId, assetId, runId, failure, controller.signal);
 		if (controller.signal.aborted || !isCurrentRun(assetId, runId)) return;
 		// A transient failure is about the ENGINE, not about this media: the model
 		// download died, whisper-server didn't come up. Marching the rest of the

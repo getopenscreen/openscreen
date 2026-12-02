@@ -706,10 +706,22 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 		});
 	});
 
-	// A wait that times out says nothing about what landed, so the backfill writes nothing.
-	// It must not leave the asset marked attempted either, or no later run ever probes it.
-	it("probes again on the next document change after the save wait timed out", async () => {
-		waitForDocumentSavesMock.mockResolvedValueOnce("timeout");
+	// A late save of another project (one closed a moment ago, say) must not hold this one's
+	// backfill: the wait is scoped to the project the dimensions belong to.
+	it("writes the dimensions while another project's save is still out", async () => {
+		let releaseOther!: () => void;
+		bridgeMocks.save.mockImplementationOnce(
+			(doc: typeof sampleDoc) =>
+				new Promise((resolve) => {
+					releaseOther = () => resolve({ success: false, error: "closed" });
+				}),
+		);
+		const other = useProjectStore
+			.getState()
+			.saveDocument(
+				{ ...sampleDoc, project: { ...sampleDoc.project, id: "proj_other" } },
+				{ history: false },
+			);
 		const unprobed = { ...sampleDoc, assets: [{ ...sampleDoc.assets[0], video: undefined }] };
 		useProjectStore.setState({
 			projectId: "proj_test",
@@ -719,17 +731,44 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 			error: null,
 		});
 		renderTimeline();
-		await waitFor(() => expect(waitForDocumentSavesMock).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(2));
+		const saved = useProjectStore.getState().document?.assets.find((a) => a.id === "asset_1");
+		expect(saved?.video).toMatchObject({ width: 1920, height: 1080 });
+		releaseOther();
+		await other;
+	});
+
+	// A reload starts a new session: a probe still out from the old one drops its result,
+	// and its mark must not keep the reloaded document from being probed.
+	it("probes again after a reload of the same project while a probe was out", async () => {
+		let finishFirstProbe!: (dims: { width: number; height: number }) => void;
+		probeVideoDimensionsMock.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finishFirstProbe = resolve;
+				}),
+		);
+		const unprobed = { ...sampleDoc, assets: [{ ...sampleDoc.assets[0], video: undefined }] };
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: unprobed,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		renderTimeline();
+		await waitFor(() => expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(1));
+		act(() => {
+			clearHistory();
+			useProjectStore.setState({ document: { ...unprobed }, revision: 2 });
+		});
+		await waitFor(() => expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(1));
+		finishFirstProbe({ width: 640, height: 480 });
 		await act(async () => {
 			await new Promise((r) => setTimeout(r, 0));
 		});
-		expect(bridgeMocks.save).not.toHaveBeenCalled();
-
-		act(() => {
-			useProjectStore.setState({ document: { ...unprobed, zoomRanges: [] }, revision: 2 });
-		});
-		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(1));
-		expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(2);
+		expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
 		const saved = useProjectStore.getState().document?.assets.find((a) => a.id === "asset_1");
 		expect(saved?.video).toMatchObject({ width: 1920, height: 1080 });
 	});
@@ -805,32 +844,6 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 		});
 		expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(3);
 		expect(bridgeMocks.save).not.toHaveBeenCalled();
-	});
-
-	// A successful probe whose save was deferred is not a failure: it must not use up the
-	// attempts, or a busy save queue would end the backfill for the session.
-	it("keeps retrying a successful probe whose save keeps timing out", async () => {
-		for (let i = 0; i < 3; i++) waitForDocumentSavesMock.mockResolvedValueOnce("timeout");
-		const unprobed = { ...sampleDoc, assets: [{ ...sampleDoc.assets[0], video: undefined }] };
-		useProjectStore.setState({
-			projectId: "proj_test",
-			document: unprobed,
-			revision: 1,
-			status: "ready",
-			error: null,
-		});
-		renderTimeline();
-		for (let revision = 2; revision < 5; revision++) {
-			await waitFor(() => expect(waitForDocumentSavesMock).toHaveBeenCalledTimes(revision - 1));
-			await act(async () => {
-				await new Promise((r) => setTimeout(r, 0));
-			});
-			act(() => {
-				useProjectStore.setState({ document: { ...unprobed, zoomRanges: [] }, revision });
-			});
-		}
-		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(1));
-		expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(4);
 	});
 
 	it("retries a successful probe whose save failed on a later change", async () => {
@@ -989,12 +1002,13 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 	// Two batches that wait on the same save must not both build on the same document: the
 	// second save would drop the first one's dimensions while that asset stays marked probed.
 	it("keeps both batches' dimensions when their saves would overlap", async () => {
-		let releaseSaves!: () => void;
-		const saves = new Promise<"drained">((resolve) => {
-			releaseSaves = () => resolve("drained");
-		});
-		waitForDocumentSavesMock.mockImplementationOnce(() => saves);
-		waitForDocumentSavesMock.mockImplementationOnce(() => saves);
+		let releaseSave!: () => void;
+		bridgeMocks.save.mockImplementationOnce(
+			(saving: typeof sampleDoc) =>
+				new Promise((resolve) => {
+					releaseSave = () => resolve({ success: true, document: saving });
+				}),
+		);
 		const second = {
 			...sampleDoc.assets[0],
 			id: "asset_2",
@@ -1012,8 +1026,10 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 			status: "ready",
 			error: null,
 		});
+		// A save of this project still out, so both batches below wait behind it.
+		const held = useProjectStore.getState().saveDocument(doc, { history: false });
 		renderTimeline();
-		await waitFor(() => expect(waitForDocumentSavesMock).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(1));
 		// asset_2 enters the timeline while the first batch waits: a second batch probes it.
 		act(() => {
 			useProjectStore.setState({
@@ -1033,9 +1049,10 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 		await waitFor(() => expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(2));
 		await act(async () => {
 			await new Promise((r) => setTimeout(r, 0));
-			releaseSaves();
+			releaseSave();
+			await held;
 		});
-		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(3));
 		const assets = useProjectStore.getState().document?.assets;
 		expect(assets?.find((a) => a.id === "asset_1")?.video).toMatchObject({ width: 1920 });
 		expect(assets?.find((a) => a.id === "asset_2")?.video).toMatchObject({ width: 1920 });

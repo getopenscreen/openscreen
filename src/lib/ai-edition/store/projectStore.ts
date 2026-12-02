@@ -11,7 +11,8 @@ import { probeAudioDuration, probeVideoDimensions, probeVideoDuration } from "..
 import { clearHistory, currentWriteEpoch, pushHistory } from "./undoStack";
 
 let documentSavesInFlight = 0;
-const documentSavesIdle: Array<() => void> = [];
+// A waiter with a `projectId` wakes when that project's saves are done; one without, when all are.
+const documentSavesIdle: Array<{ projectId?: string; wake: () => void }> = [];
 // Successful saves advance the public revision too. Only a newer live edit
 // supersedes a pending save; ordinary overlapping saves must still commit in order.
 let liveEditRevision = 0;
@@ -38,9 +39,12 @@ function endDocumentSave(projectId: string) {
 	if (left > 0) projectSavesInFlight.set(projectId, left);
 	else projectSavesInFlight.delete(projectId);
 	documentSavesInFlight = Math.max(0, documentSavesInFlight - 1);
-	if (documentSavesInFlight > 0) return;
-	while (documentSavesIdle.length > 0) {
-		documentSavesIdle.shift()?.();
+	for (const waiter of [...documentSavesIdle]) {
+		const idle =
+			waiter.projectId === undefined
+				? documentSavesInFlight === 0
+				: !projectSavesInFlight.has(waiter.projectId);
+		if (idle) waiter.wake();
 	}
 }
 
@@ -51,7 +55,9 @@ export function documentSavesPending(projectId: string): boolean {
 
 /**
  * `"idle"` once no `saveDocument` is still waiting on IPC or installing its
- * result; `"timeout"` if that has not happened within `timeoutMs`.
+ * result (of `scope.projectId` only, when given); `"timeout"` if that has not
+ * happened within `timeoutMs`. An abort of `scope.signal` resolves `"timeout"`
+ * too: the caller stops waiting, and no save is counted as done.
  *
  * The timeout is not decoration. `saveDocument` decrements its counter in a
  * `finally`, so a rejected save still releases waiters — but a bridge call that
@@ -63,17 +69,25 @@ export function documentSavesPending(projectId: string): boolean {
  */
 export function waitForDocumentSaves(
 	timeoutMs: number = DOCUMENT_SAVES_WAIT_TIMEOUT_MS,
+	scope: { projectId?: string; signal?: AbortSignal } = {},
 ): Promise<DocumentSavesWait> {
-	if (documentSavesInFlight === 0) return Promise.resolve("idle");
+	const { projectId, signal } = scope;
+	const busy =
+		projectId === undefined ? documentSavesInFlight > 0 : documentSavesPending(projectId);
+	if (!busy) return Promise.resolve("idle");
+	if (signal?.aborted) return Promise.resolve("timeout");
 	return new Promise((resolve) => {
 		const settle = (outcome: DocumentSavesWait) => {
 			const at = documentSavesIdle.indexOf(waiter);
 			if (at >= 0) documentSavesIdle.splice(at, 1);
 			clearTimeout(timer);
+			signal?.removeEventListener("abort", abort);
 			resolve(outcome);
 		};
-		const waiter = () => settle("idle");
-		const timer = setTimeout(() => settle("timeout"), timeoutMs);
+		const abort = () => settle("timeout");
+		const waiter = { projectId, wake: () => settle("idle") };
+		const timer = setTimeout(abort, timeoutMs);
+		signal?.addEventListener("abort", abort, { once: true });
 		documentSavesIdle.push(waiter);
 	});
 }

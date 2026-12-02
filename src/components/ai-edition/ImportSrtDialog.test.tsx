@@ -120,11 +120,14 @@ it("recovers the dialog after a save deadline while reserving the asset until th
 		});
 		expect(screen.getByRole("alert")).toHaveTextContent(/Saving is taking longer/);
 		expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+		// The late save still holds the import: a second one would only collide with it.
+		expect(screen.getByRole("button", { name: "Import" })).toBeDisabled();
 		expect(transcriptImportPending("p", "a")).toBe(true);
 		await act(async () => {
 			finish();
 		});
 		expect(transcriptImportPending("p", "a")).toBe(false);
+		expect(screen.getByRole("button", { name: "Import" })).toBeEnabled();
 		expect(useProjectStore.getState().document?.transcripts[0].assetId).toBe("a");
 		expect(past).toHaveLength(1);
 	} finally {

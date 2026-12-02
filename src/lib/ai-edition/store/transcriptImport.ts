@@ -1,4 +1,4 @@
-import { documentSavesPending, waitForDocumentSaves } from "./projectStore";
+import { documentSavesPending, useProjectStore, waitForDocumentSaves } from "./projectStore";
 
 // Keep the automatic speech queue from starting while an imported transcript is saving.
 // Scoped to project + asset so an old project's disk write cannot block a new project.
@@ -41,9 +41,10 @@ export async function waitForProjectTranscriptImports(
  * Run a background whole-document write once no import is reserved for the project and
  * no save of it is in flight. `write` is called in the same tick as that check, so it
  * reads a store no other writer is about to replace: two background writers that each
- * snapshot the store and save it can otherwise erase each other's change. `undefined`
- * when the wait was aborted or a save never settled; the caller keeps whatever lets it
- * retry.
+ * snapshot the store and save it can otherwise erase each other's change. A save that
+ * outlives the deadline keeps this waiting rather than dropping the caller's result:
+ * only an abort, or the project no longer being the open one, ends the wait, and then
+ * this returns `undefined` without calling `write`.
  */
 export async function writeWhenDocumentQuiet<T>(
 	projectId: string,
@@ -51,14 +52,16 @@ export async function writeWhenDocumentQuiet<T>(
 	signal?: AbortSignal,
 ): Promise<T | undefined> {
 	for (;;) {
-		if (signal?.aborted) return undefined;
+		if (signal?.aborted || useProjectStore.getState().document?.project.id !== projectId)
+			return undefined;
 		if (projectTranscriptImportPending(projectId)) {
 			await waitForProjectTranscriptImports(projectId, signal);
 			continue;
 		}
 		// Checked in the same tick as the write: no await between them for another writer.
 		if (!documentSavesPending(projectId)) return write();
-		if ((await waitForDocumentSaves()) === "timeout") return undefined;
+		// Scoped to this project, so another project's late save does not hold it.
+		await waitForDocumentSaves(undefined, { projectId, signal });
 	}
 }
 export async function runTranscriptImport<T>(

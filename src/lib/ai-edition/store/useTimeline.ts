@@ -79,7 +79,7 @@ import { dropTrimPillsByIds, resolveTimelineSpanToTrim } from "../timeline/trim-
 import { MAX_ZOOM_SCALE, MIN_ZOOM_SCALE } from "../timeline/zoom-scale";
 import type { AutoZoomSuggestion } from "../timeline/zoom-suggestions";
 import { getEditorSettings } from "./editorSettings";
-import { saveWithDeadline, useProjectStore, waitForDocumentSaves } from "./projectStore";
+import { saveWithDeadline, useProjectStore } from "./projectStore";
 import { writeWhenDocumentQuiet } from "./transcriptImport";
 import { currentSessionEpoch, currentWriteEpoch } from "./undoStack";
 import { useSequentialTimelineOps } from "./useSequentialTimelineOps";
@@ -274,8 +274,21 @@ export function useTimeline() {
 	// Batches write one after another: two that waited on the same save would each re-read the
 	// same document, and the second save would drop the first one's dimensions.
 	const dimsWriteRef = useRef<Promise<void>>(Promise.resolve());
+	// Probe marks belong to the project session that set them. A reload or reopen starts a
+	// new one, whose document must be probed again: a probe still out from the old session
+	// drops its result, and its mark would otherwise skip the asset until the next change.
+	const probedAudioAssetIdsRef = useRef<Set<string>>(new Set());
+	const probeSessionRef = useRef(currentSessionEpoch());
+	const resetProbeMarksOnNewSession = useCallback(() => {
+		if (probeSessionRef.current === currentSessionEpoch()) return;
+		probeSessionRef.current = currentSessionEpoch();
+		probedAssetIdsRef.current = new Set();
+		dimsProbeAttemptsRef.current = new Map();
+		probedAudioAssetIdsRef.current = new Set();
+	}, []);
 	useEffect(() => {
 		if (!document) return;
+		resetProbeMarksOnNewSession();
 		const usedAssetIds = new Set(document.timeline.clips.map((c) => c.assetId));
 		type Asset = (typeof document.assets)[number];
 		const needsScreen = (a: Asset) =>
@@ -347,12 +360,7 @@ export function useTimeline() {
 					// The store only takes a document once its save returns, so a write still in flight
 					// (the fresh-recording auto-zooms, typically) is invisible here, and so is an SRT
 					// import that has reserved its write. Building on the store before they land and
-					// saving after would erase them. Wait them out; on a timeout, write nothing and let
-					// a later run probe again.
-					if ((await waitForDocumentSaves()) === "timeout") {
-						for (const id of Object.keys(probed)) probedAssetIdsRef.current.delete(id);
-						return;
-					}
+					// saving after would erase them: the write waits them out, for this project only.
 					const saved = await writeWhenDocumentQuiet(originatingProjectId, async () => {
 						// Re-read fresh state so a concurrent edit made while probing isn't stomped.
 						const current = useProjectStore.getState().document;
@@ -386,7 +394,8 @@ export function useTimeline() {
 							),
 						);
 					});
-					if (saved === "gone") return;
+					// `undefined`: the project was closed while this waited.
+					if (saved === "gone" || saved === undefined) return;
 					// A failed save (disk full, say), or one that never settles, leaves the dims unwritten:
 					// a later change retries them without counting a failed probe. The deadline keeps a
 					// hung save from stalling every batch queued behind it.
@@ -396,7 +405,7 @@ export function useTimeline() {
 				// A failed write must not stall the next batch.
 				.catch(() => undefined);
 		})();
-	}, [document]);
+	}, [document, resetProbeMarksOnNewSession]);
 
 	// Backfill the real duration of imported audio assets (issue #350), the audio
 	// counterpart of the dimension backfill above. `addAudioAsset` probes once at
@@ -405,9 +414,9 @@ export function useTimeline() {
 	// that never plays and a pill with no width. Re-probe on load — once per asset
 	// per session, success or not — and stamp both the asset AND every track that
 	// caches its duration, with `history: false` so the fix is not an undo step.
-	const probedAudioAssetIdsRef = useRef<Set<string>>(new Set());
 	useEffect(() => {
 		if (!document) return;
+		resetProbeMarksOnNewSession();
 		const usedAssetIds = new Set(document.audioTracks.map((t) => t.assetId));
 		const missing = document.assets.filter(
 			(a) =>
@@ -458,7 +467,7 @@ export function useTimeline() {
 				);
 			});
 		})();
-	}, [document]);
+	}, [document, resetProbeMarksOnNewSession]);
 
 	// Every add* below anchors the new region to the clip(s) it covers before storing it.
 	// A modifier MUST own a clip anchor to survive reorder/trim (see

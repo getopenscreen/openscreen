@@ -85,3 +85,29 @@ it("preserves intentional repeated words split into separate imported caption li
 		).map((s) => s.text),
 	).toEqual(["Again", "Again"]);
 });
+it("keeps every translated word of an SRT cue too short to spread them", () => {
+	const transcript = transcriptFromSrt(
+		"a",
+		"1\n00:00:00,000 --> 00:00:00,010\nRouge ciel",
+		1,
+		"a.srt",
+	);
+	const [unit] = captionTranslationUnits(transcript);
+	const lines = captionLinesForAsset(
+		transcript,
+		{ ...DEFAULT_CAPTION_SETTINGS, language: "en", minWordsPerLine: 1, maxWordsPerLine: 1 },
+		{
+			en: {
+				language: "en",
+				label: "English",
+				updatedAt: "",
+				byAsset: { a: { [unit.id]: "red sky" } },
+			},
+		},
+	);
+	expect(lines.map((l) => l.text).join(" ")).toBe("red sky");
+	for (const line of lines) {
+		expect(line.startSec).toBeGreaterThanOrEqual(0);
+		expect(line.endSec).toBeLessThanOrEqual(0.01);
+	}
+});

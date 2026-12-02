@@ -1,4 +1,6 @@
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { AxcutDocument } from "../schema";
+import { useProjectStore } from "./projectStore";
 import {
 	runTranscriptImport,
 	transcriptImportPending,
@@ -7,11 +9,48 @@ import {
 	writeWhenDocumentQuiet,
 } from "./transcriptImport";
 
-const saves = vi.hoisted(() => ({ inFlight: new Set<string>(), idle: [] as Array<() => void> }));
-vi.mock("./projectStore", () => ({
-	documentSavesPending: (projectId: string) => saves.inFlight.has(projectId),
-	waitForDocumentSaves: () => new Promise((resolve) => saves.idle.push(() => resolve("idle"))),
+// The real save tracker, over a bridge whose saves each test settles by hand.
+const disk = vi.hoisted(() => ({ pending: new Map<string, () => void>() }));
+vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
+vi.mock("@/native/client", () => ({
+	nativeBridgeClient: {
+		aiEdition: {
+			save: (document: { project: { id: string } }) =>
+				new Promise((resolve) =>
+					disk.pending.set(document.project.id, () => resolve({ success: true, document })),
+				),
+		},
+	},
 }));
+
+function docOf(projectId: string): AxcutDocument {
+	return {
+		schemaVersion: 9,
+		project: { id: projectId, title: "T", createdAt: "", updatedAt: "" },
+		assets: [],
+		transcript: null,
+		transcripts: [],
+		timeline: { clips: [], gaps: [], trimRanges: [], muteRanges: [], speedRanges: [] },
+		annotations: [],
+		zoomRanges: [],
+		legacyEditor: null,
+	} as unknown as AxcutDocument;
+}
+
+function open(projectId: string) {
+	useProjectStore.setState({ projectId, document: docOf(projectId), status: "ready" });
+}
+
+/** Starts a real `saveDocument` of `projectId`, left in flight until `disk.pending` settles it. */
+function startSave(projectId: string) {
+	const saved = useProjectStore.getState().saveDocument(docOf(projectId), { history: false });
+	return { saved, settle: () => disk.pending.get(projectId)?.() };
+}
+
+beforeEach(() => {
+	disk.pending.clear();
+	open("p");
+});
 
 it("holds the asset reservation until save settles, releasing failures too", async () => {
 	let finish!: () => void;
@@ -75,19 +114,63 @@ it.each([
 	expect(transcriptImportPending("cancel_project", "asset")).toBe(false);
 });
 
-it("holds a background write while a save of its own project is in flight, not another's", async () => {
-	saves.inFlight.add("other");
+it("starts a background write once its own project's save settles, while another's is still out", async () => {
+	const other = startSave("other");
+	const own = startSave("p");
 	const write = vi.fn(async () => "written");
-	await expect(writeWhenDocumentQuiet("p", write)).resolves.toBe("written");
-	saves.inFlight.add("p");
 	const held = writeWhenDocumentQuiet("p", write);
 	await Promise.resolve();
-	expect(write).toHaveBeenCalledTimes(1);
-	saves.inFlight.delete("p");
-	for (const settle of saves.idle.splice(0)) settle();
+	expect(write).not.toHaveBeenCalled();
+	own.settle();
+	await own.saved;
+	// `other` is still in flight: the write must not wait for it.
 	await expect(held).resolves.toBe("written");
-	expect(write).toHaveBeenCalledTimes(2);
-	saves.inFlight.clear();
+	other.settle();
+	await other.saved;
+});
+
+it("keeps waiting past the save deadline instead of dropping the write", async () => {
+	vi.useFakeTimers();
+	try {
+		const own = startSave("p");
+		const write = vi.fn(async () => "written");
+		const held = writeWhenDocumentQuiet("p", write);
+		await vi.advanceTimersByTimeAsync(25_000);
+		expect(write).not.toHaveBeenCalled();
+		own.settle();
+		await own.saved;
+		await expect(held).resolves.toBe("written");
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("drops a waiting write when its project is closed", async () => {
+	const own = startSave("p");
+	const write = vi.fn(async () => "written");
+	const held = writeWhenDocumentQuiet("p", write);
+	open("q");
+	own.settle();
+	await own.saved;
+	await expect(held).resolves.toBeUndefined();
+	expect(write).not.toHaveBeenCalled();
+});
+
+it("releases an aborted write waiting on a save without counting the save as done", async () => {
+	const own = startSave("p");
+	const controller = new AbortController();
+	const write = vi.fn(async () => "written");
+	const held = writeWhenDocumentQuiet("p", write, controller.signal);
+	controller.abort();
+	await expect(held).resolves.toBeUndefined();
+	expect(write).not.toHaveBeenCalled();
+	const next = vi.fn(async () => "next");
+	const behind = writeWhenDocumentQuiet("p", next);
+	await Promise.resolve();
+	expect(next).not.toHaveBeenCalled();
+	own.settle();
+	await own.saved;
+	await expect(behind).resolves.toBe("next");
 });
 
 it("holds a background write behind an import and drops it once aborted", async () => {

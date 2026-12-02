@@ -129,17 +129,26 @@ export function captionLinesForAsset(
 				settings.language === null
 					? originalWordStream(isolated)
 					: translatedWordStream(isolated, translations, settings.language);
-			return groupTimedCaptionWordsIntoLines(
+			const lines = groupTimedCaptionWordsIntoLines(
 				stream,
 				settings.minWordsPerLine,
 				settings.maxWordsPerLine,
-			)
-				.map((line) => ({
-					...line,
-					startSec: Math.max(segment.startSec, line.startSec),
-					endSec: Math.min(segment.endSec, line.endSec),
-				}))
-				.filter((line) => line.endSec > line.startSec);
+			).map((line) => ({
+				...line,
+				startSec: Math.max(segment.startSec, line.startSec),
+				endSec: Math.min(segment.endSec, line.endSec),
+			}));
+			const shown = lines.filter((line) => line.endSec > line.startSec);
+			// A cue too short for its words' spread (a translation's words get a minimum span
+			// each) would lose the lines that fall past its end: keep every word on one line.
+			if (shown.length === lines.length || segment.endSec <= segment.startSec) return shown;
+			return [
+				{
+					startSec: segment.startSec,
+					endSec: segment.endSec,
+					text: lines.map((line) => line.text).join(" "),
+				},
+			];
 		});
 	}
 	const minWords = settings.minWordsPerLine;

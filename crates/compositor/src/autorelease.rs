@@ -10,6 +10,10 @@
 //! `FramePool` pousse un pool à sa création et le vide à son `Drop`. Posé en tête d'un tour
 //! de boucle, il suit les `break`, `continue` et `?` sans rien changer au flot. Ailleurs que
 //! sur macOS, il ne fait rien.
+//!
+//! Sa création est `unsafe` : le runtime d'Apple exige que les pools d'un thread soient vidés
+//! dans l'ordre inverse de leur création, et un garde public laisserait du code sûr lâcher un
+//! pool extérieur avant un pool intérieur, ce qui fait avorter le runtime.
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -21,7 +25,12 @@ mod imp {
     pub struct FramePool(*mut std::ffi::c_void);
 
     impl FramePool {
-        pub fn new() -> FramePool {
+        /// # Safety
+        ///
+        /// Le garde doit rester une variable locale, lâchée à la fin de sa portée : ni déplacé,
+        /// ni rangé dans une structure, ni lâché à la main. Ainsi deux pools d'un même thread
+        /// sont toujours vidés dans l'ordre inverse de leur création.
+        pub unsafe fn new() -> FramePool {
             FramePool(unsafe { objc_autoreleasePoolPush() })
         }
     }
@@ -42,7 +51,8 @@ mod imp {
         #[test]
         fn what_a_frame_autoreleases_is_freed_when_its_pool_drops() {
             let weak = {
-                let _pool = FramePool::new();
+                // SAFETY: local guard, dropped at the end of this block.
+                let _pool = unsafe { FramePool::new() };
                 let weak = unsafe {
                     let obj: *mut Object = msg_send![class!(NSObject), new];
                     let obj: *mut Object = msg_send![obj, autorelease];
@@ -61,7 +71,10 @@ mod imp {
     pub struct FramePool;
 
     impl FramePool {
-        pub fn new() -> FramePool {
+        /// # Safety
+        ///
+        /// Same contract as on macOS, kept so call sites read the same on every OS.
+        pub unsafe fn new() -> FramePool {
             FramePool
         }
     }

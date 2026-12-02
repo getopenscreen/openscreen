@@ -144,7 +144,7 @@ const DECLARED: WritePath[] = [
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleRenameProject", "save", "gesture"),
 	// Ctrl+S / File > Save.
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleSave", "save", "gesture"),
-	w("src/components/ai-edition/NewEditorShell.tsx", "commitVoiceTreatment", "save", "gesture"),
+	w("src/components/ai-edition/NewEditorShell.tsx", "runVoiceTreatmentWrite", "save", "gesture"),
 	// A word typed into the transcript pane, and the deletion of one. Both are the user's
 	// own edits to the transcript; neither touches the timeline.
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleInsertWord", "save", "gesture"),

@@ -18,6 +18,7 @@ type Application = {
 	id: string;
 	assetId: string;
 	projectId: string | null;
+	mode: VoiceTreatmentMode;
 	phase: "apply" | "save";
 	progress: VoiceTreatmentProgress;
 };
@@ -65,9 +66,9 @@ export function useVoiceTreatment(
 	const video = asset.kind === "video";
 	const includesSystemAudio = video && asset.hasSystemAudio === true;
 	const appliedMode = asset.voiceTreatment?.mode;
-	const enabled = panelOpen ?? Boolean(appliedMode);
+	const enabled = Boolean(ownApplication) || (panelOpen ?? Boolean(appliedMode));
 	const defaultNoiseMode = modes?.includes("quality") ? "quality" : "fast";
-	const mode = choice ?? appliedMode ?? defaultNoiseMode;
+	const mode = ownApplication?.mode ?? choice ?? appliedMode ?? defaultNoiseMode;
 	const previews = cache?.scope === previewScope ? cache.entries : undefined;
 	const preview = previews?.[mode] ?? null;
 	const noiseMode =
@@ -131,7 +132,14 @@ export function useVoiceTreatment(
 		const assetId = asset.id;
 		const state = useVoiceApplication;
 		state.setState({
-			active: { id, assetId, projectId, phase: "apply", progress: { id, phase: "preparing" } },
+			active: {
+				id,
+				assetId,
+				projectId,
+				mode: selectedMode,
+				phase: "apply",
+				progress: { id, phase: "preparing" },
+			},
 			error: null,
 		});
 		const unsubscribe = api.onVoiceTreatmentProgress?.((progress) => {

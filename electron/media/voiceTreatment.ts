@@ -304,7 +304,7 @@ export async function processVoiceTreatment(
 				"-map",
 				"0:a:0",
 				"-af",
-				"aresample=first_pts=0",
+				input.video ? "aresample=async=1:first_pts=0" : "aresample=first_pts=0",
 				...RAW_PCM,
 				"-c:a",
 				"pcm_s16le",

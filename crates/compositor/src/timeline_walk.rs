@@ -19,7 +19,7 @@ use crate::cursor::CursorTrack;
 use crate::d3d::Gpu;
 use crate::ffi::AVFrame;
 use crate::frame_geometry::webcam_is_real;
-use crate::live::cursor_key;
+use crate::live::{cursor_key, cursor_source_for_clip};
 use crate::pipeline::{ClipSource, Decoder};
 use crate::regions::{speed_segments_for_window, SpeedSegment};
 use crate::scene::Scene;
@@ -566,9 +566,10 @@ unsafe fn walk_timeline(
 
         if cursor_enabled {
             // Keyed by file AND turn: the same file turned is another track.
-            let key = cursor_key(&clip.screen, turned);
+            let cursor_source = cursor_source_for_clip(scene.as_ref(), clip_index, &clip.screen);
+            let key = cursor_key(cursor_source, turned);
             if !cursor_tracks.contains_key(&key) {
-                let path = format!("{}.cursor.json", clip.screen);
+                let path = format!("{cursor_source}.cursor.json");
                 if let Ok(raw) = CursorTrack::load(&path, 0.0, 24.0 * 3600.0) {
                     let raw = if turned { raw.turned() } else { raw };
                     cursor_tracks.insert(key.clone(), raw.smoothed(cursor_smoothing));

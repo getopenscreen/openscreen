@@ -894,6 +894,46 @@
 	margin: 8px var(--sp-4);
 }
 .paneRow .label { font: 500 var(--fs-app) var(--font-body); color: var(--fg-2); }
+.voiceTreatment {
+	display: grid;
+	gap: var(--sp-2);
+}
+.voiceTreatment .paneRow { margin-bottom: 0; }
+.voiceTreatmentOptions { display: grid; gap: var(--sp-2); }
+.voiceTreatmentActions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--sp-2);
+}
+.voiceTreatmentActions > button { width: auto; margin: 0; flex: 1 1 auto; }
+.voiceTreatmentActions > p { margin: 0; }
+.voiceTreatmentDisclosure {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	justify-self: start;
+	min-height: 28px;
+	padding: 0 4px;
+	border: 0;
+	background: transparent;
+	color: var(--fg-2);
+	font: 500 var(--fs-app) var(--font-body);
+	cursor: pointer;
+}
+.voiceTreatmentDisclosure svg { transform: rotate(-90deg); }
+.voiceTreatmentDisclosure[aria-expanded="true"] svg { transform: rotate(0); }
+.voiceTreatmentDisclosure:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+	border-radius: 6px;
+}
+.voiceTreatmentPlayer { display: block; width: 100%; min-width: 0; height: 34px; }
+.voiceTreatmentError {
+	margin: 0;
+	color: var(--danger);
+	font: 500 var(--fs-app) var(--font-body);
+}
 .paneRow .info {
 	display: block;
 	margin-top: 2px;

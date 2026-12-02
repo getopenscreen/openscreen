@@ -10,6 +10,7 @@ import {
 	AudioLines,
 	Camera,
 	Captions as CaptionsIcon,
+	ChevronDown,
 	FileText,
 	HelpCircle,
 	ImagePlus,
@@ -110,7 +111,7 @@ import {
 	type AssetTranscriptionView,
 	type TranscriptGateReason,
 } from "@/lib/ai-edition/transcription/status";
-import type { CommitVoiceTreatment } from "@/lib/ai-edition/voiceTreatment";
+import { type CommitVoiceTreatment, voiceTreatmentModes } from "@/lib/ai-edition/voiceTreatment";
 import { getAssetPath } from "@/lib/assetPath";
 import { resolveWebcamLayoutPreset, supportsWebcamReactiveZoom } from "@/lib/compositeLayout";
 import {
@@ -163,7 +164,7 @@ import styles from "./NewEditorShell.module.css";
 import { useRecordedCursorTypes } from "./recordedCursorTypes";
 import { useTranscriptionLabel } from "./TranscriptionStatus";
 import { transcriptionBusyLabel } from "./transcriptionBusyLabel";
-import { VoiceTreatmentButton } from "./VoiceTreatmentButton";
+import { useVoiceTreatment } from "./useVoiceTreatment";
 import { LayoutPicker } from "./v4/LayoutPicker";
 
 interface PaneProps {
@@ -3452,6 +3453,154 @@ function WebcamFraming({
 
 // ─── Audio ────────────────────────────────────────────────────────
 
+function VoiceTreatmentPanel({
+	asset,
+	commit,
+}: {
+	asset: AxcutAsset;
+	commit: CommitVoiceTreatment;
+}) {
+	const t = useScopedT("settings");
+	const voice = useVoiceTreatment(asset, commit);
+	const [expanded, setExpanded] = useState(false);
+	const optionsId = useId();
+	if (!voice.apiAvailable) return null;
+	const ready = Boolean(voice.modes?.includes(voice.mode));
+	const blocked = Boolean(voice.working || voice.confirmation);
+	const labels = {
+		fast: t("voiceTreatment.fast"),
+		quality: t("voiceTreatment.quality"),
+		enhance: t("voiceTreatment.enhance"),
+	};
+	return (
+		<div
+			className={styles.voiceTreatment}
+			role="group"
+			aria-label={t("voiceTreatment.title")}
+			onKeyDown={(event) => {
+				// Let the focused button handle Space/Enter instead of the editor transport.
+				if (event.key === " " || event.key === "Enter") event.nativeEvent.stopPropagation();
+			}}
+		>
+			<div className={styles.paneRow}>
+				<span className={styles.label}>{t("voiceTreatment.title")}</span>
+				<Toggle
+					checked={voice.enabled}
+					disabled={blocked || (!ready && !voice.enabled)}
+					ariaLabel={t("voiceTreatment.title")}
+					tooltip={t("voiceTreatment.help")}
+					onChange={voice.toggle}
+				/>
+			</div>
+			{voice.confirmation && (
+				<div className={styles.voiceTreatmentOptions}>
+					<p className={styles.hint}>{t("voiceTreatment.voiceOnly")}</p>
+					<div className={styles.voiceTreatmentActions}>
+						<button type="button" className={styles.secondaryBtn} onClick={voice.confirm}>
+							{t("voiceTreatment.confirm")}
+						</button>
+						<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
+							{t("voiceTreatment.cancel")}
+						</button>
+					</div>
+				</div>
+			)}
+			{voice.working && (
+				<div className={styles.voiceTreatmentActions}>
+					<p role="status" className={styles.hint}>
+						{t("voiceTreatment.processing")}
+					</p>
+					{voice.working !== "save" && (
+						<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
+							{t("voiceTreatment.cancel")}
+						</button>
+					)}
+				</div>
+			)}
+			{(voice.error || voice.modes?.length === 0) && (
+				<p role="alert" className={styles.voiceTreatmentError}>
+					{voice.error ?? t("voiceTreatment.unavailable")}
+				</p>
+			)}
+			{Boolean(voice.modes?.length) && (
+				<button
+					type="button"
+					className={styles.voiceTreatmentDisclosure}
+					aria-expanded={expanded}
+					aria-controls={optionsId}
+					onClick={() => {
+						if (expanded) voice.discardPreview();
+						setExpanded(!expanded);
+					}}
+				>
+					<ChevronDown size={14} aria-hidden="true" />
+					{t("voiceTreatment.options")}
+				</button>
+			)}
+			<div id={optionsId} hidden={!expanded}>
+				{expanded && (
+					<div className={styles.voiceTreatmentOptions}>
+						<ChoiceRow
+							label={t("voiceTreatment.mode")}
+							options={voiceTreatmentModes.map((mode) => ({
+								value: mode,
+								label: labels[mode],
+								disabled: !voice.modes?.includes(mode),
+								title: mode === "quality" ? t("voiceTreatment.recommended") : null,
+							}))}
+							value={voice.mode}
+							onChange={voice.selectMode}
+							disabled={blocked}
+						/>
+						<div className={styles.voiceTreatmentActions}>
+							<button
+								type="button"
+								className={styles.secondaryBtn}
+								disabled={blocked || !ready}
+								onClick={() => voice.request("preview")}
+							>
+								{t("voiceTreatment.preview")}
+							</button>
+							{voice.enabled && voice.mode !== asset.voiceTreatment?.mode && (
+								<button
+									type="button"
+									className={styles.secondaryBtn}
+									disabled={blocked || !ready}
+									onClick={() => voice.request("apply")}
+								>
+									{t("voiceTreatment.apply")}
+								</button>
+							)}
+						</div>
+						{voice.preview && (
+							<>
+								<ChoiceRow
+									label={t("voiceTreatment.preview")}
+									options={[
+										{ value: "original", label: t("voiceTreatment.original") },
+										{ value: "treated", label: t("voiceTreatment.treated") },
+									]}
+									value={voice.side}
+									onChange={voice.switchSide}
+								/>
+								<audio
+									ref={voice.player}
+									className={styles.voiceTreatmentPlayer}
+									controls
+									src={toFileUrl(voice.preview[voice.side])}
+									aria-label={t("voiceTreatment.preview")}
+									onPlay={() => useProjectStore.getState().setPlaying(false)}
+									onLoadedMetadata={voice.restorePosition}
+								/>
+							</>
+						)}
+					</div>
+				)}
+			</div>
+		</div>
+	);
+}
+
 export function AudioPane({
 	commitVoiceTreatment,
 }: {
@@ -3504,7 +3653,7 @@ export function AudioPane({
 				{ts("audio.reset")}
 			</button>
 			{source && commitVoiceTreatment && (
-				<VoiceTreatmentButton key={source.id} asset={source} commit={commitVoiceTreatment} />
+				<VoiceTreatmentPanel key={source.id} asset={source} commit={commitVoiceTreatment} />
 			)}
 		</Pane>
 	);
@@ -3597,7 +3746,7 @@ export function AudioTrackPane({
 				{fileName}
 			</div>
 			{asset && track.kind === "voiceover" && commitVoiceTreatment && (
-				<VoiceTreatmentButton key={asset.id} asset={asset} commit={commitVoiceTreatment} />
+				<VoiceTreatmentPanel key={asset.id} asset={asset} commit={commitVoiceTreatment} />
 			)}
 			<div className={styles.sliderGrid}>
 				<SliderCell

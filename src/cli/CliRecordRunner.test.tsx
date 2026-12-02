@@ -223,7 +223,7 @@ describe("CliRecordRunner", () => {
 		);
 	});
 
-	it("reports the saved System cursor mode after an Editable request without --project", async () => {
+	it("warns about System cursor fallback and does not report a cursor sidecar", async () => {
 		vi.mocked(window.electronAPI.getPlatform).mockReturnValue("linux");
 		vi.mocked(window.electronAPI.isNativeLinuxCaptureAvailable).mockResolvedValue({
 			success: true,
@@ -231,6 +231,7 @@ describe("CliRecordRunner", () => {
 		});
 		vi.mocked(window.electronAPI.getCurrentRecordingSession).mockResolvedValue({
 			success: true,
+			warning: "The recording ended unexpectedly.",
 			session: {
 				screenVideoPath: "/tmp/recording.mp4",
 				cursorCaptureMode: "system",
@@ -251,12 +252,19 @@ describe("CliRecordRunner", () => {
 		rerender(<CliRecordRunner />);
 		await waitFor(() =>
 			expect(window.electronAPI.cliDone).toHaveBeenCalledWith(
-				expect.objectContaining({ success: true, cursorCaptureMode: "system" }),
+				expect.objectContaining({
+					success: true,
+					cursorCaptureMode: "system",
+					warnings: [
+						"The recording ended unexpectedly.",
+						'Requested cursor mode "editable-overlay", but recorded with "system" instead.',
+					],
+				}),
 			),
 		);
-		expect(vi.mocked(window.electronAPI.cliDone).mock.calls[0]?.[0]).not.toHaveProperty(
-			"projectData",
-		);
+		const result = vi.mocked(window.electronAPI.cliDone).mock.calls[0]?.[0];
+		expect(result).not.toHaveProperty("projectData");
+		expect(result).not.toHaveProperty("cursorDataPath");
 	});
 
 	describe("the start outcome", () => {

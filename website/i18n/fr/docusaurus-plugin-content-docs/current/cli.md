@@ -219,7 +219,7 @@ Avec `--json`, stdout transporte un objet JSON par ligne. stderr ne transporte q
 Ce que contient `done` :
 
 - **export :** `outputPath`, `format`, `width`, `height`.
-- **record :** `screenVideoPath`, `cursorCaptureMode` (le mode réellement utilisé, s'il est connu), `cursorDataPath` (l'emplacement prévu du fichier de télémétrie ; il peut ne pas exister), `durationMs` ; avec `--project`, aussi `projectPath` et `projectData`, le projet écrit.
+- **record :** `screenVideoPath`, `cursorCaptureMode` (le mode réellement utilisé, s'il est connu), `cursorDataPath` (l'emplacement prévu du fichier de télémétrie ; omis en mode `system`, et le fichier peut ne pas exister), `durationMs` ; avec `--project`, aussi `projectPath` et `projectData`, le projet écrit. Si le mode de curseur enregistré diffère du mode demandé, `record` émet un événement `warning`.
 - **sources :** `sources`.
 - **captions :** `projectPath`, `captionCount`.
 - **pack :** `projectPath`, `files`, `cursorData`. `pack` n'envoie pas d'événement `started`.

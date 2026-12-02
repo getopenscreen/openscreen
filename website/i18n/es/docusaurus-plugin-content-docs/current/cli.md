@@ -219,7 +219,7 @@ Con `--json`, stdout lleva un objeto JSON por línea. stderr solo lleva diagnós
 Lo que lleva `done`:
 
 - **export:** `outputPath`, `format`, `width`, `height`.
-- **record:** `screenVideoPath`, `cursorCaptureMode` (el modo que se usó, si se conoce), `cursorDataPath` (dónde va el archivo de telemetría; puede que no exista), `durationMs`; con `--project`, también `projectPath` y `projectData`, el proyecto que escribió.
+- **record:** `screenVideoPath`, `cursorCaptureMode` (el modo que se usó, si se conoce), `cursorDataPath` (ruta del archivo de telemetría; se omite con `system` y el archivo puede no existir), `durationMs`; con `--project`, también `projectPath` y `projectData`, el proyecto que escribió. Si el modo de cursor grabado difiere del solicitado, `record` emite un evento `warning`.
 - **sources:** `sources`.
 - **captions:** `projectPath`, `captionCount`.
 - **pack:** `projectPath`, `files`, `cursorData`. `pack` no envía ningún evento `started`.

@@ -219,7 +219,7 @@ openscreen info demo.openscreen --json
 `done` 包含的內容：
 
 - **export：** `outputPath`、`format`、`width`、`height`。
-- **record：** `screenVideoPath`、`cursorCaptureMode`（實際使用的模式，若已知）、`cursorDataPath`（遙測檔的存放位置；該檔案可能不存在）、`durationMs`；使用 `--project` 時，還有 `projectPath` 與 `projectData`，也就是它寫出的專案。
+- **record：** `screenVideoPath`、`cursorCaptureMode`（實際使用的模式，若已知）、`cursorDataPath`（遙測檔的存放位置；`system` 模式下省略，即使有路徑，檔案也可能不存在）、`durationMs`；使用 `--project` 時，還有 `projectPath` 與 `projectData`，也就是它寫出的專案。如果實際錄製的游標模式與要求不同，`record` 會發出 `warning` 事件。
 - **sources：** `sources`。
 - **captions：** `projectPath`、`captionCount`。
 - **pack：** `projectPath`、`files`、`cursorData`。`pack` 不會送出 `started` 事件。

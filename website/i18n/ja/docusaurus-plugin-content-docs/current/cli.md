@@ -219,7 +219,7 @@ openscreen info demo.openscreen --json
 `done` に含まれる内容：
 
 - **export：** `outputPath`、`format`、`width`、`height`。
-- **record：** `screenVideoPath`、`cursorCaptureMode`（実際に使われたモード。判明している場合）、`cursorDataPath`（テレメトリファイルの書き込み先。ファイルが存在しない場合もあります）、`durationMs`。`--project` を指定した場合は、書き込んだプロジェクトを表す `projectPath` と `projectData` も含まれます。
+- **record：** `screenVideoPath`、`cursorCaptureMode`（実際に使われたモード。判明している場合）、`cursorDataPath`（テレメトリファイルの書き込み先。`system` の場合は省略され、ファイルが存在しないこともあります）、`durationMs`。`--project` を指定した場合は、書き込んだプロジェクトを表す `projectPath` と `projectData` も含まれます。録画に使われたカーソルモードが指定と異なる場合、`record` は `warning` イベントを出力します。
 - **sources：** `sources`。
 - **captions：** `projectPath`、`captionCount`。
 - **pack：** `projectPath`、`files`、`cursorData`。`pack` は `started` イベントを送信しません。

@@ -249,6 +249,7 @@ interface Window {
 			success: boolean;
 			available: boolean;
 			backend?: "x11" | "pipewire";
+			editableCursorSupported?: boolean;
 			helperPath?: string;
 			reason?: "unsupported-platform" | "missing-helper" | string;
 			error?: string;

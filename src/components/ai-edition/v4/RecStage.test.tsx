@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { EditableCursorAvailability } from "@/lib/editableCursorAvailability";
 import { RecStage } from "./RecStage";
 
 vi.mock("@/contexts/I18nContext", () => ({
@@ -14,11 +15,11 @@ vi.mock("sonner", () => ({
 	toast: { error: vi.fn() },
 }));
 
-// Whether the native helper can leave the system cursor out of the pixels. Its own answer (and
-// the HUD's) is tested with the function it calls; here it is a switch.
-const editableCursor = vi.hoisted(() => ({ available: true }));
+const editableCursor = vi.hoisted(() => ({
+	availability: "supported" as EditableCursorAvailability,
+}));
 vi.mock("@/hooks/useEditableCursorAvailable", () => ({
-	useEditableCursorAvailable: () => editableCursor.available,
+	useEditableCursorAvailability: () => editableCursor.availability,
 }));
 
 class StubResizeObserver {
@@ -177,7 +178,7 @@ describe("RecStage controls", () => {
 			isReady: true,
 			error: null,
 		};
-		editableCursor.available = true;
+		editableCursor.availability = "supported";
 		vi.stubGlobal("ResizeObserver", StubResizeObserver);
 	});
 
@@ -753,7 +754,7 @@ describe("RecStage names and tooltips", () => {
 			isReady: true,
 			error: null,
 		};
-		editableCursor.available = true;
+		editableCursor.availability = "supported";
 		vi.stubGlobal("ResizeObserver", StubResizeObserver);
 	});
 
@@ -836,10 +837,24 @@ describe("RecStage names and tooltips", () => {
 		expect(await tooltipOn(pill("rec.autoZoom"))).toBeNull();
 	});
 
+	it("disables Editable cursor and hides Auto-zoom when the native portal lacks metadata", async () => {
+		editableCursor.availability = "unsupported";
+		const stubs = await renderReady({ cursorCaptureMode: "editable-overlay" });
+
+		const cursor = pill("rec.editableCursor");
+		expect(cursor).toHaveAttribute("aria-disabled", "true");
+		expect(cursor).toHaveAttribute("aria-pressed", "false");
+		expect(cursor).toHaveTextContent("rec.off");
+		expect(await tooltipOn(cursor)).toBe("cursor.unsupportedTip");
+		fireEvent.click(cursor);
+		expect(stubs.setRecordingPrefs).not.toHaveBeenCalled();
+		expect(screen.queryByTestId("rec-auto-zoom-button")).toBeNull();
+	});
+
 	// Without its native helper the browser records, and it always draws the system cursor into
 	// the video: there is nothing to switch, and Auto-zoom reads what the editable cursor records.
 	it("hides the cursor row and the auto-zoom row when capture falls back to the browser", async () => {
-		editableCursor.available = false;
+		editableCursor.availability = "hidden";
 		stubRecordingPrefs({ cursorCaptureMode: "editable-overlay", autoZoomEnabled: true });
 		renderRecStage();
 		await screen.findByText("rec.systemAudio");

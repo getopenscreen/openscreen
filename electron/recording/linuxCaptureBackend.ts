@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import type { NativeLinuxCaptureSource } from "../../src/lib/nativeLinuxRecording";
+import type { CursorCaptureMode } from "../../src/lib/recordingSession";
 
 type SessionEnvironment = Readonly<Record<string, string | undefined>>;
 type Backend = "x11" | "pipewire";
@@ -20,26 +21,84 @@ export function isX11Session(environment: SessionEnvironment): boolean {
  * fail the same way on the take.
  */
 export function backendFromProbe(stdout: string): Backend {
+	const ready = readyFromProbe(stdout);
+	return !ready || ready.backend === "x11" ? "x11" : "pipewire";
+}
+
+function readyFromProbe(
+	stdout: string,
+): { backend?: string; cursorMetadataSupported?: boolean } | undefined {
 	for (const line of stdout.split("\n")) {
 		try {
-			const event = JSON.parse(line) as { event?: string; backend?: string };
-			if (event.event === "ready") return event.backend === "x11" ? "x11" : "pipewire";
+			const event = JSON.parse(line) as {
+				event?: string;
+				backend?: string;
+				cursorMetadataSupported?: unknown;
+			};
+			if (event.event === "ready") {
+				return {
+					backend: event.backend,
+					cursorMetadataSupported:
+						typeof event.cursorMetadataSupported === "boolean"
+							? event.cursorMetadataSupported
+							: undefined,
+				};
+			}
 		} catch {
 			// Not an event line: the helper also prints logs.
 		}
 	}
-	return "x11";
 }
 
-function probeHelper(helperPath: string): Promise<Backend> {
+function runProbe(helperPath: string, cursorMode?: "embedded"): Promise<string> {
 	return new Promise((resolve) => {
-		execFile(helperPath, [JSON.stringify({ probeOnly: true })], { timeout: 10_000 }, (_, stdout) =>
-			resolve(backendFromProbe(String(stdout ?? ""))),
+		execFile(
+			helperPath,
+			[JSON.stringify({ probeOnly: true, cursorMode })],
+			{ timeout: 10_000 },
+			(_, stdout) => resolve(String(stdout ?? "")),
 		);
 	});
 }
 
+async function probeHelper(helperPath: string): Promise<Backend> {
+	return backendFromProbe(await runProbe(helperPath));
+}
+
 let probed: Promise<Backend> | null = null;
+let probedEditableCursor: Promise<boolean | undefined> | null = null;
+
+/** Unconfirmed capability is not a reason to downgrade a recording. */
+export function linuxEditableCursorSupported(
+	helperPath: string,
+	environment: SessionEnvironment,
+	probe = runProbe,
+): Promise<boolean | undefined> {
+	// X11's existing backend probe asks for METADATA, falling back to direct
+	// X11 capture (which supplies pointer positions) if the portal cannot serve it.
+	if (isX11Session(environment)) return Promise.resolve(true);
+	// METADATA would fail before ready on Hyprland. EMBEDDED lets the helper
+	// report what it detected without opening a picker.
+	probedEditableCursor ??= probe(helperPath, "embedded").then(
+		(stdout) => readyFromProbe(stdout)?.cursorMetadataSupported,
+	);
+	return probedEditableCursor;
+}
+
+export async function linuxRecordingCursorMode(
+	helperPath: string,
+	environment: SessionEnvironment,
+	requested: CursorCaptureMode = "editable-overlay",
+	probe = runProbe,
+): Promise<CursorCaptureMode> {
+	if (
+		requested === "editable-overlay" &&
+		(await linuxEditableCursorSupported(helperPath, environment, probe)) === false
+	) {
+		return "system";
+	}
+	return requested;
+}
 
 /**
  * The portal first: it keeps dmabuf and GPU encoding, so an X11 session with a working
@@ -69,6 +128,7 @@ export async function linuxPortalOwnsSources(
 /** Forget the cached probe, so the next take asks the helper again. */
 export function resetLinuxCaptureBackendProbe(): void {
 	probed = null;
+	probedEditableCursor = null;
 }
 
 type Display = {

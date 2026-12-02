@@ -62,7 +62,8 @@
 	"cursor": {
 		"name": "Cursor editável",
 		"editableTip": "Cursor editável: gravado separadamente, para você mudar o estilo e usar o zoom automático no editor",
-		"systemTip": "Cursor do sistema: seu cursor real, gravado no vídeo. Sem mudança de estilo, sem zoom automático."
+		"systemTip": "Cursor do sistema: seu cursor real, gravado no vídeo. Sem mudança de estilo, sem zoom automático.",
+		"unsupportedTip": "O cursor editável não é compatível com seu sistema. O cursor do sistema será gravado no vídeo."
 	},
 	"sourceSelector": {
 		"loading": "Carregando fontes...",

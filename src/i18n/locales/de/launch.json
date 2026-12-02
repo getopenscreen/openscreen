@@ -62,7 +62,8 @@
 	"cursor": {
 		"name": "Bearbeitbarer Cursor",
 		"editableTip": "Bearbeitbarer Cursor: wird getrennt aufgenommen, damit du im Editor sein Aussehen ändern und Auto-Zoom nutzen kannst",
-		"systemTip": "System-Cursor: dein echter Cursor, im Video aufgenommen. Aussehen nicht änderbar, kein Auto-Zoom."
+		"systemTip": "System-Cursor: dein echter Cursor, im Video aufgenommen. Aussehen nicht änderbar, kein Auto-Zoom.",
+		"unsupportedTip": "Der bearbeitbare Mauszeiger wird auf deinem System nicht unterstützt. Der Systemmauszeiger wird mit aufgenommen."
 	},
 	"sourceSelector": {
 		"loading": "Quellen werden geladen…",

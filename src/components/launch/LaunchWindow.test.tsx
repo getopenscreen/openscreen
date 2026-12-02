@@ -28,6 +28,7 @@ const platformState = vi.hoisted(() => ({ value: "darwin" as NativePlatform }));
 // A macOS whose ScreenCaptureKit captures the microphone, unless a test says otherwise.
 const systemVersionState = vi.hoisted(() => ({ value: "15.5" }));
 const linuxHelperAvailable = vi.hoisted(() => ({ value: true }));
+const linuxEditableCursorSupported = vi.hoisted(() => ({ value: true }));
 const resizeCallbacks = vi.hoisted(() => [] as Array<ResizeObserverCallback>);
 
 class StubResizeObserver {
@@ -216,6 +217,8 @@ vi.mock("@/contexts/I18nContext", () => ({
 				"Editable cursor: recorded separately, so you can restyle it and auto-zoom in the editor",
 			"cursor.systemTip":
 				"System cursor: your real cursor, recorded in the video. No restyling, no auto-zoom.",
+			"cursor.unsupportedTip":
+				"Editable cursor isn’t supported on your system. The system cursor will be recorded in the video.",
 			"tooltips.openStudio": "Open Studio: the editor for your recordings",
 			"tooltips.hideHUD": "Hide HUD",
 			"tooltips.closeApp": "Close App",
@@ -287,6 +290,7 @@ function stubElectronAPI(getSelectedSource: Window["electronAPI"]["getSelectedSo
 		isNativeLinuxCaptureAvailable: vi.fn(async () => ({
 			success: true,
 			available: linuxHelperAvailable.value,
+			editableCursorSupported: linuxEditableCursorSupported.value,
 		})),
 		getAppInfo: vi.fn(async () => appInfoState.value),
 		checkForUpdates: updateCheckMock,
@@ -389,6 +393,7 @@ function resetLaunchMocks() {
 	i18nState.value.resolveSystemLocaleSuggestion.mockClear();
 	i18nState.value.setLocale.mockClear();
 	linuxHelperAvailable.value = true;
+	linuxEditableCursorSupported.value = true;
 	vi.mocked(nativeBridgeClient.system.getPlatform).mockImplementation(
 		async () => platformState.value,
 	);
@@ -767,6 +772,24 @@ describe("LaunchWindow record button", () => {
 		renderLaunchWindow();
 
 		expect(await screen.findByTestId("launch-cursor-mode-button")).toBeInTheDocument();
+	});
+
+	it("shows System cursor and explains why Editable cursor cannot be enabled", async () => {
+		platformState.value = "linux";
+		linuxEditableCursorSupported.value = false;
+		recorderState.value.cursorCaptureMode = "editable-overlay";
+		renderLaunchWindow(true);
+
+		const cursor = await screen.findByTestId("launch-cursor-mode-button");
+		expect(cursor).toHaveAttribute("aria-pressed", "false");
+		expect(cursor).toHaveAttribute("aria-disabled", "true");
+		expect(cursor).toHaveAttribute(
+			"title",
+			"Editable cursor isn’t supported on your system. The system cursor will be recorded in the video.",
+		);
+		fireEvent.click(cursor);
+		expect(recorderState.value.setCursorCaptureMode).not.toHaveBeenCalled();
+		expect(window.electronAPI.setRecordingPrefs).not.toHaveBeenCalled();
 	});
 
 	it("offers Notes on Linux, which opens the Notes window", async () => {

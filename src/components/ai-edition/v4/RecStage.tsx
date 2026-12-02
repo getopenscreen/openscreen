@@ -21,7 +21,7 @@ import { useScopedT } from "@/contexts/I18nContext";
 import { useAudioLevelMeter } from "@/hooks/useAudioLevelMeter";
 import { useCameraDevices } from "@/hooks/useCameraDevices";
 import { useCameraPreviewStream } from "@/hooks/useCameraPreviewStream";
-import { useEditableCursorAvailable } from "@/hooks/useEditableCursorAvailable";
+import { useEditableCursorAvailability } from "@/hooks/useEditableCursorAvailable";
 import { useMicrophoneDevices } from "@/hooks/useMicrophoneDevices";
 import { usePortalOwnsSource } from "@/hooks/usePortalOwnsSource";
 import { canTurnCameraOn } from "@/lib/cameraAvailability";
@@ -88,6 +88,7 @@ export function RecStage({
 	onClose?: () => void;
 }) {
 	const t = useScopedT("editor");
+	const launchT = useScopedT("launch");
 	const [prefs, setPrefsState] = useState<RecordingPrefsState>(DEFAULT_PREFS);
 	// Bumped by every local change and every pushed snapshot, so the re-read after a
 	// failed write can tell that something newer has landed since.
@@ -335,8 +336,10 @@ export function RecStage({
 	const windowSources = sources.filter((s) => s.id.startsWith("window:"));
 	const visibleSources = sourceTab === "screen" ? screenSources : windowSources;
 
-	const editableCursor = prefs.cursorCaptureMode === "editable-overlay";
-	const editableCursorAvailable = useEditableCursorAvailable();
+	const cursorAvailability = useEditableCursorAvailability();
+	const cursorUnsupported = cursorAvailability === "unsupported";
+	const editableCursor =
+		cursorAvailability === "supported" && prefs.cursorCaptureMode === "editable-overlay";
 	// Names for the On/Off pills: the row label is the accessible name, and `aria-pressed` says
 	// which state it is in. A pill named "On" or "Off" says which control it is nowhere.
 	const rowLabels = useId();
@@ -566,25 +569,31 @@ export function RecStage({
 						</div>
 					</div>
 
-					{/* Without its native helper the browser records, and it always draws the system cursor
-					    into the video: there is nothing to switch, so neither this row nor Auto-zoom, which
-					    reads what the editable cursor records, is shown. Same rule as the HUD's button. */}
-					{editableCursorAvailable ? (
+					{cursorAvailability !== "hidden" ? (
 						<div className={styles.recRow}>
 							<div id={rowLabelId("cursor")} className={styles.recRowLabel}>
 								<MousePointer2 size={15} />
 								{t("rec.editableCursor")}
 							</div>
-							<Tooltip content={t("rec.editableCursorTip")} side="top">
+							<Tooltip
+								content={
+									cursorUnsupported ? launchT("cursor.unsupportedTip") : t("rec.editableCursorTip")
+								}
+								side="top"
+							>
 								<button
 									type="button"
 									className={`${styles.recToggleBtn}${editableCursor ? ` ${styles.on}` : ""}`}
 									aria-labelledby={rowLabelId("cursor")}
 									aria-pressed={editableCursor}
-									onClick={() =>
-										updatePrefs({
-											cursorCaptureMode: editableCursor ? "system" : "editable-overlay",
-										})
+									aria-disabled={cursorUnsupported || undefined}
+									onClick={
+										cursorUnsupported
+											? undefined
+											: () =>
+													updatePrefs({
+														cursorCaptureMode: editableCursor ? "system" : "editable-overlay",
+													})
 									}
 								>
 									{editableCursor ? t("rec.on") : t("rec.off")}
@@ -595,7 +604,7 @@ export function RecStage({
 
 					{/* Auto-zoom places zooms from the cursor telemetry the editable-overlay mode
 					    writes. The system cursor writes none, so the row is not offered there. */}
-					{editableCursorAvailable && editableCursor ? (
+					{editableCursor ? (
 						<div className={styles.recRow}>
 							<div id={rowLabelId("autoZoom")} className={styles.recRowLabel}>
 								<ZoomIn size={15} />

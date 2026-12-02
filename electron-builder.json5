@@ -135,6 +135,11 @@
     // whisper.cpp binaries. Redistributing LGPL libraries obliges us to ship
     // the notice with them, so it goes in resources/, not just in the repo.
     {
+      "from": "node_modules/@audio/neural-denoise",
+      "to": "models/rnnoise",
+      "filter": ["rnnoise.bin", "LICENSE", "NOTICE"]
+    },
+    {
       "from": "THIRD-PARTY-NOTICES.md",
       "to": "THIRD-PARTY-NOTICES.md"
     },

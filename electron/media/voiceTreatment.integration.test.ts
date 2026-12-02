@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import type { VoiceTreatmentProgress } from "../../src/lib/ai-edition/voiceTreatment";
@@ -9,10 +9,13 @@ import { readVoiceWav } from "./voiceWav";
 const profile = process.env.OPENSCREEN_TEST_VOICE_PROFILE;
 const recording = process.env.OPENSCREEN_TEST_VOICE_RECORDING;
 const ffmpeg = process.env.OPENSCREEN_TEST_VOICE_FFMPEG;
+const appMode = vi.hoisted(() => ({ packaged: false }));
 
 vi.mock("electron", () => ({
 	app: {
-		isPackaged: false,
+		get isPackaged() {
+			return appMode.packaged;
+		},
 		getAppPath: () => process.cwd(),
 		getPath: () => process.env.OPENSCREEN_TEST_VOICE_PROFILE,
 	},
@@ -73,4 +76,69 @@ it.runIf(Boolean(profile && recording && ffmpeg))(
 		}
 	},
 	120_000,
+);
+
+it.runIf(Boolean(profile && recording && ffmpeg))(
+	"loads the bundled RNNoise weights from the installed resources layout",
+	async () => {
+		if (!profile || !recording) throw new Error("Missing test media");
+		const resources = await mkdtemp(path.join(profile, "voice-resources-smoke-"));
+		const original = Object.getOwnPropertyDescriptor(process, "resourcesPath");
+		Object.defineProperty(process, "resourcesPath", { value: resources, configurable: true });
+		appMode.packaged = true;
+		try {
+			const models = path.join(resources, "models", "rnnoise");
+			await mkdir(models, { recursive: true });
+			await copyFile(
+				path.join(process.cwd(), "node_modules", "@audio", "neural-denoise", "rnnoise.bin"),
+				path.join(models, "rnnoise.bin"),
+			);
+			const result = await processVoiceTreatment(
+				{ id: "packaged", sourcePath: recording, mode: "fast", preview: true, video: true },
+				resources,
+				new AbortController().signal,
+			);
+			expect((await readVoiceWav(result.path)).length).toBe(8 * 48_000 * 2);
+		} finally {
+			appMode.packaged = false;
+			if (original) Object.defineProperty(process, "resourcesPath", original);
+			else Reflect.deleteProperty(process, "resourcesPath");
+			await rm(resources, { recursive: true, force: true });
+		}
+	},
+);
+
+it.runIf(Boolean(profile && recording && ffmpeg))(
+	"rejects a video with separate audio streams before processing",
+	async () => {
+		if (!profile || !recording || !ffmpeg) throw new Error("Missing test media");
+		const output = await mkdtemp(path.join(profile, "voice-multistream-smoke-"));
+		try {
+			const input = path.join(output, "two-tracks.mp4");
+			execFileSync(ffmpeg, [
+				"-v",
+				"error",
+				"-i",
+				recording,
+				"-map",
+				"0:v:0",
+				"-map",
+				"0:a:0",
+				"-map",
+				"0:a:0",
+				"-c",
+				"copy",
+				input,
+			]);
+			await expect(
+				processVoiceTreatment(
+					{ id: "multistream", sourcePath: input, mode: "fast", preview: false, video: true },
+					output,
+					new AbortController().signal,
+				),
+			).rejects.toMatchObject({ code: "unsupported" });
+		} finally {
+			await rm(output, { recursive: true, force: true });
+		}
+	},
 );

@@ -63,7 +63,7 @@
 		"name": "Editable cursor",
 		"editableTip": "Editable cursor: recorded separately, so you can restyle it and auto-zoom in the editor",
 		"systemTip": "System cursor: your real cursor, recorded in the video. No restyling, no auto-zoom.",
-		"unsupportedTip": "Editable cursor isn’t supported on your system. The system cursor will be recorded in the video."
+		"unsupportedTip": "Editable cursor isn’t supported on your system."
 	},
 	"sourceSelector": {
 		"loading": "Loading screens and windows...",

@@ -63,7 +63,7 @@
 		"name": "可編輯游標",
 		"editableTip": "可編輯游標：單獨錄製，可在編輯器中修改樣式並使用自動縮放",
 		"systemTip": "系統游標：真實游標，直接錄進影片。無法修改樣式，沒有自動縮放。",
-		"unsupportedTip": "你的系統不支援可編輯游標。系統游標會錄製在影片中。"
+		"unsupportedTip": "你的系統不支援可編輯游標。"
 	},
 	"sourceSelector": {
 		"loading": "正在載入來源...",

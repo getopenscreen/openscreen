@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { recordingGainScalar } from "../lib/audioMix";
 
 export interface AudioLevelMeterOptions {
 	enabled: boolean;
 	deviceId?: string;
 	smoothingFactor?: number;
+	/** Pre-recording trim applied to the metering signal, so the bar shows what will be recorded. */
+	gainDb?: number;
 }
 
 export function useAudioLevelMeter(options: AudioLevelMeterOptions) {
@@ -12,6 +15,13 @@ export function useAudioLevelMeter(options: AudioLevelMeterOptions) {
 	const analyserRef = useRef<AnalyserNode | null>(null);
 	const streamRef = useRef<MediaStream | null>(null);
 	const animationFrameRef = useRef<number | null>(null);
+	// Keep the trim in a ref: moving the slider must rescale the bar, not tear down
+	// and reopen getUserMedia on every 1 dB step.
+	const gainDbRef = useRef(options.gainDb ?? 0);
+
+	useEffect(() => {
+		gainDbRef.current = options.gainDb ?? 0;
+	}, [options.gainDb]);
 
 	const cleanup = useCallback(() => {
 		if (animationFrameRef.current) {
@@ -80,7 +90,10 @@ export function useAudioLevelMeter(options: AudioLevelMeterOptions) {
 						sum += dataArray[i] * dataArray[i];
 					}
 					const rms = Math.sqrt(sum / dataArray.length);
-					const normalizedLevel = Math.min(100, (rms / 255) * 100 * 2);
+					// Scale before clamping, otherwise a boost is invisible at the top of
+					// the range and a cut never moves the bar (review on #1631).
+					const gain = recordingGainScalar(gainDbRef.current);
+					const normalizedLevel = Math.min(100, (rms / 255) * 100 * 2 * gain);
 
 					setLevel(normalizedLevel);
 					animationFrameRef.current = requestAnimationFrame(updateLevel);

@@ -2194,6 +2194,7 @@ describe("LaunchWindow device settings", () => {
 		expect(audioLevelMeter.call).toHaveBeenLastCalledWith({
 			enabled: true,
 			deviceId: undefined,
+			gainDb: 0,
 		});
 	});
 

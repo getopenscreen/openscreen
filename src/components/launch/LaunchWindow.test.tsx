@@ -850,7 +850,7 @@ describe("LaunchWindow record button", () => {
 		await act(async () => {
 			await probe.mock.results[0].value;
 		});
-		expect(cursor).toHaveAttribute("aria-disabled", "true");
+		expect(cursor).not.toHaveAttribute("aria-disabled");
 		fireEvent.click(screen.getByTestId("launch-record-button"));
 		await waitFor(() => expect(recorderState.value.toggleRecording).toHaveBeenCalledTimes(1));
 

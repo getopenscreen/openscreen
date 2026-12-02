@@ -29,7 +29,9 @@ export async function editableCursorAvailability(
 			// Keep the control in place while the optional probe checks an unknown desktop.
 			onHint?.(hint);
 			const supported = await api.probeLinuxEditableCursorSupport?.().catch(() => undefined);
-			if (supported === undefined) return hint;
+			// An inconclusive probe cannot confirm a desktop hint. Leave the
+			// choice usable; the recording helper still negotiates the live modes.
+			if (supported === undefined) return "supported";
 			return supported ? "supported" : "unsupported";
 		}
 		if (platform === "darwin" && api?.isNativeMacCaptureAvailable) {

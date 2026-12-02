@@ -26,7 +26,7 @@ describe("editableCursorAvailability", () => {
 		).resolves.toBe("unsupported");
 	});
 
-	it("preserves the known default when the background probe cannot answer", async () => {
+	it("lets the user change cursor mode when the background probe cannot confirm a hint", async () => {
 		await expect(
 			editableCursorAvailability("linux", {
 				isNativeLinuxCaptureAvailable: async () => ({
@@ -36,7 +36,7 @@ describe("editableCursorAvailability", () => {
 				}),
 				probeLinuxEditableCursorSupport: async () => undefined,
 			}),
-		).resolves.toBe("unsupported");
+		).resolves.toBe("supported");
 	});
 
 	it("hides it when the helper is missing, or its answer is no", async () => {

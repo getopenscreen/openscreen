@@ -1,0 +1,74 @@
+[
+	{
+		"at": "2026-09-30T14:37:59.000Z",
+		"downloads": {
+			"linux:appimage": 1483,
+			"linux:deb": 1466,
+			"linux:pacman": 1665,
+			"linux:rpm": 344,
+			"macos:zip": 974,
+			"macos:dmg": 10287,
+			"windows:exe": 13636
+		}
+	},
+	{
+		"at": "2026-10-03T06:56:02.000Z",
+		"downloads": {
+			"linux:appimage": 1539,
+			"linux:deb": 1565,
+			"linux:pacman": 1727,
+			"linux:rpm": 378,
+			"macos:zip": 1026,
+			"macos:dmg": 10768,
+			"windows:exe": 14405
+		}
+	},
+	{
+		"at": "2026-10-06T13:35:14.000Z",
+		"downloads": {
+			"linux:appimage": 1699,
+			"linux:deb": 1667,
+			"linux:pacman": 1822,
+			"linux:rpm": 411,
+			"macos:zip": 1081,
+			"macos:dmg": 11566,
+			"windows:exe": 15311
+		}
+	},
+	{
+		"at": "2026-10-10T21:02:24.000Z",
+		"downloads": {
+			"linux:appimage": 1944,
+			"linux:deb": 1889,
+			"linux:pacman": 1918,
+			"linux:rpm": 467,
+			"macos:zip": 1190,
+			"macos:dmg": 12771,
+			"windows:exe": 16993
+		}
+	},
+	{
+		"at": "2026-10-12T12:31:16.000Z",
+		"downloads": {
+			"linux:appimage": 2044,
+			"linux:deb": 1989,
+			"linux:pacman": 1958,
+			"linux:rpm": 487,
+			"macos:zip": 1242,
+			"macos:dmg": 13247,
+			"windows:exe": 17637
+		}
+	},
+	{
+		"at": "2026-10-13T13:19:47.000Z",
+		"downloads": {
+			"linux:appimage": 2097,
+			"linux:deb": 2037,
+			"linux:pacman": 1984,
+			"linux:rpm": 499,
+			"macos:zip": 1270,
+			"macos:dmg": 13618,
+			"windows:exe": 18199
+		}
+	}
+]

@@ -1,8 +1,10 @@
 name: Growth Metrics
 
-# Once a day, sends GitHub release downloads (per OS and file type), the star count and,
-# when the Store credentials are available, Microsoft Store acquisitions to PostHog, so
-# they sit next to the app's own usage on one dashboard. See .github/scripts/growth-metrics.mjs.
+# Once a day, sends GitHub release downloads (per OS and file type), stars (total and per
+# day) and, when the Store credentials are available, Microsoft Store acquisitions and
+# installs to PostHog, so they sit next to the app's own usage on one dashboard. A run that
+# finds a series not yet sent in the snapshot also sends its whole history.
+# See .github/scripts/growth-metrics.mjs.
 
 on:
   schedule:

@@ -310,8 +310,9 @@ fn main() {
         fail(&mut emitter, "pipewire-unavailable", &message);
     }
 
-    // Resolve video fallback before opening the picker. Cursor-only requests
-    // still require METADATA and fail before opening an unusable picker.
+    // Use the recording's own capability check to resolve fallback before the
+    // picker, without waiting for the app's UI probe. Cursor-only requests
+    // still require metadata and fail before opening the picker without it.
     let offered_cursor_modes = match offered_cursor_modes {
         Ok(modes) => modes,
         Err(error) => fail(&mut emitter, error.code(), &error.message()),

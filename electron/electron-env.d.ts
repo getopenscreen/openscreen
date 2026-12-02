@@ -249,11 +249,13 @@ interface Window {
 			success: boolean;
 			available: boolean;
 			backend?: "x11" | "pipewire";
-			editableCursorSupported?: boolean;
+			/** Immediate default for the control; the background probe can override it. */
+			editableCursorHint?: boolean;
 			helperPath?: string;
 			reason?: "unsupported-platform" | "missing-helper" | string;
 			error?: string;
 		}>;
+		probeLinuxEditableCursorSupport?: () => Promise<boolean | undefined>;
 		/**
 		 * Raises the compositor's picker and holds the grant until the recording
 		 * actually starts, so a countdown can run AFTER the user has chosen.

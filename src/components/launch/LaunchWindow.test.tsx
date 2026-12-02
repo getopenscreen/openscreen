@@ -290,8 +290,9 @@ function stubElectronAPI(getSelectedSource: Window["electronAPI"]["getSelectedSo
 		isNativeLinuxCaptureAvailable: vi.fn(async () => ({
 			success: true,
 			available: linuxHelperAvailable.value,
-			editableCursorSupported: linuxEditableCursorSupported.value,
+			editableCursorHint: linuxEditableCursorSupported.value,
 		})),
+		probeLinuxEditableCursorSupport: vi.fn(async () => linuxEditableCursorSupported.value),
 		getAppInfo: vi.fn(async () => appInfoState.value),
 		checkForUpdates: updateCheckMock,
 		setHudOverlaySize: vi.fn(),
@@ -790,6 +791,29 @@ describe("LaunchWindow record button", () => {
 		fireEvent.click(cursor);
 		expect(recorderState.value.setCursorCaptureMode).not.toHaveBeenCalled();
 		expect(window.electronAPI.setRecordingPrefs).not.toHaveBeenCalled();
+	});
+
+	it("can start recording while the cursor capability probe is still pending", async () => {
+		platformState.value = "linux";
+		linuxEditableCursorSupported.value = false;
+		let reply!: (supported: boolean) => void;
+		window.electronAPI.probeLinuxEditableCursorSupport = vi.fn(
+			() =>
+				new Promise<boolean>((resolve) => {
+					reply = resolve;
+				}),
+		);
+		renderLaunchWindow();
+
+		const cursor = await screen.findByTestId("launch-cursor-mode-button");
+		expect(cursor).toHaveAttribute("aria-disabled", "true");
+		fireEvent.click(screen.getByTestId("launch-record-button"));
+		await waitFor(() => expect(recorderState.value.toggleRecording).toHaveBeenCalledTimes(1));
+		expect(window.electronAPI.openSourceSelector).not.toHaveBeenCalled();
+
+		await act(async () => reply(true));
+		expect(cursor).not.toHaveAttribute("aria-disabled");
+		expect(cursor).toHaveAttribute("aria-pressed", "true");
 	});
 
 	it("offers Notes on Linux, which opens the Notes window", async () => {

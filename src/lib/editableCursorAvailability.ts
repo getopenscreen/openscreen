@@ -4,8 +4,9 @@ type CaptureAvailability = { success: boolean; available: boolean };
 type NativeCaptureProbe = {
 	isNativeMacCaptureAvailable?: () => Promise<CaptureAvailability>;
 	isNativeLinuxCaptureAvailable?: () => Promise<
-		CaptureAvailability & { editableCursorSupported?: boolean }
+		CaptureAvailability & { editableCursorHint?: boolean }
 	>;
+	probeLinuxEditableCursorSupport?: () => Promise<boolean | undefined>;
 };
 
 export type EditableCursorAvailability = "hidden" | "unsupported" | "supported";
@@ -18,13 +19,17 @@ export type EditableCursorAvailability = "hidden" | "unsupported" | "supported";
 export async function editableCursorAvailability(
 	platform: string,
 	api: NativeCaptureProbe | undefined,
+	onHint?: (availability: EditableCursorAvailability) => void,
 ): Promise<EditableCursorAvailability> {
 	try {
 		if (platform === "linux" && api?.isNativeLinuxCaptureAvailable) {
 			const result = await api.isNativeLinuxCaptureAvailable();
 			if (!result.success || !result.available) return "hidden";
-			if (result.editableCursorSupported === false) return "unsupported";
-			return "supported";
+			const hint = result.editableCursorHint === false ? "unsupported" : "supported";
+			if (result.editableCursorHint !== undefined) onHint?.(hint);
+			const supported = await api.probeLinuxEditableCursorSupport?.().catch(() => undefined);
+			if (supported === undefined) return hint;
+			return supported ? "supported" : "unsupported";
 		}
 		if (platform === "darwin" && api?.isNativeMacCaptureAvailable) {
 			const result = await api.isNativeMacCaptureAvailable();

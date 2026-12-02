@@ -106,3 +106,24 @@ describe("HudDeviceSettings camera quality", () => {
 		expect(screen.queryByTestId("camera-quality-2160p")).toBeNull();
 	});
 });
+
+describe("HudDeviceSettings gain sliders during the countdown (#1631)", () => {
+	it("disables both trims while controls are locked", () => {
+		renderPanel({
+			micDevices: [{ deviceId: "mic-1", label: "Mic", groupId: "g" }],
+			controlsLocked: true,
+		});
+
+		const mic = screen.getByTestId("mic-gain-slider") as HTMLInputElement;
+		const system = screen.getByTestId("system-gain-slider") as HTMLInputElement;
+		expect(mic.disabled).toBe(true);
+		expect(system.disabled).toBe(true);
+	});
+
+	it("leaves them usable when the countdown is not locking controls", () => {
+		renderPanel({ micDevices: [{ deviceId: "mic-1", label: "Mic", groupId: "g" }] });
+
+		expect((screen.getByTestId("mic-gain-slider") as HTMLInputElement).disabled).toBe(false);
+		expect((screen.getByTestId("system-gain-slider") as HTMLInputElement).disabled).toBe(false);
+	});
+});

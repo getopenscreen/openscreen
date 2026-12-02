@@ -57,11 +57,13 @@ function GainSlider({
 	value,
 	onChange,
 	testId,
+	disabled = false,
 }: {
 	label: string;
 	value: number;
 	onChange: (db: number) => void;
 	testId: string;
+	disabled?: boolean;
 }) {
 	return (
 		<div className={styles.hudModalGainRow}>
@@ -74,6 +76,7 @@ function GainSlider({
 				value={value}
 				data-testid={testId}
 				aria-label={label}
+				disabled={disabled}
 				onChange={(event) => onChange(Number(event.target.value))}
 				style={
 					{
@@ -146,6 +149,7 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 	onSelectCameraQuality,
 	micGainDb,
 	systemGainDb,
+	controlsLocked,
 	onMicGainChange,
 	onSystemGainChange,
 	onSelectMic,
@@ -173,6 +177,8 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 	onSelectCameraQuality: (quality: WebcamQualityId) => void;
 	micGainDb: number;
 	systemGainDb: number;
+	/** Countdown/recording lock: a dragged thumb must not snap back to the React value. */
+	controlsLocked?: boolean;
 	onMicGainChange: (db: number) => void;
 	onSystemGainChange: (db: number) => void;
 	onSelectMic: (device: MicrophoneDevice) => void;
@@ -187,6 +193,7 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 	const { level } = useAudioLevelMeter({
 		enabled: showMicrophone && micDevices.length > 0,
 		deviceId: activeMicId && activeMicId !== "default" ? activeMicId : undefined,
+		gainDb: micGainDb,
 	});
 	const { stream, error: previewError } = useCameraPreviewStream({
 		enabled: hasCamera,
@@ -228,6 +235,7 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 						value={micGainDb}
 						onChange={onMicGainChange}
 						testId="mic-gain-slider"
+						disabled={controlsLocked}
 					/>
 				</>
 			) : null}
@@ -238,6 +246,7 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 				value={systemGainDb}
 				onChange={onSystemGainChange}
 				testId="system-gain-slider"
+				disabled={controlsLocked}
 			/>
 
 			<div className={styles.hudMenuSectionLabel}>{labels.camera}</div>

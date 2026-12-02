@@ -67,7 +67,7 @@ openscreen record --display 1 --cursor system
 | `--system-audio` | Capture system audio |
 | `--camera` | Record the default webcam beside the screen |
 | `--camera-device <name>` | Record the camera whose label contains `<name>`, ignoring case. Implies `--camera` |
-| `--cursor <editable-overlay\|system>` | `editable-overlay` (default) hides the system pointer and records it as data, so the editor can restyle it. `system` draws the pointer into the video |
+| `--cursor <editable-overlay\|system>` | `editable-overlay` (default) hides the system pointer and records it as data, so the editor can restyle it. `system` draws the pointer into the video. On Wayland, if the portal offers a system cursor but no editable cursor data, recording uses the system cursor even when `editable-overlay` was requested. |
 | `--duration <seconds>` | Stop automatically after this long |
 | `--project <out.openscreen>` | When done, write a project file that references the recording, ready for `export` or the editor. Must end in `.openscreen` |
 | `--json` | NDJSON events on stdout |
@@ -224,7 +224,7 @@ With `--json`, stdout carries one JSON object per line. stderr carries diagnosti
 What `done` carries:
 
 - **export:** `outputPath`, `format`, `width`, `height`.
-- **record:** `screenVideoPath`, `cursorDataPath` (where the telemetry file goes; it may not exist), `durationMs`; with `--project`, also `projectPath` and `projectData`, the project it wrote.
+- **record:** `screenVideoPath`, `cursorCaptureMode` (the mode actually used, when known), `cursorDataPath` (where the telemetry file goes; it may not exist), `durationMs`; with `--project`, also `projectPath` and `projectData`, the project it wrote.
 - **sources:** `sources`.
 - **captions:** `projectPath`, `captionCount`.
 - **pack:** `projectPath`, `files`, `cursorData`. `pack` sends no `started` event.

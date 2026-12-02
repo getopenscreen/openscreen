@@ -381,6 +381,7 @@ export function CliRecordRunner() {
 					screenVideoPath: session.screenVideoPath,
 					webcamVideoPath: session.webcamVideoPath,
 					webcamOffsetMs: session.webcamOffsetMs,
+					cursorCaptureMode: session.cursorCaptureMode,
 					cursorDataPath: `${session.screenVideoPath}.cursor.json`,
 					durationMs,
 					...(request?.projectOut ? { projectData: buildDefaultProject(session) } : {}),

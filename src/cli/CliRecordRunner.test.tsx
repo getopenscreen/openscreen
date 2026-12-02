@@ -223,6 +223,42 @@ describe("CliRecordRunner", () => {
 		);
 	});
 
+	it("reports the saved System cursor mode after an Editable request without --project", async () => {
+		vi.mocked(window.electronAPI.getPlatform).mockReturnValue("linux");
+		vi.mocked(window.electronAPI.isNativeLinuxCaptureAvailable).mockResolvedValue({
+			success: true,
+			available: true,
+		});
+		vi.mocked(window.electronAPI.getCurrentRecordingSession).mockResolvedValue({
+			success: true,
+			session: {
+				screenVideoPath: "/tmp/recording.mp4",
+				cursorCaptureMode: "system",
+				createdAt: 1,
+			},
+		});
+
+		const { rerender } = render(<CliRecordRunner />);
+		await waitFor(() => expect(recorder.startRecordingImmediately).toHaveBeenCalledTimes(1));
+		expect(recorder.setCursorCaptureMode).toHaveBeenCalledWith("editable-overlay");
+		try {
+			recorder.recording = true;
+			rerender(<CliRecordRunner />);
+			expect(window.electronAPI.cliLog).toHaveBeenCalledWith("info", "Recording started");
+		} finally {
+			recorder.recording = false;
+		}
+		rerender(<CliRecordRunner />);
+		await waitFor(() =>
+			expect(window.electronAPI.cliDone).toHaveBeenCalledWith(
+				expect.objectContaining({ success: true, cursorCaptureMode: "system" }),
+			),
+		);
+		expect(vi.mocked(window.electronAPI.cliDone).mock.calls[0]?.[0]).not.toHaveProperty(
+			"projectData",
+		);
+	});
+
 	describe("the start outcome", () => {
 		const METADATA_FAILURE =
 			"The ScreenCast portal does not advertise METADATA cursor mode, so real cursor positions cannot be obtained on this session.";

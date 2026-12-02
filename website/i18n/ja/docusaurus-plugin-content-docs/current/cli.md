@@ -67,7 +67,7 @@ openscreen record --display 1 --cursor system
 | `--system-audio` | システム音声を録音します |
 | `--camera` | 既定のウェブカメラを画面と一緒に録画します |
 | `--camera-device <name>` | 名前に `<name>` を含むカメラを録画します（大文字と小文字は区別しません）。`--camera` を含意します |
-| `--cursor <editable-overlay\|system>` | `editable-overlay`（既定）はシステムのポインターを隠してデータとして記録し、エディターでスタイルを変えられるようにします。`system` はポインターを映像に描き込みます |
+| `--cursor <editable-overlay\|system>` | `editable-overlay`（既定）はシステムのポインターを隠してデータとして記録し、エディターでスタイルを変えられるようにします。`system` はポインターを映像に描き込みます。Wayland では、ポータルがシステムカーソルに対応していても編集可能なカーソルデータを提供しない場合、`editable-overlay` を指定してもシステムカーソルで録画します。 |
 | `--duration <seconds>` | 指定した時間が経過したら自動的に停止します |
 | `--project <out.openscreen>` | 終了時に、録画を参照するプロジェクトファイルを書き出します。`export` やエディターですぐに使えます。末尾は `.openscreen` でなければなりません |
 | `--json` | stdout に NDJSON のイベントを出力します |
@@ -219,7 +219,7 @@ openscreen info demo.openscreen --json
 `done` に含まれる内容：
 
 - **export：** `outputPath`、`format`、`width`、`height`。
-- **record：** `screenVideoPath`、`cursorDataPath`（テレメトリファイルの書き込み先。ファイルが存在しない場合もあります）、`durationMs`。`--project` を指定した場合は、書き込んだプロジェクトを表す `projectPath` と `projectData` も含まれます。
+- **record：** `screenVideoPath`、`cursorCaptureMode`（実際に使われたモード。判明している場合）、`cursorDataPath`（テレメトリファイルの書き込み先。ファイルが存在しない場合もあります）、`durationMs`。`--project` を指定した場合は、書き込んだプロジェクトを表す `projectPath` と `projectData` も含まれます。
 - **sources：** `sources`。
 - **captions：** `projectPath`、`captionCount`。
 - **pack：** `projectPath`、`files`、`cursorData`。`pack` は `started` イベントを送信しません。

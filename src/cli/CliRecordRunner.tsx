@@ -376,18 +376,25 @@ export function CliRecordRunner() {
 				}
 				const durationMs = Date.now() - (recordingStartedAtRef.current ?? Date.now());
 				const request = requestRef.current;
+				const cursorCaptureMode = session.cursorCaptureMode;
+				const warnings = sessionResult.warning ? [sessionResult.warning] : [];
+				if (cursorCaptureMode && request && request.cursorMode !== cursorCaptureMode) {
+					warnings.push(
+						`Requested cursor mode "${request.cursorMode}", but recorded with "${cursorCaptureMode}" instead.`,
+					);
+				}
 				await window.electronAPI.cliDone({
 					success: true,
 					screenVideoPath: session.screenVideoPath,
 					webcamVideoPath: session.webcamVideoPath,
 					webcamOffsetMs: session.webcamOffsetMs,
-					cursorCaptureMode: session.cursorCaptureMode,
-					cursorDataPath: `${session.screenVideoPath}.cursor.json`,
+					cursorCaptureMode,
+					...(cursorCaptureMode !== "system"
+						? { cursorDataPath: `${session.screenVideoPath}.cursor.json` }
+						: {}),
 					durationMs,
 					...(request?.projectOut ? { projectData: buildDefaultProject(session) } : {}),
-					// The take ended before it was stopped but was kept: a script must be
-					// able to tell that apart from a clean run.
-					...(sessionResult.warning ? { warnings: [sessionResult.warning] } : {}),
+					...(warnings.length > 0 ? { warnings } : {}),
 				});
 			} catch (error) {
 				await fail(error);

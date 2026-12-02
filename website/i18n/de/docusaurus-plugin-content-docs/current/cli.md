@@ -219,7 +219,7 @@ Mit `--json` enthält stdout ein JSON-Objekt pro Zeile. stderr enthält nur Diag
 Was `done` enthält:
 
 - **export:** `outputPath`, `format`, `width`, `height`.
-- **record:** `screenVideoPath`, `cursorCaptureMode` (der tatsächlich verwendete Modus, sofern bekannt), `cursorDataPath` (wohin die Telemetriedatei geschrieben wird; sie existiert eventuell nicht), `durationMs`; mit `--project` außerdem `projectPath` und `projectData`, das geschriebene Projekt.
+- **record:** `screenVideoPath`, `cursorCaptureMode` (der tatsächlich verwendete Modus, sofern bekannt), `cursorDataPath` (Pfad zur Telemetriedatei; fehlt bei `system`, und die Datei existiert nicht immer), `durationMs`; mit `--project` außerdem `projectPath` und `projectData`, das geschriebene Projekt. Weicht der aufgezeichnete Zeigermodus vom angeforderten Modus ab, gibt `record` ein `warning`-Ereignis aus.
 - **sources:** `sources`.
 - **captions:** `projectPath`, `captionCount`.
 - **pack:** `projectPath`, `files`, `cursorData`. `pack` sendet kein `started`-Ereignis.

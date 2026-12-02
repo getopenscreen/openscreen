@@ -69,7 +69,7 @@ export function registerVoiceTreatment(options: Options) {
 			let lastPhase: VoiceTreatmentProgress["phase"] | undefined;
 			let lastUpdate = 0;
 			try {
-				await discard(owner);
+				if (request.preview) await discard(owner);
 				const result = await processVoiceTreatment(
 					{ ...request, sourcePath },
 					options.outputRoot(),

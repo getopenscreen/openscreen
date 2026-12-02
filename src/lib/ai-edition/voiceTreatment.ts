@@ -1,3 +1,5 @@
+export const VOICE_PREVIEW_SECONDS = 8;
+
 export const voiceTreatmentModes = ["fast", "quality", "enhance"] as const;
 export type VoiceTreatmentMode = (typeof voiceTreatmentModes)[number];
 export type VoiceTreatment = { path: string; mode: VoiceTreatmentMode };

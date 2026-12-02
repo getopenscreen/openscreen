@@ -113,7 +113,7 @@ import {
 	type AssetTranscriptionView,
 	type TranscriptGateReason,
 } from "@/lib/ai-edition/transcription/status";
-import type { CommitVoiceTreatment } from "@/lib/ai-edition/voiceTreatment";
+import { type CommitVoiceTreatment, VOICE_PREVIEW_SECONDS } from "@/lib/ai-edition/voiceTreatment";
 import { getAssetPath } from "@/lib/assetPath";
 import { resolveWebcamLayoutPreset, supportsWebcamReactiveZoom } from "@/lib/compositeLayout";
 import {
@@ -168,6 +168,7 @@ import { useTranscriptionLabel } from "./TranscriptionStatus";
 import { transcriptionBusyLabel } from "./transcriptionBusyLabel";
 import { useVoiceTreatment } from "./useVoiceTreatment";
 import { VoiceTreatmentPreview } from "./VoiceTreatmentPreview";
+import { VoiceTreatmentProgressBar } from "./VoiceTreatmentProgressBar";
 import { LayoutPicker } from "./v4/LayoutPicker";
 
 interface PaneProps {
@@ -3520,11 +3521,13 @@ function VoiceTreatmentPanel({
 				: phase === "processing"
 					? t("voiceTreatment.processing")
 					: t("voiceTreatment.preparing");
-	const measuredPercent = Math.floor((voice.progress?.fraction ?? 0) * 100);
-	const percent =
-		voice.working !== "save" && measuredPercent > 0 && measuredPercent < 100
-			? measuredPercent
-			: undefined;
+	const progressDuration =
+		voice.working === "preview"
+			? Math.min(duration || VOICE_PREVIEW_SECONDS, VOICE_PREVIEW_SECONDS)
+			: duration;
+	const processingEstimate = progressDuration
+		? Math.max(1, progressDuration * voiceTreatmentRate[voice.mode])
+		: null;
 	return (
 		<>
 			<div
@@ -3583,6 +3586,7 @@ function VoiceTreatmentPanel({
 							]}
 							value={noiseOnly ? "noise" : "enhance"}
 							onChange={(next) => voice.selectMode(next === "noise" ? voice.noiseMode : "enhance")}
+							allowReselect={!voice.preview}
 							disabled={blocked}
 						/>
 						{noiseOnly && hasNoiseOnly && (
@@ -3603,23 +3607,27 @@ function VoiceTreatmentPanel({
 								]}
 								value={voice.mode === "fast" ? "fast" : "quality"}
 								onChange={voice.selectMode}
+								allowReselect={!voice.preview}
 								disabled={blocked}
 							/>
 						)}
+						{voice.working && (
+							<VoiceTreatmentProgressBar
+								key={voice.progress?.id ?? voice.working}
+								label={phaseLabel}
+								processing={phase === "processing" && voice.working !== "save"}
+								estimate={processingEstimate}
+								fraction={voice.progress?.fraction}
+								onCancel={voice.working !== "save" ? voice.cancel : undefined}
+							/>
+						)}
+						{voice.preview && <VoiceTreatmentPreview preview={voice.preview} />}
 						{canApply && !voice.working && estimate && (
 							<p className={styles.voiceTreatmentEstimate}>
 								{t("voiceTreatment.estimate", { duration: estimate })}
 							</p>
 						)}
 						<div className={styles.voiceTreatmentActions}>
-							<button
-								type="button"
-								className={styles.secondaryBtn}
-								disabled={blocked || !ready}
-								onClick={() => voice.request("preview")}
-							>
-								{t("voiceTreatment.preview")}
-							</button>
 							{voice.mode !== voice.appliedMode && (
 								<Tooltip content={t("voiceTreatment.estimateHelp")}>
 									<button
@@ -3644,33 +3652,6 @@ function VoiceTreatmentPanel({
 												: t("voiceTreatment.quality"),
 								})}
 							</p>
-						)}
-						{voice.preview && <VoiceTreatmentPreview preview={voice.preview} />}
-					</div>
-				)}
-				{voice.working && (
-					<div className={styles.voiceTreatmentOptions}>
-						<div className={styles.voiceTreatmentStatus}>
-							<p role="status" className={styles.hint}>
-								{phaseLabel}
-							</p>
-							{percent !== undefined && <span aria-hidden="true">{percent}%</span>}
-						</div>
-						<div
-							className={styles.voiceTreatmentProgress}
-							role="progressbar"
-							aria-label={phaseLabel}
-							aria-valuenow={percent}
-							data-indeterminate={percent === undefined || undefined}
-						>
-							<div style={percent === undefined ? undefined : { width: percent + "%" }} />
-						</div>
-						{voice.working !== "save" && (
-							<div className={styles.voiceTreatmentActions}>
-								<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
-									{t("voiceTreatment.cancel")}
-								</button>
-							</div>
 						)}
 					</div>
 				)}
@@ -4347,6 +4328,7 @@ export function ChoiceRow<T extends string | number>({
 	tiles,
 	display,
 	describedBy,
+	allowReselect = false,
 }: {
 	label: string;
 	/** `null` leaves a hole in the grid: the middle of the camera's position grid. An option
@@ -4374,6 +4356,7 @@ export function ChoiceRow<T extends string | number>({
 	display?: "text" | "icon" | "both";
 	/** Id of the visible text that explains the row, typically why some options are disabled. */
 	describedBy?: string;
+	allowReselect?: boolean;
 }) {
 	const buttonsRef = useRef<Array<HTMLButtonElement | null>>([]);
 	const mode = display ?? (options.some((o) => o?.icon) ? "icon" : "text");
@@ -4435,7 +4418,7 @@ export function ChoiceRow<T extends string | number>({
 							// Re-choisir la valeur en place n'est pas une modification : ni sauvegarde ni
 							// entrée d'annulation.
 							onClick={() => {
-								if (!pressed) onChange(option.value);
+								if (!pressed || allowReselect) onChange(option.value);
 							}}
 						>
 							{mode === "text" ? option.label : null}

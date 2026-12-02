@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"voiceTreatment": {
+		"estimatedProgress": "Estimated progress: {{percent}}%",
 		"apply": "Apply",
 		"appliedMode": "{{mode}} already applied",
 		"seekPreview": "Preview position",

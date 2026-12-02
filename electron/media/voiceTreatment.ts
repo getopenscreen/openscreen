@@ -7,10 +7,11 @@ import { setImmediate } from "node:timers/promises";
 import { promisify } from "node:util";
 import { FRAME, rnnoise } from "@audio/neural-denoise";
 import { app } from "electron";
-import type {
-	VoiceTreatmentMode,
-	VoiceTreatmentProgress,
-	VoiceTreatmentRequest,
+import {
+	VOICE_PREVIEW_SECONDS,
+	type VoiceTreatmentMode,
+	type VoiceTreatmentProgress,
+	type VoiceTreatmentRequest,
 } from "../../src/lib/ai-edition/voiceTreatment";
 import { DOWNLOAD_STALL_MS, ensureFile } from "../stt/modelManager";
 import { countAudioStreams, resolveFfmpeg } from "./audioPeaks";
@@ -23,7 +24,6 @@ import {
 } from "./voiceWav";
 
 const run = promisify(execFile);
-const PREVIEW_SECONDS = 8;
 const BPS = VOICE_SAMPLE_RATE * 2;
 // Keep working memory bounded on long clips, and cross-fade between chunks.
 const SIDON_CHUNK = BPS * 10;
@@ -252,7 +252,7 @@ export async function processVoiceTreatment(
 				"1",
 				"-c:a",
 				"pcm_s16le",
-				...(input.preview ? ["-t", String(PREVIEW_SECONDS)] : []),
+				...(input.preview ? ["-t", String(VOICE_PREVIEW_SECONDS)] : []),
 				source,
 			],
 			signal,

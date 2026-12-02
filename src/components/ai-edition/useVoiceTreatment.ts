@@ -81,12 +81,12 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 		);
 	}
 
-	async function process(action: Action) {
-		if (job.current || working || !modes?.includes(mode)) return;
+	async function process(action: Action, selectedMode = mode) {
+		if (job.current || working || !modes?.includes(selectedMode)) return;
 		const id = crypto.randomUUID();
 		const { projectId } = useProjectStore.getState();
 		job.current = id;
-		discardPreview();
+		if (action === "preview") discardPreview();
 		setError(null);
 		setWorking(action);
 		setProgress({ id, phase: "preparing" });
@@ -94,7 +94,7 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 			const result = await api.runVoiceTreatment({
 				id,
 				sourcePath: asset.originalPath,
-				mode,
+				mode: selectedMode,
 				preview: action === "preview",
 				video,
 			});
@@ -112,12 +112,12 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 				return;
 			}
 			setWorking("save");
-			if (!(await commit(projectId, asset, { mode, path: result.path }))) {
+			if (!(await commit(projectId, asset, { mode: selectedMode, path: result.path }))) {
 				setError(t("voiceTreatment.changed"));
 				return;
 			}
 			setChoice(null);
-			if (mode !== "enhance") setNoiseChoice(mode);
+			if (selectedMode !== "enhance") setNoiseChoice(selectedMode);
 		} catch {
 			if (job.current === id) setError(t("voiceTreatment.failed"));
 		} finally {
@@ -129,14 +129,19 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 		}
 	}
 
-	function request(action: Action) {
-		if (job.current || working || confirmation || (action === "apply" && mode === appliedMode))
+	function request(action: Action, selectedMode = mode) {
+		if (
+			job.current ||
+			working ||
+			confirmation ||
+			(action === "apply" && selectedMode === appliedMode)
+		)
 			return;
 		if (video && !confirmed && !appliedMode) {
 			setConfirmation(action);
 			return;
 		}
-		void process(action);
+		void process(action, selectedMode);
 	}
 
 	function confirm() {
@@ -181,16 +186,17 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 
 	function toggle(next: boolean) {
 		if (job.current || working || confirmation) return;
-		if (next) setPanelOpen(true);
-		else void restore();
+		if (next) {
+			setPanelOpen(true);
+			request("preview");
+		} else void restore();
 	}
 
 	function selectMode(next: VoiceTreatmentMode) {
-		if (!enabled || next === mode || job.current || working || confirmation) return;
-		discardPreview();
-		setError(null);
+		if (!enabled || job.current || working || confirmation || (next === mode && preview)) return;
 		if (mode !== "enhance") setNoiseChoice(mode);
 		setChoice(next);
+		request("preview", next);
 	}
 
 	return {

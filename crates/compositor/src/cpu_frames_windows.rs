@@ -214,7 +214,7 @@ impl CpuFrames {
     /// au même pitch — c'est la disposition NV12 mappée que documente D3D11.
     unsafe fn upload(&mut self, w: i32, h: i32) -> Result<()> {
         self.ensure_tex(w, h)?;
-        let tex = self.tex.clone().expect("texture créée juste au-dessus");
+        let tex = self.tex.clone().expect("texture created just above");
         let resource: d3d11::ID3D11Resource = tex.cast()?;
 
         let mut mapped = d3d11::D3D11_MAPPED_SUBRESOURCE::default();

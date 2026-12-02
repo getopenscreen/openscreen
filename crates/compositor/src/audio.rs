@@ -1460,7 +1460,7 @@ unsafe fn atempo_pass(
         };
         let ctx = avfilter_graph_alloc_filter(graph, filter, cname.as_ptr());
         if ctx.is_null() {
-            eprintln!("[openscreen-compositor] atempo: alloc_filter({name}) a rendu null");
+            eprintln!("[openscreen-compositor] atempo: alloc_filter({name}) returned null");
             return None;
         }
         // Les options typées se posent entre l'alloc et l'init — `avfilter_init_str` fige la

@@ -1259,7 +1259,7 @@ impl LiveView {
                     self.shared.scene_dirty.store(true, Ordering::Relaxed);
                 }
             }
-            Err(e) => eprintln!("[live] set_scene: JSON invalide: {e:#}"),
+            Err(e) => eprintln!("[live] set_scene: invalid JSON: {e:#}"),
         }
     }
 
@@ -1684,7 +1684,7 @@ unsafe fn render_thread(
     let mut decoder_pool: Vec<PooledClip> = Vec::new();
 
     // config de base = C8 (tous effets) ; le fond flouté est piloté par le param live.
-    let mut cfg = config::all().pop().expect("au moins une config");
+    let mut cfg = config::all().pop().expect("at least one config");
     // Migration D3D : le layout et le zoom viennent de l'app (contrat de scène), pas du planning
     // fixture. On désactive l'animation de layout A↔B et le zoom codés en dur de `timeline()` —
     // sinon la preview d'un vrai enregistrement joue la « scène fixture » (le bug d'animation vu).
@@ -2224,7 +2224,7 @@ unsafe fn publish_shared(
     };
     // WARP ne partage rien avec le device de Chromium.
     if gpu.backend != Backend::Hardware {
-        return turn_off("backend logiciel".into());
+        return turn_off("software backend".into());
     }
     if ring.is_none() {
         match SharedRing::new(gpu) {
@@ -2244,7 +2244,7 @@ unsafe fn publish_shared(
         // reviendra plus : la réécrire déchirerait peut-être une image qu'il lit encore, et
         // l'attendre figerait la preview.
         if lost {
-            return turn_off("une case jamais relâchée par Chromium".into());
+            return turn_off("a slot Chromium never released".into());
         }
         return SharedPublish::NoFreeSlot;
     };
@@ -2364,9 +2364,9 @@ pub fn run_standalone(screen: &str, webcam: &str, cursor_json: &str) -> Result<(
         let mut playing = true;
         let set_title = |b: bool, p: bool| unsafe {
             let t = wide(&format!(
-                "poc-d3d — live embed  ·  flou: {}  ·  {}   (B / Espace)",
+                "poc-d3d — live embed  ·  blur: {}  ·  {}   (B / Space)",
                 if b { "ON" } else { "off" },
-                if p { "lecture" } else { "PAUSE" }
+                if p { "PLAY" } else { "PAUSE" }
             ));
             let _ = SetWindowTextW(host, PCWSTR(t.as_ptr()));
         };

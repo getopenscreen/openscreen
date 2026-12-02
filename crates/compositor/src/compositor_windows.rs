@@ -1404,7 +1404,7 @@ impl Compositor {
                 Some(RgbaTarget { rtv: rtv.unwrap(), srv: srv.unwrap(), width: w, height: h });
         }
         let pyr = self.dof_pyramid.borrow();
-        let pyr = pyr.as_ref().expect("pyramide allouée ci-dessus");
+        let pyr = pyr.as_ref().expect("pyramid allocated above");
         self.bind_compose_state();
         // Délie t5 : la pyramide y est peut-être encore liée depuis le mode 8 ou 18 précédent, et
         // une ressource liée en lecture ET en écriture est retirée d'office par le runtime.
@@ -1478,7 +1478,7 @@ impl Compositor {
                 Some(RgbaTarget { rtv: rtv.unwrap(), srv: srv.unwrap(), width: w, height: h });
         }
         let copy = self.footage_copy.borrow();
-        let copy = copy.as_ref().expect("copie allouée ci-dessus");
+        let copy = copy.as_ref().expect("copy allocated above");
         self.bind_compose_state();
         // Délie t4 : la copie y est encore liée depuis l'effet de la frame précédente, et une
         // ressource liée en lecture ET en écriture est retirée d'office par le runtime.
@@ -1710,7 +1710,7 @@ impl Compositor {
                 if let Err(e) =
                     self.draw_image_in(path, dst, quad_px, radius_px, aspect, still, 0.0)
                 {
-                    eprintln!("[compositor] fond webcam \"{}\" : {:#}", path, e);
+                    eprintln!("[compositor] webcam background \"{}\": {:#}", path, e);
                     self.draw_solid(&solid(BLACK));
                 }
             }
@@ -1886,7 +1886,7 @@ impl Compositor {
         }
 
         let cap = self.seg_capture.borrow();
-        let cap = cap.as_ref().expect("créé juste au-dessus");
+        let cap = cap.as_ref().expect("created just above");
 
         self.bind_compose_state();
         self.ctx.OMSetBlendState(&self.blend_none, None, 0xffffffff);
@@ -1969,7 +1969,7 @@ impl Compositor {
             *slot = Some(WebcamMask { tex, srv: srv.unwrap(), width, height });
         }
 
-        let mask = slot.as_ref().expect("alloué juste au-dessus");
+        let mask = slot.as_ref().expect("allocated just above");
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(&mask.tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
@@ -2243,7 +2243,7 @@ impl Compositor {
                     self.ctx.PSSetShaderResources(4, Some(&[None]));
                     return Ok(Some(cb.dst));
                 }
-                Err(e) => eprintln!("[curseur] champ de \"{path}\" : {e:#}"),
+                Err(e) => eprintln!("[cursor] distance field of \"{path}\": {e:#}"),
             }
         }
         // Le verre à plat de Glass Lens (mode 19) : la copie qu'il réfracte est déjà en t5
@@ -3255,7 +3255,7 @@ impl Compositor {
                             Some(srv)
                         }
                         Err(e) => {
-                            eprintln!("[annotation texte] {}: {e}", annotation.id);
+                            eprintln!("[text annotation] {}: {e}", annotation.id);
                             None
                         }
                     }) else {

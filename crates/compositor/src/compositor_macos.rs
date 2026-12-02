@@ -1610,7 +1610,7 @@ impl Compositor {
                 if let Err(e) =
                     self.draw_image_in(enc, path, dst, quad_px, radius_px, aspect, still, 0.0)
                 {
-                    eprintln!("[compositor] fond webcam \"{path}\" : {e:#}");
+                    eprintln!("[compositor] webcam background \"{path}\": {e:#}");
                     self.draw_solid(enc, &solid(BLACK));
                 }
             }
@@ -1706,7 +1706,7 @@ impl Compositor {
             d.set_mipmap_level_count(crate::frame_geometry::dof_pyramid_levels(w, h) as u64);
             *self.dof_pyramid.borrow_mut() = Some(self.gpu.device.new_texture(&d));
         }
-        let pyr = self.dof_pyramid.borrow().clone().expect("pyramide allouée ci-dessus");
+        let pyr = self.dof_pyramid.borrow().clone().expect("pyramid allocated above");
         let enc = self.begin_pass(
             cmd,
             &pyr,
@@ -1765,7 +1765,7 @@ impl Compositor {
                 metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead,
             ));
         }
-        let copy = self.footage_copy.borrow().clone().expect("copie allouée ci-dessus");
+        let copy = self.footage_copy.borrow().clone().expect("copy allocated above");
         let enc = self.begin_pass(
             cmd,
             &copy,
@@ -2123,7 +2123,7 @@ impl Compositor {
                             Some(tex)
                         }
                         Err(e) => {
-                            eprintln!("[annotation texte] {}: {e:#}", a.id);
+                            eprintln!("[text annotation] {}: {e:#}", a.id);
                             None
                         }
                     }) else {
@@ -2236,7 +2236,7 @@ impl Compositor {
             }
         }
         let slot = self.seg_capture.borrow();
-        let cap = slot.as_ref().expect("créé juste au-dessus");
+        let cap = slot.as_ref().expect("created just above");
 
         // Command buffer PROPRE, et surtout PAS `submit`/`sync` : `sync` attend `last_cmd`,
         // et `read_nv12_scaled` compte sur `last_cmd` pour être le buffer de `render_nv12`.
@@ -2337,7 +2337,7 @@ impl Compositor {
                 height,
             });
         }
-        let mask = slot.as_ref().expect("alloué juste au-dessus");
+        let mask = slot.as_ref().expect("allocated just above");
         mask.tex.replace_region(
             metal::MTLRegion {
                 origin: metal::MTLOrigin { x: 0, y: 0, z: 0 },
@@ -2602,7 +2602,7 @@ impl Compositor {
                     self.draw_solid(enc, &cb);
                     return Ok(Some(cb.dst));
                 }
-                Err(e) => eprintln!("[curseur] champ de \"{}\" : {e:#}", sprite.path),
+                Err(e) => eprintln!("[cursor] distance field of \"{}\": {e:#}", sprite.path),
             }
         }
         let (rw, rh) = (self.render_w as f32, self.render_h as f32);
@@ -2655,7 +2655,7 @@ impl Compositor {
     ) -> Option<[f32; 4]> {
         let sprite = cursor_type.and_then(|t| sprites.get(t)).or_else(|| sprites.get("arrow"))?;
         self.draw_cursor_sprite(enc, placement, size_px, a, sprite, clip, model).unwrap_or_else(|e| {
-            eprintln!("[compositor] sprite curseur \"{}\" : {e:#}", sprite.path);
+            eprintln!("[compositor] cursor sprite \"{}\": {e:#}", sprite.path);
             None
         })
     }

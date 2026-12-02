@@ -3469,10 +3469,12 @@ function VoiceTreatmentPanel({
 	asset,
 	commit,
 	resetAudio = false,
+	duration = asset.durationSec,
 }: {
 	asset: AxcutAsset;
 	commit: CommitVoiceTreatment;
 	resetAudio?: boolean;
+	duration?: number;
 }) {
 	const t = useScopedT("settings");
 	const { locale } = useI18n();
@@ -3489,7 +3491,6 @@ function VoiceTreatmentPanel({
 	const noiseOnly = voice.mode !== "enhance";
 	const hasNoiseOnly = voice.modes?.includes(voice.noiseMode) ?? false;
 	const canApply = ready && voice.mode !== voice.appliedMode;
-	const duration = asset.durationSec;
 	const estimateSec =
 		duration && duration !== PLACEHOLDER_DURATION_SEC
 			? Math.max(1, Math.round(duration * voiceTreatmentRate[voice.mode]))
@@ -3511,9 +3512,10 @@ function VoiceTreatmentPanel({
 				: phase === "processing"
 					? t("voiceTreatment.processing")
 					: t("voiceTreatment.preparing");
+	const measuredPercent = Math.floor((voice.progress?.fraction ?? 0) * 100);
 	const percent =
-		voice.working !== "save" && voice.progress?.fraction !== undefined
-			? Math.round(voice.progress.fraction * 100)
+		voice.working !== "save" && measuredPercent > 0 && measuredPercent < 100
+			? measuredPercent
 			: undefined;
 	return (
 		<>
@@ -3540,7 +3542,11 @@ function VoiceTreatmentPanel({
 					<div className={styles.voiceTreatmentOptions}>
 						<p className={styles.hint}>{t("voiceTreatment.voiceOnly")}</p>
 						<div className={styles.voiceTreatmentActions}>
-							<button type="button" className={styles.secondaryBtn} onClick={voice.confirm}>
+							<button
+								type="button"
+								className={`${styles.btn} ${styles.btnPrimary}`}
+								onClick={voice.confirm}
+							>
 								{t("voiceTreatment.confirm")}
 							</button>
 							<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
@@ -3609,7 +3615,7 @@ function VoiceTreatmentPanel({
 							<Tooltip content={t("voiceTreatment.estimateHelp")}>
 								<button
 									type="button"
-									className={styles.secondaryBtn}
+									className={`${styles.btn} ${styles.btnPrimary}`}
 									disabled={blocked || !canApply}
 									onClick={() => voice.request("apply")}
 								>
@@ -3822,7 +3828,12 @@ export function AudioTrackPane({
 				{fileName}
 			</div>
 			{asset && track.kind === "voiceover" && commitVoiceTreatment && (
-				<VoiceTreatmentPanel key={asset.id} asset={asset} commit={commitVoiceTreatment} />
+				<VoiceTreatmentPanel
+					key={asset.id}
+					asset={asset}
+					commit={commitVoiceTreatment}
+					duration={asset.durationSec ?? track.durationSec}
+				/>
 			)}
 			<div className={styles.sliderGrid}>
 				<SliderCell

@@ -4966,6 +4966,7 @@ export function registerIpcHandlers(
 		approveFilePath,
 		readableApprovedPath,
 		outputRoot: () => path.join(RECORDINGS_DIR, "voice-treatment"),
+		measurePreviewGain: (source) => loudnessService.loudnessGainDb(source),
 	});
 
 	ipcMain.handle(

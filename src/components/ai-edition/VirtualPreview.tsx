@@ -20,6 +20,7 @@ import {
 	projectRawTimelineSecToPlayback,
 	resolvePlaybackSegments,
 } from "@/lib/ai-edition/document/timeline";
+import { shapePreviewPeak } from "@/lib/ai-edition/previewAudioLevel";
 import type {
 	AxcutAudioTrack,
 	AxcutClip,
@@ -365,7 +366,7 @@ export interface PreviewAudioGraph {
 }
 
 /** The export limiter's ceiling, `LIMITER_CEILING` in audio.rs: −1.5 dBFS. */
-export const PREVIEW_AUDIO_CEILING = 0.841_395_1;
+export { PREVIEW_AUDIO_CEILING } from "@/lib/ai-edition/previewAudioLevel";
 /** Loudest mix the ceiling stage reads, as a multiple of full scale: +24 dB, a full-scale file
  *  under the largest loudness boost and the largest output trim. Louder lands on the curve's
  *  flat end, which the curve has reached long before. */
@@ -388,16 +389,10 @@ export const PREVIEW_AUDIO_HEADROOM = 16;
  * is a point of its own.
  */
 export function previewCeilingCurve(points = 8193): Float32Array<ArrayBuffer> {
-	const knee = PREVIEW_AUDIO_CEILING;
 	const curve = new Float32Array(points);
 	for (let index = 0; index < points; index += 1) {
 		const level = ((index / (points - 1)) * 2 - 1) * PREVIEW_AUDIO_HEADROOM;
-		const magnitude = Math.abs(level);
-		curve[index] =
-			Math.sign(level) *
-			(magnitude <= knee
-				? magnitude
-				: knee + (1 - knee) * Math.tanh((magnitude - knee) / (1 - knee)));
+		curve[index] = shapePreviewPeak(level);
 	}
 	return curve;
 }

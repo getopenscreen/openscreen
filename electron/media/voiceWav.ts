@@ -1,4 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { shapePreviewPeak } from "../../src/lib/ai-edition/previewAudioLevel";
 
 export const VOICE_SAMPLE_RATE = 48_000;
 
@@ -54,8 +55,12 @@ export function fitVoiceLength(samples: Buffer, byteLength: number): Buffer {
 	return fitted;
 }
 
-/** Match the loudness of the same active windows and leave headroom in both previews. */
-export function matchVoicePreview(original: Buffer, treated: Buffer): [Buffer, Buffer] {
+/** Match the same active windows, then apply the reference loudness gain to both sides. */
+export function matchVoicePreview(
+	original: Buffer,
+	treated: Buffer,
+	referenceGainDb?: number | null,
+): [Buffer, Buffer] {
 	const window = (VOICE_SAMPLE_RATE / 5) * 2;
 	let originalPeak = 1;
 	let treatedPeak = 1;
@@ -84,11 +89,16 @@ export function matchVoicePreview(original: Buffer, treated: Buffer): [Buffer, B
 	}
 	if (!wetSum || !drySum) return [original, treated];
 	const ratio = Math.max(0.25, Math.min(4, Math.sqrt(drySum / wetSum)));
-	const gain = Math.min(1, 29_200 / Math.max(originalPeak, treatedPeak * ratio));
+	const gain =
+		typeof referenceGainDb === "number" && Number.isFinite(referenceGainDb)
+			? 10 ** (referenceGainDb / 20)
+			: Math.min(1, 29_200 / Math.max(originalPeak, treatedPeak * ratio));
 	const scale = (samples: Buffer, amount: number) => {
 		const output = Buffer.allocUnsafe(samples.length);
 		for (let i = 0; i < samples.length; i += 2) {
-			output.writeInt16LE(Math.round(samples.readInt16LE(i) * amount), i);
+			const level = (samples.readInt16LE(i) * amount) / 32768;
+			const value = Math.round(shapePreviewPeak(level) * 32768);
+			output.writeInt16LE(Math.min(32767, value), i);
 		}
 		return output;
 	};

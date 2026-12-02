@@ -38,4 +38,15 @@ describe("voice PCM", () => {
 		expect(dry.readInt16LE(0)).toBeLessThan(32767);
 		expect(original.readInt16LE(0)).toBe(31500);
 	});
+
+	it("levels a quiet preview to the editor reference with peak protection on both sides", () => {
+		const quiet = pcm([2000, -2000, 24000, -24000]);
+		const treated = pcm([1000, -1000, 12000, -12000]);
+		const [dry, wet] = matchVoicePreview(quiet, treated, 10 * Math.log10(4));
+		expect(dry).toEqual(wet);
+		expect(dry.readInt16LE(0)).toBe(4000);
+		expect(dry.readInt16LE(4)).toBeGreaterThan(30000);
+		expect(dry.readInt16LE(4)).toBeLessThan(32767);
+		expect(quiet.readInt16LE(0)).toBe(2000);
+	});
 });

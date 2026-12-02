@@ -16,6 +16,7 @@ interface Options {
 	readableApprovedPath(path: string): string | null;
 	approveFilePath(path: string): void;
 	outputRoot(): string;
+	measurePreviewGain(path: string): Promise<number | null>;
 }
 
 function validRequest(value: unknown): value is VoiceTreatmentRequest {
@@ -73,17 +74,20 @@ export function registerVoiceTreatment(options: Options) {
 					{ ...request, sourcePath },
 					options.outputRoot(),
 					abort.signal,
-					(phase, fraction) => {
-						const now = performance.now();
-						if (lastPhase === phase && now - lastUpdate < 100) return;
-						if (event.sender.isDestroyed() || abort.signal.aborted) return;
-						lastPhase = phase;
-						lastUpdate = now;
-						event.sender.send("voice-treatment-progress", {
-							id: request.id,
-							phase,
-							fraction,
-						} satisfies VoiceTreatmentProgress);
+					{
+						measurePreviewGain: options.measurePreviewGain,
+						report: (phase, fraction) => {
+							const now = performance.now();
+							if (lastPhase === phase && now - lastUpdate < 100) return;
+							if (event.sender.isDestroyed() || abort.signal.aborted) return;
+							lastPhase = phase;
+							lastUpdate = now;
+							event.sender.send("voice-treatment-progress", {
+								id: request.id,
+								phase,
+								fraction,
+							} satisfies VoiceTreatmentProgress);
+						},
 					},
 				);
 				if (abort.signal.aborted) {

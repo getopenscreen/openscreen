@@ -105,6 +105,7 @@ async function denoiseFast(
 	const frameBytes = frame.length * 2;
 	// Drain and compensate the model's two 10 ms frames of latency.
 	const delay = state.latency * 2;
+	report("processing");
 	for (let offset = 0; offset < input.length + delay; offset += frameBytes) {
 		for (let i = 0; i < frame.length; i++) {
 			const index = offset + i * 2;
@@ -119,7 +120,7 @@ async function denoiseFast(
 		}
 		// Yield between batches so the main process can handle cancellation.
 		if (offset % (frameBytes * 32) === 0) {
-			report("processing", Math.min(offset / input.length, 1));
+			if (offset > 0 && offset < input.length) report("processing", offset / input.length);
 			await setImmediate();
 			signal.throwIfAborted();
 		}
@@ -143,7 +144,7 @@ async function denoiseNative(
 		stallMs: DOWNLOAD_STALL_MS,
 		onProgress: () => report("downloading"),
 	});
-	report("processing", mode === "enhance" ? 0 : undefined);
+	report("processing");
 	const output = path.join(dir, "engine.wav");
 	if (mode === "quality") {
 		await command(
@@ -191,8 +192,8 @@ async function denoiseNative(
 			}
 		}
 		samples.copy(restored, start);
-		report("processing", end / pcm.length);
 		if (end === pcm.length) break;
+		report("processing", end / pcm.length);
 	}
 	return restored;
 }
@@ -201,7 +202,13 @@ export async function processVoiceTreatment(
 	input: VoiceTreatmentRequest,
 	outputRoot: string,
 	signal: AbortSignal,
-	report: ReportProgress = () => undefined,
+	{
+		report = () => undefined,
+		measurePreviewGain,
+	}: {
+		report?: ReportProgress;
+		measurePreviewGain?: (source: string) => Promise<number | null>;
+	} = {},
 ): Promise<{ path: string; originalPreviewPath?: string; directory: string }> {
 	report("preparing");
 	const ffmpeg = resolveFfmpeg();
@@ -258,7 +265,9 @@ export async function processVoiceTreatment(
 		signal.throwIfAborted();
 		report("finishing");
 		if (input.preview) {
-			const [dry, wet] = matchVoicePreview(pcm, output);
+			const gain = await measurePreviewGain?.(source).catch(() => null);
+			signal.throwIfAborted();
+			const [dry, wet] = matchVoicePreview(pcm, output, gain);
 			await Promise.all([writeVoiceWav(source, dry), writeVoiceWav(treated, wet)]);
 			return { path: treated, originalPreviewPath: source, directory: dir };
 		}

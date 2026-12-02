@@ -1,8 +1,8 @@
 // The keystroke overlay installs a low-level keyboard hook that observes every
 // key typed during a take. It is off by default and opt-in per setting, and the
-// helper must only install the hook when asked. The gate lives in handlers.ts
-// (needs the whole Electron runtime) and in the native session's argv building,
-// so we assert these invariants against source the way sibling tests do.
+// helper must only install the hook when asked. The argv behaviour is pinned in
+// windowsNativeRecordingSession.test.ts; this file covers the wiring that needs
+// the whole Electron runtime and the native C++ branch.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -14,7 +14,6 @@ const root = path.resolve(here, "../..");
 const read = (...segs: string[]) => fs.readFileSync(path.join(root, ...segs), "utf8");
 
 const handlers = read("electron/ipc/handlers.ts");
-const session = read("electron/native-bridge/cursor/recording/windowsNativeRecordingSession.ts");
 const cpp = read("electron/native/wgc-capture/src/cursor-sampler.cpp");
 const defaults = read("electron/app-settings.ts");
 const types = read("electron/ipc/handlers.ts");
@@ -36,7 +35,9 @@ describe("keystroke overlay is opt-in", () => {
 	it("only starts the overlay and hook when the option is on", () => {
 		const register = handlers.slice(handlers.indexOf("const setAppRecording"));
 		const gate = register.slice(0, register.indexOf("const appSettings"));
-		expect(gate).toContain("recording && recordingPrefs.get().keystrokeOverlayEnabled");
+		expect(gate).toContain("recordingPrefs.get().keystrokeOverlayEnabled");
+		// Protection must really apply, else badges (passwords included) land in the video.
+		expect(gate).toContain("!keystrokeOverlayBlocker()");
 		expect(gate).toContain("showKeystrokeOverlay");
 		expect(gate).toContain("startKeystrokeKeyCapture");
 		// Stop always tears down, even if the toggle was switched off mid-take.
@@ -50,16 +51,19 @@ describe("keystroke overlay is opt-in", () => {
 		expect(body).toContain("captureKeys: keystrokeKeysEnabled");
 	});
 
-	it("seeds and updates the module-level gate from the durable prefs", () => {
+	it("seeds and updates the module-level gate from the durable prefs and protection", () => {
 		expect(handlers).toContain(
-			"keystrokeKeysEnabled = recordingPrefs.get().keystrokeOverlayEnabled",
+			"keystrokeKeysEnabled = recordingPrefs.get().keystrokeOverlayEnabled && !keystrokeOverlayBlocker()",
 		);
-		expect(handlers).toContain("keystrokeKeysEnabled = next.keystrokeOverlayEnabled");
+		expect(handlers).toContain(
+			"keystrokeKeysEnabled = next.keystrokeOverlayEnabled && !keystrokeOverlayBlocker()",
+		);
 	});
 
-	it("passes --keys to the helper only when captureKeys is set", () => {
-		expect(session).toContain("this.options.captureKeys");
-		expect(session).toContain('args.push("--keys")');
+	// The --keys argv is pinned by behaviour in windowsNativeRecordingSession.test.ts,
+	// not here: source-text assertions pass for wrong code and break on reformat.
+	it("exposes the protection pre-flight check to the Record-mode row", () => {
+		expect(handlers).toContain('ipcMain.handle("get-keystroke-overlay-availability"');
 	});
 
 	it("installs the native keyboard hook only with --keys", () => {

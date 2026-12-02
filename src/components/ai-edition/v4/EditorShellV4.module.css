@@ -1081,6 +1081,11 @@
 	border-color: var(--accent-border);
 	color: var(--accent);
 }
+.recToggleBtn:disabled,
+.recToggleBtn[aria-disabled="true"] {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
 .recActions {
 	flex-shrink: 0;
 	display: flex;

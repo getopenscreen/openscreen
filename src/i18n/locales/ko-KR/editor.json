@@ -121,6 +121,8 @@
 		"autoZoom": "녹화 후 자동 확대",
 		"keystrokeOverlay": "Show keystrokes",
 		"keystrokeOverlayTip": "Shows a live badge for each key during recording, on the recorded display. Off by default: it observes every key you type while recording.",
+		"keystrokeOverlayUnavailable": "Unavailable",
+		"keystrokeOverlayUnavailableTip": "Key badges would be saved into the video on this system: Windows 11 22H2 or later is required, with content protection enabled (do not set OPENSCREEN_DISABLE_CONTENT_PROTECTION=1).",
 		"hideDesktopIcons": "바탕화면 아이콘 숨기기",
 		"hideDesktopIconsHintMac": "화면 녹화에서 바탕화면 아이콘을 제외합니다. 바탕화면에는 그대로 남아 있습니다.",
 		"hideDesktopIconsHintWindows": "녹화하는 동안 바탕화면 아이콘을 가립니다. 녹화가 끝나면 다시 나타납니다.",

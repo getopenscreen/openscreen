@@ -104,3 +104,56 @@ describe("HUD content protection on macOS", () => {
 		expect(await hudProtected("darwin", "26.5.0")).toBe(false);
 	});
 });
+
+/**
+ * The keystroke overlay is click-through. Where this pre-flight returns a
+ * blocker, handlers.ts must not show the overlay nor install the keyboard hook:
+ * otherwise typed passwords would be baked into the saved take (#1633 review).
+ */
+describe("contentProtectionBlocker pre-flight for the keystroke overlay", () => {
+	it.each([
+		["Windows 10 22H2", "10.0.19045"],
+		["Windows 11 21H2", "10.0.22000"],
+	])("blocks a click-through overlay on %s", async (_name, version) => {
+		const mod = await load("win32", version);
+		expect(mod.contentProtectionBlocker(true)).toBe("windows-click-through");
+		// Non-click-through windows (HUD excluded) still get protection on those builds.
+		expect(mod.contentProtectionBlocker(false)).toBeNull();
+	});
+
+	it.each([
+		["Windows 11 22H2", "10.0.22621"],
+		["Windows 11 24H2", "10.0.26100"],
+	])("allows a click-through overlay on %s", async (_name, version) => {
+		const mod = await load("win32", version);
+		expect(mod.contentProtectionBlocker(true)).toBeNull();
+	});
+
+	it("reports the env workaround even on a supported build", async () => {
+		vi.stubEnv("OPENSCREEN_DISABLE_CONTENT_PROTECTION", "1");
+		const mod = await load("win32", "10.0.26100");
+		expect(mod.contentProtectionBlocker(true)).toBe("env-disabled");
+	});
+
+	it("re-enables an old build with the force override", async () => {
+		vi.stubEnv("OPENSCREEN_FORCE_CONTENT_PROTECTION", "1");
+		const mod = await load("win32", "10.0.19045");
+		expect(mod.contentProtectionBlocker(true)).toBeNull();
+	});
+
+	it("applyContentProtection returns whether it actually applied", async () => {
+		const old = await load("win32", "10.0.19045");
+		const win = new electron.FakeWindow();
+		expect(
+			old.applyContentProtection(win as never, "keystroke overlay", { clickThrough: true }),
+		).toBe(false);
+		expect(win.setContentProtection).not.toHaveBeenCalled();
+
+		const current = await load("win32", "10.0.26100");
+		const win2 = new electron.FakeWindow();
+		expect(
+			current.applyContentProtection(win2 as never, "keystroke overlay", { clickThrough: true }),
+		).toBe(true);
+		expect(win2.setContentProtection).toHaveBeenCalledWith(true);
+	});
+});

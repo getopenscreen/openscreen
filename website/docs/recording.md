@@ -60,6 +60,8 @@ On Windows you can show a short badge on screen for each key you press while rec
 
 The setting is **off by default** — turn it on with the *Show keystrokes* row in the editor's Record mode. Enabling it installs a low-level keyboard hook for the duration of a take, which observes every key typed while recording; leave it off when recording sensitive input such as passwords. It works in both cursor modes.
 
+The row is only offered where content protection actually takes effect. On Windows before 11 22H2 a click-through window cannot be protected, and `OPENSCREEN_DISABLE_CONTENT_PROTECTION=1` (the [2.0.0 workaround](./faq.md#why-cant-i-click-the-recording-bar-on-windows-10)) turns protection off everywhere. In either case badges — including passwords typed during the take — would be saved into the video, so the row reads *Unavailable* and neither the overlay nor the keyboard hook starts. Remove that environment variable and use Windows 11 22H2 or later to enable the feature.
+
 ## Recording controls
 
 - **Record / Stop** — its tooltip reads *Start recording* when idle (*Choose a screen or window to record* with no source picked), and a live `mm:ss` elapsed timer shows while recording (it turns amber if paused).

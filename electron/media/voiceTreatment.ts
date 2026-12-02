@@ -70,12 +70,27 @@ function findEngine(mode: Exclude<VoiceTreatmentMode, "fast">) {
 	return file;
 }
 
+function findRnnoiseWeights(): string {
+	if (app.isPackaged) {
+		const file = path.join(process.resourcesPath, "models", "rnnoise", "rnnoise.bin");
+		if (existsSync(file)) return file;
+		throw new VoiceTreatmentError("unavailable");
+	}
+	try {
+		const require = createRequire(path.join(app.getAppPath(), "package.json"));
+		return require.resolve("@audio/neural-denoise/rnnoise.bin");
+	} catch {
+		throw new VoiceTreatmentError("unavailable");
+	}
+}
+
 export function availableVoiceTreatments(): VoiceTreatmentMode[] {
 	if (!resolveFfmpeg()) return [];
-	const modes: VoiceTreatmentMode[] = ["fast"];
-	for (const mode of ["quality", "enhance"] as const) {
+	const modes: VoiceTreatmentMode[] = [];
+	for (const mode of ["fast", "quality", "enhance"] as const) {
 		try {
-			findEngine(mode);
+			if (mode === "fast") findRnnoiseWeights();
+			else findEngine(mode);
 			modes.push(mode);
 		} catch {
 			// The native sidecar isn't part of this build.
@@ -96,8 +111,7 @@ async function denoiseFast(
 	signal: AbortSignal,
 	report: ReportProgress,
 ): Promise<Buffer> {
-	const require = createRequire(path.join(app.getAppPath(), "package.json"));
-	const weights = await readFile(require.resolve("@audio/neural-denoise/rnnoise.bin"));
+	const weights = await readFile(findRnnoiseWeights());
 	const state = rnnoise(weights);
 	const frame = new Float32Array(FRAME);
 	const cleaned = new Float32Array(FRAME);

@@ -269,15 +269,13 @@
 		"medium": "Média"
 	},
 	"voiceTreatment": {
-		"title": "Tratamento de voz",
+		"title": "Redução de ruído",
 		"voiceOnly": "Esta gravação contém só voz?",
 		"fast": "Rápido",
 		"quality": "Qualidade",
-		"enhance": "Melhorar voz",
 		"original": "Original",
 		"treated": "Tratado",
 		"preview": "Prévia",
-		"apply": "Aplicar modo",
 		"cancel": "Cancelar",
 		"processing": "Processando áudio…",
 		"unavailable": "O tratamento de voz está indisponível nesta versão.",
@@ -286,10 +284,13 @@
 		"failed": "Não foi possível processar o áudio. O original continua disponível.",
 		"changed": "A fonte mudou durante o processamento.",
 		"confirm": "Sim, continuar",
-		"options": "Opções",
-		"mode": "Modo de tratamento",
+		"noiseOnly": "Só ruído",
+		"noiseAndVoice": "Ruído + voz",
+		"enhanceHelp": "Reduz o ruído e deixa a voz mais clara.",
+		"noiseMode": "Redução de ruído",
+		"mode": "Modo",
 		"recommended": "Recomendado para remover ruído",
-		"help": "Trate o áudio após a gravação. Desative para voltar ao original."
+		"help": "Reduz o ruído após a gravação. Desative para voltar ao áudio original."
 	},
 	"audioTrack": {
 		"defaultLabel": "Faixa de áudio",

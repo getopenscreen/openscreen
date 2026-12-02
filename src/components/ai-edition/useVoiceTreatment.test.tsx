@@ -59,27 +59,55 @@ describe("inline voice treatment", () => {
 		);
 	});
 
-	it("can preview a different mode without replacing the current treatment", async () => {
-		const treated: AxcutAsset = {
-			...source,
-			voiceTreatment: { mode: "quality", path: "/old.mp4" },
-		};
-		run.mockResolvedValue({
+	const treated: AxcutAsset = {
+		...source,
+		voiceTreatment: { mode: "quality", path: "/old.mp4" },
+	};
+
+	it("applies a new mode directly and previews the applied mode without replacing it", async () => {
+		run.mockResolvedValueOnce({ success: true, path: "/fast.mp4" }).mockResolvedValueOnce({
 			success: true,
 			path: "/fast.wav",
 			originalPreviewPath: "/original.wav",
 		});
-		const { result } = renderHook(() => useVoiceTreatment(treated, commit));
+		const { result, rerender } = renderHook(({ asset }) => useVoiceTreatment(asset, commit), {
+			initialProps: { asset: treated },
+		});
 		await waitFor(() => expect(result.current.modes).not.toBeNull());
 		act(() => result.current.selectMode("fast"));
+		await waitFor(() =>
+			expect(commit).toHaveBeenCalledWith("project", treated, {
+				mode: "fast",
+				path: "/fast.mp4",
+			}),
+		);
+		expect(run).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({ sourcePath: "/source.mp4", mode: "fast", preview: false }),
+		);
+		const fast: AxcutAsset = { ...source, voiceTreatment: { mode: "fast", path: "/fast.mp4" } };
+		rerender({ asset: fast });
+		await waitFor(() => expect(result.current.working).toBeNull());
 		act(() => result.current.request("preview"));
 		await waitFor(() => expect(result.current.preview?.treated).toBe("/fast.wav"));
-		expect(run).toHaveBeenCalledWith(
+		expect(run).toHaveBeenNthCalledWith(
+			2,
 			expect.objectContaining({ sourcePath: "/source.mp4", mode: "fast", preview: true }),
 		);
-		expect(commit).not.toHaveBeenCalled();
+		expect(commit).toHaveBeenCalledTimes(1);
 		act(() => result.current.toggle(false));
-		await waitFor(() => expect(commit).toHaveBeenCalledWith("project", treated));
-		expect(run).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(commit).toHaveBeenLastCalledWith("project", fast));
+		expect(result.current.preview).toBeNull();
+		expect(run).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps the applied mode when changing treatment fails", async () => {
+		run.mockRejectedValue(new Error("Failed to process"));
+		const { result } = renderHook(() => useVoiceTreatment(treated, commit));
+		await waitFor(() => expect(result.current.modes).not.toBeNull());
+		act(() => result.current.selectMode("enhance"));
+		await waitFor(() => expect(result.current.error).toBe("voiceTreatment.failed"));
+		expect(result.current.mode).toBe("quality");
+		expect(commit).not.toHaveBeenCalled();
 	});
 });

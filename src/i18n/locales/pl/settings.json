@@ -269,15 +269,13 @@
 		"medium": "1080p"
 	},
 	"voiceTreatment": {
-		"title": "Voice treatment",
+		"title": "Noise reduction",
 		"voiceOnly": "Does this recording contain voice only?",
 		"fast": "Fast",
 		"quality": "Quality",
-		"enhance": "Enhance voice",
 		"original": "Original",
 		"treated": "Treated",
 		"preview": "Preview",
-		"apply": "Apply mode",
 		"cancel": "Cancel",
 		"processing": "Processing audio…",
 		"unavailable": "Voice treatment is unavailable in this build.",
@@ -286,10 +284,13 @@
 		"failed": "Could not process the audio. The original is still available.",
 		"changed": "The source changed while it was being processed.",
 		"confirm": "Yes, continue",
-		"options": "Options",
-		"mode": "Treatment mode",
+		"noiseOnly": "Noise only",
+		"noiseAndVoice": "Noise + voice",
+		"enhanceHelp": "Reduces noise and makes speech clearer.",
+		"noiseMode": "Noise reduction",
+		"mode": "Mode",
 		"recommended": "Recommended for noise removal",
-		"help": "Treat audio after recording. Turn off to restore the original."
+		"help": "Reduces noise after recording. Turn off to restore the original audio."
 	},
 	"audioTrack": {
 		"defaultLabel": "Ścieżka dźwiękowa",

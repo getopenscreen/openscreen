@@ -10,7 +10,6 @@ import {
 	AudioLines,
 	Camera,
 	Captions as CaptionsIcon,
-	ChevronDown,
 	FileText,
 	HelpCircle,
 	ImagePlus,
@@ -111,7 +110,7 @@ import {
 	type AssetTranscriptionView,
 	type TranscriptGateReason,
 } from "@/lib/ai-edition/transcription/status";
-import { type CommitVoiceTreatment, voiceTreatmentModes } from "@/lib/ai-edition/voiceTreatment";
+import type { CommitVoiceTreatment } from "@/lib/ai-edition/voiceTreatment";
 import { getAssetPath } from "@/lib/assetPath";
 import { resolveWebcamLayoutPreset, supportsWebcamReactiveZoom } from "@/lib/compositeLayout";
 import {
@@ -3462,16 +3461,11 @@ function VoiceTreatmentPanel({
 }) {
 	const t = useScopedT("settings");
 	const voice = useVoiceTreatment(asset, commit);
-	const [expanded, setExpanded] = useState(false);
-	const optionsId = useId();
 	if (!voice.apiAvailable) return null;
 	const ready = Boolean(voice.modes?.includes(voice.mode));
 	const blocked = Boolean(voice.working || voice.confirmation);
-	const labels = {
-		fast: t("voiceTreatment.fast"),
-		quality: t("voiceTreatment.quality"),
-		enhance: t("voiceTreatment.enhance"),
-	};
+	const noiseOnly = voice.mode !== "enhance";
+	const hasNoiseOnly = voice.modes?.includes(voice.noiseMode) ?? false;
 	return (
 		<div
 			className={styles.voiceTreatment}
@@ -3522,81 +3516,78 @@ function VoiceTreatmentPanel({
 					{voice.error ?? t("voiceTreatment.unavailable")}
 				</p>
 			)}
-			{Boolean(voice.modes?.length) && (
-				<button
-					type="button"
-					className={styles.voiceTreatmentDisclosure}
-					aria-expanded={expanded}
-					aria-controls={optionsId}
-					onClick={() => {
-						if (expanded) voice.discardPreview();
-						setExpanded(!expanded);
-					}}
-				>
-					<ChevronDown size={14} aria-hidden="true" />
-					{t("voiceTreatment.options")}
-				</button>
-			)}
-			<div id={optionsId} hidden={!expanded}>
-				{expanded && (
-					<div className={styles.voiceTreatmentOptions}>
+			{voice.enabled && (
+				<div className={styles.voiceTreatmentOptions}>
+					<ChoiceRow
+						label={t("voiceTreatment.mode")}
+						options={[
+							{ value: "noise", label: t("voiceTreatment.noiseOnly"), disabled: !hasNoiseOnly },
+							{
+								value: "enhance",
+								label: t("voiceTreatment.noiseAndVoice"),
+								disabled: !voice.modes?.includes("enhance"),
+								title: t("voiceTreatment.enhanceHelp"),
+							},
+						]}
+						value={noiseOnly ? "noise" : "enhance"}
+						onChange={(next) => voice.selectMode(next === "noise" ? voice.noiseMode : "enhance")}
+						disabled={blocked}
+					/>
+					{noiseOnly && hasNoiseOnly && (
 						<ChoiceRow
-							label={t("voiceTreatment.mode")}
-							options={voiceTreatmentModes.map((mode) => ({
-								value: mode,
-								label: labels[mode],
-								disabled: !voice.modes?.includes(mode),
-								title: mode === "quality" ? t("voiceTreatment.recommended") : null,
-							}))}
-							value={voice.mode}
+							label={t("voiceTreatment.noiseMode")}
+							options={[
+								{
+									value: "fast",
+									label: t("voiceTreatment.fast"),
+									disabled: !voice.modes?.includes("fast"),
+								},
+								{
+									value: "quality",
+									label: t("voiceTreatment.quality"),
+									disabled: !voice.modes?.includes("quality"),
+									title: t("voiceTreatment.recommended"),
+								},
+							]}
+							value={voice.mode === "fast" ? "fast" : "quality"}
 							onChange={voice.selectMode}
 							disabled={blocked}
 						/>
-						<div className={styles.voiceTreatmentActions}>
-							<button
-								type="button"
-								className={styles.secondaryBtn}
-								disabled={blocked || !ready}
-								onClick={() => voice.request("preview")}
-							>
-								{t("voiceTreatment.preview")}
-							</button>
-							{voice.enabled && voice.mode !== asset.voiceTreatment?.mode && (
-								<button
-									type="button"
-									className={styles.secondaryBtn}
-									disabled={blocked || !ready}
-									onClick={() => voice.request("apply")}
-								>
-									{t("voiceTreatment.apply")}
-								</button>
-							)}
-						</div>
-						{voice.preview && (
-							<>
-								<ChoiceRow
-									label={t("voiceTreatment.preview")}
-									options={[
-										{ value: "original", label: t("voiceTreatment.original") },
-										{ value: "treated", label: t("voiceTreatment.treated") },
-									]}
-									value={voice.side}
-									onChange={voice.switchSide}
-								/>
-								<audio
-									ref={voice.player}
-									className={styles.voiceTreatmentPlayer}
-									controls
-									src={toFileUrl(voice.preview[voice.side])}
-									aria-label={t("voiceTreatment.preview")}
-									onPlay={() => useProjectStore.getState().setPlaying(false)}
-									onLoadedMetadata={voice.restorePosition}
-								/>
-							</>
-						)}
+					)}
+					<div className={styles.voiceTreatmentActions}>
+						<button
+							type="button"
+							className={styles.secondaryBtn}
+							disabled={blocked || !ready}
+							onClick={() => voice.request("preview")}
+						>
+							{t("voiceTreatment.preview")}
+						</button>
 					</div>
-				)}
-			</div>
+					{voice.preview && (
+						<>
+							<ChoiceRow
+								label={t("voiceTreatment.preview")}
+								options={[
+									{ value: "original", label: t("voiceTreatment.original") },
+									{ value: "treated", label: t("voiceTreatment.treated") },
+								]}
+								value={voice.side}
+								onChange={voice.switchSide}
+							/>
+							<audio
+								ref={voice.player}
+								className={styles.voiceTreatmentPlayer}
+								controls
+								src={toFileUrl(voice.preview[voice.side])}
+								aria-label={t("voiceTreatment.preview")}
+								onPlay={() => useProjectStore.getState().setPlaying(false)}
+								onLoadedMetadata={voice.restorePosition}
+							/>
+						</>
+					)}
+				</div>
+			)}
 		</div>
 	);
 }

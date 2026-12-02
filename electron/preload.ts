@@ -292,6 +292,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	isNativeLinuxCaptureAvailable: () => {
 		return ipcRenderer.invoke("is-native-linux-capture-available");
 	},
+	getKeystrokeOverlayAvailability: () => {
+		return ipcRenderer.invoke("get-keystroke-overlay-availability");
+	},
 	prepareNativeLinuxRecording: (request: NativeLinuxRecordingRequest) => {
 		return ipcRenderer.invoke("prepare-native-linux-recording", request);
 	},

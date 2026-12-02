@@ -23,6 +23,7 @@ import { useAudioLevelMeter } from "@/hooks/useAudioLevelMeter";
 import { useCameraDevices } from "@/hooks/useCameraDevices";
 import { useCameraPreviewStream } from "@/hooks/useCameraPreviewStream";
 import { useEditableCursorAvailable } from "@/hooks/useEditableCursorAvailable";
+import { useKeystrokeOverlayAvailability } from "@/hooks/useKeystrokeOverlayAvailability";
 import { useMicrophoneDevices } from "@/hooks/useMicrophoneDevices";
 import { usePortalOwnsSource } from "@/hooks/usePortalOwnsSource";
 import { canTurnCameraOn } from "@/lib/cameraAvailability";
@@ -340,6 +341,7 @@ export function RecStage({
 
 	const editableCursor = prefs.cursorCaptureMode === "editable-overlay";
 	const editableCursorAvailable = useEditableCursorAvailable();
+	const keystrokeOverlayAvailable = useKeystrokeOverlayAvailability();
 	// Names for the On/Off pills: the row label is the accessible name, and `aria-pressed` says
 	// which state it is in. A pill named "On" or "Off" says which control it is nowhere.
 	const rowLabels = useId();
@@ -617,26 +619,39 @@ export function RecStage({
 						</div>
 					) : null}
 
-					{/* Keystroke badges are a live hint for the recorder. Windows-only, and the
-					    low-level hook observes every key during a take, so it is opt-in. */}
+					{/* Keystroke badges are a live hint for the recorder. Windows-only, opt-in,
+					    and only offered where content protection really keeps them out of the
+					    take — otherwise a password typed during a take would be saved. */}
 					{platform === "win32" ? (
 						<div className={styles.recRow}>
 							<div id={rowLabelId("keystrokeOverlay")} className={styles.recRowLabel}>
 								<Keyboard size={15} />
 								{t("rec.keystrokeOverlay")}
 							</div>
-							<Tooltip content={t("rec.keystrokeOverlayTip")} side="top">
+							<Tooltip
+								content={
+									keystrokeOverlayAvailable.available
+										? t("rec.keystrokeOverlayTip")
+										: t("rec.keystrokeOverlayUnavailableTip")
+								}
+								side="top"
+							>
 								<button
 									type="button"
 									data-testid="rec-keystroke-overlay-button"
 									className={`${styles.recToggleBtn}${prefs.keystrokeOverlayEnabled ? ` ${styles.on}` : ""}`}
 									aria-labelledby={rowLabelId("keystrokeOverlay")}
 									aria-pressed={prefs.keystrokeOverlayEnabled}
+									disabled={!keystrokeOverlayAvailable.available}
 									onClick={() =>
 										updatePrefs({ keystrokeOverlayEnabled: !prefs.keystrokeOverlayEnabled })
 									}
 								>
-									{prefs.keystrokeOverlayEnabled ? t("rec.on") : t("rec.off")}
+									{keystrokeOverlayAvailable.available
+										? prefs.keystrokeOverlayEnabled
+											? t("rec.on")
+											: t("rec.off")
+										: t("rec.keystrokeOverlayUnavailable")}
 								</button>
 							</Tooltip>
 						</div>

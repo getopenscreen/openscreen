@@ -199,6 +199,8 @@ import { getSttManager } from "../stt";
 import { countToolCall } from "../usage-ping";
 import { usesWaylandBackend } from "../wayland";
 import {
+	type ContentProtectionBlocker,
+	contentProtectionBlocker,
 	createCameraPreviewWindow,
 	createRunnerWindow,
 	getCameraPreviewWindow,
@@ -831,6 +833,20 @@ let cursorRecordingSession: CursorRecordingSession | null = null;
  * those helpers can decide whether to install the low-level keyboard hook.
  */
 let keystrokeKeysEnabled = false;
+
+/**
+ * The overlay is click-through, so on Windows before 11 22H2 (or with the
+ * OPENSCREEN_DISABLE_CONTENT_PROTECTION=1 workaround still set) Electron skips
+ * protection and the badges — including passwords — would be baked into the
+ * take. Only enable the overlay and its keyboard hook when protection really
+ * took effect; expose the reason so the Record-mode row can say why it is off.
+ */
+export type KeystrokeOverlayBlocker = ContentProtectionBlocker | "unsupported-platform";
+export function keystrokeOverlayBlocker(): KeystrokeOverlayBlocker | null {
+	if (process.platform !== "win32") return "unsupported-platform";
+	return contentProtectionBlocker(true);
+}
+
 /**
  * Keyboard-only capture for takes that do not run a cursor telemetry session
  * (Windows system-cursor mode). The keystroke overlay needs the native helper's
@@ -1448,9 +1464,9 @@ async function startCursorRecording(recordingId?: number) {
 		sourceId: getSelectedSourceId(),
 		startTimeMs:
 			typeof recordingId === "number" && Number.isFinite(recordingId) ? recordingId : undefined,
-		// Only ask the helper for the keyboard hook when the overlay is enabled.
-		// The helper installs WH_KEYBOARD_LL unconditionally otherwise, which would
-		// observe every key typed during a take even with the overlay switched off.
+		// The helper installs WH_KEYBOARD_LL only when it receives --keys. Ask for
+		// it only when the overlay is enabled AND content protection really applies;
+		// otherwise the hook would observe keys whose badges land in the video.
 		onKeyEvent: keystrokeKeysEnabled
 			? (event) => broadcastKeystroke(event.vk, event.modifiers)
 			: undefined,
@@ -2192,12 +2208,14 @@ export function registerIpcHandlers(
 		if (!preparing) mcpAppRecorder.recordingChanged(recording, recordingId);
 		onRecordingStateChange?.(recording, sourceName, preparing);
 		// The keystroke overlay lives only while a take is live, on the display being
-		// recorded. Windows only: the overlay's invisibility-to-capture relies on
-		// content protection, which `applyContentProtection` gates per platform.
+		// recorded. Windows only: staying out of the video relies on content protection.
+		// Where that protection is skipped (pre-22H2 click-through windows, or the
+		// OPENSCREEN_DISABLE_CONTENT_PROTECTION workaround), passwords would land in
+		// the take — so neither the overlay nor the keyboard hook starts there.
 		// Opt-in via `keystrokeOverlayEnabled`: the low-level hook observes every key
 		// typed during a take, so it is off by default and installed only on request.
 		if (process.platform === "win32") {
-			if (recording && recordingPrefs.get().keystrokeOverlayEnabled) {
+			if (recording && recordingPrefs.get().keystrokeOverlayEnabled && !keystrokeOverlayBlocker()) {
 				void showKeystrokeOverlay(takeRecordingBounds ?? getSelectedSourceBounds());
 				// The keystroke overlay needs the native keyboard hook in every cursor
 				// mode. In editable-overlay mode the cursor session already carries it;
@@ -2540,8 +2558,9 @@ export function registerIpcHandlers(
 		() => BrowserWindow.getAllWindows(),
 		(previous, next) => {
 			// Keep the module-level mirror in step with the durable setting, so a
-			// cursor session created on the next take installs the hook only if asked.
-			keystrokeKeysEnabled = next.keystrokeOverlayEnabled;
+			// cursor session created on the next take installs the hook only if asked
+			// AND the overlay's content protection will actually take effect.
+			keystrokeKeysEnabled = next.keystrokeOverlayEnabled && !keystrokeOverlayBlocker();
 			// Apple's picker bakes the exclusions into the filter it hands back, so a pick made
 			// before "Hide desktop icons" changed would still record the desktop the old way.
 			// Dropping it makes the HUD ask for a new pick instead of ignoring the toggle.
@@ -2563,7 +2582,15 @@ export function registerIpcHandlers(
 	);
 	// Seed the mirror from the persisted value: onChange only fires on later edits,
 	// so without this a restored "on" setting would still skip the hook on startup.
-	keystrokeKeysEnabled = recordingPrefs.get().keystrokeOverlayEnabled;
+	keystrokeKeysEnabled = recordingPrefs.get().keystrokeOverlayEnabled && !keystrokeOverlayBlocker();
+
+	// One-shot capability query for the Record-mode row: the same pre-flight check
+	// that gates the overlay and its keyboard hook, so the UI cannot offer a
+	// setting that would put typed passwords into the saved video.
+	ipcMain.handle("get-keystroke-overlay-availability", async () => {
+		const blocker = keystrokeOverlayBlocker();
+		return { available: blocker === null, reason: blocker };
+	});
 
 	// Asked before every take starts. A disk that fills up mid-take used to be found only
 	// when the take was saved, and the take was lost with it.

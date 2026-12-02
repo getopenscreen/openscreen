@@ -21,8 +21,8 @@ const MASK_TO_VK: readonly [number, number][] = [
 ];
 
 /**
- * The keystroke overlay: badges for the keys pressed while a take is live, bottom-centre
- * of the display being recorded. Keydowns arrive live from the Windows sampler's
+ * The keystroke overlay: badges for the keys pressed while a take is live, top-centre
+ * of the display being recorded (clear of the HUD). Keydowns arrive live from the Windows sampler's
  * WH_KEYBOARD_LL hook (`keystroke-overlay-key` via preload); nothing is shown when no
  * take is running, because the window itself only exists then.
  */

@@ -76,6 +76,7 @@ import { coalesceRegionsForRuler } from "@/lib/ai-edition/timeline/timelineMap";
 import {
 	coalescedTrimGroups,
 	resolveTimelineSpanToTrim,
+	trimAppliesToClip,
 	ventilateTimelineSpanToTrims,
 } from "@/lib/ai-edition/timeline/trim-mapping";
 import { effectiveZoomScale } from "@/lib/ai-edition/timeline/zoom-scale";
@@ -829,21 +830,20 @@ export function V4Timeline({
 		if (stored.length === 0) return [] as { tMs: number; rawSec: number }[];
 		return stored.flatMap((marker) => {
 			const tSec = marker.tMs / 1000;
-			// Markers predate any edit: find the clip that contains the recorded
-			// moment. `sourceStartSec`/`sourceEndSec` are the kept source window,
-			// so a marker inside a trimmed-away range matches no clip.
-			const clip = clips.find(
-				(c) =>
-					tSec >= c.sourceStartSec &&
-					c.sourceEndSec !== undefined &&
-					tSec < c.sourceEndSec &&
-					c.assetId !== "",
-			);
+			const clip = clips.find((c) => {
+				const sourceEnd =
+					c.sourceEndSec ?? c.sourceStartSec + (c.timelineEndSec - c.timelineStartSec);
+				return tSec >= c.sourceStartSec && tSec < sourceEnd && c.assetId !== "";
+			});
 			if (!clip) return [];
+			const inTrim = tl.trimRanges.some(
+				(trim) => trimAppliesToClip(trim, clip) && tSec >= trim.startSec && tSec < trim.endSec,
+			);
+			if (inTrim) return [];
 			const rawSec = clip.timelineStartSec + (tSec - clip.sourceStartSec);
 			return [{ tMs: marker.tMs, rawSec }];
 		});
-	}, [tl.timelineMarkers, clips]);
+	}, [tl.timelineMarkers, tl.trimRanges, clips]);
 	const speedPills: LanePill[] = speedRuns.map((p) => {
 		const speed = (p.member as { speed?: number }).speed ?? 1.5;
 		return {

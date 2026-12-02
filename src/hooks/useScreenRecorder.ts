@@ -313,6 +313,14 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	const [saving, setSaving] = useState(false);
 	const [elapsedSeconds, setElapsedSeconds] = useState(0);
 	const [markerCount, setMarkerCount] = useState(0);
+	// Increments whenever recording transitions off, so a marker acknowledgement
+	// from an earlier take cannot overwrite the count of the active take.
+	const markerTakeIdRef = useRef(0);
+	useEffect(() => {
+		if (!recording) {
+			markerTakeIdRef.current += 1;
+		}
+	}, [recording]);
 	// Set while a native pause/resume request is in flight: `paused` has not
 	// flipped yet, but the pause-excluded clock is about to rewind to the
 	// request's start, so a press accepted now can be stamped past the take.
@@ -479,10 +487,17 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		// still true but the take's sidecar is already being written.
 		if (!recording || paused || saving || nativePausePending.current) return;
 		const tMs = getRecordingDurationMs();
-		window.electronAPI?.addRecordingMarker(true, tMs).catch((error) => {
-			console.warn("Failed to record the timeline marker:", error);
-		});
-		setMarkerCount((count) => count + 1);
+		const takeId = markerTakeIdRef.current;
+		window.electronAPI
+			?.addRecordingMarker(true, tMs)
+			.then((res) => {
+				if (markerTakeIdRef.current === takeId && res && typeof res.count === "number") {
+					setMarkerCount(res.count);
+				}
+			})
+			.catch((error) => {
+				console.warn("Failed to record the timeline marker:", error);
+			});
 	}, [recording, paused, saving, getRecordingDurationMs]);
 
 	/**

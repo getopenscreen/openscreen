@@ -5,6 +5,15 @@ import type { CursorCaptureMode } from "../../src/lib/recordingSession";
 type SessionEnvironment = Readonly<Record<string, string | undefined>>;
 type Backend = "x11" | "pipewire";
 
+const X11_BACKEND_PROBE_TIMEOUT_MS = 10_000;
+const WAYLAND_CURSOR_PROBE_TIMEOUT_MS = 2_000;
+
+// Startup hints, not a denylist. A live portal report overrides these defaults.
+const WAYLAND_DESKTOPS_WITHOUT_CURSOR_METADATA = new Set([
+	// Remove once Metadata support ships: https://github.com/hyprwm/xdg-desktop-portal-hyprland/issues/444
+	"hyprland",
+]);
+
 /** A Wayland session's XWayland DISPLAY never authorizes direct X11 capture. */
 export function isX11Session(environment: SessionEnvironment): boolean {
 	if (environment.XDG_SESSION_TYPE === "wayland" || environment.WAYLAND_DISPLAY) return false;
@@ -50,60 +59,75 @@ function readyFromProbe(
 	}
 }
 
-function runProbe(helperPath: string, cursorMode?: "embedded"): Promise<string> {
+function runProbe(helperPath: string, timeout: number, cursorMode?: "embedded"): Promise<string> {
 	return new Promise((resolve) => {
 		execFile(
 			helperPath,
 			[JSON.stringify({ probeOnly: true, cursorMode })],
-			{ timeout: 10_000 },
+			{ timeout },
 			(_, stdout) => resolve(String(stdout ?? "")),
 		);
 	});
 }
 
 async function probeHelper(helperPath: string): Promise<Backend> {
-	return backendFromProbe(await runProbe(helperPath));
+	return backendFromProbe(await runProbe(helperPath, X11_BACKEND_PROBE_TIMEOUT_MS));
 }
 
 let probed: Promise<Backend> | null = null;
-let probedEditableCursor: Promise<boolean | undefined> | null = null;
+let cursorProbe: Promise<boolean | undefined> | undefined;
+let cursorProbeResult: boolean | undefined;
 
-/** Unconfirmed capability is not a reason to downgrade a recording. */
-export function linuxEditableCursorSupported(
+/** Cheap answer for the UI's initial state and recording; never starts or waits for a probe. */
+export function linuxEditableCursorHint(environment: SessionEnvironment): boolean | undefined {
+	// X11's backend probe tries METADATA, falling back to direct X11 cursor capture.
+	if (isX11Session(environment)) return true;
+	if (cursorProbeResult !== undefined) return cursorProbeResult;
+	const desktop = environment.XDG_CURRENT_DESKTOP || environment.XDG_SESSION_DESKTOP || "";
+	return desktop
+		.split(":")
+		.some((name) => WAYLAND_DESKTOPS_WITHOUT_CURSOR_METADATA.has(name.toLowerCase()))
+		? false
+		: undefined;
+}
+
+/** Optional background check for the cursor controls. It is never on the path to the picker. */
+export function probeLinuxEditableCursorSupport(
 	helperPath: string,
 	environment: SessionEnvironment,
 	probe = runProbe,
 ): Promise<boolean | undefined> {
-	// X11's existing backend probe asks for METADATA, falling back to direct
-	// X11 capture (which supplies pointer positions) if the portal cannot serve it.
 	if (isX11Session(environment)) return Promise.resolve(true);
+	if (cursorProbeResult !== undefined) return Promise.resolve(cursorProbeResult);
+	if (cursorProbe) return cursorProbe;
 	// METADATA would fail before ready on Hyprland. EMBEDDED lets the helper
 	// report what it detected without opening a picker.
-	probedEditableCursor ??= probe(helperPath, "embedded").then(
-		(stdout) => readyFromProbe(stdout)?.cursorMetadataSupported,
-	);
-	return probedEditableCursor;
+	const pending = probe(helperPath, WAYLAND_CURSOR_PROBE_TIMEOUT_MS, "embedded").then((stdout) => {
+		const supported = readyFromProbe(stdout)?.cursorMetadataSupported;
+		if (cursorProbe === pending) {
+			cursorProbeResult = supported;
+			// Don't cache a timeout or transient failure as an answer. A later window can retry.
+			cursorProbe = undefined;
+		}
+		return supported;
+	});
+	cursorProbe = pending;
+	return pending;
 }
 
-export async function linuxRecordingCursorMode(
-	helperPath: string,
+export function linuxRecordingCursorMode(
 	environment: SessionEnvironment,
 	requested: CursorCaptureMode = "editable-overlay",
-	probe = runProbe,
-): Promise<CursorCaptureMode> {
-	if (
-		requested === "editable-overlay" &&
-		(await linuxEditableCursorSupported(helperPath, environment, probe)) === false
-	) {
-		return "system";
-	}
-	return requested;
+): CursorCaptureMode {
+	// If the answer is still unknown, the capture helper checks the actual portal
+	// before negotiating and can fall back to EMBEDDED on its own.
+	return linuxEditableCursorHint(environment) === false ? "system" : requested;
 }
 
 /**
  * The portal first: it keeps dmabuf and GPU encoding, so an X11 session with a working
  * ScreenCast portal stays on it. Only the helper can tell whether the portal answers, so
- * it is asked once and asked again after a failed take; Wayland never spawns the probe.
+ * it is asked once and asked again after a failed take. Wayland needs no backend probe.
  * The helper follows this choice: a take given an X11 source records X11.
  */
 export function linuxCaptureBackend(
@@ -128,7 +152,8 @@ export async function linuxPortalOwnsSources(
 /** Forget the cached probe, so the next take asks the helper again. */
 export function resetLinuxCaptureBackendProbe(): void {
 	probed = null;
-	probedEditableCursor = null;
+	cursorProbe = undefined;
+	cursorProbeResult = undefined;
 }
 
 type Display = {

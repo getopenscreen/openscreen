@@ -310,10 +310,10 @@ fn main() {
         fail(&mut emitter, "pipewire-unavailable", &message);
     }
 
-    // Probed before `ready` so the event can report it, and so an unsupported
-    // compositor fails immediately instead of after a pointless picker. Only
-    // fatal when METADATA is the mode actually requested — a recording that
-    // wants the system cursor painted in has no use for it.
+    // Reuse the capability check the recording already needs. A video take
+    // falls back before opening the picker; it never waits for the app's
+    // optional UI probe. Cursor-only requests still fail before the picker if
+    // the portal cannot provide their metadata.
     let offered_cursor_modes = match offered_cursor_modes {
         Ok(modes) => modes,
         Err(error) => fail(&mut emitter, error.code(), &error.message()),
@@ -321,7 +321,11 @@ fn main() {
     let cursor_metadata_supported = offered_cursor_modes.contains(&portal::CursorMode::Metadata);
     // Resolved before anything reads it, so the portal, the click readers and
     // `ready` all see the mode that is really negotiated.
-    let cursor_mode = cursor_mode.resolve(&offered_cursor_modes);
+    let cursor_mode = if output_path.is_some() && !request.probe_only {
+        cursor_mode.resolve_for_recording(&offered_cursor_modes)
+    } else {
+        cursor_mode.resolve(&offered_cursor_modes)
+    };
     if !cursor_metadata_supported && cursor_mode.reports_cursor() {
         let error = portal::PortalError::CursorMetadataUnsupported;
         fail(&mut emitter, error.code(), &error.message());

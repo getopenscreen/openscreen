@@ -20,11 +20,46 @@ describe("editableCursorAvailability", () => {
 	it("shows an unsupported option when Linux has native capture but no cursor metadata", async () => {
 		await expect(
 			editableCursorAvailability("linux", {
+				isNativeLinuxCaptureAvailable: answer(true),
+				probeLinuxEditableCursorSupport: async () => false,
+			}),
+		).resolves.toBe("unsupported");
+	});
+
+	it("shows a known default before the background probe enables the control", async () => {
+		let reply!: (supported: boolean) => void;
+		const probe = new Promise<boolean>((resolve) => {
+			reply = resolve;
+		});
+		const onHint = vi.fn();
+		const result = editableCursorAvailability(
+			"linux",
+			{
 				isNativeLinuxCaptureAvailable: async () => ({
 					success: true,
 					available: true,
-					editableCursorSupported: false,
+					editableCursorHint: false,
 				}),
+				probeLinuxEditableCursorSupport: () => probe,
+			},
+			onHint,
+		);
+
+		await Promise.resolve();
+		expect(onHint).toHaveBeenCalledWith("unsupported");
+		reply(true);
+		await expect(result).resolves.toBe("supported");
+	});
+
+	it("preserves the known default when the background probe cannot answer", async () => {
+		await expect(
+			editableCursorAvailability("linux", {
+				isNativeLinuxCaptureAvailable: async () => ({
+					success: true,
+					available: true,
+					editableCursorHint: false,
+				}),
+				probeLinuxEditableCursorSupport: async () => undefined,
 			}),
 		).resolves.toBe("unsupported");
 	});

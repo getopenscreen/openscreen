@@ -217,13 +217,19 @@ tests that run without a portal.
   branch destroys the node outright, turning a transient link failure into a
   permanent, silent end of capture. The flag is gone.
 
-To exercise everything except the picker — dlopen, D-Bus, and the portal's
-cursor-mode check — run the non-interactive probe. This is also what
+To exercise dlopen, D-Bus, and the portal's cursor-mode check without opening
+the picker, run the non-interactive probe. This is also what
 `npm run build:native:linux` runs after a successful build:
 
 ```bash
-electron/native/bin/linux-x64/openscreen-pipewire-helper '{"probeOnly":true}'
+electron/native/bin/linux-x64/openscreen-pipewire-helper '{"probeOnly":true,"cursorMode":"embedded"}'
 ```
+
+The `ready` event reports `cursorMetadataSupported` even on a portal that only
+supports the system cursor. OpenScreen checks this in the background for the
+cursor toggle, without delaying Wayland source selection or recording. The
+capture helper can also fall back to the system cursor when starting a video
+take, using the same portal check it already performs before opening the picker.
 
 ### Known gaps
 

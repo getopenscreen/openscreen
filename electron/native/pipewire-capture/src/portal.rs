@@ -87,6 +87,19 @@ impl CursorMode {
         }
         self
     }
+
+    /// A video take can keep recording with the system cursor if the portal
+    /// cannot supply an editable one. Cursor-only clients and probes still
+    /// require the metadata they asked for.
+    pub fn resolve_for_recording(self, offered: &[CursorMode]) -> CursorMode {
+        if self == Self::Metadata
+            && !offered.contains(&Self::Metadata)
+            && offered.contains(&Self::Embedded)
+        {
+            return Self::Embedded;
+        }
+        self.resolve(offered)
+    }
 }
 
 /// Which kind of source the compositor actually handed over.
@@ -136,10 +149,8 @@ pub struct PortalStream {
 
 #[derive(Debug)]
 pub enum PortalError {
-    /// The compositor's portal does not offer METADATA cursor mode. Nothing
-    /// this helper does can work without it, and falling back to EMBEDDED would
-    /// bake the cursor into the pixels, which is the opposite of what the
-    /// editor needs.
+    /// The compositor's portal does not offer METADATA cursor mode and the
+    /// request cannot use an EMBEDDED cursor instead.
     CursorMetadataUnsupported,
     /// The user dismissed the picker, or the portal refused.
     Cancelled,
@@ -479,6 +490,20 @@ mod tests {
     fn an_offered_mode_is_kept() {
         assert_eq!(Embedded.resolve(&[Metadata, Embedded]), Embedded);
         assert_eq!(Metadata.resolve(&[Metadata]), Metadata);
+    }
+
+    #[test]
+    fn video_falls_back_to_embedded_only_if_the_portal_offers_it() {
+        assert_eq!(
+            Metadata.resolve_for_recording(&[Hidden, Embedded]),
+            Embedded
+        );
+        assert_eq!(
+            Metadata.resolve_for_recording(&[Embedded, Metadata]),
+            Metadata
+        );
+        assert_eq!(Metadata.resolve_for_recording(&[Hidden]), Metadata);
+        assert_eq!(Embedded.resolve_for_recording(&[Metadata]), Metadata);
     }
 
     #[test]

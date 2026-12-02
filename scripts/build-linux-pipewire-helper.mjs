@@ -221,11 +221,14 @@ function stageFfmpegCli(dir) {
 // A helper that cannot dlopen libpipewire is useless, and the failure is
 // otherwise invisible until someone records. `probeOnly` runs the whole
 // non-interactive path — dlopen, D-Bus, AvailableCursorModes — and stops short
-// of the portal's Start(), which is the only call that raises a picker.
-const probe = spawnSync(path.join(outDir, helperName), ['{"probeOnly":true}'], {
-	encoding: "utf8",
-	timeout: 15_000,
-});
+// of the portal's Start(), which is the only call that raises a picker. Ask for
+// the system cursor so a working portal without editable cursor support can
+// still report its capabilities.
+const probe = spawnSync(
+	path.join(outDir, helperName),
+	['{"probeOnly":true,"cursorMode":"embedded"}'],
+	{ encoding: "utf8", timeout: 15_000 },
+);
 if (probe.status === 0) {
 	console.log(`Probe: ${probe.stdout.trim()}`);
 } else {

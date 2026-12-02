@@ -300,6 +300,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	isNativeLinuxCaptureAvailable: () => {
 		return ipcRenderer.invoke("is-native-linux-capture-available");
 	},
+	probeLinuxEditableCursorSupport: () => {
+		return ipcRenderer.invoke("probe-linux-editable-cursor-support");
+	},
 	prepareNativeLinuxRecording: (request: NativeLinuxRecordingRequest) => {
 		return ipcRenderer.invoke("prepare-native-linux-recording", request);
 	},

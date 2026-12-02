@@ -9,11 +9,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
+import { useEditableCursorAvailability } from "@/hooks/useEditableCursorAvailable";
 import { getAvailableLocales, getLocaleName } from "@/i18n/loader";
-import {
-	type EditableCursorAvailability,
-	editableCursorAvailability,
-} from "@/lib/editableCursorAvailability";
 import { canTurnMicrophoneOn } from "@/lib/microphoneAvailability";
 import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
 import { nativeBridgeClient } from "@/native";
@@ -183,9 +180,7 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 	const [trayLayout, setTrayLayout] = useState<"horizontal" | "vertical">(
 		() => loadUserPreferences().trayLayout,
 	);
-	// Wait for the platform and its native capture capabilities before showing the toggle.
-	const [cursorAvailability, setCursorAvailability] =
-		useState<EditableCursorAvailability>("hidden");
+	const cursorAvailability = useEditableCursorAvailability();
 	const editableCursor =
 		cursorAvailability === "supported" && cursorCaptureMode === "editable-overlay";
 	const [isLinuxHud, setIsLinuxHud] = useState(false);
@@ -286,14 +281,10 @@ export function LaunchWindow({ isCompactHud = false }: { isCompactHud?: boolean 
 			.then((platform) => {
 				if (!cancelled) {
 					setIsLinuxHud(platform === "linux");
-					void editableCursorAvailability(platform, window.electronAPI).then((result) => {
-						if (!cancelled) setCursorAvailability(result);
-					});
 				}
 			})
 			.catch(() => {
 				if (!cancelled) {
-					setCursorAvailability("hidden");
 					setIsLinuxHud(false);
 				}
 			});

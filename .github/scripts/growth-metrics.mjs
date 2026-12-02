@@ -292,10 +292,10 @@ export function buildEvents({
 	return { events, snapshot };
 }
 
-async function github(path, token, accept = "application/vnd.github+json") {
+async function github(path, token) {
 	const res = await fetch(`https://api.github.com${path}`, {
 		headers: {
-			accept,
+			accept: "application/vnd.github+json",
 			"user-agent": "openscreen-growth-metrics",
 			...(token ? { authorization: `Bearer ${token}` } : {}),
 		},
@@ -313,17 +313,39 @@ async function fetchAllReleases(repo, token) {
 	}
 }
 
-/** When each current stargazer starred the repository. */
+/**
+ * When each current stargazer starred the repository. Through GraphQL: the REST list
+ * answers 403 to the workflow's read-only token.
+ */
 async function fetchStarredAt(repo, token) {
+	const [owner, name] = repo.split("/");
+	const query = `query($owner: String!, $name: String!, $after: String) {
+		repository(owner: $owner, name: $name) {
+			stargazers(first: 100, after: $after) {
+				edges { starredAt }
+				pageInfo { hasNextPage endCursor }
+			}
+		}
+	}`;
 	const all = [];
-	for (let page = 1; ; page++) {
-		const batch = await github(
-			`/repos/${repo}/stargazers?per_page=100&page=${page}`,
-			token,
-			"application/vnd.github.star+json",
-		);
-		all.push(...batch.map((s) => s.starred_at));
-		if (batch.length < 100) return all;
+	let after = null;
+	for (;;) {
+		const res = await fetch("https://api.github.com/graphql", {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"user-agent": "openscreen-growth-metrics",
+				authorization: `Bearer ${token}`,
+			},
+			body: JSON.stringify({ query, variables: { owner, name, after } }),
+		});
+		if (!res.ok) throw new Error(`GitHub GraphQL answered ${res.status}`);
+		const body = await res.json();
+		if (body.errors) throw new Error(`GitHub GraphQL: ${JSON.stringify(body.errors)}`);
+		const page = body.data.repository.stargazers;
+		all.push(...page.edges.map((e) => e.starredAt));
+		if (!page.pageInfo.hasNextPage) return all;
+		after = page.pageInfo.endCursor;
 	}
 }
 
@@ -392,13 +414,19 @@ async function main() {
 		previous ? `Previous snapshot from ${previous.at}` : "No previous snapshot: totals only.",
 	);
 
-	const [releases, repoInfo, starredAt] = await Promise.all([
+	const [releases, repoInfo] = await Promise.all([
 		fetchAllReleases(repo, token),
 		github(`/repos/${repo}`, token),
-		fetchStarredAt(repo, token),
 	]);
 	const downloads = summarizeReleases(releases);
-	const starHistory = starDays(starredAt, previous?.starsDailyThrough ?? null, now);
+	let starHistory = [];
+	try {
+		const starredAt = await fetchStarredAt(repo, token);
+		starHistory = starDays(starredAt, previous?.starsDailyThrough ?? null, now);
+	} catch (err) {
+		// The rest still goes out; the missing days are sent by the next run that can read them.
+		console.log(`::warning::Stars per day skipped: ${err.message}`);
+	}
 
 	const downloadHistory = previous?.downloadHistorySent ? null : await readJson(HISTORY_FILE);
 

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
 import type { NativeLinuxCaptureSource } from "../../../src/lib/nativeLinuxRecording";
 import type { CursorRecordingData } from "../../../src/native/contracts";
+import type { LinuxCursorSupport } from "../../recording/linuxCaptureBackend";
 import { salvageNativeMacCapture } from "../../recording/nativeMacCaptureSalvage";
 import {
 	type CursorPauseRange,
@@ -157,7 +158,7 @@ export class LinuxNativeCaptureSession {
 
 	private sourceKind: LinuxCaptureSourceKind | undefined;
 	private negotiatedCursorMode: LinuxCaptureConfig["cursorMode"] | undefined;
-	private metadataSupported: boolean | undefined;
+	private reportedCursorSupport: LinuxCursorSupport | undefined;
 	private videoEncoder: string | undefined;
 	private lastError: string | null = null;
 	/** Why the helper exited, once it has: its error, or its exit code and signal. */
@@ -445,8 +446,8 @@ export class LinuxNativeCaptureSession {
 		return this.negotiatedCursorMode ?? this.config.cursorMode;
 	}
 
-	get cursorMetadataSupported(): boolean | undefined {
-		return this.metadataSupported;
+	get cursorSupport(): LinuxCursorSupport | undefined {
+		return this.reportedCursorSupport;
 	}
 
 	/**
@@ -612,13 +613,22 @@ export class LinuxNativeCaptureSession {
 
 	private handleEvent(payload: PipeWireHelperEvent) {
 		switch (payload.event) {
-			case "ready":
-				this.metadataSupported = payload.cursorMetadataSupported;
+			case "ready": {
+				const backend = this.config.source ? "x11" : "pipewire";
+				// The portal can disappear after source routing. Don't advertise an
+				// X11 fallback as a capability of the selected PipeWire backend.
+				if (
+					(payload.backend ?? backend) === backend &&
+					payload.cursorMetadataSupported !== undefined
+				) {
+					this.reportedCursorSupport = { backend, supported: payload.cursorMetadataSupported };
+				}
 				if (payload.cursorMode === "metadata" || payload.cursorMode === "embedded") {
 					this.negotiatedCursorMode = payload.cursorMode;
 				}
 				this.resolveReady();
 				return;
+			}
 
 			case "source-selected":
 				if (payload.sourceKind) {

@@ -190,12 +190,28 @@ describe("LinuxNativeCaptureSession", () => {
 		helper.emitEvent({
 			event: "ready",
 			timestampMs: 1_000,
+			backend: "pipewire",
 			cursorMode: supported ? "metadata" : "embedded",
 			cursorMetadataSupported: supported,
 		});
 		await starting;
-		expect(session.cursorMetadataSupported).toBe(supported);
+		expect(session.cursorSupport).toEqual({ backend: "pipewire", supported });
 		expect(session.cursorMode).toBe(supported ? "metadata" : "embedded");
+	});
+
+	it("does not report a direct X11 fallback as support for the selected PipeWire path", async () => {
+		const session = newSession();
+		const starting = session.start();
+		helper.emitEvent({
+			event: "ready",
+			timestampMs: 1_000,
+			backend: "x11",
+			cursorMode: "metadata",
+			cursorMetadataSupported: true,
+		});
+		await starting;
+		expect(session.cursorSupport).toBeUndefined();
+		expect(session.cursorMode).toBe("metadata");
 	});
 
 	/**

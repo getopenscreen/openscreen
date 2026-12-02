@@ -2763,28 +2763,31 @@ export function registerIpcHandlers(
 		}
 
 		const helperPath = findLinuxCaptureHelperPath();
-		return helperPath
-			? {
-					success: true,
-					available: true,
-					helperPath,
-					backend: await linuxCaptureBackend(helperPath, process.env),
-					editableCursorHint: linuxEditableCursorHint(process.env),
-				}
-			: { success: true, available: false, reason: "missing-helper" };
+		if (!helperPath) return { success: true, available: false, reason: "missing-helper" };
+
+		const backend = await linuxCaptureBackend(helperPath, process.env);
+		return {
+			success: true,
+			available: true,
+			helperPath,
+			backend,
+			editableCursorHint: linuxEditableCursorHint(backend, process.env),
+		};
 	});
 
-	ipcMain.handle("probe-linux-editable-cursor-support", () => {
+	ipcMain.handle("probe-linux-editable-cursor-support", async () => {
 		if (process.platform !== "linux") return undefined;
 		const helperPath = findLinuxCaptureHelperPath();
-		return helperPath ? probeLinuxEditableCursorSupport(helperPath, process.env) : undefined;
+		if (!helperPath) return undefined;
+		const backend = await linuxCaptureBackend(helperPath, process.env);
+		return probeLinuxEditableCursorSupport(helperPath, backend);
 	});
 
-	const beginLinuxCursorSupportReport = createLinuxCursorSupportPublisher((supported) => {
-		updateLinuxEditableCursorSupport(supported);
+	const beginLinuxCursorSupportReport = createLinuxCursorSupportPublisher((support) => {
+		updateLinuxEditableCursorSupport(support);
 		for (const window of BrowserWindow.getAllWindows()) {
 			if (!window.isDestroyed()) {
-				window.webContents.send("linux-editable-cursor-support-changed", supported);
+				window.webContents.send("linux-editable-cursor-support-changed", support.supported);
 			}
 		}
 	});
@@ -2858,7 +2861,7 @@ export function registerIpcHandlers(
 					session.discard();
 					return { success: false, reason: "cancelled" };
 				}
-				reportCursorSupport(session.cursorMetadataSupported);
+				reportCursorSupport(session.cursorSupport);
 				// The picker is up now. No timeout: a human is reading a dialog.
 				await session.waitUntilSourceSelected();
 
@@ -2975,7 +2978,7 @@ export function registerIpcHandlers(
 				if (!prepared) {
 					cameraPreview.setCaptureAllowed(false);
 					await session.start();
-					reportCursorSupport(session.cursorMetadataSupported);
+					reportCursorSupport(session.cursorSupport);
 					// Blocks until the user answers the portal picker, which has no
 					// upper bound. On this path the countdown has already run.
 					await session.waitUntilSourceSelected();

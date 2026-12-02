@@ -78,18 +78,18 @@ describe("Linux editable cursor probe", () => {
 					reply = resolve;
 				}),
 		);
-		const pending = backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe);
+		const pending = backend.probeLinuxEditableCursorSupport("/helper", "pipewire", probe);
 
-		expect(backend.linuxEditableCursorHint(hyprland)).toBe(false);
+		expect(backend.linuxEditableCursorHint("pipewire", hyprland)).toBe(false);
 		await expect(backend.linuxPortalOwnsSources("linux", "/helper", hyprland)).resolves.toBe(true);
 		backend.resetLinuxCaptureBackendProbe();
-		expect(backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe)).toBe(pending);
+		expect(backend.probeLinuxEditableCursorSupport("/helper", "pipewire", probe)).toBe(pending);
 		expect(probe).toHaveBeenCalledWith("/helper", 2_000, "embedded");
 		expect(probe).toHaveBeenCalledTimes(1);
 
 		reply('{"event":"ready","cursorMetadataSupported":true}');
 		await expect(pending).resolves.toBe(true);
-		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
+		expect(backend.linuxEditableCursorHint("pipewire", hyprland)).toBe(true);
 	});
 
 	it("ignores a superseded recording helper that reports after the newer one", () => {
@@ -98,12 +98,12 @@ describe("Linux editable cursor probe", () => {
 		const olderReport = begin();
 		const currentReport = begin();
 
-		olderReport(false);
+		olderReport({ backend: "pipewire", supported: false });
 		expect(publish).not.toHaveBeenCalled();
-		currentReport(true);
-		olderReport(false);
-		expect(publish).toHaveBeenCalledExactlyOnceWith(true);
-		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
+		currentReport({ backend: "pipewire", supported: true });
+		olderReport({ backend: "pipewire", supported: false });
+		expect(publish).toHaveBeenCalledExactlyOnceWith({ backend: "pipewire", supported: true });
+		expect(backend.linuxEditableCursorHint("pipewire", hyprland)).toBe(true);
 	});
 
 	it("keeps the recording helper's answer when an older background probe finishes", async () => {
@@ -112,30 +112,30 @@ describe("Linux editable cursor probe", () => {
 			new Promise<string>((resolve) => {
 				reply = resolve;
 			});
-		const pending = backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe);
+		const pending = backend.probeLinuxEditableCursorSupport("/helper", "pipewire", probe);
 
-		backend.updateLinuxEditableCursorSupport(true);
-		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
+		backend.updateLinuxEditableCursorSupport({ backend: "pipewire", supported: true });
+		expect(backend.linuxEditableCursorHint("pipewire", hyprland)).toBe(true);
 
 		reply('{"event":"ready","cursorMetadataSupported":false}');
 		await expect(pending).resolves.toBe(true);
-		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
+		expect(backend.linuxEditableCursorHint("pipewire", hyprland)).toBe(true);
 
-		backend.updateLinuxEditableCursorSupport(false);
-		expect(backend.linuxEditableCursorHint(hyprland)).toBe(false);
+		backend.updateLinuxEditableCursorSupport({ backend: "pipewire", supported: false });
+		expect(backend.linuxEditableCursorHint("pipewire", hyprland)).toBe(false);
 	});
 
 	it("detects missing cursor metadata on an unlisted desktop", async () => {
 		const probe = vi.fn(async () => 'log line\n{"event":"ready","cursorMetadataSupported":false}');
-		expect(backend.linuxEditableCursorHint(wayland)).toBeUndefined();
-		await expect(backend.probeLinuxEditableCursorSupport("/helper", wayland, probe)).resolves.toBe(
-			false,
-		);
+		expect(backend.linuxEditableCursorHint("pipewire", wayland)).toBeUndefined();
+		await expect(
+			backend.probeLinuxEditableCursorSupport("/helper", "pipewire", probe),
+		).resolves.toBe(false);
 		backend.resetLinuxCaptureBackendProbe();
-		expect(backend.linuxEditableCursorHint(wayland)).toBe(false);
-		await expect(backend.probeLinuxEditableCursorSupport("/helper", wayland, probe)).resolves.toBe(
-			false,
-		);
+		expect(backend.linuxEditableCursorHint("pipewire", wayland)).toBe(false);
+		await expect(
+			backend.probeLinuxEditableCursorSupport("/helper", "pipewire", probe),
+		).resolves.toBe(false);
 		expect(probe).toHaveBeenCalledTimes(1);
 	});
 
@@ -146,25 +146,51 @@ describe("Linux editable cursor probe", () => {
 	])("keeps the hint and allows a retry when the probe has no answer: %s", async (output) => {
 		const probe = vi.fn(async () => output);
 		await expect(
-			backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe),
+			backend.probeLinuxEditableCursorSupport("/helper", "pipewire", probe),
 		).resolves.toBeUndefined();
-		expect(backend.linuxEditableCursorHint(hyprland)).toBe(false);
-		expect(backend.linuxEditableCursorHint(wayland)).toBeUndefined();
+		expect(backend.linuxEditableCursorHint("pipewire", hyprland)).toBe(false);
+		expect(backend.linuxEditableCursorHint("pipewire", wayland)).toBeUndefined();
 		probe.mockResolvedValueOnce('{"event":"ready","cursorMetadataSupported":true}');
-		await expect(backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe)).resolves.toBe(
-			true,
-		);
-		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
+		await expect(
+			backend.probeLinuxEditableCursorSupport("/helper", "pipewire", probe),
+		).resolves.toBe(true);
+		expect(backend.linuxEditableCursorHint("pipewire", hyprland)).toBe(true);
 	});
 
-	it("keeps Editable cursor available on X11 without a Wayland cursor probe", async () => {
-		const probe = vi.fn(async () => "");
-		const x11 = { XDG_SESSION_TYPE: "x11", DISPLAY: ":0", XDG_CURRENT_DESKTOP: "Hyprland" };
-		await expect(backend.probeLinuxEditableCursorSupport("/helper", x11, probe)).resolves.toBe(
-			true,
+	it("uses the portal result on X11 when PipeWire is selected, but not for direct capture", async () => {
+		const x11 = { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" };
+		const selectedBackend = await backend.linuxCaptureBackend(
+			"/helper",
+			x11,
+			async () => "pipewire",
 		);
-		expect(backend.linuxEditableCursorHint(x11)).toBe(true);
+		const probe = vi.fn(async () => "");
+		backend.updateLinuxEditableCursorSupport({ backend: "pipewire", supported: false });
+
+		expect(backend.linuxEditableCursorHint(selectedBackend, x11)).toBe(false);
+		await expect(
+			backend.probeLinuxEditableCursorSupport("/helper", selectedBackend, probe),
+		).resolves.toBe(false);
+
+		backend.resetLinuxCaptureBackendProbe();
+		const directBackend = await backend.linuxCaptureBackend("/helper", x11, async () => "x11");
+		expect(backend.linuxEditableCursorHint(directBackend, x11)).toBe(true);
+		await expect(
+			backend.probeLinuxEditableCursorSupport("/helper", directBackend, probe),
+		).resolves.toBe(true);
+		backend.updateLinuxEditableCursorSupport({ backend: "x11", supported: true });
+		expect(backend.linuxEditableCursorHint(selectedBackend, x11)).toBe(false);
 		expect(probe).not.toHaveBeenCalled();
+	});
+
+	it("does not cache X11 probe output as a PipeWire capability", async () => {
+		const probe = vi.fn(
+			async () => '{"event":"ready","backend":"x11","cursorMetadataSupported":true}',
+		);
+		await expect(
+			backend.probeLinuxEditableCursorSupport("/helper", "pipewire", probe),
+		).resolves.toBeUndefined();
+		expect(backend.linuxEditableCursorHint("pipewire", wayland)).toBeUndefined();
 	});
 });
 

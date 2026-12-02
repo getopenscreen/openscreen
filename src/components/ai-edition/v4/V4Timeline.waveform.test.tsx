@@ -15,8 +15,11 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 const VIEWPORT_PX = 900;
 const CLIP_SEC = 10;
-/** ClipWaveform's own rule: one sample per ~125ms, floored at 20 and capped at 400. */
-const BAR_COUNT = Math.min(400, Math.max(20, Math.round(CLIP_SEC * 8)));
+/** Peak blocks the mocked recording carries. */
+const PEAK_BLOCKS = 200;
+/** The 10s clip fills the 900px viewport (90 px/s, built at 128), which asks for one
+ *  sample per 3px — more than the peaks hold, so it draws one sample per block. */
+const BAR_COUNT = PEAK_BLOCKS;
 
 const LOUD = 0.5;
 const QUIET = 0.1;
@@ -32,7 +35,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), info: vi.fn(), success: vi.f
 // is what lets one render distinguish "scaled" from "clamped".
 vi.mock("@/hooks/useAudioPeaks", () => ({
 	useAudioPeaks: () => {
-		const blocks = 200;
+		const blocks = PEAK_BLOCKS;
 		const peaks = new Float32Array(blocks * 2);
 		for (let b = 0; b < blocks; b++) {
 			const amp = b < blocks / 2 ? LOUD : QUIET;
@@ -56,7 +59,7 @@ vi.mock("@/lib/ai-edition/store/useEditorSettings", () => ({
 
 import { ShortcutsProvider } from "@/contexts/ShortcutsContext";
 import type { useTimeline } from "@/lib/ai-edition/store/useTimeline";
-import { V4Timeline } from "./V4Timeline";
+import { V4Timeline, waveformDetailScale, waveformSampleCount } from "./V4Timeline";
 
 beforeAll(() => {
 	globalThis.ResizeObserver = class {
@@ -160,6 +163,32 @@ function renderBars(atGainDb: number): string[] {
 	const onCurve = [lastWavePoints[0], ...lastWavePoints.slice(1).filter((_, i) => i % 3 === 2)];
 	return onCurve.map((point) => `${Math.round(100 - (point?.[1] ?? 100))}%`);
 }
+
+describe("ClipWaveform detail follows the zoom (issue #1628)", () => {
+	it("buckets the scale to powers of two, rounding up, and 0 while unmeasured", () => {
+		expect(waveformDetailScale(0)).toBe(0);
+		expect(waveformDetailScale(Number.NaN)).toBe(0);
+		expect(waveformDetailScale(90)).toBe(128);
+		expect(waveformDetailScale(128)).toBe(128);
+		expect(waveformDetailScale(0.3)).toBe(0.5);
+	});
+
+	it("keeps the zoom-independent rule while unmeasured or zoomed out", () => {
+		expect(waveformSampleCount(10, 0, 2000)).toBe(80);
+		// 30 minutes squeezed into ~900px: fewer pixels than the old rule's 400 samples.
+		expect(waveformSampleCount(1800, 0.5, 24_000)).toBe(400);
+	});
+
+	it("adds samples as the clip widens on screen, up to the peaks' own resolution", () => {
+		// 10s at 64 px/s is 640px: one sample per 3px.
+		expect(waveformSampleCount(10, 64, 2000)).toBe(213);
+		expect(waveformSampleCount(10, 256, 2000)).toBe(853);
+		// Never finer than the peak data holds.
+		expect(waveformSampleCount(10, 1024, 2000)).toBe(2000);
+		// And never an unbounded path, however deep the zoom.
+		expect(waveformSampleCount(600, 1024, 24_000)).toBe(4000);
+	});
+});
 
 describe("ClipWaveform output gain", () => {
 	it("draws the source amplitude when the gain is unity", () => {

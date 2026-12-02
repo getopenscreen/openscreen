@@ -268,26 +268,29 @@ describe("CliRecordRunner", () => {
 	});
 
 	describe("the start outcome", () => {
-		const METADATA_FAILURE =
-			"The ScreenCast portal does not advertise METADATA cursor mode, so real cursor positions cannot be obtained on this session.";
+		const CURSOR_MODE_FAILURE =
+			"The ScreenCast portal offers neither an editable cursor nor a system cursor.";
 
-		it("fails a cursor-metadata start immediately, with the retry advice", async () => {
+		it("reports an unsupported portal without suggesting another unusable cursor mode", async () => {
 			recorder.startRecordingImmediately.mockResolvedValueOnce({
 				kind: "failed",
-				message: METADATA_FAILURE,
+				message: CURSOR_MODE_FAILURE,
 			});
 			render(<CliRecordRunner />);
 			await waitFor(() =>
 				expect(window.electronAPI.cliDone).toHaveBeenCalledWith(
 					expect.objectContaining({
 						success: false,
-						error: expect.stringContaining(`${METADATA_FAILURE} Retry with "cursor": "system"`),
+						error: expect.stringContaining(CURSOR_MODE_FAILURE),
 					}),
 				),
 			);
+			expect(vi.mocked(window.electronAPI.cliDone).mock.calls[0]?.[0].error).not.toContain(
+				"Retry with",
+			);
 		});
 
-		it("reports another failure without the cursor advice", async () => {
+		it("reports other capture failures without guessing a workaround", async () => {
 			recorder.startRecordingImmediately.mockResolvedValueOnce({
 				kind: "failed",
 				message: "Native Linux capture failed.",
@@ -297,7 +300,7 @@ describe("CliRecordRunner", () => {
 				expect(window.electronAPI.cliDone).toHaveBeenCalledWith(
 					expect.objectContaining({
 						success: false,
-						error: expect.not.stringContaining("Retry with"),
+						error: expect.stringContaining("Native Linux capture failed."),
 					}),
 				),
 			);

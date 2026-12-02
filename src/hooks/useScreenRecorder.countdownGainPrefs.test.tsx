@@ -178,4 +178,32 @@ describe("countdown startup lock and gain preference snapshots", () => {
 		expect(view.result.current.micGainDb).toBe(9);
 		expect(view.result.current.systemAudioGainDb).toBe(4);
 	});
+
+	it("applies the stashed pair as soon as the countdown is cancelled, before its tick ends", async () => {
+		const view = renderHook(() => useScreenRecorder());
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(0);
+		});
+
+		await act(async () => {
+			view.result.current.toggleRecording();
+		});
+		await act(async () => {
+			releaseCountdown();
+			await vi.advanceTimersByTimeAsync(0);
+		});
+
+		act(() => {
+			onChange?.(prefsWithGains(-12, -6));
+		});
+		expect(view.result.current.micGainDb).toBe(0);
+
+		// Cancel mid-tick: a press right after must not start on the stale 0/0.
+		act(() => {
+			view.result.current.toggleRecording();
+		});
+		expect(view.result.current.startingCountdown).toBe(false);
+		expect(view.result.current.micGainDb).toBe(-12);
+		expect(view.result.current.systemAudioGainDb).toBe(-6);
+	});
 });

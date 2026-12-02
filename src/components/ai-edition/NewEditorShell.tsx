@@ -54,6 +54,7 @@ import {
 	totalVirtualDuration,
 } from "@/lib/ai-edition/timeline/virtual-preview";
 import { firstTimelineBusyView } from "@/lib/ai-edition/transcription/status";
+import { type CommitVoiceTreatment, voicePlaybackPath } from "@/lib/ai-edition/voiceTreatment";
 import { matchesShortcut } from "@/lib/shortcuts";
 import { nativeBridgeClient } from "@/native";
 import type { AiEditionProjectSummary, AiEditionRecordingsDisposal } from "@/native/contracts";
@@ -366,6 +367,31 @@ export function NewEditorShell() {
 		fallbackDocument: document,
 		saveDocument,
 	});
+	const commitVoiceTreatment = useCallback<CommitVoiceTreatment>(
+		(projectId, expected, treatment) =>
+			enqueueTimelineWrite(async () => {
+				const { document, projectId: currentId } = useProjectStore.getState();
+				const asset = document?.assets.find((item) => item.id === expected.id);
+				if (
+					!document ||
+					!asset ||
+					currentId !== projectId ||
+					asset.originalPath !== expected.originalPath ||
+					asset.voiceTreatment?.path !== expected.voiceTreatment?.path
+				)
+					return false;
+				return saveDocument(
+					{
+						...document,
+						assets: document.assets.map((item) =>
+							item.id === asset.id ? { ...item, voiceTreatment: treatment } : item,
+						),
+					},
+					{ history: true },
+				);
+			}),
+		[enqueueTimelineWrite, saveDocument],
+	);
 
 	const promptUnsaved = useCallback(
 		(action: "close" | "new" | "open" | "record"): Promise<UnsavedChoice> => {
@@ -535,18 +561,20 @@ export function NewEditorShell() {
 		// path. A file the save has not written yet simply fails to load, and the player
 		// reports it the way it reports any unreadable source: the edit stands, the picture
 		// catches up on the next save.
-		return document.assets.map((asset) => ({
-			id: asset.id,
-			filePath: /^(https?|blob|data):/.test(asset.originalPath) ? undefined : asset.originalPath,
+		return document.assets.map((asset) => {
+			const path = voicePlaybackPath(asset);
+			const local = !/^(https?|blob|data):/.test(path);
 			// Real Electron assets are filesystem paths and go through toFileUrl.
 			// In the browser preview an asset can already point at an http(s)/
 			// blob/data URL served by Vite; toFileUrl would mangle those into a
 			// broken file:// URL, so pass web URLs through untouched.
-			src: /^(https?|blob|data):/.test(asset.originalPath)
-				? asset.originalPath
-				: toFileUrl(asset.originalPath),
-			label: asset.label,
-		}));
+			return {
+				id: asset.id,
+				filePath: local ? path : undefined,
+				src: local ? toFileUrl(path) : path,
+				label: asset.label,
+			};
+		});
 	}, [document]);
 
 	const handleLoadedMetadata = useCallback(
@@ -1854,6 +1882,7 @@ export function NewEditorShell() {
 								/>
 							</div>
 							<FloatingInspector
+								commitVoiceTreatment={commitVoiceTreatment}
 								facet={facet}
 								open={inspectorOpen}
 								tl={tl}

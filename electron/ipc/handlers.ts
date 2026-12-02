@@ -114,6 +114,7 @@ import {
 	isImagePath,
 	probeImageSize,
 } from "../media/stillClip";
+import { registerVoiceTreatment } from "../media/voiceTreatmentIpc";
 import { showOpenDialogOver, showSaveDialogOver } from "../messageBox";
 import {
 	isPortalCancelled,
@@ -545,6 +546,10 @@ function approveDocumentMedia(document: AxcutDocument, trustedDirs?: string[]): 
 	for (const asset of document.assets ?? []) {
 		const media = normalizeVideoSourcePath(asset.originalPath);
 		if (media && hasAllowedImportMediaExtension(media) && trusted(media)) approveFilePath(media);
+		const treated = normalizeVideoSourcePath(asset.voiceTreatment?.path);
+		if (treated && hasAllowedImportMediaExtension(treated) && trusted(treated)) {
+			approveFilePath(treated);
+		}
 		const camera = normalizeVideoSourcePath(asset.cameraTrack?.sourcePath);
 		if (camera && hasAllowedImportMediaExtension(camera) && trusted(camera)) {
 			approveFilePath(camera);
@@ -4955,6 +4960,12 @@ export function registerIpcHandlers(
 				error: String(error),
 			};
 		}
+	});
+
+	registerVoiceTreatment({
+		approveFilePath,
+		readableApprovedPath,
+		outputRoot: () => path.join(RECORDINGS_DIR, "voice-treatment"),
 	});
 
 	ipcMain.handle(

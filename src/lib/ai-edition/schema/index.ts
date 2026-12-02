@@ -25,6 +25,7 @@ import { clampToBound } from "../../projectDefaults";
 import { createId } from "../document/ids";
 import { materializeLayouts } from "../document/layout";
 import { anchorRegionsWithDerivedMs } from "../timeline/timelineMap";
+import { voiceTreatmentModes } from "../voiceTreatment";
 
 //   4. v5 — modifiers (zoom / annotation / speed / cameraFullscreen) become
 //      CLIP-ANCHORED fragments: `{clipId, sourceStartSec, sourceEndSec}` is the
@@ -183,6 +184,12 @@ export const assetSchema = z.object({
 	kind: z.enum(["video", "audio"]).default("video"),
 	label: z.string().min(1),
 	originalPath: z.string().min(1),
+	voiceTreatment: z
+		.object({
+			path: z.string().min(1),
+			mode: z.enum(voiceTreatmentModes),
+		})
+		.optional(),
 	proxyPath: z.string().optional(),
 	waveformPath: z.string().optional(),
 	durationSec: z.number().nonnegative().optional(),

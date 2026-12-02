@@ -33,6 +33,7 @@
 	],
 	"scripts": {
 		"dev": "vite",
+		"fetch:voice-treatment": "node scripts/fetch-voice-treatment.mjs",
 		"build": "tsc && vite build && npm run licenses:generate && electron-builder",
 		"lint": "biome check .",
 		"lint:fix": "biome check --write .",
@@ -101,6 +102,7 @@
 		"fetch:onnxruntime": "node scripts/fetch-onnxruntime.mjs"
 	},
 	"dependencies": {
+		"@audio/neural-denoise": "0.8.3",
 		"@fix-webm-duration/fix": "^1.0.1",
 		"@langchain/anthropic": "^1.3.26",
 		"@langchain/core": "^1.1.44",

@@ -37,10 +37,10 @@ function doc() {
 		audioTracks: [{ id: "v", assetId: "b", kind: "voiceover", startMs: 0, endMs: 4000 }],
 	});
 }
-function show() {
+function show(onClose = vi.fn()) {
 	return render(
 		<I18nProvider>
-			<ImportSrtDialog onClose={vi.fn()} />
+			<ImportSrtDialog onClose={onClose} />
 		</I18nProvider>,
 	);
 }
@@ -107,8 +107,9 @@ it("recovers the dialog after a save deadline while reserving the asset until th
 		return { success: true, document };
 	});
 	vi.useFakeTimers();
+	const onClose = vi.fn();
 	try {
-		show();
+		show(onClose);
 		fireEvent.change(screen.getByLabelText("Target media"), { target: { value: "a" } });
 		file();
 		await act(async () => {
@@ -127,7 +128,8 @@ it("recovers the dialog after a save deadline while reserving the asset until th
 			finish();
 		});
 		expect(transcriptImportPending("p", "a")).toBe(false);
-		expect(screen.getByRole("button", { name: "Import" })).toBeEnabled();
+		// The late save landed: the dialog reports it by closing, not by staying on "still saving".
+		expect(onClose).toHaveBeenCalledTimes(1);
 		expect(useProjectStore.getState().document?.transcripts[0].assetId).toBe("a");
 		expect(past).toHaveLength(1);
 	} finally {

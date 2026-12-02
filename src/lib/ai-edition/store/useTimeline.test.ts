@@ -274,6 +274,49 @@ describe("useTimeline.insertClipAt background duration probe", () => {
 			.document?.timeline.clips.find((c) => c.assetId === "asset_2");
 		expect(inserted).toMatchObject({ sourceEndSec: 5, timelineEndSec: 15 });
 	});
+
+	it("applies the correction again when an undo drops its save", async () => {
+		let landProbe!: (durationSec: number) => void;
+		probeVideoDurationMock.mockReturnValue(
+			new Promise<number>((resolve) => {
+				landProbe = resolve;
+			}),
+		);
+		const { result } = renderTimeline();
+		await act(async () => {
+			await result.current.insertClipAt("asset_2", 1);
+		});
+		await act(async () => {
+			const doc = useProjectStore.getState().document!;
+			await useProjectStore
+				.getState()
+				.saveDocument({ ...doc, project: { ...doc.project, title: "renamed" } }, { history: true });
+		});
+		// The correction's save is held on the bridge; an undo lands while it is out.
+		let releaseSave!: () => void;
+		bridgeMocks.save.mockImplementationOnce(
+			(document: AxcutDocument) =>
+				new Promise((resolve) => {
+					releaseSave = () => resolve({ success: true, document });
+				}),
+		);
+		await act(async () => {
+			landProbe(5);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		act(() => {
+			expect(undo()).toBe(true);
+		});
+		await act(async () => {
+			releaseSave();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		await waitFor(() =>
+			expect(
+				useProjectStore.getState().document?.timeline.clips.find((c) => c.assetId === "asset_2"),
+			).toMatchObject({ sourceEndSec: 5, timelineEndSec: 15 }),
+		);
+	});
 });
 
 describe("useTimeline background probes during transcript imports", () => {

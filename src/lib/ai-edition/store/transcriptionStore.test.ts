@@ -110,6 +110,7 @@ function loadDocument(document: AxcutDocument) {
 describe("useTranscriptionStore", () => {
 	beforeEach(() => {
 		useTranscriptionStore.getState().reset();
+		useTranscriptionStore.setState({ autoTranscribe: true });
 		useProjectStore.getState().clear();
 		bridgeMocks.save.mockReset();
 		// The bridge echoes back whatever it was handed, like a successful save.
@@ -129,6 +130,7 @@ describe("useTranscriptionStore", () => {
 		vi.clearAllMocks();
 		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the preload bridge
 		delete (window as any).electronAPI;
+		localStorage.clear();
 	});
 
 	it("transcribes every asset that has no transcript, one at a time", async () => {
@@ -805,5 +807,16 @@ describe("useTranscriptionStore", () => {
 		await whenTranscriptionIdle();
 		expect(transcribeMocks.transcribeAsset).not.toHaveBeenCalled();
 		expect(useTranscriptionStore.getState().jobs.a).toBeUndefined();
+	});
+
+	it("keeps a run whose transcript save was refused as a failed job, without a success toast", async () => {
+		loadDocument(makeDoc(["a"]));
+		delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+		transcribeMocks.transcribeAsset.mockResolvedValue(transcriptFor("a"));
+		bridgeMocks.save.mockResolvedValueOnce({ success: false, error: "disk full" });
+		await useTranscriptionStore.getState().request("a");
+		expect(useTranscriptionStore.getState().jobs.a?.status).toBe("failed");
+		expect(useProjectStore.getState().document?.transcripts).toHaveLength(0);
+		expect(toastMocks.success).not.toHaveBeenCalled();
 	});
 });

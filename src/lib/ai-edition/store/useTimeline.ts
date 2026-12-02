@@ -1515,73 +1515,80 @@ export function useTimeline() {
 			// taken while transcription is still saving would erase the transcript. An undo
 			// meanwhile does not void the result: the placeholder guard below still applies,
 			// and a clip the undo removed is simply not found.
-			await writeWhenDocumentQuiet(originatingProjectId, async () => {
-				const state = useProjectStore.getState();
-				const doc = state.document;
-				if (
-					!doc ||
-					state.projectId !== originatingProjectId ||
-					currentSessionEpoch() !== originatingSession
-				)
-					return;
-				const asset = doc.assets.find((a) => a.id === assetId);
-				const needsDims = probedDims != null && !asset?.video;
-				if (probedDuration == null && !needsDims) return;
+			// An undo or redo while the save is out drops it (`saveDocument` resolves false):
+			// apply the correction again, with every check below re-run on the new document.
+			// A save that fails for another reason (the disk) is not retried.
+			for (let attempt = 0; attempt < 3; attempt++) {
+				const epoch = currentWriteEpoch();
+				const saved = await writeWhenDocumentQuiet(originatingProjectId, async () => {
+					const state = useProjectStore.getState();
+					const doc = state.document;
+					if (
+						!doc ||
+						state.projectId !== originatingProjectId ||
+						currentSessionEpoch() !== originatingSession
+					)
+						return;
+					const asset = doc.assets.find((a) => a.id === assetId);
+					const needsDims = probedDims != null && !asset?.video;
+					if (probedDuration == null && !needsDims) return;
 
-				// Guard: only correct clips still sitting at the 0..60s placeholder.
-				// If the user has since trimmed the clip or moved on, leave it alone.
-				const clip = doc.timeline.clips.find((c) => c.id === clipId);
-				const stillPlaceholder =
-					clip != null &&
-					clip.sourceStartSec === 0 &&
-					Math.abs((clip.sourceEndSec ?? 0) - PLACEHOLDER_DURATION_SEC) < 0.01;
-				const correctDuration = probedDuration != null && stillPlaceholder;
-				if (!correctDuration && !needsDims) return;
+					// Guard: only correct clips still sitting at the 0..60s placeholder.
+					// If the user has since trimmed the clip or moved on, leave it alone.
+					const clip = doc.timeline.clips.find((c) => c.id === clipId);
+					const stillPlaceholder =
+						clip != null &&
+						clip.sourceStartSec === 0 &&
+						Math.abs((clip.sourceEndSec ?? 0) - PLACEHOLDER_DURATION_SEC) < 0.01;
+					const correctDuration = probedDuration != null && stillPlaceholder;
+					if (!correctDuration && !needsDims) return;
 
-				// Only correct the probed clip's own length here — do NOT hand-shift
-				// every sibling by the delta, since that has no notion of which clips
-				// sit before vs. after this one in timeline order (it used to shift
-				// earlier clips too, corrupting their positions). resequenceClips lays
-				// everything back-to-back from t=0 using each clip's own (now correct)
-				// length, so it's the correct + already-shared way to renormalize.
-				const oldClips = doc.timeline.clips;
-				const nextClips = correctDuration
-					? resequenceClips(
-							oldClips.map((c) =>
-								c.id === clipId
-									? {
-											...c,
-											sourceEndSec: probedDuration as number,
-											timelineEndSec: c.timelineStartSec + (probedDuration as number),
-										}
-									: c,
-							),
-						)
-					: oldClips;
-				const nextAssets = doc.assets.map((a) => {
-					if (a.id !== assetId) return a;
-					return {
-						...a,
-						...(correctDuration ? { durationSec: probedDuration as number } : {}),
-						...(needsDims
-							? { video: { codec: "unknown", fps: 0, ...a.video, ...probedDims } }
-							: {}),
-					};
+					// Only correct the probed clip's own length here — do NOT hand-shift
+					// every sibling by the delta, since that has no notion of which clips
+					// sit before vs. after this one in timeline order (it used to shift
+					// earlier clips too, corrupting their positions). resequenceClips lays
+					// everything back-to-back from t=0 using each clip's own (now correct)
+					// length, so it's the correct + already-shared way to renormalize.
+					const oldClips = doc.timeline.clips;
+					const nextClips = correctDuration
+						? resequenceClips(
+								oldClips.map((c) =>
+									c.id === clipId
+										? {
+												...c,
+												sourceEndSec: probedDuration as number,
+												timelineEndSec: c.timelineStartSec + (probedDuration as number),
+											}
+										: c,
+								),
+							)
+						: oldClips;
+					const nextAssets = doc.assets.map((a) => {
+						if (a.id !== assetId) return a;
+						return {
+							...a,
+							...(correctDuration ? { durationSec: probedDuration as number } : {}),
+							...(needsDims
+								? { video: { codec: "unknown", fps: 0, ...a.video, ...probedDims } }
+								: {}),
+						};
+					});
+					// `history: false`. Nothing about this write is a user action: an asset without
+					// known duration lands at the 60s placeholder and fires this probe. Recording it put a placeholder-length clip
+					// on the undo stack a beat after the drop, so the first Ctrl+Z snapped the clip
+					// back to 60s instead of removing it — and a probe resolving after the user
+					// had already undone wiped `future`, destroying redo from a background write.
+					return state.saveDocument(
+						{
+							...doc,
+							assets: nextAssets,
+							timeline: { ...doc.timeline, clips: nextClips },
+						},
+						{ history: false },
+					);
 				});
-				// `history: false`. Nothing about this write is a user action: an asset without
-				// known duration lands at the 60s placeholder and fires this probe. Recording it put a placeholder-length clip
-				// on the undo stack a beat after the drop, so the first Ctrl+Z snapped the clip
-				// back to 60s instead of removing it — and a probe resolving after the user
-				// had already undone wiped `future`, destroying redo from a background write.
-				await state.saveDocument(
-					{
-						...doc,
-						assets: nextAssets,
-						timeline: { ...doc.timeline, clips: nextClips },
-					},
-					{ history: false },
-				);
-			});
+				if (saved !== false || currentWriteEpoch() === epoch) break;
+			}
 		},
 		[],
 	);

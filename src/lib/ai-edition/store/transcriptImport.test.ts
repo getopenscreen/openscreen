@@ -8,6 +8,7 @@ import {
 	waitForTranscriptImport,
 	writeWhenDocumentQuiet,
 } from "./transcriptImport";
+import { clearHistory } from "./undoStack";
 
 // The real save tracker, over a bridge whose saves each test settles by hand.
 const disk = vi.hoisted(() => ({ pending: new Map<string, () => void>() }));
@@ -149,11 +150,14 @@ it("drops a waiting write when its project is closed", async () => {
 	const own = startSave("p");
 	const write = vi.fn(async () => "written");
 	const held = writeWhenDocumentQuiet("p", write);
+	// Closing a project moves the write epoch, so P's late save does not reinstall P.
+	clearHistory();
 	open("q");
 	own.settle();
 	await own.saved;
 	await expect(held).resolves.toBeUndefined();
 	expect(write).not.toHaveBeenCalled();
+	expect(useProjectStore.getState().document?.project.id).toBe("q");
 });
 
 it("releases an aborted write waiting on a save without counting the save as done", async () => {

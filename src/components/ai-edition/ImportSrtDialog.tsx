@@ -30,9 +30,12 @@ function importTargets(document: AxcutDocument | null): AxcutAsset[] {
 			.filter((track) => track.kind === "voiceover")
 			.map((track) => track.assetId),
 	);
+	// Cues are checked against the media's duration, so a media without one cannot take any.
 	return document.assets.filter(
 		(asset) =>
-			!isGeneratedAssetId(asset.id) && (asset.kind === "video" || voiceovers.has(asset.id)),
+			!isGeneratedAssetId(asset.id) &&
+			(asset.durationSec ?? 0) > 0 &&
+			(asset.kind === "video" || voiceovers.has(asset.id)),
 	);
 }
 
@@ -77,7 +80,8 @@ export function ImportSrtDialog({ onClose }: { onClose: () => void }) {
 			current.project.id === initialProject.current &&
 			importTargets(current).some((asset) => asset.id === p.asset.id) &&
 			JSON.stringify(current.assets.find((a) => a.id === p.asset.id)) === JSON.stringify(p.asset) &&
-			findAssetTranscript(current, p.asset.id) === p.previous &&
+			// By content: a save that settles meanwhile installs a parsed copy of the same transcript.
+			JSON.stringify(findAssetTranscript(current, p.asset.id)) === JSON.stringify(p.previous) &&
 			!busy(p.asset.id)
 		);
 	};
@@ -91,7 +95,8 @@ export function ImportSrtDialog({ onClose }: { onClose: () => void }) {
 		setWorking(true);
 		try {
 			const operation = runTranscriptImport(p.projectId, p.asset.id, async () => {
-				if ((await waitForDocumentSaves()) !== "idle") return false;
+				const wait = await waitForDocumentSaves(undefined, { projectId: p.projectId });
+				if (wait !== "idle") return false;
 				if (token !== generation.current) return "cancelled" as const;
 				if (!valid(p)) {
 					setPending(null);
@@ -106,13 +111,26 @@ export function ImportSrtDialog({ onClose }: { onClose: () => void }) {
 			// A deadline releases the dialog, not the reservation: a late disk write
 			// must still settle before transcription or a probe reads its document.
 			setSaving(true);
-			const settled = () => setSaving(false);
-			void operation.then(settled, settled);
+			let late = false;
+			const report = (saved: Awaited<typeof operation> | "timeout" | "failed") => {
+				if (token !== generation.current) return;
+				if (saved === true) close();
+				else if (saved === false || saved === "failed") setError(ts("transcript.srt.saveFailed"));
+				else if (saved === "timeout") setError(ts("transcript.srt.savePending"));
+			};
+			const settled = (saved: Awaited<typeof operation> | "failed") => {
+				setSaving(false);
+				// The queue skipped this asset while it was reserved: let it pick the asset up
+				// again if no transcript landed.
+				const current = useProjectStore.getState().document;
+				if (current?.project.id === p.projectId) useTranscriptionStore.getState().sync(current);
+				// Past the deadline the dialog showed "still saving": give the real outcome now.
+				if (late) report(saved);
+			};
+			void operation.then(settled, () => settled("failed"));
 			const saved = await saveWithDeadline(operation);
-			if (token !== generation.current) return;
-			if (saved === true) close();
-			else if (saved === false) setError(ts("transcript.srt.saveFailed"));
-			else if (saved === "timeout") setError(ts("transcript.srt.savePending"));
+			late = saved === "timeout";
+			report(saved);
 		} catch {
 			setError(ts("transcript.srt.saveFailed"));
 		} finally {

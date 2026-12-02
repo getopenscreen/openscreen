@@ -211,7 +211,10 @@ export const useTranscriptionStore = create<TranscriptionState>((set, get) => ({
 		// Imports being saved count as transcripts: pick the missing ones once they land.
 		const importProject = useProjectStore.getState().document?.project.id;
 		if (importProject && projectTranscriptImportPending(importProject)) {
+			// A reset while waiting (project closed, even if reopened since) voids this request.
+			const generation = resetGeneration;
 			await waitForProjectTranscriptImports(importProject);
+			if (generation !== resetGeneration) return;
 			if (useProjectStore.getState().document?.project.id !== importProject) return;
 		}
 		const document = useProjectStore.getState().document;
@@ -244,7 +247,9 @@ export const useTranscriptionStore = create<TranscriptionState>((set, get) => ({
 			importProject &&
 			transcriptImportPending(importProject, assetId)
 		) {
+			const generation = resetGeneration;
 			await waitForTranscriptImport(importProject, assetId);
+			if (generation !== resetGeneration) return;
 			if (useProjectStore.getState().document?.project.id !== importProject) return;
 		}
 		const document = useProjectStore.getState().document;
@@ -519,11 +524,27 @@ async function runJob(assetId: string, job: TranscriptionJob): Promise<void> {
 				// `history: false`: a transcript landing from a background job is not an edit
 				// the user made, and making it the target of the next Ctrl+Z would both surprise
 				// them and throw the transcript away.
-				await useProjectStore.getState().saveDocument(landed.document, { history: false });
-				return "saved" as const;
+				const saved = await useProjectStore
+					.getState()
+					.saveDocument(landed.document, { history: false });
+				return saved ? ("saved" as const) : ("unsaved" as const);
 			},
 			controller.signal,
 		);
+		if (written === "unsaved") {
+			// Not an engine failure: the run is kept as a failed job the user can retry, and the
+			// rest of the queue carries on. `saveDocument` has reported a disk error itself.
+			if (isCurrentRun(assetId, runId)) {
+				patchJob(assetId, runId, {
+					status: "failed",
+					phase: undefined,
+					progress: undefined,
+					failure: { kind: "error", message: "The transcript could not be saved." },
+				});
+				flushSettleWaiters(assetId);
+			}
+			return;
+		}
 		if (written !== "saved") {
 			// Superseded or aborted: the newer run or the abort owns the job. A save that
 			// outlives its deadline does not land here: the write keeps waiting for it.

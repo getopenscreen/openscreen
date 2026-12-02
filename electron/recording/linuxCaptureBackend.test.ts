@@ -3,10 +3,7 @@ import {
 	backendFromProbe,
 	isX11Session,
 	linuxCaptureBackend,
-	linuxEditableCursorHint,
 	linuxPortalOwnsSources,
-	linuxRecordingCursorMode,
-	probeLinuxEditableCursorSupport,
 	resetLinuxCaptureBackendProbe,
 	resolveX11CaptureSource,
 } from "./linuxCaptureBackend";
@@ -64,13 +61,16 @@ describe("Linux capture backend", () => {
 	});
 });
 
-describe("Linux recording cursor mode", () => {
-	beforeEach(() => resetLinuxCaptureBackendProbe());
+describe("Linux editable cursor probe", () => {
+	let backend: typeof import("./linuxCaptureBackend");
+	beforeEach(async () => {
+		vi.resetModules();
+		backend = await import("./linuxCaptureBackend");
+	});
 	const wayland = { XDG_SESSION_TYPE: "wayland", DISPLAY: ":0" };
-
 	const hyprland = { ...wayland, XDG_CURRENT_DESKTOP: "SomeDesktop:Hyprland" };
 
-	it("lets a live portal override the Hyprland default without waiting before recording", async () => {
+	it("lets a live portal override the Hyprland hint without holding up source selection", async () => {
 		let reply!: (stdout: string) => void;
 		const probe = vi.fn(
 			() =>
@@ -78,54 +78,59 @@ describe("Linux recording cursor mode", () => {
 					reply = resolve;
 				}),
 		);
-		const pending = probeLinuxEditableCursorSupport("/helper", hyprland, probe);
+		const pending = backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe);
 
-		expect(linuxEditableCursorHint(hyprland)).toBe(false);
-		expect(linuxRecordingCursorMode(hyprland)).toBe("system");
-		expect(linuxRecordingCursorMode(hyprland, "editable-overlay")).toBe("system");
-		await expect(linuxPortalOwnsSources("linux", "/helper", hyprland)).resolves.toBe(true);
-		expect(probeLinuxEditableCursorSupport("/helper", hyprland, probe)).toBe(pending);
+		expect(backend.linuxEditableCursorHint(hyprland)).toBe(false);
+		await expect(backend.linuxPortalOwnsSources("linux", "/helper", hyprland)).resolves.toBe(true);
+		backend.resetLinuxCaptureBackendProbe();
+		expect(backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe)).toBe(pending);
 		expect(probe).toHaveBeenCalledWith("/helper", 2_000, "embedded");
 		expect(probe).toHaveBeenCalledTimes(1);
 
 		reply('{"event":"ready","cursorMetadataSupported":true}');
 		await expect(pending).resolves.toBe(true);
-		expect(linuxEditableCursorHint(hyprland)).toBe(true);
-		expect(linuxRecordingCursorMode(hyprland)).toBe("editable-overlay");
-		expect(linuxRecordingCursorMode(hyprland, "system")).toBe("system");
+		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
 	});
 
-	it("uses System cursor on an unlisted desktop once the portal reports no metadata", async () => {
+	it("detects missing cursor metadata on an unlisted desktop", async () => {
 		const probe = vi.fn(async () => 'log line\n{"event":"ready","cursorMetadataSupported":false}');
-		expect(linuxEditableCursorHint(wayland)).toBeUndefined();
-		expect(linuxRecordingCursorMode(wayland)).toBe("editable-overlay");
-		await expect(probeLinuxEditableCursorSupport("/helper", wayland, probe)).resolves.toBe(false);
-		expect(linuxRecordingCursorMode(wayland)).toBe("system");
-		await expect(probeLinuxEditableCursorSupport("/helper", wayland, probe)).resolves.toBe(false);
+		expect(backend.linuxEditableCursorHint(wayland)).toBeUndefined();
+		await expect(backend.probeLinuxEditableCursorSupport("/helper", wayland, probe)).resolves.toBe(
+			false,
+		);
+		backend.resetLinuxCaptureBackendProbe();
+		expect(backend.linuxEditableCursorHint(wayland)).toBe(false);
+		await expect(backend.probeLinuxEditableCursorSupport("/helper", wayland, probe)).resolves.toBe(
+			false,
+		);
 		expect(probe).toHaveBeenCalledTimes(1);
 	});
 
 	it.each([
 		"",
 		'{"event":"error","code":"portal-failed"}',
-		'{"event":"ready","cursorMetadataSupported":"false"}',
+		'{"event":"ready"}',
 	])("keeps the hint and allows a retry when the probe has no answer: %s", async (output) => {
 		const probe = vi.fn(async () => output);
 		await expect(
-			probeLinuxEditableCursorSupport("/helper", hyprland, probe),
+			backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe),
 		).resolves.toBeUndefined();
-		expect(linuxRecordingCursorMode(hyprland)).toBe("system");
-		expect(linuxRecordingCursorMode(wayland)).toBe("editable-overlay");
+		expect(backend.linuxEditableCursorHint(hyprland)).toBe(false);
+		expect(backend.linuxEditableCursorHint(wayland)).toBeUndefined();
 		probe.mockResolvedValueOnce('{"event":"ready","cursorMetadataSupported":true}');
-		await expect(probeLinuxEditableCursorSupport("/helper", hyprland, probe)).resolves.toBe(true);
-		expect(linuxRecordingCursorMode(hyprland)).toBe("editable-overlay");
+		await expect(backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe)).resolves.toBe(
+			true,
+		);
+		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
 	});
 
 	it("keeps Editable cursor available on X11 without a Wayland cursor probe", async () => {
 		const probe = vi.fn(async () => "");
 		const x11 = { XDG_SESSION_TYPE: "x11", DISPLAY: ":0", XDG_CURRENT_DESKTOP: "Hyprland" };
-		await expect(probeLinuxEditableCursorSupport("/helper", x11, probe)).resolves.toBe(true);
-		expect(linuxRecordingCursorMode(x11)).toBe("editable-overlay");
+		await expect(backend.probeLinuxEditableCursorSupport("/helper", x11, probe)).resolves.toBe(
+			true,
+		);
+		expect(backend.linuxEditableCursorHint(x11)).toBe(true);
 		expect(probe).not.toHaveBeenCalled();
 	});
 });

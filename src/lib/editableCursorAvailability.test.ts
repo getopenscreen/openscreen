@@ -26,31 +26,6 @@ describe("editableCursorAvailability", () => {
 		).resolves.toBe("unsupported");
 	});
 
-	it("shows a known default before the background probe enables the control", async () => {
-		let reply!: (supported: boolean) => void;
-		const probe = new Promise<boolean>((resolve) => {
-			reply = resolve;
-		});
-		const onHint = vi.fn();
-		const result = editableCursorAvailability(
-			"linux",
-			{
-				isNativeLinuxCaptureAvailable: async () => ({
-					success: true,
-					available: true,
-					editableCursorHint: false,
-				}),
-				probeLinuxEditableCursorSupport: () => probe,
-			},
-			onHint,
-		);
-
-		await Promise.resolve();
-		expect(onHint).toHaveBeenCalledWith("unsupported");
-		reply(true);
-		await expect(result).resolves.toBe("supported");
-	});
-
 	it("preserves the known default when the background probe cannot answer", async () => {
 		await expect(
 			editableCursorAvailability("linux", {

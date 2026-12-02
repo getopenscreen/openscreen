@@ -143,6 +143,7 @@ import { getMacPermissions, showPermissionsWindow } from "../permissions";
 import { scoreDeviceNameMatch } from "../recording/deviceNameMatching";
 import { recordingStorageProblem } from "../recording/diskSpaceCheck";
 import {
+	createLinuxCursorSupportPublisher,
 	linuxCaptureBackend,
 	linuxEditableCursorHint,
 	linuxPortalOwnsSources,
@@ -2779,16 +2780,14 @@ export function registerIpcHandlers(
 		return helperPath ? probeLinuxEditableCursorSupport(helperPath, process.env) : undefined;
 	});
 
-	const publishLinuxCursorSupport = (session: LinuxNativeCaptureSession) => {
-		const supported = session.cursorMetadataSupported;
-		if (supported === undefined) return;
+	const beginLinuxCursorSupportReport = createLinuxCursorSupportPublisher((supported) => {
 		updateLinuxEditableCursorSupport(supported);
 		for (const window of BrowserWindow.getAllWindows()) {
 			if (!window.isDestroyed()) {
 				window.webContents.send("linux-editable-cursor-support-changed", supported);
 			}
 		}
-	};
+	});
 
 	/**
 	 * Raises the compositor's picker and stops there, holding the grant.
@@ -2810,6 +2809,7 @@ export function registerIpcHandlers(
 			discardPreparedLinuxCapture("superseded by a new prepare");
 			const token = Symbol("prepare-native-linux-recording");
 			preparingLinuxCaptureToken = token;
+			const reportCursorSupport = beginLinuxCursorSupportReport();
 
 			try {
 				const helperPath = findLinuxCaptureHelperPath();
@@ -2854,7 +2854,11 @@ export function registerIpcHandlers(
 
 				cameraPreview.setCaptureAllowed(false);
 				await session.start();
-				publishLinuxCursorSupport(session);
+				if (preparingLinuxCaptureToken !== token) {
+					session.discard();
+					return { success: false, reason: "cancelled" };
+				}
+				reportCursorSupport(session.cursorMetadataSupported);
 				// The picker is up now. No timeout: a human is reading a dialog.
 				await session.waitUntilSourceSelected();
 
@@ -2917,6 +2921,7 @@ export function registerIpcHandlers(
 				if (!findLinuxCaptureHelperPath()) {
 					return { success: false, error: "Native Linux capture helper is not available." };
 				}
+				const reportCursorSupport = beginLinuxCursorSupportReport();
 
 				const recordingId =
 					typeof request?.recordingId === "number" && Number.isFinite(request.recordingId)
@@ -2970,7 +2975,7 @@ export function registerIpcHandlers(
 				if (!prepared) {
 					cameraPreview.setCaptureAllowed(false);
 					await session.start();
-					publishLinuxCursorSupport(session);
+					reportCursorSupport(session.cursorMetadataSupported);
 					// Blocks until the user answers the portal picker, which has no
 					// upper bound. On this path the countdown has already run.
 					await session.waitUntilSourceSelected();

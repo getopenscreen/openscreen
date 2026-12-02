@@ -92,6 +92,20 @@ describe("Linux editable cursor probe", () => {
 		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
 	});
 
+	it("ignores a superseded recording helper that reports after the newer one", () => {
+		const publish = vi.fn(backend.updateLinuxEditableCursorSupport);
+		const begin = backend.createLinuxCursorSupportPublisher(publish);
+		const olderReport = begin();
+		const currentReport = begin();
+
+		olderReport(false);
+		expect(publish).not.toHaveBeenCalled();
+		currentReport(true);
+		olderReport(false);
+		expect(publish).toHaveBeenCalledExactlyOnceWith(true);
+		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
+	});
+
 	it("keeps the recording helper's answer when an older background probe finishes", async () => {
 		let reply!: (stdout: string) => void;
 		const probe = () =>

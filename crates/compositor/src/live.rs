@@ -1973,7 +1973,8 @@ unsafe fn render_thread(
 
     while !shared.stop.load(Ordering::SeqCst) {
         // This thread lives as long as the view: drain what each frame autoreleases (#1693).
-        let _pool = crate::autorelease::FramePool::new();
+        // SAFETY: a local guard dropped at the end of this scope, so pools pop in LIFO order.
+        let _pool = unsafe { crate::autorelease::FramePool::new() };
         // Le transport vient de changer : le consommateur doit recevoir la frame courante
         // sans attendre qu'une autre soit composée (en pause, il n'y en aurait pas).
         if shared.republish.swap(false, Ordering::Relaxed) {

@@ -1,6 +1,7 @@
 import { rm } from "node:fs/promises";
 import { ipcMain } from "electron";
 import {
+	type VoiceTreatmentProgress,
 	type VoiceTreatmentRequest,
 	type VoiceTreatmentResult,
 	voiceTreatmentModes,
@@ -64,12 +65,26 @@ export function registerVoiceTreatment(options: Options) {
 					owners.delete(owner);
 				});
 			}
+			let lastPhase: VoiceTreatmentProgress["phase"] | undefined;
+			let lastUpdate = 0;
 			try {
 				await discard(owner);
 				const result = await processVoiceTreatment(
 					{ ...request, sourcePath },
 					options.outputRoot(),
 					abort.signal,
+					(phase, fraction) => {
+						const now = performance.now();
+						if (lastPhase === phase && now - lastUpdate < 100) return;
+						if (event.sender.isDestroyed() || abort.signal.aborted) return;
+						lastPhase = phase;
+						lastUpdate = now;
+						event.sender.send("voice-treatment-progress", {
+							id: request.id,
+							phase,
+							fraction,
+						} satisfies VoiceTreatmentProgress);
+					},
 				);
 				if (abort.signal.aborted) {
 					await rm(result.directory, { recursive: true, force: true });

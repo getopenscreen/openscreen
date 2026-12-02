@@ -9,6 +9,7 @@ import { FRAME, rnnoise } from "@audio/neural-denoise";
 import { app } from "electron";
 import type {
 	VoiceTreatmentMode,
+	VoiceTreatmentProgress,
 	VoiceTreatmentRequest,
 } from "../../src/lib/ai-edition/voiceTreatment";
 import { DOWNLOAD_STALL_MS, ensureFile } from "../stt/modelManager";
@@ -88,7 +89,13 @@ async function command(file: string, args: string[], signal: AbortSignal) {
 	await run(file, args, { signal, windowsHide: true, maxBuffer: 1024 * 1024 });
 }
 
-async function denoiseFast(input: Buffer, signal: AbortSignal): Promise<Buffer> {
+type ReportProgress = (phase: VoiceTreatmentProgress["phase"], fraction?: number) => void;
+
+async function denoiseFast(
+	input: Buffer,
+	signal: AbortSignal,
+	report: ReportProgress,
+): Promise<Buffer> {
 	const require = createRequire(path.join(app.getAppPath(), "package.json"));
 	const weights = await readFile(require.resolve("@audio/neural-denoise/rnnoise.bin"));
 	const state = rnnoise(weights);
@@ -112,6 +119,7 @@ async function denoiseFast(input: Buffer, signal: AbortSignal): Promise<Buffer> 
 		}
 		// Yield between batches so the main process can handle cancellation.
 		if (offset % (frameBytes * 32) === 0) {
+			report("processing", Math.min(offset / input.length, 1));
 			await setImmediate();
 			signal.throwIfAborted();
 		}
@@ -125,11 +133,17 @@ async function denoiseNative(
 	source: string,
 	pcm: Buffer,
 	signal: AbortSignal,
+	report: ReportProgress,
 ) {
 	const engine = findEngine(mode);
 	const model = MODELS[mode];
 	const weights = path.join(app.getPath("userData"), "models", "voice-treatment", model.filename);
-	await ensureFile(weights, model.url, model.hash, { signal, stallMs: DOWNLOAD_STALL_MS });
+	await ensureFile(weights, model.url, model.hash, {
+		signal,
+		stallMs: DOWNLOAD_STALL_MS,
+		onProgress: () => report("downloading"),
+	});
+	report("processing", mode === "enhance" ? 0 : undefined);
 	const output = path.join(dir, "engine.wav");
 	if (mode === "quality") {
 		await command(
@@ -177,6 +191,7 @@ async function denoiseNative(
 			}
 		}
 		samples.copy(restored, start);
+		report("processing", end / pcm.length);
 		if (end === pcm.length) break;
 	}
 	return restored;
@@ -186,7 +201,9 @@ export async function processVoiceTreatment(
 	input: VoiceTreatmentRequest,
 	outputRoot: string,
 	signal: AbortSignal,
+	report: ReportProgress = () => undefined,
 ): Promise<{ path: string; originalPreviewPath?: string; directory: string }> {
+	report("preparing");
 	const ffmpeg = resolveFfmpeg();
 	if (!ffmpeg) throw new VoiceTreatmentError("unavailable");
 	const container = path.extname(input.sourcePath).toLowerCase();
@@ -236,9 +253,10 @@ export async function processVoiceTreatment(
 		const pcm = await readVoiceWav(source);
 		const output =
 			input.mode === "fast"
-				? await denoiseFast(pcm, signal)
-				: await denoiseNative(input.mode, dir, source, pcm, signal);
+				? await denoiseFast(pcm, signal, report)
+				: await denoiseNative(input.mode, dir, source, pcm, signal, report);
 		signal.throwIfAborted();
+		report("finishing");
 		if (input.preview) {
 			const [dry, wet] = matchVoicePreview(pcm, output);
 			await Promise.all([writeVoiceWav(source, dry), writeVoiceWav(treated, wet)]);

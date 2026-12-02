@@ -430,6 +430,11 @@ interface Window {
 		runVoiceTreatment: (
 			request: import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentRequest,
 		) => Promise<import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentResult>;
+		onVoiceTreatmentProgress: (
+			callback: (
+				progress: import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentProgress,
+			) => void,
+		) => () => void;
 		cancelVoiceTreatment: (id: string) => Promise<void>;
 		discardVoicePreview: () => Promise<void>;
 		preparePreviewAudioTrack: (filePath: string) => Promise<{

@@ -69,6 +69,7 @@ import {
 	isAutoFormatAvailable,
 	pickOutputDims,
 } from "@/lib/ai-edition/document/outputFormat";
+import { PLACEHOLDER_DURATION_SEC } from "@/lib/ai-edition/document/timeline";
 import type { InsertSide } from "@/lib/ai-edition/document/transcript";
 import {
 	type AxcutAsset,
@@ -3458,143 +3459,225 @@ function WebcamFraming({
 
 // ─── Audio ────────────────────────────────────────────────────────
 
+// Approximate CPU time per second of source audio in the Windows benchmark.
+const voiceTreatmentRate = { fast: 0.04, quality: 0.25, enhance: 1.3 };
+
+function ResetAudioButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
+	const t = useScopedT("settings");
+	return (
+		<button type="button" className={styles.secondaryBtn} disabled={disabled} onClick={onClick}>
+			{t("audio.reset")}
+		</button>
+	);
+}
+
 function VoiceTreatmentPanel({
 	asset,
 	commit,
+	resetAudio = false,
 }: {
 	asset: AxcutAsset;
 	commit: CommitVoiceTreatment;
+	resetAudio?: boolean;
 }) {
 	const t = useScopedT("settings");
+	const { locale } = useI18n();
 	const voice = useVoiceTreatment(asset, commit);
-	if (!voice.apiAvailable) return null;
+	const reset = resetAudio && (
+		<ResetAudioButton
+			disabled={Boolean(voice.working || voice.confirmation)}
+			onClick={() => void voice.restore(true)}
+		/>
+	);
+	if (!voice.apiAvailable) return reset || null;
 	const ready = Boolean(voice.modes?.includes(voice.mode));
 	const blocked = Boolean(voice.working || voice.confirmation);
 	const noiseOnly = voice.mode !== "enhance";
 	const hasNoiseOnly = voice.modes?.includes(voice.noiseMode) ?? false;
+	const canApply = ready && voice.mode !== voice.appliedMode;
+	const duration = asset.durationSec;
+	const estimateSec =
+		duration && duration !== PLACEHOLDER_DURATION_SEC
+			? Math.max(1, Math.round(duration * voiceTreatmentRate[voice.mode]))
+			: null;
+	const estimate =
+		estimateSec === null
+			? null
+			: new Intl.NumberFormat(locale, {
+					style: "unit",
+					unit: estimateSec < 60 ? "second" : "minute",
+					unitDisplay: "short",
+				}).format(estimateSec < 60 ? estimateSec : Math.round(estimateSec / 60));
+	const phase = voice.progress?.phase;
+	const phaseLabel =
+		voice.working === "save" || phase === "finishing"
+			? t("voiceTreatment.finishing")
+			: phase === "downloading"
+				? t("voiceTreatment.downloading")
+				: phase === "processing"
+					? t("voiceTreatment.processing")
+					: t("voiceTreatment.preparing");
+	const percent =
+		voice.working !== "save" && voice.progress?.fraction !== undefined
+			? Math.round(voice.progress.fraction * 100)
+			: undefined;
 	return (
-		<div
-			className={styles.voiceTreatment}
-			role="group"
-			aria-label={t("voiceTreatment.title")}
-			onKeyDown={(event) => {
-				// Let the focused button handle Space/Enter instead of the editor transport.
-				if (event.key === " " || event.key === "Enter") event.nativeEvent.stopPropagation();
-			}}
-		>
-			<div className={styles.paneRow}>
-				<span className={styles.label}>{t("voiceTreatment.title")}</span>
-				<Toggle
-					checked={voice.enabled}
-					disabled={blocked || (!ready && !voice.enabled)}
-					ariaLabel={t("voiceTreatment.title")}
-					tooltip={t("voiceTreatment.help")}
-					onChange={voice.toggle}
-				/>
-			</div>
-			{voice.confirmation && (
-				<div className={styles.voiceTreatmentOptions}>
-					<p className={styles.hint}>{t("voiceTreatment.voiceOnly")}</p>
-					<div className={styles.voiceTreatmentActions}>
-						<button type="button" className={styles.secondaryBtn} onClick={voice.confirm}>
-							{t("voiceTreatment.confirm")}
-						</button>
-						<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
-							{t("voiceTreatment.cancel")}
-						</button>
-					</div>
-				</div>
-			)}
-			{voice.working && (
-				<div className={styles.voiceTreatmentActions}>
-					<p role="status" className={styles.hint}>
-						{t("voiceTreatment.processing")}
-					</p>
-					{voice.working !== "save" && (
-						<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
-							{t("voiceTreatment.cancel")}
-						</button>
-					)}
-				</div>
-			)}
-			{(voice.error || voice.modes?.length === 0) && (
-				<p role="alert" className={styles.voiceTreatmentError}>
-					{voice.error ?? t("voiceTreatment.unavailable")}
-				</p>
-			)}
-			{voice.enabled && (
-				<div className={styles.voiceTreatmentOptions}>
-					<ChoiceRow
-						label={t("voiceTreatment.mode")}
-						options={[
-							{ value: "noise", label: t("voiceTreatment.noiseOnly"), disabled: !hasNoiseOnly },
-							{
-								value: "enhance",
-								label: t("voiceTreatment.noiseAndVoice"),
-								disabled: !voice.modes?.includes("enhance"),
-								title: t("voiceTreatment.enhanceHelp"),
-							},
-						]}
-						value={noiseOnly ? "noise" : "enhance"}
-						onChange={(next) => voice.selectMode(next === "noise" ? voice.noiseMode : "enhance")}
-						disabled={blocked}
+		<>
+			<div
+				className={styles.voiceTreatment}
+				role="group"
+				aria-label={t("voiceTreatment.title")}
+				onKeyDown={(event) => {
+					// Let the focused button handle Space/Enter instead of the editor transport.
+					if (event.key === " " || event.key === "Enter") event.nativeEvent.stopPropagation();
+				}}
+			>
+				<div className={styles.paneRow}>
+					<span className={styles.label}>{t("voiceTreatment.title")}</span>
+					<Toggle
+						checked={voice.enabled}
+						disabled={blocked || (!ready && !voice.enabled)}
+						ariaLabel={t("voiceTreatment.title")}
+						tooltip={t("voiceTreatment.help")}
+						onChange={voice.toggle}
 					/>
-					{noiseOnly && hasNoiseOnly && (
+				</div>
+				{voice.confirmation && (
+					<div className={styles.voiceTreatmentOptions}>
+						<p className={styles.hint}>{t("voiceTreatment.voiceOnly")}</p>
+						<div className={styles.voiceTreatmentActions}>
+							<button type="button" className={styles.secondaryBtn} onClick={voice.confirm}>
+								{t("voiceTreatment.confirm")}
+							</button>
+							<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
+								{t("voiceTreatment.cancel")}
+							</button>
+						</div>
+					</div>
+				)}
+				{(voice.error || voice.modes?.length === 0) && (
+					<p role="alert" className={styles.voiceTreatmentError}>
+						{voice.error ?? t("voiceTreatment.unavailable")}
+					</p>
+				)}
+				{voice.enabled && (
+					<div className={styles.voiceTreatmentOptions}>
 						<ChoiceRow
-							label={t("voiceTreatment.noiseMode")}
+							label={t("voiceTreatment.mode")}
 							options={[
+								{ value: "noise", label: t("voiceTreatment.noiseOnly"), disabled: !hasNoiseOnly },
 								{
-									value: "fast",
-									label: t("voiceTreatment.fast"),
-									disabled: !voice.modes?.includes("fast"),
-								},
-								{
-									value: "quality",
-									label: t("voiceTreatment.quality"),
-									disabled: !voice.modes?.includes("quality"),
-									title: t("voiceTreatment.recommended"),
+									value: "enhance",
+									label: t("voiceTreatment.noiseAndVoice"),
+									disabled: !voice.modes?.includes("enhance"),
+									title: t("voiceTreatment.enhanceHelp"),
 								},
 							]}
-							value={voice.mode === "fast" ? "fast" : "quality"}
-							onChange={voice.selectMode}
+							value={noiseOnly ? "noise" : "enhance"}
+							onChange={(next) => voice.selectMode(next === "noise" ? voice.noiseMode : "enhance")}
 							disabled={blocked}
 						/>
-					)}
-					<div className={styles.voiceTreatmentActions}>
-						<button
-							type="button"
-							className={styles.secondaryBtn}
-							disabled={blocked || !ready}
-							onClick={() => voice.request("preview")}
-						>
-							{t("voiceTreatment.preview")}
-						</button>
-					</div>
-					{voice.preview && (
-						<>
+						{noiseOnly && hasNoiseOnly && (
 							<ChoiceRow
-								label={t("voiceTreatment.preview")}
+								label={t("voiceTreatment.noiseMode")}
 								options={[
-									{ value: "original", label: t("voiceTreatment.original") },
-									{ value: "treated", label: t("voiceTreatment.treated") },
+									{
+										value: "fast",
+										label: t("voiceTreatment.fast"),
+										disabled: !voice.modes?.includes("fast"),
+									},
+									{
+										value: "quality",
+										label: t("voiceTreatment.quality"),
+										disabled: !voice.modes?.includes("quality"),
+										title: t("voiceTreatment.recommended"),
+									},
 								]}
-								value={voice.side}
-								onChange={voice.switchSide}
+								value={voice.mode === "fast" ? "fast" : "quality"}
+								onChange={voice.selectMode}
+								disabled={blocked}
 							/>
-							<audio
-								ref={voice.player}
-								className={styles.voiceTreatmentPlayer}
-								controls
-								src={toFileUrl(voice.preview[voice.side])}
-								aria-label={t("voiceTreatment.preview")}
-								onPlay={() => useProjectStore.getState().setPlaying(false)}
-								onLoadedMetadata={voice.restorePosition}
-							/>
-						</>
-					)}
-				</div>
-			)}
-		</div>
+						)}
+						{canApply && !voice.working && estimate && (
+							<p className={styles.voiceTreatmentEstimate}>
+								{t("voiceTreatment.estimate", { duration: estimate })}
+							</p>
+						)}
+						<div className={styles.voiceTreatmentActions}>
+							<button
+								type="button"
+								className={styles.secondaryBtn}
+								disabled={blocked || !ready}
+								onClick={() => voice.request("preview")}
+							>
+								{t("voiceTreatment.preview")}
+							</button>
+							<Tooltip content={t("voiceTreatment.estimateHelp")}>
+								<button
+									type="button"
+									className={styles.secondaryBtn}
+									disabled={blocked || !canApply}
+									onClick={() => voice.request("apply")}
+								>
+									{voice.mode === voice.appliedMode
+										? t("voiceTreatment.applied")
+										: t("voiceTreatment.apply")}
+								</button>
+							</Tooltip>
+						</div>
+						{voice.preview && (
+							<>
+								<ChoiceRow
+									label={t("voiceTreatment.preview")}
+									options={[
+										{ value: "original", label: t("voiceTreatment.original") },
+										{ value: "treated", label: t("voiceTreatment.treated") },
+									]}
+									value={voice.side}
+									onChange={voice.switchSide}
+								/>
+								<audio
+									ref={voice.player}
+									className={styles.voiceTreatmentPlayer}
+									controls
+									src={toFileUrl(voice.preview[voice.side])}
+									aria-label={t("voiceTreatment.preview")}
+									onPlay={() => useProjectStore.getState().setPlaying(false)}
+									onLoadedMetadata={voice.restorePosition}
+								/>
+							</>
+						)}
+					</div>
+				)}
+				{voice.working && (
+					<div className={styles.voiceTreatmentOptions}>
+						<div className={styles.voiceTreatmentStatus}>
+							<p role="status" className={styles.hint}>
+								{phaseLabel}
+							</p>
+							{percent !== undefined && <span aria-hidden="true">{percent}%</span>}
+						</div>
+						<div
+							className={styles.voiceTreatmentProgress}
+							role="progressbar"
+							aria-label={phaseLabel}
+							aria-valuenow={percent}
+							data-indeterminate={percent === undefined || undefined}
+						>
+							<div style={percent === undefined ? undefined : { width: percent + "%" }} />
+						</div>
+						{voice.working !== "save" && (
+							<div className={styles.voiceTreatmentActions}>
+								<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
+									{t("voiceTreatment.cancel")}
+								</button>
+							</div>
+						)}
+					</div>
+				)}
+			</div>
+			{reset}
+		</>
 	);
 }
 
@@ -3641,16 +3724,18 @@ export function AudioPane({
 					onChange={(v) => void set({ recordingMuted: v })}
 				/>
 			</div>
-			<button
-				type="button"
-				className={styles.secondaryBtn}
-				disabled={!hasDocument}
-				onClick={() => void set({ audioGainDb: 0, recordingMuted: false })}
-			>
-				{ts("audio.reset")}
-			</button>
-			{source && commitVoiceTreatment && (
-				<VoiceTreatmentPanel key={source.id} asset={source} commit={commitVoiceTreatment} />
+			{source && commitVoiceTreatment ? (
+				<VoiceTreatmentPanel
+					key={source.id}
+					asset={source}
+					commit={commitVoiceTreatment}
+					resetAudio
+				/>
+			) : (
+				<ResetAudioButton
+					disabled={!hasDocument}
+					onClick={() => void set({ audioGainDb: 0, recordingMuted: false })}
+				/>
 			)}
 		</Pane>
 	);

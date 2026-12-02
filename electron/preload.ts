@@ -456,6 +456,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	runVoiceTreatment: (
 		request: import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentRequest,
 	) => ipcRenderer.invoke("run-voice-treatment", request),
+	onVoiceTreatmentProgress: (
+		callback: (
+			progress: import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentProgress,
+		) => void,
+	) => {
+		const handler = (_event: unknown, progress: Parameters<typeof callback>[0]) =>
+			callback(progress);
+		ipcRenderer.on("voice-treatment-progress", handler);
+		return () => ipcRenderer.off("voice-treatment-progress", handler);
+	},
 	cancelVoiceTreatment: (id: string) => ipcRenderer.invoke("cancel-voice-treatment", id),
 	discardVoicePreview: () => ipcRenderer.invoke("discard-voice-preview"),
 	/** Loudness-normalisation gain the export applies to a voice file. See the handler. */

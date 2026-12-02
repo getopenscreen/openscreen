@@ -217,8 +217,7 @@ vi.mock("@/contexts/I18nContext", () => ({
 				"Editable cursor: recorded separately, so you can restyle it and auto-zoom in the editor",
 			"cursor.systemTip":
 				"System cursor: your real cursor, recorded in the video. No restyling, no auto-zoom.",
-			"cursor.unsupportedTip":
-				"Editable cursor isn’t supported on your system. The system cursor will be recorded in the video.",
+			"cursor.unsupportedTip": "Editable cursor isn’t supported on your system.",
 			"tooltips.openStudio": "Open Studio: the editor for your recordings",
 			"tooltips.hideHUD": "Hide HUD",
 			"tooltips.closeApp": "Close App",
@@ -785,10 +784,7 @@ describe("LaunchWindow record button", () => {
 		const cursor = await screen.findByTestId("launch-cursor-mode-button");
 		expect(cursor).toHaveAttribute("aria-pressed", "false");
 		expect(cursor).toHaveAttribute("aria-disabled", "true");
-		expect(cursor).toHaveAttribute(
-			"title",
-			"Editable cursor isn’t supported on your system. The system cursor will be recorded in the video.",
-		);
+		expect(cursor).toHaveAttribute("title", "Editable cursor isn’t supported on your system.");
 		fireEvent.click(cursor);
 		expect(recorderState.value.setCursorCaptureMode).not.toHaveBeenCalled();
 		expect(window.electronAPI.setRecordingPrefs).not.toHaveBeenCalled();

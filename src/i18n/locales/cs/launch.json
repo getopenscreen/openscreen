@@ -63,7 +63,7 @@
 		"name": "Upravitelný kurzor",
 		"editableTip": "Upravitelný kurzor: nahrává se zvlášť, takže v editoru můžete změnit jeho styl a použít automatické přiblížení",
 		"systemTip": "Systémový kurzor: váš skutečný kurzor, zaznamenaný ve videu. Bez změny stylu a bez automatického přiblížení.",
-		"unsupportedTip": "Upravitelný kurzor není ve vašem systému podporován. V záznamu bude vidět systémový kurzor."
+		"unsupportedTip": "Upravitelný kurzor není ve vašem systému podporován."
 	},
 	"sourceSelector": {
 		"loading": "Načítání zdrojů...",

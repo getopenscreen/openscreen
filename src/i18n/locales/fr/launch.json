@@ -63,7 +63,7 @@
 		"name": "Curseur éditable",
 		"editableTip": "Curseur éditable : enregistré séparément, pour changer son style et utiliser le zoom automatique dans l'éditeur",
 		"systemTip": "Curseur système : votre vrai curseur, enregistré dans la vidéo. Sans changement de style ni zoom automatique.",
-		"unsupportedTip": "Le curseur modifiable n’est pas pris en charge sur votre système. Le curseur système sera enregistré dans la vidéo."
+		"unsupportedTip": "Le curseur modifiable n’est pas pris en charge sur votre système."
 	},
 	"sourceSelector": {
 		"loading": "Chargement des sources...",

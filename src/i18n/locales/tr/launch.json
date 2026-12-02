@@ -63,7 +63,7 @@
 		"name": "Düzenlenebilir imleç",
 		"editableTip": "Düzenlenebilir imleç: ayrı kaydedilir; düzenleyicide görünümünü değiştirebilir ve otomatik yakınlaştırma kullanabilirsiniz",
 		"systemTip": "Sistem imleci: gerçek imleciniz videoya işlenir. Görünümü değiştirilemez, otomatik yakınlaştırma yapılamaz.",
-		"unsupportedTip": "Düzenlenebilir imleç sisteminizde desteklenmiyor. Sistem imleci videoya kaydedilecek."
+		"unsupportedTip": "Düzenlenebilir imleç sisteminizde desteklenmiyor."
 	},
 	"sourceSelector": {
 		"loading": "Kaynaklar yükleniyor...",

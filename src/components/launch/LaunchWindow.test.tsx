@@ -28,7 +28,7 @@ const platformState = vi.hoisted(() => ({ value: "darwin" as NativePlatform }));
 // A macOS whose ScreenCaptureKit captures the microphone, unless a test says otherwise.
 const systemVersionState = vi.hoisted(() => ({ value: "15.5" }));
 const linuxHelperAvailable = vi.hoisted(() => ({ value: true }));
-const linuxEditableCursorSupported = vi.hoisted(() => ({ value: true }));
+const linuxEditableCursorSupported = vi.hoisted(() => ({ value: true as boolean | undefined }));
 const resizeCallbacks = vi.hoisted(() => [] as Array<ResizeObserverCallback>);
 
 class StubResizeObserver {
@@ -815,6 +815,27 @@ describe("LaunchWindow record button", () => {
 		await act(async () => reply(true));
 		expect(cursor).not.toHaveAttribute("aria-disabled");
 		expect(cursor).toHaveAttribute("aria-pressed", "true");
+	});
+
+	it("shows the cursor toggle on an unlisted desktop before the probe answers", async () => {
+		platformState.value = "linux";
+		linuxEditableCursorSupported.value = undefined;
+		let reply!: (supported: boolean) => void;
+		window.electronAPI.probeLinuxEditableCursorSupport = vi.fn(
+			() =>
+				new Promise<boolean>((resolve) => {
+					reply = resolve;
+				}),
+		);
+		renderLaunchWindow();
+
+		const cursor = await screen.findByTestId("launch-cursor-mode-button");
+		expect(cursor).not.toHaveAttribute("aria-disabled");
+
+		await act(async () => reply(false));
+		expect(screen.getByTestId("launch-cursor-mode-button")).toBe(cursor);
+		expect(cursor).toHaveAttribute("aria-disabled", "true");
+		expect(cursor).toHaveAttribute("aria-pressed", "false");
 	});
 
 	it("updates the cursor toggle from a recording after an inconclusive background probe", async () => {

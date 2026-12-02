@@ -40,28 +40,23 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("inline voice treatment", () => {
 	it("asks about voice-only video on first use, and starts Quality after confirmation", async () => {
-		run.mockResolvedValue({ success: true, path: "/treated.mp4" });
+		run.mockResolvedValue({ success: true, path: "/treated.mp4", originalPreviewPath: "/dry.wav" });
 		const { result } = renderHook(() => useVoiceTreatment(source, commit));
 		await waitFor(() => expect(result.current.mode).toBe("quality"));
 		act(() => result.current.toggle(true));
 		expect(run).not.toHaveBeenCalled();
-		act(() => result.current.request("apply"));
-		expect(result.current.confirmation).toBe("apply");
+		expect(result.current.confirmation).toBe("preview");
 		expect(run).not.toHaveBeenCalled();
 		act(() => result.current.cancel());
 		expect(result.current.confirmation).toBeNull();
 		expect(run).not.toHaveBeenCalled();
-		act(() => result.current.request("apply"));
+		act(() => result.current.selectMode("quality"));
 		act(() => result.current.confirm());
-		await waitFor(() =>
-			expect(commit).toHaveBeenCalledWith("project", source, {
-				mode: "quality",
-				path: "/treated.mp4",
-			}),
-		);
+		await waitFor(() => expect(result.current.preview?.treated).toBe("/treated.mp4"));
 		expect(run).toHaveBeenCalledWith(
-			expect.objectContaining({ sourcePath: "/source.mp4", preview: false }),
+			expect.objectContaining({ sourcePath: "/source.mp4", mode: "quality", preview: true }),
 		);
+		expect(commit).not.toHaveBeenCalled();
 	});
 
 	const treated: AxcutAsset = {
@@ -82,9 +77,7 @@ describe("inline voice treatment", () => {
 		});
 		await waitFor(() => expect(result.current.modes).not.toBeNull());
 		act(() => result.current.selectMode("fast"));
-		expect(run).not.toHaveBeenCalled();
 		expect(result.current.appliedMode).toBe("quality");
-		act(() => result.current.request("preview"));
 		await waitFor(() => expect(result.current.preview?.treated).toBe("/fast.wav"));
 		expect(run).toHaveBeenNthCalledWith(
 			1,
@@ -100,6 +93,7 @@ describe("inline voice treatment", () => {
 		await waitFor(() => expect(result.current.working).toBeNull());
 		act(() => result.current.request("apply"));
 		expect(run).toHaveBeenCalledTimes(2);
+		expect(result.current.preview?.treated).toBe("/fast.wav");
 		act(() => {
 			void result.current.restore(true);
 		});
@@ -112,7 +106,6 @@ describe("inline voice treatment", () => {
 		const { result } = renderHook(() => useVoiceTreatment(treated, commit));
 		await waitFor(() => expect(result.current.modes).not.toBeNull());
 		act(() => result.current.selectMode("enhance"));
-		act(() => result.current.request("apply"));
 		await waitFor(() => expect(result.current.error).toBe("voiceTreatment.failed"));
 		expect(result.current.appliedMode).toBe("quality");
 		expect(result.current.mode).toBe("enhance");
@@ -129,7 +122,6 @@ describe("inline voice treatment", () => {
 		const { result } = renderHook(() => useVoiceTreatment(treated, commit));
 		await waitFor(() => expect(result.current.modes).not.toBeNull());
 		act(() => result.current.selectMode("fast"));
-		act(() => result.current.request("apply"));
 		const { id } = run.mock.calls[0][0];
 		const update = subscribe.mock.calls[0][0];
 		act(() => update({ id: "other", phase: "processing", fraction: 0.9 }));

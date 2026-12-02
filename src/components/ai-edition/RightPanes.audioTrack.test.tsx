@@ -208,7 +208,11 @@ describe("AudioTrackPane reset button", () => {
 			...createAudioTrack({ assetId: "narration", durationSec: 90, kind: "voiceover" }),
 			label: "Narration",
 		};
-		const runVoiceTreatment = vi.fn().mockResolvedValue({ success: true, path: "/treated.wav" });
+		const runVoiceTreatment = vi.fn().mockResolvedValue({
+			success: true,
+			path: "/treated.wav",
+			originalPreviewPath: "/original.wav",
+		});
 		const commit = vi.fn().mockResolvedValue(true);
 		vi.stubGlobal("electronAPI", {
 			availableVoiceTreatments: async () => ["fast", "quality"],
@@ -233,9 +237,13 @@ describe("AudioTrackPane reset button", () => {
 			const toggle = screen.getByRole("button", { name: "Noise reduction" });
 			await waitFor(() => expect(toggle).toBeEnabled());
 			fireEvent.click(toggle);
+			await waitFor(() => expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled());
 			const apply = screen.getByRole("button", { name: "Apply" });
 			expect(apply.className).toMatch(/btnPrimary/);
-			expect(runVoiceTreatment).not.toHaveBeenCalled();
+			expect(runVoiceTreatment).toHaveBeenCalledOnce();
+			expect(runVoiceTreatment).toHaveBeenCalledWith(
+				expect.objectContaining({ sourcePath: "/narration.wav", video: false, preview: true }),
+			);
 			fireEvent.click(apply);
 			await waitFor(() =>
 				expect(runVoiceTreatment).toHaveBeenCalledWith(

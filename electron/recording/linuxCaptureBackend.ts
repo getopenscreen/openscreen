@@ -4,6 +4,7 @@ import type { PipeWireHelperEvent } from "../native-bridge/cursor/recording/pipe
 
 type SessionEnvironment = Readonly<Record<string, string | undefined>>;
 type Backend = "x11" | "pipewire";
+export type LinuxCursorSupport = { backend: Backend; supported: boolean };
 
 const X11_BACKEND_PROBE_TIMEOUT_MS = 10_000;
 const WAYLAND_CURSOR_PROBE_TIMEOUT_MS = 2_000;
@@ -65,9 +66,12 @@ let cursorProbe: Promise<boolean | undefined> | undefined;
 let cursorProbeResult: boolean | undefined;
 
 /** Initial state for the cursor control; never starts or waits for a probe. */
-export function linuxEditableCursorHint(environment: SessionEnvironment): boolean | undefined {
-	// X11's backend probe tries METADATA, falling back to direct X11 cursor capture.
-	if (isX11Session(environment)) return true;
+export function linuxEditableCursorHint(
+	backend: Backend,
+	environment: SessionEnvironment,
+): boolean | undefined {
+	// Direct X11 can sample the cursor, but an X11 session can also use PipeWire.
+	if (backend === "x11") return true;
 	if (cursorProbeResult !== undefined) return cursorProbeResult;
 	const desktop = environment.XDG_CURRENT_DESKTOP || environment.XDG_SESSION_DESKTOP || "";
 	return desktop
@@ -78,33 +82,34 @@ export function linuxEditableCursorHint(environment: SessionEnvironment): boolea
 }
 
 /** Only the most recently requested capture can publish its startup result. */
-export function createLinuxCursorSupportPublisher(publish: (supported: boolean) => void) {
+export function createLinuxCursorSupportPublisher(publish: (support: LinuxCursorSupport) => void) {
 	let latest = 0;
 	return () => {
 		const request = ++latest;
-		return (supported: boolean | undefined) => {
-			if (request === latest && supported !== undefined) publish(supported);
+		return (support: LinuxCursorSupport | undefined) => {
+			if (request === latest && support) publish(support);
 		};
 	};
 }
 
-/** The recording helper's answer is newer than any outstanding background probe. */
-export function updateLinuxEditableCursorSupport(supported: boolean): void {
-	cursorProbeResult = supported;
+/** The recording helper's portal answer outranks any outstanding background probe. */
+export function updateLinuxEditableCursorSupport(support: LinuxCursorSupport): void {
+	if (support.backend === "pipewire") cursorProbeResult = support.supported;
 }
 
 /** Optional background check for the cursor controls. It is never on the path to the picker. */
 export function probeLinuxEditableCursorSupport(
 	helperPath: string,
-	environment: SessionEnvironment,
+	backend: Backend,
 	probe = runProbe,
 ): Promise<boolean | undefined> {
-	if (isX11Session(environment)) return Promise.resolve(true);
+	if (backend === "x11") return Promise.resolve(true);
 	if (cursorProbeResult !== undefined) return Promise.resolve(cursorProbeResult);
 	// METADATA would fail before ready on Hyprland. EMBEDDED lets the helper
 	// report what it detected without opening a picker.
 	cursorProbe ??= probe(helperPath, WAYLAND_CURSOR_PROBE_TIMEOUT_MS, "embedded").then((stdout) => {
-		cursorProbeResult ??= readyFromProbe(stdout)?.cursorMetadataSupported;
+		const ready = readyFromProbe(stdout);
+		if (ready?.backend !== "x11") cursorProbeResult ??= ready?.cursorMetadataSupported;
 		// Don't cache a timeout or transient failure as an answer. A later window can retry.
 		cursorProbe = undefined;
 		return cursorProbeResult;

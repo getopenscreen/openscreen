@@ -92,6 +92,25 @@ describe("Linux editable cursor probe", () => {
 		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
 	});
 
+	it("keeps the recording helper's answer when an older background probe finishes", async () => {
+		let reply!: (stdout: string) => void;
+		const probe = () =>
+			new Promise<string>((resolve) => {
+				reply = resolve;
+			});
+		const pending = backend.probeLinuxEditableCursorSupport("/helper", hyprland, probe);
+
+		backend.updateLinuxEditableCursorSupport(true);
+		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
+
+		reply('{"event":"ready","cursorMetadataSupported":false}');
+		await expect(pending).resolves.toBe(true);
+		expect(backend.linuxEditableCursorHint(hyprland)).toBe(true);
+
+		backend.updateLinuxEditableCursorSupport(false);
+		expect(backend.linuxEditableCursorHint(hyprland)).toBe(false);
+	});
+
 	it("detects missing cursor metadata on an unlisted desktop", async () => {
 		const probe = vi.fn(async () => 'log line\n{"event":"ready","cursorMetadataSupported":false}');
 		expect(backend.linuxEditableCursorHint(wayland)).toBeUndefined();

@@ -77,6 +77,11 @@ export function linuxEditableCursorHint(environment: SessionEnvironment): boolea
 		: undefined;
 }
 
+/** The recording helper's answer is newer than any outstanding background probe. */
+export function updateLinuxEditableCursorSupport(supported: boolean): void {
+	cursorProbeResult = supported;
+}
+
 /** Optional background check for the cursor controls. It is never on the path to the picker. */
 export function probeLinuxEditableCursorSupport(
 	helperPath: string,
@@ -88,7 +93,7 @@ export function probeLinuxEditableCursorSupport(
 	// METADATA would fail before ready on Hyprland. EMBEDDED lets the helper
 	// report what it detected without opening a picker.
 	cursorProbe ??= probe(helperPath, WAYLAND_CURSOR_PROBE_TIMEOUT_MS, "embedded").then((stdout) => {
-		cursorProbeResult = readyFromProbe(stdout)?.cursorMetadataSupported;
+		cursorProbeResult ??= readyFromProbe(stdout)?.cursorMetadataSupported;
 		// Don't cache a timeout or transient failure as an answer. A later window can retry.
 		cursorProbe = undefined;
 		return cursorProbeResult;

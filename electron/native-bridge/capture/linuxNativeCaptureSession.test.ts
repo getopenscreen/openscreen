@@ -184,6 +184,20 @@ afterEach(() => {
 });
 
 describe("LinuxNativeCaptureSession", () => {
+	it.each([true, false])("exposes the recording helper's cursor support: %s", async (supported) => {
+		const session = newSession();
+		const starting = session.start();
+		helper.emitEvent({
+			event: "ready",
+			timestampMs: 1_000,
+			cursorMode: supported ? "metadata" : "embedded",
+			cursorMetadataSupported: supported,
+		});
+		await starting;
+		expect(session.cursorMetadataSupported).toBe(supported);
+		expect(session.cursorMode).toBe(supported ? "metadata" : "embedded");
+	});
+
 	/**
 	 * The regression this file exists for. A restore token is bound to the source
 	 * it was minted for, so replaying one made the portal hand back an

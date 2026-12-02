@@ -1,4 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const execFile = vi.hoisted(() =>
+	vi.fn<
+		(
+			file: string,
+			args: string[],
+			options: { timeout: number },
+			callback: (error: null, stdout: string) => void,
+		) => void
+	>(),
+);
+vi.mock("node:child_process", () => ({ execFile }));
+
 import {
 	backendFromProbe,
 	isX11Session,
@@ -9,7 +22,10 @@ import {
 } from "./linuxCaptureBackend";
 
 describe("Linux capture backend", () => {
-	beforeEach(() => resetLinuxCaptureBackendProbe());
+	beforeEach(() => {
+		resetLinuxCaptureBackendProbe();
+		execFile.mockReset();
+	});
 	const x11 = { XDG_SESSION_TYPE: "x11", DISPLAY: ":0" };
 
 	it("takes X11 only when the helper reports no portal on an X11 session", async () => {
@@ -33,6 +49,30 @@ describe("Linux capture backend", () => {
 			"pipewire",
 		);
 	});
+	it.each([
+		{ embedded: true, expected: "pipewire" },
+		{ embedded: false, expected: "x11" },
+	])("discovers an X11 portal with embedded support: $embedded", async ({ embedded, expected }) => {
+		execFile.mockImplementationOnce((_, __, ___, callback) => {
+			callback(
+				null,
+				JSON.stringify({
+					event: "ready",
+					backend: "pipewire",
+					cursorMetadataSupported: false,
+					embeddedCursorSupported: embedded,
+				}),
+			);
+		});
+		await expect(linuxCaptureBackend("/helper", x11)).resolves.toBe(expected);
+		expect(execFile).toHaveBeenCalledExactlyOnceWith(
+			"/helper",
+			['{"probeOnly":true,"cursorMode":"embedded"}'],
+			{ timeout: 10_000 },
+			expect.any(Function),
+		);
+	});
+
 	it("keeps Wayland on its portal without probing, even when XWayland provides DISPLAY", async () => {
 		const probe = vi.fn(async () => "x11" as const);
 		for (const environment of [

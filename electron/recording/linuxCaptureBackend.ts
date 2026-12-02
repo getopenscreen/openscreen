@@ -32,7 +32,11 @@ export function isX11Session(environment: SessionEnvironment): boolean {
  */
 export function backendFromProbe(stdout: string): Backend {
 	const ready = readyFromProbe(stdout);
-	return !ready || ready.backend === "x11" ? "x11" : "pipewire";
+	if (!ready || ready.backend === "x11") return "x11";
+	if (ready.cursorMetadataSupported === false && ready.embeddedCursorSupported === false) {
+		return "x11";
+	}
+	return "pipewire";
 }
 
 function readyFromProbe(stdout: string) {
@@ -46,7 +50,7 @@ function readyFromProbe(stdout: string) {
 	}
 }
 
-function runProbe(helperPath: string, timeout: number, cursorMode?: "embedded"): Promise<string> {
+function runProbe(helperPath: string, timeout: number, cursorMode: "embedded"): Promise<string> {
 	return new Promise((resolve) => {
 		execFile(
 			helperPath,
@@ -58,7 +62,8 @@ function runProbe(helperPath: string, timeout: number, cursorMode?: "embedded"):
 }
 
 async function probeHelper(helperPath: string): Promise<Backend> {
-	return backendFromProbe(await runProbe(helperPath, X11_BACKEND_PROBE_TIMEOUT_MS));
+	// Discover a usable portal even when it can record only an embedded cursor.
+	return backendFromProbe(await runProbe(helperPath, X11_BACKEND_PROBE_TIMEOUT_MS, "embedded"));
 }
 
 let probed: Promise<Backend> | null = null;

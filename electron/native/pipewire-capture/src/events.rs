@@ -48,6 +48,8 @@ pub enum Event {
         pipewire_version: Option<String>,
         /// Whether the portal advertises METADATA cursor mode at all.
         cursor_metadata_supported: bool,
+        /// Whether the portal advertises EMBEDDED, or direct capture can paint the cursor.
+        embedded_cursor_supported: bool,
         /// The cursor mode actually negotiated, which can differ from the one
         /// asked for (see `CursorMode::resolve`).
         cursor_mode: &'static str,
@@ -259,6 +261,7 @@ mod tests {
                 timestamp_ms: 42,
                 pipewire_version: Some("1.0.5".to_owned()),
                 cursor_metadata_supported: true,
+                embedded_cursor_supported: true,
                 cursor_mode: "metadata",
                 backend: "pipewire",
             },
@@ -283,6 +286,7 @@ mod tests {
             timestamp_ms: 7,
             pipewire_version: None,
             cursor_metadata_supported: false,
+            embedded_cursor_supported: true,
             cursor_mode: "embedded",
             backend: "x11",
         });
@@ -290,6 +294,7 @@ mod tests {
         assert_eq!(value["timestampMs"], 7);
         assert!(value["pipewireVersion"].is_null());
         assert_eq!(value["cursorMetadataSupported"], false);
+        assert_eq!(value["embeddedCursorSupported"], true);
         assert_eq!(value["cursorMode"], "embedded");
         assert_eq!(value["backend"], "x11");
     }

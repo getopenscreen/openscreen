@@ -112,14 +112,6 @@ function buildDefaultProject(session: {
 	};
 }
 
-/** Advice the caller can act on, for the one failure that names a cursor limitation. The
- * matched wording is the PipeWire helper's, typed and stable, so it cannot misfire. */
-function withCursorRetryHint(message: string): string {
-	return /advertise METADATA cursor mode/.test(message)
-		? `${message} Retry with "cursor": "system" to record with the system cursor baked in.`
-		: message;
-}
-
 export function CliRecordRunner() {
 	const recorder = useScreenRecorder();
 	const startedRef = useRef(false);
@@ -272,7 +264,7 @@ export function CliRecordRunner() {
 					await fail(
 						outcome.kind === "cancelled"
 							? new Error("The screen-share picker was dismissed")
-							: new Error(withCursorRetryHint(outcome.message)),
+							: new Error(outcome.message),
 					);
 					return;
 				}

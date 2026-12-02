@@ -488,6 +488,7 @@ pub fn run<W: Write>(request: &Request, emitter: &mut Emitter<W>) -> Result<(), 
         timestamp_ms: timestamp_ms(),
         pipewire_version: None,
         cursor_metadata_supported: true,
+        embedded_cursor_supported: true,
         cursor_mode: cursor_mode.as_str(),
         backend: "x11",
     })?;

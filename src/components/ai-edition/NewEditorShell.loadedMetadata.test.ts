@@ -28,8 +28,11 @@ vi.mock("@/contexts/I18nContext", () => ({
 }));
 
 import { type AxcutDocument, createEmptyDocument } from "@/lib/ai-edition/schema";
-import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
-import { runLoadedMetadataWrite } from "./NewEditorShell";
+import {
+	DOCUMENT_SAVES_WAIT_TIMEOUT_MS,
+	useProjectStore,
+} from "@/lib/ai-edition/store/projectStore";
+import { runLoadedMetadataWrite, runVoiceTreatmentWrite } from "./NewEditorShell";
 
 const PROJECT = "proj_a";
 
@@ -58,6 +61,29 @@ function settlingSave() {
 		return true;
 	});
 }
+
+it("ends the voice treatment queue wait without rejecting an unacknowledged write", async () => {
+	const previous = useProjectStore.getState();
+	const document = freshImport();
+	const saveDocument = vi.fn(() => new Promise<boolean>(() => undefined));
+	useProjectStore.setState({ document, projectId: PROJECT, saveDocument });
+	vi.useFakeTimers();
+	try {
+		const treatment = { mode: "fast" as const, path: "/tmp/treated.mp4" };
+		const write = runVoiceTreatmentWrite(PROJECT, document.assets[0], treatment);
+		expect(saveDocument).toHaveBeenCalledWith(
+			expect.objectContaining({
+				assets: [expect.objectContaining({ voiceTreatment: treatment })],
+			}),
+			{ history: true },
+		);
+		await vi.advanceTimersByTimeAsync(DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
+		await expect(write).resolves.toBe("uncertain");
+	} finally {
+		vi.useRealTimers();
+		useProjectStore.setState(previous);
+	}
+});
 
 describe("runLoadedMetadataWrite", () => {
 	beforeEach(() => {

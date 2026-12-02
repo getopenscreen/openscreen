@@ -78,6 +78,62 @@ it.runIf(Boolean(profile && recording && ffmpeg))(
 	120_000,
 );
 
+it.runIf(Boolean(profile && ffmpeg))(
+	"preserves a gap in the video audio timestamps in the preview and applied track",
+	async () => {
+		if (!profile || !ffmpeg) throw new Error("Missing test environment");
+		const output = await mkdtemp(path.join(profile, "voice-gapped-"));
+		const source = path.join(output, "gapped.mkv");
+		const signal = new AbortController().signal;
+		try {
+			execFileSync(ffmpeg, [
+				"-v",
+				"error",
+				"-f",
+				"lavfi",
+				"-i",
+				"color=s=64x64:r=10:d=4",
+				"-f",
+				"lavfi",
+				"-i",
+				"sine=f=440:r=48000:d=4",
+				"-af",
+				"aselect='lt(t,1)+gte(t,3)'",
+				"-c:v",
+				"mpeg4",
+				"-c:a",
+				"pcm_s16le",
+				source,
+			]);
+			const request = { id: "gap", sourcePath: source, mode: "fast", video: true } as const;
+			const preview = await processVoiceTreatment({ ...request, preview: true }, output, signal);
+			expect(preview.originalPreviewPath).toBeDefined();
+			if (!preview.originalPreviewPath) throw new Error("Missing original preview");
+			const dry = await readVoiceWav(preview.originalPreviewPath);
+			const between = (start: number, end: number) => dry.subarray(start * 96_000, end * 96_000);
+			expect(between(0.2, 0.8).some((sample) => sample !== 0)).toBe(true);
+			expect(between(1.2, 2.8).every((sample) => sample === 0)).toBe(true);
+			expect(between(3.2, 3.8).some((sample) => sample !== 0)).toBe(true);
+
+			const applied = await processVoiceTreatment({ ...request, preview: false }, output, signal);
+			const pcm = execFileSync(ffmpeg, [
+				"-v",
+				"error",
+				"-i",
+				applied.path,
+				"-map",
+				"0:a:0",
+				"-f",
+				"s16le",
+				"-",
+			]);
+			expect(Math.abs(pcm.length - dry.length)).toBeLessThan(960);
+		} finally {
+			await rm(output, { recursive: true, force: true });
+		}
+	},
+);
+
 it.runIf(Boolean(profile && recording && ffmpeg))(
 	"loads the bundled RNNoise weights from the installed resources layout",
 	async () => {

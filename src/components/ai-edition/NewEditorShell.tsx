@@ -140,6 +140,38 @@ export const MAX_TIMELINE_HEIGHT_PX = 560;
  *  effect: the lane only shows then (`V4Timeline`). */
 export const EFFECT_LANE_EXPANSION_PX = 29;
 
+export const runVoiceTreatmentWrite: CommitVoiceTreatment = async (
+	projectId,
+	expected,
+	treatment,
+	resetAudio,
+) => {
+	const { document, projectId: currentId, saveDocument } = useProjectStore.getState();
+	const asset = document?.assets.find((item) => item.id === expected.id);
+	if (
+		!document ||
+		!asset ||
+		currentId !== projectId ||
+		asset.originalPath !== expected.originalPath ||
+		asset.voiceTreatment?.path !== expected.voiceTreatment?.path
+	)
+		return false;
+	const next = {
+		...document,
+		assets: document.assets.map((item) =>
+			item.id === asset.id ? { ...item, voiceTreatment: treatment } : item,
+		),
+	};
+	const saved = await saveWithDeadline(
+		saveDocument(
+			resetAudio ? applySettingsPatch(next, { audioGainDb: 0, recordingMuted: false }) : next,
+			{ history: true },
+		),
+	);
+	// A write without an acknowledgement may already have reached disk.
+	return saved === true ? true : "uncertain";
+};
+
 /**
  * What one `loadedmetadata` event does, from the front of the write queue.
  *
@@ -369,31 +401,8 @@ export function NewEditorShell() {
 		saveDocument,
 	});
 	const commitVoiceTreatment = useCallback<CommitVoiceTreatment>(
-		(projectId, expected, treatment, resetAudio) =>
-			enqueueTimelineWrite(async () => {
-				const { document, projectId: currentId } = useProjectStore.getState();
-				const asset = document?.assets.find((item) => item.id === expected.id);
-				if (
-					!document ||
-					!asset ||
-					currentId !== projectId ||
-					asset.originalPath !== expected.originalPath ||
-					asset.voiceTreatment?.path !== expected.voiceTreatment?.path
-				)
-					return false;
-				const next = {
-					...document,
-					assets: document.assets.map((item) =>
-						item.id === asset.id ? { ...item, voiceTreatment: treatment } : item,
-					),
-				};
-				const saved = await saveDocument(
-					resetAudio ? applySettingsPatch(next, { audioGainDb: 0, recordingMuted: false }) : next,
-					{ history: true },
-				);
-				return saved || "uncertain";
-			}),
-		[enqueueTimelineWrite, saveDocument],
+		(...args) => enqueueTimelineWrite(() => runVoiceTreatmentWrite(...args)),
+		[enqueueTimelineWrite],
 	);
 
 	const promptUnsaved = useCallback(

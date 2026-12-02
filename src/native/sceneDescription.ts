@@ -1089,6 +1089,7 @@ export function buildSceneDescription(
 				webcamPath: camera.path,
 				sourceStartSec: clip.sourceStartSec,
 				sourceEndSec: resolveClipSourceEndSec(clip, asset),
+				...(asset.voiceTreatment ? { cursorSourcePath: asset.originalPath } : {}),
 				webcamOffsetSec: camera.offsetSec,
 				// A muted recording leaves its own sound out; the added tracks still mix (#1104).
 				hasAudio: !settings.recordingMuted,

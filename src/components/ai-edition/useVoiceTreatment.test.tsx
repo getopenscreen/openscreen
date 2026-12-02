@@ -189,6 +189,31 @@ describe("inline voice treatment", () => {
 		expect(run).not.toHaveBeenCalled();
 	});
 
+	it("keeps the first Apply cancellable after reopening an untreated source", async () => {
+		const narration: AxcutAsset = { ...source, kind: "audio", originalPath: "/narration.wav" };
+		let finish!: (result: { success: false; cancelled: true }) => void;
+		run.mockReturnValue(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		const panel = renderHook(() => useVoiceTreatment(narration, commit));
+		await waitFor(() => expect(panel.result.current.modes).not.toBeNull());
+		act(() => panel.result.current.request("apply", "enhance"));
+		const { id } = run.mock.calls[0][0];
+		panel.unmount();
+
+		const reopened = renderHook(() => useVoiceTreatment(narration, commit));
+		expect(reopened.result.current.enabled).toBe(true);
+		expect(reopened.result.current.working).toBe("apply");
+		expect(reopened.result.current.mode).toBe("enhance");
+		act(() => reopened.result.current.cancel());
+		expect(cancel).toHaveBeenCalledWith(id);
+		await act(async () => finish({ success: false, cancelled: true }));
+		expect(reopened.result.current.working).toBeNull();
+		expect(reopened.result.current.enabled).toBe(false);
+	});
+
 	it("tracks progress only for the current job and clears it after cancelling", async () => {
 		let finish!: (value: { success: false; cancelled: true }) => void;
 		run.mockReturnValue(

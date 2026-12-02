@@ -142,7 +142,10 @@ describe("recordingMuted (#1104)", () => {
 			voiceTreatment: { mode: "quality" as const, path: "/treated.mp4" },
 		};
 		const doc = makeDoc({ assets: [treated], clips: [clip] });
-		expect(buildSceneDescription(doc).clips[0]?.screenPath).toBe("/treated.mp4");
+		expect(buildSceneDescription(doc).clips[0]).toMatchObject({
+			screenPath: "/treated.mp4",
+			cursorSourcePath: "/a.mp4",
+		});
 		expect(buildNativeClipList(doc)[0]?.screenPath).toBe("/treated.mp4");
 		expect(doc.assets[0].originalPath).toBe("/a.mp4");
 	});

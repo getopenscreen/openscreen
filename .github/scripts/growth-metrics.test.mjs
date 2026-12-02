@@ -3,6 +3,8 @@ import {
 	buildEvents,
 	classifyAsset,
 	delta,
+	historyDownloadEvents,
+	starDays,
 	storeDaysToSend,
 	storeDayUuid,
 	summarizeReleases,
@@ -77,9 +79,69 @@ describe("storeDaysToSend", () => {
 			{ date: "2026-12-08", acquisitionQuantity: 12 },
 		];
 		expect(storeDaysToSend(rows, ["2026-12-04"], now)).toEqual([
-			{ day: "2026-12-05", acquisitions: 200 },
-			{ day: "2026-12-06", acquisitions: 234 },
+			{ day: "2026-12-05", count: 200 },
+			{ day: "2026-12-06", count: 234 },
 		]);
+	});
+
+	it("counts the field it is given", () => {
+		const rows = [
+			{ date: "2026-12-01T00:00:00", successfulInstallCount: 7, acquisitionQuantity: 1 },
+		];
+		expect(storeDaysToSend(rows, [], now, "successfulInstallCount")).toEqual([
+			{ day: "2026-12-01", count: 7 },
+		]);
+	});
+});
+
+describe("starDays", () => {
+	const now = new Date("2026-03-18T06:00:00Z");
+	const starredAt = [
+		"2026-03-14T10:20:00Z",
+		"2026-03-14T23:59:00Z",
+		"2026-03-16T08:00:00Z",
+		"2026-03-18T01:00:00Z",
+	];
+
+	it("gives every complete day since the first star, empty days included", () => {
+		expect(starDays(starredAt, null, now)).toEqual([
+			{ day: "2026-03-14", gained: 2, total: 2 },
+			{ day: "2026-03-15", gained: 0, total: 2 },
+			{ day: "2026-03-16", gained: 1, total: 3 },
+			{ day: "2026-03-17", gained: 0, total: 3 },
+		]);
+	});
+
+	it("starts after the last day already sent, with the running total", () => {
+		expect(starDays(starredAt, "2026-03-15", now)).toEqual([
+			{ day: "2026-03-16", gained: 1, total: 3 },
+			{ day: "2026-03-17", gained: 0, total: 3 },
+		]);
+		expect(starDays(starredAt, "2026-03-17", now)).toEqual([]);
+	});
+});
+
+describe("historyDownloadEvents", () => {
+	it("sends each old total with a stable id and the change since the one before", () => {
+		const events = historyDownloadEvents(
+			[
+				{ at: "2026-10-03T06:00:00.000Z", downloads: { "windows:exe": 150 } },
+				{ at: "2026-10-01T06:00:00.000Z", downloads: { "windows:exe": 100 } },
+			],
+			{},
+		);
+		expect(events.map((e) => e.properties.delta)).toEqual([null, 50]);
+		expect(events[1]).toMatchObject({
+			timestamp: "2026-10-03T06:00:00.000Z",
+			properties: { os: "windows", includes_updates: true, total: 150, hours_since_previous: 48 },
+		});
+		expect(events[0].uuid).not.toBe(events[1].uuid);
+		expect(
+			historyDownloadEvents(
+				[{ at: "2026-10-01T06:00:00.000Z", downloads: { "windows:exe": 1 } }],
+				{},
+			)[0].uuid,
+		).toBe(events[0].uuid);
 	});
 });
 
@@ -93,7 +155,6 @@ describe("buildEvents", () => {
 		const { events, snapshot } = buildEvents({
 			downloads,
 			stars: 8500,
-			storeDays: [],
 			previous: null,
 			now,
 		});
@@ -120,7 +181,10 @@ describe("buildEvents", () => {
 		const { events, snapshot } = buildEvents({
 			downloads,
 			stars: 8500,
-			storeDays: [{ day: "2026-12-06", acquisitions: 234 }],
+			store: {
+				msstore_acquisitions: [{ day: "2026-12-06", count: 234 }],
+				msstore_installs: [{ day: "2026-12-06", count: 900 }],
+			},
 			storeProductId: "9MXQ1HQJL5G5",
 			previous,
 			now,
@@ -133,8 +197,43 @@ describe("buildEvents", () => {
 			uuid: storeDayUuid("9MXQ1HQJL5G5", "2026-12-06"),
 			properties: { delta: 234 },
 		});
+		expect(events[3]).toMatchObject({
+			event: "msstore_installs",
+			uuid: storeDayUuid("9MXQ1HQJL5G5", "2026-12-06", "msstore_installs"),
+			properties: { delta: 900 },
+		});
+		expect(events[3].uuid).not.toBe(events[2].uuid);
+		expect(snapshot.storeInstallSentDays).toEqual(["2026-12-06"]);
 		// Days older than sixty days drop out of the snapshot.
 		expect(snapshot.storeSentDays).toEqual(["2026-12-05", "2026-12-06"]);
+	});
+
+	it("sends the past once and remembers it", () => {
+		const { events, snapshot } = buildEvents({
+			downloads,
+			stars: 8500,
+			starHistory: [{ day: "2026-12-09", gained: 12, total: 8500 }],
+			downloadHistory: [{ at: "2026-10-01T06:00:00.000Z", downloads: { "windows:exe": 100 } }],
+			storeHistoryDone: true,
+			previous: null,
+			now,
+		});
+		expect(events.map((e) => e.event)).toEqual([
+			"github_downloads",
+			"github_downloads",
+			"github_stars",
+			"github_stars_daily",
+		]);
+		expect(events[0].properties.backfill).toBe(true);
+		expect(events[3]).toMatchObject({
+			timestamp: "2026-12-09T12:00:00.000Z",
+			properties: { delta: 12, total: 8500 },
+		});
+		expect(snapshot).toMatchObject({
+			starsDailyThrough: "2026-12-09",
+			downloadHistorySent: true,
+			storeHistorySent: true,
+		});
 	});
 });
 

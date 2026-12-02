@@ -53,6 +53,8 @@ export const STORE_SERIES = [
 	{
 		event: "msstore_installs",
 		path: "installs",
+		// Without it, this report sums the whole range into one row.
+		query: "&groupby=date",
 		field: "successfulInstallCount",
 		stateKey: "storeInstallSentDays",
 	},
@@ -132,7 +134,7 @@ export function storeDaysToSend(rows, sentDays, now, field = "acquisitionQuantit
 	const byDay = new Map();
 	for (const row of rows) {
 		const day = String(row.date).slice(0, 10);
-		if (day > lastSettled || sent.has(day)) continue;
+		if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day > lastSettled || sent.has(day)) continue;
 		byDay.set(day, (byDay.get(day) ?? 0) + (Number(row[field]) || 0));
 	}
 	return [...byDay.entries()]
@@ -338,11 +340,11 @@ async function storeToken({ tenantId, clientId, clientSecret }) {
 	return (await res.json()).access_token;
 }
 
-async function fetchStoreRows({ accessToken, path, productId, start, end }) {
+async function fetchStoreRows({ accessToken, path, query = "", productId, start, end }) {
 	let url =
 		`https://manage.devcenter.microsoft.com/v1.0/my/analytics/${path}` +
 		`?applicationId=${encodeURIComponent(productId)}&startDate=${start}&endDate=${end}` +
-		"&aggregationLevel=day&top=10000";
+		`&aggregationLevel=day&top=10000${query}`;
 	const rows = [];
 	while (url) {
 		let res;
@@ -433,6 +435,7 @@ async function main() {
 					const rows = await fetchStoreRows({
 						accessToken,
 						path: series.path,
+						query: series.query,
 						...creds,
 						start,
 						end,

@@ -78,6 +78,7 @@ describe("storeDaysToSend", () => {
 			{ date: "2026-12-06", acquisitionQuantity: 230 },
 			{ date: "2026-12-04", acquisitionQuantity: 190 },
 			{ date: "2026-12-08", acquisitionQuantity: 12 },
+			{ date: null, acquisitionQuantity: 9999 },
 		];
 		expect(storeDaysToSend(rows, ["2026-12-04"], now)).toEqual([
 			{ day: "2026-12-05", count: 200 },

@@ -371,16 +371,24 @@ async function readJson(path) {
 	}
 }
 
+async function postBatch(batch) {
+	const res = await fetch(POSTHOG_BATCH_URL, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ api_key: POSTHOG_TOKEN, batch }),
+	});
+	if (!res.ok) throw new Error(`PostHog answered ${res.status}: ${await res.text()}`);
+}
+
+/**
+ * Events with a fixed UUID first, in batches of 500 (a resend is deduplicated), then the
+ * live totals in one last request: if a batch fails, those were not sent, so the next
+ * run's deltas from the unchanged snapshot count nothing twice.
+ */
 async function sendToPostHog(events) {
-	// Batches of 500, well under PostHog's request size limit.
-	for (let i = 0; i < events.length; i += 500) {
-		const res = await fetch(POSTHOG_BATCH_URL, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ api_key: POSTHOG_TOKEN, batch: events.slice(i, i + 500) }),
-		});
-		if (!res.ok) throw new Error(`PostHog answered ${res.status}: ${await res.text()}`);
-	}
+	const fixed = events.filter((e) => e.uuid);
+	for (let i = 0; i < fixed.length; i += 500) await postBatch(fixed.slice(i, i + 500));
+	await postBatch(events.filter((e) => !e.uuid));
 }
 
 async function main() {

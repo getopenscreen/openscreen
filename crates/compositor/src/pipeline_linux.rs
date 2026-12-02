@@ -249,7 +249,7 @@ impl VideoEncoder {
             }
             match unsafe { Self::try_open(name, w, h, fps, bit_rate) } {
                 Ok(enc) => {
-                    eprintln!("[pipeline] encodeur video : {name} (software YUV420P)");
+                    eprintln!("[pipeline] video encoder: {name} (software YUV420P)");
                     return Ok(enc);
                 }
                 Err(e) => refused.push(format!("{name}: {e}")),
@@ -701,7 +701,7 @@ impl EncodeWorker {
     /// Garde une frame empruntee sans avoir ete remplie, pour le tour suivant.
     fn give_back(&self, frame: *mut AVFrame) {
         let prev = self.spare.replace(frame);
-        debug_assert!(prev.is_null(), "give_back deux fois sans take_free");
+        debug_assert!(prev.is_null(), "give_back twice without take_free");
     }
 
     /// Emprunte une frame libre au pool. C'est ICI que la marche attend quand
@@ -713,7 +713,7 @@ impl EncodeWorker {
         }
         match self.empty_rx.recv() {
             Ok(FreeFrame(f)) => Ok(f),
-            Err(_) => Err(self.fatal_error("le thread d'encodage s'est arrete")),
+            Err(_) => Err(self.fatal_error("the encoding thread stopped")),
         }
     }
 
@@ -747,7 +747,7 @@ impl EncodeWorker {
             Ok(r) => r,
             // Un panic du worker ne passe pas par `fatal` : le relayer en erreur
             // plutot que de le repropager sur le thread de marche.
-            Err(_) => Err(self.fatal_error("le thread d'encodage a panique")),
+            Err(_) => Err(self.fatal_error("the encoding thread panicked")),
         }
     }
 }
@@ -850,7 +850,7 @@ impl Sink {
     fn worker(&mut self) -> &mut EncodeWorker {
         match self {
             Sink::Software(w) => w,
-            Sink::Hardware { .. } => unreachable!("worker() sur le chemin materiel"),
+            Sink::Hardware { .. } => unreachable!("worker() on the hardware path"),
         }
     }
 }
@@ -987,8 +987,8 @@ fn run_multi_inner(
         (None, None) => bail!("aucun encodeur video disponible"),
     };
     eprintln!(
-        "[pipeline] encodeur video : {}",
-        if hw.is_some() { "h264_vaapi (materiel, dmabuf)" } else { "software" }
+        "[pipeline] video encoder: {}",
+        if hw.is_some() { "h264_vaapi (hardware, dmabuf)" } else { "software" }
     );
 
     let mut screen_decs: HashMap<String, Decoder> = HashMap::new();
@@ -1608,7 +1608,7 @@ impl VaapiEncoder {
             av_frame_free(&mut s);
             av_frame_free(&mut d);
             averr(mapped, "av_hwframe_map(DRM -> VAAPI)")?;
-            unreachable!("averr rend une erreur pour mapped < 0");
+            unreachable!("averr returns an error for mapped < 0");
         }
         // `src` a fini son role : `av_hwframe_map` a copie ce qu'il fallait dans
         // `dst`, et le descripteur DRM meurt avec lui.
@@ -1656,7 +1656,7 @@ impl VaapiEncoder {
                 av_frame_free(&mut f);
             }
             averr(got, "scale_vaapi")?;
-            unreachable!("averr rend une erreur pour got < 0");
+            unreachable!("averr returns an error for got < 0");
         }
         // LA SORTIE GARDE LE MAPPING EN VIE. Le VPP lit le dmabuf du slot de
         // facon asynchrone ; liberer `dst` maintenant demonterait la surface

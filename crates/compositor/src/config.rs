@@ -29,7 +29,7 @@ impl Cfg {
     /// départ par parité avec l'export MP4 — le bench mesure la
     /// différence.
     pub fn c8() -> Cfg {
-        Self::by_name("C8").expect("C8 existe dans `all()`")
+        Self::by_name("C8").expect("C8 is in `all()`")
     }
 }
 
@@ -45,15 +45,15 @@ pub fn all() -> Vec<Cfg> {
         layout_anim: false,
         cursor: false,
         mblur_n: 1,
-        desc: "décode + encode, aucun composite",
+        desc: "decode + encode, no compositing",
     };
-    let c1 = Cfg { name: "C1", composite: true, desc: "+ fond, layout, 2 sources (E1)", ..base.clone() };
-    let c2 = Cfg { name: "C2", rounded: true, desc: "+ coins arrondis (E2)", ..c1.clone() };
-    let c3 = Cfg { name: "C3", shadow: true, desc: "+ ombres portées (E4)", ..c2.clone() };
-    let c4 = Cfg { name: "C4", bg_blur: 0.5, desc: "+ fond flouté (E3)", ..c3.clone() };
-    let c5 = Cfg { name: "C5", zoom: true, desc: "+ zoom animé", ..c4.clone() };
-    let c6 = Cfg { name: "C6", layout_anim: true, desc: "+ animation de layout", ..c5.clone() };
-    let c7 = Cfg { name: "C7", cursor: true, desc: "+ curseur custom (bounce)", ..c6.clone() };
-    let c8 = Cfg { name: "C8", mblur_n: 8, desc: "+ flou de mouvement (vélocité, 8 taps)", ..c7.clone() };
+    let c1 = Cfg { name: "C1", composite: true, desc: "+ background, layout, 2 sources (E1)", ..base.clone() };
+    let c2 = Cfg { name: "C2", rounded: true, desc: "+ rounded corners (E2)", ..c1.clone() };
+    let c3 = Cfg { name: "C3", shadow: true, desc: "+ drop shadows (E4)", ..c2.clone() };
+    let c4 = Cfg { name: "C4", bg_blur: 0.5, desc: "+ blurred background (E3)", ..c3.clone() };
+    let c5 = Cfg { name: "C5", zoom: true, desc: "+ animated zoom", ..c4.clone() };
+    let c6 = Cfg { name: "C6", layout_anim: true, desc: "+ layout animation", ..c5.clone() };
+    let c7 = Cfg { name: "C7", cursor: true, desc: "+ custom cursor (bounce)", ..c6.clone() };
+    let c8 = Cfg { name: "C8", mblur_n: 8, desc: "+ motion blur (velocity, 8 taps)", ..c7.clone() };
     vec![base, c1, c2, c3, c4, c5, c6, c7, c8]
 }

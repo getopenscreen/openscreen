@@ -270,7 +270,8 @@
 	},
 	"voiceTreatment": {
 		"apply": "Aplicar",
-		"applied": "Aplicado",
+		"appliedMode": "{{mode}} já aplicado",
+		"seekPreview": "Posição da prévia",
 		"estimate": "Cerca de {{duration}}",
 		"estimateHelp": "Estimativa de referência. O tempo varia com o computador. O primeiro uso pode exigir um download adicional.",
 		"preparing": "Preparando áudio…",
@@ -423,6 +424,8 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Volume de reprodução",
+		"playbackVolumeHelp": "Ajusta o volume que você ouve no editor.",
 		"outputGain": "Nível de saída",
 		"muteRecording": "Silenciar a gravação",
 		"help": "As vozes são niveladas automaticamente a uma loudness padrão. Ajuste o nível de saída a partir daí; ele se aplica da mesma forma na prévia e na exportação.",

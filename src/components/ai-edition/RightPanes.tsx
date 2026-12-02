@@ -86,6 +86,7 @@ import {
 	AUDIO_TRACK_GAIN_DB_MIN,
 	DEFAULT_EDITOR_SETTINGS,
 } from "@/lib/ai-edition/store/editorSettings";
+import { PLAYBACK_VOLUME_LIMIT_DB, usePlaybackVolume } from "@/lib/ai-edition/store/playbackVolume";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { useCaptions } from "@/lib/ai-edition/store/useCaptions";
 import { useEditorSettings } from "@/lib/ai-edition/store/useEditorSettings";
@@ -165,6 +166,7 @@ import { useRecordedCursorTypes } from "./recordedCursorTypes";
 import { useTranscriptionLabel } from "./TranscriptionStatus";
 import { transcriptionBusyLabel } from "./transcriptionBusyLabel";
 import { useVoiceTreatment } from "./useVoiceTreatment";
+import { VoiceTreatmentPreview } from "./VoiceTreatmentPreview";
 import { LayoutPicker } from "./v4/LayoutPicker";
 
 interface PaneProps {
@@ -3612,41 +3614,32 @@ function VoiceTreatmentPanel({
 							>
 								{t("voiceTreatment.preview")}
 							</button>
-							<Tooltip content={t("voiceTreatment.estimateHelp")}>
-								<button
-									type="button"
-									className={`${styles.btn} ${styles.btnPrimary}`}
-									disabled={blocked || !canApply}
-									onClick={() => voice.request("apply")}
-								>
-									{voice.mode === voice.appliedMode
-										? t("voiceTreatment.applied")
-										: t("voiceTreatment.apply")}
-								</button>
-							</Tooltip>
+							{voice.mode !== voice.appliedMode && (
+								<Tooltip content={t("voiceTreatment.estimateHelp")}>
+									<button
+										type="button"
+										className={`${styles.btn} ${styles.btnPrimary}`}
+										disabled={blocked || !canApply}
+										onClick={() => voice.request("apply")}
+									>
+										{t("voiceTreatment.apply")}
+									</button>
+								</Tooltip>
+							)}
 						</div>
-						{voice.preview && (
-							<>
-								<ChoiceRow
-									label={t("voiceTreatment.preview")}
-									options={[
-										{ value: "original", label: t("voiceTreatment.original") },
-										{ value: "treated", label: t("voiceTreatment.treated") },
-									]}
-									value={voice.side}
-									onChange={voice.switchSide}
-								/>
-								<audio
-									ref={voice.player}
-									className={styles.voiceTreatmentPlayer}
-									controls
-									src={toFileUrl(voice.preview[voice.side])}
-									aria-label={t("voiceTreatment.preview")}
-									onPlay={() => useProjectStore.getState().setPlaying(false)}
-									onLoadedMetadata={voice.restorePosition}
-								/>
-							</>
+						{voice.mode === voice.appliedMode && (
+							<p className={styles.voiceTreatmentEstimate} role="status">
+								{t("voiceTreatment.appliedMode", {
+									mode:
+										voice.mode === "enhance"
+											? t("voiceTreatment.noiseAndVoice")
+											: voice.mode === "fast"
+												? t("voiceTreatment.fast")
+												: t("voiceTreatment.quality"),
+								})}
+							</p>
 						)}
+						{voice.preview && <VoiceTreatmentPreview preview={voice.preview} />}
 					</div>
 				)}
 				{voice.working && (
@@ -3688,6 +3681,8 @@ export function AudioPane({
 }) {
 	const ts = useScopedT("settings");
 	const { settings, set, setLive, commit, hasDocument } = useEditorSettings();
+	const playbackGain = usePlaybackVolume((s) => s.gainDb);
+	const setPlaybackGain = usePlaybackVolume((s) => s.setGainDb);
 	const source = useProjectStore((s) => {
 		const doc = s.document;
 		const clips = doc?.timeline.clips ?? [];
@@ -3701,6 +3696,18 @@ export function AudioPane({
 	return (
 		<Pane title={ts("audio.title")} icon={<AudioLines size={16} />} helpText={ts("audio.help")}>
 			<div className={styles.sliderGrid}>
+				<SliderCell
+					label={ts("audio.playbackVolume")}
+					hint={ts("audio.playbackVolumeHelp")}
+					value={playbackGain}
+					min={-PLAYBACK_VOLUME_LIMIT_DB}
+					max={PLAYBACK_VOLUME_LIMIT_DB}
+					defaultValue={0}
+					step={0.5}
+					decimals={1}
+					suffix=" dB"
+					onChange={setPlaybackGain}
+				/>
 				<SliderCell
 					label={ts("audio.outputGain")}
 					value={settings.audioGainDb}
@@ -4518,7 +4525,7 @@ export function SliderCell({
 	suffix?: string;
 	disabled?: boolean;
 	onChange: (next: number) => void;
-	onCommit: () => void;
+	onCommit?: () => void;
 	/** À passer `false` quand le libellé porte déjà la valeur (certaines chaînes i18n
 	 *  l'interpolent), sans quoi elle s'affiche deux fois. */
 	showValue?: boolean;
@@ -4538,7 +4545,7 @@ export function SliderCell({
 	const reset = () => {
 		if (!modified || disabled || defaultValue === undefined) return;
 		onChange(defaultValue);
-		onCommit();
+		onCommit?.();
 	};
 	return (
 		<div className={`${styles.sliderCell}${full ? ` ${styles.full}` : ""}`}>

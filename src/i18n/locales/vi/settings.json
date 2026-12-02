@@ -270,7 +270,8 @@
 	},
 	"voiceTreatment": {
 		"apply": "Apply",
-		"applied": "Applied",
+		"appliedMode": "{{mode}} already applied",
+		"seekPreview": "Preview position",
 		"estimate": "About {{duration}}",
 		"estimateHelp": "Reference estimate. Time varies by computer. The first run may need an additional download.",
 		"preparing": "Preparing audio…",
@@ -423,6 +424,8 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Playback volume",
+		"playbackVolumeHelp": "Adjusts the listening level in the editor.",
 		"outputGain": "Mức đầu ra",
 		"muteRecording": "Tắt tiếng bản ghi",
 		"help": "Giọng nói được tự động cân bằng về độ lớn tiêu chuẩn. Hãy điều chỉnh mức đầu ra từ đó; nó được áp dụng giống hệt nhau trong bản xem trước và khi xuất.",

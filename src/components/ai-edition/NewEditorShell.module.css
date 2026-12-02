@@ -942,7 +942,73 @@
 @media (prefers-reduced-motion: reduce) {
 	.voiceTreatmentProgress > div { animation: none; transition: none; }
 }
-.voiceTreatmentPlayer { display: block; width: 100%; min-width: 0; height: 34px; }
+.voiceTreatmentPlayer {
+	display: grid;
+	gap: var(--sp-2);
+	min-width: 0;
+	padding: var(--sp-2);
+	border: 1px solid var(--border);
+	border-radius: var(--r-md);
+	background: var(--surface-1);
+}
+.voicePreviewSides {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 2px;
+	padding: 3px;
+	background: var(--surface-2);
+	border-radius: 9px;
+}
+.voicePreviewSides > button {
+	min-width: 0;
+	min-height: 30px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--muted);
+	font: 500 var(--fs-app) var(--font-body);
+	cursor: pointer;
+}
+.voicePreviewSides > button[aria-pressed="true"] {
+	background: var(--surface-3);
+	box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+	color: var(--fg-emphasis);
+	font-weight: 600;
+}
+.voicePreviewTransport { display: flex; align-items: center; gap: var(--sp-2); }
+.voicePreviewPlay {
+	display: grid;
+	place-items: center;
+	flex-shrink: 0;
+	width: 34px;
+	height: 34px;
+	border: 0;
+	border-radius: 8px;
+	background: var(--accent);
+	color: var(--accent-on);
+	cursor: pointer;
+}
+.voicePreviewPlay:hover:not(:disabled) { background: var(--brand-lo); }
+.voicePreviewPlay:disabled { opacity: 0.5; cursor: default; }
+.voicePreviewSeek {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	accent-color: var(--accent);
+	cursor: pointer;
+}
+.voicePreviewSeek::-webkit-slider-runnable-track {
+	height: 5px;
+	border-radius: 999px;
+	background: linear-gradient(to right, var(--accent) 0 var(--voice-seek), var(--surface-3) var(--voice-seek) 100%);
+}
+.voicePreviewSeek::-webkit-slider-thumb { margin-top: -5px; }
+.voicePreviewTime {
+	flex-shrink: 0;
+	font: 500 12px var(--font-body);
+	font-variant-numeric: tabular-nums;
+	color: var(--muted);
+}
 .voiceTreatmentError {
 	margin: 0;
 	color: var(--danger);

@@ -25,10 +25,7 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 	const [progress, setProgress] = useState<VoiceTreatmentProgress | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [preview, setPreview] = useState<Preview | null>(null);
-	const [side, setSide] = useState<PreviewSide>("treated");
 	const job = useRef<string | null>(null);
-	const player = useRef<HTMLAudioElement | null>(null);
-	const resume = useRef<{ time: number; playing: boolean } | null>(null);
 	const api = window.electronAPI;
 	const video = asset.kind === "video";
 	const appliedMode = asset.voiceTreatment?.mode;
@@ -67,8 +64,6 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 	}, []);
 
 	function discardPreview() {
-		player.current?.pause();
-		resume.current = null;
 		setPreview(null);
 		void api?.discardVoicePreview?.();
 	}
@@ -113,7 +108,6 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 					setError(t("voiceTreatment.failed"));
 					return;
 				}
-				setSide("treated");
 				setPreview({ original: result.originalPreviewPath, treated: result.path });
 				return;
 			}
@@ -199,25 +193,6 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 		setChoice(next);
 	}
 
-	function switchSide(next: PreviewSide) {
-		if (side === next) return;
-		const audio = player.current;
-		if (audio) {
-			resume.current = { time: audio.currentTime, playing: !audio.paused };
-			audio.pause();
-		}
-		setSide(next);
-	}
-
-	function restorePosition() {
-		const previous = resume.current;
-		resume.current = null;
-		if (player.current && previous) {
-			player.current.currentTime = Math.min(previous.time, player.current.duration);
-			if (previous.playing) void player.current.play().catch(() => undefined);
-		}
-	}
-
 	return {
 		apiAvailable: Boolean(api?.runVoiceTreatment),
 		modes,
@@ -230,15 +205,11 @@ export function useVoiceTreatment(asset: AxcutAsset, commit: CommitVoiceTreatmen
 		progress,
 		error,
 		preview,
-		side,
-		player,
 		toggle,
 		restore,
 		request,
 		confirm,
 		cancel,
 		selectMode,
-		switchSide,
-		restorePosition,
 	};
 }

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // What one `loadedmetadata` event does once it reaches the front of the queue.
 //
 // The queue is why this is worth its own test: the shell puts this step on
@@ -5,6 +6,7 @@
 // finishes holds that queue — and everything behind it. The pure decision
 // (`documentAfterProbedDuration`) is covered next door; this covers what surrounds
 // it — the guards, the bounded save, and what the auto-zoom pass is handed.
+import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/contexts/ShortcutsContext", async () => {
@@ -32,7 +34,8 @@ import {
 	DOCUMENT_SAVES_WAIT_TIMEOUT_MS,
 	useProjectStore,
 } from "@/lib/ai-edition/store/projectStore";
-import { runLoadedMetadataWrite, runVoiceTreatmentWrite } from "./NewEditorShell";
+import { useSequentialTimelineOps } from "@/lib/ai-edition/store/useSequentialTimelineOps";
+import { queueVoiceTreatmentWrite, runLoadedMetadataWrite } from "./NewEditorShell";
 
 const PROJECT = "proj_a";
 
@@ -62,23 +65,58 @@ function settlingSave() {
 	});
 }
 
-it("ends the voice treatment queue wait without rejecting an unacknowledged write", async () => {
+it("reports a treatment save timeout while keeping later edits behind the actual write", async () => {
 	const previous = useProjectStore.getState();
 	const document = freshImport();
-	const saveDocument = vi.fn(() => new Promise<boolean>(() => undefined));
+	const saveGate = Promise.withResolvers<void>();
+	const saveDocument = settlingSave().mockImplementationOnce(async (next) => {
+		await saveGate.promise;
+		useProjectStore.setState({ document: next });
+		return true;
+	});
 	useProjectStore.setState({ document, projectId: PROJECT, saveDocument });
 	vi.useFakeTimers();
 	try {
+		const { result } = renderHook(() =>
+			useSequentialTimelineOps({ fallbackDocument: null, saveDocument }),
+		);
+		const { enqueue } = result.current;
 		const treatment = { mode: "fast" as const, path: "/tmp/treated.mp4" };
-		const write = runVoiceTreatmentWrite(PROJECT, document.assets[0], treatment);
+		const write = queueVoiceTreatmentWrite(enqueue, PROJECT, document.assets[0], treatment);
+		await Promise.resolve();
 		expect(saveDocument).toHaveBeenCalledWith(
 			expect.objectContaining({
 				assets: [expect.objectContaining({ voiceTreatment: treatment })],
 			}),
-			{ history: true },
+			{ history: true, protectLiveEdits: true },
 		);
 		await vi.advanceTimersByTimeAsync(DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
 		await expect(write).resolves.toBe("uncertain");
+		const trim = { id: "trim_1", startSec: 1, endSec: 5 };
+		const edit = enqueue(() => {
+			const current = useProjectStore.getState().document!;
+			return useProjectStore
+				.getState()
+				.saveDocument(
+					{ ...current, timeline: { ...current.timeline, trimRanges: [trim] } },
+					{ history: true },
+				);
+		});
+		const retry = queueVoiceTreatmentWrite(enqueue, PROJECT, document.assets[0], {
+			mode: "quality",
+			path: "/tmp/retry.mp4",
+		});
+		await vi.advanceTimersByTimeAsync(DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
+		await expect(retry).resolves.toBe(false);
+		expect(saveDocument).toHaveBeenCalledTimes(1);
+		saveGate.resolve();
+		await expect(edit).resolves.toBe(true);
+		await enqueue(() => undefined);
+		expect(saveDocument).toHaveBeenCalledTimes(2);
+		expect(useProjectStore.getState().document).toMatchObject({
+			assets: [{ voiceTreatment: treatment }],
+			timeline: { trimRanges: [trim] },
+		});
 	} finally {
 		vi.useRealTimers();
 		useProjectStore.setState(previous);

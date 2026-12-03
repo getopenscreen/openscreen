@@ -206,4 +206,56 @@ describe("countdown startup lock and gain preference snapshots", () => {
 		expect(view.result.current.micGainDb).toBe(-12);
 		expect(view.result.current.systemAudioGainDb).toBe(-6);
 	});
+
+	it("rejects a second press while the owner is still hiding the countdown", async () => {
+		let releaseHide!: () => void;
+		const hideGate = new Promise<boolean>((resolve) => {
+			releaseHide = () => resolve(true);
+		});
+		api.hideCountdownOverlay = vi.fn(() => hideGate);
+
+		const view = renderHook(() => useScreenRecorder());
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(0);
+		});
+
+		await act(async () => {
+			view.result.current.toggleRecording();
+		});
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(0);
+		});
+		expect(view.result.current.startingCountdown).toBe(true);
+
+		// Run the three ticks, then hold hideCountdownOverlay pending. At this point
+		// countdownActive and countdownStarting are both clear, but the gain owner
+		// still is not — exactly the window CodeRabbit flagged.
+		await act(async () => {
+			releaseCountdown();
+			await vi.advanceTimersByTimeAsync(3_000);
+		});
+		expect(api.hideCountdownOverlay).toHaveBeenCalledTimes(1);
+		expect(view.result.current.startingCountdown).toBe(true);
+
+		act(() => {
+			onChange?.(prefsWithGains(-12, -6));
+		});
+		expect(view.result.current.micGainDb).toBe(0);
+
+		// A second press must not start run B and replace A's owner.
+		await act(async () => {
+			view.result.current.toggleRecording();
+		});
+		expect(api.showCountdownOverlay).toHaveBeenCalledTimes(1);
+		expect(view.result.current.startingCountdown).toBe(true);
+
+		// A releases normally: its pending pair must still be replayed.
+		await act(async () => {
+			releaseHide();
+			await vi.advanceTimersByTimeAsync(0);
+		});
+		expect(view.result.current.startingCountdown).toBe(false);
+		expect(view.result.current.micGainDb).toBe(-12);
+		expect(view.result.current.systemAudioGainDb).toBe(-6);
+	});
 });

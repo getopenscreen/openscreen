@@ -1838,7 +1838,17 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	};
 
 	const startRecordCountdown = async () => {
-		if (countdownActive || recording || countdownStarting.current) {
+		// The owner outlives `countdownActive` and `countdownStarting`: after the
+		// three ticks the run awaits hideCountdownOverlay with both cleared. A press
+		// in that window must not replace the owner, or its pending gain pair can
+		// never be replayed and the next take records stale trims (CodeRabbit #1631).
+		// An explicit cancel clears the owner first, so cancel-and-restart still works.
+		if (
+			countdownActive ||
+			recording ||
+			countdownStarting.current ||
+			startingCountdownOwner.current
+		) {
 			return;
 		}
 		const starting = {};

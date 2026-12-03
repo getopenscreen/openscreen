@@ -143,3 +143,4 @@ workbench/fixtures/
 tmp_handoff.md
 .venv-ocr-build/
 tools/ocr/build/
+electron/ipc/system-orig.txt

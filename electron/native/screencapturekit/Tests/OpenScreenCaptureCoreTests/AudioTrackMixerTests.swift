@@ -582,6 +582,48 @@ final class AudioTrackMixerTests: XCTestCase {
 		XCTAssertLessThan(loudest, 16_500)
 	}
 
+	/// The trim the HUD offers has to actually attenuate the take. Only the fallback paths were
+	/// pinned here, so a helper that ignored `microphoneGain` entirely would have passed every
+	/// test above while sounding identical at -24 dB and at 0 dB (#1631).
+	func testTheMicrophoneTrimScalesTheCapturedLevel() {
+		let sink = RecordingSink()
+		let clock = TestClock(.zero)
+		let mixer = makeMixer(sink: sink, clock: clock, includesMicrophone: true, microphoneGain: 0.5)
+		mixer.beginTimeline(at: clock.now)
+
+		mixer.ingest(
+			makeSourceBuffer(burst(seconds: 0.5, left: 0.5, right: 0.5), at: clock.now, nonInterleaved: false),
+			from: .microphone
+		)
+		clock.advance(seconds: 0.5)
+		mixer.finish(atSourceTime: clock.now)
+
+		// 0.5 amplitude through a 0.5 trim lands at 0.25 full scale: 8 192, or one integer
+		// either side once quantized.
+		let loudest = peak(mixedFrames(sink), from: 0, to: 0.5)
+		XCTAssertGreaterThan(loudest, 8_100)
+		XCTAssertLessThan(loudest, 8_300)
+	}
+
+	/// A trim dragged all the way down has to record silence. Any "absent means unity" fallback
+	/// on the path from the HUD to this mixer turns a deliberately muted source audible again,
+	/// which is the failure #1631 had to fix on the other two backends.
+	func testAZeroMicrophoneGainRecordsSilence() {
+		let sink = RecordingSink()
+		let clock = TestClock(.zero)
+		let mixer = makeMixer(sink: sink, clock: clock, includesMicrophone: true, microphoneGain: 0)
+		mixer.beginTimeline(at: clock.now)
+
+		mixer.ingest(
+			makeSourceBuffer(burst(seconds: 0.5, left: 0.5, right: 0.5), at: clock.now, nonInterleaved: false),
+			from: .microphone
+		)
+		clock.advance(seconds: 0.5)
+		mixer.finish(atSourceTime: clock.now)
+
+		XCTAssertLessThan(peak(mixedFrames(sink), from: 0, to: 0.5), 1)
+	}
+
 	/// A microphone does not have to arrive as Float32. A MacBook Pro (M1, macOS 26.6) handed
 	/// the ScreenCaptureKit microphone output over as 48 kHz mono 24-bit integer, which the
 	/// decoder rejected — Float32, Int16 and Int32 were the only formats it read — so every take

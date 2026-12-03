@@ -10,6 +10,7 @@ import {
 	collectSilences,
 	type DetectedSilences,
 	type DetectSilences,
+	decodedNoAudio,
 	MIN_SILENCE_CUT_SEC,
 	offersSilenceCuts,
 	SILENCE_AIR_SEC,
@@ -547,6 +548,41 @@ describe("collectSilences", () => {
 		);
 		const moved = documentWith([clip("clip_a", { timelineStartSec: 50, timelineEndSec: 60 })]);
 		expectSpans(silenceCutsForDocument(moved, found), [[3.15, 4.85]]);
+	});
+});
+
+// The main process answers a file with no audio stream as a success with no silences and a
+// decoded length of 0; a file with decoded audio always has a length above 0. Telling the two
+// apart is what lets the toast say "no recorded sound" instead of "no silences".
+describe("decodedNoAudio", () => {
+	const mute: DetectedSilences = { silences: [], durationSec: 0 };
+	const heard: DetectedSilences = { silences: [], durationSec: 30 };
+
+	it("is true when every analysed recording decoded no audio", () => {
+		expect(
+			decodedNoAudio(
+				new Map([
+					["asset_1", mute],
+					["asset_2", mute],
+				]),
+			),
+		).toBe(true);
+	});
+
+	it("is false as soon as one recording decoded audio, silent or not", () => {
+		expect(
+			decodedNoAudio(
+				new Map([
+					["asset_1", mute],
+					["asset_2", heard],
+				]),
+			),
+		).toBe(false);
+		expect(decodedNoAudio(new Map([["asset_1", { silences: [], durationSec: 0.04 }]]))).toBe(false);
+	});
+
+	it("is false when nothing was analysed, so an empty answer is not blamed on the sound", () => {
+		expect(decodedNoAudio(new Map())).toBe(false);
 	});
 });
 

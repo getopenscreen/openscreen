@@ -1802,6 +1802,18 @@ export function V4Timeline({
 				toast.info(t("toolbar.silenceCutsVoiceover"));
 				return;
 			}
+			// A recording was added during the wait, so it was never analysed; the click has to
+			// be run again to cover it.
+			if (added === "new-recording") {
+				toast.info(t("toolbar.silenceCutsNewRecording"));
+				return;
+			}
+			// Every recording came back with no audio track (a video-only capture the
+			// transcription pass has not marked yet): the cause, not "no silences".
+			if (added === "no-sound") {
+				toast.info(t("toolbar.noRecordedSound"));
+				return;
+			}
 			if (added.count === 0) {
 				toast.info(t("toolbar.noSilences"));
 				return;

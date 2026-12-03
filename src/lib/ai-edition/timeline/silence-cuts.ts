@@ -149,6 +149,23 @@ export async function collectSilences(
 	return byAsset;
 }
 
+/**
+ * Whether every recording that was analysed decoded no audio at all. The main process answers
+ * a file without an audio stream as a success: no silences, decoded length 0. A file with
+ * decoded audio always has a length above 0, so 0 is the one telling "there is no sound here"
+ * from "there is sound and none of it is quiet". Nothing analysed is not an answer either way,
+ * so an empty map is false. Reached when the menu row was offered before transcription had
+ * persisted its `no-audio` verdict (`canCarryRecordedAudio`), so the click can say what is
+ * wrong instead of "no silences".
+ */
+export function decodedNoAudio(silencesByAsset: ReadonlyMap<string, DetectedSilences>): boolean {
+	if (silencesByAsset.size === 0) return false;
+	for (const detected of silencesByAsset.values()) {
+		if (detected.durationSec > 0) return false;
+	}
+	return true;
+}
+
 /** `silence` pulled in from the sound at each edge that touches sound; file edges stay. */
 function withAir(silence: SilenceSpan, durationSec: number): Interval {
 	const atFileStart = silence.startSec <= FILE_EDGE_SEC;

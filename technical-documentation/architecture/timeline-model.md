@@ -240,7 +240,16 @@ clip, and a shorter piece is skipped. A clip the cuts would leave under two fram
 A second run adds nothing, and no rendering path changes.
 
 `addSilenceCuts` rechecks the fresh document for a voiceover track and refuses the whole batch
-if one was added while detection ran ("No silences cut: the timeline now has a voiceover").
+if one was added while detection ran ("No silences cut: the timeline now has a voiceover"). It
+refuses the same way when a recording was added while detection ran, since that recording was
+never analysed: nothing is written, and the toast reads "No silences cut: a recording was added
+during the analysis. Run Cut silences again".
+
+The menu row is offered only when some clip draws on a recording that can carry recorded audio,
+so a recording already known to have no sound, the `no-audio` result that transcription persists
+on the asset, does not count. A video-only recording without that verdict yet still shows the
+row, and running it ends with "No recorded sound to cut silences from" instead of
+"No silences to cut": every analysed recording decoded no audio, so the answer is "no-sound".
 
 ### The same ambiguity in the transcript pane
 

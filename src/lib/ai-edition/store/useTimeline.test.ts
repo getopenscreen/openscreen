@@ -3599,7 +3599,13 @@ describe("useTimeline.addZoomsBulk reads the document at write time", () => {
 // recording, and only then calls it, so it has the same two stale-read hazards as `addZoomsBulk`
 // above. It also answers the caller's toast: "wrote nothing" (null) and "nothing to write"
 // (zero) must stay apart, or a failed save is followed by a cheerful "no silences found".
-type SilenceCutResult = { count: number; seconds: number } | "voiceover" | null | undefined;
+type SilenceCutResult =
+	| { count: number; seconds: number }
+	| "voiceover"
+	| "new-recording"
+	| "no-sound"
+	| null
+	| undefined;
 
 /** The written-cuts answer; anything else fails with what came back in its place. */
 function written(result: SilenceCutResult): { count: number; seconds: number } {
@@ -3830,6 +3836,139 @@ describe("useTimeline.addSilenceCuts", () => {
 		expect(added).toEqual({ count: 0, seconds: 0 });
 		expect(bridgeMocks.save).not.toHaveBeenCalled();
 		expect(past).toHaveLength(0);
+	});
+
+	// The main process answers a file with no audio stream as a success with a decoded length of
+	// 0. The menu row only hides after transcription has persisted that verdict, so a recording
+	// that was never transcribed reaches here, and "No silences to cut" would blame the pauses.
+	it("says there is no sound, and saves nothing, when every recording decoded no audio", async () => {
+		const { result } = renderTimeline();
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await result.current.addSilenceCuts(
+				new Map([["asset_1", { silences: [], durationSec: 0 }]]),
+			);
+		});
+
+		expect(added).toBe("no-sound");
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+		expect(past).toHaveLength(0);
+	});
+
+	it("still reports zero when only some of the recordings decoded no audio", async () => {
+		const { result } = renderTimeline();
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await result.current.addSilenceCuts(
+				new Map([
+					["asset_1", { silences: [], durationSec: 30 }],
+					["asset_2", { silences: [], durationSec: 0 }],
+				]),
+			);
+		});
+
+		expect(added).toEqual({ count: 0, seconds: 0 });
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+	});
+
+	// A recording added while the others were analysed is not in the map. Cutting the rest and
+	// reporting a count, or "No silences to cut", would hide that one was never listened to.
+	const withSecondRecording = (): AxcutDocument => ({
+		...sampleDoc,
+		assets: [
+			...sampleDoc.assets,
+			{
+				id: "asset_2",
+				kind: "video",
+				label: "second.webm",
+				originalPath: "/tmp/second.webm",
+				durationSec: 20,
+				video: { codec: "unknown", width: 1920, height: 1080, fps: 0 },
+				cameraTrack: null,
+			},
+		],
+		timeline: {
+			...sampleDoc.timeline,
+			clips: [
+				...sampleDoc.timeline.clips,
+				{
+					id: "clip_b",
+					assetId: "asset_2",
+					sourceStartSec: 0,
+					sourceEndSec: 10,
+					timelineStartSec: 10,
+					timelineEndSec: 20,
+					wordRefs: [],
+					origin: "user",
+					reason: "",
+				},
+			],
+		},
+	});
+
+	it("writes nothing, and says why, when a recording was added during the analysis", async () => {
+		const { result } = renderTimeline();
+		const addSilenceCuts = result.current.addSilenceCuts;
+		const grown = withSecondRecording();
+		act(() => {
+			useProjectStore.setState({ document: grown, revision: 2 });
+		});
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await addSilenceCuts(silences);
+		});
+
+		expect(added).toBe("new-recording");
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+		expect(past).toHaveLength(0);
+		expect(useProjectStore.getState().document?.timeline.trimRanges).toEqual(
+			sampleDoc.timeline.trimRanges,
+		);
+	});
+
+	it("still cuts when a new clip draws on a recording that was analysed", async () => {
+		const { result } = renderTimeline();
+		const [first] = sampleDoc.timeline.clips;
+		act(() => {
+			useProjectStore.setState({
+				document: {
+					...sampleDoc,
+					timeline: {
+						...sampleDoc.timeline,
+						clips: [first, { ...first, id: "clip_c", timelineStartSec: 10, timelineEndSec: 20 }],
+					},
+				},
+				revision: 2,
+			});
+		});
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await result.current.addSilenceCuts(silences);
+		});
+
+		// Two silences in each of the two clips over the recording.
+		expect(written(added).count).toBe(4);
+		expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
+	});
+
+	it("still cuts when an analysed recording left the timeline during the analysis", async () => {
+		const { result } = renderTimeline();
+		const analysed = new Map([
+			...silences,
+			["asset_2", { silences: [{ startSec: 1, endSec: 3 }], durationSec: 20 }],
+		]);
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await result.current.addSilenceCuts(analysed);
+		});
+
+		expect(written(added).count).toBe(2);
+		expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
 	});
 
 	// A failed write has already toasted. Answering "nothing to cut" as well would stack a

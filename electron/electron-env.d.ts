@@ -336,6 +336,7 @@ interface Window {
 			message?: string;
 			error?: string;
 		}>;
+		setRecordingUiExclusion: (active: boolean) => Promise<{ success: boolean }>;
 		openVideoFilePicker: () => Promise<{
 			success: boolean;
 			path?: string;

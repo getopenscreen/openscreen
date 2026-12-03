@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, ipcMain, screen } from "electron";
@@ -141,7 +142,144 @@ function applyContentProtection(win: BrowserWindow, label: string, { clickThroug
 		);
 		return;
 	}
+	// On Windows, prefer the OS call over Electron's setContentProtection: the
+	// internal build verified that SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
+	// gives the same capture exclusion while keeping transparent-window
+	// compositing intact (setContentProtection rendered the HUD as an opaque
+	// gray panel on Windows 11 24H2+/26300). Electron's own path already sets
+	// WDA_EXCLUDEFROMCAPTURE on 22H2+, but reasserting it here costs nothing and
+	// covers builds where Electron picks WDA_MONITOR.
+	if (process.platform === "win32" && applyCaptureExclusion(win)) {
+		captureExclusionWindows.add(win);
+		startCaptureExclusionWatchdog(win);
+		return;
+	}
 	win.setContentProtection(true);
+}
+
+type SetWindowDisplayAffinityFn = (hwnd: bigint, affinity: number) => boolean;
+type GetWindowDisplayAffinityFn = (hwnd: bigint, outBuffer: Buffer) => boolean;
+
+/** WDA_EXCLUDEFROMCAPTURE: hidden from capture, on-screen pixels unchanged. */
+const WDA_EXCLUDE_FROM_CAPTURE = 0x00000011;
+
+let windowAffinityFns:
+	| { set: SetWindowDisplayAffinityFn; get: GetWindowDisplayAffinityFn }
+	| null
+	| undefined;
+
+function loadWindowAffinityFns(): {
+	set: SetWindowDisplayAffinityFn;
+	get: GetWindowDisplayAffinityFn;
+} | null {
+	if (windowAffinityFns !== undefined) return windowAffinityFns;
+	try {
+		// Lazy require: koffi ships no ESM entry and is only needed on Windows.
+		const require_ = createRequire(import.meta.url);
+		const koffi = require_("koffi") as {
+			load(path: string): {
+				func(name: string, ret: string, args: string[]): (...args: never[]) => unknown;
+			};
+		};
+		const user32 = koffi.load("user32.dll");
+		const fns = {
+			set: user32.func("SetWindowDisplayAffinity", "bool", [
+				"uintptr_t",
+				"uint32",
+			]) as SetWindowDisplayAffinityFn,
+			get: user32.func("GetWindowDisplayAffinity", "bool", [
+				"uintptr_t",
+				"void *",
+			]) as GetWindowDisplayAffinityFn,
+		};
+		windowAffinityFns = fns;
+		return fns;
+	} catch (error) {
+		console.warn("Window affinity APIs unavailable via koffi:", error);
+		windowAffinityFns = null;
+		return null;
+	}
+}
+
+/** Overlay windows that opted into capture exclusion. */
+const captureExclusionWindows = new WeakSet<BrowserWindow>();
+
+function applyCaptureExclusion(win: BrowserWindow): boolean {
+	const fns = loadWindowAffinityFns();
+	if (!fns) return false;
+	// getNativeWindowHandle() returns a Buffer CONTAINING the HWND value, not a
+	// pointer to it — read the value out or the API receives a garbage handle.
+	const hwndBig = win.getNativeWindowHandle().readBigUInt64LE(0);
+	return fns.set(hwndBig, WDA_EXCLUDE_FROM_CAPTURE);
+}
+
+/**
+ * The renderer and Electron internals reset display affinity as they resize,
+ * re-show and re-style overlay windows (verified: WDA_EXCLUDEFROMCAPTURE read
+ * 0x11 right after apply and 0x0 seconds later). Assert it on the window
+ * lifecycle events and on a short watchdog so overlays are never captured for
+ * more than a watchdog tick.
+ */
+function startCaptureExclusionWatchdog(win: BrowserWindow) {
+	if (process.platform !== "win32") return;
+	const reassert = () => {
+		if (win.isDestroyed()) return;
+		const fns = loadWindowAffinityFns();
+		if (!fns) return;
+		const hwndBig = win.getNativeWindowHandle().readBigUInt64LE(0);
+		const out = Buffer.alloc(4);
+		if (!fns.get(hwndBig, out) || out.readUInt32LE(0) !== WDA_EXCLUDE_FROM_CAPTURE) {
+			applyCaptureExclusion(win);
+		}
+	};
+	win.on("show", reassert);
+	win.on("restore", reassert);
+	win.on("resize", reassert);
+	win.on("move", reassert);
+	const timer = setInterval(() => {
+		if (win.isDestroyed()) {
+			clearInterval(timer);
+			return;
+		}
+		reassert();
+	}, 2_000);
+	// Never keep the app alive just for the watchdog.
+	timer.unref?.();
+}
+
+/**
+ * setIgnoreMouseEvents toggles WS_EX_LAYERED/WS_EX_TRANSPARENT on Windows,
+ * which silently clears the window's display affinity. Re-apply the exclusion
+ * for every window that opted in.
+ */
+function setOverlayIgnoreMouseEvents(win: BrowserWindow, ignore: boolean, forward = false) {
+	win.setIgnoreMouseEvents(ignore, { forward });
+	if (process.platform === "win32" && captureExclusionWindows.has(win)) {
+		applyCaptureExclusion(win);
+	}
+}
+
+/**
+ * While a recording is live, OpenScreen's own regular windows (the launch
+ * window and the editor) would otherwise appear in the captured video.
+ * Applies WDA_EXCLUDEFROMCAPTURE to every app window that does not already
+ * have an exclusion (the overlays keep their own, stronger handling).
+ */
+export function setRecordingUiExclusion(active: boolean) {
+	if (process.platform !== "win32") return;
+	const fns = loadWindowAffinityFns();
+	if (!fns) return;
+	for (const win of BrowserWindow.getAllWindows()) {
+		if (win.isDestroyed()) continue;
+		const hwndBig = win.getNativeWindowHandle().readBigUInt64LE(0);
+		const out = Buffer.alloc(4);
+		const hasExclusion = fns.get(hwndBig, out) && out.readUInt32LE(0) !== 0;
+		if (active && !hasExclusion) {
+			captureExclusionWindows.add(win);
+			applyCaptureExclusion(win);
+			startCaptureExclusionWatchdog(win);
+		}
+	}
 }
 
 // Asset base URL for renderer (wallpapers, etc.). Packaged: extraResources copies
@@ -332,6 +470,11 @@ function pollHudCursor() {
 	win.webContents.send("hud-overlay-cursor", x, y);
 }
 
+ipcMain.handle("set-recording-ui-exclusion", (_event, active: boolean) => {
+	setRecordingUiExclusion(Boolean(active));
+	return { success: true };
+});
+
 ipcMain.on("hud-overlay-ignore-mouse-events", (_event, ignore: boolean) => {
 	if (!hudOverlayWindow || hudOverlayWindow.isDestroyed()) {
 		return;
@@ -339,7 +482,7 @@ ipcMain.on("hud-overlay-ignore-mouse-events", (_event, ignore: boolean) => {
 
 	// No `forward`: the poll above replaces it, and leaving it on would keep the app
 	// depending on a hook it cannot check for a transition it no longer needs.
-	hudOverlayWindow.setIgnoreMouseEvents(ignore);
+	setOverlayIgnoreMouseEvents(hudOverlayWindow, ignore);
 	// The pointer crossing the bar is the one thing that follows every popover and dialog
 	// closing, whatever took the HUD's topmost bit with it (see keepOnTop.ts).
 	reassertAlwaysOnTop(hudOverlayWindow);
@@ -835,7 +978,9 @@ export function createCountdownOverlayWindow(): BrowserWindow {
 		},
 	});
 
-	win.setIgnoreMouseEvents(true);
+	setOverlayIgnoreMouseEvents(win, true);
+	// The countdown sits over the screen exactly as recording starts.
+	applyContentProtection(win, "Countdown");
 
 	followAcrossSpaces(win);
 	keepAlwaysOnTop(win);

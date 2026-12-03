@@ -141,3 +141,4 @@ workbench/fixtures/
 /aur_ci.pub
 /aur_known_hosts
 tmp_handoff.md
+.venv-ocr-build/

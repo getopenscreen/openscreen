@@ -133,6 +133,15 @@ if (process.platform === "darwin") {
 	app.commandLine.appendSwitch("disable-features", "MacCatapLoopbackAudioForScreenShare");
 }
 
+// Prefer the Windows Graphics Capture backend for screen recording. The
+// default stack is DXGI duplication with a GDI BitBlt fallback, and neither
+// honors WDA_EXCLUDEFROMCAPTURE when duplication fails (hybrid-GPU laptops
+// often fail it), so OpenScreen's own overlays land in the recorded video.
+// WGC — the same backend Snipping Tool uses — respects the exclusion flags.
+if (process.platform === "win32") {
+	app.commandLine.appendSwitch("enable-features", "AllowWgcScreenCapturer");
+}
+
 // Keep the session default while allowing explicit Xwayland launches.
 if (process.platform === "linux") {
 	configureWaylandSupport(app.commandLine, process.env);

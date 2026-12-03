@@ -1089,3 +1089,73 @@ export interface NativeBridgeEvent<TPayload = unknown> {
 	payload: TPayload;
 	meta: NativeBridgeMeta;
 }
+
+// ==== Internal screenshot/guide/kdenlive contracts (ported from internal build) ====
+
+export interface KdenliveProjectExportRequest {
+	handoff: import("../lib/kdenliveHandoff").KdenliveHandoffInput;
+	suggestedName?: string;
+	exportFolder?: string;
+	/**
+	 * Moves a staged overlay PNG sequence (written frame by frame via
+	 * kdenliveOverlayStageFrame) next to the saved project as
+	 * `<name>-overlay/` and references it as the handoff's overlay track.
+	 */
+	overlayToken?: string;
+}
+
+export interface KdenliveOverlayStage {
+	token: string;
+}
+
+export interface KdenliveOverlayFrame {
+	token: string;
+	index: number;
+	png: ArrayBuffer;
+}
+
+export interface ScreenshotImage {
+	dataUrl: string;
+	width: number;
+	height: number;
+	name: string;
+}
+
+export type ScreenshotFormat = "png" | "jpeg";
+
+/** Coordinates relative to the full captured display, in the range 0..1. */
+
+export interface ScreenshotRegion {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+export interface ScreenshotSaveResult {
+	canceled: boolean;
+	path?: string;
+}
+
+export interface ScreenshotOcrBlock {
+	id: string;
+	text: string;
+	confidence: number;
+	/** Coordinates relative to the recognized image, in the range 0..1. */
+	box: {
+		x: number;
+		y: number;
+		width: number;
+		height: number;
+	};
+}
+
+export interface ScreenshotOcrResult {
+	provider:
+		| "snipping-tool-local"
+		| "onnx-local"
+		| "tesseract-local"
+		| "paddleocr-local"
+		| "windows-media-ocr";
+	blocks: ScreenshotOcrBlock[];
+}

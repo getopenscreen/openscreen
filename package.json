@@ -146,7 +146,13 @@
 		"tailwindcss-animate": "^1.0.7",
 		"web-demuxer": "^4.0.0",
 		"zod": "^4.1.12",
-		"zustand": "^5.0.8"
+		"zustand": "^5.0.8",
+		"koffi": "^3.3.4",
+		"onnxruntime-node": "^1.22.0",
+		"pngjs": "^7.0.0",
+		"tesseract.js": "^7.0.0",
+		"konva": "^10.5.0",
+		"react-konva": "^18.2.16"
 	},
 	"devDependencies": {
 		"@actions/core": "^3.0.1",
@@ -176,7 +182,8 @@
 		"vite": "^7.3.6",
 		"vite-plugin-electron": "^0.29.1",
 		"vite-plugin-electron-renderer": "^0.14.6",
-		"vitest": "^4.1.10"
+		"vitest": "^4.1.10",
+		"@types/pngjs": "^6.0.4"
 	},
 	"main": "dist-electron/main.js",
 	"lint-staged": {

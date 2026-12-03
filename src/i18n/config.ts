@@ -23,6 +23,7 @@ export const I18N_NAMESPACES = [
 	"dialogs",
 	"editor",
 	"launch",
+	"screenshot",
 	"settings",
 	"shortcuts",
 	"timeline",

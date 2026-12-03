@@ -78,12 +78,15 @@ it.runIf(Boolean(profile && recording && ffmpeg))(
 	120_000,
 );
 
-it.runIf(Boolean(profile && ffmpeg))(
-	"preserves a gap in the video audio timestamps in the preview and applied track",
-	async () => {
+it.runIf(Boolean(profile && ffmpeg)).each([
+	{ extension: ".mkv", muxer: "matroska" },
+	{ extension: ".m4v", muxer: "mp4" },
+])(
+	"preserves the picture and an audio timestamp gap in $extension previews and applied media",
+	async ({ extension, muxer }) => {
 		if (!profile || !ffmpeg) throw new Error("Missing test environment");
 		const output = await mkdtemp(path.join(profile, "voice-gapped-"));
-		const source = path.join(output, "gapped.mkv");
+		const source = path.join(output, `gapped${extension}`);
 		const signal = new AbortController().signal;
 		try {
 			execFileSync(ffmpeg, [
@@ -102,7 +105,9 @@ it.runIf(Boolean(profile && ffmpeg))(
 				"-c:v",
 				"mpeg4",
 				"-c:a",
-				"pcm_s16le",
+				extension === ".m4v" ? "aac" : "pcm_s16le",
+				"-f",
+				muxer,
 				source,
 			]);
 			const request = { id: "gap", sourcePath: source, mode: "fast", video: true } as const;
@@ -116,6 +121,14 @@ it.runIf(Boolean(profile && ffmpeg))(
 			expect(between(3.2, 3.8).some((sample) => sample !== 0)).toBe(true);
 
 			const applied = await processVoiceTreatment({ ...request, preview: false }, output, signal);
+			expect(path.extname(applied.path)).toBe(extension);
+			const videoHash = (file: string) =>
+				execFileSync(
+					ffmpeg,
+					["-v", "error", "-i", file, "-map", "0:v:0", "-c:v", "copy", "-f", "hash", "-"],
+					{ encoding: "utf8" },
+				);
+			expect(videoHash(applied.path)).toBe(videoHash(source));
 			const pcm = execFileSync(ffmpeg, [
 				"-v",
 				"error",
@@ -127,7 +140,10 @@ it.runIf(Boolean(profile && ffmpeg))(
 				"s16le",
 				"-",
 			]);
-			expect(Math.abs(pcm.length - dry.length)).toBeLessThan(960);
+			// AAC encodes whole 1024-sample frames, so allow one frame of trailing padding.
+			expect(Math.abs(pcm.length - dry.length)).toBeLessThanOrEqual(
+				extension === ".m4v" ? 2048 : 960,
+			);
 		} finally {
 			await rm(output, { recursive: true, force: true });
 		}

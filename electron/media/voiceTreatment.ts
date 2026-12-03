@@ -272,7 +272,7 @@ export async function processVoiceTreatment(
 	const ffmpeg = resolveFfmpeg();
 	if (!ffmpeg) throw new VoiceTreatmentError("unavailable");
 	const container = path.extname(input.sourcePath).toLowerCase();
-	if (input.video && ![".mp4", ".mov", ".webm", ".mkv"].includes(container)) {
+	if (input.video && ![".mp4", ".m4v", ".mov", ".webm", ".mkv"].includes(container)) {
 		throw new VoiceTreatmentError("unsupported");
 	}
 	// A recording with multiple audio streams may contain separate system audio.
@@ -374,6 +374,8 @@ export async function processVoiceTreatment(
 					"-c:v",
 					"copy",
 					...codec,
+					// FFmpeg otherwise selects raw MPEG-4 video for the .m4v suffix.
+					...(container === ".m4v" ? ["-f", "mp4"] : []),
 					result,
 				],
 				signal,

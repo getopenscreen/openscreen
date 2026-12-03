@@ -136,18 +136,24 @@ describe("recordingMuted (#1104)", () => {
 		expect(buildNativeClipList(doc).map((c) => c.hasAudio)).toEqual([true]);
 	});
 
-	it("exports the treated media and keeps the original asset identity", () => {
+	it.each([
+		"mp4",
+		"m4v",
+	])("exports the treated %s media and keeps the original asset identity", (extension) => {
+		const originalPath = `/a.${extension}`;
+		const treatedPath = `/treated.${extension}`;
 		const treated = {
 			...asset,
-			voiceTreatment: { mode: "quality" as const, path: "/treated.mp4" },
+			originalPath,
+			voiceTreatment: { mode: "quality" as const, path: treatedPath },
 		};
 		const doc = makeDoc({ assets: [treated], clips: [clip] });
 		expect(buildSceneDescription(doc).clips[0]).toMatchObject({
-			screenPath: "/treated.mp4",
-			cursorSourcePath: "/a.mp4",
+			screenPath: treatedPath,
+			cursorSourcePath: originalPath,
 		});
-		expect(buildNativeClipList(doc)[0]?.screenPath).toBe("/treated.mp4");
-		expect(doc.assets[0].originalPath).toBe("/a.mp4");
+		expect(buildNativeClipList(doc)[0]?.screenPath).toBe(treatedPath);
+		expect(doc.assets[0].originalPath).toBe(originalPath);
 	});
 });
 

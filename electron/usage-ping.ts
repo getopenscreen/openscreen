@@ -1,5 +1,5 @@
 // One anonymous count of the installations that ran today, and with it how many times an
-// agent called each tool of the MCP server. Nothing else.
+// agent called each tool of the MCP server and whether the editor finished its first export.
 //
 // No identifier leaves the machine: no install ID, no hardware hash, no cookie. PostHog
 // requires a distinct_id, so each ping gets a fresh random one that matches nothing, and
@@ -45,6 +45,8 @@ export interface UsagePingState {
 	installWeek: string | null;
 	/** MCP tool calls no ping has carried yet, by tool name. */
 	tools: Record<string, number>;
+	/** Local only: the first successful editor export is queued, or has been handed off. */
+	firstEditorExport?: "pending" | "sent";
 	/** The counts a ping took on its way out, until PostHog answers: no other ping carries them.
 	 *  `dispatched` once the request was handed over: an opt-out after that finds it gone. */
 	sending: {
@@ -272,6 +274,9 @@ function parseState(raw: Partial<UsagePingState>): UsagePingState {
 				? raw.installWeek
 				: null,
 		tools: toolCounts(raw.tools),
+		...(raw.firstEditorExport === "pending" || raw.firstEditorExport === "sent"
+			? { firstEditorExport: raw.firstEditorExport }
+			: {}),
 		sending:
 			typeof sending?.id === "string" &&
 			typeof sending.at === "number" &&
@@ -476,7 +481,14 @@ export function setUsagePingEnabled(userData: string, enabled: boolean): boolean
 	// ping that may never go. Made over a newest version that does not read, it recovers from it.
 	const stored = updateUsagePingState(
 		userData,
-		(state) => ({ ...state, enabled, tools: {}, sending: null }),
+		(state) => ({
+			...state,
+			enabled,
+			tools: {},
+			sending: null,
+			// Discard the unsent signal, but never report the same installation twice.
+			firstEditorExport: state.firstEditorExport === "sent" ? "sent" : undefined,
+		}),
 		CHOICE_WAIT_MS,
 		{ overUnreadable: true },
 	);
@@ -496,6 +508,21 @@ export function countToolCall(
 	if (channel === "dev" || doNotTrack(env) || isSet(env.CI) || !TOOL_NAME.test(name)) return;
 	updateUsagePingState(userData, (state) =>
 		state.enabled ? { ...state, tools: added(state.tools, { [name]: 1 }) } : null,
+	);
+}
+
+/**
+ * Queues one after-save signal for the existing daily ping. No export data is accepted here,
+ * and the same opt-outs apply before writing any telemetry state.
+ */
+export function recordFirstEditorExport(
+	userData: string,
+	channel: InstallChannel,
+	env: Readonly<Record<string, string | undefined>> = process.env,
+): void {
+	if (channel === "dev" || doNotTrack(env) || isSet(env.CI)) return;
+	updateUsagePingState(userData, (state) =>
+		state.enabled && !state.firstEditorExport ? { ...state, firstEditorExport: "pending" } : null,
 	);
 }
 
@@ -524,6 +551,7 @@ interface Claim {
 	tools: Record<string, number>;
 	plan: NonNullable<ReturnType<typeof planUsagePing>>;
 	installWeek: string;
+	firstEditorExport: boolean;
 }
 
 /** Sends today's ping if none went through yet. Never throws: a failure only means the
@@ -550,7 +578,13 @@ export async function sendUsagePing(
 		const id = randomUUID();
 		// Kept once known, "unknown" included, so an install never changes cohort.
 		const installWeek = state.installWeek ?? installWeekFrom(statOrNull(userData));
-		made.claim = { id, tools, plan, installWeek };
+		made.claim = {
+			id,
+			tools,
+			plan,
+			installWeek,
+			firstEditorExport: state.firstEditorExport === "pending",
+		};
 		return { ...state, tools: {}, sending: { id, at: Date.now(), tools, pid: process.pid } };
 	});
 	const claim = made.claim;
@@ -561,7 +595,13 @@ export async function sendUsagePing(
 	// handed over, a claim still standing gives its counts back.
 	const dispatched = updateUsagePingState(userData, (state) =>
 		state.enabled && state.sending?.id === claim.id
-			? { ...state, sending: { ...state.sending, dispatched: true } }
+			? {
+					...state,
+					sending: { ...state.sending, dispatched: true },
+					// Consume at hand-off. A timeout can mean the server got it, so do not resend
+					// this signal under another random ID. The regular ping still retries.
+					...(claim.firstEditorExport ? { firstEditorExport: "sent" as const } : {}),
+				}
 			: null,
 	);
 	if (!dispatched) {
@@ -593,6 +633,7 @@ export async function sendUsagePing(
 					first_this_week: plan.firstThisWeek,
 					first_this_month: plan.firstThisMonth,
 					install_week: installWeek,
+					...(claim.firstEditorExport ? { first_editor_export: true } : {}),
 					...(Object.keys(sentTools).length > 0 ? { mcp_tools: sentTools } : {}),
 				},
 			}),

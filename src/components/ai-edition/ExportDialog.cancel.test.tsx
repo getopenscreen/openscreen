@@ -139,6 +139,7 @@ describe("export cancellation", () => {
 		unsubscribe = vi.fn();
 		window.electronAPI = {
 			pickExportSavePath: vi.fn(async () => ({ path: "/tmp/result.gif" })),
+			starPromptExportFinished: vi.fn(async () => ({ offer: false, store: false })),
 			onNativeExportProgress: vi.fn((cb) => {
 				progress = cb;
 				return unsubscribe;
@@ -173,6 +174,7 @@ describe("export cancellation", () => {
 		const message = "无法验证导出的视频。目标文件未被替换，请重试导出。";
 		expect(screen.getByText(message)).toBeVisible();
 		expect(toast.error).toHaveBeenCalledWith("导出失败", { description: message });
+		expect(window.electronAPI.starPromptExportFinished).not.toHaveBeenCalled();
 	});
 
 	it("enables Cancel immediately, waits for cleanup and returns to the same options", async () => {
@@ -233,7 +235,9 @@ describe("export cancellation", () => {
 		expect(screen.getByRole("dialog").textContent).toBe(before);
 		act(() => progress(75, nextId));
 		expect(screen.getByRole("dialog").textContent).not.toBe(before);
+		expect(window.electronAPI.starPromptExportFinished).not.toHaveBeenCalled();
 		await act(async () => second.resolve(STATS));
+		expect(window.electronAPI.starPromptExportFinished).toHaveBeenCalledExactlyOnceWith();
 		expect(screen.getByText("/tmp/result.gif")).toBeVisible();
 		expect(toast.success).toHaveBeenCalledOnce();
 	});

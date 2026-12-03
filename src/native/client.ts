@@ -29,6 +29,11 @@ import {
 	type ProjectContext,
 	type ProjectFileResult,
 	type ProjectPathResult,
+	type ScreenshotFormat,
+	type ScreenshotImage,
+	type ScreenshotOcrResult,
+	type ScreenshotRegion,
+	type ScreenshotSaveResult,
 	type StylePreset,
 	type StylePresetAppearance,
 	type StylePresetDeleteResult,
@@ -435,6 +440,55 @@ export const nativeBridgeClient = {
 				domain: "presets",
 				action: "reveal",
 				payload: { id },
+			}),
+	},
+	screenshot: {
+		captureRegion: (sourceId?: string) =>
+			requireNativeBridgeData<ScreenshotImage | null>({
+				domain: "screenshot",
+				action: "captureRegion",
+				payload: { sourceId },
+			}),
+		getRegionSelection: () =>
+			requireNativeBridgeData<ScreenshotImage | null>({
+				domain: "screenshot",
+				action: "getRegionSelection",
+			}),
+		completeRegionSelection: (region: ScreenshotRegion | null) =>
+			requireNativeBridgeData<void>({
+				domain: "screenshot",
+				action: "completeRegionSelection",
+				payload: { region },
+			}),
+		openWindow: () => requireNativeBridgeData<void>({ domain: "screenshot", action: "openWindow" }),
+		capture: (sourceId: string) =>
+			requireNativeBridgeData<ScreenshotImage>({
+				domain: "screenshot",
+				action: "capture",
+				payload: { sourceId },
+			}),
+		openImage: () =>
+			requireNativeBridgeData<ScreenshotImage | null>({
+				domain: "screenshot",
+				action: "openImage",
+			}),
+		saveImage: (dataUrl: string, format: ScreenshotFormat) =>
+			requireNativeBridgeData<ScreenshotSaveResult>({
+				domain: "screenshot",
+				action: "saveImage",
+				payload: { dataUrl, format },
+			}),
+		copyImage: (dataUrl: string) =>
+			requireNativeBridgeData<void>({
+				domain: "screenshot",
+				action: "copyImage",
+				payload: { dataUrl },
+			}),
+		recognizeText: (dataUrl: string) =>
+			requireNativeBridgeData<ScreenshotOcrResult>({
+				domain: "screenshot",
+				action: "recognizeText",
+				payload: { dataUrl },
 			}),
 	},
 };

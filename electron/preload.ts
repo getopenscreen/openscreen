@@ -1,4 +1,17 @@
 import { contextBridge, ipcRenderer, sharedTexture, webUtils } from "electron";
+import type {
+	AddGuideMarkerInput,
+	CaptureGuidePointerMarkerResult,
+	DiscardGuideSessionInput,
+	ExportGuideInput,
+	FinalizeGuideEventsInput,
+	GenerateGuideDraftInput,
+	GuideMarkerCapturedPayload,
+	RunGuideOcrInput,
+	SaveGuideAiSettingsInput,
+	SaveGuideInput,
+	WriteGuideSnapshotInput,
+} from "../src/guide/contracts";
 import type { NativeLinuxRecordingRequest } from "../src/lib/nativeLinuxRecording";
 import type {
 	NativeMacPresenterOverlayEvent,
@@ -57,7 +70,95 @@ sharedTexture?.setSharedTextureReceiver(async ({ importedSharedTexture }, meta) 
 	}
 });
 
+let pendingScreenshotRegionShortcuts = 0;
+const screenshotRegionShortcutListeners = new Set<() => void>();
+ipcRenderer.on("screenshot:capture-region-shortcut", () => {
+	if (screenshotRegionShortcutListeners.size === 0) {
+		pendingScreenshotRegionShortcuts = 1;
+		return;
+	}
+	for (const listener of screenshotRegionShortcutListeners) listener();
+});
+
+const screenshotRegionSelectionStartListeners = new Set<() => void>();
+ipcRenderer.on("screenshot:region-selection-start", () => {
+	if (screenshotRegionSelectionStartListeners.size === 0) {
+		return;
+	}
+	for (const listener of screenshotRegionSelectionStartListeners) listener();
+});
+
 contextBridge.exposeInMainWorld("electronAPI", {
+	guide: {
+		startSession: (recordingId: string | number) => {
+			return ipcRenderer.invoke("guide:start-session", recordingId);
+		},
+		readSession: (recordingId: string | number) => {
+			return ipcRenderer.invoke("guide:read-session", recordingId);
+		},
+		addMarker: (input: AddGuideMarkerInput) => {
+			return ipcRenderer.invoke("guide:add-marker", input);
+		},
+		capturePointerMarker: () => {
+			return ipcRenderer.invoke("guide:capture-pointer-marker") as Promise<
+				import("../src/guide/contracts").GuideIpcResult<CaptureGuidePointerMarkerResult>
+			>;
+		},
+		onMarkerCaptured: (callback: (payload: GuideMarkerCapturedPayload) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, payload: GuideMarkerCapturedPayload) => {
+				callback(payload);
+			};
+			ipcRenderer.on("guide:marker-captured", listener);
+			return () => ipcRenderer.removeListener("guide:marker-captured", listener);
+		},
+		finalizeEvents: (input: FinalizeGuideEventsInput) => {
+			return ipcRenderer.invoke("guide:finalize-events", input);
+		},
+		writeSnapshot: (input: WriteGuideSnapshotInput) => {
+			return ipcRenderer.invoke("guide:write-snapshot", input);
+		},
+		runOcr: (input: RunGuideOcrInput) => {
+			return ipcRenderer.invoke("guide:run-ocr", input);
+		},
+		generateDraft: (input: GenerateGuideDraftInput) => {
+			return ipcRenderer.invoke("guide:generate-draft", input);
+		},
+		getAiSettings: () => {
+			return ipcRenderer.invoke("guide:get-ai-settings");
+		},
+		saveAiSettings: (input: SaveGuideAiSettingsInput) => {
+			return ipcRenderer.invoke("guide:save-ai-settings", input);
+		},
+		saveGuide: (input: SaveGuideInput) => {
+			return ipcRenderer.invoke("guide:save-guide", input);
+		},
+		exportMarkdown: (input: ExportGuideInput) => {
+			return ipcRenderer.invoke("guide:export-markdown", input);
+		},
+		exportHtml: (input: ExportGuideInput) => {
+			return ipcRenderer.invoke("guide:export-html", input);
+		},
+		discardSession: (input: DiscardGuideSessionInput) => {
+			return ipcRenderer.invoke("guide:discard-session", input);
+		},
+	},
+
+	cancelPendingExit: () => {
+		ipcRenderer.send("cancel-pending-exit");
+	},
+
+	onScreenshotRegionShortcut: (callback: () => void) => {
+		screenshotRegionShortcutListeners.add(callback);
+		if (pendingScreenshotRegionShortcuts > 0) {
+			pendingScreenshotRegionShortcuts = 0;
+			queueMicrotask(callback);
+		}
+		return () => screenshotRegionShortcutListeners.delete(callback);
+	},
+
+	setRecordingUiExclusion: (active: boolean) => {
+		return ipcRenderer.invoke("set-recording-ui-exclusion", active);
+	},
 	assetBaseUrl,
 
 	// The renderer's navigator.clipboard.writeText is denied by Electron's

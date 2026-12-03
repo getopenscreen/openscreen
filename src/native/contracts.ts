@@ -30,7 +30,6 @@ export interface CursorTelemetryPoint {
 	cy: number;
 	visible?: boolean;
 }
-
 export interface CursorRecordingSample extends CursorTelemetryPoint {
 	assetId?: string | null;
 	visible?: boolean;
@@ -40,7 +39,6 @@ export interface CursorRecordingSample extends CursorTelemetryPoint {
 	 * legitimized coercing every other click kind to "move" at parse time. */
 	interactionType?: "move" | "click" | "double-click" | "right-click" | "middle-click" | "mouseup";
 }
-
 export interface NativeCursorAsset {
 	id: string;
 	platform: NativePlatform;
@@ -107,7 +105,6 @@ export interface ProjectFileResult {
 // the renderer keeps running. Defined here (not in the addon .d.ts) so the
 // renderer, the IPC contract, and the main-side service all import from a
 // single TS source — never from the native `.d.ts`.
-
 export interface CompositorViewRect {
 	/** Device pixels, relative to the parent window's client area. */
 	x: number;
@@ -527,7 +524,6 @@ export type NativeBridgeErrorCode =
 	| "NAME_TAKEN"
 	| "UNAVAILABLE"
 	| "INTERNAL_ERROR";
-
 export interface NativeBridgeError {
 	code: NativeBridgeErrorCode;
 	message: string;
@@ -1060,8 +1056,77 @@ export type NativeBridgeRequest =
 			action: "reveal";
 			payload: { id: string };
 			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "openWindow" | "openImage" | "getRegionSelection";
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "captureRegion";
+			payload?: { sourceId?: string };
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "completeRegionSelection";
+			payload: { region: ScreenshotRegion | null };
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "openWindow";
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "capture";
+			payload: { sourceId: string };
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "saveImage";
+			payload: { dataUrl: string; format: ScreenshotFormat };
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "copyImage";
+			payload: { dataUrl: string };
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "recognizeText";
+			payload: { dataUrl: string };
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "exportKdenliveProject";
+			payload: KdenliveProjectExportRequest;
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "kdenliveOverlayStageBegin";
+			payload?: undefined;
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "kdenliveOverlayStageFrame";
+			payload: KdenliveOverlayFrame;
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "kdenliveOverlayStageCancel";
+			payload: KdenliveOverlayStage;
+			requestId?: string;
 	  };
-
 export type NativeBridgeEventName =
 	| "project.contextChanged"
 	| "cursor.providerChanged"
@@ -1072,7 +1137,6 @@ export type NativeBridgeEventName =
 // can render text deltas + tool ops live instead of waiting for the final RPC
 // return. Empty `assistant` slot + `kind: "error"` means the upstream
 // provider failed and the toast was a side-channel; the renderer shows it
-// inline so the chat doesn't appear to "echo back my question".
 export type AiEditionChatEvent = { projectId: string; runId: string } & (
 	| { kind: "executionStep"; sessionId: string; step: ChatExecutionStep }
 	| { kind: "text"; sessionId: string; delta: string }
@@ -1089,9 +1153,6 @@ export interface NativeBridgeEvent<TPayload = unknown> {
 	payload: TPayload;
 	meta: NativeBridgeMeta;
 }
-
-// ==== Internal screenshot/guide/kdenlive contracts (ported from internal build) ====
-
 export interface KdenliveProjectExportRequest {
 	handoff: import("../lib/kdenliveHandoff").KdenliveHandoffInput;
 	suggestedName?: string;
@@ -1124,7 +1185,6 @@ export interface ScreenshotImage {
 export type ScreenshotFormat = "png" | "jpeg";
 
 /** Coordinates relative to the full captured display, in the range 0..1. */
-
 export interface ScreenshotRegion {
 	x: number;
 	y: number;

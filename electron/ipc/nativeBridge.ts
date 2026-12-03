@@ -1,4 +1,5 @@
-import { BrowserWindow, ipcMain, shell } from "electron";
+import path from "node:path";
+import { app, BrowserWindow, ipcMain, shell } from "electron";
 import type { AiEditionChatEvent } from "../../src/native/contracts";
 import {
 	NATIVE_BRIDGE_CHANNEL,
@@ -22,13 +23,24 @@ import { AiEditionService } from "../native-bridge/services/aiEditionService";
 import { CompositorViewService } from "../native-bridge/services/compositorViewService";
 import { CursorService } from "../native-bridge/services/cursorService";
 import { ProjectService } from "../native-bridge/services/projectService";
+import { ScreenshotOcrService } from "../native-bridge/services/screenshotOcrService";
+import { ScreenshotService } from "../native-bridge/services/screenshotService";
+import { LocalSnippingToolOcrEngine as SnippingToolOcrEngine } from "../native-bridge/services/snippingToolOcrEngine";
 import { SystemService } from "../native-bridge/services/systemService";
+import { LocalTesseractOcrEngine } from "../native-bridge/services/tesseractOcrEngine";
+import { WindowsMediaOcrEngine } from "../native-bridge/services/windowsMediaOcrEngine";
 import { createNativeBridgeState } from "../native-bridge/store";
+import {
+	activateScreenshotRegionWindow,
+	createScreenshotRegionWindow,
+	createScreenshotWindow,
+} from "../windows";
 import { ChatRuns } from "./chatRuns";
 import { ExportJobs, isExportId } from "./exportJobs";
 
 export interface NativeBridgeContext {
 	getPlatform: () => NodeJS.Platform;
+	suppressTrayIcon?: () => () => void;
 	getCurrentProjectPath: () => string | null;
 	getCurrentVideoPath: () => string | null;
 	saveProjectFile: (
@@ -242,6 +254,30 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 		getPlatform: () => platform,
 		getAssetBasePath: context.resolveAssetBasePath,
 		getCursorCapabilities: () => cursorService.getCapabilities(),
+	});
+	const screenshotService = new ScreenshotService({
+		openWindow: createScreenshotWindow,
+		openRegionWindow: createScreenshotRegionWindow,
+		activateRegionWindow: activateScreenshotRegionWindow,
+		suppressTray: context.suppressTrayIcon,
+	});
+	// OCR chain on Windows: Snipping Tool's oneocr (extracts its runtime from the
+	// locally installed package at first use) -> Tesseract -> ONNX -> Paddle ->
+	// Windows.Media.Ocr.
+	const snippingToolEngine =
+		process.platform === "win32"
+			? new SnippingToolOcrEngine({
+					runtimeDir: path.join(app.getPath("userData"), "ocr-runtime"),
+				})
+			: null;
+	const screenshotOcrService = new ScreenshotOcrService({
+		primaryEngine: snippingToolEngine ?? undefined,
+		secondaryEngine: snippingToolEngine ? new LocalTesseractOcrEngine() : undefined,
+		systemEngine: process.platform === "win32" ? new WindowsMediaOcrEngine() : null,
+	});
+	void screenshotOcrService.prewarm();
+	app.once("before-quit", () => {
+		void screenshotOcrService.dispose();
 	});
 	const compositorViewService = new CompositorViewService();
 	const aiEditionService = new AiEditionService({
@@ -902,6 +938,63 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 					}
 				}
 
+				case "screenshot": {
+					const action = request.action as string;
+					switch (request.action) {
+						case "captureRegion":
+							return createSuccessResponse(
+								requestId,
+								await screenshotService.captureRegion(request.payload?.sourceId, event.sender),
+							);
+						case "getRegionSelection":
+							return createSuccessResponse(
+								requestId,
+								screenshotService.getRegionSelection(event.sender),
+							);
+						case "completeRegionSelection":
+							return createSuccessResponse(
+								requestId,
+								screenshotService.completeRegionSelection(request.payload?.region, event.sender),
+							);
+						case "openWindow":
+							return createSuccessResponse(requestId, screenshotService.openWindow());
+						case "capture":
+							return createSuccessResponse(
+								requestId,
+								await screenshotService.capture(request.payload?.sourceId),
+							);
+						case "openImage":
+							return createSuccessResponse(
+								requestId,
+								await screenshotService.openImage(event.sender),
+							);
+						case "saveImage":
+							return createSuccessResponse(
+								requestId,
+								await screenshotService.saveImage(
+									request.payload?.dataUrl,
+									request.payload?.format,
+									event.sender,
+								),
+							);
+						case "copyImage":
+							return createSuccessResponse(
+								requestId,
+								screenshotService.copyImage(request.payload?.dataUrl),
+							);
+						case "recognizeText":
+							return createSuccessResponse(
+								requestId,
+								await screenshotOcrService.recognizeText(request.payload?.dataUrl),
+							);
+						default:
+							return createErrorResponse(
+								requestId,
+								"UNSUPPORTED_ACTION",
+								`Unsupported screenshot action: ${action}`,
+							);
+					}
+				}
 				default:
 					return createErrorResponse(
 						requestId,

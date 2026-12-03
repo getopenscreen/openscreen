@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, ipcMain, screen } from "electron";
+import { app, BrowserWindow, ipcMain, type Rectangle, screen } from "electron";
 import { cameraPreviewBounds, resizedCameraPreviewBounds } from "../src/lib/cameraPreview";
 import {
 	fitEditorRect,
@@ -36,6 +36,24 @@ const APP_ROOT = path.join(__dirname, "..");
 const VITE_DEV_SERVER_URL = process.env["VITE_DEV_SERVER_URL"];
 const RENDERER_DIST = path.join(APP_ROOT, "dist");
 const HEADLESS = process.env["HEADLESS"] === "true";
+
+let screenshotWindow: BrowserWindow | null = null;
+let keepScreenshotWindowWarm = false;
+let screenshotPrewarmRetryMs = 250;
+
+app.once("will-quit", () => {
+	keepScreenshotWindowWarm = false;
+});
+
+function scheduleScreenshotPrewarm() {
+	if (!keepScreenshotWindowWarm) return;
+	const timer = setTimeout(() => {
+		if (keepScreenshotWindowWarm && !screenshotWindow) {
+			createScreenshotWindow({ showOnReady: false });
+		}
+	}, screenshotPrewarmRetryMs);
+	timer.unref?.();
+}
 
 // The HUD and Notes windows are excluded from every screen/window capture (WGC on Windows uses
 // the same SetWindowDisplayAffinity this sets), so the recording controls never end up baked into
@@ -892,6 +910,162 @@ export function createEditorWindow(query: Record<string, string> = {}): BrowserW
 	}
 
 	return win;
+}
+
+/** Keep image edits in a separate window so an open video project stays intact. */
+export function createScreenshotWindow(options: { showOnReady?: boolean } = {}): BrowserWindow {
+	const showOnReady = options.showOnReady ?? true;
+	if (
+		screenshotWindow &&
+		(screenshotWindow.isDestroyed() || screenshotWindow.webContents.isDestroyed())
+	) {
+		const unusableWindow = screenshotWindow;
+		screenshotWindow = null;
+		if (!unusableWindow.isDestroyed()) unusableWindow.destroy();
+	}
+	if (screenshotWindow && !screenshotWindow.isDestroyed()) {
+		const existingWindow = screenshotWindow;
+		if (!HEADLESS && showOnReady) {
+			const showWindow = () => {
+				if (existingWindow.isDestroyed()) return;
+				if (existingWindow.isMinimized()) existingWindow.restore();
+				existingWindow.show();
+				existingWindow.focus();
+			};
+			if (existingWindow.webContents.isLoadingMainFrame()) {
+				existingWindow.webContents.once("did-finish-load", showWindow);
+			} else {
+				showWindow();
+			}
+		}
+		return existingWindow;
+	}
+	const win = new BrowserWindow({
+		width: 1280,
+		height: 860,
+		minWidth: 900,
+		minHeight: 620,
+		title: "OpenScreen — Screenshot",
+		backgroundColor: "#09090b",
+		show: false,
+		webPreferences: {
+			preload: path.join(__dirname, "preload.mjs"),
+			additionalArguments: [ASSET_BASE_URL_ARG],
+			nodeIntegration: false,
+			contextIsolation: true,
+			sandbox: true,
+			webSecurity: true,
+			backgroundThrottling: false,
+		},
+	});
+	screenshotWindow = win;
+	win.once("ready-to-show", () => {
+		if (!HEADLESS && showOnReady && !win.isDestroyed()) win.show();
+	});
+	win.on("closed", () => {
+		if (screenshotWindow === win) {
+			screenshotWindow = null;
+			scheduleScreenshotPrewarm();
+		}
+	});
+	win.webContents.once("did-finish-load", () => {
+		screenshotPrewarmRetryMs = 250;
+	});
+	const recoverFailedRenderer = () => {
+		if (screenshotWindow !== win || win.isDestroyed()) return;
+		screenshotPrewarmRetryMs = Math.min(screenshotPrewarmRetryMs * 2, 30_000);
+		win.destroy();
+	};
+	win.webContents.on("render-process-gone", recoverFailedRenderer);
+	win.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
+		if (isMainFrame && errorCode !== -3) recoverFailedRenderer();
+	});
+	win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+	win.webContents.on("will-navigate", (event) => event.preventDefault());
+	const prewarmQuery = showOnReady ? "" : "&prewarm=1";
+	const loaded = VITE_DEV_SERVER_URL
+		? win.loadURL(`${VITE_DEV_SERVER_URL}?windowType=screenshot${prewarmQuery}`)
+		: win.loadFile(path.join(RENDERER_DIST, "index.html"), {
+				query: { windowType: "screenshot", ...(showOnReady ? {} : { prewarm: "1" }) },
+			});
+	void loaded.catch(recoverFailedRenderer);
+	return win;
+}
+
+/** Load the screenshot controller ahead of the first Ctrl+R without exposing a window. */
+export function prewarmScreenshotWindow(): BrowserWindow | null {
+	if (HEADLESS) return null;
+	keepScreenshotWindowWarm = true;
+	return createScreenshotWindow({ showOnReady: false });
+}
+
+/** A display-sized frozen screen for selecting a region, including the taskbar area. */
+export function createScreenshotRegionWindow(
+	bounds: Rectangle,
+	_focusOnReady = true,
+): BrowserWindow {
+	const win = new BrowserWindow({
+		...bounds,
+		frame: false,
+		thickFrame: false,
+		resizable: false,
+		movable: false,
+		minimizable: false,
+		maximizable: false,
+		fullscreenable: false,
+		autoHideMenuBar: true,
+		alwaysOnTop: true,
+		skipTaskbar: true,
+		hasShadow: false,
+		backgroundColor: "#000000",
+		show: false,
+		webPreferences: {
+			preload: path.join(__dirname, "preload.mjs"),
+			additionalArguments: [ASSET_BASE_URL_ARG],
+			nodeIntegration: false,
+			contextIsolation: true,
+			sandbox: true,
+			webSecurity: true,
+			backgroundThrottling: false,
+		},
+	});
+	win.setMenu(null);
+	win.setBounds(bounds, false);
+	win.setAlwaysOnTop(true, "screen-saver");
+	applyContentProtection(win, "Screenshot Region");
+	if (process.platform === "darwin")
+		win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+	win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+	win.webContents.on("will-navigate", (event) => event.preventDefault());
+	const loaded = VITE_DEV_SERVER_URL
+		? win.loadURL(VITE_DEV_SERVER_URL + "?windowType=screenshot-region&prewarm=1")
+		: win.loadFile(path.join(RENDERER_DIST, "index.html"), {
+				query: { windowType: "screenshot-region", prewarm: "1" },
+			});
+	void loaded.catch(() => {
+		if (!win.isDestroyed()) win.destroy();
+	});
+	return win;
+}
+
+/** Authorize a prepared region renderer, then reveal it on its display. */
+export function activateScreenshotRegionWindow(win: BrowserWindow, focus = true) {
+	const activate = () => {
+		if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+		win.webContents.send("screenshot:region-selection-start");
+		if (HEADLESS) return;
+		if (focus) {
+			win.show();
+			win.focus();
+		} else {
+			win.showInactive();
+		}
+	};
+	if (win.webContents.isLoadingMainFrame()) {
+		win.webContents.once("did-finish-load", activate);
+	} else {
+		activate();
+	}
 }
 
 /**

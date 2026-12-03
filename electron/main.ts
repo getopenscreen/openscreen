@@ -4,6 +4,7 @@ import {
 	app,
 	BrowserWindow,
 	clipboard,
+	globalShortcut,
 	ipcMain,
 	Menu,
 	nativeImage,
@@ -88,8 +89,10 @@ import {
 	createEditorWindow,
 	createHudOverlayWindow,
 	createNotesWindow,
+	createScreenshotWindow,
 	createSourceSelectorWindow,
 	getCameraPreviewWindow,
+	prewarmScreenshotWindow,
 } from "./windows";
 import { isWindowsUpdatePending } from "./windows-update";
 
@@ -141,6 +144,14 @@ if (process.platform === "darwin") {
 if (process.platform === "win32") {
 	app.commandLine.appendSwitch("enable-features", "AllowWgcScreenCapturer");
 }
+
+const SCREENSHOT_REGION_SHORTCUT = "CommandOrControl+R";
+const SCREENSHOT_REGION_SHORTCUT_RETRY_MS = 30_000;
+let screenshotRegionShortcutRegistered = false;
+let screenshotRegionShortcutRetry: ReturnType<typeof setInterval> | null = null;
+let screenshotRegionShortcutInitialized = false;
+let screenshotRegionShortcutWarned = false;
+let lastScreenshotRegionShortcutAt = 0;
 
 // Keep the session default while allowing explicit Xwayland launches.
 if (process.platform === "linux") {
@@ -245,6 +256,122 @@ if (cliCommand) {
 	});
 } else {
 	app.quit();
+}
+
+function sendScreenshotRegionShortcut(window: BrowserWindow) {
+	if (window.isDestroyed() || window.webContents.isDestroyed()) return;
+	window.webContents.send("screenshot:capture-region-shortcut");
+}
+
+function triggerScreenshotRegionShortcut() {
+	const triggeredAt = Date.now();
+	if (triggeredAt - lastScreenshotRegionShortcutAt < 350) return;
+	lastScreenshotRegionShortcutAt = triggeredAt;
+	const screenshotWindow = createScreenshotWindow({ showOnReady: false });
+	const dispatch = () => {
+		if (screenshotWindow.isDestroyed() || screenshotWindow.webContents.isDestroyed()) return;
+		sendScreenshotRegionShortcut(screenshotWindow);
+	};
+
+	if (screenshotWindow.webContents.isLoadingMainFrame()) {
+		screenshotWindow.webContents.once("did-finish-load", dispatch);
+	} else {
+		dispatch();
+	}
+}
+
+function stopScreenshotRegionShortcutRegistration() {
+	if (screenshotRegionShortcutRetry) clearInterval(screenshotRegionShortcutRetry);
+	screenshotRegionShortcutRetry = null;
+	if (screenshotRegionShortcutRegistered) {
+		globalShortcut.unregister(SCREENSHOT_REGION_SHORTCUT);
+		screenshotRegionShortcutRegistered = false;
+	}
+}
+
+function attemptScreenshotRegionShortcutRegistration() {
+	if (!screenshotRegionShortcutInitialized || screenshotRegionShortcutRegistered) {
+		return;
+	}
+	try {
+		screenshotRegionShortcutRegistered = globalShortcut.register(
+			SCREENSHOT_REGION_SHORTCUT,
+			triggerScreenshotRegionShortcut,
+		);
+	} catch (error) {
+		console.warn(`[screenshot] failed to register ${SCREENSHOT_REGION_SHORTCUT}`, error);
+	}
+	if (screenshotRegionShortcutRegistered) {
+		if (screenshotRegionShortcutRetry) clearInterval(screenshotRegionShortcutRetry);
+		screenshotRegionShortcutRetry = null;
+		return;
+	}
+	if (!screenshotRegionShortcutWarned) {
+		screenshotRegionShortcutWarned = true;
+		console.warn(
+			`[screenshot] ${SCREENSHOT_REGION_SHORTCUT} is currently used by another application; retrying`,
+		);
+	}
+	if (!screenshotRegionShortcutRetry) {
+		screenshotRegionShortcutRetry = setInterval(
+			attemptScreenshotRegionShortcutRegistration,
+			SCREENSHOT_REGION_SHORTCUT_RETRY_MS,
+		);
+		screenshotRegionShortcutRetry.unref?.();
+	}
+}
+
+function registerScreenshotRegionShortcut() {
+	// Keep Ctrl+R working inside OpenScreen even when another application owns
+	// the system-wide registration. The global binding is retried below so it
+	// becomes available automatically after that application releases it.
+	app.on("web-contents-created", (_event, contents) => {
+		contents.on("before-input-event", (event, input) => {
+			const primaryModifier = process.platform === "darwin" ? input.meta : input.control;
+			const extraPlatformModifier = process.platform === "darwin" ? input.control : input.meta;
+			if (
+				input.type !== "keyDown" ||
+				input.isAutoRepeat ||
+				!primaryModifier ||
+				extraPlatformModifier ||
+				input.alt ||
+				input.shift ||
+				input.key.toLowerCase() !== "r"
+			) {
+				return;
+			}
+			event.preventDefault();
+			triggerScreenshotRegionShortcut();
+		});
+	});
+
+	screenshotRegionShortcutInitialized = true;
+	attemptScreenshotRegionShortcutRegistration();
+	app.once("will-quit", () => {
+		screenshotRegionShortcutInitialized = false;
+		stopScreenshotRegionShortcutRegistration();
+	});
+}
+
+function suppressTrayIcon(): () => void {
+	if (!tray || tray.isDestroyed()) {
+		return () => undefined;
+	}
+	tray.destroy();
+	tray = null;
+	let restored = false;
+	return () => {
+		if (restored || tray) {
+			return;
+		}
+		restored = true;
+		try {
+			createTray();
+			updateTrayMenu(isRecording);
+		} catch (error) {
+			console.error("Failed to restore the tray icon after a screenshot:", error);
+		}
+	};
 }
 
 function isEditorWindow(window: BrowserWindow) {
@@ -1543,6 +1670,8 @@ appReady?.then(async () => {
 	// its settings lazily on first use.
 	usagePingEnabled = loadUsagePingState(app.getPath("userData")).enabled;
 	createTray();
+	registerScreenshotRegionShortcut();
+	prewarmScreenshotWindow();
 	updateTrayMenu();
 	startBackgroundUpdateTimer();
 	runUsagePing();
@@ -1587,6 +1716,7 @@ appReady?.then(async () => {
 		},
 		switchToHudWrapper,
 		() => editorHasUnsavedChanges,
+		suppressTrayIcon,
 	);
 
 	// Native STT (whisper.cpp + forced alignment) — single instance per app.

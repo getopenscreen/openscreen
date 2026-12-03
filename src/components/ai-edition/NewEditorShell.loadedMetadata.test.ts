@@ -68,9 +68,12 @@ function settlingSave() {
 it("reports a treatment save timeout while keeping later edits behind the actual write", async () => {
 	const previous = useProjectStore.getState();
 	const document = freshImport();
-	const saveGate = Promise.withResolvers<void>();
+	let finishSave!: () => void;
+	const saveGate = new Promise<void>((resolve) => {
+		finishSave = resolve;
+	});
 	const saveDocument = settlingSave().mockImplementationOnce(async (next) => {
-		await saveGate.promise;
+		await saveGate;
 		useProjectStore.setState({ document: next });
 		return true;
 	});
@@ -92,7 +95,14 @@ it("reports a treatment save timeout while keeping later edits behind the actual
 		);
 		await vi.advanceTimersByTimeAsync(DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
 		await expect(write).resolves.toBe("uncertain");
-		const trim = { id: "trim_1", startSec: 1, endSec: 5 };
+		const trim: AxcutDocument["timeline"]["trimRanges"][number] = {
+			id: "trim_1",
+			assetId: document.assets[0].id,
+			startSec: 1,
+			endSec: 5,
+			reason: "",
+			origin: "user",
+		};
 		const edit = enqueue(() => {
 			const current = useProjectStore.getState().document!;
 			return useProjectStore
@@ -109,7 +119,7 @@ it("reports a treatment save timeout while keeping later edits behind the actual
 		await vi.advanceTimersByTimeAsync(DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
 		await expect(retry).resolves.toBe(false);
 		expect(saveDocument).toHaveBeenCalledTimes(1);
-		saveGate.resolve();
+		finishSave();
 		await expect(edit).resolves.toBe(true);
 		await enqueue(() => undefined);
 		expect(saveDocument).toHaveBeenCalledTimes(2);

@@ -3599,7 +3599,15 @@ describe("useTimeline.addZoomsBulk reads the document at write time", () => {
 // recording, and only then calls it, so it has the same two stale-read hazards as `addZoomsBulk`
 // above. It also answers the caller's toast: "wrote nothing" (null) and "nothing to write"
 // (zero) must stay apart, or a failed save is followed by a cheerful "no silences found".
-type SilenceCutResult = { count: number; seconds: number } | null | undefined;
+type SilenceCutResult = { count: number; seconds: number } | "voiceover" | null | undefined;
+
+/** The written-cuts answer; anything else fails with what came back in its place. */
+function written(result: SilenceCutResult): { count: number; seconds: number } {
+	if (typeof result !== "object" || result === null) {
+		throw new Error(`expected written cuts, got ${String(result)}`);
+	}
+	return result;
+}
 
 describe("useTimeline.addSilenceCuts", () => {
 	// Two silences inside the first clip (source 0-10 of a 30 s recording).
@@ -3647,8 +3655,8 @@ describe("useTimeline.addSilenceCuts", () => {
 			added = await result.current.addSilenceCuts(silences);
 		});
 
-		expect(added?.count).toBe(2);
-		expect(added?.seconds).toBeCloseTo(3.4, 6);
+		expect(written(added).count).toBe(2);
+		expect(written(added).seconds).toBeCloseTo(3.4, 6);
 		expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
 		const saved = bridgeMocks.save.mock.calls.at(-1)?.[0] as AxcutDocument;
 		expect(saved.timeline.trimRanges).toHaveLength(2);
@@ -3699,7 +3707,7 @@ describe("useTimeline.addSilenceCuts", () => {
 			added = await addSilenceCuts(silences);
 		});
 
-		expect(added?.count).toBe(2);
+		expect(written(added).count).toBe(2);
 		const saved = bridgeMocks.save.mock.calls.at(-1)?.[0] as AxcutDocument;
 		expect(saved.project.title).toBe("Edited while the wand was busy");
 		// The hand-made cut is intact, and the first silence's cut starts where it ends.
@@ -3745,6 +3753,68 @@ describe("useTimeline.addSilenceCuts", () => {
 
 		expect(added).toBeNull();
 		expect(bridgeMocks.save).not.toHaveBeenCalled();
+	});
+
+	// A voiceover recording that finishes while the recordings are being analysed is placed by
+	// the editor shell before this write runs. The menu row was hidden at render, before it
+	// existed, so the write is the only place left to refuse.
+	const voiceoverTrack = (kind: "voiceover" | "music") => ({
+		id: "trk_1",
+		assetId: "audio_1",
+		kind,
+		startMs: 0,
+		endMs: 5000,
+		durationSec: 30,
+		offsetMs: 0,
+		gainDb: 0,
+		loop: false,
+		fadeInMs: 0,
+		fadeOutMs: 0,
+		muted: false,
+		label: "vo.mp3",
+		origin: "user" as const,
+	});
+
+	it("writes nothing, and says why, when a voiceover joined the timeline during the wait", async () => {
+		const { result } = renderTimeline();
+		const addSilenceCuts = result.current.addSilenceCuts;
+		const withVoiceover: AxcutDocument = {
+			...sampleDoc,
+			audioTracks: [voiceoverTrack("voiceover")],
+		};
+		act(() => {
+			useProjectStore.setState({ document: withVoiceover, revision: 2 });
+		});
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await addSilenceCuts(silences);
+		});
+
+		expect(added).toBe("voiceover");
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+		expect(past).toHaveLength(0);
+		expect(useProjectStore.getState().document?.timeline.trimRanges).toEqual(
+			sampleDoc.timeline.trimRanges,
+		);
+	});
+
+	it("still cuts under a music bed", async () => {
+		const { result } = renderTimeline();
+		act(() => {
+			useProjectStore.setState({
+				document: { ...sampleDoc, audioTracks: [voiceoverTrack("music")] },
+				revision: 2,
+			});
+		});
+
+		let added = undefined as SilenceCutResult;
+		await act(async () => {
+			added = await result.current.addSilenceCuts(silences);
+		});
+
+		expect(written(added).count).toBe(2);
+		expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
 	});
 
 	it("reports zero, and saves nothing, when there is nothing to cut", async () => {

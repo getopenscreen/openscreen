@@ -95,6 +95,7 @@
 		"cutSilencePlural": "無音を {{count}} 件カットしました（{{duration}} 秒）",
 		"noSilences": "カットする無音部分はありません",
 		"silenceDetectionFailed": "無音の検出に失敗しました",
+		"silenceCutsVoiceover": "無音をカットしませんでした：タイムラインにナレーションが追加されています",
 		"aiEnhanceRequested": "AIエージェントに無音部分のカットを依頼しました",
 		"smartCutsWaiting": "文字起こし中… まもなく使えます",
 		"smartCutsNeedsTranscript": "文字起こしが必要です",

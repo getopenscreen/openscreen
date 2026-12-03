@@ -86,11 +86,18 @@ const ACCESS_DENIED = /operation not permitted|permission denied/i;
  * Each chunk is its own copy, so `onSamples` may keep it. A throw from `onSamples`
  * stops the decode and rejects with that error: it would otherwise surface from
  * inside a stdout `data` handler, where nothing can catch it.
+ *
+ * By default a non-zero exit AFTER samples came out still resolves with what was
+ * delivered: a truncated file yields usable audio, and transcription would rather
+ * have it than lose the transcript over a trailing byte. `requireCleanExit` is for a
+ * caller that measures the whole file and would otherwise report on a prefix of it as
+ * if it were the whole: then that exit, or a kill from outside (a null code), rejects
+ * with a plain `Error` naming the file, the exit and ffmpeg's last stderr line.
  */
 export async function streamMono16kPcm(
 	filePath: string,
 	onSamples: (chunk: Float32Array) => void,
-	options: { signal?: AbortSignal } = {},
+	options: { signal?: AbortSignal; requireCleanExit?: boolean } = {},
 ): Promise<number> {
 	const ffmpeg = resolveFfmpeg();
 	if (!ffmpeg) throw new FfmpegUnavailableError();
@@ -178,10 +185,12 @@ export async function streamMono16kPcm(
 			stderr = (stderr + c.toString()).slice(-2048);
 		});
 		child.once("error", (err) => finish(() => reject(err)));
-		child.once("close", (code) => {
+		child.once("close", (code, signal) => {
 			// A file with no audio track exits non-zero, and so does a corrupt one. The
 			// caller treats both the same way — this asset will not transcribe — so they
-			// share an error type; `stderr` carries which it was.
+			// share an error type; `stderr` carries which it was. A null `code` lands here
+			// too (ffmpeg killed from outside, with nothing said): the abort, the timeout
+			// and a throwing consumer all settle before `close`.
 			if (code !== 0 && total === 0) {
 				// Except a read the OS refused: that also exits non-zero with nothing
 				// decoded, but remembering it as "no audio" would never retry the file
@@ -190,6 +199,25 @@ export async function streamMono16kPcm(
 					? new MediaUnreadableError(filePath, stderr.trim())
 					: new NoAudioTrackError(filePath, stderr.trim());
 				finish(() => reject(error));
+				return;
+			}
+			if (code !== 0 && options.requireCleanExit) {
+				const lastLine = stderr
+					.split(/\r?\n/)
+					.map((line) => line.trim())
+					.filter(Boolean)
+					.pop()
+					?.replace(/^\[[^\]]*\]\s*/, "");
+				const how =
+					code === null ? `was killed${signal ? ` (${signal})` : ""}` : `exited with code ${code}`;
+				finish(() =>
+					reject(
+						new Error(
+							`ffmpeg ${how} after decoding ${(total / SAMPLE_RATE).toFixed(1)} s of ${filePath}` +
+								(lastLine ? `: ${lastLine}` : ""),
+						),
+					),
+				);
 				return;
 			}
 			finish(() => resolve(total));

@@ -95,6 +95,7 @@
 		"cutSilencePlural": "{{count}} stille Stellen geschnitten ({{duration}} s)",
 		"noSilences": "Keine stillen Stellen zu schneiden",
 		"silenceDetectionFailed": "Stilleerkennung fehlgeschlagen",
+		"silenceCutsVoiceover": "Keine Stille geschnitten: Die Timeline enthält jetzt ein Voiceover",
 		"aiEnhanceRequested": "Der KI-Agent wurde gebeten, die Leerlaufzeit herauszuschneiden",
 		"smartCutsWaiting": "Transkription läuft… gleich bereit",
 		"smartCutsNeedsTranscript": "Benötigt ein Transkript",

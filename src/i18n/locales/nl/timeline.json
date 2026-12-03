@@ -95,6 +95,7 @@
 		"cutSilencePlural": "{{count}} stiltes weggeknipt ({{duration}} s)",
 		"noSilences": "Geen stiltes om weg te knippen",
 		"silenceDetectionFailed": "Stilte detecteren mislukt",
+		"silenceCutsVoiceover": "Geen stiltes weggeknipt: de timeline bevat nu een voice-over",
 		"aiEnhanceRequested": "De AI-agent gevraagd om de dode tijd weg te knippen",
 		"smartCutsWaiting": "Transcriberen… zo meteen klaar",
 		"smartCutsNeedsTranscript": "Transcriptie nodig",

@@ -196,6 +196,15 @@ export class SilenceDetector {
 const INPUT_UNUSABLE =
 	/No such file|Invalid data found|moov atom not found|Permission denied|Operation not permitted|Is a directory|Input\/output error|Error opening input\b/i;
 
+/**
+ * What ffmpeg prints when it opened the input and found no audio stream to decode: a video-only
+ * file (n8.1: `Output file does not contain any stream`) or a stream map that selects nothing
+ * (`Stream map '0:a' matches no streams`). Only this is evidence that there is nothing to cut;
+ * the decoder files every other exit with nothing decoded under `NoAudioTrackError` too, a
+ * kill from outside with an empty stderr among them.
+ */
+const NO_AUDIO_STREAM = /does not contain any stream|matches no streams/i;
+
 /** The stderr tail an error carries after the file it names; the decoder's own wording. */
 function detailOf(error: Error, filePath: string): string {
 	const named = [
@@ -222,7 +231,9 @@ function reasonOf(detail: string, filePath: string): string {
 		.trim();
 	// Older ffmpeg leads with the file name: `a.mp4: No such file or directory`.
 	const unnamed = reason.startsWith(`${base}:`) ? reason.slice(base.length + 1).trim() : reason;
-	return unnamed || "the file could not be opened";
+	// Nothing left to say: an ffmpeg killed from outside prints nothing, and "could not be
+	// opened" would be wrong for it.
+	return unnamed || "ffmpeg stopped without saying why";
 }
 
 /**
@@ -248,12 +259,19 @@ function failureMessage(error: unknown, filePath: string): string {
 export async function detectSilences(filePath: string): Promise<DetectSilencesResult> {
 	const detector = new SilenceDetector();
 	try {
-		await streamMono16kPcm(filePath, (chunk) => detector.push(chunk));
+		// Clean exit required: transcription keeps the samples of a file whose decode died halfway,
+		// but silences for the decoded prefix would be offered as the whole file's.
+		await streamMono16kPcm(filePath, (chunk) => detector.push(chunk), { requireCleanExit: true });
 	} catch (error) {
-		// A clip with no audio track is not a failure: there is simply nothing to cut. A file that
-		// could not be opened is one, though the decoder reports it the same way.
-		if (error instanceof NoAudioTrackError && !INPUT_UNUSABLE.test(detailOf(error, filePath))) {
-			return { success: true, silences: [], durationSec: 0 };
+		// A clip with no audio track is not a failure: there is simply nothing to cut. That is
+		// said only by ffmpeg's own wording for it. A file that could not be opened is a failure,
+		// and so is an exit with nothing decoded that says neither, though the decoder reports
+		// all three the same way.
+		if (error instanceof NoAudioTrackError) {
+			const detail = detailOf(error, filePath);
+			if (NO_AUDIO_STREAM.test(detail) && !INPUT_UNUSABLE.test(detail)) {
+				return { success: true, silences: [], durationSec: 0 };
+			}
 		}
 		return { success: false, message: failureMessage(error, filePath) };
 	}

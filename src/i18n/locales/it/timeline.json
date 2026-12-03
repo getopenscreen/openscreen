@@ -95,6 +95,7 @@
 		"cutSilencePlural": "Tagliati {{count}} silenzi ({{duration}} s)",
 		"noSilences": "Nessun silenzio da tagliare",
 		"silenceDetectionFailed": "Rilevamento dei silenzi non riuscito",
+		"silenceCutsVoiceover": "Nessun silenzio tagliato: la timeline ora contiene una voce fuori campo",
 		"aiEnhanceRequested": "Chiesto all'agente IA di tagliare i tempi morti",
 		"smartCutsWaiting": "Trascrizione in corso… disponibile a breve",
 		"smartCutsNeedsTranscript": "Richiede una trascrizione",

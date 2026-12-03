@@ -95,6 +95,7 @@
 		"cutSilencePlural": "فترات الصمت المقصوصة: {{count}} ({{duration}} ث)",
 		"noSilences": "لا توجد فترات صمت لقصها",
 		"silenceDetectionFailed": "فشل اكتشاف الصمت",
+		"silenceCutsVoiceover": "لم يتم قص أي صمت: يحتوي المخطط الزمني الآن على تعليق صوتي",
 		"aiEnhanceRequested": "طُلب من وكيل الذكاء الاصطناعي قص الأوقات الميتة",
 		"smartCutsWaiting": "جارٍ النسخ… سيكون جاهزًا بعد قليل",
 		"smartCutsNeedsTranscript": "يتطلب نصًا منسوخًا",

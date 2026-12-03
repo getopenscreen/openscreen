@@ -272,6 +272,27 @@ describe("detectSilences", () => {
 		expect(streamMock.mock.calls[0][0]).toBe("/tmp/a.mp4");
 	});
 
+	it("asks the decoder for a clean exit, so a decode that died halfway is not measured as the whole", async () => {
+		// Transcription keeps the samples of a truncated file; a silence list for the decoded
+		// prefix would offer cuts against a file whose end was never seen.
+		streamMock.mockResolvedValue(0);
+		await detectSilences("/tmp/a.mp4");
+		expect(streamMock.mock.calls[0][2]).toMatchObject({ requireCleanExit: true });
+	});
+
+	it("fails, naming the file by its base name, when the decode ends partway", async () => {
+		streamMock.mockRejectedValue(
+			// The wording `streamMono16kPcm` gives it (extractAudio.test.ts pins that text).
+			new Error(
+				"ffmpeg exited with code 1 after decoding 12.3 s of /rec/a.mp4: Conversion failed!",
+			),
+		);
+		expect(await detectSilences("/rec/a.mp4")).toEqual({
+			success: false,
+			message: "ffmpeg exited with code 1 after decoding 12.3 s of a.mp4: Conversion failed!",
+		});
+	});
+
 	// The stderr below is what ffmpeg n8.1.2 printed for each case, through the decode's own
 	// arguments, with the file name changed.
 	const VIDEO_ONLY = [
@@ -297,6 +318,34 @@ describe("detectSilences", () => {
 			success: true,
 			silences: [],
 			durationSec: 0,
+		});
+	});
+
+	it("reads the wording of a stream map with no audio in it as nothing to cut as well", async () => {
+		streamMock.mockRejectedValue(
+			new NoAudioTrackError("/rec/video.mp4", "Stream map '0:a' matches no streams"),
+		);
+		expect(await detectSilences("/rec/video.mp4")).toEqual({
+			success: true,
+			silences: [],
+			durationSec: 0,
+		});
+	});
+
+	it("fails, not 'no silences', when ffmpeg stopped with nothing to say (a kill from outside)", async () => {
+		// The decoder files a null exit code with an empty stderr under NoAudioTrackError too.
+		streamMock.mockRejectedValue(new NoAudioTrackError("/rec/a.mp4", ""));
+		expect(await detectSilences("/rec/a.mp4")).toEqual({
+			success: false,
+			message: "Cannot read a.mp4: ffmpeg stopped without saying why",
+		});
+	});
+
+	it("fails for a decode that died with a stderr that does not say the audio is absent", async () => {
+		streamMock.mockRejectedValue(new NoAudioTrackError("/rec/a.mp4", "Conversion failed!"));
+		expect(await detectSilences("/rec/a.mp4")).toEqual({
+			success: false,
+			message: "Cannot read a.mp4: Conversion failed!",
 		});
 	});
 

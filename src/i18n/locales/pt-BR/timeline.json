@@ -95,6 +95,7 @@
 		"cutSilencePlural": "{{count}} silêncios cortados ({{duration}} s)",
 		"noSilences": "Nenhum silêncio para cortar",
 		"silenceDetectionFailed": "Falha na detecção de silêncio",
+		"silenceCutsVoiceover": "Nenhum silêncio cortado: a linha do tempo agora tem uma narração",
 		"aiEnhanceRequested": "Pedido ao agente de IA para cortar os tempos mortos",
 		"smartCutsWaiting": "Transcrevendo… disponível em instantes",
 		"smartCutsNeedsTranscript": "Requer uma transcrição",

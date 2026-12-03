@@ -95,6 +95,7 @@
 		"cutSilencePlural": "Đã cắt {{count}} khoảng lặng ({{duration}} giây)",
 		"noSilences": "Không có khoảng lặng để cắt",
 		"silenceDetectionFailed": "Phát hiện khoảng lặng thất bại",
+		"silenceCutsVoiceover": "Không cắt khoảng lặng nào: dòng thời gian hiện đã có thuyết minh",
 		"aiEnhanceRequested": "Đã yêu cầu tác nhân AI cắt thời gian chết",
 		"smartCutsWaiting": "Đang phiên âm… sẵn sàng trong giây lát",
 		"smartCutsNeedsTranscript": "Cần có bản phiên âm",

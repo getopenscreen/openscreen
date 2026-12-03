@@ -1796,6 +1796,12 @@ export function V4Timeline({
 			// Null is a write that did not happen (another project, a failed save that has
 			// already toasted): nothing to add to it.
 			if (added === null) return;
+			// A voiceover recording finished during the wait and the write refused it; the menu
+			// row's own check ran before that voiceover existed. Say why nothing was cut.
+			if (added === "voiceover") {
+				toast.info(t("toolbar.silenceCutsVoiceover"));
+				return;
+			}
 			if (added.count === 0) {
 				toast.info(t("toolbar.noSilences"));
 				return;

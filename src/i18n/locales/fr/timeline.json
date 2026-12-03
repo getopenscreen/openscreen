@@ -95,6 +95,7 @@
 		"cutSilencePlural": "{{count}} silences coupés ({{duration}} s)",
 		"noSilences": "Aucun silence à couper",
 		"silenceDetectionFailed": "Échec de la détection des silences",
+		"silenceCutsVoiceover": "Aucun silence coupé : la timeline contient maintenant une voix off",
 		"aiEnhanceRequested": "Demandé à l'agent IA de couper les temps morts",
 		"smartCutsWaiting": "Transcription en cours… disponible dans un instant",
 		"smartCutsNeedsTranscript": "Nécessite une transcription",

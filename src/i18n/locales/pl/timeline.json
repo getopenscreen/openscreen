@@ -95,6 +95,7 @@
 		"cutSilencePlural": "Wycięte fragmenty ciszy: {{count}} ({{duration}} s)",
 		"noSilences": "Brak ciszy do wycięcia",
 		"silenceDetectionFailed": "Wykrywanie ciszy nie powiodło się",
+		"silenceCutsVoiceover": "Nie wycięto ciszy: na osi czasu jest teraz lektor",
 		"aiEnhanceRequested": "Poproszono agenta AI o wycięcie martwego czasu",
 		"smartCutsWaiting": "Transkrypcja… gotowe za chwilę",
 		"smartCutsNeedsTranscript": "Wymaga transkrypcji",

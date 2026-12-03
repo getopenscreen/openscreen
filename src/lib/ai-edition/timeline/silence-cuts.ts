@@ -21,6 +21,7 @@ import type {
 	AxcutTrimRange,
 } from "../schema";
 import { isGeneratedAssetId, isStillAsset } from "./clip-parts";
+import { resolveClipSourceEndSec } from "./clipDuration";
 import { mergeCloseCuts } from "./cut-breath";
 import { type Interval, subtractInterval } from "./intervals";
 import { trimAppliesToClip } from "./trim-mapping";
@@ -100,6 +101,15 @@ export function silenceDetectableAssets(
 }
 
 /**
+ * Whether a voiceover is on the timeline. The one test behind both "is the entry offered"
+ * (`offersSilenceCuts`, at render) and "may the cuts be written" (at write time, after a wait
+ * in which a voiceover recording can finish and be placed), so the two cannot disagree.
+ */
+export function hasVoiceover(audioTracks: readonly Pick<AxcutAudioTrack, "kind">[]): boolean {
+	return audioTracks.some((track) => track.kind === "voiceover");
+}
+
+/**
  * Whether the timeline can be cut by its recordings' silences at all. It needs a recording
  * to read (`silenceDetectableAssets`), and it must have no voiceover: the detector judges
  * the clips' own audio, and a voiceover track is placed on the ruler, not inside the
@@ -112,7 +122,7 @@ export function offersSilenceCuts(timeline: {
 	clips: readonly Pick<AxcutClip, "assetId">[];
 	audioTracks: readonly Pick<AxcutAudioTrack, "kind">[];
 }): boolean {
-	if (timeline.audioTracks.some((track) => track.kind === "voiceover")) return false;
+	if (hasVoiceover(timeline.audioTracks)) return false;
 	return silenceDetectableAssets(timeline.assets, timeline.clips).length > 0;
 }
 
@@ -149,15 +159,22 @@ function withAir(silence: SilenceSpan, durationSec: number): Interval {
 	};
 }
 
-/** The cuts for one clip, in that clip's source time. */
+/**
+ * The cuts for one clip, in that clip's source time. The clip ends where playback ends it
+ * (`resolveClipSourceEndSec`), not where the detected file does: a clip with no recorded end
+ * and no probed asset length plays its span on the ruler, and one that claims more than the
+ * file holds is clamped to it. The detected length is kept for `withAir`, which only asks
+ * where the decoded audio stops.
+ */
 function cutsForClip(
 	clip: AxcutClip,
-	fps: number,
+	asset: AxcutAsset | undefined,
 	existing: readonly Interval[],
 	detected: DetectedSilences,
 ): Interval[] {
+	const fps = asset?.video?.fps ?? 0;
 	const clipStart = clip.sourceStartSec;
-	const clipEnd = clip.sourceEndSec ?? detected.durationSec;
+	const clipEnd = resolveClipSourceEndSec(clip, asset);
 	if (clipEnd - clipStart <= EPS) return [];
 
 	// Pad, then keep only the part this clip plays.
@@ -203,8 +220,12 @@ function cutsForClip(
 
 /**
  * The trim rows that cut `silencesByAsset` out of `document`, ready to append to
- * `timeline.trimRanges`. One row per clip per silence: two clips over one recording
- * share its silences, and a trim names exactly one clip (`trimAppliesToClip`).
+ * `timeline.trimRanges`. Rows are per clip: two clips over one recording share its
+ * silences, and a trim names exactly one clip (`trimAppliesToClip`). Within a clip a silence
+ * gives at most one row, except where an existing trim of that clip lies strictly inside it
+ * and splits it: then each piece left that is at least `MIN_SILENCE_CUT_SEC` long is a row
+ * of its own. A silence can also give none (too short once padded, already cut, outside the
+ * clip, or the clip would be emptied).
  *
  * `origin` is "user" and `reason` is "silence". Nothing reads a trim's `origin`, and
  * every other writer of trim rows stamps "user" (the Cut tool, the transcript, the agent's
@@ -221,11 +242,11 @@ export function silenceCutsForDocument(
 	for (const clip of document.timeline.clips) {
 		const detected = silencesByAsset.get(clip.assetId);
 		if (!detected) continue;
-		const fps = document.assets.find((asset) => asset.id === clip.assetId)?.video?.fps ?? 0;
+		const asset = document.assets.find((candidate) => candidate.id === clip.assetId);
 		const existing = document.timeline.trimRanges
 			.filter((trim) => trimAppliesToClip(trim, clip))
 			.map(({ startSec, endSec }) => ({ startSec, endSec }));
-		for (const cut of cutsForClip(clip, fps, existing, detected)) {
+		for (const cut of cutsForClip(clip, asset, existing, detected)) {
 			rows.push({
 				id: createId("trim"),
 				assetId: clip.assetId,

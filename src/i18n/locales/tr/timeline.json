@@ -95,6 +95,7 @@
 		"cutSilencePlural": "{{count}} sessizlik kesildi ({{duration}} sn)",
 		"noSilences": "Kesilecek sessizlik yok",
 		"silenceDetectionFailed": "Sessizlik algılama başarısız oldu",
+		"silenceCutsVoiceover": "Sessizlik kesilmedi: zaman çizelgesinde artık bir seslendirme var",
 		"aiEnhanceRequested": "Yapay zeka aracısından ölü zamanları kırpması istendi",
 		"smartCutsWaiting": "Metne dökülüyor… birazdan hazır",
 		"smartCutsNeedsTranscript": "Bir döküm gerekiyor",

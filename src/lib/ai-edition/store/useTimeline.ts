@@ -70,6 +70,7 @@ import {
 } from "../timeline/regionTracks";
 import {
 	type DetectedSilences,
+	hasVoiceover,
 	silenceCutsForDocument,
 	totalCutSeconds,
 } from "../timeline/silence-cuts";
@@ -519,18 +520,24 @@ export function useTimeline() {
 	// can take seconds, so it reads the store at write time for the reasons `addZoomsBulk`
 	// does: the render closure predates the wait, and the project may have changed under it.
 	//
-	// `null` is "nothing was written, and the reason was already shown": no document, another
-	// project, or a save that failed (it has toasted). `{ count: 0 }` is the one honest "nothing
-	// to cut". The caller must tell them apart or a failed save is followed by a cheerful
-	// "no silences found".
+	// Three outcomes the caller must tell apart. `null` is "nothing was written, and the reason
+	// was already shown": no document, another project, or a save that failed (it has toasted).
+	// `"voiceover"` is "nothing was written, and nobody has said why yet": a voiceover joined
+	// the timeline during the wait, so the caller says so. `{ count: 0 }` is the one honest
+	// "nothing to cut". Mixed up, a failed save is followed by a cheerful "no silences found".
 	const addSilenceCuts = useCallback(
 		async (
 			silencesByAsset: ReadonlyMap<string, DetectedSilences>,
-		): Promise<{ count: number; seconds: number } | null> => {
+		): Promise<{ count: number; seconds: number } | "voiceover" | null> => {
 			const doc = useProjectStore.getState().document;
 			if (!doc) return null;
 			// The silences were read from the recordings of the project the click started in.
 			if (useProjectStore.getState().projectId !== projectId) return null;
+			// The menu row is hidden while a voiceover is on the timeline, but only at render. The
+			// wait is seconds long, and a voiceover recording that finishes in it is placed by
+			// the editor shell before this write runs; cutting by the recording's pauses would
+			// then slide the narration under different picture. The fresh store decides.
+			if (hasVoiceover(doc.audioTracks)) return "voiceover";
 			// Cuts are worked out against the document as it is NOW. The silences are in source
 			// time, which a reorder or trim during the wait cannot move; the trims and clips
 			// they are laid against are the fresh ones, so nothing the user did meanwhile is

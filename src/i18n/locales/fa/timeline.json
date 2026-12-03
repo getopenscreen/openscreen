@@ -95,6 +95,7 @@
 		"cutSilencePlural": "{{count}} سکوت برش داده شد ({{duration}} ثانیه)",
 		"noSilences": "سکوتی برای برش نیست",
 		"silenceDetectionFailed": "تشخیص سکوت ناموفق بود",
+		"silenceCutsVoiceover": "هیچ سکوتی برش نخورد: تایم‌لاین اکنون گویندگی دارد",
 		"aiEnhanceRequested": "از دستیار هوش مصنوعی خواسته شد بخش‌های بدون گفتار یا حرکت را ببرد",
 		"smartCutsWaiting": "در حال تبدیل گفتار به متن… به‌زودی آماده می‌شود",
 		"smartCutsNeedsTranscript": "به متن گفتار نیاز دارد",

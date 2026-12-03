@@ -202,10 +202,58 @@ describe("silenceCutsForDocument clips", () => {
 		expectSpans(rows, [[4, 6 - SILENCE_AIR_SEC]]);
 	});
 
-	it("uses the length of the file when the clip has no end yet", () => {
+	it("ends a clip with no end yet at the probed length of its file", () => {
 		const doc = documentWith([clip("clip_a", { sourceEndSec: undefined })]);
 		const rows = silenceCutsForDocument(doc, silencesOf([[3, 5]], 12));
 		expectSpans(rows, [[3.15, 4.85]]);
+	});
+
+	it("bounds a clip with no end by what playback plays, not by the detected file length", () => {
+		// No recorded end on the clip and no probed length on the asset: playback resolves the
+		// end as source start plus the clip's span on the ruler (10 + 5 = 15). Measured against
+		// the detector's 30 s instead, this clip read as playing 10-30 and the silence became a
+		// cut over everything it plays, which the empties-the-clip guard exists to refuse.
+		const doc = documentWith(
+			[
+				clip("clip_a", {
+					sourceStartSec: 10,
+					sourceEndSec: undefined,
+					timelineStartSec: 0,
+					timelineEndSec: 5,
+				}),
+			],
+			[],
+			[asset({ durationSec: undefined })],
+		);
+		expect(silenceCutsForDocument(doc, silencesOf([[9, 16]], 30))).toEqual([]);
+	});
+
+	it("stops a cut at the end playback resolves for a clip with no end", () => {
+		const doc = documentWith(
+			[
+				clip("clip_a", {
+					sourceStartSec: 10,
+					sourceEndSec: undefined,
+					timelineStartSec: 0,
+					timelineEndSec: 5,
+				}),
+			],
+			[],
+			[asset({ durationSec: undefined })],
+		);
+		// Resolved end 15; the padded silence runs to 19.85.
+		expectSpans(silenceCutsForDocument(doc, silencesOf([[12, 20]], 30)), [[12.15, 15]]);
+	});
+
+	it("clamps a clip end past the probed file length, as playback does", () => {
+		const doc = documentWith(
+			[clip("clip_a", { sourceStartSec: 0, sourceEndSec: 20, timelineEndSec: 20 })],
+			[],
+			[asset({ durationSec: 12 })],
+		);
+		// The clip claims 20 s of a 12 s file; playback plays to 12. The padded silence runs to
+		// 14.85 and is cut where the picture ends.
+		expectSpans(silenceCutsForDocument(doc, silencesOf([[8, 15]], 30)), [[8.15, 12]]);
 	});
 
 	it("adds nothing to a clip the silence would empty, and still cuts the others", () => {
@@ -252,6 +300,18 @@ describe("silenceCutsForDocument existing trims", () => {
 		const doc = documentWith([clip("clip_a")], [trim("t1", 3, 4)]);
 		const rows = silenceCutsForDocument(doc, silencesOf([[3, 5]]));
 		expectSpans(rows, [[4, 4.85]]);
+	});
+
+	it("splits one silence into a row per piece the clip's trims leave", () => {
+		// A trim in the middle of a silence cuts it in two; each piece long enough is its own
+		// row, so a silence is not always one row.
+		const doc = documentWith([clip("clip_a")], [trim("t1", 2, 3)]);
+		const rows = silenceCutsForDocument(doc, silencesOf([[0, 5]]));
+		expectSpans(rows, [
+			[0, 2],
+			[3, 5 - SILENCE_AIR_SEC],
+		]);
+		expect(rows.map((row) => row.clipId)).toEqual(["clip_a", "clip_a"]);
 	});
 
 	it("is applied to the clip it is anchored to, not to a twin over the same recording", () => {

@@ -95,6 +95,7 @@
 		"cutSilencePlural": "已剪掉 {{count}} 处静音（{{duration}} 秒）",
 		"noSilences": "没有可剪掉的静音",
 		"silenceDetectionFailed": "静音检测失败",
+		"silenceCutsVoiceover": "未剪掉静音：时间轴上现在有配音",
 		"aiEnhanceRequested": "已请求 AI 代理剪除空白片段",
 		"smartCutsWaiting": "正在转录…稍后可用",
 		"smartCutsNeedsTranscript": "需要转录文本",

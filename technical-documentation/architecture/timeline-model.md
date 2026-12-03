@@ -221,15 +221,26 @@ media-clock ffmpeg arguments it shares with the waveform, so the times are on th
 clock. The threshold is derived per recording from one level per 20 ms window: the floor is
 the 5th percentile of the levels above -90 dBFS, the loud end the 99th, and the threshold
 sits a quarter of the spread above the floor, kept between 6 and 10 dB. Under 15 dB of spread nothing is a pause against the rest, and only
-digital silence is reported.
+digital silence is reported. Detection fails rather than reporting no silences when the decode
+is partial (ffmpeg exits non-zero after some audio) or ffmpeg exits with no stated reason; only
+its explicit "no audio stream" means there is nothing to cut.
 
 The answer is in the file's own seconds, which a reorder or a trim cannot move, so unlike the
 zooms above nothing is collected twice. `silenceCutsForDocument`
 ([`silence-cuts.ts`](../../src/lib/ai-edition/timeline/silence-cuts.ts)) runs at write time
-against the document the store holds then and appends ordinary `trimRanges` rows, one per
-clip per silence (a trim names one clip, see "Trims carry a clip anchor too"), with `reason: "silence"` and
-`origin: "user"`. Existing trims are subtracted, so a second run adds nothing, and no rendering
-path changes.
+against the document the store holds then and appends ordinary `trimRanges` rows (a trim names
+one clip, see "Trims carry a clip anchor too"), with `reason: "silence"` and `origin: "user"`.
+A silence is at least 0.5 s, and each edge that touches sound is pulled in by `SILENCE_AIR_SEC`
+(0.15 s) so a breath of sound stays; an edge at the file's start or end is not. The padded span
+is clipped to each clip's played source range, whose end is `resolveClipSourceEndSec`
+([`clipDuration.ts`](../../src/lib/ai-edition/timeline/clipDuration.ts)), the bound playback
+uses. The clip's existing trims are subtracted, and every remaining piece of at least
+`MIN_SILENCE_CUT_SEC` (0.2 s) becomes its own row, so one silence can give several rows on one
+clip, and a shorter piece is skipped. A clip the cuts would leave under two frames gets none.
+A second run adds nothing, and no rendering path changes.
+
+`addSilenceCuts` rechecks the fresh document for a voiceover track and refuses the whole batch
+if one was added while detection ran ("No silences cut: the timeline now has a voiceover").
 
 ### The same ambiguity in the transcript pane
 

@@ -95,6 +95,7 @@
 		"cutSilencePlural": "Vystřižené úseky ticha: {{count}} ({{duration}} s)",
 		"noSilences": "Žádné úseky ticha k vystřižení",
 		"silenceDetectionFailed": "Detekce ticha selhala",
+		"silenceCutsVoiceover": "Ticho nebylo vystřiženo: na časové ose je nyní komentář",
 		"aiEnhanceRequested": "AI agent byl požádán o vystřižení mrtvého času",
 		"smartCutsWaiting": "Přepisování… připraveno za okamžik",
 		"smartCutsNeedsTranscript": "Vyžaduje přepis",

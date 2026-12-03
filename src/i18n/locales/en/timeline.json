@@ -95,6 +95,7 @@
 		"cutSilencePlural": "Cut {{count}} silences ({{duration}} s)",
 		"noSilences": "No silences to cut",
 		"silenceDetectionFailed": "Silence detection failed",
+		"silenceCutsVoiceover": "No silences cut: the timeline now has a voiceover",
 		"aiEnhanceRequested": "Asked the AI agent to cut the dead time",
 		"smartCutsWaiting": "Transcribing… ready in a moment",
 		"smartCutsNeedsTranscript": "Needs a transcript",

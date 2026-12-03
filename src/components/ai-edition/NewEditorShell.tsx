@@ -28,7 +28,11 @@ import type {
 } from "@/lib/ai-edition/schema";
 import { withPastedShaderEffect } from "@/lib/ai-edition/shaderEffects";
 import { useMcpDocumentHost } from "@/lib/ai-edition/store/mcpDocumentHost";
-import { saveWithDeadline, useProjectStore } from "@/lib/ai-edition/store/projectStore";
+import {
+	DOCUMENT_SAVES_WAIT_TIMEOUT_MS,
+	saveWithDeadline,
+	useProjectStore,
+} from "@/lib/ai-edition/store/projectStore";
 import { applySettingsPatch } from "@/lib/ai-edition/store/settingsPatch";
 import {
 	useAssetTranscriptions,
@@ -39,7 +43,10 @@ import {
 import { useUndoRedoShortcuts } from "@/lib/ai-edition/store/undo";
 import { future as redoStack, past as undoStack } from "@/lib/ai-edition/store/undoStack";
 import { useChatPromptBus } from "@/lib/ai-edition/store/useChatPromptBus";
-import { useSequentialTimelineOps } from "@/lib/ai-edition/store/useSequentialTimelineOps";
+import {
+	type SequentialTimelineOps,
+	useSequentialTimelineOps,
+} from "@/lib/ai-edition/store/useSequentialTimelineOps";
 import { useTimeline } from "@/lib/ai-edition/store/useTimeline";
 import { isGeneratedAssetId } from "@/lib/ai-edition/timeline/clip-parts";
 import { mergeCloseCuts } from "@/lib/ai-edition/timeline/cut-breath";
@@ -140,12 +147,10 @@ export const MAX_TIMELINE_HEIGHT_PX = 560;
  *  effect: the lane only shows then (`V4Timeline`). */
 export const EFFECT_LANE_EXPANSION_PX = 29;
 
-export const runVoiceTreatmentWrite: CommitVoiceTreatment = async (
-	projectId,
-	expected,
-	treatment,
-	resetAudio,
-) => {
+async function runVoiceTreatmentWrite(
+	...args: Parameters<CommitVoiceTreatment>
+): ReturnType<CommitVoiceTreatment> {
+	const [projectId, expected, treatment, resetAudio] = args;
 	const { document, projectId: currentId, saveDocument } = useProjectStore.getState();
 	const asset = document?.assets.find((item) => item.id === expected.id);
 	if (
@@ -162,15 +167,36 @@ export const runVoiceTreatmentWrite: CommitVoiceTreatment = async (
 			item.id === asset.id ? { ...item, voiceTreatment: treatment } : item,
 		),
 	};
-	const saved = await saveWithDeadline(
-		saveDocument(
-			resetAudio ? applySettingsPatch(next, { audioGainDb: 0, recordingMuted: false }) : next,
-			{ history: true },
-		),
+	const saved = await saveDocument(
+		resetAudio ? applySettingsPatch(next, { audioGainDb: 0, recordingMuted: false }) : next,
+		{ history: true, protectLiveEdits: true },
 	);
 	// A write without an acknowledgement may already have reached disk.
 	return saved === true ? true : "uncertain";
-};
+}
+
+export function queueVoiceTreatmentWrite(
+	enqueue: SequentialTimelineOps["enqueue"],
+	...args: Parameters<CommitVoiceTreatment>
+): ReturnType<CommitVoiceTreatment> {
+	return new Promise((resolve, reject) => {
+		let started = false;
+		let expired = false;
+		// Only the panel's wait is bounded. Timeline edits must read the settled document.
+		const deadline = setTimeout(() => {
+			expired = true;
+			resolve(started ? "uncertain" : false);
+		}, DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
+		void enqueue(async () => {
+			// The caller may already have discarded the unused derivative.
+			if (expired) return;
+			started = true;
+			resolve(await runVoiceTreatmentWrite(...args));
+		})
+			.catch(reject)
+			.finally(() => clearTimeout(deadline));
+	});
+}
 
 /**
  * What one `loadedmetadata` event does, from the front of the write queue.
@@ -401,7 +427,7 @@ export function NewEditorShell() {
 		saveDocument,
 	});
 	const commitVoiceTreatment = useCallback<CommitVoiceTreatment>(
-		(...args) => enqueueTimelineWrite(() => runVoiceTreatmentWrite(...args)),
+		(...args) => queueVoiceTreatmentWrite(enqueueTimelineWrite, ...args),
 		[enqueueTimelineWrite],
 	);
 

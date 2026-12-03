@@ -133,4 +133,16 @@ describe("user preferences", () => {
 
 		expect(loadUserPreferences().hideSoftwareEncoderFallbackNotice).toBe(false);
 	});
+
+	it("leaves the Made with OpenScreen credit off until the user turns it on", () => {
+		expect(loadUserPreferences().exportCredit).toBe(false);
+		saveUserPreferences({ exportCredit: true });
+		expect(loadUserPreferences().exportCredit).toBe(true);
+	});
+
+	it("falls back to no credit for an invalid stored value", () => {
+		localStorage.setItem("openscreen_user_preferences", JSON.stringify({ exportCredit: "yes" }));
+
+		expect(loadUserPreferences().exportCredit).toBe(false);
+	});
 });

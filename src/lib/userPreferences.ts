@@ -26,6 +26,8 @@ export interface UserPreferences {
 	preferSoftwareEncoder: boolean;
 	/** Stop showing the notice that recording fell back to software encoding */
 	hideSoftwareEncoderFallbackNotice: boolean;
+	/** Add the "Made with OpenScreen" credit to exports. Off until the user turns it on. */
+	exportCredit: boolean;
 }
 
 export const DEFAULT_PREFS: UserPreferences = {
@@ -38,6 +40,7 @@ export const DEFAULT_PREFS: UserPreferences = {
 	trayLayout: "horizontal",
 	preferSoftwareEncoder: false,
 	hideSoftwareEncoderFallbackNotice: false,
+	exportCredit: false,
 };
 
 /** Parses stored preferences without throwing on malformed JSON. */
@@ -99,6 +102,8 @@ export function loadUserPreferences(): UserPreferences {
 			typeof raw.hideSoftwareEncoderFallbackNotice === "boolean"
 				? raw.hideSoftwareEncoderFallbackNotice
 				: DEFAULT_PREFS.hideSoftwareEncoderFallbackNotice,
+		exportCredit:
+			typeof raw.exportCredit === "boolean" ? raw.exportCredit : DEFAULT_PREFS.exportCredit,
 	};
 }
 

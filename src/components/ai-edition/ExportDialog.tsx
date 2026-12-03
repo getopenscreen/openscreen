@@ -6,8 +6,8 @@
 // Format/quality/GIF options live in the dialog's local state. The
 // dialog uses the new shell's modal style.
 
-import { Download, FileVideo, FolderOpen, Loader2, Star } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Download, FileVideo, FolderOpen, Loader2, Share2, Star } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
 import { prepareClickSound } from "@/lib/ai-edition/clickSound";
@@ -35,6 +35,13 @@ import {
 } from "@/lib/exporter";
 import { exportIsSilent, removeAudioStream } from "@/lib/exporter/audioExport";
 import { gifPresetDims, gifSizeChoices } from "@/lib/exporter/gifSize";
+import {
+	madeWithCreditOn,
+	madeWithShareUrl,
+	setMadeWithCreditOn,
+	subscribeMadeWithCredit,
+	withMadeWithCredit,
+} from "@/lib/exporter/madeWithCredit";
 import { calculateMp4ExportSettings, wouldUpscale } from "@/lib/exporter/mp4ExportSettings";
 import { outputFrameCount } from "@/lib/exporter/outputFrameCount";
 import {
@@ -95,6 +102,14 @@ function openRepoPage(): void {
 	void window.electronAPI
 		?.openRepoPage?.()
 		.catch((err) => console.warn("[export] could not open the repo page:", err));
+}
+
+/** X's composer, prefilled with the credit line and its link. X cannot be handed the file: the
+ *  user drops the exported video into the post. */
+function openShareOnX(): void {
+	void window.electronAPI
+		?.openExternalUrl?.(madeWithShareUrl())
+		.catch((err) => console.warn("[export] could not open X:", err));
 }
 
 function revealExportedFile(filePath: string): void {
@@ -171,10 +186,16 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 	const [gifFrameRate, setGifFrameRate] = useState<GifFrameRate>(15);
 	const [gifSize, setGifSize] = useState<GifSizePreset>("medium");
 	const [gifLoop, setGifLoop] = useState(true);
+	// The "Made with OpenScreen" credit: off until the user turns it on, then remembered. The
+	// preview shows it too while it is on.
+	const credit = useSyncExternalStore(subscribeMadeWithCredit, madeWithCreditOn, () => false);
 	const [phase, setPhase] = useState<Phase>("idle");
 	const [progress, setProgress] = useState<ExportProgress | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [savedPath, setSavedPath] = useState<string | null>(null);
+	// Whether the file at `savedPath` carries the credit, as it was when that export started:
+	// flipping the switch afterwards does not change the file already written.
+	const [savedWithCredit, setSavedWithCredit] = useState(false);
 	// Null until the main process says this export is the one that earns the ask, and null again
 	// the moment the user answers. The renderer never sees the counters behind that decision.
 	const [starPrompt, setStarPrompt] = useState<{ store: boolean } | null>(null);
@@ -394,7 +415,9 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 			// region emits 80% of `duration * fps`, which is where the "frozen at ~80%" of
 			// OpenScreen#371 came from — the bar climbed to 80% and the export finished
 			// there. `outputFrameCount` mirrors the compositor's own span arithmetic.
-			const sceneDesc = buildSceneDescription(document);
+			// The credit is an annotation on a copy of the document, as in the preview: the
+			// project never stores it, and the clip list and frame count do not change.
+			const sceneDesc = buildSceneDescription(credit ? withMadeWithCredit(document) : document);
 			const totalFrames = outputFrameCount(clips, sceneDesc.speedRegions, outFps);
 			const startedAt = Date.now();
 			const unsubscribeProgress = window.electronAPI?.onNativeExportProgress?.(
@@ -458,6 +481,7 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 					if (activeExport.current !== job) return;
 				}
 				setSavedPath(pickedPath);
+				setSavedWithCredit(credit);
 				setPhase("done");
 				// Reported after the export succeeded, so a cancelled or failed run never counts.
 				// Main owns the whole decision; a failure here simply means no ask, which is the
@@ -696,6 +720,16 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 					</section>
 				)}
 
+				<div className={styles.paneRow} style={{ margin: 0 }}>
+					<span className={styles.label}>{t("exportDialog.madeWithCredit")}</span>
+					<Toggle
+						checked={credit}
+						ariaLabel={t("exportDialog.madeWithCredit")}
+						disabled={isBusy}
+						onChange={setMadeWithCreditOn}
+					/>
+				</div>
+
 				<ProgressBlock
 					format={format}
 					phase={phase}
@@ -704,6 +738,7 @@ export function ExportDialog({ open, onClose, document }: ExportDialogProps) {
 					pct={pct}
 					savedPath={savedPath}
 					starPrompt={starPrompt}
+					credit={savedWithCredit}
 					onAnswerStarPrompt={() => {
 						// Starring and declining are the same answer here: the ask is over. Cleared
 						// locally first so the block goes away on the click, not on the round trip.
@@ -831,6 +866,7 @@ function ProgressBlock({
 	pct,
 	savedPath,
 	starPrompt,
+	credit,
 	onAnswerStarPrompt,
 }: {
 	format: ExportFormat;
@@ -840,6 +876,8 @@ function ProgressBlock({
 	pct: number;
 	savedPath: string | null;
 	starPrompt: { store: boolean } | null;
+	/** Whether this export carries the credit: sharing it on X only makes sense when it does. */
+	credit: boolean;
 	onAnswerStarPrompt: () => void;
 }) {
 	const t = useScopedT("editor");
@@ -881,6 +919,17 @@ function ProgressBlock({
 					>
 						<FolderOpen size={14} />
 						{t("exportDialog.showInFolder")}
+					</button>
+				) : null}
+				{credit ? (
+					<button
+						type="button"
+						data-testid="export-share-x"
+						className={`${styles.btn} ${styles.btnSecondary}`}
+						onClick={openShareOnX}
+					>
+						<Share2 size={14} />
+						{t("exportDialog.shareOnX")}
 					</button>
 				) : null}
 				{starPrompt ? (

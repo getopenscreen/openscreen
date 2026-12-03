@@ -105,10 +105,10 @@ export function useAudioLevelMeter(options: AudioLevelMeterOptions) {
 					for (let i = 0; i < dataArray.length; i++) {
 						sum += dataArray[i] * dataArray[i];
 					}
-				const rms = Math.sqrt(sum / dataArray.length);
-				// The trim is already in the signal via gainNode; these bytes are the
-				// analyser's post-gain reading, so no second multiplication here.
-				const normalizedLevel = Math.min(100, (rms / 255) * 100 * 2);
+					const rms = Math.sqrt(sum / dataArray.length);
+					// The trim is already in the signal via gainNode; these bytes are the
+					// analyser's post-gain reading, so no second multiplication here.
+					const normalizedLevel = Math.min(100, (rms / 255) * 100 * 2);
 
 					setLevel(normalizedLevel);
 					animationFrameRef.current = requestAnimationFrame(updateLevel);

@@ -5,7 +5,11 @@ import { useAudioLevelMeter } from "./useAudioLevelMeter";
 
 const FREQUENCY = new Uint8Array(128).fill(50);
 let rafCallback: (() => void) | null = null;
-let gainNodes: Array<{ gain: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+let gainNodes: Array<{
+	gain: { value: number };
+	connect: ReturnType<typeof vi.fn>;
+	disconnect: ReturnType<typeof vi.fn>;
+}> = [];
 let sources: Array<{ connect: ReturnType<typeof vi.fn> }> = [];
 
 beforeEach(() => {

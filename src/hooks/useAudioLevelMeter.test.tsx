@@ -5,9 +5,13 @@ import { useAudioLevelMeter } from "./useAudioLevelMeter";
 
 const FREQUENCY = new Uint8Array(128).fill(50);
 let rafCallback: (() => void) | null = null;
+let gainNodes: Array<{ gain: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+let sources: Array<{ connect: ReturnType<typeof vi.fn> }> = [];
 
 beforeEach(() => {
 	rafCallback = null;
+	gainNodes = [];
+	sources = [];
 	vi.stubGlobal("navigator", {
 		mediaDevices: {
 			getUserMedia: vi.fn().mockResolvedValue({
@@ -24,12 +28,30 @@ beforeEach(() => {
 					fftSize: 0,
 					smoothingTimeConstant: 0,
 					frequencyBinCount: FREQUENCY.length,
-					getByteFrequencyData: (target: Uint8Array) => target.set(FREQUENCY),
+					// Stand in for the analyser reading a gain-adjusted signal: the
+					// hook must put the trim before this call, not multiply its bytes.
+					getByteFrequencyData: (target: Uint8Array) => {
+						const gain = gainNodes.at(-1)?.gain.value ?? 1;
+						for (let i = 0; i < target.length; i++) {
+							target[i] = Math.min(255, Math.round(FREQUENCY[i] * gain));
+						}
+					},
 					connect: vi.fn(),
 				};
 			}
+			createGain() {
+				const node = {
+					gain: { value: 1 },
+					connect: vi.fn(),
+					disconnect: vi.fn(),
+				};
+				gainNodes.push(node);
+				return node;
+			}
 			createMediaStreamSource() {
-				return { connect: vi.fn() };
+				const source = { connect: vi.fn() };
+				sources.push(source);
+				return source;
 			}
 			resume() {
 				return Promise.resolve();
@@ -57,7 +79,7 @@ const tick = async () => {
 };
 
 describe("useAudioLevelMeter reflects the recording trim (#1631)", () => {
-	it("scales the bar with gainDb and clamps boosts at 100", async () => {
+	it("applies the trim through a GainNode before analysis and clamps boosts at 100", async () => {
 		const { result, rerender } = renderHook(
 			({ gainDb }: { gainDb: number }) => useAudioLevelMeter({ enabled: true, gainDb }),
 			{ initialProps: { gainDb: 0 } },
@@ -66,14 +88,22 @@ describe("useAudioLevelMeter reflects the recording trim (#1631)", () => {
 		await tick();
 		const base = result.current.level;
 		expect(base).toBeGreaterThan(0);
+		expect(gainNodes).toHaveLength(1);
+		// Source -> gain -> analyser, never source -> analyser with a scaled byte.
+		expect(sources[0].connect).toHaveBeenCalledWith(gainNodes[0]);
+		expect(gainNodes[0].connect).toHaveBeenCalled();
+		expect(gainNodes[0].gain.value).toBe(1);
 
-		rerender({ gainDb: 12 }); // 10^(12/20) = 4x
+		rerender({ gainDb: 12 }); // 10^(12/20) ≈ 3.98x
 		await tick();
-		expect(result.current.level).toBeCloseTo(Math.min(100, base * 4), 1);
+		expect(gainNodes[0].gain.value).toBeCloseTo(10 ** (12 / 20), 5);
+		expect(result.current.level).toBe(100);
 
 		rerender({ gainDb: -24 }); // 10^(-24/20) ≈ 0.063x
 		await tick();
-		expect(result.current.level).toBeCloseTo(base * 10 ** (-24 / 20), 1);
+		expect(gainNodes[0].gain.value).toBeCloseTo(10 ** (-24 / 20), 5);
+		expect(result.current.level).toBeLessThan(base / 5);
+		expect(result.current.level).toBeGreaterThan(0);
 	});
 
 	it("does not reopen the stream when only the trim changes", async () => {
@@ -89,5 +119,7 @@ describe("useAudioLevelMeter reflects the recording trim (#1631)", () => {
 		rerender({ gainDb: 6 });
 		await tick();
 		expect(getUserMedia).toHaveBeenCalledTimes(1);
+		expect(gainNodes).toHaveLength(1);
+		expect(gainNodes[0].gain.value).toBeCloseTo(10 ** (6 / 20), 5);
 	});
 });

@@ -20,11 +20,15 @@ const toastMocks = vi.hoisted(() => ({
 // jsdom never fires loadedmetadata, so an unmocked probe would block on its
 // timeout. Everything else in the module (probeVideoDimensions) stays real so
 // the video-import tests above are untouched.
-const durationMocks = vi.hoisted(() => ({ probeAudioDuration: vi.fn() }));
+const durationMocks = vi.hoisted(() => ({
+	probeAudioDuration: vi.fn(),
+	probeVideoDuration: vi.fn(),
+}));
 
 vi.mock("../timeline/duration", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../timeline/duration")>()),
 	probeAudioDuration: durationMocks.probeAudioDuration,
+	probeVideoDuration: durationMocks.probeVideoDuration,
 }));
 
 vi.mock("@/native/client", () => ({
@@ -85,6 +89,8 @@ describe("useProjectStore", () => {
 		}
 		toastMocks.error.mockReset();
 		durationMocks.probeAudioDuration.mockReset();
+		durationMocks.probeVideoDuration.mockReset();
+		durationMocks.probeVideoDuration.mockResolvedValue(null);
 		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
 		(window as any).electronAPI = { findRecordingCamera: vi.fn() };
 	});
@@ -146,6 +152,287 @@ describe("useProjectStore", () => {
 		expect(useProjectStore.getState().revision).toBe(2);
 		expect(useProjectStore.getState().document?.assets).toHaveLength(1);
 	});
+
+	it("addAsset stamps the probed duration at import, without a history entry (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		durationMocks.probeVideoDuration.mockResolvedValue(15);
+		const videoDoc = {
+			...sampleDoc,
+			assets: [{ id: "clip_b", kind: "video", label: "clipB.mp4", originalPath: "/tmp/clipB.mp4" }],
+		};
+		bridgeMocks.addAsset.mockResolvedValue({ assetId: "clip_b", document: videoDoc });
+		bridgeMocks.save.mockImplementation((document: unknown) =>
+			Promise.resolve({ success: true, document }),
+		);
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({ success: false });
+		clearHistory();
+
+		const asset = await useProjectStore.getState().addAsset("/tmp/clipB.mp4");
+
+		expect(asset?.durationSec).toBe(15);
+		expect(useProjectStore.getState().document?.assets[0]?.durationSec).toBe(15);
+		expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
+		expect(past).toHaveLength(0);
+	});
+
+	it("addAsset keeps an edit saved while the import duration probe runs (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		let resolveProbe: (v: number) => void = () => {};
+		durationMocks.probeVideoDuration.mockReturnValue(
+			new Promise<number>((r) => {
+				resolveProbe = r;
+			}),
+		);
+		const videoDoc = {
+			...sampleDoc,
+			assets: [{ id: "clip_b", kind: "video", label: "clipB.mp4", originalPath: "/tmp/clipB.mp4" }],
+		};
+		bridgeMocks.addAsset.mockResolvedValue({ assetId: "clip_b", document: videoDoc });
+		bridgeMocks.save.mockImplementation((document: unknown) =>
+			Promise.resolve({ success: true, document }),
+		);
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({ success: false });
+
+		const pending = useProjectStore.getState().addAsset("/tmp/clipB.mp4");
+		await vi.waitFor(() => expect(durationMocks.probeVideoDuration).toHaveBeenCalled());
+		// Built from the store, as the editor does: the asset is already there.
+		const before = useProjectStore.getState().document as typeof sampleDoc;
+		expect(before.assets).toMatchObject([{ id: "clip_b" }]);
+		await useProjectStore
+			.getState()
+			.saveDocument(
+				{ ...before, project: { ...before.project, title: "Renamed" } },
+				{ history: true },
+			);
+		resolveProbe(15);
+		await pending;
+
+		const doc = useProjectStore.getState().document;
+		expect(doc?.project.title).toBe("Renamed");
+		expect(doc?.assets[0]?.durationSec).toBe(15);
+		expect(bridgeMocks.save.mock.lastCall?.[0]).toMatchObject({
+			project: { title: "Renamed" },
+			assets: [{ id: "clip_b", durationSec: 15 }],
+		});
+	});
+
+	it("addAsset keeps the store's dirty flag when the probe adopts an unsaved document (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+			dirty: true,
+		});
+		durationMocks.probeVideoDuration.mockResolvedValue(null);
+		bridgeMocks.addAsset.mockResolvedValue({
+			assetId: "clip_b",
+			document: {
+				...sampleDoc,
+				assets: [
+					{ id: "clip_b", kind: "video", label: "clipB.mp4", originalPath: "/tmp/clipB.mp4" },
+				],
+			},
+		});
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({ success: false });
+
+		await useProjectStore.getState().addAsset("/tmp/clipB.mp4");
+
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+		expect(useProjectStore.getState().dirty).toBe(true);
+	});
+
+	it("addAsset keeps a live edit made while the duration save is pending (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		durationMocks.probeVideoDuration.mockResolvedValue(15);
+		const videoDoc = {
+			...sampleDoc,
+			assets: [{ id: "clip_b", kind: "video", label: "clipB.mp4", originalPath: "/tmp/clipB.mp4" }],
+		};
+		bridgeMocks.addAsset.mockResolvedValue({ assetId: "clip_b", document: videoDoc });
+		let resolveSave: () => void = () => {};
+		bridgeMocks.save.mockImplementation(
+			(document: unknown) =>
+				new Promise((r) => {
+					resolveSave = () => r({ success: true, document });
+				}),
+		);
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({ success: false });
+
+		const pending = useProjectStore.getState().addAsset("/tmp/clipB.mp4");
+		await vi.waitFor(() => expect(bridgeMocks.save).toHaveBeenCalled());
+		const live = useProjectStore.getState().document as typeof sampleDoc;
+		const edited = { ...live, project: { ...live.project, title: "Live edit" } };
+		useProjectStore.getState().setDocument(edited, { history: false });
+		resolveSave();
+		await pending;
+
+		// The exact live object: a live gesture's commit checks it by identity to record its
+		// undo step, so a stamped copy would lose that step.
+		const state = useProjectStore.getState();
+		expect(state.document).toBe(edited);
+		expect(state.dirty).toBe(true);
+	});
+
+	it("addAsset keeps the asset and an ordinary save made while the duration save is pending (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		durationMocks.probeVideoDuration.mockResolvedValue(15);
+		const videoDoc = {
+			...sampleDoc,
+			assets: [{ id: "clip_b", kind: "video", label: "clipB.mp4", originalPath: "/tmp/clipB.mp4" }],
+		};
+		bridgeMocks.addAsset.mockResolvedValue({ assetId: "clip_b", document: videoDoc });
+		// Saves resolve in the order they were issued, like the one IPC channel.
+		const queue: Array<() => void> = [];
+		bridgeMocks.save.mockImplementation(
+			(document: unknown) =>
+				new Promise((r) => {
+					queue.push(() => r({ success: true, document }));
+				}),
+		);
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({ success: false });
+
+		const pending = useProjectStore.getState().addAsset("/tmp/clipB.mp4");
+		await vi.waitFor(() => expect(queue).toHaveLength(1));
+		const before = useProjectStore.getState().document as typeof sampleDoc;
+		const rename = useProjectStore
+			.getState()
+			.saveDocument(
+				{ ...before, project: { ...before.project, title: "Renamed" } },
+				{ history: true },
+			);
+		for (const resolve of queue.splice(0)) resolve();
+		await pending;
+		for (const resolve of queue.splice(0)) resolve();
+		await rename;
+
+		const doc = useProjectStore.getState().document;
+		expect(doc?.project.title).toBe("Renamed");
+		expect(doc?.assets).toMatchObject([{ id: "clip_b" }]);
+		expect(bridgeMocks.save.mock.lastCall?.[0]).toMatchObject({
+			project: { title: "Renamed" },
+			assets: [{ id: "clip_b" }],
+		});
+	});
+
+	it("addAsset does not write back an asset whose removal is in flight (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		let resolveProbe: (v: number) => void = () => {};
+		durationMocks.probeVideoDuration.mockReturnValue(
+			new Promise<number>((r) => {
+				resolveProbe = r;
+			}),
+		);
+		const videoDoc = {
+			...sampleDoc,
+			assets: [{ id: "clip_b", kind: "video", label: "clipB.mp4", originalPath: "/tmp/clipB.mp4" }],
+		};
+		bridgeMocks.addAsset.mockResolvedValue({ assetId: "clip_b", document: videoDoc });
+		let resolveRemoval: () => void = () => {};
+		bridgeMocks.removeAsset.mockReturnValue(
+			new Promise((r) => {
+				resolveRemoval = () => r({ document: sampleDoc });
+			}),
+		);
+		bridgeMocks.save.mockImplementation((document: unknown) =>
+			Promise.resolve({ success: true, document }),
+		);
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({ success: false });
+
+		const pending = useProjectStore.getState().addAsset("/tmp/clipB.mp4");
+		await vi.waitFor(() => expect(durationMocks.probeVideoDuration).toHaveBeenCalled());
+		const removal = useProjectStore.getState().removeAsset("clip_b");
+		resolveProbe(15);
+		await pending;
+		resolveRemoval();
+		await removal;
+
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+		expect(useProjectStore.getState().document?.assets).toHaveLength(0);
+	});
+
+	it("addAsset does not bring back a camera-linked asset deleted during the probe (#1663)", async () => {
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: sampleDoc,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		let resolveProbe: (v: number) => void = () => {};
+		durationMocks.probeVideoDuration.mockReturnValue(
+			new Promise<number>((r) => {
+				resolveProbe = r;
+			}),
+		);
+		bridgeMocks.addAsset.mockResolvedValue({
+			assetId: "asset_1",
+			document: {
+				...sampleDoc,
+				assets: [
+					{ id: "asset_1", kind: "video", label: "screen.mp4", originalPath: "/tmp/screen.mp4" },
+				],
+			},
+		});
+		bridgeMocks.save.mockImplementation(async (document) => ({ success: true, document }));
+		// biome-ignore lint/suspicious/noExplicitAny: test-only stub of the legacy contextBridge surface
+		(window as any).electronAPI.findRecordingCamera.mockResolvedValue({
+			success: true,
+			webcamVideoPath: "/tmp/screen-webcam.webm",
+			offsetMs: 0,
+		});
+
+		const pending = useProjectStore.getState().addAsset("/tmp/screen.mp4");
+		// The real camera dimension probe runs first and times out in jsdom (5 s).
+		await vi.waitFor(() => expect(durationMocks.probeVideoDuration).toHaveBeenCalled(), {
+			timeout: 8000,
+		});
+		expect(useProjectStore.getState().document?.assets).toHaveLength(1);
+		await useProjectStore.getState().saveDocument(sampleDoc, { history: true });
+		resolveProbe(15);
+		const asset = await pending;
+
+		expect(asset?.id).toBe("asset_1");
+		expect(useProjectStore.getState().document?.assets).toHaveLength(0);
+		expect(bridgeMocks.save.mock.lastCall?.[0]).toMatchObject({ assets: [] });
+	}, 15000);
 
 	it("addAsset resolves an independent camera for every asset added, not just the first", async () => {
 		useProjectStore.setState({

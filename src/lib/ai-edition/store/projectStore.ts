@@ -7,7 +7,7 @@ import { placeAudioTrackInDocument } from "../document/audioTracks";
 import { createId } from "../document/ids";
 import { type Interval, replaceTimeline as replaceTimelineOp } from "../document/timeline";
 import { type AxcutAsset, type AxcutDocument, createAudioTrack, documentSchema } from "../schema";
-import { probeAudioDuration, probeVideoDimensions } from "../timeline/duration";
+import { probeAudioDuration, probeVideoDimensions, probeVideoDuration } from "../timeline/duration";
 import { clearHistory, currentWriteEpoch, pushHistory } from "./undoStack";
 
 let documentSavesInFlight = 0;
@@ -15,6 +15,8 @@ const documentSavesIdle: Array<() => void> = [];
 // Successful saves advance the public revision too. Only a newer live edit
 // supersedes a pending save; ordinary overlapping saves must still commit in order.
 let liveEditRevision = 0;
+// Native removals not returned yet: the store still holds the asset they are deleting.
+let assetRemovalsInFlight = 0;
 
 /** Outcome of `waitForDocumentSaves`: saves drained, or the wait gave up. */
 export type DocumentSavesWait = "idle" | "timeout";
@@ -364,6 +366,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			document.assets.find((a) => a.originalPath === path && (label ? a.label === label : true)) ??
 			document.assets.at(-1) ??
 			null;
+		// Set when a save below put the asset in the store (the camera link), and when the
+		// probe rebases on the store's document without writing it back: see the probe block.
+		let installedAsset = false;
+		let adoptedUnsaved = false;
 
 		// P4 — auto-link the camera track from the recording-links registry (or
 		// its legacy sidecar) for EVERY asset added, not just the first one in
@@ -419,7 +425,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 					// `history: false`: linking a camera is part of adding the asset, not an
 					// edit of its own -- and `get().document` here is still the pre-add document,
 					// so recording it would make Ctrl+Z jump back past the import.
-					if (await get().saveDocument(next, { history: false })) document = parseDocument(next);
+					if (await get().saveDocument(next, { history: false })) {
+						document = parseDocument(next);
+						installedAsset = true;
+					}
 				}
 				// success:false just means no camera was found for this asset —
 				// the normal case for a plain imported video. Nothing to surface.
@@ -438,14 +447,59 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			}
 		}
 
+		// Probe the length once at import, so the Media card shows it before the asset is ever
+		// placed (issue #1663) and the first placement skips the 60 s placeholder. An image
+		// arrives here as its generated still clip, a real video, so the same probe covers it.
+		// Non-fatal, like the audio probe: a failure leaves `durationSec` unset and placing the
+		// clip probes again. `history: false`: part of the import, not an edit of its own.
 		if (superseded()) return null;
+		// Install the asset before the probe and its save await. Every save the editor
+		// issues meanwhile (a rename, a timeline op) is built from the store, so it must
+		// already hold the asset: a save built without it removed the asset from disk.
+		// Rebased on the store's document, which may hold an edit not on disk yet: then
+		// its `dirty` stays.
+		const current = get().document;
+		if (current && addedAsset && !installedAsset) {
+			const imported = document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
+			document = current.assets.some((a) => a.id === addedAsset.id)
+				? current
+				: { ...current, assets: [...current.assets, imported] };
+			adoptedUnsaved = true;
+		}
 		set({
 			document,
 			revision: get().revision + 1,
-			dirty: false,
-			lastSavedAt: new Date(),
+			...(adoptedUnsaved ? {} : { dirty: false, lastSavedAt: new Date() }),
 		});
-		return addedAsset;
+		if (!addedAsset) return null;
+		if (addedAsset.durationSec != null)
+			return document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
+
+		const durationSec = await probeVideoDuration(toFileUrl(addedAsset.originalPath)).catch(
+			() => null,
+		);
+		if (superseded()) return null;
+		if (durationSec == null || durationSec <= 0)
+			return get().document?.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
+		const stamp = (doc: AxcutDocument): AxcutDocument => ({
+			...doc,
+			assets: doc.assets.map((a) => (a.id === addedAsset.id ? { ...a, durationSec } : a)),
+		});
+		// Stamped on the store's document, not on `document`: edits made during the probe
+		// live there. The asset's absence means the user deleted it during the probe. While a
+		// removal is in flight the store is stale: a save built from it would write the
+		// removed asset back, so the duration is skipped. A removal issued after this save
+		// queues behind it in the project's native write queue, and wins.
+		const live = get().document;
+		if (assetRemovalsInFlight === 0 && live?.assets.some((a) => a.id === addedAsset.id)) {
+			// A live edit landing during the save drops its write so as not to revert it. The
+			// store then keeps that exact document, unstamped: the live gesture's commit checks
+			// it by identity to record its undo step. Placing the clip probes the length again.
+			// An ordinary save issued meanwhile lands after this one and wins, asset included.
+			await get().saveDocument(stamp(live), { history: false, protectLiveEdits: true });
+			if (superseded()) return null;
+		}
+		return get().document?.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
 	},
 
 	async addAudioAsset(path, label) {
@@ -541,7 +595,13 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	async removeAsset(assetId) {
 		const { projectId } = get();
 		if (!projectId) throw new Error("No project loaded");
-		const result = await nativeBridgeClient.aiEdition.removeAsset(projectId, assetId);
+		assetRemovalsInFlight += 1;
+		let result: Awaited<ReturnType<typeof nativeBridgeClient.aiEdition.removeAsset>>;
+		try {
+			result = await nativeBridgeClient.aiEdition.removeAsset(projectId, assetId);
+		} finally {
+			assetRemovalsInFlight -= 1;
+		}
 		const document = parseDocument(result.document);
 		set({
 			document,

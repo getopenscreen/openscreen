@@ -260,7 +260,6 @@ export class LinuxNativeCaptureSession {
 				this.lastError ??
 				`the Linux capture helper exited (code=${code ?? "null"}, signal=${signal ?? "null"})`;
 			this.exitReason = reason;
-			this.rejectReady(new Error(reason));
 			this.startedReject?.(new Error(reason));
 			this.startedReject = null;
 			this.startedResolve = null;
@@ -285,6 +284,11 @@ export class LinuxNativeCaptureSession {
 				console.error(`[capture-linux] the helper died mid-take: ${reason}`);
 				this.onInterrupted?.();
 			}
+		});
+		child.once("close", () => {
+			// A buffered protocol error can still arrive after exit.
+			if (this.attempt !== attempt || this.exitReason === null) return;
+			this.rejectReady(new Error(this.lastError ?? this.exitReason));
 		});
 		child.once("error", (error) => {
 			if (this.attempt !== attempt) return;

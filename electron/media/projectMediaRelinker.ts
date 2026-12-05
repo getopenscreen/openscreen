@@ -95,7 +95,19 @@ async function resolveAssetMedia(
 export async function relinkProjectMedia(project: unknown, baseDir: string): Promise<unknown> {
 	if (!isRecord(project) || !Array.isArray(project.assets)) return project;
 	const assets = await Promise.all(
-		project.assets.map((asset) => (isRecord(asset) ? resolveAssetMedia(asset, baseDir) : asset)),
+		project.assets.map(async (asset) => {
+			if (!isRecord(asset)) return asset;
+			const resolved = await resolveAssetMedia(asset, baseDir);
+			const treatment = resolved.voiceTreatment;
+			if (
+				isRecord(treatment) &&
+				typeof treatment.path === "string" &&
+				!(await fileExists(treatment.path))
+			) {
+				return { ...resolved, voiceTreatment: undefined };
+			}
+			return resolved;
+		}),
 	);
 	return { ...project, assets };
 }

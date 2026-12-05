@@ -354,8 +354,14 @@ export class AiEditionService {
 		path: string,
 		label?: string,
 		kind?: "video" | "audio",
+		hasSystemAudio?: boolean,
 	): Promise<AiEditionAssetResult> {
-		const document = await this.options.documents.addAsset(projectId, { path, label, kind });
+		const document = await this.options.documents.addAsset(projectId, {
+			path,
+			label,
+			kind,
+			...(hasSystemAudio ? { hasSystemAudio } : {}),
+		});
 		// The just-added asset is always the last one; primaryAssetId is only a
 		// fallback for the video case and would point at the wrong asset for an
 		// audio import (which never claims primary), so prefer the tail.

@@ -63,6 +63,7 @@ export interface AddAssetInput {
 	// "audio" imports an external voiceover / BGM / SFX file (issue #350).
 	// Defaults to "video" when omitted, so existing callers are unaffected.
 	kind?: "video" | "audio";
+	hasSystemAudio?: boolean;
 }
 
 export class DocumentNotFoundError extends Error {
@@ -627,6 +628,7 @@ export class DocumentService {
 			kind: input.kind ?? "video",
 			label: input.label?.trim() || path.basename(absolutePath),
 			originalPath: absolutePath,
+			...(input.hasSystemAudio ? { hasSystemAudio: true } : {}),
 			sizeBytes,
 			cameraTrack: null,
 		};

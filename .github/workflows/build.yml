@@ -420,6 +420,9 @@ jobs:
       - name: Vendor LGPL ffmpeg
         run: npm run fetch:ffmpeg:mac
 
+      - name: Stage voice treatment engines
+        run: npm run fetch:voice-treatment -- darwin-${{ matrix.arch }}
+
       - name: Cache cargo + compositor build tree
         uses: actions/cache@v6
         with:

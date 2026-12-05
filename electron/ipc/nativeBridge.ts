@@ -636,6 +636,7 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 									request.payload.path,
 									request.payload.label,
 									request.payload.kind,
+									request.payload.hasSystemAudio === true,
 								),
 							);
 						case "document.removeAsset":

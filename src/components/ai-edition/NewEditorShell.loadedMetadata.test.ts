@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // What one `loadedmetadata` event does once it reaches the front of the queue.
 //
 // The queue is why this is worth its own test: the shell puts this step on
@@ -5,6 +6,7 @@
 // finishes holds that queue — and everything behind it. The pure decision
 // (`documentAfterProbedDuration`) is covered next door; this covers what surrounds
 // it — the guards, the bounded save, and what the auto-zoom pass is handed.
+import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/contexts/ShortcutsContext", async () => {
@@ -28,8 +30,12 @@ vi.mock("@/contexts/I18nContext", () => ({
 }));
 
 import { type AxcutDocument, createEmptyDocument } from "@/lib/ai-edition/schema";
-import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
-import { runLoadedMetadataWrite } from "./NewEditorShell";
+import {
+	DOCUMENT_SAVES_WAIT_TIMEOUT_MS,
+	useProjectStore,
+} from "@/lib/ai-edition/store/projectStore";
+import { useSequentialTimelineOps } from "@/lib/ai-edition/store/useSequentialTimelineOps";
+import { queueVoiceTreatmentWrite, runLoadedMetadataWrite } from "./NewEditorShell";
 
 const PROJECT = "proj_a";
 
@@ -58,6 +64,74 @@ function settlingSave() {
 		return true;
 	});
 }
+
+it("reports a treatment save timeout while keeping later edits behind the actual write", async () => {
+	const previous = useProjectStore.getState();
+	const document = freshImport();
+	let finishSave!: () => void;
+	const saveGate = new Promise<void>((resolve) => {
+		finishSave = resolve;
+	});
+	const saveDocument = settlingSave().mockImplementationOnce(async (next) => {
+		await saveGate;
+		useProjectStore.setState({ document: next });
+		return true;
+	});
+	useProjectStore.setState({ document, projectId: PROJECT, saveDocument });
+	vi.useFakeTimers();
+	try {
+		const { result } = renderHook(() =>
+			useSequentialTimelineOps({ fallbackDocument: null, saveDocument }),
+		);
+		const { enqueue } = result.current;
+		const treatment = { mode: "fast" as const, path: "/tmp/treated.mp4" };
+		const write = queueVoiceTreatmentWrite(enqueue, PROJECT, document.assets[0], treatment);
+		await Promise.resolve();
+		expect(saveDocument).toHaveBeenCalledWith(
+			expect.objectContaining({
+				assets: [expect.objectContaining({ voiceTreatment: treatment })],
+			}),
+			{ history: true, protectLiveEdits: true },
+		);
+		await vi.advanceTimersByTimeAsync(DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
+		await expect(write).resolves.toBe("uncertain");
+		const trim: AxcutDocument["timeline"]["trimRanges"][number] = {
+			id: "trim_1",
+			assetId: document.assets[0].id,
+			startSec: 1,
+			endSec: 5,
+			reason: "",
+			origin: "user",
+		};
+		const edit = enqueue(() => {
+			const current = useProjectStore.getState().document!;
+			return useProjectStore
+				.getState()
+				.saveDocument(
+					{ ...current, timeline: { ...current.timeline, trimRanges: [trim] } },
+					{ history: true },
+				);
+		});
+		const retry = queueVoiceTreatmentWrite(enqueue, PROJECT, document.assets[0], {
+			mode: "quality",
+			path: "/tmp/retry.mp4",
+		});
+		await vi.advanceTimersByTimeAsync(DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
+		await expect(retry).resolves.toBe(false);
+		expect(saveDocument).toHaveBeenCalledTimes(1);
+		finishSave();
+		await expect(edit).resolves.toBe(true);
+		await enqueue(() => undefined);
+		expect(saveDocument).toHaveBeenCalledTimes(2);
+		expect(useProjectStore.getState().document).toMatchObject({
+			assets: [{ voiceTreatment: treatment }],
+			timeline: { trimRanges: [trim] },
+		});
+	} finally {
+		vi.useRealTimers();
+		useProjectStore.setState(previous);
+	}
+});
 
 describe("runLoadedMetadataWrite", () => {
 	beforeEach(() => {

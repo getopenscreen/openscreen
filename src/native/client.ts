@@ -237,11 +237,17 @@ export const nativeBridgeClient = {
 				action: "recordings.delete",
 				payload: { ids, disposal, openDocument },
 			}),
-		addAsset: (projectId: string, path: string, label?: string, kind?: "video" | "audio") =>
+		addAsset: (
+			projectId: string,
+			path: string,
+			label?: string,
+			kind?: "video" | "audio",
+			hasSystemAudio?: boolean,
+		) =>
 			requireNativeBridgeData<AiEditionAssetResult>({
 				domain: "aiEdition",
 				action: "document.addAsset",
-				payload: { projectId, path, label, kind },
+				payload: { projectId, path, label, kind, ...(hasSystemAudio ? { hasSystemAudio } : {}) },
 			}),
 		removeAsset: (projectId: string, assetId: string) =>
 			requireNativeBridgeData<AiEditionAssetResult>({

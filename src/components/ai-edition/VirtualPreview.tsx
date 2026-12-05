@@ -20,6 +20,7 @@ import {
 	projectRawTimelineSecToPlayback,
 	resolvePlaybackSegments,
 } from "@/lib/ai-edition/document/timeline";
+import { PREVIEW_AUDIO_HEADROOM, previewCeilingCurve } from "@/lib/ai-edition/previewAudioLevel";
 import type {
 	AxcutAudioTrack,
 	AxcutClip,
@@ -27,6 +28,7 @@ import type {
 	AxcutZoomRegion,
 } from "@/lib/ai-edition/schema";
 import { audioGainScalar } from "@/lib/ai-edition/store/editorSettings";
+import { usePlaybackVolume } from "@/lib/ai-edition/store/playbackVolume";
 import { useEditorSettings } from "@/lib/ai-edition/store/useEditorSettings";
 import { removedHeadSec, removedRawSpans } from "@/lib/ai-edition/timeline/programme-time";
 import { findActiveSpeedRegion, type SpeedRegion } from "@/lib/ai-edition/timeline/speed";
@@ -365,49 +367,18 @@ export interface PreviewAudioGraph {
 }
 
 /** The export limiter's ceiling, `LIMITER_CEILING` in audio.rs: −1.5 dBFS. */
-export const PREVIEW_AUDIO_CEILING = 0.841_395_1;
-/** Loudest mix the ceiling stage reads, as a multiple of full scale: +24 dB, a full-scale file
- *  under the largest loudness boost and the largest output trim. Louder lands on the curve's
- *  flat end, which the curve has reached long before. */
-export const PREVIEW_AUDIO_HEADROOM = 16;
-
-/**
- * The curve of the WaveShaperNode in front of the preview's speakers. Without it, the loudness
- * boost (up to +12 dB) and the output trim push a loud take's peaks past full scale, and the
- * audio device clips them: the preview saturates where the export, whose limiter holds them
- * at −1.5 dBFS, does not (measured on a real take: a −7.1 dBFS peak raised 8.9 dB, 92 samples
- * over).
- *
- * It is the identity up to the export's ceiling, then a tanh knee that leaves the identity
- * with the same slope and rises towards full scale without reaching it. A curve, not a
- * limiter, because a curve has no state (see `applyPreviewAudioSettings`): everything under
- * the ceiling plays exactly as the export writes it, and only the peaks the export limits
- * are shaped, here by their own level rather than by a gain riding over 5 ms. A WaveShaper
- * reads its input on [−1, 1], so `headroom` divides the mix by `PREVIEW_AUDIO_HEADROOM` on
- * the way in and the curve's values are real levels. The point count is odd so that silence
- * is a point of its own.
- */
-export function previewCeilingCurve(points = 8193): Float32Array<ArrayBuffer> {
-	const knee = PREVIEW_AUDIO_CEILING;
-	const curve = new Float32Array(points);
-	for (let index = 0; index < points; index += 1) {
-		const level = ((index / (points - 1)) * 2 - 1) * PREVIEW_AUDIO_HEADROOM;
-		const magnitude = Math.abs(level);
-		curve[index] =
-			Math.sign(level) *
-			(magnitude <= knee
-				? magnitude
-				: knee + (1 - knee) * Math.tanh((magnitude - knee) / (1 - knee)));
-	}
-	return curve;
-}
+export {
+	PREVIEW_AUDIO_CEILING,
+	PREVIEW_AUDIO_HEADROOM,
+	previewCeilingCurve,
+} from "@/lib/ai-edition/previewAudioLevel";
 
 /**
  * The preview's gains are static, and that is deliberate: each is the same
- * `10 ** (dB / 20)` scalar the export applies natively, so what the editor plays is what
- * the export writes.
+ * `10 ** (dB / 20)` scalar the export applies natively, so the editor uses the same levels as the export at unity monitoring gain.
  *
  * - `gainDb` is the output trim, `finish_audio`'s gain.
+ * - `playbackVolumeDb` adjusts the listener's local monitoring gain.
  * - `voiceGainDb` is the loudness normalisation of the recording being played. The
  *   compositor measures it over the whole file and applies it to every clip cut from that
  *   file at export (`loudness_gain_db`); the preview asks for the same number.
@@ -423,8 +394,9 @@ export function applyPreviewAudioSettings(
 	elements: Array<HTMLAudioElement | null>,
 	gainDb: number,
 	voiceGainDb = 0,
+	playbackVolumeDb = 0,
 ): void {
-	const outputGain = audioGainScalar(gainDb);
+	const outputGain = audioGainScalar(gainDb + playbackVolumeDb);
 	const voiceGain = audioGainScalar(voiceGainDb);
 	if (!graph) {
 		for (const element of elements) {
@@ -570,6 +542,9 @@ export function VirtualPreview({
 	const [supplementalAudioEl, setSupplementalAudioEl] = useState<HTMLAudioElement | null>(null);
 	const [supplementalAudioSrc, setSupplementalAudioSrc] = useState<string | null>(null);
 	const [audioProbeComplete, setAudioProbeComplete] = useState(false);
+	const playbackVolumeDb = usePlaybackVolume((s) => s.gainDb);
+	const playbackVolumeDbRef = useRef(playbackVolumeDb);
+	playbackVolumeDbRef.current = playbackVolumeDb;
 	const audioGainDbRef = useRef(settings.audioGainDb);
 	useEffect(() => {
 		audioGainDbRef.current = settings.audioGainDb;
@@ -778,7 +753,13 @@ export function VirtualPreview({
 		if (!graph) {
 			// WebAudio can be unavailable in unit tests or under a denied audio policy. No source
 			// node was created, so `volume` still reaches the output — capped at 0 dB.
-			applyPreviewAudioSettings(null, elements, audioGainDbRef.current, voiceGainDbRef.current);
+			applyPreviewAudioSettings(
+				null,
+				elements,
+				audioGainDbRef.current,
+				voiceGainDbRef.current,
+				playbackVolumeDbRef.current,
+			);
 			return;
 		}
 
@@ -831,7 +812,13 @@ export function VirtualPreview({
 			}
 		}
 		audioGraphRef.current = graph;
-		applyPreviewAudioSettings(graph, elements, audioGainDbRef.current, voiceGainDbRef.current);
+		applyPreviewAudioSettings(
+			graph,
+			elements,
+			audioGainDbRef.current,
+			voiceGainDbRef.current,
+			playbackVolumeDbRef.current,
+		);
 		return () => {
 			audioGraphRef.current = null;
 			for (const source of connectedSources) source.disconnect();
@@ -884,18 +871,31 @@ export function VirtualPreview({
 			[primaryAudioRef.current, supplementalAudioRef.current],
 			settings.audioGainDb,
 			voiceGainDb,
+			playbackVolumeDb,
 		);
-	}, [settings.audioGainDb, voiceGainDb]);
+	}, [settings.audioGainDb, voiceGainDb, playbackVolumeDb]);
 
 	// A new element plays straight to the output until the graph takes it over, which waits
 	// on the audio probe: give it the current levels first, so a muted recording stays silent.
 	const setPrimaryAudioElement = useCallback((element: HTMLAudioElement | null) => {
-		applyPreviewAudioSettings(null, [element], audioGainDbRef.current, voiceGainDbRef.current);
+		applyPreviewAudioSettings(
+			null,
+			[element],
+			audioGainDbRef.current,
+			voiceGainDbRef.current,
+			playbackVolumeDbRef.current,
+		);
 		primaryAudioRef.current = element;
 		setPrimaryAudioEl(element);
 	}, []);
 	const setSupplementalAudioElement = useCallback((element: HTMLAudioElement | null) => {
-		applyPreviewAudioSettings(null, [element], audioGainDbRef.current, voiceGainDbRef.current);
+		applyPreviewAudioSettings(
+			null,
+			[element],
+			audioGainDbRef.current,
+			voiceGainDbRef.current,
+			playbackVolumeDbRef.current,
+		);
 		supplementalAudioRef.current = element;
 		setSupplementalAudioEl(element);
 	}, []);
@@ -1071,7 +1071,7 @@ export function VirtualPreview({
 			// rides a per-track gain node (which CAN boost past 0 dB, and the output node
 			// applies the global gain on top, matching the export); the `.volume` path is
 			// the fallback for when the graph is unavailable — there a boost caps at 0 dB.
-			const globalGain = audioGainScalar(audioGainDbRef.current);
+			const globalGain = audioGainScalar(audioGainDbRef.current + playbackVolumeDbRef.current);
 			// Speed-aware: under a 2x region the raw playhead races, and a projection
 			// blind to speed raced the audio's target position with it — the track
 			// was never given a faster `playbackRate`, but seeking it twice as fast

@@ -158,6 +158,7 @@ fn should_draw_webcam(webcam_path: &str, screen_path: &str, decoder_is_real: boo
 
 unsafe fn open_and_seek_clip(
     screen_path: &str,
+    cursor_source: &str,
     webcam_path: &str,
     webcam_offset_sec: f64,
     source_time_sec: f64,
@@ -176,7 +177,7 @@ unsafe fn open_and_seek_clip(
         anyhow::bail!("clip préchargé vide au temps source {source_time_sec:.3}s (screen=\"{screen_path}\")");
     }
     let idx = (source_time_sec * sdec.fps()).round().max(0.0) as u32;
-    let cursor_track = CursorTrack::load(&format!("{screen_path}.cursor.json"), 0.0, 24.0 * 3600.0).ok();
+    let cursor_track = CursorTrack::load(&format!("{cursor_source}.cursor.json"), 0.0, 24.0 * 3600.0).ok();
     Ok(PrefetchedClip { sdec, wdec, webcam_decoder_is_real, webcam_offset_sec, idx, cursor_track })
 }
 
@@ -354,7 +355,7 @@ impl Player {
         source_time_sec: f64,
     ) -> Result<()> {
         let prefetched =
-            open_and_seek_clip(screen_path, webcam_path, webcam_offset_sec, source_time_sec, &self.gpu)?;
+            open_and_seek_clip(screen_path, screen_path, webcam_path, webcam_offset_sec, source_time_sec, &self.gpu)?;
         self.apply_prefetched(prefetched);
         Ok(())
     }
@@ -446,7 +447,7 @@ impl Player {
         webcam_offset_sec: f64,
         source_time_sec: f64,
     ) -> Result<PrefetchedClip> {
-        open_and_seek_clip(screen, webcam, webcam_offset_sec, source_time_sec, &self.gpu)
+        open_and_seek_clip(screen, screen, webcam, webcam_offset_sec, source_time_sec, &self.gpu)
     }
 
     /// Le décodeur webcam ACTIF est-il la vraie caméra ? `false` quand c'est le remplaçant
@@ -837,13 +838,33 @@ fn same_source_path(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+fn scene_clip_screen_matches(clip: &crate::scene::SceneClip, screen_path: &str) -> bool {
+    // Explicit preview seeks can still address the original video of a treated clip.
+    same_source_path(&clip.screen_path, screen_path)
+        || clip
+            .cursor_source_path
+            .as_deref()
+            .is_some_and(|original| same_source_path(original, screen_path))
+}
+
+pub(crate) fn cursor_source_for_clip<'a>(
+    scene: Option<&'a Scene>,
+    clip_index: usize,
+    screen_path: &'a str,
+) -> &'a str {
+    scene
+        .and_then(|scene| scene.clips.get(clip_index))
+        .filter(|clip| scene_clip_screen_matches(clip, screen_path))
+        .map_or(screen_path, crate::scene::SceneClip::cursor_source)
+}
+
 fn scene_clip_matches(
     clip: &crate::scene::SceneClip,
     screen_path: &str,
     webcam_path: &str,
     webcam_offset_sec: f64,
 ) -> bool {
-    same_source_path(&clip.screen_path, screen_path)
+    scene_clip_screen_matches(clip, screen_path)
         && same_source_path(&clip.webcam_path, webcam_path)
         && (clip.webcam_offset_sec - webcam_offset_sec).abs() <= 1e-6
 }
@@ -857,7 +878,7 @@ fn find_scene_clip_index(
     scene.clips.iter()
         .position(|clip| scene_clip_matches(clip, screen_path, webcam_path, webcam_offset_sec))
         .or_else(|| scene.clips.iter().position(|clip| {
-            same_source_path(&clip.screen_path, screen_path)
+            scene_clip_screen_matches(clip, screen_path)
                 && same_source_path(&clip.webcam_path, webcam_path)
         }))
 }
@@ -1474,6 +1495,7 @@ unsafe fn maybe_start_prefetch(
         let result = unsafe {
             open_and_seek_clip(
                 &next_clip.screen_path,
+                next_clip.cursor_source(),
                 &next_clip.webcam_path,
                 next_clip.webcam_offset_sec,
                 next_clip.source_start_sec,
@@ -1582,7 +1604,8 @@ unsafe fn advance_to_next_scene_clip(
             // (préchargement pas encore prêt / raté) on retombe sur la lecture synchrone
             // habituelle, comme avant cette optimisation. The prefetched track is the raw
             // file: it is turned here, where the clip it belongs to is known.
-            let cursor_path = format!("{}.cursor.json", active_screen_path);
+            let cursor_source = next_clip.cursor_source();
+            let cursor_path = format!("{cursor_source}.cursor.json");
             *raw_cursor = match prefetched_cursor {
                 Some(track) => track,
                 None => CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0).ok(),
@@ -1591,7 +1614,7 @@ unsafe fn advance_to_next_scene_clip(
             // Le fichier est noté avec la piste. Sinon une requête de clip qui revient sur le
             // fichier d'avant le croit encore chargé, ne relit rien, et dessine sur ce clip la
             // télémétrie de celui qu'on vient de quitter.
-            *loaded_cursor_path = cursor_key(active_screen_path, turned);
+            *loaded_cursor_path = cursor_key(cursor_source, turned);
             match raw_cursor {
                 Some(track) => comp.set_cursor(track.smoothed(0.0)),
                 None => comp.clear_cursor(),
@@ -1816,7 +1839,7 @@ unsafe fn render_thread(
                         &comp,
                         &mut raw_cursor,
                         &mut loaded_cursor_path,
-                        &active_screen_path,
+                        cursor_source_for_clip(full_scene.as_ref(), active_clip_index, &active_screen_path),
                         turned,
                         ip.cursor_smoothing,
                     ) {
@@ -1898,7 +1921,7 @@ unsafe fn render_thread(
                 &comp,
                 &mut raw_cursor,
                 &mut loaded_cursor_path,
-                &active_screen_path,
+                cursor_source_for_clip(full_scene.as_ref(), active_clip_index, &active_screen_path),
                 turned,
                 ip.cursor_smoothing,
             ) {
@@ -2546,6 +2569,26 @@ mod tests {
             "cropByClip":[null,null,null],
             "output":{"width":1920,"height":1080,"fps":30}
         }"##).expect("multiclip scene")
+    }
+
+    #[test]
+    fn treated_clip_cursor_uses_original_recording() {
+        let mut scene = multiclip_scene();
+        scene.clips[2].cursor_source_path = Some("/original.mp4".into());
+        let source = super::cursor_source_for_clip(Some(&scene), 2, "/distinct-screen.mp4");
+        assert_eq!(super::cursor_key(source, false), "/original.mp4.cursor.json");
+        assert_eq!(
+            resolve_scene_clip_index(&scene, 2, "/original.mp4", "/distinct-webcam.mp4", 0.5),
+            Some(2)
+        );
+        assert_eq!(
+            super::cursor_source_for_clip(Some(&scene), 0, "/shared-screen.mp4"),
+            "/shared-screen.mp4"
+        );
+        assert_eq!(
+            super::cursor_source_for_clip(Some(&scene), 2, "/unrelated.mp4"),
+            "/unrelated.mp4"
+        );
     }
 
     #[test]

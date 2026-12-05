@@ -135,6 +135,26 @@ describe("recordingMuted (#1104)", () => {
 		expect(buildSceneDescription(doc).clips.map((c) => c.hasAudio)).toEqual([true]);
 		expect(buildNativeClipList(doc).map((c) => c.hasAudio)).toEqual([true]);
 	});
+
+	it.each([
+		"mp4",
+		"m4v",
+	])("exports the treated %s media and keeps the original asset identity", (extension) => {
+		const originalPath = `/a.${extension}`;
+		const treatedPath = `/treated.${extension}`;
+		const treated = {
+			...asset,
+			originalPath,
+			voiceTreatment: { mode: "quality" as const, path: treatedPath },
+		};
+		const doc = makeDoc({ assets: [treated], clips: [clip] });
+		expect(buildSceneDescription(doc).clips[0]).toMatchObject({
+			screenPath: treatedPath,
+			cursorSourcePath: originalPath,
+		});
+		expect(buildNativeClipList(doc)[0]?.screenPath).toBe(treatedPath);
+		expect(doc.assets[0].originalPath).toBe(originalPath);
+	});
 });
 
 // --- background ------------------------------------------------------------

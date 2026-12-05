@@ -387,7 +387,11 @@ export async function importPendingRecording(
 			.getState()
 			.createProject(`Recording ${new Date().toLocaleString()}`);
 		if (pending) pending.projectId = created.project.id;
-		await useProjectStore.getState().addAsset(screenPath, label);
+		if (pending?.session.hasSystemAudio) {
+			await useProjectStore.getState().addAsset(screenPath, label, true);
+		} else {
+			await useProjectStore.getState().addAsset(screenPath, label);
+		}
 		// Mark before the video element can fire `loadedmetadata`. The asset path is
 		// already on the document; waiting until the 60s seed finished let the first
 		// metadata pass consume nothing and the second never arrive.

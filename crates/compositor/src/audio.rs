@@ -906,6 +906,13 @@ unsafe fn decode_clip_audio_inner(
         .round()) as usize;
     // A track stops either on a frame at or past the window's end, or at the end of the file.
     let more = tracks.iter().any(|track| track.reached_end);
+    if let [track] = tracks.as_mut_slice() {
+        let origin = track.origin_sec.unwrap_or(source_start_sec);
+        let start = ((source_start_sec - origin) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round();
+        if start >= 0.0 && trim_decoded_window(&mut track.decoded, start as usize, target_samples) {
+            return Ok(Some((std::mem::take(&mut track.decoded), more)));
+        }
+    }
     let aligned: Vec<(f64, &PlanarPcm)> = tracks
         .iter()
         .map(|track| (track.origin_sec.unwrap_or(source_start_sec), &track.decoded))
@@ -914,6 +921,21 @@ unsafe fn decode_clip_audio_inner(
         mix_aligned_tracks(&aligned, source_start_sec, target_samples),
         more,
     )))
+}
+
+// A complete single-track window can reuse the decoder's allocation.
+fn trim_decoded_window(pcm: &mut PlanarPcm, start: usize, len: usize) -> bool {
+    let end = start.saturating_add(len);
+    if pcm.iter().any(|plane| plane.len() < end) {
+        return false;
+    }
+    for plane in pcm {
+        if start != 0 {
+            plane.copy_within(start..end, 0);
+        }
+        plane.truncate(len);
+    }
+    true
 }
 
 /// Recadre chaque piste sur la MÊME fenêtre (`target_samples` échantillons à partir de
@@ -1786,7 +1808,7 @@ fn stretch_clip_pcm_by_speed(
 ) -> PlanarPcm {
     let total_source_samples = pcm.first().map(|channel| channel.len()).unwrap_or(0);
     let mut source_cursor = 0usize;
-    let mut chunks: Vec<PlanarPcm> = Vec::with_capacity(speed_segments.len());
+    let mut output = vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
     for segment in speed_segments {
         let input_samples = ((segment.end_sec - segment.start_sec)
             * AUDIO_OUTPUT_SAMPLE_RATE as f64)
@@ -1800,19 +1822,17 @@ fn stretch_clip_pcm_by_speed(
             .round()
             .max(0.0) as usize;
         if input_end <= input_start {
-            chunks.push(vec![vec![0.0; output_samples]; AUDIO_OUTPUT_CHANNELS]);
+            for plane in &mut output {
+                plane.resize(plane.len() + output_samples, 0.0);
+            }
             continue;
         }
         let slice: PlanarPcm = (0..AUDIO_OUTPUT_CHANNELS)
             .map(|channel| pcm[channel][input_start..input_end].to_vec())
             .collect();
-        chunks.push(stretch_pcm_to_length(&slice, output_samples));
-    }
-
-    let mut output = vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
-    for chunk in chunks {
-        for channel in 0..AUDIO_OUTPUT_CHANNELS {
-            output[channel].extend_from_slice(&chunk[channel]);
+        let chunk = stretch_pcm_to_length(&slice, output_samples);
+        for (plane, samples) in output.iter_mut().zip(chunk) {
+            plane.extend(samples);
         }
     }
     output
@@ -2368,6 +2388,16 @@ mod hold_tests {
         assert_eq!(out[0].len(), 2 * one_sec);
         assert!((out[0][0] - 0.5).abs() < 1e-6, "le vrai son est bien là");
         assert_eq!(out[0][2 * one_sec - 1], 0.0, "la queue du créneau est du silence");
+    }
+
+    #[test]
+    fn complete_decoded_window_reuses_its_planes() {
+        let mut pcm = vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]];
+        let allocation = pcm[0].as_ptr();
+        assert!(!trim_decoded_window(&mut pcm, 1, 3));
+        assert!(trim_decoded_window(&mut pcm, 1, 2));
+        assert_eq!(pcm, vec![vec![2.0, 3.0], vec![5.0, 6.0]]);
+        assert_eq!(pcm[0].as_ptr(), allocation);
     }
 
     #[test]

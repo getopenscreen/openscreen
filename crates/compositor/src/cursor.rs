@@ -723,7 +723,7 @@ impl CursorTrack {
         }
         let duration = self.samples.last().unwrap().0 - self.samples[0].0;
         let points = (duration * 240.0).ceil() as usize + 2;
-        (3 * points + breaks + 1) * std::mem::size_of::<(f32, f32, f32)>()
+        (3 * points + 2 * breaks) * std::mem::size_of::<(f32, f32, f32)>()
     }
 
     /// Whether the two tracks share their samples rather than each holding a copy.

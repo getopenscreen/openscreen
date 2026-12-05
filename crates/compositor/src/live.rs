@@ -971,6 +971,7 @@ struct SmoothedCursors {
     awaited: Option<SmoothedCursorKey>,
     worker: Option<SmoothingWorker>,
     pending: Vec<(u64, SmoothedCursorKey)>,
+    deferred: Option<SmoothedCursorKey>,
 }
 
 impl SmoothedCursors {
@@ -1034,6 +1035,7 @@ impl SmoothedCursors {
             worker.generation.fetch_add(1, Ordering::Relaxed);
         }
         self.wanted = None;
+        self.deferred = None;
         self.installed = None;
         self.awaited = None;
         self.prune();
@@ -1062,15 +1064,13 @@ impl SmoothedCursors {
             self.prune();
         }
         self.drain();
+        self.deferred = None;
         if self.worker.is_none() {
             self.worker = SmoothingWorker::spawn();
         }
         let Some(worker) = &self.worker else { return };
         let generation = worker.generation.load(Ordering::Relaxed);
-        for breaks in sets {
-            if self.pending.len() >= 2 {
-                break;
-            }
+        for (priority, breaks) in sets.iter().enumerate() {
             let matches = |key: &SmoothedCursorKey| {
                 key.track == track && key.smoothing == smoothing && key.breaks == *breaks
             };
@@ -1080,12 +1080,24 @@ impl SmoothedCursors {
                 continue;
             }
             let key = SmoothedCursorKey { track: track.to_string(), smoothing, breaks: breaks.clone() };
-            if worker
-                .requests
-                .try_send(SmoothingJob::Build(generation, key.clone(), raw.clone()))
-                .is_ok()
-            {
-                self.pending.push((generation, key));
+            use std::sync::mpsc::TrySendError;
+            let sent = if self.pending.len() < 2 {
+                worker.requests.try_send(SmoothingJob::Build(generation, key.clone(), raw.clone()))
+            } else {
+                if priority == 0 {
+                    self.deferred = Some(key);
+                }
+                break;
+            };
+            match sent {
+                Ok(()) => self.pending.push((generation, key)),
+                Err(TrySendError::Full(_)) if priority == 0 => self.deferred = Some(key),
+                Err(TrySendError::Disconnected(_)) => {
+                    self.worker = None;
+                    self.pending.clear();
+                    break;
+                }
+                Err(TrySendError::Full(_)) => break,
             }
         }
     }
@@ -1098,6 +1110,7 @@ impl SmoothedCursors {
         smoothing: f32,
         breaks: &[f32],
         window: (f32, f32),
+        allow_edit_stand_in: bool,
     ) -> CursorTrack {
         self.drain();
         let key = SmoothedCursorKey { track: track.to_string(), smoothing, breaks: breaks.to_vec() };
@@ -1106,7 +1119,7 @@ impl SmoothedCursors {
             self.set_installed(key);
             return found;
         }
-        if self.is_pending(&key) {
+        if self.is_pending(&key) || self.deferred.as_ref() == Some(&key) {
             // The worker is building it. Until then, a track that serves the chain shows it
             // identically; failing that, the track on screen stands in (an edit moved the
             // chain's start): its spring restarts elsewhere for the few frames the worker takes,
@@ -1118,7 +1131,7 @@ impl SmoothedCursors {
                 .iter()
                 .find(|(k, _)| same(k) && serves(&k.breaks, window))
                 .or_else(|| {
-                    self.entries.iter().find(|(k, _)| same(k) && self.installed.as_ref() == Some(k))
+                    self.entries.iter().find(|(k, _)| allow_edit_stand_in && same(k) && self.installed.as_ref() == Some(k))
                 });
             if let Some((k, found)) = stand_in {
                 let installed = k.clone();
@@ -1192,6 +1205,7 @@ fn reload_cursor_if_changed(
             smoothing,
             &breaks.0,
             breaks.1,
+            false,
         )),
         None => comp.clear_cursor(),
     }
@@ -1892,6 +1906,7 @@ unsafe fn advance_to_next_scene_clip(
                     smoothing,
                     &breaks,
                     window,
+                    false,
                 )),
                 None => comp.clear_cursor(),
             }
@@ -2255,6 +2270,7 @@ unsafe fn render_thread(
                     ip.cursor_smoothing,
                     breaks,
                     cursor_window,
+                    !clip_changed,
                 ));
                 last_smoothing = ip.cursor_smoothing;
                 last_breaks.clone_from(breaks);
@@ -2884,7 +2900,7 @@ mod tests {
         assert_eq!(cache.entries.len(), 2);
         for _ in 0..3 {
             for (breaks, ahead) in sets.iter().zip(&built) {
-                let got = cache.smoothed(&raw, "a", 0.5, breaks, (breaks[0], breaks[0] + 0.5));
+                let got = cache.smoothed(&raw, "a", 0.5, breaks, (breaks[0], breaks[0] + 0.5), true);
                 assert!(got.shares_samples_with(ahead), "{breaks:?} rebuilt or copied");
             }
         }
@@ -2902,10 +2918,10 @@ mod tests {
         let mut cache = SmoothedCursors::default();
         cache.prebuild(&raw, "a", 0.5, &[vec![0.0, 2.0]]);
         let before = wait_built(&mut cache, &[0.0, 2.0]);
-        assert!(cache.smoothed(&raw, "a", 0.5, &[0.0, 2.0], (0.0, 1.5)).shares_samples_with(&before));
+        assert!(cache.smoothed(&raw, "a", 0.5, &[0.0, 2.0], (0.0, 1.5), true).shares_samples_with(&before));
         // Another cut moved from 2 to 3: the chain [0, 1.5] reads the same positions either way.
         cache.prebuild(&raw, "a", 0.5, &[vec![0.0, 3.0]]);
-        let shown = cache.smoothed(&raw, "a", 0.5, &[0.0, 3.0], (0.0, 1.5));
+        let shown = cache.smoothed(&raw, "a", 0.5, &[0.0, 3.0], (0.0, 1.5), true);
         let after = wait_built(&mut cache, &[0.0, 3.0]);
         if !shown.shares_samples_with(&after) {
             assert!(shown.shares_samples_with(&before), "a stand-in, not a build");
@@ -2945,9 +2961,9 @@ mod tests {
         let mut cache = SmoothedCursors::default();
         cache.prebuild(&raw, "a", 0.5, &[vec![1.0]]);
         let before = wait_built(&mut cache, &[1.0]);
-        assert!(cache.smoothed(&raw, "a", 0.5, &[1.0], (1.0, 3.0)).shares_samples_with(&before));
+        assert!(cache.smoothed(&raw, "a", 0.5, &[1.0], (1.0, 3.0), true).shares_samples_with(&before));
         cache.prebuild(&raw, "a", 0.5, &[vec![1.5]]);
-        let shown = cache.smoothed(&raw, "a", 0.5, &[1.5], (1.5, 3.0));
+        let shown = cache.smoothed(&raw, "a", 0.5, &[1.5], (1.5, 3.0), true);
         let after = wait_built(&mut cache, &[1.5]);
         assert!(
             shown.shares_samples_with(&before) || shown.shares_samples_with(&after),
@@ -2964,7 +2980,7 @@ mod tests {
     fn a_failed_dispatch_does_not_leave_a_stand_in() {
         let raw = moving_cursor();
         let mut cache = SmoothedCursors::default();
-        cache.smoothed(&raw, "a", 0.5, &[1.0], (1.0, 3.0));
+        cache.smoothed(&raw, "a", 0.5, &[1.0], (1.0, 3.0), true);
         let (requests, jobs) = std::sync::mpsc::sync_channel(2);
         drop(jobs);
         let (_done, built) = std::sync::mpsc::channel();
@@ -2974,8 +2990,38 @@ mod tests {
             generation: Arc::new(AtomicU64::new(0)),
         });
         cache.prebuild(&raw, "a", 0.5, &[vec![1.5]]);
-        let shown = cache.smoothed(&raw, "a", 0.5, &[1.5], (1.5, 3.0));
+        let shown = cache.smoothed(&raw, "a", 0.5, &[1.5], (1.5, 3.0), true);
         assert_eq!(shown.at(1.5), raw.at(1.5));
+        assert!(cache.awaited.is_none());
+    }
+
+    #[test]
+    fn a_full_queue_defers_an_edit_but_a_clip_advance_uses_the_right_restart() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        let before = cache.smoothed(&raw, "a", 0.5, &[0.0], (0.0, 1.0), false);
+        let (requests, jobs) = std::sync::mpsc::sync_channel(2);
+        let (done, built) = std::sync::mpsc::channel();
+        cache.worker = Some(SmoothingWorker {
+            requests,
+            built,
+            generation: Arc::new(AtomicU64::new(0)),
+        });
+        cache.prebuild(&raw, "a", 0.5, &[vec![1.0], vec![2.0]]);
+        let cuts = [vec![3.0]];
+        cache.prebuild(&raw, "a", 0.5, &cuts);
+        let shown = cache.smoothed(&raw, "a", 0.5, &cuts[0], (3.0, 4.0), true);
+        assert!(shown.shares_samples_with(&before));
+
+        let SmoothingJob::Build(generation, obsolete, _) = jobs.try_recv().unwrap() else {
+            panic!("expected an obsolete smoothing build");
+        };
+        done.send((generation, obsolete, None)).ok().unwrap();
+        cache.prebuild(&raw, "a", 0.5, &cuts);
+        assert!(cache.is_pending(&key(&cuts[0])));
+
+        let shown = cache.smoothed(&raw, "a", 0.5, &cuts[0], (3.0, 4.0), false);
+        assert_eq!(shown.at(3.0), raw.at(3.0));
         assert!(cache.awaited.is_none());
     }
 
@@ -3004,7 +3050,7 @@ mod tests {
             .unwrap();
         cache.drain();
         assert!(cache.find(&key).is_none());
-        let shown = cache.smoothed(&reread, "a", 0.5, &cuts[0], (1.0, 3.0));
+        let shown = cache.smoothed(&reread, "a", 0.5, &cuts[0], (1.0, 3.0), true);
         assert_eq!(shown.at(1.0), reread.at(1.0));
     }
 
@@ -3013,7 +3059,7 @@ mod tests {
     fn a_track_nothing_can_stand_in_for_is_built_on_the_spot() {
         let raw = moving_cursor();
         let mut cache = SmoothedCursors::default();
-        let got = cache.smoothed(&raw, "a", 0.8, &[2.0], (2.0, 4.0));
+        let got = cache.smoothed(&raw, "a", 0.8, &[2.0], (2.0, 4.0), true);
         assert_eq!(got.at(2.5), raw.smoothed_with_breaks(0.8, &[2.0]).at(2.5));
         assert!(cache.upgrade().is_none());
     }

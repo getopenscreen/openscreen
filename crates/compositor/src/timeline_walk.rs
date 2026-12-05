@@ -408,8 +408,7 @@ unsafe fn walk_timeline(
     // le dessin (`cursor_alpha`), la parallaxe, l'impact du clic et l'orbite en focus auto.
     let cursor_enabled = scene.is_some();
     let cursor_smoothing = scene.as_ref().map(|s| s.cursor.smoothing).unwrap_or(0.0);
-    // One smoothed track per file and turn (`raw_key`), with the key of the breaks it was built
-    // for: as many as base kept, so alternating between files never smooths one twice.
+    // Keep the two most recently used track variants, keyed by file, turn and break set.
     let mut cursor_tracks: VecDeque<(String, Vec<f32>, CursorTrack)> = VecDeque::new();
     // `None`: the file has no readable telemetry, so it is not read again for the next clip.
     let mut raw_cursor_tracks: HashMap<String, Option<CursorTrack>> = HashMap::new();

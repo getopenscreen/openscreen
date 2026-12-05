@@ -3645,6 +3645,16 @@ export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () 
 					onChange={(v) => void tl.updateAudioTrack(track.id, { muted: v })}
 				/>
 			</div>
+			{track.kind === "voiceover" && (
+				<div className={styles.paneRow}>
+					<span className={styles.label}>{ts("audioTrack.muteRecording")}</span>
+					<Toggle
+						checked={track.muteRecording === true}
+						ariaLabel={ts("audioTrack.muteRecording")}
+						onChange={(v) => void tl.updateAudioTrack(track.id, { muteRecording: v })}
+					/>
+				</div>
+			)}
 			<div className={styles.paneRow}>
 				<span className={styles.label}>{ts("audioTrack.loop")}</span>
 				<Toggle
@@ -3667,6 +3677,7 @@ export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () 
 					void tl.updateAudioTrack(track.id, {
 						...audioTrackDefaults(track.kind),
 						muted: false,
+						...(track.muteRecording ? { muteRecording: false } : {}),
 						loop: false,
 					});
 				}}

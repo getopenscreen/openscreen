@@ -50,7 +50,7 @@ import { getEditorSettings } from "@/lib/ai-edition/store/editorSettings";
 import { assetCameraSource } from "@/lib/ai-edition/timeline/camera";
 import { resolveClipSourceEndSec } from "@/lib/ai-edition/timeline/clipDuration";
 import { removedHeadSec, removedRawSpans } from "@/lib/ai-edition/timeline/programme-time";
-import { takeProgramme } from "@/lib/ai-edition/timeline/take-programme";
+import { projectTakePlayback, takeProgramme } from "@/lib/ai-edition/timeline/take-programme";
 import {
 	coalesceRegionsForRuler,
 	projectRegionsToSource,
@@ -599,6 +599,7 @@ export interface SceneDescription {
 		fadeOutSec: number;
 		/** A voiceover is voice: the export levels it like the recording's own audio. */
 		kind: AxcutAudioTrack["kind"];
+		muteRecording?: boolean;
 	}>;
 	/**
 	 * The "mouse clicks" toggle (see `src/lib/ai-edition/clickSound.ts`): the recorded clicks as
@@ -978,6 +979,7 @@ export function buildSceneDescription(
 			fadeInSec: track.fadeInMs / 1000,
 			fadeOutSec: track.fadeOutMs / 1000,
 			kind: track.kind,
+			...(track.kind === "voiceover" && track.muteRecording ? { muteRecording: true } : {}),
 		};
 		// The window the file has left after the offset. Without a probed duration
 		// there is nothing to loop over and nothing to cap the tail with, so the
@@ -1000,37 +1002,23 @@ export function buildSceneDescription(
 			// file the take covers, which is the honest fallback once the cuts are taken out.
 			const voWindowSec =
 				sourceDurationSec > 0 ? Math.max(0, sourceDurationSec - offsetSec) : rawSpanSec;
-			const kept = takeProgramme(track, removed)
-				.filter((piece) => piece.kind === "play")
-				.map((piece) => ({
-					...base,
-					startSec: projectRawTimelineSecToPlayback(
+			const kept = projectTakePlayback(
+				takeProgramme(track, removed),
+				(rawSec) =>
+					projectRawTimelineSecToPlayback(
 						projectedClips,
 						document.timeline.trimRanges,
-						piece.rawStartSec,
+						rawSec,
 						rawSpeedRegions,
 					),
-					trimStartSec: piece.sourceStartSec,
-					trimEndSec: Math.min(offsetSec + voWindowSec, piece.sourceEndSec),
-				}))
-				.filter((entry) => entry.trimEndSec > entry.trimStartSec);
-			// The fades belong to the TAKE's edges, not to every piece a cut left behind.
-			return kept.map((entry, i) => {
-				// A piece plays at 1x, but its head and the next one's are projected through the
-				// speed regions: a sped-up stretch between them leaves the piece longer than the
-				// output gap, so it would still be playing when the next one starts (#1283). It
-				// stops where the next piece begins.
-				const next = kept[i + 1];
-				const trimEndSec = next
-					? Math.min(entry.trimEndSec, entry.trimStartSec + next.startSec - entry.startSec)
-					: entry.trimEndSec;
-				return {
-					...entry,
-					trimEndSec,
-					fadeInSec: i === 0 ? base.fadeInSec : 0,
-					fadeOutSec: i === kept.length - 1 ? base.fadeOutSec : 0,
-				};
-			});
+				offsetSec + voWindowSec,
+			);
+			return kept.map((entry, i) => ({
+				...base,
+				...entry,
+				fadeInSec: i === 0 ? base.fadeInSec : 0,
+				fadeOutSec: i === kept.length - 1 ? base.fadeOutSec : 0,
+			}));
 		}
 		// A bed whose head sits under a cut loses that head with the video (#1522); the
 		// preview applies the same skip in `resolveTimelineAudioPlayback`.

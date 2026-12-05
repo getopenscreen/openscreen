@@ -2,7 +2,7 @@
 import "@testing-library/jest-dom";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AxcutClip, AxcutTrimRange } from "@/lib/ai-edition/schema";
+import type { AxcutAudioTrack, AxcutClip, AxcutTrimRange } from "@/lib/ai-edition/schema";
 import type { SpeedRegion } from "@/lib/ai-edition/timeline/speed";
 import { type VideoSource, VirtualPreview } from "./VirtualPreview";
 
@@ -374,13 +374,14 @@ describe("VirtualPreview imported audio tracks", () => {
 		origin: "user" as const,
 	};
 
-	function mountWithAudio() {
+	function mountWithAudio(audioTrack: AxcutAudioTrack = track, speed = 1) {
 		const sources: VideoSource[] = [{ id: "a1", src: "file:///tmp/a1.mp4", label: "a1" }];
 		const audioSources: VideoSource[] = [{ id: "aud", src: "file:///tmp/vo.mp3", label: "vo" }];
 		const { container } = render(
 			<VirtualPreview
 				videoSources={sources}
-				audioTracks={[track]}
+				audioTracks={[audioTrack]}
+				speedRegions={[{ id: "speed", startMs: 0, endMs: 10_000, speed }]}
 				audioSources={audioSources}
 				clips={[clip("c1", "a1", 0, 10, 0)]}
 				onTimeChange={vi.fn()}
@@ -394,12 +395,76 @@ describe("VirtualPreview imported audio tracks", () => {
 			'[data-testid="preview-audio-track-trk"]',
 		);
 		if (!audioEl) throw new Error("no track <audio>");
-		return { video, audioEl, audio: driveAudioEl(audioEl) };
+		const originalAudio = container.querySelector<HTMLAudioElement>(
+			'[data-testid="preview-audio-primary"]',
+		);
+		return { video, audioEl, audio: driveAudioEl(audioEl), originalAudio };
 	}
 
 	it("mounts one <audio> per track with the asset's URL", () => {
 		const { audioEl } = mountWithAudio();
 		expect(audioEl.getAttribute("src")).toBe("file:///tmp/vo.mp3");
+	});
+
+	it("silences only the recording inside a replacement voiceover", () => {
+		const { video, audioEl, originalAudio } = mountWithAudio({
+			...track,
+			kind: "voiceover",
+			muteRecording: true,
+		});
+		expect(originalAudio?.volume).toBe(1);
+		video.play();
+		video.seekTo(3);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(0);
+		expect(audioEl.volume).toBe(1);
+		video.seekTo(5);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(1);
+	});
+
+	it.each([
+		{ speed: 2, inside: 5, after: 6.2 },
+		{ speed: 0.5, inside: 2.5, after: 3.1 },
+	])("uses output-time replacement bounds at speed $speed", ({ speed, inside, after }) => {
+		const { video, originalAudio } = mountWithAudio(
+			{
+				...track,
+				kind: "voiceover",
+				muteRecording: true,
+			},
+			speed,
+		);
+		video.play();
+		video.seekTo(inside);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(0);
+		video.seekTo(after);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(1);
+	});
+
+	it("uses track bounds before metadata and restores the recording on media failure", () => {
+		const { video, audioEl, originalAudio } = mountWithAudio({
+			...track,
+			kind: "voiceover",
+			muteRecording: true,
+		});
+		Object.defineProperty(audioEl, "duration", { configurable: true, value: NaN });
+		video.play();
+		video.seekTo(3);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(0);
+
+		Object.defineProperty(audioEl, "duration", { configurable: true, value: 10 });
+		Object.defineProperty(audioEl, "error", { configurable: true, value: { code: 3 } });
+		tick();
+		expect(originalAudio?.volume).toBe(1);
 	});
 
 	it("plays inside the window at the trim-offset source time, pauses outside", () => {

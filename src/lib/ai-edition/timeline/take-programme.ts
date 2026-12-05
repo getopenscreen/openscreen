@@ -106,3 +106,28 @@ export function takePlaybackAt(
 	}
 	return null;
 }
+
+/** Place each kept piece at its programme start, playing its file at 1x. */
+export function projectTakePlayback(
+	pieces: readonly TakePiece[],
+	project: (rawSec: number) => number,
+	sourceEndSec: number,
+) {
+	const kept = pieces
+		.filter((piece) => piece.kind === "play")
+		.map((piece) => ({
+			startSec: project(piece.rawStartSec),
+			trimStartSec: piece.sourceStartSec,
+			trimEndSec: Math.min(sourceEndSec, piece.sourceEndSec),
+		}))
+		.filter((piece) => piece.trimEndSec > piece.trimStartSec);
+	return kept.map((piece, i) => {
+		const next = kept[i + 1];
+		return {
+			...piece,
+			trimEndSec: next
+				? Math.min(piece.trimEndSec, piece.trimStartSec + next.startSec - piece.startSec)
+				: piece.trimEndSec,
+		};
+	});
+}

@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "在此配音区间静音原录音",
 		"defaultLabel": "音频轨道",
 		"importFailed": "无法添加音频",
 		"fadeOut": "淡出",

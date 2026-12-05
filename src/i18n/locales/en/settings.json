@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Mute recording under this voiceover",
 		"defaultLabel": "Audio track",
 		"importFailed": "Could not add audio",
 		"fadeOut": "Fade out",

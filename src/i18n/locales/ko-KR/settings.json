@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "이 내레이션 구간의 녹화 소리 음소거",
 		"defaultLabel": "오디오 트랙",
 		"importFailed": "오디오를 추가할 수 없습니다",
 		"fadeOut": "페이드 아웃",

@@ -734,6 +734,7 @@ export const audioTrackSchema = endGteStart(
 		// Stored on the last fragment only; choosing a new right edge clears it.
 		endOverflowMs: z.number().int().nonnegative().optional(),
 		muted: z.boolean().default(false),
+		muteRecording: z.boolean().optional(),
 		label: z.string().default(""),
 		origin: z.enum(["system", "agent", "user"]).default("user"),
 	}),

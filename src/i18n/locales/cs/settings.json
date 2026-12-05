@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Ztlumit zvuk záznamu během komentáře",
 		"defaultLabel": "Zvuková stopa",
 		"importFailed": "Nepodařilo se přidat zvuk",
 		"fadeOut": "Zeslabení",

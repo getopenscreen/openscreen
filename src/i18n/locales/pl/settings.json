@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Wycisz dźwięk nagrania pod tym lektorem",
 		"defaultLabel": "Ścieżka dźwiękowa",
 		"importFailed": "Nie udało się dodać dźwięku",
 		"fadeOut": "Zmniejszanie głośności",

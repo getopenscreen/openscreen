@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "在此配音區段將原錄音靜音",
 		"defaultLabel": "音訊軌道",
 		"importFailed": "無法新增音訊",
 		"fadeOut": "淡出",

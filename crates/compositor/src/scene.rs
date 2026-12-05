@@ -854,6 +854,8 @@ pub struct SceneAudioTrack {
     /// what every imported file was before voiceovers were recorded in the app.
     #[serde(default)]
     pub kind: SceneAudioTrackKind,
+    #[serde(default)]
+    pub mute_recording: bool,
 }
 
 /// `AxcutAudioTrack["kind"]` on the app side.

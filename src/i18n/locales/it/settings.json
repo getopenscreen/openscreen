@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Disattiva l’audio della registrazione durante questa voce fuori campo",
 		"defaultLabel": "Traccia audio",
 		"importFailed": "Impossibile aggiungere l’audio",
 		"fadeOut": "Dissolvenza in uscita",

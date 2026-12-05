@@ -254,6 +254,19 @@ interface Window {
 			error?: string;
 		}>;
 		/**
+		 * Whether the keystroke overlay can be shown without leaking typed keys
+		 * into the saved video. The pre-flight check mirrors the main process gate.
+		 */
+		getKeystrokeOverlayAvailability: () => Promise<{
+			available: boolean;
+			reason:
+				| "env-disabled"
+				| "macos-display"
+				| "windows-click-through"
+				| "unsupported-platform"
+				| null;
+		}>;
+		/**
 		 * Raises the compositor's picker and holds the grant until the recording
 		 * actually starts, so a countdown can run AFTER the user has chosen.
 		 *
@@ -557,6 +570,8 @@ interface Window {
 		) => () => void;
 		/** The overlay painted a frame without the digit; a Linux hide waits for this. */
 		notifyCountdownOverlayCleared: (runId: number) => void;
+		/** A live keydown while a take is running (`KeystrokeOverlay`). */
+		onKeystrokeKey: (callback: (vk: number, modifiers?: number) => void) => () => void;
 		setMicrophoneExpanded: (expanded: boolean) => void;
 		setHasUnsavedChanges: (hasChanges: boolean) => void;
 		onRequestSaveBeforeClose: (callback: () => Promise<boolean> | boolean) => () => void;

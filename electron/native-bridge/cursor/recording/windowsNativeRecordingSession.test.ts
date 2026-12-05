@@ -111,3 +111,72 @@ describe("WindowsNativeRecordingSession bounds handling", () => {
 		expect(samples[0].cy).toBeCloseTo((500 - 100) / 600, 5);
 	});
 });
+
+/**
+ * The keyboard hook observes every key during a take. Pin the actual argv the
+ * helper receives instead of the source text that builds it (review on #1633):
+ * a reformat must not break the test, and a wrong argv must.
+ */
+describe("WindowsNativeRecordingSession keyboard hook opt-in", () => {
+	const REAL_PLATFORM = process.platform;
+	const setPlatform = (value: NodeJS.Platform) =>
+		Object.defineProperty(process, "platform", { value, configurable: true });
+
+	beforeEach(() => {
+		setPlatform("win32");
+		process.env.OPENSCREEN_CURSOR_SAMPLER_EXE = __filename;
+		dipToScreenRect.mockReturnValue(PHYSICAL_BOUNDS);
+		vi.spyOn(console, "error").mockImplementation(() => undefined);
+		vi.spyOn(console, "info").mockImplementation(() => undefined);
+	});
+
+	afterEach(() => {
+		setPlatform(REAL_PLATFORM);
+		process.env.OPENSCREEN_CURSOR_SAMPLER_EXE = undefined;
+		spawn.mockReset();
+		dipToScreenRect.mockReset();
+		vi.restoreAllMocks();
+	});
+
+	type Options = ConstructorParameters<typeof WindowsNativeRecordingSession>[0];
+	const start = async (extra: Partial<Options> = {}) => {
+		const { child, stdout } = fakeHelper();
+		spawn.mockReturnValue(child);
+		const onKeyEvent = vi.fn();
+		const session = new WindowsNativeRecordingSession({
+			getDisplayBounds: () => DIP_BOUNDS,
+			maxSamples: 10,
+			sampleIntervalMs: 33,
+			onKeyEvent,
+			...extra,
+		});
+		const started = session.start();
+		stdout.push(`${JSON.stringify({ type: "ready", timestampMs: 1000 })}\n`);
+		await started;
+		return { stdout, onKeyEvent, session };
+	};
+
+	it("does not pass --keys when key capture is off", async () => {
+		await start({ captureKeys: false });
+		expect(spawn.mock.calls[0][1]).toEqual(["33"]);
+	});
+
+	it("passes --keys with a null window placeholder for a display take", async () => {
+		await start({ captureKeys: true });
+		expect(spawn.mock.calls[0][1]).toEqual(["33", "null", "--keys"]);
+	});
+
+	it("passes --keys alongside the window handle for a window take", async () => {
+		await start({ captureKeys: true, sourceId: "window:4242" });
+		expect(spawn.mock.calls[0][1]).toEqual(["33", "4242", "--keys"]);
+	});
+
+	it("forwards a key event only when the session asked for it", async () => {
+		const { stdout, onKeyEvent } = await start({ captureKeys: true });
+		stdout.push(`${JSON.stringify({ type: "key", vk: 17, modifiers: 2, timestampMs: 1001 })}\n`);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(onKeyEvent).toHaveBeenCalledWith(
+			expect.objectContaining({ type: "key", vk: 17, modifiers: 2 }),
+		);
+	});
+});

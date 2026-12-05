@@ -277,17 +277,49 @@ export function readSpeedRegions<T extends PlaybackSpeedRegion = PlaybackSpeedRe
  */
 export interface TimelineMarker {
 	tMs: number;
+	assetId?: string;
 }
 
 export function readTimelineMarkers(
-	document: Pick<AxcutDocument, "legacyEditor">,
+	document: Pick<AxcutDocument, "legacyEditor"> & Partial<Pick<AxcutDocument, "assets">>,
 ): TimelineMarker[] {
 	const stored = (document.legacyEditor as { timelineMarkers?: unknown } | null | undefined)
 		?.timelineMarkers;
 	if (!Array.isArray(stored)) return [];
-	return (stored as TimelineMarker[]).filter(
-		(m) => typeof m?.tMs === "number" && Number.isFinite(m.tMs) && m.tMs >= 0,
-	);
+	return (stored as TimelineMarker[])
+		.filter((m) => typeof m?.tMs === "number" && Number.isFinite(m.tMs) && m.tMs >= 0)
+		.map((marker) =>
+			marker.assetId || document.assets?.length !== 1
+				? marker
+				: { ...marker, assetId: document.assets[0].id },
+		);
+}
+
+/** Projects markers only onto clips from their recording, preserving source-time trims. */
+export function projectTimelineMarkers(
+	markers: TimelineMarker[],
+	clips: AxcutClip[],
+	trims: AxcutTrimRange[],
+) {
+	return markers.flatMap((marker) => {
+		if (!marker.assetId) return [];
+		const tSec = marker.tMs / 1000;
+		return clips.flatMap((clip) => {
+			if (clip.assetId !== marker.assetId) return [];
+			const sourceEnd =
+				clip.sourceEndSec ?? clip.sourceStartSec + (clip.timelineEndSec - clip.timelineStartSec);
+			if (tSec < clip.sourceStartSec || tSec >= sourceEnd) return [];
+			if (
+				trims.some(
+					(trim) => trimAppliesToClip(trim, clip) && tSec >= trim.startSec && tSec < trim.endSec,
+				)
+			)
+				return [];
+			return [
+				{ ...marker, clipId: clip.id, rawSec: clip.timelineStartSec + tSec - clip.sourceStartSec },
+			];
+		});
+	});
 }
 
 /**

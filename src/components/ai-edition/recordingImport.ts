@@ -436,7 +436,7 @@ export async function importPendingRecording(
 		// another window's import may have replaced it while this fetch was out.
 		try {
 			const markerResult = await window.electronAPI.getRecordingMarkers(screenPath);
-			if (markerResult.success && markerResult.markers.length > 0) {
+			if (imported && markerResult.success && markerResult.markers.length > 0) {
 				const store = useProjectStore.getState();
 				if (store.document?.project.id === created.project.id) {
 					const docForMarkers = store.document;
@@ -450,7 +450,10 @@ export async function importPendingRecording(
 							...docForMarkers,
 							legacyEditor: {
 								...legacy,
-								timelineMarkers: markerResult.markers.map((tMs) => ({ tMs })),
+								timelineMarkers: markerResult.markers.map((tMs) => ({
+									tMs,
+									assetId: imported.id,
+								})),
 							},
 						},
 						{ history: false },

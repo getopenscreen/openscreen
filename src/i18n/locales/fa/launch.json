@@ -41,7 +41,8 @@
 			"increaseFontSize": "بزرگ کردن قلم",
 			"mirror": "قرینهٔ افقی",
 			"mirrorTip": "متن را از چپ به راست قرینه کنید تا در آینه خوانا باشد"
-		}
+		},
+		"addTimelineMarker": "افزودن نشانگر خط زمانی"
 	},
 	"audio": {
 		"systemAudio": "صدای سیستم",

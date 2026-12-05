@@ -47,6 +47,7 @@ import {
 } from "@/lib/ai-edition/document/audioTracks";
 import { createId } from "@/lib/ai-edition/document/ids";
 import { isGeneratedAssetId } from "@/lib/ai-edition/document/insertion";
+import { projectTimelineMarkers } from "@/lib/ai-edition/document/timeline";
 import { setUiProbeScrubbing } from "@/lib/ai-edition/perf/uiFrameProbe";
 import type { AxcutAudioTrack, AxcutClip } from "@/lib/ai-edition/schema";
 import { audioGainScalar } from "@/lib/ai-edition/store/editorSettings";
@@ -821,6 +822,13 @@ export function V4Timeline({
 	const savedAnnotationRows = useMemo(() => packRegionRows(annPills), [annPills]);
 
 	const speedRuns = coalesceRegionsForRuler(tl.speedRegions);
+	// Mid-take markers, mapped through the current clip layout the same way every
+	// other ruler region is: stored in recording (source) time, drawn in raw
+	// ruler time. A marker inside a removed range lands nowhere and is not drawn.
+	const markersOnRuler = useMemo(
+		() => projectTimelineMarkers(tl.timelineMarkers ?? [], clips, tl.trimRanges),
+		[tl.timelineMarkers, clips, tl.trimRanges],
+	);
 	const speedPills: LanePill[] = speedRuns.map((p) => {
 		const speed = (p.member as { speed?: number }).speed ?? 1.5;
 		return {
@@ -2427,6 +2435,14 @@ export function V4Timeline({
 										<span className={styles.tlTickLabel}>{fmtTick(tick.sec, rulerTicks.step)}</span>
 									) : null}
 								</div>
+							))}
+							{markersOnRuler.map((marker) => (
+								<div
+									key={`marker-${marker.assetId}-${marker.clipId}-${marker.tMs}`}
+									className={styles.tlMarker}
+									style={{ left: `${pctAt(marker.rawSec)}%` }}
+									title={t("markerTitle", { time: fmtTick(marker.tMs / 1000, 1) })}
+								/>
 							))}
 						</div>
 					</div>

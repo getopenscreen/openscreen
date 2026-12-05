@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn a_clip_without_a_job_keeps_its_empty_slot() {
         // Les clips sans audio ne lancent rien ; leur case doit rester `None` pour que
-        // `assemble_concatenated_pcm` y mette du silence.
+        // `assemble_owned_pcm` y mette du silence.
         let mut jobs = ClipAudioJobs::new(3);
         jobs.spawn(1, || 7u32);
         assert_eq!(jobs.into_results(), vec![None, Some(7), None]);

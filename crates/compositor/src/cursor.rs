@@ -707,6 +707,25 @@ impl CursorTrack {
         CursorTrack { samples: std::sync::Arc::new(drawn), ..camera }
     }
 
+    /// Compare the inputs to smoothing, excluding the derived view cache.
+    pub(crate) fn same_telemetry(&self, other: &Self) -> bool {
+        self.samples == other.samples
+            && self.clicks == other.clicks
+            && self.click_points == other.click_points
+            && self.visibility == other.visibility
+            && self.types == other.types
+    }
+
+    /// Approximate allocation for the drawn, camera and follow grids of a variant.
+    pub(crate) fn smoothing_grid_bytes(&self, factor: f32, breaks: usize) -> usize {
+        if self.samples.len() < 2 || factor <= 0.0 {
+            return 0;
+        }
+        let duration = self.samples.last().unwrap().0 - self.samples[0].0;
+        let points = (duration * 240.0).ceil() as usize + 2;
+        (3 * points + breaks + 1) * std::mem::size_of::<(f32, f32, f32)>()
+    }
+
     /// Whether the two tracks share their samples rather than each holding a copy.
     #[cfg(test)]
     pub(crate) fn shares_samples_with(&self, other: &CursorTrack) -> bool {

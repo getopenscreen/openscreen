@@ -126,8 +126,14 @@ impl Decoder {
 
     /// Decode la frame a `seconds` (seek), la presente en carrier, la retourne.
     pub unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut AVFrame> {
-        let idx = (seconds.max(0.0) * self.fps).round() as u32;
-        self.decode_present(idx)
+        let seconds = seconds.max(0.0);
+        let idx = (seconds * self.fps).round() as u32;
+        let raw = self.sw.decode_at_time(seconds)?;
+        let carrier = self.frames.present(raw);
+        SwDecoder::free_frame(raw);
+        self.cur = carrier?;
+        self.next_idx = idx.saturating_add(1);
+        Ok(self.cur)
     }
 
     /// Contrat de `pipeline_windows::Decoder::seek_to_or_last`, que `seek_to` remplit déjà ici :
@@ -148,15 +154,6 @@ impl Decoder {
         let carrier = self.frames.present(raw)?;
         self.cur = carrier;
         self.next_idx = self.next_idx.saturating_add(1);
-        Ok(carrier)
-    }
-
-    unsafe fn decode_present(&mut self, idx: u32) -> Result<*mut AVFrame> {
-        let raw = self.sw.decode_at(idx)?;
-        let carrier = self.frames.present(raw)?;
-        SwDecoder::free_frame(raw);
-        self.cur = carrier;
-        self.next_idx = idx + 1;
         Ok(carrier)
     }
 

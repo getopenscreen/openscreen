@@ -381,11 +381,15 @@ impl SwDecoder {
     /// fragmenté). On skippe ces packets avec `send_packet` qui renvoie
     /// `AVERROR_INVALIDDATA` plutôt que de paniquer : la prochaine itération
     /// lira le packet complet suivant.
-    pub unsafe fn decode_at(&mut self, frame_idx: u32) -> Result<*mut AVFrame> {
+    #[cfg(test)]
+    unsafe fn decode_at(&mut self, frame_idx: u32) -> Result<*mut AVFrame> {
+        self.decode_at_time(frame_idx as f64 / self.fps)
+    }
+
+    pub(crate) unsafe fn decode_at_time(&mut self, target_ts_seconds: f64) -> Result<*mut AVFrame> {
         // Tout seek invalide un éventuel peek en attente — cf. pipeline_macos::Decoder::seek_to.
         self.has_peek = false;
-        let fps = self.fps;
-        let target_ts = (frame_idx as f64 / fps) * 1_000_000.0; // AV_TIME_BASE = µs
+        let target_ts = target_ts_seconds * 1_000_000.0; // AV_TIME_BASE = µs
         // `AVSEEK_FLAG_BACKWARD` vaut 1, pas 4 — 4 est `AVSEEK_FLAG_ANY`. La constante
         // était écrite en dur à 4 avec un commentaire affirmant le contraire, et c'est
         // le seul seek du crate à ne pas passer par `ffi::AVSEEK_FLAG_BACKWARD` (cf.
@@ -403,7 +407,6 @@ impl SwDecoder {
         // comme `live::Player::step` rattrape la webcam par une boucle monotone vers
         // l'avant, une fois garée dans le futur elle ne revient jamais — elle fige.
         let seek_flags = SEEK_SET | AVSEEK_FLAG_BACKWARD;
-        let target_ts_seconds = target_ts / 1_000_000.0;
         let r = av_seek_frame(self.fmt, -1, target_ts as i64, seek_flags);
         if r < 0 {
             // Repli : rembobiner au début et balayer en avant.
@@ -461,7 +464,7 @@ impl SwDecoder {
         }
 
         if found.is_null() {
-            bail!("decode_at(frame_idx={frame_idx}) : aucune frame reçue");
+            bail!("decode_at_time({target_ts_seconds}s): no decoded frame");
         }
         let pts = (*found).best_effort_timestamp;
         self.cur_pts = if pts == i64::MIN { None } else { Some(pts) };
@@ -502,6 +505,7 @@ impl SwDecoder {
                 // le buffer de réordonnancement.
                 av_packet_free(&mut pkt);
                 avcodec_send_packet(self.dec, ptr::null_mut());
+                self.sent_eof = true;
                 frame = av_frame_alloc();
                 if frame.is_null() {
                     bail!("av_frame_alloc en drain");
@@ -513,6 +517,14 @@ impl SwDecoder {
                         // soit EOF/erreur qui termine le drain.
                         break;
                     }
+                    let pts_sec = (*frame).best_effort_timestamp as f64 * self.stream_timebase;
+                    let step = seek_step(pts_sec, target_ts_seconds, !found.is_null());
+                    if step == SeekStep::Stop {
+                        av_frame_unref(self.peek_frame);
+                        av_frame_move_ref(self.peek_frame, frame);
+                        self.has_peek = true;
+                        break;
+                    }
                     if found.is_null() {
                         found = av_frame_alloc();
                         if found.is_null() {
@@ -522,9 +534,7 @@ impl SwDecoder {
                     av_frame_unref(found);
                     av_frame_move_ref(found, frame);
                     av_frame_unref(frame);
-                    if (*found).best_effort_timestamp as f64 * self.stream_timebase
-                        >= target_ts_seconds
-                    {
+                    if step == SeekStep::AdoptAndStop {
                         break;
                     }
                 }
@@ -577,9 +587,11 @@ impl SwDecoder {
                     // rendait une image du FUTUR, jusqu'à plusieurs centaines de ms
                     // en avance.
                     let step = seek_step(pts_sec, target_ts_seconds, !found.is_null());
-                    // On tient déjà la frame due : s'arrêter sans adopter. Le
-                    // nettoyage après la boucle libère `frame`.
+                    // Keep the first future frame for sequential playback.
                     if step == SeekStep::Stop {
+                        av_frame_unref(self.peek_frame);
+                        av_frame_move_ref(self.peek_frame, frame);
+                        self.has_peek = true;
                         break 'outer;
                     }
                     if found.is_null() {

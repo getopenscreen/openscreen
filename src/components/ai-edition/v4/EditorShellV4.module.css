@@ -2199,6 +2199,15 @@
 	gap: 2px;
 	margin-right: 4px;
 }
+.voiceoverMicSelect {
+	max-width: 190px;
+	min-width: 0;
+	padding: 6px 8px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--surface-1);
+	color: var(--fg);
+}
 .voiceoverBarTitle strong {
 	font: 600 13px var(--font-display);
 	color: var(--fg);

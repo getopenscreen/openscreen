@@ -99,6 +99,7 @@
 		"addedWord": "Added word: \"{{word}}\" — no audio behind it"
 	},
 	"audio": {
+		"defaultMicrophone": "System default microphone",
 		"addVoiceover": "Add voiceover",
 		"addVoiceoverHint": "Record narration over your video",
 		"subtitle": "Place a voiceover or background music layer on the timeline",

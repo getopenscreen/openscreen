@@ -99,6 +99,7 @@
 		"addedWord": "Từ đã thêm: \"{{word}}\" — không có âm thanh phía sau"
 	},
 	"audio": {
+		"defaultMicrophone": "Micrô mặc định của hệ thống",
 		"addVoiceover": "Thêm thuyết minh",
 		"addVoiceoverHint": "Ghi âm lời thuyết minh trên video của bạn",
 		"subtitle": "Đặt lớp thuyết minh hoặc nhạc nền lên dòng thời gian",

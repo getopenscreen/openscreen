@@ -106,6 +106,37 @@ function renderDialog(over: Partial<Parameters<typeof AddAudioLayerDialog>[0]> =
 }
 
 describe("AddAudioLayerDialog", () => {
+	it("records with the explicitly selected input and remembers the selection", async () => {
+		const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] }));
+		Object.defineProperty(navigator, "mediaDevices", {
+			configurable: true,
+			value: Object.assign(new EventTarget(), {
+				getUserMedia,
+				enumerateDevices: vi.fn(async () => [
+					{ kind: "audioinput", deviceId: "usb", label: "USB microphone", groupId: "usb" },
+				]),
+			}),
+		});
+		const setRecordingPrefs = vi.fn(async () => undefined);
+		Object.defineProperty(window, "electronAPI", {
+			configurable: true,
+			value: { ...window.electronAPI, getRecordingPrefs: async () => ({}), setRecordingPrefs },
+		});
+		renderDialog();
+		await screen.findByText("USB microphone");
+		fireEvent.change(screen.getByRole("combobox"), { target: { value: "usb" } });
+		expect(setRecordingPrefs).toHaveBeenCalledWith({
+			micDeviceId: "usb",
+			micDeviceName: "USB microphone",
+		});
+		fireEvent.click(screen.getByText("audio.record"));
+		await vi.waitFor(() =>
+			expect(getUserMedia).toHaveBeenCalledWith({
+				audio: { echoCancellation: true, noiseSuppression: true, deviceId: { exact: "usb" } },
+			}),
+		);
+	});
+
 	it("tells the shell when a take starts, so it can capture the playhead", async () => {
 		// The shell reads the playhead HERE, not when the take ends: recording
 		// plays the video, so by the end the live playhead has advanced by the

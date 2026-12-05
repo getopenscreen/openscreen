@@ -99,6 +99,7 @@
 		"addedWord": "Woord toegevoegd: “{{word}}”. Er zit geen audio achter"
 	},
 	"audio": {
+		"defaultMicrophone": "Standaardmicrofoon van het systeem",
 		"addVoiceover": "Voice-over toevoegen",
 		"addVoiceoverHint": "Neem een verteltekst op over je video",
 		"subtitle": "Plaats een voice-over of achtergrondmuziek op de timeline",

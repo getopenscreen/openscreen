@@ -99,6 +99,7 @@
 		"addedWord": "Palabra añadida: «{{word}}» — sin audio detrás"
 	},
 	"audio": {
+		"defaultMicrophone": "Micrófono predeterminado del sistema",
 		"addVoiceover": "Añadir voz en off",
 		"addVoiceoverHint": "Graba una narración sobre tu vídeo",
 		"subtitle": "Coloca una capa de voz en off o de música de fondo en la línea de tiempo",

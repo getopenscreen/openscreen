@@ -215,6 +215,40 @@ describe("LinuxNativeCaptureSession", () => {
 		await expect(selecting).resolves.toBeUndefined();
 	});
 
+	it("retries once in embedded mode when the helper exits before stdout delivers the error", async () => {
+		const older = helper;
+		const fallback = new FakeHelper();
+		spawnMock.mockReturnValueOnce(older as unknown as ReturnType<typeof spawn>);
+		spawnMock.mockReturnValueOnce(fallback as unknown as ReturnType<typeof spawn>);
+		const session = newSession();
+		const starting = session.start();
+		const outcome = expect(starting).resolves.toBeUndefined();
+
+		older.emit("exit", 1, null);
+		await Promise.resolve();
+		older.emitEvent({
+			event: "error",
+			code: "cursor-metadata-unsupported",
+			message: "No editable cursor",
+		});
+		await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2));
+		older.emit("close", 1, null);
+		fallback.emitEvent({ event: "ready", timestampMs: 1_000 });
+
+		await outcome;
+		expect(session.cursorMode).toBe("embedded");
+		expect(spawnMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("rejects a pre-ready exit without a protocol error once stdio closes", async () => {
+		const starting = newSession().start();
+		const outcome = expect(starting).rejects.toThrow("exited (code=1, signal=null)");
+		helper.emit("exit", 1, null);
+		helper.emit("close", 1, null);
+		await outcome;
+		expect(spawnMock).toHaveBeenCalledTimes(1);
+	});
+
 	it("does not start a second helper if the prepare was cancelled before the old error arrived", async () => {
 		const session = newSession();
 		const starting = session.start(() => false);

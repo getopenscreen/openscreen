@@ -67,7 +67,7 @@ openscreen record --display 1 --cursor system
 | `--system-audio` | 錄製系統音訊 |
 | `--camera` | 在錄製螢幕的同時錄製預設網路攝影機 |
 | `--camera-device <name>` | 錄製名稱包含 `<name>` 的攝影機，不區分大小寫。隱含 `--camera` |
-| `--cursor <editable-overlay\|system>` | `editable-overlay`（預設）會隱藏系統指標，並將它記錄為資料，讓編輯器可以重新設定樣式。`system` 會將指標直接繪入影片。在 Wayland 上，如果入口網站支援系統游標但不提供可編輯的游標資料，即使要求 `editable-overlay`，錄製也會使用系統游標。 |
+| `--cursor <editable-overlay\|system>` | `editable-overlay`（預設）會隱藏系統指標，並將它記錄為資料，讓編輯器可以重新設定樣式。`system` 會將指標直接繪入影片。在 Wayland 上，如果 portal 支援系統游標但不提供可編輯的游標資料，即使要求 `editable-overlay`，錄製也會使用系統游標。 |
 | `--duration <seconds>` | 經過這段時間後自動停止 |
 | `--project <out.openscreen>` | 完成後寫出一個參照這段錄影的專案檔，可直接用於 `export` 或編輯器。副檔名必須是 `.openscreen` |
 | `--json` | 在 stdout 上輸出 NDJSON 事件 |

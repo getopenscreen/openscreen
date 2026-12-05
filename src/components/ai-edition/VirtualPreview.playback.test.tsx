@@ -374,13 +374,14 @@ describe("VirtualPreview imported audio tracks", () => {
 		origin: "user" as const,
 	};
 
-	function mountWithAudio(audioTrack: AxcutAudioTrack = track) {
+	function mountWithAudio(audioTrack: AxcutAudioTrack = track, speed = 1) {
 		const sources: VideoSource[] = [{ id: "a1", src: "file:///tmp/a1.mp4", label: "a1" }];
 		const audioSources: VideoSource[] = [{ id: "aud", src: "file:///tmp/vo.mp3", label: "vo" }];
 		const { container } = render(
 			<VirtualPreview
 				videoSources={sources}
 				audioTracks={[audioTrack]}
+				speedRegions={[{ id: "speed", startMs: 0, endMs: 10_000, speed }]}
 				audioSources={audioSources}
 				clips={[clip("c1", "a1", 0, 10, 0)]}
 				onTimeChange={vi.fn()}
@@ -420,6 +421,48 @@ describe("VirtualPreview imported audio tracks", () => {
 		expect(audioEl.volume).toBe(1);
 		video.seekTo(5);
 		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(1);
+	});
+
+	it.each([
+		{ speed: 2, inside: 5, after: 6.2 },
+		{ speed: 0.5, inside: 2.5, after: 3.1 },
+	])("uses output-time replacement bounds at speed $speed", ({ speed, inside, after }) => {
+		const { video, originalAudio } = mountWithAudio(
+			{
+				...track,
+				kind: "voiceover",
+				muteRecording: true,
+			},
+			speed,
+		);
+		video.play();
+		video.seekTo(inside);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(0);
+		video.seekTo(after);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(1);
+	});
+
+	it("uses track bounds before metadata and restores the recording on media failure", () => {
+		const { video, audioEl, originalAudio } = mountWithAudio({
+			...track,
+			kind: "voiceover",
+			muteRecording: true,
+		});
+		Object.defineProperty(audioEl, "duration", { configurable: true, value: NaN });
+		video.play();
+		video.seekTo(3);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(0);
+
+		Object.defineProperty(audioEl, "duration", { configurable: true, value: 10 });
+		Object.defineProperty(audioEl, "error", { configurable: true, value: { code: 3 } });
 		tick();
 		expect(originalAudio?.volume).toBe(1);
 	});

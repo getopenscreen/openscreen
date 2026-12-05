@@ -698,8 +698,10 @@ fn append_decoded_samples(output: &mut Vec<f32>, samples: &[f32], limit: usize) 
     let count = samples.len().min(limit - output.len());
     let required = output.len() + count;
     if required > output.capacity() {
-        // Grow geometrically, capped at the last sample the caller can use.
-        let capacity = output.capacity().saturating_mul(2).max(required).min(limit);
+        let next_capacity = output.capacity().saturating_mul(2).max(required);
+        // Make the last reservation before crossing half the window. A moving
+        // reallocation briefly holds both the old and new planes in memory.
+        let capacity = if next_capacity > limit / 2 { limit } else { next_capacity };
         output.reserve_exact(capacity - output.len());
     }
     output.extend_from_slice(&samples[..count]);
@@ -2420,6 +2422,14 @@ mod hold_tests {
         append_decoded_samples(&mut output, &[2.0; 3], 6);
         assert_eq!(output, vec![1.0; 6]);
         assert_eq!(output.capacity(), 6);
+    }
+
+    #[test]
+    fn decoded_plane_reserves_the_window_before_crossing_half() {
+        let mut output = Vec::with_capacity(4);
+        append_decoded_samples(&mut output, &[1.0; 5], 12);
+        assert_eq!(output, vec![1.0; 5]);
+        assert_eq!(output.capacity(), 12);
     }
 
     #[test]

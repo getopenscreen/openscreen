@@ -630,7 +630,7 @@ impl AudioResampler {
         Ok(Self { ctx, input_rate })
     }
 
-    unsafe fn push(&mut self, frame: *mut AVFrame, output: &mut PlanarPcm) -> Result<()> {
+    unsafe fn push(&mut self, frame: *mut AVFrame, output: &mut PlanarPcm, limit: usize) -> Result<()> {
         let out_capacity = swr_get_out_samples(self.ctx, (*frame).nb_samples).max(1) as usize;
         let mut planes = vec![vec![0.0f32; out_capacity]; AUDIO_OUTPUT_CHANNELS];
         let mut output_ptrs: Vec<*mut u8> = planes
@@ -647,13 +647,16 @@ impl AudioResampler {
         );
         averr(converted, "swr_convert")?;
         for channel in 0..AUDIO_OUTPUT_CHANNELS {
-            planes[channel].truncate(converted as usize);
-            output[channel].extend_from_slice(&planes[channel]);
+            append_decoded_samples(
+                &mut output[channel],
+                &planes[channel][..converted as usize],
+                limit,
+            );
         }
         Ok(())
     }
 
-    unsafe fn flush(&mut self, output: &mut PlanarPcm) -> Result<()> {
+    unsafe fn flush(&mut self, output: &mut PlanarPcm, limit: usize) -> Result<()> {
         loop {
             let delay = swr_get_delay(self.ctx, self.input_rate as i64);
             if delay <= 0 {
@@ -680,12 +683,26 @@ impl AudioResampler {
                 break;
             }
             for channel in 0..AUDIO_OUTPUT_CHANNELS {
-                planes[channel].truncate(converted as usize);
-                output[channel].extend_from_slice(&planes[channel]);
+                append_decoded_samples(
+                    &mut output[channel],
+                    &planes[channel][..converted as usize],
+                    limit,
+                );
             }
         }
         Ok(())
     }
+}
+
+fn append_decoded_samples(output: &mut Vec<f32>, samples: &[f32], limit: usize) {
+    let count = samples.len().min(limit - output.len());
+    let required = output.len() + count;
+    if required > output.capacity() {
+        // Grow geometrically, capped at the last sample the caller can use.
+        let capacity = output.capacity().saturating_mul(2).max(required).min(limit);
+        output.reserve_exact(capacity - output.len());
+    }
+    output.extend_from_slice(&samples[..count]);
 }
 
 impl Drop for AudioResampler {
@@ -704,6 +721,7 @@ struct AudioTrackDecoder {
     resampler: Option<AudioResampler>,
     decoded: PlanarPcm,
     origin_sec: Option<f64>,
+    sample_limit: usize,
     reached_end: bool,
     decoder_eof: bool,
 }
@@ -750,6 +768,9 @@ unsafe fn decode_clip_audio_inner(
         "audio open_input",
     )?;
     averr(avformat_find_stream_info(fmt, ptr::null_mut()), "audio find_stream_info")?;
+    let target_samples =
+        ((source_end_sec - source_start_sec).max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round()
+            as usize;
     // Énumération de toutes les pistes audio (voir le commentaire de `decode_clip_audio`).
     let mut audio_stream_count = 0usize;
     let mut tracks: Vec<AudioTrackDecoder> = Vec::new();
@@ -791,6 +812,7 @@ unsafe fn decode_clip_audio_inner(
             resampler: None,
             decoded: vec![Vec::<f32>::new(); AUDIO_OUTPUT_CHANNELS],
             origin_sec: None,
+            sample_limit: target_samples,
             reached_end: false,
             decoder_eof: false,
         });
@@ -877,6 +899,10 @@ unsafe fn decode_clip_audio_inner(
                 }
                 if track.origin_sec.is_none() {
                     track.origin_sec = Some(frame_sec);
+                    let preroll =
+                        ((source_start_sec - frame_sec) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round()
+                            as usize;
+                    track.sample_limit = target_samples.saturating_add(preroll);
                 }
                 if track.resampler.is_none() {
                     track.resampler = Some(AudioResampler::from_frame(frame, track.dctx)?);
@@ -885,7 +911,7 @@ unsafe fn decode_clip_audio_inner(
                     .resampler
                     .as_mut()
                     .unwrap()
-                    .push(frame, &mut track.decoded)?;
+                    .push(frame, &mut track.decoded, track.sample_limit)?;
                 av_frame_unref(frame);
             }
         }
@@ -893,7 +919,7 @@ unsafe fn decode_clip_audio_inner(
 
     for track in tracks.iter_mut() {
         if let Some(r) = track.resampler.as_mut() {
-            r.flush(&mut track.decoded)?;
+            r.flush(&mut track.decoded, track.sample_limit)?;
         }
     }
 
@@ -901,9 +927,6 @@ unsafe fn decode_clip_audio_inner(
     av_packet_free(&mut packet);
     avformat_close_input(&mut fmt);
 
-    let target_samples = (((source_end_sec - source_start_sec).max(0.0)
-        * AUDIO_OUTPUT_SAMPLE_RATE as f64)
-        .round()) as usize;
     // A track stops either on a frame at or past the window's end, or at the end of the file.
     let more = tracks.iter().any(|track| track.reached_end);
     if let [track] = tracks.as_mut_slice() {
@@ -2388,6 +2411,15 @@ mod hold_tests {
         assert_eq!(out[0].len(), 2 * one_sec);
         assert!((out[0][0] - 0.5).abs() < 1e-6, "le vrai son est bien là");
         assert_eq!(out[0][2 * one_sec - 1], 0.0, "la queue du créneau est du silence");
+    }
+
+    #[test]
+    fn decoded_plane_growth_stops_at_the_window_limit() {
+        let mut output = Vec::with_capacity(4);
+        append_decoded_samples(&mut output, &[1.0; 9], 6);
+        append_decoded_samples(&mut output, &[2.0; 3], 6);
+        assert_eq!(output, vec![1.0; 6]);
+        assert_eq!(output.capacity(), 6);
     }
 
     #[test]

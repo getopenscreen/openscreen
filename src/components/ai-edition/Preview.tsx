@@ -38,6 +38,7 @@ interface PreviewProps {
 	zoomRegions?: AxcutZoomRegion[];
 	speedRegions?: SpeedRegion[];
 	playUneditedTimeline?: boolean;
+	mutePreviewAudio?: boolean;
 	cameraFullscreenRegions?: CameraFullscreenRegion[];
 	trimRanges?: AxcutTrimRange[];
 	transcripts?: AxcutTranscript[];
@@ -75,6 +76,7 @@ export function Preview({
 	zoomRegions,
 	speedRegions,
 	playUneditedTimeline,
+	mutePreviewAudio,
 	cameraFullscreenRegions,
 	trimRanges,
 	transcripts,
@@ -220,6 +222,7 @@ export function Preview({
 						zoomRegions={zoomRegions}
 						speedRegions={speedRegions}
 						playUneditedTimeline={playUneditedTimeline}
+						mutePreviewAudio={mutePreviewAudio}
 						cameraFullscreenRegions={cameraFullscreenRegions}
 						trimRanges={trimRanges}
 						transcripts={transcripts}

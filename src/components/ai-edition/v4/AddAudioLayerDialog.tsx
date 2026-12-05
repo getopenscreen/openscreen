@@ -15,9 +15,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { toFileUrl } from "@/components/video-editor/projectPersistence";
 import { useScopedT } from "@/contexts/I18nContext";
+import { resolvePreferredDevice, useMicrophoneDevices } from "@/hooks/useMicrophoneDevices";
 import type { AxcutAsset } from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { probeAudioDuration } from "@/lib/ai-edition/timeline/duration";
+import { Toggle } from "../RightPanes";
 import styles from "./EditorShellV4.module.css";
 
 const RECORDER_MIME_PREFERENCES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
@@ -56,18 +58,33 @@ export function AddAudioLayerDialog({
 	maxDurationSec: number;
 	onClose: () => void;
 	onComplete: (assetId: string, durationSec: number) => void;
-	onRecordingStart: () => void | Promise<void>;
+	onRecordingStart: (mutePreview: boolean) => void | Promise<void>;
 	onRecordingStop: () => void;
 	onRecordingPause: () => void;
 	onRecordingResume: () => void | boolean | Promise<void | boolean>;
 }) {
 	const t = useScopedT("timeline");
 	const tc = useScopedT("common");
+	const te = useScopedT("editor");
+	const [micPreference, setMicPreference] = useState<{ id: string; name?: string } | null>(null);
+	const [micPrefsFailed, setMicPrefsFailed] = useState(false);
+	const [mutePreview, setMutePreview] = useState(true);
+	const canListMicrophones = Boolean(navigator.mediaDevices?.enumerateDevices);
+	const microphone = useMicrophoneDevices(open && canListMicrophones);
+	const preferredMic =
+		micPreference && micPreference.id !== "default"
+			? resolvePreferredDevice(microphone.devices, micPreference.id, micPreference.name)
+			: undefined;
+	const micId = preferredMic?.deviceId ?? micPreference?.id ?? null;
+	const micAvailable =
+		micId === "default" ||
+		(micId !== null && (!canListMicrophones || (microphone.isReady && preferredMic !== undefined)));
 	const [busy, setBusy] = useState(false);
 	const [resuming, setResuming] = useState(false);
 	const [recording, setRecording] = useState(false);
 	const [paused, setPaused] = useState(false);
 	const [elapsedSec, setElapsedSec] = useState(0);
+	const captureAttemptRef = useRef<symbol | null>(null);
 	const recorderRef = useRef<MediaRecorder | null>(null);
 	const streamRef = useRef<MediaStream | null>(null);
 	const chunksRef = useRef<Blob[]>([]);
@@ -81,6 +98,32 @@ export function AddAudioLayerDialog({
 	// Read by the Escape handler, which must not re-subscribe every time the
 	// elapsed-time state ticks.
 	const recordingRef = useRef(false);
+	useEffect(() => {
+		if (!open) return;
+		setMicPrefsFailed(false);
+		if (typeof window.electronAPI?.getRecordingPrefs !== "function") {
+			setMicPreference({ id: "default" });
+			return;
+		}
+		setMicPreference(null);
+		let active = true;
+		void window.electronAPI.getRecordingPrefs().then(
+			(prefs) => {
+				if (active) {
+					setMicPreference({
+						id: prefs?.micDeviceId || "default",
+						name: prefs?.micDeviceName ?? undefined,
+					});
+				}
+			},
+			() => {
+				if (active) setMicPrefsFailed(true);
+			},
+		);
+		return () => {
+			active = false;
+		};
+	}, [open]);
 	/** Return accumulated active time plus the current segment, excluding pauses. */
 	const elapsed = useCallback(() => {
 		const liveMs = startedAtRef.current === null ? 0 : performance.now() - startedAtRef.current;
@@ -108,6 +151,7 @@ export function AddAudioLayerDialog({
 			setElapsedSec(0);
 		}
 		return () => {
+			captureAttemptRef.current = null;
 			if (timerRef.current) clearInterval(timerRef.current);
 			timerRef.current = null;
 			// Stop the RECORDER, not just the stream. Tearing the dialog down
@@ -225,6 +269,7 @@ export function AddAudioLayerDialog({
 
 	/** Acquire the microphone and create one recorder for the entire pauseable take. */
 	const startRecording = useCallback(async () => {
+		if (!micAvailable || micId === null || captureAttemptRef.current) return;
 		const saveRecordedVoiceover = window.electronAPI?.saveRecordedVoiceover;
 		if (
 			typeof navigator === "undefined" ||
@@ -234,15 +279,27 @@ export function AddAudioLayerDialog({
 			toast.error(t("audio.recordingUnavailable"));
 			return;
 		}
+		const attempt = Symbol();
+		captureAttemptRef.current = attempt;
+		setBusy(true);
 		try {
 			const storage = await window.electronAPI?.checkRecordingStorage?.();
+			if (captureAttemptRef.current !== attempt) return;
 			if (storage && !storage.success) {
 				toast.error(storage.error);
 				return;
 			}
 			const stream = await navigator.mediaDevices.getUserMedia({
-				audio: { echoCancellation: true, noiseSuppression: true },
+				audio: {
+					echoCancellation: true,
+					noiseSuppression: true,
+					...(micId === "default" ? {} : { deviceId: { exact: micId } }),
+				},
 			});
+			if (captureAttemptRef.current !== attempt) {
+				for (const track of stream.getTracks()) track.stop();
+				return;
+			}
 			streamRef.current = stream;
 			const mimeType = pickRecorderMimeType();
 			const recorder = mimeType
@@ -292,8 +349,9 @@ export function AddAudioLayerDialog({
 				})();
 			};
 			try {
-				await onRecordingStart();
+				await onRecordingStart(mutePreview);
 			} catch {
+				if (captureAttemptRef.current !== attempt) return;
 				for (const track of streamRef.current?.getTracks() ?? []) track.stop();
 				streamRef.current = null;
 				recorderRef.current = null;
@@ -301,6 +359,7 @@ export function AddAudioLayerDialog({
 				toast.error(t("audio.recordingUnavailable"));
 				return;
 			}
+			if (captureAttemptRef.current !== attempt) return;
 			startedAtRef.current = performance.now();
 			activeDurationMsRef.current = 0;
 			discardRef.current = false;
@@ -312,10 +371,33 @@ export function AddAudioLayerDialog({
 			timerRef.current = setInterval(() => {
 				setElapsedSec(elapsed());
 			}, 200);
-		} catch {
-			toast.error(t("audio.micDenied"));
+		} catch (error) {
+			if (captureAttemptRef.current === attempt) {
+				for (const track of streamRef.current?.getTracks() ?? []) track.stop();
+				streamRef.current = null;
+				const missing =
+					error instanceof DOMException &&
+					(error.name === "NotFoundError" || error.name === "OverconstrainedError");
+				toast.error(missing ? te("rec.microphoneUnavailable") : t("audio.micDenied"));
+			}
+		} finally {
+			if (captureAttemptRef.current === attempt) {
+				captureAttemptRef.current = null;
+				setBusy(false);
+			}
 		}
-	}, [elapsed, freezeClock, finishWithPath, onRecordingStart, onRecordingStop, t]);
+	}, [
+		elapsed,
+		freezeClock,
+		finishWithPath,
+		micAvailable,
+		micId,
+		mutePreview,
+		onRecordingStart,
+		onRecordingStop,
+		t,
+		te,
+	]);
 
 	// Stop by itself at the end of the timeline so a layer can never outlive
 	// the video it was recorded over.
@@ -370,18 +452,18 @@ export function AddAudioLayerDialog({
 		// keeps playing behind it. `aria-live` so a screen reader hears the take
 		// start and stop without the focus trap a modal would impose.
 		<div className={styles.voiceoverBar} role="group" aria-label={t("audio.addVoiceover")}>
-			<span className={styles.voiceoverBarTitle}>
+			<div className={styles.voiceoverBarHeader}>
 				<strong>{t("audio.addVoiceover")}</strong>
-				<span>
-					{recording ? t(paused ? "audio.pausedHint" : "audio.recordingHint") : t("audio.subtitle")}
-				</span>
-			</span>
-			{recording ? (
-				<>
-					<span className={styles.voiceoverBarLive} aria-live="polite">
+				{recording && (
+					<span className={styles.voiceoverBarLive}>
 						<span className={`${styles.voiceoverBarDot} ${paused ? "" : "animate-pulse"}`} />
-						{t(paused ? "audio.paused" : "audio.recording")} {elapsedSec.toFixed(1)}s
+						<span role="status">{t(paused ? "audio.paused" : "audio.recording")}</span>
+						<span>{elapsedSec.toFixed(1)}s</span>
 					</span>
+				)}
+			</div>
+			{recording ? (
+				<div className={styles.voiceoverBarActions}>
 					<button
 						type="button"
 						onClick={paused ? () => void resumeRecording() : pauseRecording}
@@ -409,29 +491,79 @@ export function AddAudioLayerDialog({
 					>
 						{tc("actions.cancel")}
 					</button>
-				</>
+				</div>
 			) : (
 				<>
-					<button
-						type="button"
-						onClick={() => void startRecording()}
-						className={styles.voiceoverBarBtn}
-					>
-						<Mic size={16} />
-						{t("audio.record")}
-					</button>
-					<button
-						type="button"
-						onClick={() => void importFile()}
-						disabled={busy}
-						className={styles.voiceoverBarBtn}
-					>
-						<Upload size={16} />
-						{t("audio.importFile")}
-					</button>
-					<button type="button" onClick={onClose} className={styles.voiceoverBarBtn}>
-						{tc("actions.close")}
-					</button>
+					<label className={styles.voiceoverMicField}>
+						<span>{te("rec.microphone")}</span>
+						<select
+							className={`${styles.recSelect} ${styles.voiceoverMicSelect}`}
+							value={micId ?? ""}
+							disabled={busy || (micId === null && !micPrefsFailed)}
+							onChange={(event) => {
+								const deviceId = event.target.value;
+								const device = microphone.devices.find((item) => item.deviceId === deviceId);
+								setMicPreference({ id: deviceId, name: device?.label });
+								void window.electronAPI
+									?.setRecordingPrefs?.({
+										micDeviceId: deviceId === "default" ? null : deviceId,
+										micDeviceName: deviceId === "default" ? null : (device?.label ?? null),
+									})
+									.catch(() => toast.error(te("rec.microphoneUnavailable")));
+							}}
+						>
+							{micId === null && (
+								<option value="" disabled>
+									{te(micPrefsFailed ? "rec.microphoneUnavailable" : "rec.loading")}
+								</option>
+							)}
+							<option value="default">{t("audio.defaultMicrophone")}</option>
+							{micId && micId !== "default" && !preferredMic && (
+								<option value={micId} disabled>
+									{te(microphone.isLoading ? "rec.loading" : "rec.microphoneUnavailable")}
+								</option>
+							)}
+							{microphone.devices
+								.filter((device) => device.deviceId && device.deviceId !== "default")
+								.map((device) => (
+									<option key={device.deviceId} value={device.deviceId}>
+										{device.label}
+									</option>
+								))}
+						</select>
+					</label>
+					<div className={styles.voiceoverOption}>
+						<span>{t("audio.mutePreview")}</span>
+						<Toggle
+							checked={mutePreview}
+							disabled={busy}
+							ariaLabel={t("audio.mutePreview")}
+							onChange={setMutePreview}
+						/>
+					</div>
+					<div className={styles.voiceoverBarActions}>
+						<button
+							type="button"
+							onClick={() => void startRecording()}
+							disabled={busy || !micAvailable}
+							className={`${styles.voiceoverBarBtn} ${styles.voiceoverBarBtnPrimary}`}
+						>
+							<Mic size={16} />
+							{t("audio.record")}
+						</button>
+						<button
+							type="button"
+							onClick={() => void importFile()}
+							disabled={busy}
+							className={styles.voiceoverBarBtn}
+						>
+							<Upload size={16} />
+							{t("audio.importFile")}
+						</button>
+						<button type="button" onClick={onClose} className={styles.voiceoverBarBtn}>
+							{tc("actions.close")}
+						</button>
+					</div>
 				</>
 			)}
 		</div>

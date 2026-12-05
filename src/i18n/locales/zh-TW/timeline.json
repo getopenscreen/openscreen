@@ -99,6 +99,8 @@
 		"addedWord": "已加入的字詞：「{{word}}」— 背後沒有聲音"
 	},
 	"audio": {
+		"mutePreview": "錄音時將預覽靜音",
+		"defaultMicrophone": "系統預設麥克風",
 		"addVoiceover": "新增旁白",
 		"addVoiceoverHint": "為影片錄製旁白",
 		"subtitle": "在時間軸上放置旁白或背景音樂圖層",

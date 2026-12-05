@@ -2183,29 +2183,58 @@
 	bottom: 24px;
 	transform: translateX(-50%);
 	z-index: 60;
-	display: flex;
-	align-items: center;
-	gap: 14px;
-	padding: 12px 16px;
+	display: grid;
+	gap: 12px;
+	box-sizing: border-box;
+	width: min(560px, calc(100vw - 32px));
+	padding: 16px;
 	border-radius: 14px;
 	border: 1px solid var(--border);
 	background: var(--surface-1);
 	box-shadow: 0 18px 40px rgb(0 0 0 / 38%);
 }
 
-.voiceoverBarTitle {
+.voiceoverBarHeader {
 	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	margin-right: 4px;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px 12px;
 }
-.voiceoverBarTitle strong {
-	font: 600 13px var(--font-display);
+.voiceoverBarHeader strong {
+	font: 600 15px var(--font-display);
 	color: var(--fg);
+	text-wrap: balance;
 }
-.voiceoverBarTitle span {
-	font-size: 12px;
-	color: var(--muted);
+.voiceoverMicField {
+	display: grid;
+	gap: 6px;
+	color: var(--fg-2);
+	font-size: 13px;
+}
+.voiceoverMicSelect {
+	width: 100%;
+	max-width: none;
+	min-height: 36px;
+}
+.voiceoverOption {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	min-height: 34px;
+	color: var(--fg-2);
+	font-size: 13px;
+}
+.voiceoverOption > button {
+	flex: 0 0 auto;
+}
+.voiceoverBarActions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding-top: 12px;
+	border-top: 1px solid var(--border);
 }
 
 .voiceoverBarBtn {
@@ -2213,6 +2242,8 @@
 	align-items: center;
 	justify-content: center;
 	gap: 7px;
+	min-height: 40px;
+	max-width: 100%;
 	padding: 9px 14px;
 	border-radius: 10px;
 	border: 1px solid var(--border);
@@ -2220,7 +2251,7 @@
 	color: var(--fg-1, var(--fg));
 	font: 600 13px var(--font-display);
 	cursor: pointer;
-	white-space: nowrap;
+	text-wrap: balance;
 }
 .voiceoverBarBtn:hover:not(:disabled) {
 	background: var(--surface-3);
@@ -2228,6 +2259,14 @@
 .voiceoverBarBtn:disabled {
 	opacity: 0.55;
 	cursor: not-allowed;
+}
+.voiceoverBarBtnPrimary {
+	border-color: var(--accent);
+	background: var(--accent);
+	color: var(--accent-on);
+}
+.voiceoverBarBtnPrimary:hover:not(:disabled) {
+	background: var(--brand-lo);
 }
 .voiceoverBarBtnDanger {
 	border-color: var(--danger);

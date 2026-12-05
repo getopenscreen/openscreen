@@ -99,6 +99,8 @@
 		"addedWord": "追加した単語:「{{word}}」— 音声はありません"
 	},
 	"audio": {
+		"mutePreview": "録音中はプレビュー音声をミュート",
+		"defaultMicrophone": "システム既定のマイク",
 		"addVoiceover": "ナレーションを追加",
 		"addVoiceoverHint": "動画にナレーションを録音",
 		"subtitle": "タイムラインにナレーションまたは BGM のレイヤーを配置します",

@@ -99,6 +99,8 @@
 		"addedWord": "Wort hinzugefügt: „{{word}}“ — kein Audio dahinter"
 	},
 	"audio": {
+		"mutePreview": "Vorschau während der Aufnahme stummschalten",
+		"defaultMicrophone": "Standardmikrofon des Systems",
 		"addVoiceover": "Voiceover hinzufügen",
 		"addVoiceoverHint": "Sprich eine Erzählung über dein Video",
 		"subtitle": "Leg eine Voiceover- oder Hintergrundmusik-Spur auf die Timeline",

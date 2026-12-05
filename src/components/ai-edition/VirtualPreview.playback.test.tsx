@@ -377,15 +377,19 @@ describe("VirtualPreview imported audio tracks", () => {
 	function mountWithAudio() {
 		const sources: VideoSource[] = [{ id: "a1", src: "file:///tmp/a1.mp4", label: "a1" }];
 		const audioSources: VideoSource[] = [{ id: "aud", src: "file:///tmp/vo.mp3", label: "vo" }];
-		const { container } = render(
+		const clips = [clip("c1", "a1", 0, 10, 0)];
+		const onTimeChange = vi.fn();
+		const tree = (mutePreviewAudio = false, importTrack = true) => (
 			<VirtualPreview
 				videoSources={sources}
-				audioTracks={[track]}
+				audioTracks={importTrack ? [track] : []}
 				audioSources={audioSources}
-				clips={[clip("c1", "a1", 0, 10, 0)]}
-				onTimeChange={vi.fn()}
-			/>,
+				clips={clips}
+				onTimeChange={onTimeChange}
+				mutePreviewAudio={mutePreviewAudio}
+			/>
 		);
+		const { container, rerender } = render(tree());
 		const videoEl = container.querySelector("video");
 		if (!videoEl) throw new Error("no <video>");
 		const video = driveVideo(videoEl as HTMLVideoElement);
@@ -394,12 +398,49 @@ describe("VirtualPreview imported audio tracks", () => {
 			'[data-testid="preview-audio-track-trk"]',
 		);
 		if (!audioEl) throw new Error("no track <audio>");
-		return { video, audioEl, audio: driveAudioEl(audioEl) };
+		return {
+			video,
+			audioEl,
+			audio: driveAudioEl(audioEl),
+			update: (mute: boolean, importTrack = true) => rerender(tree(mute, importTrack)),
+		};
 	}
 
 	it("mounts one <audio> per track with the asset's URL", () => {
 		const { audioEl } = mountWithAudio();
 		expect(audioEl.getAttribute("src")).toBe("file:///tmp/vo.mp3");
+	});
+
+	it("mutes imported audio before the next frame without changing its level", () => {
+		const { video, audioEl, update } = mountWithAudio();
+		video.play();
+		video.seekTo(3);
+		tick();
+		tick();
+		expect(audioEl.paused).toBe(false);
+
+		audioEl.volume = 0.3;
+		update(true);
+		expect(audioEl.muted).toBe(true);
+		expect(audioEl.paused).toBe(false);
+		expect(audioEl.volume).toBe(0.3);
+
+		update(false);
+		expect(audioEl.muted).toBe(false);
+		expect(audioEl.volume).toBe(0.3);
+	});
+
+	it.each([false, true])("pauses a detached imported element with preview mute=%s", (mute) => {
+		const { video, audioEl, update } = mountWithAudio();
+		video.play();
+		video.seekTo(3);
+		tick();
+		tick();
+		expect(audioEl.paused).toBe(false);
+
+		update(mute, false);
+		expect(audioEl.isConnected).toBe(false);
+		expect(audioEl.paused).toBe(true);
 	});
 
 	it("plays inside the window at the trim-offset source time, pauses outside", () => {
@@ -671,6 +712,21 @@ function mountSynced({
 }
 
 describe("VirtualPreview primary audio keeps to the picture", () => {
+	it("mutes and restores the recording monitor without changing the project's gain", () => {
+		const sources: VideoSource[] = [{ id: "a1", src: "file:///tmp/a1.mp4", label: "a1" }];
+		const clips = [clip("c1", "a1", 0, 10, 0)];
+		const tree = (muted: boolean) => (
+			<VirtualPreview videoSources={sources} clips={clips} mutePreviewAudio={muted} />
+		);
+		const view = render(tree(false));
+		const audio = view.getByTestId("preview-audio-primary") as HTMLAudioElement;
+		expect(audio.volume).toBe(1);
+		view.rerender(tree(true));
+		expect(audio.volume).toBe(0);
+		view.rerender(tree(false));
+		expect(audio.volume).toBe(1);
+	});
+
 	// Every offset here is media time, which is what a lip-sync mismatch is measured in and is
 	// never smaller than the wall-clock one, so a bound on it holds for both.
 	const TOLERANCE_SEC = 0.04;

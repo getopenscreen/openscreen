@@ -99,6 +99,8 @@
 		"addedWord": "手动添加的文字：“{{word}}”，没有对应音频"
 	},
 	"audio": {
+		"mutePreview": "录音时静音预览",
+		"defaultMicrophone": "系统默认麦克风",
 		"addVoiceover": "添加配音",
 		"addVoiceoverHint": "为视频录制旁白",
 		"subtitle": "在时间轴上放置配音或背景音乐图层",

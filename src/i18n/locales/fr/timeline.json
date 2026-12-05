@@ -99,6 +99,8 @@
 		"addedWord": "Mot ajouté : « {{word}} » — aucun son derrière"
 	},
 	"audio": {
+		"mutePreview": "Couper le son de l’aperçu pendant l’enregistrement",
+		"defaultMicrophone": "Microphone par défaut du système",
 		"addVoiceover": "Ajouter une voix off",
 		"addVoiceoverHint": "Enregistrez une narration par-dessus votre vidéo",
 		"subtitle": "Placez une couche de voix off ou de musique de fond sur la timeline",

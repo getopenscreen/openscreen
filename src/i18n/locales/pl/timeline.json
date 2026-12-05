@@ -99,6 +99,8 @@
 		"addedWord": "Dodano słowo: „{{word}}” — nie ma pod nim dźwięku"
 	},
 	"audio": {
+		"mutePreview": "Wycisz podgląd podczas nagrywania",
+		"defaultMicrophone": "Domyślny mikrofon systemu",
 		"addVoiceover": "Dodaj lektora",
 		"addVoiceoverHint": "Nagraj narrację nad wideo",
 		"subtitle": "Umieść na osi czasu warstwę lektora lub muzyki w tle",

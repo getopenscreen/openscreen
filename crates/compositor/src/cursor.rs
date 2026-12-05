@@ -636,7 +636,7 @@ impl CursorTrack {
             if at >= end - 1e-6 {
                 break;
             }
-            let first = unbroken.partition_point(|s| s.0 < at - 1e-6).max(i);
+            let first = unbroken.partition_point(|s| s.0 < at && at - s.0 >= 1e-6).max(i);
             drawn.extend_from_slice(&unbroken[i..first]);
             i = first;
             // The break is a sample of its own, the first of its run: a clip rarely starts on the
@@ -691,6 +691,25 @@ impl CursorTrack {
             }
         }
         CursorTrack { samples: std::sync::Arc::new(drawn), ..camera }
+    }
+
+    /// Compare the inputs to smoothing, excluding the derived view cache.
+    pub(crate) fn same_telemetry(&self, other: &Self) -> bool {
+        self.samples == other.samples
+            && self.clicks == other.clicks
+            && self.click_points == other.click_points
+            && self.visibility == other.visibility
+            && self.types == other.types
+    }
+
+    /// Approximate allocation for the drawn, camera and follow grids of a variant.
+    pub(crate) fn smoothing_grid_bytes(&self, factor: f32, breaks: usize) -> usize {
+        if self.samples.len() < 2 || factor <= 0.0 {
+            return 0;
+        }
+        let duration = self.samples.last().unwrap().0 - self.samples[0].0;
+        let points = (duration * 240.0).ceil() as usize + 2;
+        (3 * points + breaks + 1) * std::mem::size_of::<(f32, f32, f32)>()
     }
 
     /// Whether the two tracks share their samples rather than each holding a copy.
@@ -1394,6 +1413,15 @@ mod break_tests {
         let target = raw.at(at_break).unwrap().0;
         let restarted = raw.smoothed_with_breaks(0.5, &[at_break]).at(at_break).unwrap().0;
         assert!((restarted - target).abs() < 1e-4, "{restarted} vs the pointer at {target}");
+    }
+
+    #[test]
+    fn a_cut_just_outside_grid_tolerance_keeps_samples_sorted() {
+        let raw = CursorTrack::new(vec![(0.0, 0.1, 0.5), (1.0, 0.9, 0.5)], vec![], vec![]);
+        let cut = f32::from_bits(0.5_f32.to_bits() + 17);
+        let track = raw.smoothed_with_breaks(0.5, &[cut]);
+        assert!(track.samples.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert_eq!(track.at(cut), raw.at(cut));
     }
 
     #[test]

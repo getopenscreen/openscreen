@@ -663,6 +663,9 @@ impl CursorTrack {
                 // A phase that hides the cursor restarts both springs there, at rest on the
                 // pointer: they are one from that sample on.
                 if self.visible_at(t) != visible {
+                    if t >= next {
+                        outgoing = sample_at(&[*drawn.last().unwrap(), (t, ux, uy)], next);
+                    }
                     break;
                 }
                 let (tx, ty) = self.at(t).unwrap_or((0.0, 0.0));
@@ -746,7 +749,9 @@ impl CursorTrack {
     /// - Entre 1.5s et 1.8s d'inactivité, il s'estompe linéairement de 1.0 à 0.0 (fade-out 300ms).
     /// - Au-delà de 1.8s, opacité 0.0.
     pub fn opacity_at(&self, t: f32, auto_hide: bool) -> f32 {
-        if !auto_hide || self.samples.is_empty() {
+        // The unbroken spring tracks movement without synthetic cut restarts.
+        let samples = &self.camera_samples;
+        if !auto_hide || samples.is_empty() {
             return 1.0;
         }
 
@@ -759,16 +764,16 @@ impl CursorTrack {
             i => Some(self.clicks[i - 1]),
         };
 
-        let (cx, cy) = match self.at(t) {
+        let (cx, cy) = match sample_at(samples, t) {
             Some(p) => p,
             None => return 1.0,
         };
 
-        let idx = self.samples.partition_point(|s| s.0 <= t);
-        let start_t = self.samples[0].0;
+        let idx = samples.partition_point(|s| s.0 <= t);
+        let start_t = samples[0].0;
 
         let mut arrival_t = if idx > 0 {
-            self.samples[idx - 1].0
+            samples[idx - 1].0
         } else {
             start_t
         };
@@ -776,11 +781,11 @@ impl CursorTrack {
         if idx > 0 {
             let mut i = idx - 1;
             while i > 0 {
-                let prev = self.samples[i - 1];
+                let prev = samples[i - 1];
                 let dx = cx - prev.1;
                 let dy = cy - prev.2;
                 if dx * dx + dy * dy > MOVE_THRESH_SQ {
-                    arrival_t = self.samples[i].0;
+                    arrival_t = samples[i].0;
                     break;
                 }
                 if t - prev.0 > IDLE_TIMEOUT_S + FADE_DURATION_S {
@@ -795,8 +800,8 @@ impl CursorTrack {
         }
 
         if idx > 1 {
-            let s1 = self.samples[idx - 1];
-            let s0 = self.samples[idx - 2];
+            let s1 = samples[idx - 1];
+            let s0 = samples[idx - 2];
             let d_step = (s1.1 - s0.1) * (s1.1 - s0.1) + (s1.2 - s0.2) * (s1.2 - s0.2);
             if d_step > 0.005 * 0.005 && (t - s1.0).abs() < 0.1 {
                 arrival_t = t;
@@ -878,6 +883,44 @@ fn cursor_spring_config(smoothing_factor: f32) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_before_visibility_reset_keeps_the_outgoing_spring() {
+        let raw = CursorTrack::new_with_visibility(
+            vec![
+                (0.0, 0.1, 0.0),
+                (0.45, 0.1, 0.0),
+                (0.49, 0.9, 0.0),
+                (0.502, 0.9, 0.0),
+                (1.0, 0.9, 0.0),
+            ],
+            vec![],
+            vec![],
+            vec![(0.502, false)],
+        );
+        let one = raw.smoothed_with_breaks(0.5, &[0.49]);
+        let two = raw.smoothed_with_breaks(0.5, &[0.49, 0.5018]);
+        let (before, _) = one.at(0.5017).unwrap();
+        let (after, _) = two.at(0.5017).unwrap();
+        assert!((before - after).abs() < 1e-6);
+        assert_eq!(two.at(0.5018), raw.at(0.5018));
+    }
+
+    #[test]
+    fn terminal_restart_does_not_wake_an_idle_cursor() {
+        let samples = vec![(0.0, 0.1, 0.0), (0.1, 0.9, 0.0)];
+        let raw = CursorTrack::new(samples.clone(), vec![], vec![]);
+        let cut = raw.smoothed_with_breaks(0.5, &[3.0]);
+        assert_ne!(cut.at(2.99), cut.at(3.0));
+        assert_eq!(cut.opacity_at(3.0, true), 0.0);
+        let clicked = CursorTrack::new(samples, vec![2.9], vec![]);
+        assert_eq!(
+            clicked
+                .smoothed_with_breaks(0.5, &[3.0])
+                .opacity_at(3.0, true),
+            1.0
+        );
+    }
 
     #[test]
     fn turned_track_mirrors_positions_and_keeps_times() {

@@ -20,7 +20,7 @@ function microphoneDevices(devices: readonly MediaDeviceInfo[]): MicrophoneDevic
 		}));
 }
 
-function resolvePreferredDevice(
+export function resolvePreferredDevice(
 	devices: readonly MicrophoneDevice[],
 	preferredDeviceId?: string,
 	preferredDeviceName?: string,

@@ -105,6 +105,28 @@ function renderDialog(over: Partial<Parameters<typeof AddAudioLayerDialog>[0]> =
 	return { ...view, props };
 }
 
+function stubMicrophones(
+	inputs: Array<{ deviceId: string; label: string }>,
+	preferences: { micDeviceId?: string; micDeviceName?: string } = {},
+) {
+	const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] }));
+	Object.defineProperty(navigator, "mediaDevices", {
+		configurable: true,
+		value: Object.assign(new EventTarget(), {
+			getUserMedia,
+			enumerateDevices: vi.fn(async () =>
+				inputs.map((input) => ({ ...input, kind: "audioinput", groupId: input.deviceId })),
+			),
+		}),
+	});
+	const setRecordingPrefs = vi.fn(async () => undefined);
+	Object.defineProperty(window, "electronAPI", {
+		configurable: true,
+		value: { ...window.electronAPI, getRecordingPrefs: async () => preferences, setRecordingPrefs },
+	});
+	return { getUserMedia, setRecordingPrefs };
+}
+
 describe("AddAudioLayerDialog", () => {
 	it("starts with the preview muted and lets the user keep it audible", async () => {
 		const { props } = renderDialog();
@@ -117,21 +139,9 @@ describe("AddAudioLayerDialog", () => {
 	});
 
 	it("records with the explicitly selected input and remembers the selection", async () => {
-		const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] }));
-		Object.defineProperty(navigator, "mediaDevices", {
-			configurable: true,
-			value: Object.assign(new EventTarget(), {
-				getUserMedia,
-				enumerateDevices: vi.fn(async () => [
-					{ kind: "audioinput", deviceId: "usb", label: "USB microphone", groupId: "usb" },
-				]),
-			}),
-		});
-		const setRecordingPrefs = vi.fn(async () => undefined);
-		Object.defineProperty(window, "electronAPI", {
-			configurable: true,
-			value: { ...window.electronAPI, getRecordingPrefs: async () => ({}), setRecordingPrefs },
-		});
+		const { getUserMedia, setRecordingPrefs } = stubMicrophones([
+			{ deviceId: "usb", label: "USB microphone" },
+		]);
 		renderDialog();
 		await screen.findByText("USB microphone");
 		fireEvent.change(screen.getByRole("combobox"), { target: { value: "usb" } });
@@ -145,6 +155,52 @@ describe("AddAudioLayerDialog", () => {
 				audio: { echoCancellation: true, noiseSuppression: true, deviceId: { exact: "usb" } },
 			}),
 		);
+	});
+
+	it.each([
+		{ savedId: "old-id", selectedId: "usb", constraint: { exact: "usb" } },
+		{ savedId: "builtin", selectedId: "builtin", constraint: { exact: "builtin" } },
+		{ savedId: "default", selectedId: "default", constraint: undefined },
+	])("resolves saved input $savedId to $selectedId", async ({
+		savedId,
+		selectedId,
+		constraint,
+	}) => {
+		const { getUserMedia } = stubMicrophones(
+			[
+				{ deviceId: "builtin", label: "Built-in microphone" },
+				{ deviceId: "usb", label: "USB microphone" },
+			],
+			{ micDeviceId: savedId, micDeviceName: "USB microphone" },
+		);
+		renderDialog();
+		await screen.findByText("USB microphone");
+		await vi.waitFor(() => expect(screen.getByRole("combobox")).toHaveValue(selectedId));
+		fireEvent.click(screen.getByText("audio.record"));
+		await vi.waitFor(() =>
+			expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({
+				audio: {
+					echoCancellation: true,
+					noiseSuppression: true,
+					...(constraint ? { deviceId: constraint } : {}),
+				},
+			}),
+		);
+	});
+
+	it("requires a selection when a stale microphone name matches multiple inputs", async () => {
+		const { getUserMedia } = stubMicrophones(
+			[
+				{ deviceId: "usb-a", label: "USB microphone" },
+				{ deviceId: "usb-b", label: "USB microphone" },
+			],
+			{ micDeviceId: "old-id", micDeviceName: "USB microphone" },
+		);
+		renderDialog();
+		expect(await screen.findAllByText("USB microphone")).toHaveLength(2);
+		await vi.waitFor(() => expect(screen.getByRole("combobox")).toHaveValue("old-id"));
+		expect(screen.getByText("audio.record")).toBeDisabled();
+		expect(getUserMedia).not.toHaveBeenCalled();
 	});
 
 	it("tells the shell when a take starts, so it can capture the playhead", async () => {

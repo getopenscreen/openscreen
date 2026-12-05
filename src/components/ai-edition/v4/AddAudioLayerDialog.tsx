@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { toFileUrl } from "@/components/video-editor/projectPersistence";
 import { useScopedT } from "@/contexts/I18nContext";
-import { useMicrophoneDevices } from "@/hooks/useMicrophoneDevices";
+import { resolvePreferredDevice, useMicrophoneDevices } from "@/hooks/useMicrophoneDevices";
 import type { AxcutAsset } from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { probeAudioDuration } from "@/lib/ai-edition/timeline/duration";
@@ -66,12 +66,19 @@ export function AddAudioLayerDialog({
 	const t = useScopedT("timeline");
 	const tc = useScopedT("common");
 	const te = useScopedT("editor");
-	const [micId, setMicId] = useState<string | null>(null);
+	const [micPreference, setMicPreference] = useState<{ id: string; name?: string } | null>(null);
 	const [micPrefsFailed, setMicPrefsFailed] = useState(false);
 	const [mutePreview, setMutePreview] = useState(true);
-	const microphone = useMicrophoneDevices(
-		open && Boolean(navigator.mediaDevices?.enumerateDevices),
-	);
+	const canListMicrophones = Boolean(navigator.mediaDevices?.enumerateDevices);
+	const microphone = useMicrophoneDevices(open && canListMicrophones);
+	const preferredMic =
+		micPreference && micPreference.id !== "default"
+			? resolvePreferredDevice(microphone.devices, micPreference.id, micPreference.name)
+			: undefined;
+	const micId = preferredMic?.deviceId ?? micPreference?.id ?? null;
+	const micAvailable =
+		micId === "default" ||
+		(micId !== null && (!canListMicrophones || (microphone.isReady && preferredMic !== undefined)));
 	const [busy, setBusy] = useState(false);
 	const [resuming, setResuming] = useState(false);
 	const [recording, setRecording] = useState(false);
@@ -95,14 +102,19 @@ export function AddAudioLayerDialog({
 		if (!open) return;
 		setMicPrefsFailed(false);
 		if (typeof window.electronAPI?.getRecordingPrefs !== "function") {
-			setMicId("default");
+			setMicPreference({ id: "default" });
 			return;
 		}
-		setMicId(null);
+		setMicPreference(null);
 		let active = true;
 		void window.electronAPI.getRecordingPrefs().then(
 			(prefs) => {
-				if (active) setMicId(prefs?.micDeviceId || "default");
+				if (active) {
+					setMicPreference({
+						id: prefs?.micDeviceId || "default",
+						name: prefs?.micDeviceName ?? undefined,
+					});
+				}
 			},
 			() => {
 				if (active) setMicPrefsFailed(true);
@@ -257,7 +269,7 @@ export function AddAudioLayerDialog({
 
 	/** Acquire the microphone and create one recorder for the entire pauseable take. */
 	const startRecording = useCallback(async () => {
-		if (micId === null || captureAttemptRef.current) return;
+		if (!micAvailable || micId === null || captureAttemptRef.current) return;
 		const saveRecordedVoiceover = window.electronAPI?.saveRecordedVoiceover;
 		if (
 			typeof navigator === "undefined" ||
@@ -378,6 +390,7 @@ export function AddAudioLayerDialog({
 		elapsed,
 		freezeClock,
 		finishWithPath,
+		micAvailable,
 		micId,
 		mutePreview,
 		onRecordingStart,
@@ -490,7 +503,7 @@ export function AddAudioLayerDialog({
 							onChange={(event) => {
 								const deviceId = event.target.value;
 								const device = microphone.devices.find((item) => item.deviceId === deviceId);
-								setMicId(deviceId);
+								setMicPreference({ id: deviceId, name: device?.label });
 								void window.electronAPI
 									?.setRecordingPrefs?.({
 										micDeviceId: deviceId === "default" ? null : deviceId,
@@ -505,11 +518,11 @@ export function AddAudioLayerDialog({
 								</option>
 							)}
 							<option value="default">{t("audio.defaultMicrophone")}</option>
-							{micId &&
-								micId !== "default" &&
-								!microphone.devices.some((device) => device.deviceId === micId) && (
-									<option value={micId}>{te("rec.microphoneUnavailable")}</option>
-								)}
+							{micId && micId !== "default" && !preferredMic && (
+								<option value={micId} disabled>
+									{te(microphone.isLoading ? "rec.loading" : "rec.microphoneUnavailable")}
+								</option>
+							)}
 							{microphone.devices
 								.filter((device) => device.deviceId && device.deviceId !== "default")
 								.map((device) => (
@@ -532,7 +545,7 @@ export function AddAudioLayerDialog({
 						<button
 							type="button"
 							onClick={() => void startRecording()}
-							disabled={busy || micId === null}
+							disabled={busy || !micAvailable}
 							className={`${styles.voiceoverBarBtn} ${styles.voiceoverBarBtnPrimary}`}
 						>
 							<Mic size={16} />

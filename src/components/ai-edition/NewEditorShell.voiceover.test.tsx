@@ -253,8 +253,13 @@ describe("NewEditorShell voiceover placement", () => {
 
 		expect(mocks.nativePlaybackSync.mock.lastCall?.[2]).toHaveLength(2);
 		fireEvent.click(screen.getByRole("button", { name: "open-voiceover" }));
+		let muteAtPlaybackStart: string | null = null;
+		mocks.previewPlay.mockImplementationOnce(async () => {
+			muteAtPlaybackStart = screen.getByTestId("preview-recording-mode").getAttribute("data-muted");
+		});
 		fireEvent.click(screen.getByRole("button", { name: "start-recording" }));
 
+		expect(muteAtPlaybackStart).toBe("true");
 		expect(screen.getByTestId("preview-recording-mode")).toHaveAttribute("data-unedited", "true");
 		expect(screen.getByTestId("preview-recording-mode")).toHaveAttribute("data-muted", "true");
 		expect(mocks.previewPlay).toHaveBeenCalledOnce();

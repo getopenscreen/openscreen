@@ -455,6 +455,33 @@ function findNextClipByTimelineOrder(
 		.sort((a, b) => a.timelineStartSec - b.timelineStartSec)[0];
 }
 
+function ImportedPreviewAudio({
+	trackId,
+	src,
+	muted,
+	onElement,
+}: {
+	trackId: string;
+	src: string;
+	muted: boolean;
+	onElement: (trackId: string, element: HTMLAudioElement | null) => void;
+}) {
+	const ref = useCallback(
+		(element: HTMLAudioElement | null) => onElement(trackId, element),
+		[onElement, trackId],
+	);
+	return (
+		<audio
+			ref={ref}
+			src={src}
+			muted={muted}
+			preload="metadata"
+			aria-hidden="true"
+			data-testid={`preview-audio-track-${trackId}`}
+		/>
+	);
+}
+
 interface VirtualPreviewProps {
 	videoSources: VideoSource[];
 	/** Imported audio tracks to mix over the video (issue #350), and the file URLs
@@ -1004,8 +1031,15 @@ export function VirtualPreview({
 	});
 	const audioTrackElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
 	const registerAudioTrackEl = useCallback((trackId: string, element: HTMLAudioElement | null) => {
-		if (element) audioTrackElsRef.current.set(trackId, element);
-		else audioTrackElsRef.current.delete(trackId);
+		const elements = audioTrackElsRef.current;
+		if (element) {
+			elements.set(trackId, element);
+			return;
+		}
+		// Removing a playing media element from the DOM does not stop its audio.
+		const detached = elements.get(trackId);
+		if (detached && !detached.paused) detached.pause();
+		elements.delete(trackId);
 	}, []);
 	// Same reasoning as `clipsRef` above, for the one thing the rAF calls rather than reads:
 	// `seekToVirtualTime` is a `useCallback` whose deps include `clips`, so it takes a new
@@ -2015,13 +2049,12 @@ export function VirtualPreview({
 							const src = audioSources.find((s) => s.id === track.assetId)?.src;
 							if (!src) return null;
 							return (
-								<audio
+								<ImportedPreviewAudio
 									key={`audio-track:${track.id}`}
-									ref={(element) => registerAudioTrackEl(track.id, element)}
+									trackId={track.id}
 									src={src}
-									preload="metadata"
-									aria-hidden="true"
-									data-testid={`preview-audio-track-${track.id}`}
+									muted={mutePreviewAudio}
+									onElement={registerAudioTrackEl}
 								/>
 							);
 						})}

@@ -36,6 +36,21 @@ function applyTheme(theme: Theme) {
 	);
 }
 
+export function useSavedTheme() {
+	useEffect(() => {
+		const syncTheme = () => applyTheme(readStoredTheme());
+		const onStorage = (event: StorageEvent) => {
+			if (event.key === STORAGE_KEY || event.key === null) {
+				syncTheme();
+			}
+		};
+
+		syncTheme();
+		window.addEventListener("storage", onStorage);
+		return () => window.removeEventListener("storage", onStorage);
+	}, []);
+}
+
 export function useTheme(): { theme: Theme; toggle: () => void; setTheme: (t: Theme) => void } {
 	const [theme, setThemeState] = useState<Theme>(() => readStoredTheme());
 

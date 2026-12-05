@@ -116,7 +116,7 @@ pub fn remux_to_seekable_matroska(input: &str, output: &str) -> Result<RemuxStat
     let cin = CString::new(input).context("input path cannot be converted to a CString")?;
     let cout = CString::new(output).context("output path cannot be converted to a CString")?;
     // Nom du muxer, PAS une extension : c'est l'équivalent de `-f matroska`.
-    let cfmt = CString::new("matroska").expect("littéral sans NUL");
+    let cfmt = CString::new("matroska").expect("literal contains no NUL");
 
     let mut guard = RemuxGuard {
         ictx: ptr::null_mut(),

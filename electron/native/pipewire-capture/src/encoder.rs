@@ -158,6 +158,25 @@ pub fn prepare_environment() {
     add_flag("RADV_EXPERIMENTAL", "video_encode");
 }
 
+/// DRM render nodes to try for VA-API, in order: `OPENSCREEN_LINUX_RENDER_NODE`
+/// when set, then every `/dev/dri/renderD128..=135` that exists. The dmabuf
+/// importer and the encoder both walk this list, so they pick the same node.
+pub(crate) fn render_node_candidates() -> Vec<String> {
+    let mut nodes = Vec::new();
+    if let Ok(explicit) = std::env::var("OPENSCREEN_LINUX_RENDER_NODE") {
+        if !explicit.is_empty() {
+            nodes.push(explicit);
+        }
+    }
+    for idx in 128..=135 {
+        let path = format!("/dev/dri/renderD{idx}");
+        if Path::new(&path).exists() && !nodes.contains(&path) {
+            nodes.push(path);
+        }
+    }
+    nodes
+}
+
 /// True when libva is new enough that libavutil's VA-API code will not abort.
 ///
 /// See the module header. This deliberately checks the SYMBOL rather than a
@@ -460,13 +479,33 @@ impl VideoEncoder {
                 failures.push(format!("{}: {reason}", backend.as_str()));
                 continue;
             }
-            match Self::open_backend(backend, &params, None) {
-                Ok(encoder) => return Ok(encoder),
-                Err(error) => {
-                    on_attempt(backend, &error);
-                    failures.push(format!("{}: {error}", backend.as_str()));
+            // VA-API walks the render nodes in the dmabuf importer's order, so
+            // both settle on the same GPU. A node is kept only once its codec
+            // opens; other backends use their own default device.
+            let mut nodes: Vec<Option<CString>> = Vec::new();
+            if backend == Backend::Vaapi {
+                nodes.extend(
+                    render_node_candidates()
+                        .into_iter()
+                        .filter_map(|node| CString::new(node).ok().map(Some)),
+                );
+            }
+            if nodes.is_empty() {
+                nodes.push(None);
+            }
+            let mut errors = Vec::new();
+            for node in &nodes {
+                match Self::open_backend(backend, &params, None, node.as_deref()) {
+                    Ok(encoder) => return Ok(encoder),
+                    Err(error) => errors.push(match node {
+                        Some(node) => format!("{}: {error}", node.to_string_lossy()),
+                        None => error,
+                    }),
                 }
             }
+            let error = errors.join("; ");
+            on_attempt(backend, &error);
+            failures.push(format!("{}: {error}", backend.as_str()));
         }
 
         Err(format!(
@@ -495,7 +534,7 @@ impl VideoEncoder {
         device: *mut ff::AVBufferRef,
         frames_ctx: *mut ff::AVBufferRef,
     ) -> Result<Self, String> {
-        let mut encoder = Self::open_backend(Backend::Vaapi, &params, Some((device, frames_ctx)))?;
+        let mut encoder = Self::open_backend(Backend::Vaapi, &params, Some((device, frames_ctx)), None)?;
         encoder.upload_is_safe = vaapi_is_safe_to_probe();
         Ok(encoder)
     }
@@ -504,6 +543,7 @@ impl VideoEncoder {
         backend: Backend,
         params: &VideoParams,
         external: Option<(*mut ff::AVBufferRef, *mut ff::AVBufferRef)>,
+        node: Option<&CStr>,
     ) -> Result<Self, String> {
         // SAFETY: this whole function is a single ffmpeg setup sequence. Every
         // allocation is stored in `encoder` as soon as it succeeds, so the Drop
@@ -583,7 +623,7 @@ impl VideoEncoder {
             (*codec_ctx).flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
 
             if let Some(device_type) = backend.hw_device_type() {
-                encoder.attach_hardware(device_type, params, external)?;
+                encoder.attach_hardware(device_type, params, external, node)?;
             }
 
             let opened = ff::avcodec_open2(codec_ctx, codec, ptr::null_mut());
@@ -614,6 +654,7 @@ impl VideoEncoder {
         device_type: ff::AVHWDeviceType,
         params: &VideoParams,
         external: Option<(*mut ff::AVBufferRef, *mut ff::AVBufferRef)>,
+        node: Option<&CStr>,
     ) -> Result<(), String> {
         // The dmabuf importer already built a VAAPI device and an NV12 pool; the
         // encoder must consume from THAT pool, so take references to it instead of
@@ -643,10 +684,13 @@ impl VideoEncoder {
             return Ok(());
         }
 
+        // `node` is the render node `open` is trying for VA-API; null lets the
+        // other backends pick their own default device. A failure here leaves
+        // what was reached on `self`, which Drop frees.
         let created = ff::av_hwdevice_ctx_create(
             &mut self.hw_device,
             device_type,
-            ptr::null(),
+            node.map_or(ptr::null(), CStr::as_ptr),
             ptr::null_mut(),
             0,
         );

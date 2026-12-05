@@ -173,6 +173,11 @@ pub struct Selection {
 /// At 1920×1080/60 it comes to about 12 Mbit/s.
 const BITS_PER_PIXEL: f64 = 0.1;
 
+/// Starts a [`Capture::start`] error from the DMA-BUF importer or its encoder,
+/// the only failures a shared-memory stream can get past. Output and audio
+/// errors do not carry it.
+pub const DMABUF_SETUP_FAILED: &str = "DMA-BUF setup failed: ";
+
 /// Picks a video bitrate from the size the compositor actually negotiated.
 ///
 /// THE CALLER CANNOT DO THIS. On Wayland the app does not know the capture
@@ -306,23 +311,26 @@ impl Capture {
                 // to the one upload left, in `VideoEncoder::stage`. On a libva without
                 // the symbol this branch is also the ONLY route to hardware H.264, so
                 // anything that disables it there downgrades to software (issue #534).
-                let importer = crate::dmabuf_import::DmabufImporter::new(
+                // The encoder opens inside the node scan, so a node it fails on
+                // falls through to the next one instead of ending the scan.
+                let (importer, encoder) = crate::dmabuf_import::DmabufImporter::new(
                     desc.width,
                     desc.height,
                     width,
                     height,
                     desc.drm_fourcc,
-                )?;
-                // SAFETY: the importer's device and NV12 frames context are live
-                // for as long as the returned encoder, which the Capture owns
-                // alongside it below.
-                let encoder = unsafe {
-                    VideoEncoder::open_importing(
-                        VideoParams { width, height, fps, bitrate },
-                        importer.device(),
-                        importer.output_frames_ctx(),
-                    )?
-                };
+                    // SAFETY: the importer's device and NV12 frames context are live
+                    // for as long as the returned encoder, which the Capture owns
+                    // alongside it below.
+                    |importer| unsafe {
+                        VideoEncoder::open_importing(
+                            VideoParams { width, height, fps, bitrate },
+                            importer.device(),
+                            importer.output_frames_ctx(),
+                        )
+                    },
+                )
+                .map_err(|e| format!("{DMABUF_SETUP_FAILED}{e}"))?;
                 (encoder, Some(importer))
             }
             None => {

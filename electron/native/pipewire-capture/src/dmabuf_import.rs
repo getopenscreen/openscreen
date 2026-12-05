@@ -73,7 +73,22 @@ fn sw_format_for_fourcc(drm_fourcc: u32) -> Option<ff::AVPixelFormat> {
 /// When this is true the stream prefers dmabuf; when false it stays on shm.
 pub fn available() -> bool {
     const XRGB8888: u32 = 0x34325258;
-    DmabufImporter::new(1920, 1080, 1920, 1080, XRGB8888).is_ok()
+    DmabufImporter::new(1920, 1080, 1920, 1080, XRGB8888, |_| Ok(())).is_ok()
+}
+
+/// Returns the first node `open` succeeds on, or the last node's error.
+fn first_working_node<T>(
+    candidates: Vec<String>,
+    mut open: impl FnMut(String) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut last_err = String::from("no DRM/VAAPI render node available");
+    for node in candidates {
+        match open(node) {
+            Ok(found) => return Ok(found),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
 }
 
 pub struct DmabufImporter {
@@ -105,33 +120,30 @@ impl DmabufImporter {
     /// incoming dmabuf size (the whole stream); `out` is the recorded size — equal
     /// to `src` for a monitor, or the window's crop rectangle for a window (the
     /// graph then crops the source region down to it, on the GPU).
-    pub fn new(
+    ///
+    /// Probes `/dev/dri/renderD128` first (unchanged default for working single-GPU
+    /// systems) and falls back across `/dev/dri/renderD129..renderD135` if DRM or
+    /// VAAPI setup fails. Because dmabuf mapping itself (`av_hwframe_map`) can only
+    /// be validated when frames arrive in [`Self::import`], hybrid-GPU hosts where
+    /// the default node opens VAAPI but drops imported compositor frames can set
+    /// `OPENSCREEN_LINUX_RENDER_NODE` as an optional workaround to select the
+    /// compositor's render node directly.
+    ///
+    /// `accept` runs on each node whose import graph builds (the capture opens
+    /// its encoder there); a node is kept only when it succeeds too.
+    pub fn new<T>(
         src_width: i32,
         src_height: i32,
         out_width: i32,
         out_height: i32,
         drm_fourcc: u32,
-    ) -> Result<Self, String> {
+        mut accept: impl FnMut(&Self) -> Result<T, String>,
+    ) -> Result<(Self, T), String> {
         let sw_format =
             sw_format_for_fourcc(drm_fourcc).ok_or_else(|| format!("unsupported dmabuf fourcc {drm_fourcc:#x}"))?;
 
         // SAFETY: every pointer is checked before use and freed in Drop.
         unsafe {
-            let mut me = DmabufImporter {
-                src_width,
-                src_height,
-                out_width,
-                out_height,
-                sw_format,
-                va_device: ptr::null_mut(),
-                drm_device: ptr::null_mut(),
-                drm_frames: ptr::null_mut(),
-                va_map_frames: ptr::null_mut(),
-                graph: ptr::null_mut(),
-                buffersrc_ctx: ptr::null_mut(),
-                buffersink_ctx: ptr::null_mut(),
-            };
-
             // Order matters: create the DRM device on the render node FIRST, then
             // derive VAAPI from it. The reverse (DRM derived from VAAPI) returns
             // ENOSYS on radeonsi — VAAPI knows how to open on a DRM fd, but not the
@@ -140,40 +152,64 @@ impl DmabufImporter {
             // /dev/dri/renderD128 is the default, but on hybrid graphics the
             // compositor may render on a different node — mapping a dmabuf from the
             // wrong GPU then fails on every frame, with `available()` still passing.
-            // Honour an override so such a machine can point at the right node
-            // without a rebuild; the single-GPU default is unchanged.
-            let node_path = std::env::var("OPENSCREEN_LINUX_RENDER_NODE")
-                .unwrap_or_else(|_| "/dev/dri/renderD128".to_owned());
-            let node = std::ffi::CString::new(node_path)
-                .map_err(|_| "OPENSCREEN_LINUX_RENDER_NODE has an interior NUL byte".to_owned())?;
-            let created = ff::av_hwdevice_ctx_create(
-                &mut me.drm_device,
-                ff::AV_HWDEVICE_TYPE_DRM,
-                node.as_ptr(),
-                ptr::null_mut(),
-                0,
-            );
-            if created < 0 {
-                return Err(format!("av_hwdevice_ctx_create(DRM): {}", ff::err_to_string(created)));
+            // Honour `OPENSCREEN_LINUX_RENDER_NODE` as an optional workaround when
+            // frames are dropped on the default node; single-GPU systems with a
+            // working `renderD128` do not need to set it.
+            let mut candidates = crate::encoder::render_node_candidates();
+            if candidates.is_empty() {
+                candidates.push("/dev/dri/renderD128".to_owned());
             }
 
-            let derived = ff::av_hwdevice_ctx_create_derived(
-                &mut me.va_device,
-                ff::AV_HWDEVICE_TYPE_VAAPI,
-                me.drm_device,
-                0,
-            );
-            if derived < 0 {
-                return Err(format!(
-                    "av_hwdevice_ctx_create_derived(VAAPI): {}",
-                    ff::err_to_string(derived)
-                ));
-            }
+            first_working_node(candidates, |node_path| {
+                let node = std::ffi::CString::new(node_path)
+                    .map_err(|_| "OPENSCREEN_LINUX_RENDER_NODE has an interior NUL byte".to_owned())?;
+                let mut me = DmabufImporter {
+                    src_width,
+                    src_height,
+                    out_width,
+                    out_height,
+                    sw_format,
+                    va_device: ptr::null_mut(),
+                    drm_device: ptr::null_mut(),
+                    drm_frames: ptr::null_mut(),
+                    va_map_frames: ptr::null_mut(),
+                    graph: ptr::null_mut(),
+                    buffersrc_ctx: ptr::null_mut(),
+                    buffersink_ctx: ptr::null_mut(),
+                };
 
-            me.drm_frames = me.alloc_frames(me.drm_device, ff::AV_PIX_FMT_DRM_PRIME)?;
-            me.va_map_frames = me.alloc_frames(me.va_device, ff::AV_PIX_FMT_VAAPI)?;
-            me.build_graph()?;
-            Ok(me)
+                let created = ff::av_hwdevice_ctx_create(
+                    &mut me.drm_device,
+                    ff::AV_HWDEVICE_TYPE_DRM,
+                    node.as_ptr(),
+                    ptr::null_mut(),
+                    0,
+                );
+                if created < 0 {
+                    return Err(format!("av_hwdevice_ctx_create(DRM): {}", ff::err_to_string(created)));
+                }
+
+                let derived = ff::av_hwdevice_ctx_create_derived(
+                    &mut me.va_device,
+                    ff::AV_HWDEVICE_TYPE_VAAPI,
+                    me.drm_device,
+                    0,
+                );
+                if derived < 0 {
+                    return Err(format!(
+                        "av_hwdevice_ctx_create_derived(VAAPI): {}",
+                        ff::err_to_string(derived)
+                    ));
+                }
+
+                me.drm_frames = me.alloc_frames(me.drm_device, ff::AV_PIX_FMT_DRM_PRIME)?;
+                me.va_map_frames = me.alloc_frames(me.va_device, ff::AV_PIX_FMT_VAAPI)?;
+                me.build_graph()?;
+                // The encoder opens on this node's device: when it cannot, the
+                // next node may still both import and encode (hybrid GPUs).
+                let accepted = accept(&me)?;
+                Ok((me, accepted))
+            })
         }
     }
 
@@ -489,5 +525,19 @@ mod tests {
         // "NV12" is a real fourcc, just not one of our packed RGB layouts.
         assert_eq!(sw_format_for_fourcc(0x3231_564e), None);
         assert_eq!(sw_format_for_fourcc(0), None);
+    }
+
+    // CodeRabbit on #1543: an encoder that fails on the first node's device must
+    // not end the scan; the next node that also opens the encoder is kept.
+    #[test]
+    fn keeps_scanning_past_a_node_whose_encoder_fails() {
+        let nodes = vec!["/dev/dri/renderD128".to_owned(), "/dev/dri/renderD129".to_owned()];
+        let found = first_working_node(nodes.clone(), |node| {
+            if node.ends_with("128") { Err("encoder: no H.264".to_owned()) } else { Ok(node) }
+        });
+        assert_eq!(found.as_deref(), Ok("/dev/dri/renderD129"));
+        let failed = first_working_node(nodes, |node| Err::<(), _>(format!("{node} failed")));
+        assert_eq!(failed, Err("/dev/dri/renderD129 failed".to_owned()));
+        assert!(first_working_node(Vec::new(), |_| Ok(())).is_err());
     }
 }

@@ -30,7 +30,7 @@
 //! décodeurs, symétrique.
 
 use crate::audio::{
-    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
+    assemble_owned_pcm, build_audio_concat_plan, mix_click_hits,
     mix_external_tracks,
     AacEncoder, PlanarPcm,
 };
@@ -1338,7 +1338,7 @@ fn run_multi_inner(
     }
     // Un PCM par clip, assemblé après la marche vidéo : c'est elle qui dit combien de
     // frames chaque clip a réellement produit, donc combien d'audio lui revient.
-    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> = ClipAudioJobs::new(clips.len());
+    let mut audio_jobs: ClipAudioJobs<Result<Option<PlanarPcm>>> = ClipAudioJobs::new(clips.len());
     let mut clip_frame_counts: Vec<u64> = vec![0; clips.len()];
 
     let opkt = unsafe { crate::ffi::av_packet_alloc() };
@@ -1432,20 +1432,19 @@ fn run_multi_inner(
         let clip_pcm: Vec<Option<PlanarPcm>> = audio_jobs
             .into_results()
             .into_iter()
-            .map(|slot| slot.flatten())
-            .collect();
+            .map(|slot| slot.transpose().map(Option::flatten))
+            .collect::<Result<_>>()?;
 
         let declared_audio: Vec<bool> = clips.iter().map(|clip| clip.has_audio).collect();
         let plan = build_audio_concat_plan(&clip_frame_counts, &declared_audio, out_fps as f64);
-        audio_encoder.encode(
-            &finish_audio(
-                mix_click_hits(
-                    mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan), &audio_tracks),
-                    &click_sound,
-                ),
-                audio_settings,
+        audio_encoder.encode_mixed(
+            mix_click_hits(
+                mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan)?, &audio_tracks)?,
+                &click_sound,
             ),
+            audio_settings,
             octx,
+            control,
         )?;
 
         crate::ffi::averr(

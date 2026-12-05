@@ -3,7 +3,7 @@
 //! tout le run, deux lectures seulement. Rien dans la boucle ne peut fausser le fps.
 
 use crate::audio::{
-    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
+    assemble_owned_pcm, build_audio_concat_plan, mix_click_hits,
     mix_external_tracks,
     AacEncoder, PlanarPcm,
 };
@@ -1839,7 +1839,7 @@ unsafe fn run_multi_inner(
     let opkt = av_packet_alloc();
     let _opkt = PacketGuard(opkt);
     let mut clip_frame_counts = vec![0u64; clips.len()];
-    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> = ClipAudioJobs::new(clips.len());
+    let mut audio_jobs: ClipAudioJobs<Result<Option<PlanarPcm>>> = ClipAudioJobs::new(clips.len());
     let t0 = Instant::now();
 
     let frames = walk_composited_timeline(
@@ -1916,8 +1916,8 @@ unsafe fn run_multi_inner(
     let clip_pcm: Vec<Option<PlanarPcm>> = audio_jobs
         .into_results()
         .into_iter()
-        .map(|slot| slot.flatten())
-        .collect();
+        .map(|slot| slot.transpose().map(Option::flatten))
+        .collect::<Result<_>>()?;
 
     let declared_audio: Vec<bool> = clips.iter().map(|clip| clip.has_audio).collect();
     let audio_plan = build_audio_concat_plan(
@@ -1925,14 +1925,15 @@ unsafe fn run_multi_inner(
         &declared_audio,
         out_fps as f64,
     );
-    let assembled_audio = finish_audio(
+    audio_encoder.encode_mixed(
         mix_click_hits(
-            mix_external_tracks(assemble_owned_pcm(clip_pcm, &audio_plan), &audio_tracks),
+            mix_external_tracks(assemble_owned_pcm(clip_pcm, &audio_plan)?, &audio_tracks)?,
             &click_sound,
         ),
         audio_settings,
-    );
-    audio_encoder.encode(&assembled_audio, octx)?;
+        octx,
+        control,
+    )?;
 
     averr(av_write_trailer(octx), "write_trailer")?;
     let wall_s = t0.elapsed().as_secs_f64();

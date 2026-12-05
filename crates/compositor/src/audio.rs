@@ -8,7 +8,11 @@ use crate::regions::SpeedSegment;
 use crate::scene::{
     SceneAudio, SceneAudioTrack, SceneAudioTrackKind, SceneClickHit, SceneClickSound,
 };
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+use crate::export_control::ExportControl;
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::collections::{HashMap, VecDeque};
 use std::f32::consts::PI;
 use std::ffi::CString;
@@ -171,24 +175,34 @@ impl PeakBlocks {
     }
 
     fn fill(&mut self, pcm: &[Vec<f32>], start: usize) {
-        self.start = start;
         let end = (start + PEAK_BLOCK).min(pcm[0].len());
         let count = end - start;
         let left = start.saturating_sub(TRUE_PEAK_HALF_TAPS);
         let right = (end + TRUE_PEAK_HALF_TAPS).min(pcm[0].len());
-        let padding = TRUE_PEAK_HALF_TAPS - (start - left);
+        self.fill_window(pcm.iter().map(|channel| &channel[left..right]), start, start - left, count);
+    }
+
+    fn fill_window<'a>(
+        &mut self,
+        channels: impl IntoIterator<Item = &'a [f32]>,
+        start: usize,
+        history: usize,
+        count: usize,
+    ) {
+        self.start = start;
+        let padding = TRUE_PEAK_HALF_TAPS - history;
         self.envelope.resize(count, 0.0);
         self.envelope.fill(0.0);
         self.padded.resize(count + 2 * TRUE_PEAK_HALF_TAPS, 0.0);
-        for channel in pcm {
+        for channel in channels {
             self.padded[..padding].fill(0.0);
-            self.padded[padding..padding + right - left].copy_from_slice(&channel[left..right]);
-            self.padded[padding + right - left..].fill(0.0);
+            self.padded[padding..padding + channel.len()].copy_from_slice(channel);
+            self.padded[padding + channel.len()..].fill(0.0);
             let mut before = if start == 0 { 0.0 } else { self.interpolated_peak(0) };
             for index in 0..count {
                 let after = self.interpolated_peak(index + 1);
                 self.envelope[index] = self.envelope[index]
-                    .max(channel[start + index].abs()).max(before).max(after);
+                    .max(channel[history + index].abs()).max(before).max(after);
                 before = after;
             }
         }
@@ -244,6 +258,19 @@ fn limiter_gains<T>(
     mut peak: impl FnMut(&T, usize) -> f32,
     mut apply: impl FnMut(&mut T, usize, f32),
 ) {
+    try_limiter_gains(state, len, makeup,
+        |state, sample| Ok(peak(state, sample)),
+        |state, sample, gain| { apply(state, sample, gain); Ok(()) },
+    ).expect("in-memory limiter callbacks are infallible");
+}
+
+fn try_limiter_gains<T>(
+    state: &mut T,
+    len: usize,
+    makeup: f32,
+    mut peak: impl FnMut(&T, usize) -> Result<f32>,
+    mut apply: impl FnMut(&mut T, usize, f32) -> Result<()>,
+) -> Result<()> {
     let window = LIMITER_LOOKAHEAD as isize;
     let release = 1.0 - (-1.0 / (LIMITER_RELEASE_SEC * AUDIO_OUTPUT_SAMPLE_RATE as f32)).exp();
     // Rising minimum of the needed gain over the look-ahead window, as (index, gain).
@@ -257,7 +284,7 @@ fn limiter_gains<T>(
     for index in (1 - window)..len as isize {
         let horizon = ((index + window) as usize).min(len);
         while next < horizon {
-            let needed = gain_to_ceiling(makeup * peak(state, next));
+            let needed = gain_to_ceiling(makeup * peak(state, next)?);
             needed_gains[next % LIMITER_LOOKAHEAD] = needed;
             while held.back().is_some_and(|&(_, g)| g >= needed) {
                 held.pop_back();
@@ -281,8 +308,9 @@ fn limiter_gains<T>(
         gain = ((ring_sum / LIMITER_LOOKAHEAD as f64) as f32)
             .min(gain + (1.0 - gain) * release)
             .min(needed_gains[sample % LIMITER_LOOKAHEAD]);
-        apply(state, sample, makeup * gain);
+        apply(state, sample, makeup * gain)?;
     }
+    Ok(())
 }
 
 /// Integrated loudness of `pcm` once `limiter_gains(envelope, makeup)` has run on it, without
@@ -313,14 +341,22 @@ fn limited_loudness(pcm: &[Vec<f32>], makeup: f32) -> Option<f64> {
 fn loudness_makeup(pcm: &[Vec<f32>]) -> f32 {
     let mut meter = LoudnessMeter::new();
     meter.push(pcm);
-    let Some(target) = meter.integrated() else {
-        return 1.0;
+    search_limiter_makeup(meter.integrated(), |makeup| Ok(limited_loudness(pcm, makeup)))
+        .expect("in-memory loudness callback is infallible")
+}
+
+fn search_limiter_makeup(
+    target: Option<f64>,
+    mut measure: impl FnMut(f32) -> Result<Option<f64>>,
+) -> Result<f32> {
+    let Some(target) = target else {
+        return Ok(1.0);
     };
     let mut makeup_db = 0.0f64;
     let mut previous: Option<(f64, f64)> = None;
     for _ in 0..LIMITER_MAKEUP_PASSES {
         let makeup = 10.0f32.powf(makeup_db as f32 / 20.0);
-        let Some(limited) = limited_loudness(pcm, makeup) else {
+        let Some(limited) = measure(makeup)? else {
             break;
         };
         let shortfall = target - limited;
@@ -338,7 +374,7 @@ fn loudness_makeup(pcm: &[Vec<f32>]) -> f32 {
         }
         makeup_db = next;
     }
-    10.0f32.powf(makeup_db as f32 / 20.0)
+    Ok(10.0f32.powf(makeup_db as f32 / 20.0))
 }
 
 /// Keep the programme's true peak under `LIMITER_CEILING`, losing as little loudness to it
@@ -383,6 +419,191 @@ fn apply_limiter(pcm: &mut PlanarPcm, makeup: f32) {
             }
         },
     );
+}
+
+
+// Keep short exports on the in-memory path. At ten minutes, the stereo PCM alone is 220 MiB.
+const DISK_AUDIO_THRESHOLD: usize = 10 * 60 * AUDIO_OUTPUT_SAMPLE_RATE as usize;
+const PCM_BLOCK: usize = PEAK_BLOCK;
+
+fn export_scratch_file() -> Result<File> {
+    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+    let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_nanos();
+    let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "openscreen-audio-{}-{nonce}-{sequence}.tmp",
+        std::process::id()
+    ));
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_DELETE_ON_CLOSE also covers compositor termination.
+        options.custom_flags(0x0400_0000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).context("Create temporary export audio file")?;
+    #[cfg(unix)]
+    std::fs::remove_file(&path).context("Unlink temporary export audio file")?;
+    Ok(file)
+}
+
+// Every bit pattern is a valid f32. Scratch files are local to this process
+// and use native-endian samples, so no serialization buffer is needed.
+fn audio_bytes(samples: &[f32]) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(samples.as_ptr().cast(), std::mem::size_of_val(samples)) }
+}
+
+fn audio_bytes_mut(samples: &mut [f32]) -> &mut [u8] {
+    unsafe {
+        std::slice::from_raw_parts_mut(samples.as_mut_ptr().cast(), std::mem::size_of_val(samples))
+    }
+}
+
+struct DiskPcm {
+    file: File,
+    len: usize,
+}
+
+impl DiskPcm {
+    fn spill(pcm: PlanarPcm, settings: SceneAudio, control: &ExportControl) -> Result<Self> {
+        let len = pcm.first().map_or(0, Vec::len);
+        let mut file = export_scratch_file()?;
+        let trim = 10.0f32.powf(settings.gain_db.clamp(-12.0, 12.0) / 20.0);
+        for mut plane in pcm {
+            reserve_audio(&mut plane, len)?;
+            plane.resize(len, 0.0);
+            for block in plane.chunks_mut(PCM_BLOCK) {
+                control.check()?;
+                for sample in block.iter_mut() {
+                    *sample *= trim;
+                }
+                file.write_all(audio_bytes(block)).context("Write mixed export PCM")?;
+            }
+        }
+        Ok(Self { file, len })
+    }
+
+    fn seek_plane(&mut self, channel: usize, start: usize) -> Result<()> {
+        let sample = channel as u64 * self.len as u64 + start as u64;
+        self.file.seek(SeekFrom::Start(sample * size_of::<f32>() as u64))
+            .context("Seek mixed export PCM")?;
+        Ok(())
+    }
+
+    fn read_block(&mut self, start: usize, count: usize, block: &mut PlanarPcm) -> Result<()> {
+        for (channel, plane) in block.iter_mut().enumerate() {
+            plane.resize(count, 0.0);
+            self.seek_plane(channel, start)?;
+            self.file.read_exact(audio_bytes_mut(plane)).context("Read mixed export PCM")?;
+        }
+        Ok(())
+    }
+
+    fn write_block(&mut self, start: usize, block: &PlanarPcm) -> Result<()> {
+        for (channel, plane) in block.iter().enumerate() {
+            self.seek_plane(channel, start)?;
+            self.file.write_all(audio_bytes(plane)).context("Write limited export PCM")?;
+        }
+        Ok(())
+    }
+
+    fn scan_peaks(
+        &mut self,
+        cache: &mut File,
+        mut meter: Option<&mut LoudnessMeter>,
+        control: &ExportControl,
+    ) -> Result<bool> {
+        cache.rewind().context("Rewind export true peaks")?;
+        let mut writer = BufWriter::with_capacity(PCM_BLOCK * size_of::<f32>(), cache);
+        let mut peaks = PeakBlocks::new();
+        let mut block = vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
+        let mut needs_limiting = false;
+        for start in (0..self.len).step_by(PEAK_BLOCK) {
+            control.check()?;
+            let end = (start + PEAK_BLOCK).min(self.len);
+            let left = start.saturating_sub(TRUE_PEAK_HALF_TAPS);
+            let right = (end + TRUE_PEAK_HALF_TAPS).min(self.len);
+            self.read_block(left, right - left, &mut block)?;
+            let history = start - left;
+            if let Some(meter) = meter.as_deref_mut() {
+                meter.push_samples(&block, history..history + end - start);
+            }
+            peaks.fill_window(block.iter().map(Vec::as_slice), start, history, end - start);
+            needs_limiting |= peaks.envelope.iter().any(|&peak| peak > LIMITER_CEILING);
+            writer.write_all(audio_bytes(&peaks.envelope)).context("Write export true peaks")?;
+        }
+        writer.flush().context("Flush export true peaks")?;
+        Ok(needs_limiting)
+    }
+
+    fn limiter_pass(
+        &mut self,
+        cache: &mut File,
+        makeup: f32,
+        mut meter: Option<&mut LoudnessMeter>,
+        control: &ExportControl,
+    ) -> Result<()> {
+        cache.rewind().context("Rewind export true peaks")?;
+        let mut reader = BufReader::with_capacity(PEAK_BLOCK * size_of::<f32>(), cache);
+        let mut peaks = vec![0.0; PEAK_BLOCK];
+        let mut block = vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
+        let len = self.len;
+        try_limiter_gains(
+            self,
+            len,
+            makeup,
+            |_, sample| {
+                let offset = sample % PEAK_BLOCK;
+                if offset == 0 {
+                    control.check()?;
+                    let count = PEAK_BLOCK.min(len - sample);
+                    reader.read_exact(audio_bytes_mut(&mut peaks[..count]))
+                        .context("Read cached export true peaks")?;
+                }
+                Ok(peaks[offset])
+            },
+            |pcm, sample, gain| {
+                let offset = sample % PCM_BLOCK;
+                if offset == 0 {
+                    pcm.read_block(sample, PCM_BLOCK.min(len - sample), &mut block)?;
+                }
+                for plane in &mut block {
+                    plane[offset] *= gain;
+                }
+                if offset + 1 == block[0].len() {
+                    if let Some(meter) = meter.as_deref_mut() {
+                        meter.push(&block);
+                    } else {
+                        pcm.write_block(sample - offset, &block)?;
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
+    fn limit(&mut self, control: &ExportControl) -> Result<()> {
+        let mut cache = export_scratch_file()?;
+        let mut meter = LoudnessMeter::new();
+        if self.scan_peaks(&mut cache, Some(&mut meter), control)? {
+            let makeup = search_limiter_makeup(meter.integrated(), |gain| {
+                let mut limited = LoudnessMeter::new();
+                self.limiter_pass(&mut cache, gain, Some(&mut limited), control)?;
+                Ok(limited.integrated())
+            })?;
+            self.limiter_pass(&mut cache, makeup, None, control)?;
+            if self.scan_peaks(&mut cache, None, control)? {
+                self.limiter_pass(&mut cache, 1.0, None, control)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Integrated loudness every voice source is brought to: −16 LUFS, the usual delivery target
@@ -432,7 +653,11 @@ impl LoudnessMeter {
 
     fn push(&mut self, pcm: &[Vec<f32>]) {
         let len = pcm.first().map(Vec::len).unwrap_or(0);
-        for index in 0..len {
+        self.push_samples(pcm, 0..len);
+    }
+
+    fn push_samples(&mut self, pcm: &[Vec<f32>], samples: std::ops::Range<usize>) {
+        for index in samples {
             let mut energy = 0.0f64;
             for (channel, state) in self.state.iter_mut().enumerate() {
                 let sample = pcm.get(channel).and_then(|plane| plane.get(index));
@@ -651,7 +876,7 @@ impl AudioResampler {
                 &mut output[channel],
                 &planes[channel][..converted as usize],
                 limit,
-            );
+            )?;
         }
         Ok(())
     }
@@ -687,14 +912,43 @@ impl AudioResampler {
                     &mut output[channel],
                     &planes[channel][..converted as usize],
                     limit,
-                );
+                )?;
             }
         }
         Ok(())
     }
 }
 
-fn append_decoded_samples(output: &mut Vec<f32>, samples: &[f32], limit: usize) {
+#[derive(Debug)]
+pub(crate) struct AudioAllocation {
+    samples: usize,
+    error: std::collections::TryReserveError,
+}
+
+impl std::fmt::Display for AudioAllocation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Could not allocate {} samples for export audio: {}", self.samples, self.error)
+    }
+}
+
+impl std::error::Error for AudioAllocation {}
+
+fn reserve_audio(plane: &mut Vec<f32>, samples: usize) -> Result<()> {
+    plane.try_reserve_exact(samples.saturating_sub(plane.len()))
+        .map_err(|error| AudioAllocation { samples, error })?;
+    Ok(())
+}
+
+fn silent_audio(samples: usize) -> Result<PlanarPcm> {
+    let mut pcm = vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
+    for plane in &mut pcm {
+        reserve_audio(plane, samples)?;
+        plane.resize(samples, 0.0);
+    }
+    Ok(pcm)
+}
+
+fn append_decoded_samples(output: &mut Vec<f32>, samples: &[f32], limit: usize) -> Result<()> {
     let count = samples.len().min(limit - output.len());
     let required = output.len() + count;
     if required > output.capacity() {
@@ -702,9 +956,10 @@ fn append_decoded_samples(output: &mut Vec<f32>, samples: &[f32], limit: usize) 
         // Make the last reservation before crossing half the window. A moving
         // reallocation briefly holds both the old and new planes in memory.
         let capacity = if next_capacity > limit / 2 { limit } else { next_capacity };
-        output.reserve_exact(capacity - output.len());
+        reserve_audio(output, capacity)?;
     }
     output.extend_from_slice(&samples[..count]);
+    Ok(())
 }
 
 impl Drop for AudioResampler {
@@ -758,6 +1013,22 @@ fn decode_audio_window(
     unsafe { decode_clip_audio_inner(path, source_start_sec, source_end_sec) }
 }
 
+struct AudioInputGuard(*mut AVFormatContext);
+
+impl Drop for AudioInputGuard {
+    fn drop(&mut self) {
+        unsafe { avformat_close_input(&mut self.0) };
+    }
+}
+
+struct AudioPacketGuard(*mut AVPacket);
+
+impl Drop for AudioPacketGuard {
+    fn drop(&mut self) {
+        unsafe { av_packet_free(&mut self.0) };
+    }
+}
+
 unsafe fn decode_clip_audio_inner(
     path: &str,
     source_start_sec: f64,
@@ -769,6 +1040,7 @@ unsafe fn decode_clip_audio_inner(
         avformat_open_input(&mut fmt, cpath.as_ptr(), ptr::null_mut(), ptr::null_mut()),
         "audio open_input",
     )?;
+    let _input = AudioInputGuard(fmt);
     averr(avformat_find_stream_info(fmt, ptr::null_mut()), "audio find_stream_info")?;
     let target_samples =
         ((source_end_sec - source_start_sec).max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round()
@@ -793,7 +1065,6 @@ unsafe fn decode_clip_audio_inner(
         }
         let mut dctx = avcodec_alloc_context3(decoder);
         if dctx.is_null() {
-            avformat_close_input(&mut fmt);
             bail!("audio avcodec_alloc_context3");
         }
         if avcodec_parameters_to_context(dctx, codecpar) < 0
@@ -820,7 +1091,6 @@ unsafe fn decode_clip_audio_inner(
         });
     }
     if tracks.is_empty() {
-        avformat_close_input(&mut fmt);
         if audio_stream_count > 0 {
             bail!("audio : {audio_stream_count} piste(s) présentes, aucune décodable");
         }
@@ -842,8 +1112,13 @@ unsafe fn decode_clip_audio_inner(
         }
     }
 
-    let mut packet = av_packet_alloc();
-    let mut frame = av_frame_alloc();
+    let packet_guard = AudioPacketGuard(av_packet_alloc());
+    let frame_guard = FrameGuard(av_frame_alloc());
+    let packet = packet_guard.0;
+    let frame = frame_guard.0;
+    if packet.is_null() || frame.is_null() {
+        bail!("Could not allocate a packet or frame for export audio");
+    }
     let mut input_eof = false;
 
     // Une seule passe de démux alimente tous les décodeurs : chaque paquet est routé vers la
@@ -925,10 +1200,6 @@ unsafe fn decode_clip_audio_inner(
         }
     }
 
-    av_frame_free(&mut frame);
-    av_packet_free(&mut packet);
-    avformat_close_input(&mut fmt);
-
     // A track stops either on a frame at or past the window's end, or at the end of the file.
     let more = tracks.iter().any(|track| track.reached_end);
     if let [track] = tracks.as_mut_slice() {
@@ -943,7 +1214,7 @@ unsafe fn decode_clip_audio_inner(
         .map(|track| (track.origin_sec.unwrap_or(source_start_sec), &track.decoded))
         .collect();
     Ok(Some((
-        mix_aligned_tracks(&aligned, source_start_sec, target_samples),
+        mix_aligned_tracks(&aligned, source_start_sec, target_samples)?,
         more,
     )))
 }
@@ -974,8 +1245,8 @@ fn mix_aligned_tracks(
     tracks: &[(f64, &PlanarPcm)],
     source_start_sec: f64,
     target_samples: usize,
-) -> PlanarPcm {
-    let mut mixed = vec![vec![0.0f32; target_samples]; AUDIO_OUTPUT_CHANNELS];
+) -> Result<PlanarPcm> {
+    let mut mixed = silent_audio(target_samples)?;
     for &(origin_sec, decoded) in tracks {
         let relative_start =
             ((source_start_sec - origin_sec) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round() as i64;
@@ -998,7 +1269,7 @@ fn mix_aligned_tracks(
     // flottant garde ces crêtes intactes jusqu'au gain de loudness (qui baisse souvent un mix
     // chaud) puis au limiteur de `finish_audio`, seul endroit où le signal touche un plafond.
     // Écrêter ici cassait des crêtes que la suite aurait ramenées sous la pleine échelle.
-    mixed
+    Ok(mixed)
 }
 
 fn hann(length: usize) -> Vec<f32> {
@@ -1319,23 +1590,23 @@ impl WsolaTimeStretcher {
     }
 }
 
-fn stretch_pcm_to_length(pcm: &[Vec<f32>], target_samples: usize) -> PlanarPcm {
+fn stretch_pcm_to_length(pcm: &[Vec<f32>], target_samples: usize) -> Result<PlanarPcm> {
     if target_samples == 0 {
-        return vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
+        return Ok(vec![Vec::new(); AUDIO_OUTPUT_CHANNELS]);
     }
     let source_samples = pcm.first().map(|channel| channel.len()).unwrap_or(0);
     if source_samples == 0 {
-        return vec![vec![0.0; target_samples]; AUDIO_OUTPUT_CHANNELS];
+        return silent_audio(target_samples);
     }
     if source_samples.abs_diff(target_samples) <= 1 {
-        let mut exact = vec![vec![0.0; target_samples]; AUDIO_OUTPUT_CHANNELS];
+        let mut exact = silent_audio(target_samples)?;
         for channel in 0..AUDIO_OUTPUT_CHANNELS {
             if let Some(source) = pcm.get(channel) {
                 let count = source.len().min(target_samples);
                 exact[channel][..count].copy_from_slice(&source[..count]);
             }
         }
-        return exact;
+        return Ok(exact);
     }
 
     let speed = source_samples as f64 / target_samples as f64;
@@ -1349,8 +1620,8 @@ fn stretch_pcm_to_length(pcm: &[Vec<f32>], target_samples: usize) -> PlanarPcm {
     // rend `None` si la chaîne ne monte pas, si le sink négocie un format inattendu ou si la
     // sortie reste plus courte que la cible ; le WSOLA reste alors le chemin de repli exact
     // d'avant, en journalisant la raison.
-    if let Some(stretched) = unsafe { avfilter_atempo_stretch(pcm, target_samples, speed) } {
-        return stretched;
+    if let Some(stretched) = unsafe { avfilter_atempo_stretch(pcm, target_samples, speed) }? {
+        return Ok(stretched);
     }
 
     stretch_wsola(pcm, source_samples, target_samples, speed)
@@ -1361,7 +1632,7 @@ fn stretch_wsola(
     source_samples: usize,
     target_samples: usize,
     speed: f64,
-) -> PlanarPcm {
+) -> Result<PlanarPcm> {
     let mut stretcher = WsolaTimeStretcher::new(
         AUDIO_OUTPUT_SAMPLE_RATE,
         AUDIO_OUTPUT_CHANNELS,
@@ -1369,7 +1640,7 @@ fn stretch_wsola(
         target_samples,
     );
     const CHUNK_SAMPLES: usize = 4096;
-    let mut exact = vec![vec![0.0; target_samples]; AUDIO_OUTPUT_CHANNELS];
+    let mut exact = silent_audio(target_samples)?;
     let mut written = 0;
     let mut append = |chunk: PlanarPcm| {
         let count = chunk[0].len().min(target_samples - written);
@@ -1388,7 +1659,7 @@ fn stretch_wsola(
         append(stretcher.push(&chunk));
     }
     append(stretcher.flush());
-    exact
+    Ok(exact)
 }
 
 /// Plafond du nombre d'étages atempo chaînés.
@@ -1758,25 +2029,27 @@ unsafe fn avfilter_atempo_stretch(
     pcm: &[Vec<f32>],
     target_samples: usize,
     speed: f64,
-) -> Option<PlanarPcm> {
+) -> Result<Option<PlanarPcm>> {
     if !speed.is_finite() || speed <= 0.0 || target_samples == 0 {
-        return None;
+        return Ok(None);
     }
     let source_samples = pcm.first().map(|plane| plane.len()).unwrap_or(0);
     if source_samples == 0 {
-        return None;
+        return Ok(None);
     }
 
-    let planes = |capacity: usize| -> PlanarPcm {
-        (0..AUDIO_OUTPUT_CHANNELS)
-            .map(|_| Vec::with_capacity(capacity))
-            .collect()
+    let planes = |capacity| -> Result<PlanarPcm> {
+        let mut pcm = vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
+        for plane in &mut pcm {
+            reserve_audio(plane, capacity)?;
+        }
+        Ok(pcm)
     };
 
-    let factors = atempo_factors(speed)?;
+    let Some(factors) = atempo_factors(speed) else { return Ok(None) };
     let prime_tail = atempo_prime_tail(&factors, speed);
-    let mut stretched = planes(target_samples);
-    let produced = atempo_pass(pcm, &factors, prime_tail, target_samples, &mut stretched)?;
+    let mut stretched = planes(target_samples)?;
+    let Some(produced) = atempo_pass(pcm, &factors, prime_tail, target_samples, &mut stretched) else { return Ok(None) };
     let expected = ((source_samples + prime_tail) as f64 / speed).round() as usize;
     let shortfall = expected.saturating_sub(produced);
 
@@ -1787,16 +2060,18 @@ unsafe fn avfilter_atempo_stretch(
         // autant, et le contenu tombe cette fois pile sur `target_samples`.
         let corrected_target = target_samples + shortfall + ATEMPO_LENGTH_GUARD;
         let corrected_speed = source_samples as f64 / corrected_target as f64;
-        let corrected_factors = atempo_factors(corrected_speed)?;
+        let Some(corrected_factors) = atempo_factors(corrected_speed) else { return Ok(None) };
         let corrected_tail = atempo_prime_tail(&corrected_factors, corrected_speed);
-        let mut corrected = planes(target_samples);
-        atempo_pass(
+        let mut corrected = planes(target_samples)?;
+        if atempo_pass(
             pcm,
             &corrected_factors,
             corrected_tail,
             target_samples,
             &mut corrected,
-        )?;
+        ).is_none() {
+            return Ok(None);
+        }
         if corrected[0].len() >= target_samples {
             stretched = corrected;
         }
@@ -1811,9 +2086,9 @@ unsafe fn avfilter_atempo_stretch(
             stretched[0].len(),
             factors.len()
         );
-        return None;
+        return Ok(None);
     }
-    Some(stretched)
+    Ok(Some(stretched))
 }
 
 /// Keep the decoded allocation when the source span and its output grid already agree.
@@ -1821,7 +2096,7 @@ pub fn conform_owned_clip_pcm(
     mut pcm: PlanarPcm,
     speed_segments: &[SpeedSegment],
     output_fps: f64,
-) -> PlanarPcm {
+) -> Result<PlanarPcm> {
     if let [segment] = speed_segments {
         let rate = AUDIO_OUTPUT_SAMPLE_RATE as f64;
         let input = ((segment.end_sec - segment.start_sec) * rate).round() as usize;
@@ -1830,9 +2105,10 @@ pub fn conform_owned_clip_pcm(
         if kept.abs_diff(output) <= 1 {
             for plane in &mut pcm {
                 plane.truncate(kept);
+                reserve_audio(plane, output)?;
                 plane.resize(output, 0.0);
             }
-            return pcm;
+            return Ok(pcm);
         }
     }
     stretch_clip_pcm_by_speed(&pcm, speed_segments, output_fps)
@@ -1843,7 +2119,7 @@ fn stretch_clip_pcm_by_speed(
     pcm: &[Vec<f32>],
     speed_segments: &[SpeedSegment],
     output_fps: f64,
-) -> PlanarPcm {
+) -> Result<PlanarPcm> {
     let total_source_samples = pcm.first().map(|channel| channel.len()).unwrap_or(0);
     let mut source_cursor = 0usize;
     let mut output = vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
@@ -1861,19 +2137,31 @@ fn stretch_clip_pcm_by_speed(
             .max(0.0) as usize;
         if input_end <= input_start {
             for plane in &mut output {
-                plane.resize(plane.len() + output_samples, 0.0);
+                let total = plane.len().saturating_add(output_samples);
+                reserve_retime_output(plane, total)?;
+                plane.resize(total, 0.0);
             }
             continue;
         }
-        let slice: PlanarPcm = (0..AUDIO_OUTPUT_CHANNELS)
-            .map(|channel| pcm[channel][input_start..input_end].to_vec())
-            .collect();
-        let chunk = stretch_pcm_to_length(&slice, output_samples);
+        let mut slice = vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
+        for (plane, source) in slice.iter_mut().zip(pcm) {
+            reserve_audio(plane, input_end - input_start)?;
+            plane.extend_from_slice(&source[input_start..input_end]);
+        }
+        let chunk = stretch_pcm_to_length(&slice, output_samples)?;
         for (plane, samples) in output.iter_mut().zip(chunk) {
+            let total = plane.len().saturating_add(samples.len());
+            reserve_retime_output(plane, total)?;
             plane.extend(samples);
         }
     }
-    output
+    Ok(output)
+}
+
+fn reserve_retime_output(plane: &mut Vec<f32>, samples: usize) -> Result<()> {
+    plane.try_reserve(samples - plane.len())
+        .map_err(|error| AudioAllocation { samples, error })?;
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -1918,7 +2206,7 @@ pub fn build_audio_concat_plan(
 pub fn assemble_owned_pcm(
     mut clips: Vec<Option<PlanarPcm>>,
     plan: &AudioConcatPlan,
-) -> PlanarPcm {
+) -> Result<PlanarPcm> {
     if let [segment] = plan.segments.as_slice() {
         if !segment.silence
             && segment.start_sample == 0
@@ -1928,14 +2216,15 @@ pub fn assemble_owned_pcm(
             if let Some(mut pcm) = clips[0].take() {
                 pcm.resize_with(AUDIO_OUTPUT_CHANNELS, Vec::new);
                 for channel in &mut pcm {
+                    reserve_audio(channel, plan.total_samples)?;
                     channel.resize(plan.total_samples, 0.0);
                 }
-                return pcm;
+                return Ok(pcm);
             }
         }
     }
 
-    let mut output = vec![vec![0.0; plan.total_samples]; AUDIO_OUTPUT_CHANNELS];
+    let mut output = silent_audio(plan.total_samples)?;
     for (segment, pcm) in plan.segments.iter().zip(clips) {
         if segment.silence || segment.sample_count == 0 {
             continue;
@@ -1968,7 +2257,7 @@ pub fn assemble_owned_pcm(
             }
         }
     }
-    output
+    Ok(output)
 }
 
 /// Mix imported audio tracks (issue #350) over the assembled programme.
@@ -1993,40 +2282,40 @@ pub fn assemble_owned_pcm(
 /// Voiceovers go in first, because they are part of what the music ducks under: once they
 /// are summed, the programme IS the voice — the recording's own audio plus every take — and
 /// `duck_curve` reads it to lower each music bed while someone speaks.
-pub fn mix_external_tracks(mut programme: PlanarPcm, tracks: &[SceneAudioTrack]) -> PlanarPcm {
+pub fn mix_external_tracks(mut programme: PlanarPcm, tracks: &[SceneAudioTrack]) -> Result<PlanarPcm> {
     if programme.first().map_or(true, Vec::is_empty) {
-        return programme;
+        return Ok(programme);
     }
     let (voice, music): (Vec<&SceneAudioTrack>, Vec<&SceneAudioTrack>) = tracks
         .iter()
         .partition(|track| track.kind == SceneAudioTrackKind::Voiceover);
     for track in voice {
-        overlay_external_track(&mut programme, track, &[]);
+        overlay_external_track(&mut programme, track, &[])?;
     }
     if !music.is_empty() {
         let duck = duck_curve(&programme);
         for track in music {
-            overlay_external_track(&mut programme, track, &duck);
+            overlay_external_track(&mut programme, track, &duck)?;
         }
     }
-    programme
+    Ok(programme)
 }
 
 /// One entry of `mix_external_tracks`: decode its window, level it, sum it in under `duck`.
-fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, duck: &[f32]) {
+fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, duck: &[f32]) -> Result<()> {
     let programme_len = programme.first().map(Vec::len).unwrap_or(0);
     let offset = (track.start_sec.max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round() as usize;
     // A track that starts at or past the programme end contributes nothing —
     // skip it before decoding anything.
     if offset >= programme_len {
-        return;
+        return Ok(());
     }
     let trim_start = track.trim_start_sec.max(0.0);
     let Some(trim_end_full) = track.trim_end_sec else {
         // Without a concrete end there is no safe window to decode (see the doc
         // comment); the renderer always resolves one, so this only guards a
         // hand-written scene.
-        return;
+        return Ok(());
     };
     // Cap the decode window at the room left in the programme. Everything past
     // `offset` that overflows is discarded by `overlay_track_pcm` anyway, so
@@ -2040,11 +2329,12 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     let full_len =
         ((trim_end_full - trim_start).max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64) as usize;
     if trim_end <= trim_start {
-        return;
+        return Ok(());
     }
     let decoded = match decode_clip_audio(&track.path, trim_start, trim_end) {
         Ok(Some(pcm)) => pcm,
-        _ => return,
+        Err(error) if error.is::<AudioAllocation>() => return Err(error.context("Imported export audio")),
+        _ => return Ok(()),
     };
     // The app's own range is -60..+12 dB (the inspector slider); clamping at
     // -12 here floored every quiet bed at a tenth of the attenuation asked for.
@@ -2065,6 +2355,7 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
         full_len,
         duck,
     );
+    Ok(())
 }
 
 /// How much of a hit file gets decoded. The bundled samples are a few hundred milliseconds;
@@ -2340,10 +2631,55 @@ impl AacEncoder {
         self.encode_chunks(std::iter::once(pcm), output)
     }
 
+    pub(crate) unsafe fn encode_mixed(
+        &mut self,
+        pcm: PlanarPcm,
+        settings: SceneAudio,
+        output: *mut AVFormatContext,
+        control: &ExportControl,
+    ) -> Result<()> {
+        control.check()?;
+        if pcm.first().map_or(0, Vec::len) < DISK_AUDIO_THRESHOLD {
+            return self.encode(&finish_audio(pcm, settings), output);
+        }
+
+        let mut disk = DiskPcm::spill(pcm, settings, control)?;
+        disk.limit(control)?;
+        let len = disk.len;
+        let mut block = vec![Vec::new(); AUDIO_OUTPUT_CHANNELS];
+        self.encode_with(
+            |consume| {
+                for start in (0..len).step_by(PCM_BLOCK) {
+                    control.check()?;
+                    disk.read_block(start, PCM_BLOCK.min(len - start), &mut block)?;
+                    consume(&block)?;
+                }
+                Ok(())
+            },
+            output,
+        )
+    }
+
     /// Keep a single encoder and sample clock across arbitrary producer boundaries.
     unsafe fn encode_chunks<'a>(
         &mut self,
         chunks: impl IntoIterator<Item = &'a [Vec<f32>]>,
+        output: *mut AVFormatContext,
+    ) -> Result<()> {
+        self.encode_with(
+            |consume| {
+                for chunk in chunks {
+                    consume(chunk)?;
+                }
+                Ok(())
+            },
+            output,
+        )
+    }
+
+    unsafe fn encode_with(
+        &mut self,
+        produce: impl FnOnce(&mut dyn FnMut(&[Vec<f32>]) -> Result<()>) -> Result<()>,
         output: *mut AVFormatContext,
     ) -> Result<()> {
         let frame_size = match (*self.context).frame_size {
@@ -2353,7 +2689,7 @@ impl AacEncoder {
         let mut pending = vec![vec![0.0; frame_size]; AUDIO_OUTPUT_CHANNELS];
         let mut filled = 0;
         let mut pts = 0;
-        for chunk in chunks {
+        produce(&mut |chunk| {
             let samples = chunk.first().map_or(0, Vec::len);
             let mut offset = 0;
             while offset < samples {
@@ -2381,7 +2717,8 @@ impl AacEncoder {
                     filled = 0;
                 }
             }
-        }
+            Ok(())
+        })?;
         if filled > 0 {
             self.send_frame(&pending, 0, filled, pts, output)?;
         }
@@ -2463,7 +2800,7 @@ mod hold_tests {
         let plan = build_audio_concat_plan(&[2], &[true], 1.0);
         let one_sec = AUDIO_OUTPUT_SAMPLE_RATE as usize;
         let pcm = vec![Some(vec![vec![0.5f32; one_sec]; AUDIO_OUTPUT_CHANNELS])];
-        let out = assemble_owned_pcm(pcm, &plan);
+        let out = assemble_owned_pcm(pcm, &plan).unwrap();
         assert_eq!(out[0].len(), 2 * one_sec);
         assert!((out[0][0] - 0.5).abs() < 1e-6, "le vrai son est bien là");
         assert_eq!(out[0][2 * one_sec - 1], 0.0, "la queue du créneau est du silence");
@@ -2472,8 +2809,8 @@ mod hold_tests {
     #[test]
     fn decoded_plane_growth_stops_at_the_window_limit() {
         let mut output = Vec::with_capacity(4);
-        append_decoded_samples(&mut output, &[1.0; 9], 6);
-        append_decoded_samples(&mut output, &[2.0; 3], 6);
+        append_decoded_samples(&mut output, &[1.0; 9], 6).unwrap();
+        append_decoded_samples(&mut output, &[2.0; 3], 6).unwrap();
         assert_eq!(output, vec![1.0; 6]);
         assert_eq!(output.capacity(), 6);
     }
@@ -2481,7 +2818,7 @@ mod hold_tests {
     #[test]
     fn decoded_plane_reserves_the_window_before_crossing_half() {
         let mut output = Vec::with_capacity(4);
-        append_decoded_samples(&mut output, &[1.0; 5], 12);
+        append_decoded_samples(&mut output, &[1.0; 5], 12).unwrap();
         assert_eq!(output, vec![1.0; 5]);
         assert_eq!(output.capacity(), 12);
     }
@@ -2549,7 +2886,7 @@ mod hold_tests {
         ] {
             let plan = build_audio_concat_plan(&counts, &flags, 30.0);
             let expected = assemble_concatenated_pcm(&clips, &plan);
-            assert_eq!(assemble_owned_pcm(clips, &plan), expected);
+            assert_eq!(assemble_owned_pcm(clips, &plan).unwrap(), expected);
         }
     }
 
@@ -2564,7 +2901,7 @@ mod hold_tests {
             }],
         };
         let pcm = vec![Some(vec![vec![1.0, 2.0, 3.0, 4.0]; AUDIO_OUTPUT_CHANNELS])];
-        let out = assemble_owned_pcm(pcm, &plan);
+        let out = assemble_owned_pcm(pcm, &plan).unwrap();
         assert_eq!(out, vec![vec![0.0, 0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0]; AUDIO_OUTPUT_CHANNELS]);
     }
 
@@ -2576,7 +2913,7 @@ mod hold_tests {
         let mut source = vec![0.0f32; one_sec];
         source[0] = 1.0;
         let pcm = vec![Some(vec![source.clone(), source])];
-        let out = assemble_owned_pcm(pcm, &plan);
+        let out = assemble_owned_pcm(pcm, &plan).unwrap();
         // L'impulsion reste au premier échantillon, pas répartie sur quatre secondes.
         assert!((out[0][0] - 1.0).abs() < 1e-6);
         assert_eq!(out[0][1], 0.0);
@@ -2647,7 +2984,7 @@ mod tests {
                 if target == 0 {
                     continue;
                 }
-                let stretched = unsafe { avfilter_atempo_stretch(&pcm, target, speed) }
+                let stretched = unsafe { avfilter_atempo_stretch(&pcm, target, speed).unwrap() }
                     .unwrap_or_else(|| {
                         panic!("atempo doit couvrir {speed}× sur {secs}s (cible {target})")
                     });
@@ -2681,7 +3018,7 @@ mod tests {
         for &speed in &[0.1f64, 0.25, 0.5] {
             let pcm = sine(2.0);
             let target = (pcm[0].len() as f64 / speed).round() as usize;
-            let stretched = unsafe { avfilter_atempo_stretch(&pcm, target, speed) }
+            let stretched = unsafe { avfilter_atempo_stretch(&pcm, target, speed).unwrap() }
                 .unwrap_or_else(|| panic!("la chaîne atempo doit monter à {speed}×"));
             let measured = pitch_hz(&stretched[0], target / 2);
             assert!(
@@ -2698,7 +3035,7 @@ mod tests {
         for &speed in &EDITOR_SPEEDS {
             let pcm = sine(0.5);
             let target = (pcm[0].len() as f64 / speed).round() as usize;
-            let stretched = stretch_pcm_to_length(&pcm, target);
+            let stretched = stretch_pcm_to_length(&pcm, target).unwrap();
             assert_eq!(stretched.len(), AUDIO_OUTPUT_CHANNELS);
             for plane in &stretched {
                 assert_eq!(plane.len(), target, "vitesse {speed}×");
@@ -2757,7 +3094,7 @@ mod tests {
                 plane.extend(tail);
                 plane.resize(target_samples, 0.0);
             }
-            assert_eq!(stretch_wsola(&pcm, source_samples, target_samples, speed), expected);
+            assert_eq!(stretch_wsola(&pcm, source_samples, target_samples, speed).unwrap(), expected);
         }
     }
 
@@ -2789,7 +3126,7 @@ mod tests {
         // Et le repli tient le contrat de longueur : c'est le WSOLA qui prend la main.
         let pcm = sine(0.05);
         let target = pcm[0].len() * 5_000;
-        let stretched = stretch_pcm_to_length(&pcm, target);
+        let stretched = stretch_pcm_to_length(&pcm, target).unwrap();
         for plane in &stretched {
             assert_eq!(plane.len(), target);
         }
@@ -2798,7 +3135,7 @@ mod tests {
     #[test]
     fn single_track_passes_through_unchanged() {
         let track = planar(&[0.25, -0.5, 0.75]);
-        let mixed = mix_aligned_tracks(&[(0.0, &track)], 0.0, 3);
+        let mixed = mix_aligned_tracks(&[(0.0, &track)], 0.0, 3).unwrap();
         assert_eq!(mixed[0], vec![0.25, -0.5, 0.75]);
         assert_eq!(mixed[1], vec![0.25, -0.5, 0.75]);
     }
@@ -2901,7 +3238,7 @@ mod tests {
         }];
         // The empty window is skipped before any decode, so the programme is
         // untouched even though the path does not exist.
-        let out = mix_external_tracks(programme, &tracks);
+        let out = mix_external_tracks(programme, &tracks).unwrap();
         assert_eq!(out[0], vec![0.4, 0.4]);
     }
 
@@ -2919,7 +3256,7 @@ mod tests {
             trim_end_sec: Some(3600.0),
             ..Default::default()
         }];
-        let out = mix_external_tracks(programme, &tracks);
+        let out = mix_external_tracks(programme, &tracks).unwrap();
         assert_eq!(out[0], vec![0.4, 0.4]);
     }
 
@@ -2928,7 +3265,7 @@ mod tests {
         // Promesse de non-régression : une source mono-piste ressort telle quelle, y compris
         // hors pleine échelle.
         let track = planar(&[1.5, -1.5]);
-        let mixed = mix_aligned_tracks(&[(0.0, &track)], 0.0, 2);
+        let mixed = mix_aligned_tracks(&[(0.0, &track)], 0.0, 2).unwrap();
         assert_eq!(mixed[0], vec![1.5, -1.5]);
     }
 
@@ -2939,7 +3276,7 @@ mod tests {
         // rendait que la première, et l'export sortait muet.
         let system_audio = planar(&[0.0, 0.0, 0.0]);
         let microphone = planar(&[0.3, -0.4, 0.5]);
-        let mixed = mix_aligned_tracks(&[(0.0, &system_audio), (0.0, &microphone)], 0.0, 3);
+        let mixed = mix_aligned_tracks(&[(0.0, &system_audio), (0.0, &microphone)], 0.0, 3).unwrap();
         assert_eq!(mixed[0], vec![0.3, -0.4, 0.5]);
     }
 
@@ -2947,7 +3284,7 @@ mod tests {
     fn tracks_are_summed() {
         let a = planar(&[0.1, 0.2]);
         let b = planar(&[0.2, 0.3]);
-        let mixed = mix_aligned_tracks(&[(0.0, &a), (0.0, &b)], 0.0, 2);
+        let mixed = mix_aligned_tracks(&[(0.0, &a), (0.0, &b)], 0.0, 2).unwrap();
         assert!((mixed[0][0] - 0.3).abs() < 1e-6);
         assert!((mixed[0][1] - 0.5).abs() < 1e-6);
     }
@@ -2959,7 +3296,7 @@ mod tests {
         // limiter in `finish_audio` is the one place the signal meets a ceiling.
         let a = planar(&[0.8, -0.8]);
         let b = planar(&[0.8, -0.8]);
-        let mixed = mix_aligned_tracks(&[(0.0, &a), (0.0, &b)], 0.0, 2);
+        let mixed = mix_aligned_tracks(&[(0.0, &a), (0.0, &b)], 0.0, 2).unwrap();
         assert!((mixed[0][0] - 1.6).abs() < 1e-6);
         assert!((mixed[0][1] + 1.6).abs() < 1e-6);
     }
@@ -2969,7 +3306,7 @@ mod tests {
         // La piste commence 1 ms après le début de la fenêtre demandée : 48 échantillons de
         // silence devant, son contenu ensuite. Sans ce recadrage, sommer désalignerait les pistes.
         let late = planar(&[0.5; 8]);
-        let mixed = mix_aligned_tracks(&[(0.001, &late)], 0.0, 64);
+        let mixed = mix_aligned_tracks(&[(0.001, &late)], 0.0, 64).unwrap();
         assert_eq!(&mixed[0][..48], &[0.0f32; 48][..]);
         assert_eq!(&mixed[0][48..56], &[0.5f32; 8][..]);
         assert_eq!(&mixed[0][56..], &[0.0f32; 8][..]);
@@ -2982,7 +3319,7 @@ mod tests {
         let mut samples = vec![0.0f32; 48];
         samples.extend_from_slice(&[0.5; 8]);
         let early = planar(&samples);
-        let mixed = mix_aligned_tracks(&[(-0.001, &early)], 0.0, 8);
+        let mixed = mix_aligned_tracks(&[(-0.001, &early)], 0.0, 8).unwrap();
         assert_eq!(mixed[0], vec![0.5; 8]);
     }
 
@@ -3496,6 +3833,50 @@ mod tests {
         let decoded = decode_clip_audio(path.to_str().unwrap(), 0.0, seconds);
         let _ = std::fs::remove_file(&path);
         decoded.unwrap().expect("the file has an audio stream")
+    }
+
+    #[test]
+    fn disk_pcm_matches_global_limiter_across_block_boundaries() {
+        let control = ExportControl::default();
+        for drive in [0.1, 2.8] {
+            let mut pcm = voice(1.37, 2.0, drive);
+            for (index, sample) in pcm[1].iter_mut().enumerate() {
+                *sample *= if index % 17 < 9 { 0.8 } else { -0.5 };
+            }
+            if drive > 1.0 {
+                pcm[0][PCM_BLOCK - 1] = -1.0;
+                pcm[0][PCM_BLOCK] = 1.0;
+            }
+            let settings = SceneAudio { gain_db: 4.0 };
+            let mut disk = DiskPcm::spill(pcm.clone(), settings, &control).unwrap();
+            let expected = finish_audio(pcm, settings);
+            disk.limit(&control).unwrap();
+            let mut block = vec![vec![], vec![]];
+            for start in (0..disk.len).step_by(PCM_BLOCK) {
+                let count = PCM_BLOCK.min(disk.len - start);
+                disk.read_block(start, count, &mut block).unwrap();
+                for (plane, reference) in block.iter().zip(&expected) {
+                    assert_eq!(plane, &reference[start..start + count]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disk_pcm_reports_cancellation_and_io_failure() {
+        let control = ExportControl::default();
+        let mut disk = DiskPcm::spill(sine(0.5), SceneAudio { gain_db: 0.0 }, &control).unwrap();
+        disk.file.set_len(0).unwrap();
+        assert!(disk.limit(&control).unwrap_err().to_string().contains("Read mixed export PCM"));
+        assert!(control.cancel());
+        assert!(disk.limit(&control).unwrap_err().is::<crate::export_control::ExportCancelled>());
+    }
+
+    #[test]
+    fn oversized_audio_allocation_has_an_export_error() {
+        let error = silent_audio(usize::MAX).unwrap_err();
+        assert!(error.is::<AudioAllocation>());
+        assert!(error.to_string().contains("Could not allocate"));
     }
 
     #[test]

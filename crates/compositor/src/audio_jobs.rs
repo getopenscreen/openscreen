@@ -22,7 +22,7 @@
 //! sur le même chemin, en lecture seule lui aussi.
 
 use crate::audio::{
-    apply_gain_db, conform_owned_clip_pcm, decode_clip_audio, loudness_gain_db, PlanarPcm,
+    apply_gain_db, conform_owned_clip_pcm, decode_clip_audio, loudness_gain_db, AudioAllocation, PlanarPcm,
 };
 use crate::regions::SpeedSegment;
 use std::collections::VecDeque;
@@ -51,24 +51,25 @@ pub fn decode_and_stretch_clip_audio(
     source_end_sec: f64,
     speed_segments: &[SpeedSegment],
     out_fps: f64,
-) -> Option<PlanarPcm> {
+) -> anyhow::Result<Option<PlanarPcm>> {
     match decode_clip_audio(screen_path, source_start_sec, source_end_sec) {
         Ok(Some(pcm)) => {
-            let mut pcm = conform_owned_clip_pcm(pcm, speed_segments, out_fps);
+            let mut pcm = conform_owned_clip_pcm(pcm, speed_segments, out_fps)?;
             apply_gain_db(&mut pcm, loudness_gain_db(screen_path));
-            Some(pcm)
+            Ok(Some(pcm))
         }
         Ok(None) => {
             eprintln!(
                 "[pipeline] warning: clip #{clip_index} declared audio but has no decodable stream; keeping silence"
             );
-            None
+            Ok(None)
         }
+        Err(error) if error.is::<AudioAllocation>() => Err(error.context(format!("Clip {}", clip_index + 1))),
         Err(error) => {
             eprintln!(
                 "[pipeline] warning: audio decode of clip #{clip_index} failed ({error:#}); keeping silence"
             );
-            None
+            Ok(None)
         }
     }
 }

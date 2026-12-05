@@ -28,7 +28,7 @@ use std::path::Path;
 use std::ptr;
 
 use crate::audio::{
-    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
+    assemble_owned_pcm, build_audio_concat_plan, mix_click_hits,
     mix_external_tracks,
     AacEncoder, PlanarPcm,
 };
@@ -1054,7 +1054,7 @@ fn run_multi_inner(
 
     // Un PCM par clip, assemble apres la marche video (elle seule dit combien de
     // frames chaque clip a produit, donc combien d'audio lui revient).
-    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> = ClipAudioJobs::new(clips.len());
+    let mut audio_jobs: ClipAudioJobs<Result<Option<PlanarPcm>>> = ClipAudioJobs::new(clips.len());
     let mut clip_frame_counts: Vec<u64> = vec![0; clips.len()];
 
     let scene = comp.scene_snapshot();
@@ -1252,21 +1252,20 @@ fn run_multi_inner(
         let clip_pcm: Vec<Option<PlanarPcm>> = audio_jobs
             .into_results()
             .into_iter()
-            .map(|slot| slot.flatten())
-            .collect();
+            .map(|slot| slot.transpose().map(Option::flatten))
+            .collect::<Result<_>>()?;
 
         let declared_audio: Vec<bool> = clips.iter().map(|c| c.has_audio).collect();
         let plan = build_audio_concat_plan(&clip_frame_counts, &declared_audio, out_fps as f64);
         let octx = mux.octx;
-        mux.aac.encode(
-            &finish_audio(
-                mix_click_hits(
-                    mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan), &audio_tracks),
-                    &click_sound,
-                ),
-                audio_settings,
+        mux.aac.encode_mixed(
+            mix_click_hits(
+                mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan)?, &audio_tracks)?,
+                &click_sound,
             ),
+            audio_settings,
             octx,
+            control,
         )?;
         mux.finish()?;
     }

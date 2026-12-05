@@ -289,6 +289,30 @@ describe("forwarding to the app", () => {
 		expect(() => statSync(`${video}.cursor.json`)).toThrow();
 	});
 
+	it("refuses a saved System cursor recording when the pointer edit is forwarded to the app", async () => {
+		await startApp();
+		const route = cliRouter();
+		const video = path.join(dir, "take.mp4");
+		writeFileSync(
+			path.join(dir, "take.session.json"),
+			JSON.stringify({ screenVideoPath: video, cursorCaptureMode: "system", createdAt: 1_000 }),
+		);
+		await route("createCheckpoint", { projectId: "proj_closed" });
+		const result = await route(
+			"setPointerTrack",
+			{
+				projectId: "proj_closed",
+				events: [{ at: 6_000, x: 0.5, y: 0.5, click: true }],
+				takes: {},
+				recordingStartedAt: 1_000,
+			},
+			{ edit: () => Promise.reject(new Error("ran locally")) },
+		);
+		expect(result.isError).toBe(true);
+		expect(text(result)).toContain("already contains the system cursor");
+		expect(() => statSync(`${video}.cursor.json`)).toThrow();
+	});
+
 	it("has the app place the track on the client's own clock, for a video no take recorded", async () => {
 		await startApp();
 		const route = cliRouter();

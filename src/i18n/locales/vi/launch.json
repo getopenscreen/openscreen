@@ -86,7 +86,8 @@
 	"cursor": {
 		"name": "Con trỏ có thể chỉnh sửa",
 		"editableTip": "Con trỏ có thể chỉnh sửa: được ghi riêng, nên bạn có thể đổi kiểu và dùng thu phóng tự động trong trình chỉnh sửa",
-		"systemTip": "Con trỏ hệ thống: con trỏ thật của bạn, được ghi vào video. Không đổi kiểu, không thu phóng tự động."
+		"systemTip": "Con trỏ hệ thống: con trỏ thật của bạn, được ghi vào video. Không đổi kiểu, không thu phóng tự động.",
+		"unsupportedTip": "Hệ thống của bạn không hỗ trợ con trỏ có thể chỉnh sửa."
 	},
 	"softwareEncoderFallback": {
 		"title": "Đã chuyển sang mã hóa bằng phần mềm",

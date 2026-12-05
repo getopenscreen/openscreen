@@ -175,6 +175,22 @@ describe("an MCP take in the app", () => {
 		expect(editor.applied).toEqual([]);
 	});
 
+	it("reports the saved cursor mode and warns when the app falls back", async () => {
+		const { recorder, editor } = setup();
+		const starting = recorder.start({ ...REQUEST, cursorMode: "editable-overlay" });
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		recorder.recordingChanged(true, 7);
+		const take = await starting;
+		recorder.recordingChanged(false, 7);
+		expect(recorder.takeSaved("/other.mp4", "editable-overlay", 8)).toBeUndefined();
+		expect(recorder.takeSaved(VIDEO, "system", 7)).toContain('recorded with "system"');
+		editor.document = takeDocument(12);
+		expect(await take.stop(undefined)).toMatchObject({
+			cursorCaptureMode: "system",
+			warnings: ['Requested cursor mode "editable-overlay", but recorded with "system" instead.'],
+		});
+	});
+
 	it("releases only the client take whose app lifecycle finished", async () => {
 		const { recorder, calls } = setup();
 		const starting = recorder.start(REQUEST);

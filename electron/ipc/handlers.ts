@@ -143,10 +143,14 @@ import { getMacPermissions, showPermissionsWindow } from "../permissions";
 import { scoreDeviceNameMatch } from "../recording/deviceNameMatching";
 import { recordingStorageProblem } from "../recording/diskSpaceCheck";
 import {
+	createLinuxCursorSupportPublisher,
 	linuxCaptureBackend,
+	linuxEditableCursorHint,
 	linuxPortalOwnsSources,
+	probeLinuxEditableCursorSupport,
 	resetLinuxCaptureBackendProbe,
 	resolveX11CaptureSource,
+	updateLinuxEditableCursorSupport,
 } from "../recording/linuxCaptureBackend";
 import {
 	describeSalvagedTake,
@@ -176,6 +180,10 @@ import {
 	waitForNativeWindowsCaptureStop,
 } from "../recording/nativeWindowsCaptureStop";
 import { removeEmptyCaptureOutput } from "../recording/removeEmptyCaptureOutput";
+import {
+	getSessionManifestPathForVideo,
+	RECORDING_SESSION_SUFFIX,
+} from "../recording/sessionManifest";
 import { patchWebmDurationOnDisk } from "../recording/webm-duration";
 import { reindexRecordingOnDisk } from "../recording/webm-seek-index";
 import {
@@ -218,7 +226,6 @@ import { type SelectSourceContext, selectSourceWithOwnership } from "./selectSou
 const PROJECT_FILE_EXTENSION = "openscreen";
 export const SHORTCUTS_FILE = path.join(app.getPath("userData"), "shortcuts.json");
 const RECORDING_FILE_PREFIX = "recording-";
-const RECORDING_SESSION_SUFFIX = ".session.json";
 const ALLOWED_IMPORT_VIDEO_EXTENSIONS = new Set([
 	".webm",
 	".mp4",
@@ -1836,14 +1843,6 @@ function setCurrentRecordingSessionState(session: RecordingSession | null) {
 	currentVideoPath = session?.screenVideoPath ?? null;
 }
 
-function getSessionManifestPathForVideo(videoPath: string) {
-	const parsedPath = path.parse(videoPath);
-	const baseName = parsedPath.name.endsWith("-webcam")
-		? parsedPath.name.slice(0, -"-webcam".length)
-		: parsedPath.name;
-	return path.join(parsedPath.dir, `${baseName}${RECORDING_SESSION_SUFFIX}`);
-}
-
 async function loadRecordedSessionForVideoPath(
 	videoPath: string,
 ): Promise<RecordingSession | null> {
@@ -2759,14 +2758,33 @@ export function registerIpcHandlers(
 		}
 
 		const helperPath = findLinuxCaptureHelperPath();
-		return helperPath
-			? {
-					success: true,
-					available: true,
-					helperPath,
-					backend: await linuxCaptureBackend(helperPath, process.env),
-				}
-			: { success: true, available: false, reason: "missing-helper" };
+		if (!helperPath) return { success: true, available: false, reason: "missing-helper" };
+
+		const backend = await linuxCaptureBackend(helperPath, process.env);
+		return {
+			success: true,
+			available: true,
+			helperPath,
+			backend,
+			editableCursorHint: linuxEditableCursorHint(backend, process.env),
+		};
+	});
+
+	ipcMain.handle("probe-linux-editable-cursor-support", async () => {
+		if (process.platform !== "linux") return undefined;
+		const helperPath = findLinuxCaptureHelperPath();
+		if (!helperPath) return undefined;
+		const backend = await linuxCaptureBackend(helperPath, process.env);
+		return probeLinuxEditableCursorSupport(helperPath, backend);
+	});
+
+	const beginLinuxCursorSupportReport = createLinuxCursorSupportPublisher((support) => {
+		updateLinuxEditableCursorSupport(support);
+		for (const window of BrowserWindow.getAllWindows()) {
+			if (!window.isDestroyed()) {
+				window.webContents.send("linux-editable-cursor-support-changed", support.supported);
+			}
+		}
 	});
 
 	/**
@@ -2789,6 +2807,7 @@ export function registerIpcHandlers(
 			discardPreparedLinuxCapture("superseded by a new prepare");
 			const token = Symbol("prepare-native-linux-recording");
 			preparingLinuxCaptureToken = token;
+			const reportCursorSupport = beginLinuxCursorSupportReport();
 
 			try {
 				const helperPath = findLinuxCaptureHelperPath();
@@ -2832,7 +2851,12 @@ export function registerIpcHandlers(
 				lastLinuxCaptureSession = session;
 
 				cameraPreview.setCaptureAllowed(false);
-				await session.start();
+				await session.start(() => preparingLinuxCaptureToken === token);
+				if (preparingLinuxCaptureToken !== token) {
+					session.discard();
+					return { success: false, reason: "cancelled" };
+				}
+				reportCursorSupport(session.cursorSupport);
 				// The picker is up now. No timeout: a human is reading a dialog.
 				await session.waitUntilSourceSelected();
 
@@ -2895,6 +2919,7 @@ export function registerIpcHandlers(
 				if (!findLinuxCaptureHelperPath()) {
 					return { success: false, error: "Native Linux capture helper is not available." };
 				}
+				const reportCursorSupport = beginLinuxCursorSupportReport();
 
 				const recordingId =
 					typeof request?.recordingId === "number" && Number.isFinite(request.recordingId)
@@ -2947,7 +2972,8 @@ export function registerIpcHandlers(
 
 				if (!prepared) {
 					cameraPreview.setCaptureAllowed(false);
-					await session.start();
+					await session.start(() => lastLinuxCaptureSession === session);
+					reportCursorSupport(session.cursorSupport);
 					// Blocks until the user answers the portal picker, which has no
 					// upper bound. On this path the countdown has already run.
 					await session.waitUntilSourceSelected();
@@ -2967,10 +2993,10 @@ export function registerIpcHandlers(
 						hudWindow.webContents.send("stop-recording-from-tray");
 					}
 				};
-				// The portal may lack EMBEDDED and get METADATA instead (#1357): the
-				// pointer is then not in the pixels, so the editor has to draw it.
+				// Store what the helper actually negotiated so the editor doesn't draw
+				// another cursor over an embedded one (or omit one on portals like #1357).
 				linuxNativeCaptureCursorMode =
-					session.cursorMode === "metadata" ? "editable-overlay" : cursorCaptureMode;
+					session.cursorMode === "metadata" ? "editable-overlay" : "system";
 
 				// The portal's answer, not an in-app selection — on Wayland there
 				// is none to have. This used to read `selectedSource || { name:
@@ -5228,11 +5254,14 @@ export function registerIpcHandlers(
 		currentVideoPath = normalizedSession?.screenVideoPath ?? null;
 		currentProjectPath = null;
 		if (normalizedSession) {
-			mcpAppRecorder.takeSaved(normalizedSession.screenVideoPath);
+			const { createdAt, screenVideoPath, cursorCaptureMode } = normalizedSession;
+			const cursorWarning = mcpAppRecorder.takeSaved(screenVideoPath, cursorCaptureMode, createdAt);
 			// Every capture path stamps the session's `createdAt` with its recordingId (the
-			// `Date.now()` it started at), so it names the take `recordingCompletion` tracks.
-			// Any other session (an opened file) carries a fresh `Date.now()` and matches none.
-			recordingCompletion.saved(normalizedSession.createdAt, normalizedSession.screenVideoPath);
+			// `Date.now()` it started at), so an opened file matches no waiting take.
+			recordingCompletion.saved(createdAt, screenVideoPath, {
+				...(cursorCaptureMode ? { cursorCaptureMode } : {}),
+				...(cursorWarning ? { warnings: [cursorWarning] } : {}),
+			});
 		}
 		return { success: true, session: currentRecordingSession };
 	});

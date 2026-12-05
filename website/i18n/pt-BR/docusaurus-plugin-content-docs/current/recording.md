@@ -52,6 +52,8 @@ O que a sobreposição editável captura depende da plataforma:
 - **macOS** — o formato do cursor e os cliques, que exigem a permissão de Acessibilidade. Nesse modo, apertar gravar sem ela abre a janela de permissões, em vez de começar a gravar (veja a [instalação no macOS](./installation.md#macos)).
 - **Linux** — posição e formato pelo portal ScreenCast, além dos cliques com o botão esquerdo quando seu usuário tem acesso de leitura ao mouse, por uma regra do udev (recomendada) ou pelo grupo `input` (veja [Cliques do mouse no Wayland](./installation.md#mouse-clicks-on-wayland)).
 
+No Wayland, se o portal ScreenCast não fornecer dados de cursor editáveis, o OpenScreen desativa **Cursor editável** na barra e no modo de gravação depois de confirmar essa limitação. Se o portal puder incorporar o cursor do sistema, a gravação usa esse cursor e não tem zoom automático baseado nele.
+
 Uma tomada no Linux que recorre à [captura pelo navegador](#native-vs-browser-capture) grava o cursor do sistema, seja qual for o modo escolhido.
 
 ## Controles de gravação {#recording-controls}

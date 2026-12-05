@@ -43,6 +43,7 @@ import {
 } from "../../src/lib/ai-edition/timeline/apply-auto-zooms";
 import { removedRawSpans, subtractRemoved } from "../../src/lib/ai-edition/timeline/programme-time";
 import {
+	type CliCursorCaptureMode,
 	type CliDoneResult,
 	type CliRecordRequest,
 	type CliRequest,
@@ -65,6 +66,7 @@ import { runDocumentTool } from "../ai-edition/deep-agent/service";
 import type { DocumentService } from "../ai-edition/document-service";
 import { writeFileReplacing } from "../atomic-rename";
 import type { RunnerHandlers } from "../cli/runnerHost";
+import { recordingHasSystemCursor } from "../recording/sessionManifest";
 import { type AudioReport, measureWav } from "./audio-report";
 import {
 	changedRegion,
@@ -105,6 +107,7 @@ export interface RecordedTake {
 	videoPath: string;
 	durationSec: number;
 	autoZooms: number;
+	cursorCaptureMode?: CliCursorCaptureMode;
 	warnings?: string[];
 }
 
@@ -411,7 +414,7 @@ export function mediaPreamble(transport: McpTransport): string {
 		"OpenScreen records the screen, turns each take into a project you edit with the document tools, and exports it as a video.",
 		"A demo goes: listSources, then startRecording, then drive the app, then stopRecording. To observe a take the user controls on the in-app HTTP server, call waitForRecording while it is recording or saving; the user stops it. It returns the projectId and a checkpointId. Edit with the document tools, always passing that projectId: every edit is saved to the project straight away, and restoreCheckpoint with the checkpointId takes the project back to the raw take in one step. Then exportVideo, and getFrames with the projectId to check the export before you hand it over: it takes the same ruler seconds as the document tools, so a trim or a speed region never shifts what you look at. getContactSheet shows many moments as one image, to read the rhythm of the whole film or a transition frame by frame, getBeforeAfter shows what your edits changed since a checkpoint, and getAudioReport measures the sound, which no frame shows.",
 		"To edit a video you already have instead, createProject with its videoPath; importMedia adds a video, an audio file or an image to a project, an image as a silent clip of it.",
-		"Drive the app with the real mouse when you can: OpenScreen records the pointer, draws a clean cursor and zooms on the clicks as the editor does: clicks close in time and on screen share one zoom, and the first seconds and the end stay on the whole screen. If you drive it from a script instead (Playwright, CDP), the screen pointer never moves: log each action as the script runs it, then hand the log to setPointerTrack after stopRecording. A video your script captured itself takes one too: createProject with it, then setPointerTrack with recordingStartedAt.",
+		"Drive the app with the real mouse when you can: OpenScreen records the pointer, draws a clean cursor and zooms on the clicks as the editor does: clicks close in time and on screen share one zoom, and the first seconds and the end stay on the whole screen. If you drive it from a script instead (Playwright, CDP), the screen pointer never moves: log each action and pass it to setPointerTrack after stopRecording, unless the returned cursorCaptureMode is system. A video your script captured itself takes one too: createProject with it, then setPointerTrack with recordingStartedAt.",
 		TAKE_NOTES[transport],
 	].join("\n");
 }
@@ -487,6 +490,7 @@ export const FORWARDED_POINTER_TRACK_SCHEMA = z.object({
 	events: POINTER_EVENTS,
 	/** When each take of the session started, by its video path. */
 	takes: z.record(z.string(), z.number()),
+	systemCursorVideos: z.array(z.string()).optional(),
 	/** The client's own start time, for a video no take of the session recorded. */
 	recordingStartedAt: z.number().optional(),
 });
@@ -501,10 +505,21 @@ export async function pointerTrackEdit(
 	events: PointerEvent[],
 	takes: Readonly<Record<string, number>>,
 	recordingStartedAt?: number,
+	systemCursorVideos: readonly string[] = [],
 ): ReturnType<RunnerEdit> {
 	const asset = document.assets.find((a) => a.id === document.project.primaryAssetId);
 	if (!asset?.durationSec) {
 		return { ok: false, resultJson: "This project has no video to give a pointer to." };
+	}
+	if (
+		systemCursorVideos.includes(asset.originalPath) ||
+		(await recordingHasSystemCursor(asset.originalPath))
+	) {
+		return {
+			ok: false,
+			resultJson:
+				"This video already contains the system cursor. Adding a pointer track would draw a second cursor.",
+		};
 	}
 	const startedAt = recordingStartedAt ?? takes[asset.originalPath];
 	if (startedAt === undefined) {
@@ -576,6 +591,7 @@ async function createProjectFromVideo(
 	videoPath: string,
 	title: string,
 	camera: TakeCamera | null,
+	cursorCaptureMode?: CliCursorCaptureMode,
 ) {
 	const video = await deps.openVideo(videoPath);
 	video.close();
@@ -639,7 +655,10 @@ async function createProjectFromVideo(
 	);
 	if (!seeded.ok || !seeded.document) throw new Error(seeded.resultJson);
 	// The zooms a recording made in the app starts with, planned from its clicks (zoom-suggestions.ts).
-	const suggestions = await collectAutoZoomSuggestionsForDocument(seeded.document, deps.readCursor);
+	const suggestions =
+		cursorCaptureMode === "system"
+			? []
+			: await collectAutoZoomSuggestionsForDocument(seeded.document, deps.readCursor);
 	const saved = await deps.documents.saveProject(
 		appendAutoZoomSuggestions(seeded.document, suggestions),
 	);
@@ -698,12 +717,14 @@ function runnerRecorder(deps: MediaToolDeps): TakeRecorder {
 							result.webcamVideoPath
 								? { path: result.webcamVideoPath, offsetMs: result.webcamOffsetMs ?? 0 }
 								: null,
+							result.cursorCaptureMode,
 						);
 						return {
 							projectId: project.document.project.id,
 							videoPath: result.screenVideoPath,
 							durationSec: project.durationSec,
 							autoZooms: project.autoZooms,
+							...(result.cursorCaptureMode ? { cursorCaptureMode: result.cursorCaptureMode } : {}),
 							...(warnings.length ? { warnings } : {}),
 						};
 					} catch (error) {
@@ -739,6 +760,7 @@ export function createMediaTools(deps: MediaToolDeps): MediaTools {
 	let projectOperations = 0;
 	/** When each take of this session started, by its video: setPointerTrack's clock. */
 	const startedAtByVideo = new Map<string, number>();
+	const systemCursorVideos = new Set<string>();
 	/** Each project's last export of this session, and when it was made: what getFrames reads. */
 	const lastExports = new Map<string, { path: string; at: Date; rendered: AxcutDocument }>();
 
@@ -941,6 +963,7 @@ export function createMediaTools(deps: MediaToolDeps): MediaTools {
 		recordingStartedAt: number,
 	): Promise<CallToolResult> {
 		startedAtByVideo.set(recorded.videoPath, recordingStartedAt);
+		if (recorded.cursorCaptureMode === "system") systemCursorVideos.add(recorded.videoPath);
 		const { projectId } = recorded;
 		return text(
 			JSON.stringify({
@@ -950,6 +973,7 @@ export function createMediaTools(deps: MediaToolDeps): MediaTools {
 				durationSec: recorded.durationSec,
 				recordingStartedAt,
 				autoZooms: recorded.autoZooms,
+				...(recorded.cursorCaptureMode ? { cursorCaptureMode: recorded.cursorCaptureMode } : {}),
 				...(recorded.warnings?.length ? { warnings: recorded.warnings } : {}),
 			}),
 		);
@@ -986,7 +1010,7 @@ export function createMediaTools(deps: MediaToolDeps): MediaTools {
 		server.registerTool(
 			"startRecording",
 			{
-				description: `Start recording one window (preferred: nothing else on the desktop is captured) or one display. Returns once capture has started; then drive the app and call stopRecording. By default the pointer is recorded as data, so the export draws a clean cursor and the zooms planned from the clicks. A webcam recorded with it shows as a picture-in-picture in the project. Hiding the desktop icons follows the user's own Record mode setting. ${START_RECORDING_NOTES[transport]}`,
+				description: `Start recording one window (preferred: nothing else on the desktop is captured) or one display. Returns once capture has started; then drive the app and call stopRecording. The default requests an editable cursor. On portals without editable cursor data, a take can use the system cursor; stopRecording reports the recorded mode. A webcam recorded with it shows as a picture-in-picture in the project. Hiding the desktop icons follows the user's own Record mode setting. ${START_RECORDING_NOTES[transport]}`,
 				inputSchema: z.object({
 					window: z
 						.string()
@@ -1015,7 +1039,7 @@ export function createMediaTools(deps: MediaToolDeps): MediaTools {
 						.enum(["editable-overlay", "system"])
 						.optional()
 						.describe(
-							"editable-overlay (default): the pointer is recorded as data, drawn clean by the export, with zooms on its clicks. system: the system's own pointer is burned into the video, with no zooms on clicks and no setPointerTrack.",
+							"editable-overlay (default): record the pointer as data when supported. system: record the pointer in the pixels, with no zooms on clicks or setPointerTrack. Check cursorCaptureMode from stopRecording for the actual mode.",
 						),
 				}),
 				annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -1131,7 +1155,7 @@ export function createMediaTools(deps: MediaToolDeps): MediaTools {
 			"setPointerTrack",
 			{
 				description: [
-					"For a video driven by a script (Playwright, CDP, a browser extension) rather than the real mouse: the screen pointer never moved, so the video has no cursor and no zoom. Give the pointer's path here and OpenScreen draws it, gliding between your actions, and zooms on its clicks as for a real mouse. It replaces the pointer recorded with the video, saved beside it as <video>.cursor.json, then plans zooms on the new clicks as stopRecording does, clear of the zooms already there; autoZoomsAdded says how many. A take from stopRecording knows when it started; a video given to createProject needs recordingStartedAt. It is an edit like any other: on a project that is not open in the editor it needs a checkpoint (stopRecording and createProject make one), and restoreCheckpoint undoes it, the pointer track included.",
+					"For a video driven by a script (Playwright, CDP, a browser extension) and captured without a cursor baked into its pixels. Not available for System cursor recordings. Give the pointer's path here and OpenScreen draws it, gliding between your actions, and zooms on its clicks as for a real mouse. It replaces the pointer recorded with the video, saved beside it as <video>.cursor.json, then plans zooms on the new clicks as stopRecording does, clear of the zooms already there; autoZoomsAdded says how many. A take from stopRecording knows when it started; a video given to createProject needs recordingStartedAt. It is an edit like any other: on a project that is not open in the editor it needs a checkpoint (stopRecording and createProject make one), and restoreCheckpoint undoes it, the pointer track included.",
 					"events, one per action: `at` is Date.now() when your script did it (log it as it runs; the take's recordingStartedAt is on the same clock). `x` and `y` are fractions (0 to 1) of the recorded window. For a point (clientX, clientY) of a page shown in that window, from inside the page: border = (outerWidth - innerWidth) / 2; x = (border + clientX) / outerWidth; y = (outerHeight - innerHeight - border + clientY) / outerHeight.",
 				].join("\n"),
 				inputSchema: z.object({
@@ -1154,10 +1178,20 @@ export function createMediaTools(deps: MediaToolDeps): MediaTools {
 			(args) => {
 				const takes = Object.fromEntries(startedAtByVideo);
 				const { projectId, events, recordingStartedAt } = args;
+				const systemVideos = [...systemCursorVideos];
 				return deps.runTool(
 					POINTER_TRACK_TOOL,
-					{ projectId, events, takes, recordingStartedAt },
-					{ edit: (document) => pointerTrackEdit(document, events, takes, recordingStartedAt) },
+					{
+						projectId,
+						events,
+						takes,
+						recordingStartedAt,
+						...(systemVideos.length ? { systemCursorVideos: systemVideos } : {}),
+					},
+					{
+						edit: (document) =>
+							pointerTrackEdit(document, events, takes, recordingStartedAt, systemVideos),
+					},
 				);
 			},
 		);

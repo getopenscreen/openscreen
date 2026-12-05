@@ -1076,6 +1076,11 @@
 .recToggleBtn:hover {
 	border-color: var(--border-hi);
 }
+.recToggleBtn[aria-disabled="true"] {
+	opacity: 0.5;
+	cursor: not-allowed;
+	border-color: var(--border);
+}
 .recToggleBtn.on {
 	background: var(--accent-soft);
 	border-color: var(--accent-border);

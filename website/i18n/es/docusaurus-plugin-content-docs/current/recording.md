@@ -52,6 +52,8 @@ Lo que captura el cursor editable depende de la plataforma:
 - **macOS**: la forma del cursor y los clics, que necesitan el permiso de Accesibilidad. En este modo, si presionas grabar sin ese permiso, en lugar de empezar se abre la ventana de permisos (consulta la [instalación en macOS](./installation.md#macos)).
 - **Linux**: la posición y la forma mediante el portal ScreenCast, más los clics izquierdos cuando tu usuario tiene acceso de lectura al mouse, mediante una regla de udev (recomendada) o el grupo `input` (consulta [Clics del mouse en Wayland](./installation.md#mouse-clicks-on-wayland)).
 
+En Wayland, si el portal ScreenCast no proporciona datos de cursor editables, OpenScreen desactiva **Cursor editable** en la barra y en el modo de grabación una vez confirmada la limitación. Si el portal puede incrustar el cursor del sistema, la toma se graba con él y no tiene zoom automático basado en el cursor.
+
 Una toma en Linux que recurre a la [captura por navegador](#native-vs-browser-capture) graba el cursor del sistema, sea cual sea el modo que elegiste.
 
 ## Controles de grabación {#recording-controls}

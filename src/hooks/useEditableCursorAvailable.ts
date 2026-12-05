@@ -1,25 +1,36 @@
 import { useEffect, useState } from "react";
-import { offersEditableCursor } from "@/lib/editableCursorAvailability";
+import {
+	type EditableCursorAvailability,
+	editableCursorAvailability,
+} from "@/lib/editableCursorAvailability";
 import { getPlatform } from "@/utils/platformUtils";
 
-/**
- * Whether the editable cursor is worth offering here (see `offersEditableCursor`).
- *
- * `false` until the answer arrives, so the row waits for the native helper's answer and a failed
- * one keeps it hidden: showing a control that does nothing is the worse mistake.
- */
-export function useEditableCursorAvailable(): boolean {
-	const [available, setAvailable] = useState(false);
+/** Show the cursor capability without making recording wait for the probe. */
+export function useEditableCursorAvailability(): EditableCursorAvailability {
+	const [availability, setAvailability] = useState<EditableCursorAvailability>("hidden");
 
 	useEffect(() => {
 		let cancelled = false;
-		void offersEditableCursor(getPlatform(), window.electronAPI).then((offered) => {
-			if (!cancelled) setAvailable(offered);
-		});
+		let hasRecordingResult = false;
+		const platform = getPlatform();
+		const api = window.electronAPI;
+		const unsubscribe =
+			platform === "linux"
+				? api?.onLinuxEditableCursorSupportChanged?.((supported) => {
+						hasRecordingResult = true;
+						setAvailability(supported ? "supported" : "unsupported");
+					})
+				: undefined;
+		const update = (result: EditableCursorAvailability) => {
+			// An older hint or probe answer must not replace what the recorder just learned.
+			if (!cancelled && !hasRecordingResult) setAvailability(result);
+		};
+		void editableCursorAvailability(platform, api, update).then(update);
 		return () => {
 			cancelled = true;
+			unsubscribe?.();
 		};
 	}, []);
 
-	return available;
+	return availability;
 }

@@ -223,27 +223,74 @@ describe("CliRecordRunner", () => {
 		);
 	});
 
-	describe("the start outcome", () => {
-		const METADATA_FAILURE =
-			"The ScreenCast portal does not advertise METADATA cursor mode, so real cursor positions cannot be obtained on this session.";
+	it("warns about System cursor fallback and does not report a cursor sidecar", async () => {
+		vi.mocked(window.electronAPI.getPlatform).mockReturnValue("linux");
+		vi.mocked(window.electronAPI.isNativeLinuxCaptureAvailable).mockResolvedValue({
+			success: true,
+			available: true,
+		});
+		vi.mocked(window.electronAPI.getCurrentRecordingSession).mockResolvedValue({
+			success: true,
+			warning: "The recording ended unexpectedly.",
+			session: {
+				screenVideoPath: "/tmp/recording.mp4",
+				cursorCaptureMode: "system",
+				createdAt: 1,
+			},
+		});
 
-		it("fails a cursor-metadata start immediately, with the retry advice", async () => {
+		const { rerender } = render(<CliRecordRunner />);
+		await waitFor(() => expect(recorder.startRecordingImmediately).toHaveBeenCalledTimes(1));
+		expect(recorder.setCursorCaptureMode).toHaveBeenCalledWith("editable-overlay");
+		try {
+			recorder.recording = true;
+			rerender(<CliRecordRunner />);
+			expect(window.electronAPI.cliLog).toHaveBeenCalledWith("info", "Recording started");
+		} finally {
+			recorder.recording = false;
+		}
+		rerender(<CliRecordRunner />);
+		await waitFor(() =>
+			expect(window.electronAPI.cliDone).toHaveBeenCalledWith(
+				expect.objectContaining({
+					success: true,
+					cursorCaptureMode: "system",
+					warnings: [
+						"The recording ended unexpectedly.",
+						'Requested cursor mode "editable-overlay", but recorded with "system" instead.',
+					],
+				}),
+			),
+		);
+		const result = vi.mocked(window.electronAPI.cliDone).mock.calls[0]?.[0];
+		expect(result).not.toHaveProperty("projectData");
+		expect(result).not.toHaveProperty("cursorDataPath");
+	});
+
+	describe("the start outcome", () => {
+		const CURSOR_MODE_FAILURE =
+			"The ScreenCast portal offers neither an editable cursor nor a system cursor.";
+
+		it("reports an unsupported portal without suggesting another unusable cursor mode", async () => {
 			recorder.startRecordingImmediately.mockResolvedValueOnce({
 				kind: "failed",
-				message: METADATA_FAILURE,
+				message: CURSOR_MODE_FAILURE,
 			});
 			render(<CliRecordRunner />);
 			await waitFor(() =>
 				expect(window.electronAPI.cliDone).toHaveBeenCalledWith(
 					expect.objectContaining({
 						success: false,
-						error: expect.stringContaining(`${METADATA_FAILURE} Retry with "cursor": "system"`),
+						error: expect.stringContaining(CURSOR_MODE_FAILURE),
 					}),
 				),
 			);
+			expect(vi.mocked(window.electronAPI.cliDone).mock.calls[0]?.[0].error).not.toContain(
+				"Retry with",
+			);
 		});
 
-		it("reports another failure without the cursor advice", async () => {
+		it("reports other capture failures without guessing a workaround", async () => {
 			recorder.startRecordingImmediately.mockResolvedValueOnce({
 				kind: "failed",
 				message: "Native Linux capture failed.",
@@ -253,7 +300,7 @@ describe("CliRecordRunner", () => {
 				expect(window.electronAPI.cliDone).toHaveBeenCalledWith(
 					expect.objectContaining({
 						success: false,
-						error: expect.not.stringContaining("Retry with"),
+						error: expect.stringContaining("Native Linux capture failed."),
 					}),
 				),
 			);

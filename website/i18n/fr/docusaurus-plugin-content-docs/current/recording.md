@@ -52,6 +52,8 @@ Ce que capture le curseur éditable dépend de la plateforme :
 - **macOS** : la forme du curseur et les clics, qui exigent l'autorisation Accessibilité. Dans ce mode, sans cette autorisation, le bouton d'enregistrement ouvre la fenêtre d'autorisations au lieu de lancer l'enregistrement (voir l'[installation sous macOS](./installation.md#macos)).
 - **Linux** : la position et la forme via le portail ScreenCast, ainsi que les clics gauches si votre utilisateur a accès en lecture à la souris, via une règle udev (recommandée) ou le groupe `input` (voir [Clics de souris sous Wayland](./installation.md#mouse-clicks-on-wayland)).
 
+Sous Wayland, si le portail ScreenCast ne fournit pas de données de curseur modifiables, OpenScreen désactive le **Curseur éditable** dans la barre et dans le mode d'enregistrement après avoir vérifié cette limite. Si le portail peut incruster le curseur système, la vidéo est enregistrée avec ce curseur, sans zoom automatique basé sur ses mouvements.
+
 Une prise sous Linux qui se rabat sur la [capture par le navigateur](#native-vs-browser-capture) enregistre le curseur du système, quel que soit le mode choisi.
 
 ## Commandes d'enregistrement {#recording-controls}

@@ -147,6 +147,8 @@ export interface CliDoneResult {
 	webcamVideoPath?: string;
 	/** Record: the webcam's shift against the screen, as `ProjectMedia.webcamOffsetMs`. */
 	webcamOffsetMs?: number;
+	/** Record: the saved cursor mode, which may differ from the request. */
+	cursorCaptureMode?: CliCursorCaptureMode;
 	cursorDataPath?: string;
 	projectPath?: string;
 	durationMs?: number;

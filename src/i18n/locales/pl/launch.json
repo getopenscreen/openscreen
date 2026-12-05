@@ -62,7 +62,8 @@
 	"cursor": {
 		"name": "Edytowalny kursor",
 		"editableTip": "Edytowalny kursor: nagrywany osobno, dzięki czemu możesz zmienić jego wygląd i powiększanie w edytorze",
-		"systemTip": "Kursor systemowy: Twój prawdziwy kursor, nagrany w wideo. Bez zmiany wyglądu i bez automatycznego powiększania."
+		"systemTip": "Kursor systemowy: Twój prawdziwy kursor, nagrany w wideo. Bez zmiany wyglądu i bez automatycznego powiększania.",
+		"unsupportedTip": "Twój system nie obsługuje edytowalnego kursora."
 	},
 	"sourceSelector": {
 		"loading": "Wczytywanie ekranów i okien...",

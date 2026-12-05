@@ -153,6 +153,14 @@ METADATA cursor mode is the only source of a real pointer position on Wayland:
 the compositor keeps the cursor out of the captured pixels and attaches it to
 each frame as `SPA_META_Cursor` instead.
 
+On **X11**, if an editable-cursor take still gets no cursor samples from the
+helper a second after capture starts, the app samples the pointer itself through
+`X11PointerRecordingSession` (fresh read-only xdotool positions converted to
+Electron DIP, XInput2 raw buttons, with xev/libinput fallbacks) and writes the
+same `<video>.cursor.json` sidecar. It samples at most 10 times a second, and only
+after the pointer moved while xinput reports motion. Direct X11 capture and a portal that delivers
+METADATA never start it. `OPENSCREEN_DISABLE_X11_CURSOR=1` turns it off.
+
 Helper locations, in resolution order:
 
 1. `OPENSCREEN_LINUX_CURSOR_HELPER_EXE`, for local development and diagnostics.

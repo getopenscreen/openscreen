@@ -42,8 +42,9 @@ Selecting a region on the timeline (a zoom, trim, annotation, speed, or Full Cam
 
 ## Timeline toolbar
 
-- **Auto-enhance** (wand icon) — a menu with two one-shot passes:
+- **Auto-enhance** (wand icon) — a menu with three one-shot passes:
   - **Automatic zooms** — reads the recorded clicks and zooms in on them. No network, no model. [Auto zoom](/features/auto-zoom/) explains how the zooms are placed.
+  - **Cut silences** — reads the recorded audio and cuts the pauses of at least half a second as [trim regions](#trim-regions), except where your existing cuts or a clip's edge leave less than a fifth of a second of one to cut. A pause is judged against that recording's own room tone, and a short breath of sound stays on each side of a cut that meets sound. Cuts you already have are kept, so a second run adds nothing, and no clip is ever cut away entirely. No network, no model. The entry is not shown when no clip plays recorded sound, nor when the timeline has a voiceover, since the pauses are judged on the recording's own sound and not on the narration. A recording with no audio track only counts as having no sound once its transcription has found that out: until then the entry still shows, and running it says there is no recorded sound to cut silences from.
   - **Smart cuts** (marked *With AI*) — hands the job to the AI agent instead, which needs a [connected provider](./ai-editing.md).
 - **Speed** (`S`) — adds a speed-change region at the playhead.
 - **Annotation** (`A`) — adds an annotation at the playhead.
@@ -68,7 +69,7 @@ Zoom regions placed by **Auto-enhance → Automatic zooms** open the same inspec
 
 ### Trim regions
 
-A trimmed span is cut from playback and export. The inspector shows how much source it hides and a single **Bring this part back** action, which deletes the trim — or press `Del`. The same cuts can be made from the text instead, in the [transcript](./captions.md#transcript-editing).
+A trimmed span is cut from playback and export. The inspector shows how much source it hides and a single **Bring this part back** action, which deletes the trim — or press `Del`. The same cuts can be made from the text instead, in the [transcript](./captions.md#transcript-editing). **Auto-enhance → Cut silences** writes trim regions too: resize or delete any of them, and one undo removes the whole batch.
 
 ### Speed regions
 

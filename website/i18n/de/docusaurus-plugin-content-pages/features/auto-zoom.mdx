@@ -22,7 +22,7 @@ Diese Seite wird vom OpenScreen-Projekt veröffentlicht. Die Angaben zu Screen S
 
 | | |
 | --- | --- |
-| Wo du es findest | **Auto-enhance → Automatic zooms**, in der Werkzeugleiste der Zeitleiste im Editor |
+| Wo du es findest | **Automatisch verbessern → Automatische Zooms**, in der Werkzeugleiste der Zeitleiste im Editor |
 | Was gelesen wird | Die Klicks, die OpenScreen mit einer Aufnahme speichert |
 | Wo Zooms landen | Auf deinen Klicks. Nah beieinanderliegende Klicks teilen sich einen Zoom |
 | Jeder automatische Zoom | 1,25×, 1,5× oder 1,8×, die tiefste Stufe, bei der seine Klicks im Bild bleiben, der Fokus folgt dem Cursor |
@@ -52,12 +52,12 @@ Ein paar Details sind in der Praxis wichtig:
 - **Jeder Clip bekommt seine eigenen Zooms.** Auf einer Zeitleiste mit mehreren Clips wird jeder Clip seinem eigenen Abschnitt der Aufnahme zugeordnet, auch wenn zwei Clips aus derselben Aufnahme stammen. Ein Zoom überspannt nie einen Schnitt.
 - **Ein einziges Rückgängigmachen entfernt alle.** Der gesamte Durchlauf ist eine einzelne Bearbeitung.
 - **Die Ergebnisse sind gewöhnliche Zooms.** Klick einen an, um Tiefe, 3D-Kamera oder Fokus zu ändern, zieh an seinen Rändern, um Start und Ende zu verschieben, oder lösche ihn.
-- **Er läuft nach jeder Aufnahme.** Jede neue Aufnahme bekommt ihre Zooms, sobald sie im Editor geöffnet wird. Wenn du das nicht willst, schalte **Auto-zoom after recording** im Modus **Record** des Editors aus. Um ihn bei Bedarf auszuführen, wähle im Editor **Automatic zooms** oder übergib `--auto-zoom` in der Kommandozeile.
+- **Er läuft nach jeder Aufnahme.** Jede neue Aufnahme bekommt ihre Zooms, sobald sie im Editor geöffnet wird. Wenn du das nicht willst, schalte **Auto-zoom after recording** im Modus **Record** des Editors aus. Um ihn bei Bedarf auszuführen, wähle im Editor **Automatische Zooms** oder übergib `--auto-zoom` in der Kommandozeile.
 - **Er sagt dir, wenn nichts infrage kommt.** Der Editor meldet, dass keine Auto-Zoom-Momente gefunden wurden.
 - **Er arbeitet mit aufgezeichneten Klicks.** Klicks werden unter Windows aufgezeichnet. Unter macOS brauchen sie die Berechtigung „Bedienungshilfen“, und unter Linux braucht dein Nutzer Lesezugriff auf die Maus, über eine udev-Regel (empfohlen) oder die Gruppe `input` ([Mausklicks unter Wayland](/docs/installation/#mouse-clicks-on-wayland)).
 - **Zeigen ist nicht Klicken.** Ein Zeiger, den du stillhältst, während du über etwas sprichst, bekommt keinen Zoom. Füge mit `Z` einen von Hand hinzu.
 
-Dasselbe Menü hat einen zweiten Eintrag, **Smart cuts**, markiert mit *With AI*. Das ist eine andere Funktion: Sie bittet den optionalen Chat-Agenten, Leerlauf herauszuschneiden. Sie wartet auf das Transkript der Aufnahme und funktioniert erst, wenn du einen KI-Anbieter mit deinem eigenen Schlüssel verbunden hast. Siehe [KI-Bearbeitung](/docs/ai-editing/).
+Dasselbe Menü hat zwei weitere Einträge. **Stille schneiden** schneidet die Pausen aus dem aufgezeichneten Ton heraus, ohne Netzwerk und ohne Modell ([Bearbeitung & Zeitleiste](/docs/editing-timeline/#timeline-toolbar)). **Smarte Schnitte**, markiert mit *Mit KI*, ist eine andere Funktion: Sie bittet den optionalen Chat-Agenten, Leerlauf herauszuschneiden. Sie wartet auf das Transkript der Aufnahme und funktioniert erst, wenn du einen KI-Anbieter mit deinem eigenen Schlüssel verbunden hast. Siehe [KI-Bearbeitung](/docs/ai-editing/).
 
 ## Manuelle Zooms und dem Cursor folgender Fokus {#manual-zooms-and-cursor-following-focus}
 

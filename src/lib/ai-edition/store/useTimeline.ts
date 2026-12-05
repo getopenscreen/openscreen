@@ -69,6 +69,14 @@ import {
 	annotationTrackPills,
 } from "../timeline/regionTracks";
 import {
+	type DetectedSilences,
+	decodedNoAudio,
+	hasVoiceover,
+	silenceCutsForDocument,
+	silenceDetectableAssets,
+	totalCutSeconds,
+} from "../timeline/silence-cuts";
+import {
 	anchorRegionsWithDerivedMs,
 	dropPillsByIds,
 	replacePillSpan,
@@ -505,6 +513,61 @@ export function useTimeline() {
 			const next = appendAutoZoomSuggestions(doc, suggestions);
 			if (!(await saveDocument(next, { history: true }))) return 0;
 			return suggestions.length;
+		},
+		[projectId, saveDocument],
+	);
+
+	// Cut the silent stretches the detector found, as ordinary trim rows in one save, so one
+	// Ctrl+Z takes the whole batch back. Reached from the wand after a per-recording decode that
+	// can take seconds, so it reads the store at write time for the reasons `addZoomsBulk`
+	// does: the render closure predates the wait, and the project may have changed under it.
+	//
+	// Five outcomes the caller must tell apart, in the order they are decided. `null`: nothing was
+	// written and the reason was already shown (no document, or another project is open now).
+	// `"voiceover"`: nothing was written because a voiceover joined the timeline during the wait.
+	// `"new-recording"`: nothing was written because a recording joined the timeline during the
+	// wait and was never analysed. Then the cuts are worked out against the fresh document: with
+	// none, `"no-sound"` when every analysed recording decoded no audio, else `{ count: 0 }`, the
+	// one honest "nothing to cut". Otherwise one save, answering the count and seconds written, or
+	// `null` when it failed (it has toasted). Mixed up, a failed save is followed by a cheerful
+	// "no silences found".
+	const addSilenceCuts = useCallback(
+		async (
+			silencesByAsset: ReadonlyMap<string, DetectedSilences>,
+		): Promise<
+			{ count: number; seconds: number } | "voiceover" | "new-recording" | "no-sound" | null
+		> => {
+			const doc = useProjectStore.getState().document;
+			if (!doc) return null;
+			// The silences were read from the recordings of the project the click started in.
+			if (useProjectStore.getState().projectId !== projectId) return null;
+			// The menu row is hidden while a voiceover is on the timeline, but only at render. The
+			// wait is seconds long, and a voiceover recording that finishes in it is placed by
+			// the editor shell before this write runs; cutting by the recording's pauses would
+			// then slide the narration under different picture. The fresh store decides.
+			if (hasVoiceover(doc.audioTracks)) return "voiceover";
+			// The same wait can add a recording. It was not analysed, so cutting the rest and
+			// reporting a count (or "no silences") would pass it off as listened to; the click
+			// has to be run again. An analysed recording that left the timeline, or a new clip
+			// over one that was analysed, is no reason to refuse: its silences are in the map.
+			for (const asset of silenceDetectableAssets(doc.assets, doc.timeline.clips)) {
+				if (!silencesByAsset.has(asset.id)) return "new-recording";
+			}
+			// Cuts are worked out against the document as it is NOW. The silences are in source
+			// time, which a reorder or trim during the wait cannot move; the trims and clips
+			// they are laid against are the fresh ones, so nothing the user did meanwhile is
+			// cut twice or written over.
+			const rows = silenceCutsForDocument(doc, silencesByAsset);
+			if (rows.length === 0) {
+				// A video-only recording that was never transcribed: say so, not "no silences".
+				return decodedNoAudio(silencesByAsset) ? "no-sound" : { count: 0, seconds: 0 };
+			}
+			const next: AxcutDocument = {
+				...doc,
+				timeline: { ...doc.timeline, trimRanges: [...doc.timeline.trimRanges, ...rows] },
+			};
+			if (!(await saveDocument(next, { history: true }))) return null;
+			return { count: rows.length, seconds: totalCutSeconds(rows) };
 		},
 		[projectId, saveDocument],
 	);
@@ -1882,6 +1945,7 @@ export function useTimeline() {
 		clipSelection,
 		addZoom,
 		addZoomsBulk,
+		addSilenceCuts,
 		addTrim,
 		addAnnotation,
 		addSpeed,

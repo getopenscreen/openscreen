@@ -367,6 +367,21 @@ export function NewEditorShell() {
 		saveDocument,
 	});
 
+	/**
+	 * `useTimeline.appendTakeClip` on the timeline write queue.
+	 *
+	 * The append reads the document, then awaits a whole-document save. Run outside the
+	 * queue, a trim or a media drop landing in that window reads the store before the
+	 * take is on it and saves a snapshot without the new clip — and the store does not
+	 * merge competing snapshots, so the take would be gone with no error. Queued, the
+	 * read and the save happen with no other edit between them.
+	 */
+	const appendTakeToProject = useCallback(
+		(assetId: string, reason: string) =>
+			enqueueTimelineWrite(() => tl.appendTakeClip(assetId, reason)),
+		[enqueueTimelineWrite, tl.appendTakeClip],
+	);
+
 	const promptUnsaved = useCallback(
 		(action: "close" | "new" | "open" | "record"): Promise<UnsavedChoice> => {
 			// A native close can supersede an Open/New prompt, including its pending Save.
@@ -437,8 +452,37 @@ export function NewEditorShell() {
 		void (async () => {
 			if (!window.electronAPI) return;
 			try {
-				if (await importPendingRecording((warning) => toast.warning(warning))) {
-					toast.success("Recording added to a new project");
+				// The fallback below is its own toast: a take whose project is gone is not
+				// also "added to a new project" from the user's point of view.
+				let targetUnavailable = false;
+				if (
+					await importPendingRecording((warning) => toast.warning(warning), {
+						// The append itself lives in `useTimeline` because it needs the clip
+						// selection and the background duration probe, and this module has no
+						// hook access.
+						appendTakeClip: appendTakeToProject,
+						// Same reason: the import knows the take lost its project, not what to
+						// call that in the user's language.
+						onTargetUnavailable: () => {
+							targetUnavailable = true;
+							toast.warning(te("recording.targetProjectUnavailable"));
+						},
+						onImported: (take) => {
+							if (take.appended) {
+								toast.success(
+									te("recording.takeAdded", {
+										number: take.takeNumber,
+										project: take.projectTitle,
+									}),
+								);
+							} else if (take.projectCreated && !targetUnavailable) {
+								toast.success(te("recording.addedToNewProject"));
+							}
+							// A later take with no clip placed: `saveDocument` already reported the
+							// failed write, and the asset is in the media panel either way.
+						},
+					})
+				) {
 					return;
 				}
 			} catch (err) {
@@ -475,7 +519,7 @@ export function NewEditorShell() {
 				console.warn("[editor] auto-load failed", e);
 			}
 		})();
-	}, [loadProject]);
+	}, [appendTakeToProject, loadProject, te]);
 
 	// Warn on close when dirty
 	useEffect(() => {
@@ -1056,9 +1100,11 @@ export function NewEditorShell() {
 				}
 				if (unsavedPromptRef.current !== prompt) return;
 				if (action === "record") {
-					void window.electronAPI?.startNewRecording?.().catch((err) => {
-						console.warn("[editor] failed to start a new recording:", err);
-					});
+					void window.electronAPI
+						?.startNewRecording?.(useProjectStore.getState().projectId ?? undefined)
+						.catch((err) => {
+							console.warn("[editor] failed to start a new recording:", err);
+						});
 				}
 				settle(choice);
 			})();
@@ -1069,9 +1115,13 @@ export function NewEditorShell() {
 	const handleNewRecording = useCallback(async () => {
 		const choice = await promptUnsaved("record");
 		if (choice !== "cancel") {
-			void window.electronAPI?.startNewRecording?.().catch((err) => {
-				console.warn("[editor] failed to start a new recording:", err);
-			});
+			// The project on screen is where this take lands. The main process keeps it
+			// beside the recording session and hands it back when the editor reopens.
+			void window.electronAPI
+				?.startNewRecording?.(useProjectStore.getState().projectId ?? undefined)
+				.catch((err) => {
+					console.warn("[editor] failed to start a new recording:", err);
+				});
 		}
 	}, [promptUnsaved]);
 

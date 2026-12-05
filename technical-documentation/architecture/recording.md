@@ -23,6 +23,41 @@ recorder reports failure/discard explicitly; the editor acknowledges completion
 after the project's duration and automatic-zoom saves. Waiting never controls
 capture, and timing out or cancelling a request leaves the take running.
 
+### A take started from the editor
+
+A take can also start from the editor's Rec tab, and then it belongs to the project
+on screen rather than to a new one. The only state that carries that across the
+window hand-off is `pendingTakeTargetProjectId` in `electron/ipc/handlers.ts`: it sits
+beside the session slot, is armed only by `start-new-recording` (every call overwrites
+it, `null` when absent), and is returned beside the session by
+`get-current-recording-session`. It is deliberately not a field on `RecordingSession`
+and never reaches `.session.json`, because those manifests are read back as live
+sessions by `loadRecordedSessionForVideoPath` — a persisted target would resurface
+later and point an unrelated project's video at a stale project. It is retired when the
+session slot is set to `null` (which the import does once it has consumed the take),
+when the HUD abandons a take before any recording exists and sends `clear-take-target`
+(a cancelled countdown, a dismissed source picker, a refused or failed start), when a
+take ends in a non-`ready` outcome — unless that outcome carries `keepTarget`, which
+only Restart sends, since the take it discards is followed by another one in the same
+session — and on every project-file load or `set-current-video-path`, which publish a
+session nothing armed it for.
+
+The editor imports such a take by appending to that project: `loadProject` the target,
+then ask the store afterwards whether it landed — `loadProject` reports failure by
+setting `status` and returning, it never throws, so a fallback written as `try/catch`
+would be dead code — keep the live document when it already is that project rather
+than reloading over it, `addAsset`, and then `useTimeline.appendTakeClip` places one
+clip after the last and runs the background duration probe. The probe is load-bearing
+rather than defensive: `addAsset` never sets `durationSec`, and the import only moves
+the store's `currentTime`, not a seek, so nothing it does guarantees the preview swaps
+onto the new take promptly. `Preview.previewSources` does list every clip-referenced
+source and `VirtualPreview` mounts one at a time following the playhead, so the take's
+`loadedmetadata` arrives once the preview reaches it — from then on. Until it does, its
+clip stays at the 60 s placeholder and automatic zoom, which waits for this take's
+measured length, refuses to decorate it. The probe measures the file at once and
+persists that. Automatic zoom decoration is keyed by asset, not by project, so a
+project that already holds zooms still gets them for the take that just landed.
+
 ## The HUD
 
 `LaunchWindow` is the recording controller. Its control row exposes recording, pause, source, microphone, system-audio, webcam, cursor, settings, and stop/restart actions through the HUD controls. The overlay is click-through, so it does not intercept the application being recorded — but it is never *born* that way: the renderer asks for it on mount over `hud-overlay-ignore-mouse-events`, and `electron/windows.ts` applies it as `setIgnoreMouseEvents(ignore)`, with no `{ forward: true }`. While the window is input-transparent Chromium delivers it no pointer events at all, so the way back out is a poll: the main process samples the OS cursor and pushes the window-relative point over `hud-overlay-cursor`, and the renderer hit-tests it to decide when the HUD's own controls temporarily opt into pointer handling. On Linux none of this runs: `setIgnoreMouseEvents` is a no-op there, so the renderer never asks for click-through and the HUD stays interactive — which is why its drag region sits on the grab handle rather than on the transparent root. (Until #385 the lift was Electron's `{ forward: true }` — a global `WH_MOUSE_LL` hook on Windows that Windows can revoke without telling the app, leaving the HUD painted and permanently dead. The poll replaced it.)

@@ -170,7 +170,7 @@ mod ring {
             Ok(SharedRing {
                 device: gpu.device.clone(),
                 context: gpu.context.clone(),
-                copied: copied.expect("CreateQuery a réussi sans requête"),
+                copied: copied.expect("CreateQuery succeeded without a query"),
                 slots: (0..RING_SLOTS).map(|_| None).collect(),
             })
         }
@@ -210,7 +210,7 @@ mod ring {
                     break;
                 }
                 if Instant::now() > deadline {
-                    bail!("le GPU n'a pas fini de copier la frame en {COPY_TIMEOUT:?}");
+                    bail!("the GPU did not finish copying the frame within {COPY_TIMEOUT:?}");
                 }
                 std::thread::yield_now();
             }
@@ -236,7 +236,7 @@ mod ring {
         };
         let mut tex = None;
         device.CreateTexture2D(&desc, None, Some(&mut tex))?;
-        let tex = tex.expect("CreateTexture2D a réussi sans texture");
+        let tex = tex.expect("CreateTexture2D succeeded without a texture");
         let resource: IDXGIResource1 = tex.cast()?;
         let handle = resource.CreateSharedHandle(
             None,

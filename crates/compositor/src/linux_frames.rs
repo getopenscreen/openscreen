@@ -109,12 +109,12 @@ impl CpuFrames {
     /// `present()` — meme contrat que `mac_frames::present`.
     pub(crate) unsafe fn present(&mut self, src: *mut AVFrame) -> Result<*mut AVFrame> {
         if src.is_null() {
-            bail!("linux_frames::present: frame source nulle");
+            bail!("linux_frames::present: null source frame");
         }
         let w = (*src).width;
         let h = (*src).height;
         if w <= 0 || h <= 0 {
-            bail!("frame decodee sans dimensions ({w}x{h})");
+            bail!("decoded frame has no dimensions ({w}x{h})");
         }
         self.ensure_textures(w as u32, h as u32)?;
 
@@ -140,7 +140,7 @@ impl CpuFrames {
                 (*self.nv12).linesize.as_ptr(),
             );
             if converted <= 0 {
-                bail!("sws_scale a converti {converted} lignes");
+                bail!("sws_scale converted {converted} lines");
             }
             self.upload_planes(self.nv12)?;
         }
@@ -259,7 +259,7 @@ impl CpuFrames {
     unsafe fn upload_planes(&mut self, f: *mut AVFrame) -> Result<()> {
         let tex = match self.tex.as_ref() {
             Some(t) => t,
-            None => bail!("upload avant ensure_textures"),
+            None => bail!("upload before ensure_textures"),
         };
         // LES DIMENSIONS DE TEXTURE SONT ARRONDIES AU PAIR, PAS LES PLANS.
         // `ensure_textures` arrondit pour que le chroma 4:2:0 tombe juste, mais
@@ -277,7 +277,7 @@ impl CpuFrames {
         ] {
             let stride = (*f).linesize[plane] as usize;
             if stride == 0 || (*f).data[plane].is_null() {
-                bail!("plan YUV {plane} absent (linesize={stride})");
+                bail!("YUV plane {plane} missing (linesize={stride})");
             }
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -307,7 +307,7 @@ impl CpuFrames {
     unsafe fn attach_carrier(&mut self, w: i32, h: i32) -> Result<()> {
         let tex = match self.tex.as_ref() {
             Some(t) => t,
-            None => bail!("attach_carrier avant ensure_textures"),
+            None => bail!("attach_carrier before ensure_textures"),
         };
         // Libere un carrier precedent eventuel avant de le remplacer.
         if !(*self.present).data[0].is_null() {
@@ -348,7 +348,7 @@ pub(crate) unsafe fn nv12_planes(
     frame: *const AVFrame,
 ) -> Result<(wgpu::TextureView, wgpu::TextureView, wgpu::TextureView)> {
     if (*frame).data[0].is_null() {
-        bail!("nv12_planes: carrier nul dans data[0]");
+        bail!("nv12_planes: null carrier in data[0]");
     }
     let tex = unpack_carrier((*frame).data[0]);
     let d = wgpu::TextureViewDescriptor::default();

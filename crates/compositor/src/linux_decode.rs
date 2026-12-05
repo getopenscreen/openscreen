@@ -155,19 +155,19 @@ impl SwDecoder {
     }
 
     unsafe fn open_inner(path: &str) -> Result<SwDecoder> {
-        let path_c = CString::new(path).context("chemin NUL inattendu")?;
+        let path_c = CString::new(path).context("unexpected NUL in path")?;
         let mut fmt: *mut AVFormatContext = ptr::null_mut();
         let r = avformat_open_input(&mut fmt, path_c.as_ptr(), ptr::null(), ptr::null_mut());
         if r < 0 {
-            bail!("avformat_open_input({path}) a échoué: {r}");
+            bail!("avformat_open_input({path}) failed: {r}");
         }
         if fmt.is_null() {
-            bail!("avformat_open_input({path}) a rendu un fmt null");
+            bail!("avformat_open_input({path}) returned a null fmt");
         }
         let r = avformat_find_stream_info(fmt, ptr::null_mut());
         if r < 0 {
             avformat_close_input(&mut fmt);
-            bail!("avformat_find_stream_info({path}) a échoué: {r}");
+            bail!("avformat_find_stream_info({path}) failed: {r}");
         }
         // Trouver le premier flux vidéo. `av_find_best_stream` fait ça 1.0.
         let stream_idx = crate::ffi::av_find_best_stream(
@@ -180,7 +180,7 @@ impl SwDecoder {
         );
         if stream_idx < 0 {
             avformat_close_input(&mut fmt);
-            bail!("av_find_best_stream n'a pas trouvé de flux vidéo dans {path}: {stream_idx}");
+            bail!("av_find_best_stream found no video stream in {path}: {stream_idx}");
         }
         // Codec params → context → open. AVFormatContext est opaque : `sn_fmt_stream`
         // (du `shim.c`) extrait `streams[i]` ; AVStream ne l'est pas, on lit son
@@ -189,7 +189,7 @@ impl SwDecoder {
         let mut dec = avcodec_alloc_context3(ptr::null());
         if dec.is_null() {
             avformat_close_input(&mut fmt);
-            bail!("avcodec_alloc_context3 a échoué");
+            bail!("avcodec_alloc_context3 failed");
         }
         let par = (*stream).codecpar;
         let r = avcodec_parameters_to_context(dec, par);
@@ -203,7 +203,7 @@ impl SwDecoder {
             avcodec_free_context(&mut dec);
             avformat_close_input(&mut fmt);
             bail!(
-                "avcodec_find_decoder n'a pas trouvé de décodeur pour codec_id {}",
+                "avcodec_find_decoder found no decoder for codec_id {}",
                 (*par).codec_id
             );
         }
@@ -248,7 +248,7 @@ impl SwDecoder {
         if pkt.is_null() || frame.is_null() || peek_frame.is_null() {
             avcodec_free_context(&mut dec);
             avformat_close_input(&mut fmt);
-            bail!("av_packet_alloc/av_frame_alloc (pompage sequentiel)");
+            bail!("av_packet_alloc/av_frame_alloc (sequential pumping)");
         }
         Ok(SwDecoder {
             fmt,
@@ -348,7 +348,7 @@ impl SwDecoder {
         // et l'échange promouvait un `AVFrame` jamais rempli, avec un
         // `best_effort_timestamp` indéterminé, jusque dans le chemin de présentation.
         if !self.has_peek {
-            bail!("commit_peek sans peek_next_time_sec préalable");
+            bail!("commit_peek without a prior peek_next_time_sec");
         }
         std::mem::swap(&mut self.frame, &mut self.peek_frame);
         self.has_peek = false;
@@ -461,7 +461,7 @@ impl SwDecoder {
         }
 
         if found.is_null() {
-            bail!("decode_at(frame_idx={frame_idx}) : aucune frame reçue");
+            bail!("decode_at(frame_idx={frame_idx}): no frame received");
         }
         let pts = (*found).best_effort_timestamp;
         self.cur_pts = if pts == i64::MIN { None } else { Some(pts) };
@@ -482,7 +482,7 @@ impl SwDecoder {
         'outer: loop {
             pkt = av_packet_alloc();
             if pkt.is_null() {
-                bail!("av_packet_alloc en boucle");
+                bail!("av_packet_alloc in loop");
             }
             let r = av_read_frame(self.fmt, pkt);
             if r < 0 {
@@ -504,7 +504,7 @@ impl SwDecoder {
                 avcodec_send_packet(self.dec, ptr::null_mut());
                 frame = av_frame_alloc();
                 if frame.is_null() {
-                    bail!("av_frame_alloc en drain");
+                    bail!("av_frame_alloc in drain");
                 }
                 loop {
                     let recv_r = avcodec_receive_frame(self.dec, frame);
@@ -516,7 +516,7 @@ impl SwDecoder {
                     if found.is_null() {
                         found = av_frame_alloc();
                         if found.is_null() {
-                            bail!("av_frame_alloc pour resultat");
+                            bail!("av_frame_alloc for result");
                         }
                     }
                     av_frame_unref(found);
@@ -552,7 +552,7 @@ impl SwDecoder {
                 // `receive_into` a déjà reçue pour le pompage séquentiel.
                 invalid_skips += 1;
                 if invalid_skips > 8 {
-                    bail!("plus de 8 packets invalides après seek — fichier ou codec cassé");
+                    bail!("more than 8 invalid packets after seek: broken file or codec");
                 }
                 continue;
             }
@@ -561,7 +561,7 @@ impl SwDecoder {
             }
             frame = av_frame_alloc();
             if frame.is_null() {
-                bail!("av_frame_alloc en boucle");
+                bail!("av_frame_alloc in loop");
             }
             loop {
                 let recv_r = avcodec_receive_frame(self.dec, frame);
@@ -585,7 +585,7 @@ impl SwDecoder {
                     if found.is_null() {
                         found = av_frame_alloc();
                         if found.is_null() {
-                            bail!("av_frame_alloc pour resultat");
+                            bail!("av_frame_alloc for result");
                         }
                     }
                     // FUITE MÉMOIRE si on l'oublie. `av_frame_move_ref` écrase

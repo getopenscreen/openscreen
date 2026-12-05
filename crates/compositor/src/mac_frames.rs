@@ -141,10 +141,10 @@ pub(crate) unsafe fn create_nv12_pixel_buffer(
         &mut pixel_buffer,
     );
     if status != 0 {
-        bail!("CVPixelBufferCreate NV12 {w}x{h} a échoué avec CVReturn={status}");
+        bail!("CVPixelBufferCreate NV12 {w}x{h} failed with CVReturn={status}");
     }
     if pixel_buffer.is_null() {
-        bail!("CVPixelBufferCreate NV12 {w}x{h} a renvoyé un pointeur nul");
+        bail!("CVPixelBufferCreate NV12 {w}x{h} returned a null pointer");
     }
     Ok(CVPixelBufferRef(ptr::NonNull::new_unchecked(pixel_buffer)))
 }
@@ -200,11 +200,11 @@ impl CpuFrames {
     /// jusqu'au prochain appel — même contrat que `Decoder::next` côté matériel.
     pub(crate) unsafe fn present(&mut self, src: *mut AVFrame) -> Result<*mut AVFrame> {
         if src.is_null() {
-            bail!("mac_frames::present: frame source nulle");
+            bail!("mac_frames::present: null source frame");
         }
         let (w, h) = ((*src).width, (*src).height);
         if w <= 0 || h <= 0 {
-            bail!("frame décodée sans dimensions ({w}x{h})");
+            bail!("decoded frame has no dimensions ({w}x{h})");
         }
         self.ensure_sws(w, h, (*src).format)?;
         self.ensure_nv12(w, h)?;
@@ -294,13 +294,13 @@ impl CpuFrames {
             (*self.nv12).linesize.as_ptr(),
         );
         if converted <= 0 {
-            bail!("sws_scale a converti {converted} lignes");
+            bail!("sws_scale converted {converted} lines");
         }
 
         // Lock pour accès CPU au backing store IOSurface.
         let lock_status = CVPixelBufferLockBaseAddress(pixel_buffer.as_ptr(), 0);
         if lock_status != 0 {
-            bail!("CVPixelBufferLockBaseAddress a renvoyé CVReturn={lock_status}");
+            bail!("CVPixelBufferLockBaseAddress returned CVReturn={lock_status}");
         }
         let base = CVPixelBufferGetBaseAddressOfPlane(pixel_buffer.as_ptr(), 0);
         let bytes_per_row_y = CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer.as_ptr(), 0);
@@ -309,7 +309,7 @@ impl CpuFrames {
 
         if base.is_null() || uv_base.is_null() {
             CVPixelBufferUnlockBaseAddress(pixel_buffer.as_ptr(), 0);
-            bail!("CVPixelBufferLockBaseAddress a renvoyé des plans nuls");
+            bail!("CVPixelBufferLockBaseAddress returned null planes");
         }
 
         let src_y = (*self.nv12).data[0];
@@ -407,7 +407,7 @@ pub(crate) fn nv12_pixel_buffer_from_planes(
     let (w, h) = (w as usize, h as usize);
     if y.len() < w * h || uv.len() < w * (h / 2) {
         bail!(
-            "plans trop courts pour {w}x{h} : Y={} octets, UV={} octets",
+            "planes too short for {w}x{h}: Y={} bytes, UV={} bytes",
             y.len(),
             uv.len()
         );
@@ -427,7 +427,7 @@ pub(crate) fn nv12_pixel_buffer_from_planes(
         let pitch_uv = CVPixelBufferGetBytesPerRowOfPlane(pb.as_ptr(), 1);
         if base_y.is_null() || base_uv.is_null() {
             CVPixelBufferUnlockBaseAddress(pb.as_ptr(), 0);
-            bail!("plans nuls (fixture NV12)");
+            bail!("null planes (NV12 fixture)");
         }
         for row in 0..h {
             ptr::copy_nonoverlapping(y.as_ptr().add(row * w), base_y.add(row * pitch_y), w);

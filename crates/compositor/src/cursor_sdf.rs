@@ -47,7 +47,7 @@ impl CursorSdf {
         } else {
             image::open(path)
         }
-        .map_err(|e| anyhow!("sprite {path} : {e}"))?
+        .map_err(|e| anyhow!("sprite {path}: {e}"))?
         .to_rgba8();
         let (w, h) = img.dimensions();
         Ok(CursorSdf::from_rgba(img.as_raw(), w, h))
@@ -375,7 +375,7 @@ mod tests {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/cursors/default");
         let mut n = 0;
         for entry in std::fs::read_dir(dir).expect("sprites livrés") {
-            let path = entry.expect("entrée").path();
+            let path = entry.expect("entry").path();
             let img = image::open(&path).expect("png").to_rgba8();
             let sdf = CursorSdf::load(path.to_str().expect("chemin")).expect("champ");
             let (w, h) = img.dimensions();

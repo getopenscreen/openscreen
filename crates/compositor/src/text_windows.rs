@@ -225,7 +225,7 @@ impl TextRasterizer {
     ) -> Result<ID3D11ShaderResourceView> {
         let (w, h) = (spec.box_px[0].max(1), spec.box_px[1].max(1));
         if spec.content.is_empty() {
-            bail!("texte vide");
+            bail!("empty text");
         }
 
         // B8G8R8A8 : le format qu'exige une cible de rendu D2D. DXGI expose déjà les composantes

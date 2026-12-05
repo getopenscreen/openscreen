@@ -72,11 +72,11 @@ impl Segmenter {
     #[cfg(feature = "segmentation")]
     pub fn load(model_path: &Path) -> Result<Self> {
         if !model_path.exists() {
-            bail!("modèle de segmentation absent : {}", model_path.display());
+            bail!("segmentation model missing: {}", model_path.display());
         }
         if !runtime_available() {
             bail!(
-                "bibliothèque ONNX Runtime introuvable (ORT_DYLIB_PATH={:?}) — l'effet reste éteint",
+                "ONNX Runtime library not found (ORT_DYLIB_PATH={:?}); the effect stays off",
                 std::env::var_os("ORT_DYLIB_PATH")
             );
         }
@@ -96,8 +96,8 @@ impl Segmenter {
                 .commit_from_file(model_path)
             })()
         }))
-        .map_err(|_| anyhow::anyhow!("ONNX Runtime a paniqué au chargement — effet désactivé"))?
-        .map_err(|e| anyhow::anyhow!("chargement de {} : {e}", model_path.display()))?;
+        .map_err(|_| anyhow::anyhow!("ONNX Runtime panicked while loading; effect disabled"))?
+        .map_err(|e| anyhow::anyhow!("loading {}: {e}", model_path.display()))?;
         Ok(Self {
             session,
             input_scratch: vec![0.0; (MODEL_WIDTH * MODEL_HEIGHT * 3) as usize],
@@ -107,7 +107,7 @@ impl Segmenter {
 
     #[cfg(not(feature = "segmentation"))]
     pub fn load(_model_path: &Path) -> Result<Self> {
-        bail!("compilé sans la feature `segmentation`")
+        bail!("built without the `segmentation` feature")
     }
 
     /// Produit le masque du sujet à partir d'une frame RGB8 déjà mise à l'échelle du modèle.
@@ -122,7 +122,7 @@ impl Segmenter {
     pub fn run(&mut self, rgb: &[u8]) -> Result<&[u8]> {
         let expected = (MODEL_WIDTH * MODEL_HEIGHT * 3) as usize;
         if rgb.len() != expected {
-            bail!("frame de {} octets, {expected} attendus", rgb.len());
+            bail!("frame of {} bytes, {expected} expected", rgb.len());
         }
         // Le modèle veut du 0..1 en NHWC — le même ordre que la frame entrelacée, donc une
         // simple division sans transposition.
@@ -134,17 +134,17 @@ impl Segmenter {
         // frame pour rien seraient exactement le genre de coût que cette conception évite.
         let shape = [1_i64, MODEL_HEIGHT as i64, MODEL_WIDTH as i64, 3];
         let input = ort::value::TensorRef::from_array_view((shape, self.input_scratch.as_slice()))
-            .map_err(|e| anyhow::anyhow!("construction du tenseur d'entrée : {e}"))?;
+            .map_err(|e| anyhow::anyhow!("building the input tensor: {e}"))?;
         let outputs = self
             .session
             .run(ort::inputs!["input_1" => input])
-            .map_err(|e| anyhow::anyhow!("inférence : {e}"))?;
+            .map_err(|e| anyhow::anyhow!("inference: {e}"))?;
         let (_, mask) = outputs["segment_back"]
             .try_extract_tensor::<f32>()
-            .map_err(|e| anyhow::anyhow!("extraction du masque : {e}"))?;
+            .map_err(|e| anyhow::anyhow!("extracting the mask: {e}"))?;
 
         if mask.len() != self.mask_scratch.len() {
-            bail!("masque de {} valeurs, {} attendues", mask.len(), self.mask_scratch.len());
+            bail!("mask of {} values, {} expected", mask.len(), self.mask_scratch.len());
         }
         // Déjà passé par une sigmoïde dans le graphe, donc borné 0..1 — le clamp ne protège
         // que d'un modèle regénéré différemment.
@@ -156,7 +156,7 @@ impl Segmenter {
 
     #[cfg(not(feature = "segmentation"))]
     pub fn run(&mut self, _rgb: &[u8]) -> Result<&[u8]> {
-        bail!("compilé sans la feature `segmentation`")
+        bail!("built without the `segmentation` feature")
     }
 }
 
@@ -231,7 +231,7 @@ mod tests {
         }
         let mut seg = Segmenter::load(&vendored_model()).expect("chargement du modèle");
         let err = seg.run(&[0u8; 12]).unwrap_err().to_string();
-        assert!(err.contains("attendus"), "message peu utile : {err}");
+        assert!(err.contains("expected"), "message peu utile : {err}");
     }
 
     #[test]

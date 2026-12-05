@@ -164,7 +164,7 @@ impl Gpu {
         };
         eprintln!("[d3d] hardware backend unavailable ({hw_err:#}) — falling back to the CPU backend");
         Gpu::create_backend(Backend::Cpu, debug).map_err(|cpu_err| {
-            anyhow::anyhow!("{hw_err:#} (le repli logiciel a échoué aussi : {cpu_err:#})")
+            anyhow::anyhow!("{hw_err:#} (the software fallback failed too: {cpu_err:#})")
         })
     }
 
@@ -197,13 +197,13 @@ impl Gpu {
         let (device, context, got) = match try_create(backend.driver(), flags) {
             Ok(gpu) => gpu,
             Err(err) if backend == Backend::Cpu => {
-                bail!("WARP (rastériseur logiciel) indisponible sur cet hôte : {err}")
+                bail!("WARP (software rasterizer) unavailable on this host: {err}")
             }
             Err(err) => bail!("{}", diagnose(&err)),
         };
 
         if got.0 < D3D_FEATURE_LEVEL_11_0.0 {
-            bail!("feature level obtenu {:?} < 11_0", got);
+            bail!("feature level obtained {:?} < 11_0", got);
         }
 
         // §2 : multithread-protected. Le décodeur ffmpeg soumet depuis son thread,
@@ -212,7 +212,7 @@ impl Gpu {
         unsafe {
             let _prev = mt.SetMultithreadProtected(true);
             if !mt.GetMultithreadProtected().as_bool() {
-                bail!("SetMultithreadProtected(TRUE) n'a pas pris");
+                bail!("SetMultithreadProtected(TRUE) did not take effect");
             }
         }
 

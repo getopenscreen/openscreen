@@ -155,7 +155,7 @@ async fn create_async(want: Backend) -> Result<Gpu> {
             let (d, q) = adapter
                 .request_device(&desc, None)
                 .await
-                .context("request_device a echoue")?;
+                .context("request_device failed")?;
             (d, q, false)
         }
     };
@@ -243,7 +243,7 @@ impl Gpu {
         // `OPENSCREEN_EXPORT_ENCODER` cote pipeline).
         if let Some(want) = forced_backend() {
             return create_backend(want).with_context(|| {
-                format!("{FORCE_VAR}={} inutilisable sur cet hote", want.as_str())
+                format!("{FORCE_VAR}={} unusable on this host", want.as_str())
             });
         }
         let hw_err = match create_backend(Backend::Hardware) {
@@ -254,7 +254,7 @@ impl Gpu {
         create_backend(Backend::Cpu).map_err(|cpu_err| {
             // Le diagnostic MATERIEL en tete : c'est lui qui est actionnable
             // ("installez Mesa"), pas "lavapipe indisponible" qui ne dit rien.
-            anyhow!("{hw_err:#} (le repli logiciel a echoue aussi : {cpu_err:#})")
+            anyhow!("{hw_err:#} (the software fallback failed too: {cpu_err:#})")
         })
     }
 

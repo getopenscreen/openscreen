@@ -273,7 +273,7 @@ unsafe fn decode_frame_n_inner(path: &str, gpu: &Gpu, n: u32) -> Result<FrameGua
         0,
     );
     if vidx < 0 {
-        bail!("aucun flux vidéo");
+        bail!("no video stream");
     }
     let stream = sn_fmt_stream(resources.fmt, vidx);
     let codecpar = (*stream).codecpar;
@@ -353,7 +353,7 @@ unsafe fn decode_frame_n_inner(path: &str, gpu: &Gpu, n: u32) -> Result<FrameGua
     }
 
     if result.is_null() {
-        bail!("frame {n} introuvable");
+        bail!("frame {n} not found");
     }
     Ok(FrameGuard(result))
 }
@@ -546,7 +546,7 @@ unsafe fn run_c0_inner(screen: &str, out: &str, gpu: &Gpu) -> Result<Stats> {
         0,
     );
     if vidx < 0 {
-        bail!("aucun flux vidéo");
+        bail!("no video stream");
     }
     let stream = sn_fmt_stream(resources.fmt, vidx);
     let codecpar = (*stream).codecpar;
@@ -663,7 +663,7 @@ unsafe fn run_c0_inner(screen: &str, out: &str, gpu: &Gpu) -> Result<Stats> {
         }
         averr(r, "flush receive_frame")?;
         let Some(encoder) = enc.as_mut() else {
-            bail!("flush : première frame reçue au flush, encodeur jamais ouvert");
+            bail!("flush: first frame received at flush, encoder never opened");
         };
         (*frame).pts = frames as i64;
         encoder.send(frame)?;
@@ -732,7 +732,7 @@ pub fn run_preview_bench(
         let mut sf = sdec.next()?;
         let mut wf = wdec.next()?;
         if sf.is_null() || wf.is_null() {
-            bail!("source vide (screen ou webcam ne rend aucune frame)");
+            bail!("empty source (screen or webcam yields no frame)");
         }
         comp.compose_frame(sf, wf, 0.0, cfg)?;
         let _ = comp.readback_direct()?;
@@ -749,7 +749,7 @@ pub fn run_preview_bench(
                 wf = wdec.seek_to(0.0)?;
             }
             if sf.is_null() || wf.is_null() {
-                bail!("source épuisée après rembobinage à la frame {i}");
+                bail!("source exhausted after rewind at frame {i}");
             }
             comp.compose_frame(sf, wf, i as f32, cfg)?;
             // Le readback fait partie de la mesure : c'est ce que la preview paie
@@ -867,7 +867,7 @@ impl Decoder {
             0,
         );
         if vidx < 0 {
-            bail!("aucun flux vidéo dans {path}");
+            bail!("no video stream in {path}");
         }
         let stream = sn_fmt_stream(resources.fmt, vidx);
         let codecpar = (*stream).codecpar;
@@ -1203,7 +1203,7 @@ impl Decoder {
         // et l'échange promouvait un `AVFrame` jamais rempli, avec un
         // `best_effort_timestamp` indéterminé, jusque dans le chemin de présentation.
         if !self.has_peek {
-            anyhow::bail!("commit_peek sans peek_next_time_sec préalable");
+            anyhow::bail!("commit_peek without a prior peek_next_time_sec");
         }
         std::mem::swap(&mut self.frame, &mut self.peek_frame);
         self.has_peek = false;
@@ -1552,11 +1552,11 @@ impl VideoEncoder {
             // le message serait un « aucun encodeur : » suivi de rien, et on chercherait le
             // problème du côté du driver plutôt que du côté de la faute de frappe.
             Some(name) if refused.is_empty() => {
-                bail!("OPENSCREEN_EXPORT_ENCODER={name} ne nomme aucun candidat de ce codec")
+                bail!("OPENSCREEN_EXPORT_ENCODER={name} names no candidate for this codec")
             }
-            Some(name) => bail!("OPENSCREEN_EXPORT_ENCODER={name} inutilisable ici : {}", refused[0]),
+            Some(name) => bail!("OPENSCREEN_EXPORT_ENCODER={name} unusable here: {}", refused[0]),
             None => bail!(
-                "aucun encodeur vidéo utilisable sur cette machine : {}",
+                "no usable video encoder on this machine: {}",
                 refused.join(" ; "),
             ),
         }
@@ -1584,7 +1584,7 @@ impl VideoEncoder {
         let cname = CString::new(name)?;
         let enc = avcodec_find_encoder_by_name(cname.as_ptr());
         if enc.is_null() {
-            bail!("absent de ce build ffmpeg");
+            bail!("missing from this ffmpeg build");
         }
         let mut ctx = avcodec_alloc_context3(enc);
         if ctx.is_null() {
@@ -1677,7 +1677,7 @@ impl VideoEncoder {
 unsafe fn alloc_sw_frame(pix_fmt: AVPixelFormat::Type, w: i32, h: i32) -> Result<*mut AVFrame> {
     let frame = av_frame_alloc();
     if frame.is_null() {
-        bail!("av_frame_alloc (tampon encodeur)");
+        bail!("av_frame_alloc (encoder buffer)");
     }
     (*frame).format = pix_fmt;
     (*frame).width = w;
@@ -1754,7 +1754,7 @@ unsafe fn run_multi_inner(
     control: &ExportControl,
 ) -> Result<Stats> {
     if clips.is_empty() {
-        bail!("aucun clip à exporter");
+        bail!("no clip to export");
     }
     let (out_w, out_h) = (params.width, params.height);
     // décodeurs ouverts une fois par chemin, réutilisés entre clips (screen ≠ webcam → 2 maps

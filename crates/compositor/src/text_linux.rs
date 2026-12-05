@@ -183,7 +183,7 @@ impl TextRasterizer {
     pub fn build_atlas(&self, spec: &TextSpec) -> Result<TextAtlas> {
         let (w, h) = (spec.box_px[0].max(1), spec.box_px[1].max(1));
         if spec.content.is_empty() {
-            bail!("text_linux::rasterize: texte vide");
+            bail!("text_linux::rasterize: empty text");
         }
 
         let mut font_system = self.font_system.borrow_mut();

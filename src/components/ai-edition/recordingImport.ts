@@ -387,7 +387,7 @@ export async function importPendingRecording(
 			.getState()
 			.createProject(`Recording ${new Date().toLocaleString()}`);
 		if (pending) pending.projectId = created.project.id;
-		await useProjectStore.getState().addAsset(screenPath, label);
+		const recordedAsset = await useProjectStore.getState().addAsset(screenPath, label);
 		// Mark before the video element can fire `loadedmetadata`. The asset path is
 		// already on the document; waiting until the 60s seed finished let the first
 		// metadata pass consume nothing and the second never arrive.
@@ -408,7 +408,7 @@ export async function importPendingRecording(
 		// another window's import may have replaced it while this fetch was out.
 		try {
 			const markerResult = await window.electronAPI.getRecordingMarkers(screenPath);
-			if (markerResult.success && markerResult.markers.length > 0) {
+			if (recordedAsset && markerResult.success && markerResult.markers.length > 0) {
 				const store = useProjectStore.getState();
 				if (store.document?.project.id === created.project.id) {
 					const docForMarkers = store.document;
@@ -422,7 +422,10 @@ export async function importPendingRecording(
 							...docForMarkers,
 							legacyEditor: {
 								...legacy,
-								timelineMarkers: markerResult.markers.map((tMs) => ({ tMs })),
+								timelineMarkers: markerResult.markers.map((tMs) => ({
+									tMs,
+									assetId: recordedAsset.id,
+								})),
 							},
 						},
 						{ history: false },

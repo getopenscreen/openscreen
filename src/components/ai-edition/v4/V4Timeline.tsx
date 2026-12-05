@@ -47,6 +47,7 @@ import {
 } from "@/lib/ai-edition/document/audioTracks";
 import { createId } from "@/lib/ai-edition/document/ids";
 import { isGeneratedAssetId } from "@/lib/ai-edition/document/insertion";
+import { projectTimelineMarkers } from "@/lib/ai-edition/document/timeline";
 import { setUiProbeScrubbing } from "@/lib/ai-edition/perf/uiFrameProbe";
 import type { AxcutAudioTrack, AxcutClip } from "@/lib/ai-edition/schema";
 import { audioGainScalar } from "@/lib/ai-edition/store/editorSettings";
@@ -76,7 +77,6 @@ import { coalesceRegionsForRuler } from "@/lib/ai-edition/timeline/timelineMap";
 import {
 	coalescedTrimGroups,
 	resolveTimelineSpanToTrim,
-	trimAppliesToClip,
 	ventilateTimelineSpanToTrims,
 } from "@/lib/ai-edition/timeline/trim-mapping";
 import { effectiveZoomScale } from "@/lib/ai-edition/timeline/zoom-scale";
@@ -825,25 +825,10 @@ export function V4Timeline({
 	// Mid-take markers, mapped through the current clip layout the same way every
 	// other ruler region is: stored in recording (source) time, drawn in raw
 	// ruler time. A marker inside a removed range lands nowhere and is not drawn.
-	const markersOnRuler = useMemo(() => {
-		const stored = tl.timelineMarkers ?? [];
-		if (stored.length === 0) return [] as { tMs: number; rawSec: number }[];
-		return stored.flatMap((marker) => {
-			const tSec = marker.tMs / 1000;
-			const clip = clips.find((c) => {
-				const sourceEnd =
-					c.sourceEndSec ?? c.sourceStartSec + (c.timelineEndSec - c.timelineStartSec);
-				return tSec >= c.sourceStartSec && tSec < sourceEnd && c.assetId !== "";
-			});
-			if (!clip) return [];
-			const inTrim = tl.trimRanges.some(
-				(trim) => trimAppliesToClip(trim, clip) && tSec >= trim.startSec && tSec < trim.endSec,
-			);
-			if (inTrim) return [];
-			const rawSec = clip.timelineStartSec + (tSec - clip.sourceStartSec);
-			return [{ tMs: marker.tMs, rawSec }];
-		});
-	}, [tl.timelineMarkers, tl.trimRanges, clips]);
+	const markersOnRuler = useMemo(
+		() => projectTimelineMarkers(tl.timelineMarkers ?? [], clips, tl.trimRanges),
+		[tl.timelineMarkers, clips, tl.trimRanges],
+	);
 	const speedPills: LanePill[] = speedRuns.map((p) => {
 		const speed = (p.member as { speed?: number }).speed ?? 1.5;
 		return {
@@ -2453,7 +2438,7 @@ export function V4Timeline({
 							))}
 							{markersOnRuler.map((marker) => (
 								<div
-									key={`marker-${marker.tMs}`}
+									key={`marker-${marker.assetId}-${marker.clipId}-${marker.tMs}`}
 									className={styles.tlMarker}
 									style={{ left: `${pctAt(marker.rawSec)}%` }}
 									title={t("markerTitle", { time: fmtTick(marker.tMs / 1000, 1) })}

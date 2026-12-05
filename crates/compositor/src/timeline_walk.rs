@@ -21,7 +21,7 @@ use crate::ffi::AVFrame;
 use crate::frame_geometry::webcam_is_real;
 use crate::live::cursor_key;
 use crate::pipeline::{ClipSource, Decoder};
-use crate::regions::{speed_segments_for_window, SpeedSegment};
+use crate::regions::{segments_with_freeze_frames, SpeedSegment};
 use crate::scene::Scene;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
@@ -519,10 +519,14 @@ unsafe fn walk_timeline(
         let clip_scene = scene.as_ref().map(|base_scene| {
             base_scene.for_clip_window(clip_index, clip.source_start_sec, source_end_sec)
         });
-        let speed_segments = speed_segments_for_window(
+        let speed_segments = segments_with_freeze_frames(
             clip_scene
                 .as_ref()
                 .map(|s| s.speed_regions.as_slice())
+                .unwrap_or(&[]),
+            clip_scene
+                .as_ref()
+                .map(|s| s.freeze_frames.as_slice())
                 .unwrap_or(&[]),
             clip.source_start_sec,
             source_end_sec,

@@ -27,17 +27,24 @@ pub struct SpeedSegment {
     /// Index programme de sa première frame.
     pub first_frame: u64,
     pub frame_count: u64,
+    /// An inserted hold occupies output time without consuming source time.
+    hold_duration_sec: f64,
 }
 
 impl SpeedSegment {
     /// Temps programme continu à la fin du span : le début du suivant, clip suivant compris.
     pub fn output_end_sec(&self) -> f64 {
-        self.output_start_sec + (self.end_sec - self.start_sec) / self.speed
+        self.output_start_sec
+            + (self.end_sec - self.start_sec) / self.speed
+            + self.hold_duration_sec
     }
 
     /// Temps source de la `i`-ème frame du span : là où la grille programme le fait tomber, pas
     /// `début + i·vitesse/fps` — un span ne recommence pas sa cadence à zéro.
     pub fn source_time(&self, i: u64, fps: f64) -> f64 {
+        if self.hold_duration_sec > 0.0 {
+            return self.start_sec;
+        }
         let programme_sec = (self.first_frame + i) as f64 / fps;
         (self.start_sec + (programme_sec - self.output_start_sec) * self.speed).max(self.start_sec)
     }
@@ -105,6 +112,116 @@ pub fn speed_segments_for_window(
         push_speed_segment(&mut spans, cursor, source_end_sec, 1.0, &mut output_sec, fps);
     }
     spans
+}
+
+/// Plan a kept source window with inserted stills, using the same continuous
+/// output clock and frame grid as ordinary speed spans. Anchors belong to the
+/// half-open source window so adjacent windows cannot both emit the same hold.
+pub fn segments_with_freeze_frames(
+    regions: &[SceneSpeedRegion],
+    freezes: &[crate::scene::SceneFreezeFrame],
+    source_start_sec: f64,
+    source_end_sec: f64,
+    output_start_sec: f64,
+    fps: f64,
+) -> Vec<SpeedSegment> {
+    if freezes.is_empty() {
+        return speed_segments_for_window(
+            regions, source_start_sec, source_end_sec, output_start_sec, fps,
+        );
+    }
+    if !fps.is_finite() || fps <= 0.0 {
+        return Vec::new();
+    }
+    let mut holds: Vec<_> = freezes
+        .iter()
+        .filter(|hold| {
+            hold.source_sec >= source_start_sec
+                && hold.source_sec < source_end_sec
+                && (1.0..=5.0).contains(&hold.duration_sec)
+        })
+        .collect();
+    holds.sort_by(|a, b| a.source_sec.total_cmp(&b.source_sec));
+
+    let mut spans = Vec::new();
+    let mut source_sec = source_start_sec;
+    let mut output_sec = output_start_sec;
+    for hold in holds {
+        spans.extend(speed_segments_for_window(
+            regions, source_sec, hold.source_sec, output_sec, fps,
+        ));
+        output_sec = spans.last().map_or(output_sec, SpeedSegment::output_end_sec);
+        let first_frame = frames_due(output_sec, fps);
+        spans.push(SpeedSegment {
+            start_sec: hold.source_sec,
+            end_sec: hold.source_sec,
+            speed: 1.0,
+            output_start_sec: output_sec,
+            first_frame,
+            frame_count: frames_due(output_sec + hold.duration_sec, fps).saturating_sub(first_frame),
+            hold_duration_sec: hold.duration_sec,
+        });
+        source_sec = hold.source_sec;
+        output_sec += hold.duration_sec;
+    }
+    spans.extend(speed_segments_for_window(
+        regions, source_sec, source_end_sec, output_sec, fps,
+    ));
+    spans
+}
+
+#[cfg(test)]
+mod freeze_frame_tests {
+    use super::*;
+    use crate::scene::SceneFreezeFrame;
+
+    #[test]
+    fn freeze_inserts_output_frames_inside_a_speed_span() {
+        let speeds = [SceneSpeedRegion {
+            clip_index: Some(0),
+            start_sec: 0.0,
+            end_sec: 4.0,
+            speed: 2.0,
+        }];
+        let hold = SceneFreezeFrame { clip_index: 0, source_sec: 1.0, duration_sec: 2.0 };
+        let spans = segments_with_freeze_frames(&speeds, &[hold], 0.0, 4.0, 0.0, 30.0);
+        assert_eq!(spans.len(), 3);
+        let still = spans[1];
+        assert_eq!(still.first_frame, 15);
+        assert_eq!(still.frame_count, 60);
+        assert_eq!(still.start_sec, still.end_sec, "the audio mixer consumes no source samples");
+        assert_eq!(still.source_time(0, 30.0), 1.0);
+        assert_eq!(still.source_time(59, 30.0), 1.0);
+        assert_eq!(spans[2].first_frame, 75);
+        assert_eq!(spans[2].source_time(0, 30.0), 1.0);
+        assert_eq!(spans[2].output_end_sec(), 4.0);
+    }
+
+    #[test]
+    fn a_hold_at_a_shared_boundary_belongs_only_to_the_following_window() {
+        let holds = [SceneFreezeFrame { clip_index: 0, source_sec: 1.0, duration_sec: 1.0 }];
+        let before = segments_with_freeze_frames(&[], &holds, 0.0, 1.0, 0.0, 24.0);
+        let after = segments_with_freeze_frames(&[], &holds, 1.0, 2.0, 1.0, 24.0);
+        assert_eq!(before.len(), 1);
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].first_frame, 24);
+        assert_eq!(after[1].first_frame, 48);
+    }
+
+    #[test]
+    fn a_hold_inserts_silence_without_consuming_recorded_audio() {
+        use crate::audio::{stretch_clip_pcm_by_speed, AUDIO_OUTPUT_SAMPLE_RATE};
+
+        let holds = [SceneFreezeFrame { clip_index: 0, source_sec: 1.0, duration_sec: 1.0 }];
+        let spans = segments_with_freeze_frames(&[], &holds, 0.0, 2.0, 0.0, 30.0);
+        let second = AUDIO_OUTPUT_SAMPLE_RATE as usize;
+        let input: Vec<f32> = [vec![0.25; second], vec![0.5; second]].concat();
+        let mixed = stretch_clip_pcm_by_speed(&[input.clone(), input], &spans, 30.0);
+        assert_eq!(mixed[0].len(), second * 3);
+        assert!(mixed[0][..second].iter().all(|&sample| sample == 0.25));
+        assert!(mixed[0][second..second * 2].iter().all(|&sample| sample == 0.0));
+        assert!(mixed[0][second * 2..].iter().all(|&sample| sample == 0.5));
+    }
 }
 
 /// Multiplicateur de vitesse actif au temps source `t` (temps ABSOLU de la source, même
@@ -315,6 +432,7 @@ fn push_speed_segment(
         output_start_sec,
         first_frame,
         frame_count: frames_due(*output_sec, fps).saturating_sub(first_frame),
+        hold_duration_sec: 0.0,
     });
 }
 

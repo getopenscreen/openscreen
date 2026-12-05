@@ -99,6 +99,7 @@
 		"addedWord": "Přidáno slovo: „{{word}}”, za ním není žádný zvuk"
 	},
 	"audio": {
+		"mutePreview": "Ztlumit náhled při nahrávání",
 		"defaultMicrophone": "Výchozí mikrofon systému",
 		"addVoiceover": "Přidat komentář",
 		"addVoiceoverHint": "Nahrajte komentář k videu",

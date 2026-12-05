@@ -99,6 +99,7 @@
 		"addedWord": "واژهٔ «{{word}}» اضافه شد و صدایی ندارد"
 	},
 	"audio": {
+		"mutePreview": "قطع صدای پیش‌نمایش هنگام ضبط",
 		"defaultMicrophone": "میکروفون پیش‌فرض سیستم",
 		"addVoiceover": "افزودن گویندگی",
 		"addVoiceoverHint": "روی ویدیو گویندگی ضبط کنید",

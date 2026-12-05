@@ -99,6 +99,7 @@
 		"addedWord": "Parola aggiunta: «{{word}}» — nessun audio dietro"
 	},
 	"audio": {
+		"mutePreview": "Disattiva l’audio dell’anteprima durante la registrazione",
 		"defaultMicrophone": "Microfono predefinito di sistema",
 		"addVoiceover": "Aggiungi voce fuori campo",
 		"addVoiceoverHint": "Registra una narrazione sopra il video",

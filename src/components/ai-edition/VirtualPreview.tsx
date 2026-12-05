@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	type CropRegion,
 	DEFAULT_CROP_REGION,
@@ -468,6 +468,7 @@ interface VirtualPreviewProps {
 	trimRanges?: AxcutTrimRange[];
 	/** Play the raw timeline continuously while capturing a voiceover. */
 	playUneditedTimeline?: boolean;
+	mutePreviewAudio?: boolean;
 	seekTarget?: {
 		timeSec: number;
 		isSource?: boolean;
@@ -520,6 +521,7 @@ export function VirtualPreview({
 	speedRegions = [],
 	trimRanges = [],
 	playUneditedTimeline = false,
+	mutePreviewAudio = false,
 	seekTarget,
 	onTimeChange,
 	onLoadedMetadata,
@@ -570,10 +572,11 @@ export function VirtualPreview({
 	const [supplementalAudioEl, setSupplementalAudioEl] = useState<HTMLAudioElement | null>(null);
 	const [supplementalAudioSrc, setSupplementalAudioSrc] = useState<string | null>(null);
 	const [audioProbeComplete, setAudioProbeComplete] = useState(false);
-	const audioGainDbRef = useRef(settings.audioGainDb);
-	useEffect(() => {
-		audioGainDbRef.current = settings.audioGainDb;
-	}, [settings.audioGainDb]);
+	const audioGainDb = mutePreviewAudio ? Number.NEGATIVE_INFINITY : settings.audioGainDb;
+	const audioGainDbRef = useRef(audioGainDb);
+	useLayoutEffect(() => {
+		audioGainDbRef.current = audioGainDb;
+	}, [audioGainDb]);
 	const audioContextRef = useRef<AudioContext | null>(null);
 	const audioContextCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const audioSourceNodesRef = useRef(new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>());
@@ -878,14 +881,14 @@ export function VirtualPreview({
 		};
 	}, []);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		applyPreviewAudioSettings(
 			audioGraphRef.current,
 			[primaryAudioRef.current, supplementalAudioRef.current],
-			settings.audioGainDb,
+			audioGainDb,
 			voiceGainDb,
 		);
-	}, [settings.audioGainDb, voiceGainDb]);
+	}, [audioGainDb, voiceGainDb]);
 
 	// A new element plays straight to the output until the graph takes it over, which waits
 	// on the audio probe: give it the current levels first, so a muted recording stays silent.

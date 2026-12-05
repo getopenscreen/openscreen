@@ -99,6 +99,7 @@
 		"addedWord": "Eklenen kelime: \"{{word}}\" — arkasında ses yok"
 	},
 	"audio": {
+		"mutePreview": "Kayıt sırasında önizleme sesini kapat",
 		"defaultMicrophone": "Sistem varsayılan mikrofonu",
 		"addVoiceover": "Seslendirme ekle",
 		"addVoiceoverHint": "Videonuzun üzerine anlatım kaydedin",

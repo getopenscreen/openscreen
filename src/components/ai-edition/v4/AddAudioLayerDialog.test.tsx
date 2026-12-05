@@ -106,6 +106,16 @@ function renderDialog(over: Partial<Parameters<typeof AddAudioLayerDialog>[0]> =
 }
 
 describe("AddAudioLayerDialog", () => {
+	it("starts with the preview muted and lets the user keep it audible", async () => {
+		const { props } = renderDialog();
+		const toggle = screen.getByRole("button", { name: "audio.mutePreview" });
+		expect(toggle).toHaveAttribute("aria-pressed", "true");
+		fireEvent.click(toggle);
+		expect(toggle).toHaveAttribute("aria-pressed", "false");
+		fireEvent.click(screen.getByText("audio.record"));
+		await vi.waitFor(() => expect(props.onRecordingStart).toHaveBeenCalledWith(false));
+	});
+
 	it("records with the explicitly selected input and remembers the selection", async () => {
 		const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] }));
 		Object.defineProperty(navigator, "mediaDevices", {
@@ -144,6 +154,7 @@ describe("AddAudioLayerDialog", () => {
 		const { props } = renderDialog();
 		fireEvent.click(screen.getByText("audio.record"));
 		await vi.waitFor(() => expect(props.onRecordingStart).toHaveBeenCalledTimes(1));
+		expect(props.onRecordingStart).toHaveBeenCalledWith(true);
 	});
 
 	it("waits for preview playback before starting the recorder", async () => {
@@ -314,7 +325,8 @@ describe("voiceover pause and resume", () => {
 		expect(FakeRecorder.instances[0].state).toBe("paused");
 		expect(props.onRecordingPause).toHaveBeenCalledOnce();
 		tick(13000);
-		expect(screen.getByText("audio.paused 3.0s")).toBeInTheDocument();
+		expect(screen.getByRole("status")).toHaveTextContent("audio.paused");
+		expect(screen.getByText("3.0s")).toBeInTheDocument();
 		expect(FakeRecorder.instances[0].stopped).toBe(false);
 		await act(async () => {
 			fireEvent.click(screen.getByRole("button", { name: "audio.resume" }));

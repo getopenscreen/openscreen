@@ -671,6 +671,21 @@ function mountSynced({
 }
 
 describe("VirtualPreview primary audio keeps to the picture", () => {
+	it("mutes and restores the recording monitor without changing the project's gain", () => {
+		const sources: VideoSource[] = [{ id: "a1", src: "file:///tmp/a1.mp4", label: "a1" }];
+		const clips = [clip("c1", "a1", 0, 10, 0)];
+		const tree = (muted: boolean) => (
+			<VirtualPreview videoSources={sources} clips={clips} mutePreviewAudio={muted} />
+		);
+		const view = render(tree(false));
+		const audio = view.getByTestId("preview-audio-primary") as HTMLAudioElement;
+		expect(audio.volume).toBe(1);
+		view.rerender(tree(true));
+		expect(audio.volume).toBe(0);
+		view.rerender(tree(false));
+		expect(audio.volume).toBe(1);
+	});
+
 	// Every offset here is media time, which is what a lip-sync mismatch is measured in and is
 	// never smaller than the wall-clock one, so a bound on it holds for both.
 	const TOLERANCE_SEC = 0.04;

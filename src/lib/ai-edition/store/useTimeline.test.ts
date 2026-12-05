@@ -7,9 +7,10 @@ import { DEFAULT_TEXT_PLATE } from "../annotations/background";
 import { layoutRuns } from "../document/layout";
 import { type RegionKind, readSpeedRegions } from "../document/timeline";
 import type { AxcutDocument } from "../schema";
-import { axcutSchemaVersion, parseDocumentFile } from "../schema";
+import { axcutSchemaVersion, createAudioTrack, parseDocumentFile } from "../schema";
 import { coalesceRegionsForRuler } from "../timeline/timelineMap";
-import { useProjectStore } from "./projectStore";
+import { useProjectStore, waitForDocumentSaves } from "./projectStore";
+import { runTranscriptImport } from "./transcriptImport";
 import { clearHistory, redo, undo } from "./undo";
 import { future, past } from "./undoStack";
 import { useTimeline } from "./useTimeline";
@@ -241,6 +242,298 @@ describe("useTimeline.insertClipAt background duration probe", () => {
 			timelineEndSec: 15,
 		});
 	});
+
+	it("still corrects a surviving placeholder clip after an unrelated undo", async () => {
+		let landProbe!: (durationSec: number) => void;
+		probeVideoDurationMock.mockReturnValue(
+			new Promise<number>((resolve) => {
+				landProbe = resolve;
+			}),
+		);
+		const { result } = renderTimeline();
+		await act(async () => {
+			await result.current.insertClipAt("asset_2", 1);
+		});
+		// An edit made and undone while the probe is out moves the write epoch but
+		// leaves the inserted clip, still at its placeholder length, on the timeline.
+		await act(async () => {
+			const doc = useProjectStore.getState().document!;
+			await useProjectStore
+				.getState()
+				.saveDocument({ ...doc, project: { ...doc.project, title: "renamed" } }, { history: true });
+		});
+		act(() => {
+			expect(undo()).toBe(true);
+		});
+		await act(async () => {
+			landProbe(5);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		const inserted = useProjectStore
+			.getState()
+			.document?.timeline.clips.find((c) => c.assetId === "asset_2");
+		expect(inserted).toMatchObject({ sourceEndSec: 5, timelineEndSec: 15 });
+	});
+
+	it("applies the correction again when an undo drops its save", async () => {
+		let landProbe!: (durationSec: number) => void;
+		probeVideoDurationMock.mockReturnValue(
+			new Promise<number>((resolve) => {
+				landProbe = resolve;
+			}),
+		);
+		const { result } = renderTimeline();
+		await act(async () => {
+			await result.current.insertClipAt("asset_2", 1);
+		});
+		await act(async () => {
+			const doc = useProjectStore.getState().document!;
+			await useProjectStore
+				.getState()
+				.saveDocument({ ...doc, project: { ...doc.project, title: "renamed" } }, { history: true });
+		});
+		// The correction's save is held on the bridge; an undo lands while it is out.
+		let releaseSave!: () => void;
+		bridgeMocks.save.mockImplementationOnce(
+			(document: AxcutDocument) =>
+				new Promise((resolve) => {
+					releaseSave = () => resolve({ success: true, document });
+				}),
+		);
+		await act(async () => {
+			landProbe(5);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		act(() => {
+			expect(undo()).toBe(true);
+		});
+		await act(async () => {
+			releaseSave();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		await waitFor(() =>
+			expect(
+				useProjectStore.getState().document?.timeline.clips.find((c) => c.assetId === "asset_2"),
+			).toMatchObject({ sourceEndSec: 5, timelineEndSec: 15 }),
+		);
+	});
+});
+
+describe("useTimeline background probes during transcript imports", () => {
+	beforeEach(() => {
+		useProjectStore.getState().clear();
+		for (const mock of Object.values(bridgeMocks)) mock.mockReset();
+		probeVideoDurationMock.mockReset();
+		probeVideoDimensionsMock.mockReset();
+		probeVideoDimensionsMock.mockResolvedValue({ width: 1920, height: 1080 });
+		probeAudioDurationMock.mockReset();
+		probeAudioDurationMock.mockResolvedValue(null);
+		bridgeMocks.save.mockImplementation(async (document: AxcutDocument) => ({
+			success: true,
+			document,
+		}));
+	});
+
+	afterEach(() => {
+		act(() => useProjectStore.getState().clear());
+		vi.clearAllMocks();
+	});
+
+	function deferred<T>() {
+		let resolve!: (value: T) => void;
+		const promise = new Promise<T>((done) => {
+			resolve = done;
+		});
+		return { promise, resolve };
+	}
+
+	async function startProbe(kind: "audio" | "dimensions" | "clip") {
+		const probe = deferred<number>();
+		let document = sampleDoc;
+		if (kind === "audio") {
+			document = {
+				...sampleDoc,
+				assets: [
+					...sampleDoc.assets,
+					{
+						id: "audio_1",
+						kind: "audio",
+						label: "music.mp3",
+						originalPath: "/tmp/music.mp3",
+						cameraTrack: null,
+					},
+				],
+				audioTracks: [createAudioTrack({ assetId: "audio_1", durationSec: 0 })],
+			};
+			probeAudioDurationMock.mockReturnValue(probe.promise);
+		} else if (kind === "dimensions") {
+			document = { ...sampleDoc, assets: [{ ...sampleDoc.assets[0], video: undefined }] };
+			probeVideoDimensionsMock.mockImplementation(async () => {
+				await probe.promise;
+				return { width: 1080, height: 1920 };
+			});
+		} else {
+			document = { ...sampleDoc, assets: [{ ...sampleDoc.assets[0], durationSec: undefined }] };
+			probeVideoDurationMock.mockReturnValue(probe.promise);
+		}
+		useProjectStore.setState({ projectId: "proj_test", document, status: "ready" });
+		const hook = renderTimeline();
+		if (kind === "clip") {
+			await act(async () => {
+				await hook.result.current.insertClipAt("asset_1", 1);
+			});
+		}
+		bridgeMocks.save.mockClear();
+		return probe;
+	}
+
+	const importedTranscript: NonNullable<AxcutDocument["transcript"]> = {
+		assetId: "asset_1",
+		language: "en",
+		words: [],
+		segments: [
+			{
+				id: "srt_1",
+				kind: "speech",
+				startSec: 0,
+				endSec: 1,
+				text: "Imported subtitle",
+				wordIds: [],
+			},
+		],
+		importSource: { format: "srt", fileName: "captions.srt", wordTiming: "estimated" },
+	};
+
+	it.each([
+		"audio",
+		"dimensions",
+		"clip",
+	] as const)("keeps the imported transcript when the %s probe resolves during its save", async (kind) => {
+		const probe = await startProbe(kind);
+		const write = deferred<void>();
+		// Model ordered native writes: a stale probe snapshot is written after the
+		// imported document, exactly as on the native document service's save queue.
+		bridgeMocks.save.mockImplementation(async (document: AxcutDocument) => {
+			await write.promise;
+			return { success: true, document };
+		});
+		let imported!: Promise<boolean>;
+		await act(async () => {
+			imported = runTranscriptImport("proj_test", "asset_1", async () => {
+				await waitForDocumentSaves();
+				const current = useProjectStore.getState().document!;
+				return useProjectStore.getState().saveDocument(
+					{
+						...current,
+						transcript: importedTranscript,
+						transcripts: [importedTranscript],
+					},
+					{ history: true },
+				);
+			});
+		});
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(1));
+		await act(async () => {
+			probe.resolve(12.5);
+		});
+		await act(async () => {
+			write.resolve();
+			await imported;
+		});
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(2));
+		const current = useProjectStore.getState().document;
+		expect(current?.transcripts).toEqual([importedTranscript]);
+		if (kind === "audio") expect(current?.audioTracks[0].durationSec).toBe(12.5);
+		if (kind === "dimensions") expect(current?.assets[0].video?.width).toBe(1080);
+		if (kind === "clip") expect(current?.timeline.clips[1].sourceEndSec).toBe(12.5);
+	});
+
+	it.each([
+		"audio",
+		"dimensions",
+		"clip",
+	] as const)("abandons the %s probe when the same project is reopened during its import wait", async (kind) => {
+		const probe = await startProbe(kind);
+		const reservation = deferred<void>();
+		const imported = runTranscriptImport("proj_test", "asset_1", () => reservation.promise);
+		await act(async () => {
+			probe.resolve(12.5);
+		});
+		act(() => {
+			const document = useProjectStore.getState().document;
+			// Reopening the same id invalidates old callbacks even though both the
+			// project id and reused asset/clip ids still match the current document.
+			useProjectStore.getState().clear();
+			useProjectStore.setState({ projectId: "proj_test", document });
+		});
+		await act(async () => {
+			reservation.resolve();
+			await imported;
+		});
+		expect(bridgeMocks.save).not.toHaveBeenCalled();
+	});
+
+	it("keeps the audio correction when an import reserves immediately after the probe resolves", async () => {
+		const probe = await startProbe("audio");
+		let imported!: Promise<boolean>;
+		await act(async () => {
+			probe.resolve(12.5);
+			// The probe continuation runs first. An unconditional await of an idle
+			// import helper lets this reservation run before the probe snapshot save.
+			queueMicrotask(() => {
+				imported = runTranscriptImport("proj_test", "asset_1", async () => {
+					await waitForDocumentSaves();
+					const current = useProjectStore.getState().document!;
+					return useProjectStore.getState().saveDocument(
+						{
+							...current,
+							transcript: importedTranscript,
+							transcripts: [importedTranscript],
+						},
+						{ history: true },
+					);
+				});
+			});
+		});
+		await act(async () => {
+			await imported;
+		});
+		const current = useProjectStore.getState().document;
+		expect(current?.transcripts).toEqual([importedTranscript]);
+		expect(current?.audioTracks[0].durationSec).toBe(12.5);
+		expect(current?.assets.find((asset) => asset.id === "audio_1")?.durationSec).toBe(12.5);
+	});
+
+	it("waits for a reserved import before dimension backfill reads its snapshot", async () => {
+		const probe = await startProbe("dimensions");
+		const beginImport = deferred<void>();
+		const imported = runTranscriptImport("proj_test", "asset_1", async () => {
+			await beginImport.promise;
+			await waitForDocumentSaves();
+			const current = useProjectStore.getState().document!;
+			return useProjectStore.getState().saveDocument(
+				{
+					...current,
+					transcript: importedTranscript,
+					transcripts: [importedTranscript],
+				},
+				{ history: true },
+			);
+		});
+		try {
+			await act(async () => {
+				probe.resolve(12.5);
+			});
+			expect(bridgeMocks.save).not.toHaveBeenCalled();
+		} finally {
+			await act(async () => {
+				beginImport.resolve();
+				await imported;
+			});
+		}
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(2));
+		expect(useProjectStore.getState().document?.transcripts).toEqual([importedTranscript]);
+	});
 });
 
 describe("useTimeline.moveClip / duplicateClip (delegates to document/timeline.ts)", () => {
@@ -456,10 +749,22 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 		});
 	});
 
-	// A wait that times out says nothing about what landed, so the backfill writes nothing.
-	// It must not leave the asset marked attempted either, or no later run ever probes it.
-	it("probes again on the next document change after the save wait timed out", async () => {
-		waitForDocumentSavesMock.mockResolvedValueOnce("timeout");
+	// A late save of another project (one closed a moment ago, say) must not hold this one's
+	// backfill: the wait is scoped to the project the dimensions belong to.
+	it("writes the dimensions while another project's save is still out", async () => {
+		let releaseOther!: () => void;
+		bridgeMocks.save.mockImplementationOnce(
+			(doc: typeof sampleDoc) =>
+				new Promise((resolve) => {
+					releaseOther = () => resolve({ success: false, error: "closed" });
+				}),
+		);
+		const other = useProjectStore
+			.getState()
+			.saveDocument(
+				{ ...sampleDoc, project: { ...sampleDoc.project, id: "proj_other" } },
+				{ history: false },
+			);
 		const unprobed = { ...sampleDoc, assets: [{ ...sampleDoc.assets[0], video: undefined }] };
 		useProjectStore.setState({
 			projectId: "proj_test",
@@ -469,17 +774,44 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 			error: null,
 		});
 		renderTimeline();
-		await waitFor(() => expect(waitForDocumentSavesMock).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(2));
+		const saved = useProjectStore.getState().document?.assets.find((a) => a.id === "asset_1");
+		expect(saved?.video).toMatchObject({ width: 1920, height: 1080 });
+		releaseOther();
+		await other;
+	});
+
+	// A reload starts a new session: a probe still out from the old one drops its result,
+	// and its mark must not keep the reloaded document from being probed.
+	it("probes again after a reload of the same project while a probe was out", async () => {
+		let finishFirstProbe!: (dims: { width: number; height: number }) => void;
+		probeVideoDimensionsMock.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finishFirstProbe = resolve;
+				}),
+		);
+		const unprobed = { ...sampleDoc, assets: [{ ...sampleDoc.assets[0], video: undefined }] };
+		useProjectStore.setState({
+			projectId: "proj_test",
+			document: unprobed,
+			revision: 1,
+			status: "ready",
+			error: null,
+		});
+		renderTimeline();
+		await waitFor(() => expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(1));
+		act(() => {
+			clearHistory();
+			useProjectStore.setState({ document: { ...unprobed }, revision: 2 });
+		});
+		await waitFor(() => expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(1));
+		finishFirstProbe({ width: 640, height: 480 });
 		await act(async () => {
 			await new Promise((r) => setTimeout(r, 0));
 		});
-		expect(bridgeMocks.save).not.toHaveBeenCalled();
-
-		act(() => {
-			useProjectStore.setState({ document: { ...unprobed, zoomRanges: [] }, revision: 2 });
-		});
-		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(1));
-		expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(2);
+		expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
 		const saved = useProjectStore.getState().document?.assets.find((a) => a.id === "asset_1");
 		expect(saved?.video).toMatchObject({ width: 1920, height: 1080 });
 	});
@@ -555,32 +887,6 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 		});
 		expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(3);
 		expect(bridgeMocks.save).not.toHaveBeenCalled();
-	});
-
-	// A successful probe whose save was deferred is not a failure: it must not use up the
-	// attempts, or a busy save queue would end the backfill for the session.
-	it("keeps retrying a successful probe whose save keeps timing out", async () => {
-		for (let i = 0; i < 3; i++) waitForDocumentSavesMock.mockResolvedValueOnce("timeout");
-		const unprobed = { ...sampleDoc, assets: [{ ...sampleDoc.assets[0], video: undefined }] };
-		useProjectStore.setState({
-			projectId: "proj_test",
-			document: unprobed,
-			revision: 1,
-			status: "ready",
-			error: null,
-		});
-		renderTimeline();
-		for (let revision = 2; revision < 5; revision++) {
-			await waitFor(() => expect(waitForDocumentSavesMock).toHaveBeenCalledTimes(revision - 1));
-			await act(async () => {
-				await new Promise((r) => setTimeout(r, 0));
-			});
-			act(() => {
-				useProjectStore.setState({ document: { ...unprobed, zoomRanges: [] }, revision });
-			});
-		}
-		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(1));
-		expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(4);
 	});
 
 	it("retries a successful probe whose save failed on a later change", async () => {
@@ -739,12 +1045,13 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 	// Two batches that wait on the same save must not both build on the same document: the
 	// second save would drop the first one's dimensions while that asset stays marked probed.
 	it("keeps both batches' dimensions when their saves would overlap", async () => {
-		let releaseSaves!: () => void;
-		const saves = new Promise<"drained">((resolve) => {
-			releaseSaves = () => resolve("drained");
-		});
-		waitForDocumentSavesMock.mockImplementationOnce(() => saves);
-		waitForDocumentSavesMock.mockImplementationOnce(() => saves);
+		let releaseSave!: () => void;
+		bridgeMocks.save.mockImplementationOnce(
+			(saving: typeof sampleDoc) =>
+				new Promise((resolve) => {
+					releaseSave = () => resolve({ success: true, document: saving });
+				}),
+		);
 		const second = {
 			...sampleDoc.assets[0],
 			id: "asset_2",
@@ -762,8 +1069,10 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 			status: "ready",
 			error: null,
 		});
+		// A save of this project still out, so both batches below wait behind it.
+		const held = useProjectStore.getState().saveDocument(doc, { history: false });
 		renderTimeline();
-		await waitFor(() => expect(waitForDocumentSavesMock).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(1));
 		// asset_2 enters the timeline while the first batch waits: a second batch probes it.
 		act(() => {
 			useProjectStore.setState({
@@ -783,9 +1092,10 @@ describe("useTimeline backfills missing source dimensions on load", () => {
 		await waitFor(() => expect(probeVideoDimensionsMock).toHaveBeenCalledTimes(2));
 		await act(async () => {
 			await new Promise((r) => setTimeout(r, 0));
-			releaseSaves();
+			releaseSave();
+			await held;
 		});
-		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledTimes(3));
 		const assets = useProjectStore.getState().document?.assets;
 		expect(assets?.find((a) => a.id === "asset_1")?.video).toMatchObject({ width: 1920 });
 		expect(assets?.find((a) => a.id === "asset_2")?.video).toMatchObject({ width: 1920 });

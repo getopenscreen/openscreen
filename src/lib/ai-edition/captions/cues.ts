@@ -108,6 +108,49 @@ export function captionLinesForAsset(
 	settings: CaptionSettings,
 	translations: CaptionTranslations,
 ): CaptionSegment[] {
+	// External cues are authored boundaries, including intentional repeated lines.
+	if (transcript.importSource?.format === "srt") {
+		// Indexed once: filtering every word per cue is quadratic on a long subtitle file.
+		const wordIndex = new Map(transcript.words.map((word, i) => [word.id, i]));
+		return transcript.segments.flatMap((segment) => {
+			const indices = new Set<number>();
+			for (const id of segment.wordIds) {
+				const i = wordIndex.get(id);
+				if (i !== undefined) indices.add(i);
+			}
+			const isolated = {
+				...transcript,
+				importSource: undefined,
+				segments: [segment],
+				// Transcript order, as the filter it replaces kept it.
+				words: [...indices].sort((a, b) => a - b).map((i) => transcript.words[i]),
+			};
+			const stream =
+				settings.language === null
+					? originalWordStream(isolated)
+					: translatedWordStream(isolated, translations, settings.language);
+			const lines = groupTimedCaptionWordsIntoLines(
+				stream,
+				settings.minWordsPerLine,
+				settings.maxWordsPerLine,
+			).map((line) => ({
+				...line,
+				startSec: Math.max(segment.startSec, line.startSec),
+				endSec: Math.min(segment.endSec, line.endSec),
+			}));
+			const shown = lines.filter((line) => line.endSec > line.startSec);
+			// A cue too short for its words' spread (a translation's words get a minimum span
+			// each) would lose the lines that fall past its end: keep every word on one line.
+			if (shown.length === lines.length || segment.endSec <= segment.startSec) return shown;
+			return [
+				{
+					startSec: segment.startSec,
+					endSec: segment.endSec,
+					text: lines.map((line) => line.text).join(" "),
+				},
+			];
+		});
+	}
 	const minWords = settings.minWordsPerLine;
 	const maxWords = settings.maxWordsPerLine;
 

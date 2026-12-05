@@ -2,9 +2,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toastText } from "@/i18n/toastText";
 import { loadUserPreferences } from "@/lib/userPreferences";
+import { withTranscript } from "../document/transcript";
 import type { AxcutDocument, AxcutTranscript } from "../schema";
 import { answerMcpHostRequest } from "./mcpDocumentHost";
 import { useProjectStore } from "./projectStore";
+import { runTranscriptImport, transcriptImportPending } from "./transcriptImport";
 import { useTranscriptionStore, whenTranscriptionIdle } from "./transcriptionStore";
 
 const bridgeMocks = vi.hoisted(() => ({
@@ -656,5 +658,165 @@ describe("useTranscriptionStore", () => {
 		await ensured;
 
 		expect(useProjectStore.getState().document?.transcripts).toHaveLength(1);
+	});
+
+	it.each([
+		"transcript",
+		"permanent failure",
+	] as const)("starts a new project's queue while an old %s waits on a hung import", async (result) => {
+		loadDocument(makeDoc(["a", "b"]));
+		const engine = deferred();
+		const disk = deferred();
+		transcribeMocks.transcribeAsset.mockImplementation(
+			async (_document: AxcutDocument, assetId: string) => {
+				if (assetId === "b") {
+					await engine.promise;
+					if (result === "permanent failure")
+						throw new Error("No audio track found in this video.");
+				}
+				return transcriptFor(assetId);
+			},
+		);
+		bridgeMocks.save.mockImplementationOnce(async (document: AxcutDocument) => {
+			await disk.promise;
+			return { success: true, document };
+		});
+		const imported = runTranscriptImport("proj_1", "a", () =>
+			useProjectStore
+				.getState()
+				.saveDocument(withTranscript(useProjectStore.getState().document!, transcriptFor("a")), {
+					history: true,
+				}),
+		);
+		try {
+			useTranscriptionStore.getState().sync(useProjectStore.getState().document);
+			await vi.waitFor(() =>
+				expect(transcribeMocks.transcribeAsset).toHaveBeenCalledWith(
+					expect.anything(),
+					"b",
+					expect.anything(),
+				),
+			);
+			engine.release();
+			// Let B finish inference and reach the project import barrier.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(bridgeMocks.save).toHaveBeenCalledTimes(1);
+			useProjectStore.getState().clear();
+			const other = makeDoc(["c"], "proj_2");
+			loadDocument(other);
+			useTranscriptionStore.getState().sync(other);
+			await vi.waitFor(
+				() =>
+					expect(transcribeMocks.transcribeAsset).toHaveBeenCalledWith(
+						expect.objectContaining({ project: expect.objectContaining({ id: "proj_2" }) }),
+						"c",
+						expect.anything(),
+					),
+				{ timeout: 200 },
+			);
+			await whenTranscriptionIdle();
+			expect(useProjectStore.getState().document?.transcripts.map((t) => t.assetId)).toEqual(["c"]);
+			expect(transcriptImportPending("proj_1", "a")).toBe(true);
+		} finally {
+			engine.release();
+			disk.release();
+			await imported;
+			await whenTranscriptionIdle();
+		}
+	});
+
+	it("drops a manual request issued before a reset, even once the same project reopens", async () => {
+		const doc = makeDoc(["a"]);
+		loadDocument(doc);
+		const disk = deferred();
+		const imported = runTranscriptImport("proj_1", "a", () => disk.promise);
+		const requested = useTranscriptionStore.getState().request("a");
+		useTranscriptionStore.getState().reset();
+		loadDocument(doc);
+		disk.release();
+		await imported;
+		await requested;
+		expect(useTranscriptionStore.getState().jobs.a?.manual).not.toBe(true);
+		expect(transcribeMocks.transcribeAsset).not.toHaveBeenCalled();
+	});
+
+	it("retains imported A when unrelated B finishes during A's deferred save", async () => {
+		loadDocument(makeDoc(["a", "b"]));
+		delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+		const engine = deferred();
+		const disk = deferred();
+		transcribeMocks.transcribeAsset.mockImplementation(async () => {
+			await engine.promise;
+			return transcriptFor("b");
+		});
+		const b = useTranscriptionStore.getState().request("b");
+		bridgeMocks.save.mockImplementationOnce(async (document: AxcutDocument) => {
+			await disk.promise;
+			return { success: true, document };
+		});
+		const imported = runTranscriptImport("proj_1", "a", () =>
+			useProjectStore
+				.getState()
+				.saveDocument(withTranscript(useProjectStore.getState().document!, transcriptFor("a")), {
+					history: true,
+				}),
+		);
+		engine.release();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		const writesBeforeImportSettled = bridgeMocks.save.mock.calls.length;
+		disk.release();
+		await imported;
+		await b;
+		expect(writesBeforeImportSettled).toBe(1);
+		expect(
+			useProjectStore
+				.getState()
+				.document?.transcripts.map((t) => t.assetId)
+				.sort(),
+		).toEqual(["a", "b"]);
+		expect(
+			bridgeMocks.save.mock.calls
+				.at(-1)?.[0]
+				.transcripts.map((t: AxcutTranscript) => t.assetId)
+				.sort(),
+		).toEqual(["a", "b"]);
+	});
+
+	it.each([
+		["ensureTranscript", () => useTranscriptionStore.getState().ensureTranscript("a")],
+		[
+			"requestTimelineTranscripts",
+			() => useTranscriptionStore.getState().requestTimelineTranscripts(),
+		],
+	] as const)("%s leaves the transcript an import was saving in place", async (_, ask) => {
+		loadDocument(makeDoc(["a"]));
+		delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+		const disk = deferred();
+		const imported = runTranscriptImport("proj_1", "a", async () => {
+			await disk.promise;
+			return useProjectStore
+				.getState()
+				.saveDocument(withTranscript(useProjectStore.getState().document!, transcriptFor("a")), {
+					history: true,
+				});
+		});
+		const asked = ask();
+		disk.release();
+		await imported;
+		await asked;
+		await whenTranscriptionIdle();
+		expect(transcribeMocks.transcribeAsset).not.toHaveBeenCalled();
+		expect(useTranscriptionStore.getState().jobs.a).toBeUndefined();
+	});
+
+	it("keeps a run whose transcript save was refused as a failed job, without a success toast", async () => {
+		loadDocument(makeDoc(["a"]));
+		delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+		transcribeMocks.transcribeAsset.mockResolvedValue(transcriptFor("a"));
+		bridgeMocks.save.mockResolvedValueOnce({ success: false, error: "disk full" });
+		await useTranscriptionStore.getState().request("a");
+		expect(useTranscriptionStore.getState().jobs.a?.status).toBe("failed");
+		expect(useProjectStore.getState().document?.transcripts).toHaveLength(0);
+		expect(toastMocks.success).not.toHaveBeenCalled();
 	});
 });

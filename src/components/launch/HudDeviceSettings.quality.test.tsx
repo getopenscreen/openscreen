@@ -19,6 +19,9 @@ const labels: HudDeviceSettingsLabels = {
 	camera: "Camera",
 	micLevel: "Input level",
 	micHint: "Speak to check",
+	micGain: "Microphone volume",
+	systemAudio: "System audio",
+	systemGain: "Computer volume",
 	noMicrophones: "No microphone found",
 	searching: "Searching...",
 	noCameras: "No camera found",
@@ -55,6 +58,10 @@ function renderPanel(overrides: Partial<Parameters<typeof HudDeviceSettings>[0]>
 				checkingForUpdates={false}
 				cameraQuality="1440p"
 				onSelectCameraQuality={onSelectCameraQuality}
+				micGainDb={0}
+				systemGainDb={0}
+				onMicGainChange={vi.fn()}
+				onSystemGainChange={vi.fn()}
 				onSelectMic={vi.fn()}
 				onSelectCamera={vi.fn()}
 				onCheckForUpdates={vi.fn()}
@@ -97,5 +104,26 @@ describe("HudDeviceSettings camera quality", () => {
 		renderPanel({ cameraDevices: [], activeCameraId: undefined });
 
 		expect(screen.queryByTestId("camera-quality-2160p")).toBeNull();
+	});
+});
+
+describe("HudDeviceSettings gain sliders during the countdown (#1631)", () => {
+	it("disables both trims while controls are locked", () => {
+		renderPanel({
+			micDevices: [{ deviceId: "mic-1", label: "Mic", groupId: "g" }],
+			controlsLocked: true,
+		});
+
+		const mic = screen.getByTestId("mic-gain-slider") as HTMLInputElement;
+		const system = screen.getByTestId("system-gain-slider") as HTMLInputElement;
+		expect(mic.disabled).toBe(true);
+		expect(system.disabled).toBe(true);
+	});
+
+	it("leaves them usable when the countdown is not locking controls", () => {
+		renderPanel({ micDevices: [{ deviceId: "mic-1", label: "Mic", groupId: "g" }] });
+
+		expect((screen.getByTestId("mic-gain-slider") as HTMLInputElement).disabled).toBe(false);
+		expect((screen.getByTestId("system-gain-slider") as HTMLInputElement).disabled).toBe(false);
 	});
 });

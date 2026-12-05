@@ -2,7 +2,7 @@ import { fixWebmDuration } from "@fix-webm-duration/fix";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
-import { mixAudioTracks, nativeMicrophoneGain } from "@/lib/audioMix";
+import { mixAudioTracks, nativeMicrophoneGain, recordingGainScalar } from "@/lib/audioMix";
 import { canTurnCameraOn } from "@/lib/cameraAvailability";
 import { shouldRecordMicrophone } from "@/lib/microphoneAvailability";
 import {
@@ -94,6 +94,8 @@ type UseScreenRecorderReturn = {
 	paused: boolean;
 	saving: boolean;
 	elapsedSeconds: number;
+	/** True from the record press until the countdown takes over (portal prep window). */
+	startingCountdown: boolean;
 	toggleRecording: () => void;
 	/** Starts recording with no countdown overlay. Used by the headless CLI runner. */
 	startRecordingImmediately: () => Promise<RecordingStartOutcome>;
@@ -115,6 +117,10 @@ type UseScreenRecorderReturn = {
 	setWebcamDeviceName: (deviceName: string | undefined) => void;
 	systemAudioEnabled: boolean;
 	setSystemAudioEnabled: (enabled: boolean) => void;
+	micGainDb: number;
+	setMicGainDb: (db: number) => void;
+	systemAudioGainDb: number;
+	setSystemAudioGainDb: (db: number) => void;
 	webcamEnabled: boolean;
 	setWebcamEnabled: (enabled: boolean) => Promise<boolean>;
 	cursorCaptureMode: CursorCaptureMode;
@@ -315,6 +321,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	const [webcamQuality, setWebcamQuality] = useState<WebcamQualityId>(DEFAULT_WEBCAM_QUALITY);
 	const [webcamDeviceName, setWebcamDeviceName] = useState<string | undefined>(undefined);
 	const [systemAudioEnabled, setSystemAudioEnabled] = useState(false);
+	const [micGainDb, setMicGainDb] = useState(0);
+	const [systemAudioGainDb, setSystemAudioGainDb] = useState(0);
 	const [webcamEnabled, setWebcamEnabledState] = useState(false);
 	const [cursorCaptureMode, setCursorCaptureMode] = useState<CursorCaptureMode>("editable-overlay");
 	const [softwareEncoderFallbackNoticeVisible, setSoftwareEncoderFallbackNoticeVisible] =
@@ -343,6 +351,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			camDeviceName?: string | null;
 			camQuality?: WebcamQualityId | null;
 			systemAudioEnabled: boolean;
+			micGainDb?: number;
+			systemAudioGainDb?: number;
 			cursorCaptureMode: CursorCaptureMode;
 		}) => {
 			if (cancelled) return;
@@ -376,6 +386,22 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			}
 			setWebcamQuality(webcamQualityFrom(prefs.camQuality));
 			setSystemAudioEnabled(prefs.systemAudioEnabled);
+			// A countdown can be holding the startup lock when a snapshot from another
+			// window arrives (see startRecordCountdown's `startingCountdownOwner`). That
+			// take already captured its gain values in the `startRecording` closure, so
+			// applying the new gain here would move the slider away from what is about
+			// to be recorded. Stash the newest pair while locked and replay it when the
+			// owning countdown releases the lock; every other preference field keeps
+			// applying live as before.
+			const micGainDb = prefs.micGainDb ?? 0;
+			const systemAudioGainDb = prefs.systemAudioGainDb ?? 0;
+			if (startingCountdownOwner.current) {
+				pendingGainPrefs.current = { micGainDb, systemAudioGainDb };
+			} else {
+				pendingGainPrefs.current = null;
+				setMicGainDb(micGainDb);
+				setSystemAudioGainDb(systemAudioGainDb);
+			}
 			setCursorCaptureMode(prefs.cursorCaptureMode);
 			setRecordingPrefsLoaded(true);
 		};
@@ -446,8 +472,25 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	 * grant the user had just given the first (#1340).
 	 */
 	const countdownStarting = useRef<object | null>(null);
+	/**
+	 * Ownership token for the HUD gain lock. `countdownStarting` is cleared as soon
+	 * as the countdown shows (see above), but the lock must survive through the
+	 * visible countdown until the whole start unwinds. A stale run's `finally` must
+	 * not drop a newer run's lock when a countdown is cancelled and restarted, so
+	 * release is gated on this token rather than `countdownStarting`.
+	 */
+	const startingCountdownOwner = useRef<object | null>(null);
+	/**
+	 * Newest gain snapshot received while `startingCountdownOwner` held the lock.
+	 * The take that held the lock already captured its own gains in the
+	 * `startRecording` closure, so applying the snapshot at once would desync the
+	 * sliders from that take. Replayed when the owning countdown releases the lock
+	 * so the following take sees the saved levels.
+	 */
+	const pendingGainPrefs = useRef<{ micGainDb: number; systemAudioGainDb: number } | null>(null);
 	const cursorAccessibilityWarningShown = useRef(false);
 	const [countdownActive, setCountdownActive] = useState(false);
+	const [startingCountdown, setStartingCountdown] = useState(false);
 	const webcamReady = useRef(false);
 	const webcamAcquireId = useRef(0);
 	const canPauseRecording =
@@ -1252,10 +1295,30 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		}
 	};
 
+	/**
+	 * Drops the HUD gain lock and replays the newest gain snapshot received while
+	 * it was held, so the next take uses the saved levels. The take that held the
+	 * lock keeps the gains its `startRecording` closure captured.
+	 */
+	const releaseGainLock = () => {
+		startingCountdownOwner.current = null;
+		setStartingCountdown(false);
+		const pendingGains = pendingGainPrefs.current;
+		pendingGainPrefs.current = null;
+		if (pendingGains) {
+			setMicGainDb(pendingGains.micGainDb);
+			setSystemAudioGainDb(pendingGains.systemAudioGainDb);
+		}
+	};
+
 	const cancelCountdown = () => {
 		const activeRunId = countdownRunId.current;
 		countdownRunId.current += 1;
 		setCountdownActive(false);
+		// Release now, not in the cancelled run's `finally`: that waits out the
+		// current 1 s tick, and a countdown started in between would capture the
+		// stale gains while the saved pair stays pending.
+		releaseGainLock();
 		void safeHideCountdownOverlay(activeRunId);
 	};
 
@@ -1358,13 +1421,14 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				audio: {
 					system: {
 						enabled: systemAudioEnabled,
+						gain: recordingGainScalar(systemAudioGainDb),
 					},
 					microphone: {
 						enabled: recordMicrophone,
 						deviceId: microphoneDeviceId,
 						deviceName: microphoneDeviceName,
 						// Boosted only when the mic has to sit over system audio.
-						gain: nativeMicrophoneGain(systemAudioEnabled),
+						gain: nativeMicrophoneGain(systemAudioEnabled) * recordingGainScalar(micGainDb),
 					},
 				},
 				webcam: {
@@ -1525,13 +1589,14 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				audio: {
 					system: {
 						enabled: systemAudioEnabled,
+						gain: recordingGainScalar(systemAudioGainDb),
 					},
 					microphone: {
 						enabled: recordMicrophone,
 						deviceId: microphoneDeviceId,
 						deviceName: microphoneDeviceName,
 						// Boosted only over system audio, like the Windows request above.
-						gain: nativeMicrophoneGain(systemAudioEnabled),
+						gain: nativeMicrophoneGain(systemAudioEnabled) * recordingGainScalar(micGainDb),
 					},
 				},
 				webcam: {
@@ -1647,7 +1712,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			fps: TARGET_FRAME_RATE,
 		},
 		audio: {
-			system: { enabled: systemAudioEnabled },
+			system: { enabled: systemAudioEnabled, gain: recordingGainScalar(systemAudioGainDb) },
 			microphone: {
 				enabled: recordMicrophone,
 				// The device LABEL, not the id. Chromium's deviceId is an opaque
@@ -1659,7 +1724,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				// helper then fell back to the session default source.
 				...(microphoneDeviceName ? { deviceName: microphoneDeviceName } : {}),
 				// Boosted only over system audio, like the Windows request above.
-				gain: nativeMicrophoneGain(systemAudioEnabled),
+				gain: nativeMicrophoneGain(systemAudioEnabled) * recordingGainScalar(micGainDb),
 			},
 		},
 		cursor: { mode: cursorCaptureMode },
@@ -1773,14 +1838,41 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	};
 
 	const startRecordCountdown = async () => {
-		if (countdownActive || recording || countdownStarting.current) {
+		// The owner outlives `countdownActive` and `countdownStarting`: after the
+		// three ticks the run awaits hideCountdownOverlay with both cleared. If it
+		// still holds a pending gain pair, a press in that window must not replace
+		// the owner and strand that pair (CodeRabbit #1631). With nothing pending,
+		// a press may still supersede the run — the run id invalidates the old take
+		// before it starts recording, which is what cancel-and-restart relies on.
+		if (
+			countdownActive ||
+			recording ||
+			countdownStarting.current ||
+			(startingCountdownOwner.current && pendingGainPrefs.current)
+		) {
 			return;
 		}
 		const starting = {};
 		countdownStarting.current = starting;
+		const owner = {};
+		startingCountdownOwner.current = owner;
+		// Publish a render-visible lock from this press onward, covering the Linux
+		// portal-preparation window before `countdownActive` is set. A gain edit
+		// there would move the slider but be missed by the `startRecording`
+		// closure this countdown captured. Kept separate from `countdownActive`:
+		// that flag gates press-to-cancel and must stay false until the countdown
+		// is actually showing (see #1340, the double-picker regression).
+		setStartingCountdown(true);
 		try {
 			await runRecordCountdown();
 		} finally {
+			// Only the run that still owns the lock may release it. If countdown A
+			// was cancelled and B started before A's `await` settled, A's finally
+			// must leave B's lock intact; otherwise a gain edit during B would move
+			// the slider but be ignored by B's captured startRecording closure.
+			if (startingCountdownOwner.current === owner) {
+				releaseGainLock();
+			}
 			if (countdownStarting.current === starting) {
 				countdownStarting.current = null;
 			}
@@ -1901,7 +1993,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			return;
 		}
 
-		// From here `countdownActive` takes over, and a press cancels the countdown.
+		// From here `countdownActive` takes over: a press cancels the countdown.
+		// `startingCountdown` stays true until the whole countdown unwinds, so the
+		// HUD lock has no gap between the portal wait and the visible countdown.
 		countdownStarting.current = null;
 		setCountdownActive(true);
 
@@ -2185,6 +2279,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			const { context: mixingCtx, track: mixedTrack } = mixAudioTracks({
 				systemAudioTrack,
 				micAudioTrack,
+				micGainDb,
+				systemGainDb: systemAudioGainDb,
 			});
 			if (mixingCtx) {
 				mixingContext.current = mixingCtx;
@@ -2692,6 +2788,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		paused,
 		saving,
 		elapsedSeconds,
+		startingCountdown,
 		toggleRecording,
 		startRecordingImmediately: () => startRecording(),
 		togglePaused,
@@ -2712,6 +2809,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		setWebcamDeviceName,
 		systemAudioEnabled,
 		setSystemAudioEnabled,
+		micGainDb,
+		setMicGainDb,
+		systemAudioGainDb,
+		setSystemAudioGainDb,
 		webcamEnabled,
 		setWebcamEnabled,
 		cursorCaptureMode,

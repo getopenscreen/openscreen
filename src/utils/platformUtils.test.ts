@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
-import { canRecordMicrophone, getPlatform, isMac } from "./platformUtils";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	canRecordMicrophone,
+	getPlatform,
+	isMac,
+	recordsMicrophoneInRenderer,
+} from "./platformUtils";
 
 // The renderer has no Node `process` global (contextIsolation: true), and
 // browser mode has no `electronAPI` at all. jsdom provides `process`, so a
@@ -10,6 +15,7 @@ const original = window.electronAPI;
 
 afterEach(() => {
 	window.electronAPI = original;
+	vi.unstubAllGlobals();
 });
 
 describe("getPlatform", () => {
@@ -35,11 +41,48 @@ describe("canRecordMicrophone", () => {
 		} as unknown as typeof window.electronAPI;
 	};
 
-	// ScreenCaptureKit's `captureMicrophone` is macOS 15 API (#700).
-	it("is false on macOS 13 and 14", () => {
+	// ScreenCaptureKit's `captureMicrophone` is macOS 15 API (#700): the renderer stands in
+	// for it with getUserMedia (#1653).
+	it("is true on macOS 13 and 14 when the renderer can capture and encode AAC", () => {
+		vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia: vi.fn() } });
+		const isTypeSupported = vi.fn(() => true);
+		vi.stubGlobal("MediaRecorder", { isTypeSupported });
 		for (const version of ["13.0", "13.7.4", "14.0", "14.6.1"]) {
 			pin("darwin", version);
+			expect(canRecordMicrophone(), version).toBe(true);
+			expect(recordsMicrophoneInRenderer(), version).toBe(true);
+		}
+		expect(isTypeSupported).toHaveBeenCalledWith("audio/mp4;codecs=mp4a.40.2");
+	});
+
+	it("is false when the legacy renderer lacks AAC encoding", () => {
+		pin("darwin", "14.6.1");
+		vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia: vi.fn() } });
+		vi.stubGlobal("MediaRecorder", undefined);
+		expect(canRecordMicrophone()).toBe(false);
+		vi.stubGlobal("MediaRecorder", { isTypeSupported: () => false });
+		expect(canRecordMicrophone()).toBe(false);
+	});
+
+	it("is false on macOS 13 and 14 without getUserMedia", () => {
+		vi.stubGlobal("navigator", { ...navigator, mediaDevices: undefined });
+		for (const version of ["13.0", "14.6.1"]) {
+			pin("darwin", version);
 			expect(canRecordMicrophone(), version).toBe(false);
+		}
+		vi.unstubAllGlobals();
+	});
+
+	it("leaves the microphone to the helper from macOS 15 and elsewhere", () => {
+		for (const [platform, version] of [
+			["darwin", "15.0"],
+			["darwin", "26.5.0"],
+			["darwin", undefined],
+			["win32", "10.0.26200"],
+			["linux", "6.8.0-45-generic"],
+		] as const) {
+			pin(platform, version);
+			expect(recordsMicrophoneInRenderer(), `${platform} ${version}`).toBe(false);
 		}
 	});
 

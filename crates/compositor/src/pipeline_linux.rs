@@ -28,7 +28,7 @@ use std::path::Path;
 use std::ptr;
 
 use crate::audio::{
-    assemble_concatenated_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
+    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
     mix_external_tracks,
     AacEncoder, PlanarPcm,
 };
@@ -1261,7 +1261,7 @@ fn run_multi_inner(
         mux.aac.encode(
             &finish_audio(
                 mix_click_hits(
-                    mix_external_tracks(assemble_concatenated_pcm(&clip_pcm, &plan), &audio_tracks),
+                    mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan), &audio_tracks),
                     &click_sound,
                 ),
                 audio_settings,

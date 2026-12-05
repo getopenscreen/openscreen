@@ -296,7 +296,8 @@ unsafe fn catch_up(dec: &mut Decoder, target: f64, clip_start: f64) -> Result<()
 /// Normal recordings can have audio up to roughly half a second longer than
 /// video. Hold the last frame of a camera only in that margin: an unbounded
 /// fallback would hide a genuinely truncated camera recording. A screen whose
-/// container covers the clip start is held without bound (see `walk_timeline`).
+/// container covers the clip start is held without bound (see `walk_timeline`),
+/// and so is a camera across a hole it comes back from (see `seek_clip_start`).
 const CLIP_START_TAIL_TOLERANCE_SEC: f64 = 0.5;
 
 /// Whether the frame a clip-start seek landed on (`current`) can stand in at
@@ -316,15 +317,15 @@ fn accepts_clip_start(current: f64, target: f64, hold_tail_sec: f64) -> Option<b
 }
 
 /// How far before a clip start the next look-behind reaches, or `None` once the
-/// previous window already reached `hold_tail_sec` or the stream start. The
-/// first window is the tail margin; each later one doubles, so a screen held
-/// without bound finds its last update in a few seeks even when the screen
-/// stayed still for minutes.
-fn next_look_behind(back: f64, from: f64, hold_tail_sec: f64) -> Option<f64> {
-    if from <= 0.0 || back >= hold_tail_sec {
+/// previous window already reached `hole_reach_sec` or the stream start. The
+/// first window is the tail margin; each later one doubles, so a stream held
+/// without bound finds its last frame in a few seeks even when it delivered
+/// nothing for minutes.
+fn next_look_behind(back: f64, from: f64, hole_reach_sec: f64) -> Option<f64> {
+    if from <= 0.0 || back >= hole_reach_sec {
         return None;
     }
-    Some((back * 2.0).min(hold_tail_sec))
+    Some((back * 2.0).min(hole_reach_sec))
 }
 
 /// Whether a seek to `from` lands on a frame at or before `target`.
@@ -338,11 +339,27 @@ unsafe fn lands_by(decoder: &mut Decoder, from: f64, target: f64) -> Result<bool
 /// writes no frame at all while the screen does not change, so on macOS that
 /// stretch can last minutes. Look behind for the last frame before the cut and
 /// hold it, as playback and the rest of the walk do (`advance_decoder_to`),
-/// without showing the future update early. The look-behind reaches as far as
-/// `hold_tail_sec`: without bound for a screen whose container covers the clip
-/// start, within the tail margin for a camera, where a larger hole is a missing
-/// recording. A stream that only starts after the cut keeps the first-frame hold.
-unsafe fn seek_clip_start(decoder: &mut Decoder, target: f64, hold_tail_sec: f64) -> Result<bool> {
+/// without showing the future update early.
+///
+/// Two reaches, because a stream can be short of the cut in two ways:
+///
+///  - `hold_tail_sec`: the stream has no frame after the cut, and its last one is
+///    held this far past its own time. Without bound for a screen whose container
+///    covers the clip start, the tail margin for a camera, where more than that is
+///    a truncated recording.
+///  - `hole_reach_sec`: the stream has frames after the cut, so the cut is inside
+///    a hole, and the look-behind reaches this far for the frame before it.
+///    Without bound for that same screen and for a camera: a camera drops frames
+///    for seconds under load and then resumes, and a clip that starts before such
+///    a hole already holds across it (`advance_decoder_to`), as the preview does.
+///
+/// A stream that only starts after the cut keeps the first-frame hold.
+unsafe fn seek_clip_start(
+    decoder: &mut Decoder,
+    target: f64,
+    hold_tail_sec: f64,
+    hole_reach_sec: f64,
+) -> Result<bool> {
     let frame = decoder.seek_to_or_last(target)?;
     if frame.is_null() {
         return Ok(false);
@@ -372,7 +389,7 @@ unsafe fn seek_clip_start(decoder: &mut Decoder, target: f64, hold_tail_sec: f64
             return advance_decoder_to(decoder, target, 0.0);
         }
         hi = from;
-        match next_look_behind(back, from, hold_tail_sec) {
+        match next_look_behind(back, from, hole_reach_sec) {
             Some(wider) => back = wider,
             None => break,
         }
@@ -548,7 +565,7 @@ unsafe fn walk_timeline(
         } else {
             CLIP_START_TAIL_TOLERANCE_SEC
         };
-        if !seek_clip_start(sdec, clip.source_start_sec, screen_hold_tail)
+        if !seek_clip_start(sdec, clip.source_start_sec, screen_hold_tail, screen_hold_tail)
             .with_context(|| format!("Cannot export clip {}: could not read the screen video.", clip_index + 1))?
         {
             bail!("Cannot export clip {}: the screen video has no readable frame at the clip's start.", clip_index + 1);
@@ -563,8 +580,16 @@ unsafe fn walk_timeline(
         } else {
             format!("Cannot export clip {}: the screen video has no readable frame at the clip's start.", clip_index + 1)
         };
-        let webcam_hold_tail = if has_camera { CLIP_START_TAIL_TOLERANCE_SEC } else { screen_hold_tail };
-        if !seek_clip_start(wdec, webcam_start, webcam_hold_tail).with_context(|| webcam_error.clone())? {
+        // A camera that stops for good is held only in the tail margin; one that resumes
+        // after the cut is held across the hole, however long (see `seek_clip_start`).
+        let (webcam_hold_tail, webcam_hole_reach) = if has_camera {
+            (CLIP_START_TAIL_TOLERANCE_SEC, f64::INFINITY)
+        } else {
+            (screen_hold_tail, screen_hold_tail)
+        };
+        if !seek_clip_start(wdec, webcam_start, webcam_hold_tail, webcam_hole_reach)
+            .with_context(|| webcam_error.clone())?
+        {
             bail!(webcam_error);
         }
 
@@ -712,7 +737,7 @@ mod tests {
         assert_eq!(next_look_behind(2_048.0, 0.0, f64::INFINITY), None);
     }
 
-    /// A camera keeps the single tail-margin look-behind: a larger hole is a missing recording.
+    /// A screen whose container stops short of the clip keeps the single tail-margin look-behind.
     #[test]
     fn a_bounded_look_behind_stops_at_the_tail_margin() {
         assert_eq!(

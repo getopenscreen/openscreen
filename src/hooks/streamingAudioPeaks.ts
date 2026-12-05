@@ -8,11 +8,11 @@ import { WebDemuxer } from "web-demuxer";
  * This module demuxes the audio track with web-demuxer (which reads the File
  * on demand), decodes it chunk by chunk with WebCodecs `AudioDecoder`, and
  * folds every decoded frame straight into min/max peak buckets, closing the
- * frame immediately. Peak memory is the buckets array (≤ 24k blocks ≈ 192 kB)
+ * frame immediately. Peak memory is the buckets array (≤ 720k blocks ≈ 5.76 MB)
  * plus a handful of in-flight frames, regardless of recording length.
  *
  * Output matches `audioPeaksWorker.ts` exactly: Float32Array of length 2*N,
- * `[min0, max0, min1, max1, ...]`, N = min(24000, ceil(duration * 200)), with
+ * `[min0, max0, min1, max1, ...]`, N = min(720000, ceil(duration * 200)), with
  * min/max starting from 0 (silence baseline) and channels averaged per sample.
  */
 
@@ -53,7 +53,7 @@ const DECODE_QUEUE_BACKPRESSURE = 20;
 const LOAD_TIMEOUT_MS = 60_000;
 const READ_END_PADDING_SEC = 0.5;
 // Keep in sync with audioPeaksWorker.ts so both paths render identically.
-const MAX_PEAK_BLOCKS = 24_000;
+const MAX_PEAK_BLOCKS = 720_000;
 const PEAK_BLOCKS_PER_SEC = 200;
 // Upper bound for the duration fallback scan when container metadata is
 // unreliable (MediaRecorder WebM often reports 0/Infinity — see

@@ -479,7 +479,7 @@ describe("V4Timeline lane pills", () => {
 		// still carries the value on hover).
 		expect(pill.textContent).toBe("");
 
-		// Zoomed to the 50× ceiling the same second is 25 px wide and hosts its own
+		// Zoomed in 40 notches the same second is ~47 px wide and hosts its own
 		// chrome again.
 		zoomIn(40);
 		expect(left.style.left).toBe("0px");
@@ -642,11 +642,11 @@ describe("V4Timeline create-from-toolbar", () => {
 		// 900px viewport / 1800 s = 0.5 px per second, so a 96px pill is 192 s.
 		expect(durationOf(tl)).toBeCloseTo(192, 3);
 
-		// Zoomed to the 50x ceiling the same 96px is worth 3.84 s: same pill on
-		// screen, a region 50x shorter.
-		zoomIn(40);
+		// Zoomed to the ceiling, where 2.4 s fill the 900px panel, the same 96px is
+		// worth 0.256 s: same pill on screen, a region 750x shorter.
+		zoomIn(70);
 		fireEvent.click(screen.getByLabelText("buttons.addZoom"));
-		expect(durationOf(tl)).toBeCloseTo(3.84, 3);
+		expect(durationOf(tl)).toBeCloseTo(0.256, 3);
 	});
 
 	it("zooms from a wheel over the ruler too, not just the lanes", () => {
@@ -656,9 +656,41 @@ describe("V4Timeline create-from-toolbar", () => {
 		// pane — the ruler included — silently did nothing.
 		const { tl } = renderTimeline();
 		const ruler = document.querySelector("[class*=tlRulerRow]") as HTMLElement;
-		wheelZoomOn(ruler, 40);
+		wheelZoomOn(ruler, 70);
 		fireEvent.click(screen.getByLabelText("buttons.addZoom"));
-		expect(durationOf(tl)).toBeCloseTo(3.84, 3);
+		expect(durationOf(tl)).toBeCloseTo(0.256, 3);
+	});
+
+	it.each([
+		[TOTAL_SEC, 2.4],
+		[60, 1.2],
+	])("zooms a %d s timeline in until %d s fill the panel, and no further", (sec, visibleSec) => {
+		// The deepest zoom shows 2.4 s of a long take, where a flat 2% was 36 s of this one;
+		// a timeline of 120 s or less keeps the 2% (#1628). The tracks' canvas is the
+		// timeline widened by the zoom.
+		renderTimeline([clip(0, sec)]);
+		zoomIn(70);
+		const canvas = document.querySelector("[class*=tlTracks] > [class*=tlCanvas]") as HTMLElement;
+		expect(Number.parseFloat(canvas.style.width)).toBeCloseTo((100 * sec) / visibleSec, 3);
+		// A zoom-bar grip pulled inward there keeps the floor, where a fixed 5% sent it
+		// straight back out to 20x.
+		const grip = document.querySelector('[class*=tlNavGrip][data-edge="end"]') as Element;
+		act(() => dragHandle(grip, -5));
+		expect(Number.parseFloat(canvas.style.width)).toBeCloseTo((100 * sec) / visibleSec, 3);
+	});
+
+	it("tells the ruler's ticks apart past an hour at the deepest zoom", () => {
+		// A quarter-second apart there, so the hour labels carry the fraction too.
+		renderTimeline([clip(0, 7200)]);
+		const tracks = document.querySelector("[class*=tlTracks]") as HTMLElement;
+		for (let i = 0; i < 70; i++) {
+			fireEvent.wheel(tracks, { ctrlKey: true, deltaY: -100, clientX: VIEWPORT_PX });
+		}
+		const labels = [...document.querySelectorAll("[class*=tlTickLabel]")].map(
+			(el) => el.textContent,
+		);
+		expect(labels).toContain("1:59:59.75");
+		expect(new Set(labels).size).toBe(labels.length);
 	});
 
 	it("pans from a wheel over the ruler too, not just the lanes", () => {

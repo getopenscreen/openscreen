@@ -13,7 +13,7 @@ self.onmessage = (event: MessageEvent<{ channels: Float32Array[]; duration: numb
 	}
 
 	const totalSamples = channels[0].length;
-	const N = Math.min(24000, Math.ceil(duration * 200));
+	const N = Math.min(720000, Math.ceil(duration * 200));
 	const blockSize = totalSamples / N;
 	const peaks = new Float32Array(N * 2); // [min0, max0, min1, max1, ...]
 

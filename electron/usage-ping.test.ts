@@ -18,6 +18,7 @@ import {
 	loadUsagePingState,
 	periodKeys,
 	planUsagePing,
+	recordFirstEditorExport,
 	sendUsagePing,
 	setUsagePingEnabled,
 	type UsagePingFacts,
@@ -813,5 +814,74 @@ describe("install week", () => {
 			return { ok: true };
 		});
 		expect(requests).toBe(0);
+	});
+});
+
+describe("first successful editor export", () => {
+	const thursday = new Date("2026-10-15T09:00:00Z");
+	const friday = new Date("2026-10-16T09:00:00Z");
+
+	function capture(bodies: Record<string, unknown>[], ok = true) {
+		return async (_url: string, init: RequestInit) => {
+			bodies.push(JSON.parse(String(init.body)).properties);
+			return { ok };
+		};
+	}
+
+	it("adds only a boolean to the next normal ping, once per local installation", async () => {
+		const dir = tmp();
+		const bodies: Record<string, unknown>[] = [];
+		const send = capture(bodies);
+		await sendUsagePing(dir, facts, {}, wednesday, send);
+		recordFirstEditorExport(dir, "store", {});
+		recordFirstEditorExport(dir, "store", {});
+		await sendUsagePing(dir, facts, {}, wednesday, send);
+		expect(bodies).toHaveLength(1);
+		expect(bodies[0]).not.toHaveProperty("first_editor_export");
+		await sendUsagePing(dir, facts, {}, thursday, send);
+		expect(bodies[1]).toEqual({
+			...bodies[0],
+			first_this_week: false,
+			first_this_month: false,
+			first_editor_export: true,
+		});
+		recordFirstEditorExport(dir, "store", {});
+		await sendUsagePing(dir, facts, {}, friday, send);
+		expect(bodies[2]).not.toHaveProperty("first_editor_export");
+	});
+
+	it("does not queue a signal when tracking is disabled or excluded", () => {
+		const dir = tmp();
+		recordFirstEditorExport(dir, "dev", {});
+		recordFirstEditorExport(dir, "store", { DO_NOT_TRACK: "1" });
+		recordFirstEditorExport(dir, "store", { CI: "true" });
+		expect(loadUsagePingState(dir).firstEditorExport).toBeUndefined();
+		setUsagePingEnabled(dir, false);
+		recordFirstEditorExport(dir, "store", {});
+		expect(loadUsagePingState(dir).firstEditorExport).toBeUndefined();
+	});
+
+	it("drops a queued signal on opt-out, including before a claimed ping is handed off", async () => {
+		const dir = tmp();
+		const bodies: Record<string, unknown>[] = [];
+		const send = capture(bodies);
+		recordFirstEditorExport(dir, "store", {});
+		await sendUsagePing(dir, facts, {}, wednesday, send, () => {
+			setUsagePingEnabled(dir, false);
+		});
+		expect(bodies).toEqual([]);
+		setUsagePingEnabled(dir, true);
+		await sendUsagePing(dir, facts, {}, thursday, send);
+		expect(bodies[0]).not.toHaveProperty("first_editor_export");
+	});
+
+	it("never sends the first-export flag a second time after an unconfirmed request", async () => {
+		const dir = tmp();
+		const bodies: Record<string, unknown>[] = [];
+		recordFirstEditorExport(dir, "store", {});
+		await sendUsagePing(dir, facts, {}, wednesday, capture(bodies, false));
+		expect(bodies[0]).toHaveProperty("first_editor_export", true);
+		await sendUsagePing(dir, facts, {}, wednesday, capture(bodies));
+		expect(bodies[1]).not.toHaveProperty("first_editor_export");
 	});
 });

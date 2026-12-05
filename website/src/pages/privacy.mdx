@@ -24,7 +24,8 @@ Once a day at most, the app tells PostHog, on its EU servers, that one installat
 - whether the app was used directly or through its MCP server by an AI agent;
 - whether it is the installation's first count of the week and of the month;
 - the week the app was installed, such as `2026-W44`, or `unknown` when it cannot be dated. Every installation from that week sends the same value: it is the week of installation, not an identifier;
-- when an AI agent used the MCP server, how many times it called each of the server's tools since the previous count: the tool's name, such as `getFrames`, and a number. Never what was passed to a tool or what it returned.
+- when an AI agent used the MCP server, how many times it called each of the server's tools since the previous count: the tool's name, such as `getFrames`, and a number. Never what was passed to a tool or what it returned;
+- a one-time yes/no signal that the editor finished its first observed video or GIF export with anonymous usage enabled. Only a yes is sent, in the next normal count, with no export time, file name, path, format or content. The local marker prevents repeats; the signal itself is not a permanent identifier.
 
 It holds nothing else: no installation identifier (each count gets a new random ID), no name, no file names, nothing about your recordings. Location lookup is off, and the PostHog project is set to discard IP addresses. The purpose is to know how many people use OpenScreen, on which systems, how many still use it weeks after installing, and which tools agents call, which is the project's legitimate interest.
 

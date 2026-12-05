@@ -86,7 +86,36 @@ struct PrefetchedClip {
     /// enregistrement long) même après que le préchargement des décodeurs a supprimé le gros
     /// de la pause perceptible — un second petit accroc au même endroit, pour la même raison
     /// (une E/S synchrone pile à la frontière) qu'on venait de corriger pour les décodeurs.
-    cursor_track: Option<CursorTrack>,
+    cursor_track: Option<PrefetchedCursor>,
+}
+
+#[derive(Clone)]
+struct PrefetchedCursor {
+    stamp: (std::time::SystemTime, u64),
+    track: CursorTrack,
+}
+
+impl PrefetchedCursor {
+    fn stamp(path: &str) -> Option<(std::time::SystemTime, u64)> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    }
+
+    fn load(path: &str) -> Option<Self> {
+        // Take the stamp before reading so a rewrite during the read also invalidates it.
+        let stamp = Self::stamp(path)?;
+        let track = CursorTrack::load(path, 0.0, 24.0 * 3600.0).ok()?;
+        Some(Self { stamp, track })
+    }
+
+    fn for_advance(prefetched: Option<Self>, path: &str) -> Option<CursorTrack> {
+        if let Some(prefetched) = prefetched {
+            if Self::stamp(path) == Some(prefetched.stamp) {
+                return Some(prefetched.track);
+            }
+        }
+        CursorTrack::load(path, 0.0, 24.0 * 3600.0).ok()
+    }
 }
 
 /// Ouvre + positionne la paire de décodeurs d'un clip (même travail que
@@ -176,7 +205,7 @@ unsafe fn open_and_seek_clip(
         anyhow::bail!("clip préchargé vide au temps source {source_time_sec:.3}s (screen=\"{screen_path}\")");
     }
     let idx = (source_time_sec * sdec.fps()).round().max(0.0) as u32;
-    let cursor_track = CursorTrack::load(&format!("{screen_path}.cursor.json"), 0.0, 24.0 * 3600.0).ok();
+    let cursor_track = PrefetchedCursor::load(&format!("{screen_path}.cursor.json"));
     Ok(PrefetchedClip { sdec, wdec, webcam_decoder_is_real, webcam_offset_sec, idx, cursor_track })
 }
 
@@ -1819,8 +1848,8 @@ unsafe fn advance_to_next_scene_clip(
     // Le curseur préchargé (voir `PrefetchedClip::cursor_track`) doit être extrait AVANT de
     // passer `prefetched` (par valeur) à `apply_prefetched`, qui ne s'occupe que des
     // décodeurs — sinon ce champ serait silencieusement perdu avec le reste de la struct.
-    let prefetched_cursor: Option<Option<CursorTrack>> = match &ready {
-        Some(Ok(p)) => Some(p.cursor_track.clone()),
+    let prefetched_cursor = match &ready {
+        Some(Ok(p)) => p.cursor_track.clone(),
         _ => None,
     };
 
@@ -1867,11 +1896,8 @@ unsafe fn advance_to_next_scene_clip(
             // habituelle, comme avant cette optimisation. The prefetched track is the raw
             // file: it is turned here, where the clip it belongs to is known.
             let cursor_path = format!("{}.cursor.json", active_screen_path);
-            let reread = match prefetched_cursor {
-                Some(track) => track,
-                None => CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0).ok(),
-            }
-            .map(|t| oriented_cursor(t, turned));
+            let reread = PrefetchedCursor::for_advance(prefetched_cursor, &cursor_path)
+                .map(|t| oriented_cursor(t, turned));
             // Le fichier est noté avec la piste. Sinon une requête de clip qui revient sur le
             // fichier d'avant le croit encore chargé, ne relit rien, et dessine sur ce clip la
             // télémétrie de celui qu'on vient de quitter.
@@ -2993,6 +3019,24 @@ mod tests {
         let shown = cache.smoothed(&raw, "a", 0.5, &cuts[0], (3.0, 4.0), false);
         assert_eq!(shown.at(3.0), raw.at(3.0));
         assert!(cache.awaited.is_none());
+    }
+
+    #[test]
+    fn clip_advance_reads_a_sidecar_rewritten_after_prefetch() {
+        let path = std::env::temp_dir().join(format!(
+            "openscreen-cursor-prefetch-{}.json",
+            std::process::id()
+        ));
+        let path = path.to_str().unwrap();
+        std::fs::write(path, r#"{"samples":[{"timeMs":0,"cx":0.1,"cy":0.2}]}"#).unwrap();
+        let prefetched = super::PrefetchedCursor::load(path).unwrap();
+        let unchanged = super::PrefetchedCursor::for_advance(Some(prefetched.clone()), path).unwrap();
+        assert_eq!(unchanged.at(0.0), Some((0.1, 0.2)));
+
+        std::fs::write(path, r#"{"samples":[{"timeMs":0,"cx":0.875,"cy":0.2}]}"#).unwrap();
+        let advanced = super::PrefetchedCursor::for_advance(Some(prefetched), path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(advanced.at(0.0), Some((0.875, 0.2)));
     }
 
     #[test]

@@ -22,6 +22,7 @@
 //   {
 //     "language":          "en",
 //     "detected_language": "en",
+//     "language_probability": 0.97,   // only on a "language": "auto" request
 //     "backend":           "whispercpp-vulkan" | "whispercpp-cpu" | ...,
 //     "timing":            { "elapsed_s": <>, "audio_s": <>, "rtf": <> },
 //     "segments": [
@@ -565,6 +566,26 @@ int main(int argc, char** argv) {
 		// VAD on and no speech found: nothing to decode, so nothing to report.
 		const std::vector<float>& input = vctx ? speech : pcm;
 
+		// How sure the language detection is (issue #1664): room noise the VAD
+		// let through resolves to an arbitrary language at a low probability, and
+		// the Node side must not pin on that. whisper_full detects on its own but
+		// only logs the probability, so detect here on the same mel and hand
+		// whisper_full the result: it then skips its own detection, and the
+		// request costs no extra encoder pass. Only on an "auto" request, i.e.
+		// until the Node side pins a language.
+		float language_probability = -1.0f;
+		int detected_lang_id = -1;
+		if (!input.empty() && (language.empty() || language == "auto") &&
+		    whisper_pcm_to_mel(ctx, input.data(), static_cast<int>(input.size()), threads) == 0) {
+			std::vector<float> probs(whisper_lang_max_id() + 1, 0.0f);
+			const int detected = whisper_lang_auto_detect(ctx, 0, threads, probs.data());
+			if (detected >= 0) {
+				detected_lang_id     = detected;
+				language_probability = probs[detected];
+				wparams.language     = whisper_lang_str(detected);
+			}
+		}
+
 		const int rc  = input.empty() ? 0 : whisper_full(ctx, wparams, input.data(), static_cast<int>(input.size()));
 		const auto t1 = std::chrono::steady_clock::now();
 		if (rc != 0) {
@@ -708,9 +729,15 @@ int main(int argc, char** argv) {
 		// rendered the literal string "auto", and AxcutTranscript.language was
 		// set to it via transcribe.ts. whisper_full_lang_id() returns the id
 		// whisper resolved — the detected one under "auto", and the forced one
-		// otherwise, which is correct for both paths.
+		// otherwise, which is correct for both paths. When this request ran its
+		// own detection, take that id: with VAD off, whisper_full returns early
+		// on input under 100 ms without setting the state's lang_id, so
+		// whisper_full_lang_id() would give the previous request's language
+		// next to this request's probability.
 		std::string resolved_language = language;
-		const int lang_id = input.empty() ? -1 : whisper_full_lang_id(ctx);
+		const int lang_id = detected_lang_id >= 0 ? detected_lang_id
+		                  : input.empty()         ? -1
+		                                          : whisper_full_lang_id(ctx);
 		if (lang_id >= 0) {
 			if (const char* lang_str = whisper_lang_str(lang_id)) {
 				resolved_language = lang_str;
@@ -719,6 +746,7 @@ int main(int argc, char** argv) {
 		nlohmann::json reply;
 		reply["language"]          = resolved_language;
 		reply["detected_language"] = resolved_language;
+		if (language_probability >= 0.0f) reply["language_probability"] = language_probability;
 		reply["backend"]           = active_backend;
 		reply["timing"] = {
 			{"elapsed_s", elapsed_s},

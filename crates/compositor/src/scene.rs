@@ -1025,7 +1025,7 @@ impl Scene {
         else {
             return false;
         };
-        previous.screen_path.eq_ignore_ascii_case(&clip.screen_path)
+        previous.screen_path == clip.screen_path
             && (previous.source_end_sec - clip.source_start_sec).abs() < 1e-3
     }
 
@@ -1069,7 +1069,7 @@ impl Scene {
     /// Whether clips `a` and `b` read one cursor track: the same file, turned the same way.
     fn same_cursor_track(&self, a: usize, b: usize) -> bool {
         let turned = |i: usize| self.rotation_by_clip.get(i) == Some(&180);
-        self.clips[a].screen_path.eq_ignore_ascii_case(&self.clips[b].screen_path)
+        self.clips[a].screen_path == self.clips[b].screen_path
             && turned(a) == turned(b)
     }
 
@@ -1611,13 +1611,21 @@ mod cursor_break_tests {
         // A trim removed 4..6: the segment after the cut restarts, a plain split at 2 does not.
         let scene = scene_with_clips(&[
             ("C:/Capture.mp4", 0.0, 2.0),
-            ("c:/capture.mp4", 2.0, 4.0),
+            ("C:/Capture.mp4", 2.0, 4.0),
             ("C:/Capture.mp4", 6.0, 9.0),
             ("other.mp4", 9.0, 12.0),
         ]);
         assert_eq!(scene.cursor_break_for_clip(1), Some(0.0), "same file, source runs on");
         assert_eq!(scene.cursor_break_for_clip(2), Some(6.0), "footage was removed before it");
         assert_eq!(scene.cursor_break_for_clip(3), Some(9.0), "another file");
+    }
+
+    #[test]
+    fn case_distinct_sidecar_paths_have_distinct_restarts() {
+        let scene = scene_with_clips(&[("Take.mp4", 0.0, 2.0), ("take.mp4", 2.0, 4.0)]);
+        assert_eq!(scene.cursor_break_for_clip(1), Some(2.0));
+        assert_eq!(scene.cursor_breaks(0).unwrap().active_set(), &[0.0]);
+        assert_eq!(scene.cursor_breaks(1).unwrap().active_set(), &[2.0]);
     }
 
     #[test]

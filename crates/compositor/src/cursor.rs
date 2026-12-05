@@ -630,8 +630,9 @@ impl CursorTrack {
         }
         let (stiffness, damping, mass) = cursor_spring_config(factor);
         let unbroken = &camera.samples;
-        let mut drawn = Vec::with_capacity(unbroken.len() + breaks.len());
+        let mut drawn = Vec::with_capacity(unbroken.len() + 2 * breaks.len());
         let mut i = 0;
+        let mut outgoing = None;
         for (k, &at) in breaks.iter().enumerate() {
             if at >= end - 1e-6 {
                 break;
@@ -648,13 +649,16 @@ impl CursorTrack {
             // or more.
             let (mut x, mut y) = self.at(at).unwrap_or((0.0, 0.0));
             let (mut vx, mut vy) = self.velocity_after(at, end);
+            let (left_x, left_y) =
+                outgoing.take().unwrap_or_else(|| sample_at(unbroken, at).unwrap_or((x, y)));
+            drawn.push((at, left_x, left_y));
             drawn.push((at, x, y));
             if unbroken.get(i).is_some_and(|s| (s.0 - at).abs() < 1e-6) {
                 i += 1;
             }
             let next = breaks.get(k + 1).copied().unwrap_or(f32::INFINITY);
             let visible = self.visible_at(at);
-            while i < unbroken.len() && unbroken[i].0 < next - 1e-6 {
+            while i < unbroken.len() {
                 let (t, ux, uy) = unbroken[i];
                 // A phase that hides the cursor restarts both springs there, at rest on the
                 // pointer: they are one from that sample on.
@@ -664,6 +668,12 @@ impl CursorTrack {
                 let (tx, ty) = self.at(t).unwrap_or((0.0, 0.0));
                 (x, vx) = spring_step(x, vx, tx, stiffness, damping, mass, STEP_S);
                 (y, vy) = spring_step(y, vy, ty, stiffness, damping, mass, STEP_S);
+                if t >= next {
+                    // Evaluate the outgoing spring at the cut using its enclosing grid step.
+                    let previous = *drawn.last().unwrap();
+                    outgoing = sample_at(&[previous, (t, x, y)], next);
+                    break;
+                }
                 drawn.push((t, x, y));
                 i += 1;
                 // The unbroken spring's velocity is its last step over the step's length.
@@ -683,9 +693,10 @@ impl CursorTrack {
         // as it was, so an earlier clip that plays past the telemetry end keeps its own path
         // whatever later cut the timeline holds: the step happens at the cut, not before it.
         if let Some(&b) = breaks.iter().find(|&&b| b >= end - 1e-6) {
-            if let (Some((sx, sy)), Some(&(_, x, y))) = (sample_at(&drawn, b), self.samples.last())
+            if let (Some((sx, sy)), Some(&(_, x, y))) =
+                (outgoing.or_else(|| sample_at(&drawn, b)), self.samples.last())
             {
-                drawn.truncate(drawn.partition_point(|s| s.0 < b - 1e-6));
+                drawn.truncate(drawn.partition_point(|s| s.0 < b));
                 drawn.push((b, sx, sy));
                 drawn.push((b, x, y));
             }
@@ -709,7 +720,7 @@ impl CursorTrack {
         }
         let duration = self.samples.last().unwrap().0 - self.samples[0].0;
         let points = (duration * 240.0).ceil() as usize + 2;
-        (3 * points + breaks + 1) * std::mem::size_of::<(f32, f32, f32)>()
+        (3 * points + 2 * breaks) * std::mem::size_of::<(f32, f32, f32)>()
     }
 
     /// Whether the two tracks share their samples rather than each holding a copy.
@@ -1508,6 +1519,23 @@ mod break_tests {
         for at in [2.0, 2.5] {
             let x = raw.smoothed_with_breaks(0.5, &[at]).at(at).unwrap().0;
             assert!((x - 0.9).abs() < 1e-6, "{x} after a cut at {at}");
+        }
+    }
+
+    #[test]
+    fn a_cut_preserves_the_outgoing_spring_up_to_its_timestamp() {
+        let raw = CursorTrack::new(
+            vec![(0.0, 0.1, 0.5), (1.0, 0.9, 0.5)],
+            vec![],
+            vec![],
+        );
+        let before = raw.smoothed_with_breaks(0.5, &[0.6]);
+        for cut in [0.601, 0.617, 1.0] {
+            let track = raw.smoothed_with_breaks(0.5, &[0.6, cut]);
+            let (x, _) = track.at(cut - 0.0001).unwrap();
+            let (expected, _) = before.at(cut - 0.0001).unwrap();
+            assert!((x - expected).abs() < 1e-6, "outgoing spring before {cut}");
+            assert_eq!(track.at(cut), raw.at(cut));
         }
     }
 

@@ -15,6 +15,7 @@ const original = window.electronAPI;
 
 afterEach(() => {
 	window.electronAPI = original;
+	vi.unstubAllGlobals();
 });
 
 describe("getPlatform", () => {
@@ -42,14 +43,25 @@ describe("canRecordMicrophone", () => {
 
 	// ScreenCaptureKit's `captureMicrophone` is macOS 15 API (#700): the renderer stands in
 	// for it with getUserMedia (#1653).
-	it("is true on macOS 13 and 14 when the renderer has getUserMedia", () => {
+	it("is true on macOS 13 and 14 when the renderer can capture and encode AAC", () => {
 		vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia: vi.fn() } });
+		const isTypeSupported = vi.fn(() => true);
+		vi.stubGlobal("MediaRecorder", { isTypeSupported });
 		for (const version of ["13.0", "13.7.4", "14.0", "14.6.1"]) {
 			pin("darwin", version);
 			expect(canRecordMicrophone(), version).toBe(true);
 			expect(recordsMicrophoneInRenderer(), version).toBe(true);
 		}
-		vi.unstubAllGlobals();
+		expect(isTypeSupported).toHaveBeenCalledWith("audio/mp4;codecs=mp4a.40.2");
+	});
+
+	it("is false when the legacy renderer lacks AAC encoding", () => {
+		pin("darwin", "14.6.1");
+		vi.stubGlobal("navigator", { ...navigator, mediaDevices: { getUserMedia: vi.fn() } });
+		vi.stubGlobal("MediaRecorder", undefined);
+		expect(canRecordMicrophone()).toBe(false);
+		vi.stubGlobal("MediaRecorder", { isTypeSupported: () => false });
+		expect(canRecordMicrophone()).toBe(false);
 	});
 
 	it("is false on macOS 13 and 14 without getUserMedia", () => {

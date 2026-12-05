@@ -249,8 +249,17 @@ describe("useScreenRecorder native macOS start warnings", () => {
 
 	// macOS 13 and 14 have no `captureMicrophone`, and without getUserMedia (jsdom here) the
 	// renderer cannot stand in for it: a saved "mic on" would record a take without it (#700).
-	it("does not apply a saved microphone on macOS 14 without getUserMedia", async () => {
+	it.each([
+		false,
+		true,
+	])("does not apply a saved microphone on macOS 14 when either AAC or getUserMedia is missing (getUserMedia available: %s)", async (hasGetUserMedia) => {
 		api.getSystemVersion.mockReturnValue("14.6.1");
+		const getUserMedia = vi.fn();
+		vi.stubGlobal("navigator", {
+			...navigator,
+			mediaDevices: hasGetUserMedia ? { getUserMedia } : undefined,
+		});
+		vi.stubGlobal("MediaRecorder", { isTypeSupported: () => !hasGetUserMedia });
 		const view = renderHook(() => useScreenRecorder());
 		await settle();
 		expect(view.result.current.microphoneEnabled).toBe(false);
@@ -267,6 +276,7 @@ describe("useScreenRecorder native macOS start warnings", () => {
 				}),
 			}),
 		);
+		expect(getUserMedia).not.toHaveBeenCalled();
 	});
 
 	// Before macOS 15 the renderer records the microphone and the main process adds it to the
@@ -285,6 +295,7 @@ describe("useScreenRecorder native macOS start warnings", () => {
 		});
 		const recorders: Array<{ options: MediaRecorderOptions }> = [];
 		class FakeMediaRecorder {
+			static isTypeSupported = (type: string) => type === "audio/mp4;codecs=mp4a.40.2";
 			state: RecordingState = "inactive";
 			ondataavailable: ((event: { data: Blob }) => void) | null = null;
 			onstop: (() => void) | null = null;

@@ -21,7 +21,11 @@ import {
 } from "@/lib/nativeWindowsRecording";
 import type { CursorCaptureMode, RecordedVideoAssetInput } from "@/lib/recordingSession";
 import { loadUserPreferences, saveUserPreferences } from "@/lib/userPreferences";
-import { canRecordMicrophone, recordsMicrophoneInRenderer } from "@/utils/platformUtils";
+import {
+	canRecordMicrophone,
+	LEGACY_MAC_MICROPHONE_MIME_TYPE,
+	recordsMicrophoneInRenderer,
+} from "@/utils/platformUtils";
 import { createRecorderHandle, type RecorderHandle } from "./recorderHandle";
 import {
 	DEFAULT_WEBCAM_QUALITY,
@@ -88,7 +92,6 @@ function effectiveBrowserCursorMode(
 const AUDIO_BITRATE_VOICE = 128_000;
 // The microphone recorded beside a macOS 13/14 take (#1653). AAC only: the preview reads a
 // take's second audio track with afconvert (`prepareSupplementalPreviewAudioTrack`).
-const MICROPHONE_MIME_TYPE = "audio/mp4;codecs=mp4a.40.2";
 const AUDIO_BITRATE_SYSTEM = 192_000;
 
 type UseScreenRecorderReturn = {
@@ -1579,7 +1582,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			const rendererMicrophone = recordMicrophone && recordsMicrophoneInRenderer();
 			let microphoneFileName = "";
 			let nativeMicrophoneRecorderStartedAtMs: number | null = null;
-			if (rendererMicrophone) {
+			if (rendererMicrophone && canRecordMicrophone()) {
 				const micStream = await captureMicrophone();
 				if (!isCountdownRunActive(countdownRunToken)) {
 					micStream?.getTracks().forEach((track) => track.stop());
@@ -1591,7 +1594,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					nativeMicrophoneRecorderStartedAtMs = performance.now();
 					nativeMicrophoneRecorder = createRecorderHandle(
 						micStream,
-						{ mimeType: MICROPHONE_MIME_TYPE, audioBitsPerSecond: AUDIO_BITRATE_VOICE },
+						{
+							mimeType: LEGACY_MAC_MICROPHONE_MIME_TYPE,
+							audioBitsPerSecond: AUDIO_BITRATE_VOICE,
+						},
 						microphoneFileName,
 					);
 				}

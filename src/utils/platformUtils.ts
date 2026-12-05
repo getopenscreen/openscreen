@@ -40,9 +40,14 @@ export function recordsMicrophoneInRenderer(): boolean {
 	return !Number.isNaN(major) && major < 15;
 }
 
+export const LEGACY_MAC_MICROPHONE_MIME_TYPE = "audio/mp4;codecs=mp4a.40.2";
+
 /** Whether a take can record the microphone on this machine. */
 export function canRecordMicrophone(): boolean {
 	return (
-		!recordsMicrophoneInRenderer() || typeof navigator.mediaDevices?.getUserMedia === "function"
+		!recordsMicrophoneInRenderer() ||
+		(typeof navigator.mediaDevices?.getUserMedia === "function" &&
+			typeof globalThis.MediaRecorder?.isTypeSupported === "function" &&
+			MediaRecorder.isTypeSupported(LEGACY_MAC_MICROPHONE_MIME_TYPE))
 	);
 }

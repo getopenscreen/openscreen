@@ -129,11 +129,11 @@ Dependendo do seu ambiente de desktop, pode ser necessário conceder permissão 
 
 ### Cliques do mouse no Wayland {#mouse-clicks-on-wayland}
 
-O Wayland não oferece nenhum portal para eventos de entrada, então o OpenScreen lê os pressionamentos do botão esquerdo direto da interface evdev do kernel (`/dev/input/event*`). Por padrão, esses nós de dispositivo são restritos a `root:input`, então uma gravação só distingue um clique de um movimento comum do cursor quando seu usuário tem acesso de leitura a eles.
+O Wayland não oferece nenhum portal para eventos de entrada, então o OpenScreen lê quando o botão esquerdo é pressionado e solto direto da interface evdev do kernel (`/dev/input/event*`). Por padrão, esses nós de dispositivo são restritos a `root:input`, então uma gravação só distingue um clique de um movimento comum do cursor quando seu usuário tem acesso de leitura a eles.
 
 Nada quebra sem esse acesso — a gravação funciona exatamente como antes, e cada amostra do cursor é simplesmente registrada como movimento.
 
-O escopo é restrito de propósito: a captura de cliques usa só os pressionamentos do botão esquerdo (`BTN_LEFT`) e ignora todos os outros eventos, então as teclas digitadas nunca são registradas. Para desativar o leitor por completo, mesmo onde a permissão existe, defina `OPENSCREEN_DISABLE_CLICK_CAPTURE=1` no ambiente a partir do qual o OpenScreen é iniciado.
+O escopo é restrito de propósito: a captura de cliques usa só o pressionar e o soltar do botão esquerdo (`BTN_LEFT`) e ignora todos os outros eventos, então as teclas digitadas nunca são registradas. Para desativar o leitor por completo, mesmo onde a permissão existe, defina `OPENSCREEN_DISABLE_CLICK_CAPTURE=1` no ambiente a partir do qual o OpenScreen é iniciado.
 
 #### Recomendado: regra do udev (privilégio mínimo) {#recommended-udev-rule-least-privilege}
 

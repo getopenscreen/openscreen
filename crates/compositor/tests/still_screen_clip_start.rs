@@ -160,7 +160,7 @@ fn a_cut_inside_a_camera_hole_holds_the_last_camera_frame() {
     let clips = [with_camera(0.0, 1.0), with_camera(5.0, 9.0)];
     let start = FPS as u64;
     let frames = unsafe {
-        render_frames(&clips, &gpu, &comp, &Cfg::c8(), FPS, &[start, start + 60, start + 105])
+        render_frames(&clips, &gpu, &comp, &Cfg::c8(), FPS, &[start, start + 60, start + 90])
     }
     .expect("a clip starting in a camera hole must export");
     assert_eq!(frames.len(), 3);
@@ -175,6 +175,6 @@ fn a_cut_inside_a_camera_hole_holds_the_last_camera_frame() {
     for i in [0, 1] {
         assert!(red_pixels(i) > 500, "frame {i} holds the red camera frame: {} px", red_pixels(i));
     }
-    // 8.5 s: the camera resumed at 8 s, and the held frame is gone.
+    // At 8 s the first resumed frame replaces the held frame.
     assert_eq!(red_pixels(2), 0, "frame 2 adopts the white camera frame");
 }

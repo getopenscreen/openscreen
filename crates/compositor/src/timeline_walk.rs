@@ -364,7 +364,17 @@ unsafe fn seek_clip_start(
     if frame.is_null() {
         return Ok(false);
     }
-    if let Some(accepted) = accepts_clip_start(decoder.cur_time_sec(), target, hold_tail_sec) {
+    let current = decoder.cur_time_sec();
+    if let Some(accepted) = accepts_clip_start(current, target, hold_tail_sec) {
+        #[cfg(target_os = "linux")]
+        if !accepted && target - current <= hole_reach_sec + 1e-6 {
+            // Linux already holds the preceding frame. A timestamped frame
+            // after the cut confirms an interior gap in the stream.
+            return Ok(matches!(
+                decoder.peek_next_time_sec()?,
+                NextFrameTime::At(next) if next > target
+            ));
+        }
         return Ok(accepted);
     }
     // `hi`: a seek there lands past the cut. `lo`: a seek there lands at or before it.

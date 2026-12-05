@@ -836,6 +836,13 @@ unsafe fn decode_clip_audio_inner(
         .round()) as usize;
     // A track stops either on a frame at or past the window's end, or at the end of the file.
     let more = tracks.iter().any(|track| track.reached_end);
+    if let [track] = tracks.as_mut_slice() {
+        let origin = track.origin_sec.unwrap_or(source_start_sec);
+        let start = ((source_start_sec - origin) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round();
+        if start >= 0.0 && trim_decoded_window(&mut track.decoded, start as usize, target_samples) {
+            return Ok(Some((std::mem::take(&mut track.decoded), more)));
+        }
+    }
     let aligned: Vec<(f64, &PlanarPcm)> = tracks
         .iter()
         .map(|track| (track.origin_sec.unwrap_or(source_start_sec), &track.decoded))
@@ -844,6 +851,21 @@ unsafe fn decode_clip_audio_inner(
         mix_aligned_tracks(&aligned, source_start_sec, target_samples),
         more,
     )))
+}
+
+// A complete single-track window can reuse the decoder's allocation.
+fn trim_decoded_window(pcm: &mut PlanarPcm, start: usize, len: usize) -> bool {
+    let end = start.saturating_add(len);
+    if pcm.iter().any(|plane| plane.len() < end) {
+        return false;
+    }
+    for plane in pcm {
+        if start != 0 {
+            plane.copy_within(start..end, 0);
+        }
+        plane.truncate(len);
+    }
+    true
 }
 
 /// Recadre chaque piste sur la MÊME fenêtre (`target_samples` échantillons à partir de
@@ -1686,6 +1708,28 @@ unsafe fn avfilter_atempo_stretch(
     Some(stretched)
 }
 
+/// Keep the decoded allocation when the source span and its output grid already agree.
+pub(crate) fn conform_owned_clip_pcm(
+    mut pcm: PlanarPcm,
+    speed_segments: &[SpeedSegment],
+    output_fps: f64,
+) -> PlanarPcm {
+    if let [segment] = speed_segments {
+        let rate = AUDIO_OUTPUT_SAMPLE_RATE as f64;
+        let input = ((segment.end_sec - segment.start_sec) * rate).round() as usize;
+        let output = (segment.frame_count as f64 / output_fps * rate).round() as usize;
+        let kept = input.min(pcm[0].len());
+        if kept.abs_diff(output) <= 1 {
+            for plane in &mut pcm {
+                plane.truncate(kept);
+                plane.resize(output, 0.0);
+            }
+            return pcm;
+        }
+    }
+    stretch_clip_pcm_by_speed(&pcm, speed_segments, output_fps)
+}
+
 /// Découpe le PCM gardé avec les mêmes spans et la même quantification frame que la vidéo.
 pub fn stretch_clip_pcm_by_speed(
     pcm: &[Vec<f32>],
@@ -1763,6 +1807,30 @@ pub fn build_audio_concat_plan(
         cursor += sample_count;
     }
     AudioConcatPlan { total_samples: cursor, segments }
+}
+
+/// Reuse the clip allocation when one segment covers the whole programme.
+pub(crate) fn assemble_owned_pcm(
+    mut clips: Vec<Option<PlanarPcm>>,
+    plan: &AudioConcatPlan,
+) -> PlanarPcm {
+    if let [segment] = plan.segments.as_slice() {
+        if !segment.silence
+            && segment.start_sample == 0
+            && segment.sample_count == plan.total_samples
+            && clips.len() == 1
+        {
+            if let Some(mut pcm) = clips[0].take() {
+                pcm.resize_with(AUDIO_OUTPUT_CHANNELS, Vec::new);
+                for channel in &mut pcm {
+                    channel.resize(plan.total_samples, 0.0);
+                }
+                return pcm;
+            }
+        }
+    }
+
+    assemble_concatenated_pcm(&clips, plan)
 }
 
 pub fn assemble_concatenated_pcm(
@@ -2246,6 +2314,68 @@ impl Drop for AacEncoder {
 #[cfg(test)]
 mod hold_tests {
     use super::*;
+
+    #[test]
+    fn owned_assembly_matches_the_existing_path() {
+        let take = Some(vec![vec![0.25; 12_000], vec![-0.5; 12_000]]);
+        for (counts, flags, clips) in [
+            (vec![1], vec![true], vec![take.clone()]),
+            (vec![20], vec![true], vec![take.clone()]),
+            (vec![1], vec![false], vec![take.clone()]),
+            (vec![6, 8], vec![true, true], vec![take.clone(), take.clone()]),
+        ] {
+            let plan = build_audio_concat_plan(&counts, &flags, 30.0);
+            let expected = assemble_concatenated_pcm(&clips, &plan);
+            assert_eq!(assemble_owned_pcm(clips, &plan), expected);
+        }
+    }
+
+    #[test]
+    fn single_clip_fast_path_respects_leading_and_trailing_silence() {
+        let plan = AudioConcatPlan {
+            total_samples: 8,
+            segments: vec![AudioConcatSegmentPlan {
+                start_sample: 2,
+                sample_count: 3,
+                silence: false,
+            }],
+        };
+        let pcm = vec![Some(vec![vec![1.0, 2.0, 3.0, 4.0]; AUDIO_OUTPUT_CHANNELS])];
+        let out = assemble_owned_pcm(pcm, &plan);
+        assert_eq!(
+            out,
+            vec![vec![0.0, 0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0]; AUDIO_OUTPUT_CHANNELS]
+        );
+    }
+
+    #[test]
+    fn complete_decoded_window_reuses_its_planes() {
+        let mut pcm = vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]];
+        let allocation = pcm[0].as_ptr();
+        assert!(!trim_decoded_window(&mut pcm, 1, 3));
+        assert!(trim_decoded_window(&mut pcm, 1, 2));
+        assert_eq!(pcm, vec![vec![2.0, 3.0], vec![5.0, 6.0]]);
+        assert_eq!(pcm[0].as_ptr(), allocation);
+    }
+
+    #[test]
+    fn owned_conformance_pads_to_the_same_frame_boundary() {
+        let segment = SpeedSegment {
+            start_sec: 1.0,
+            end_sec: 1.0 + 1_599.0 / AUDIO_OUTPUT_SAMPLE_RATE as f64,
+            speed: 1.0,
+            output_start_sec: 0.0,
+            first_frame: 0,
+            frame_count: 1,
+        };
+        let pcm = vec![vec![0.25; 1_601]; AUDIO_OUTPUT_CHANNELS];
+        let allocation = pcm[0].as_ptr();
+        let expected = stretch_clip_pcm_by_speed(&pcm, &[segment], 30.0);
+        let actual = conform_owned_clip_pcm(pcm, &[segment], 30.0);
+        assert_eq!(actual, expected);
+        assert_eq!(actual[0][1_599], 0.0);
+        assert_eq!(actual[0].as_ptr(), allocation);
+    }
 
     /// Les images tenues allongent le CRÉNEAU audio du clip sans allonger son PCM, et
     /// `assemble_concatenated_pcm` laisse des zéros dans ce qui dépasse. Le silence d'une

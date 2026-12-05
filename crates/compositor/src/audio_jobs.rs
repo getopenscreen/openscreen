@@ -22,7 +22,7 @@
 //! sur le même chemin, en lecture seule lui aussi.
 
 use crate::audio::{
-    apply_gain_db, decode_clip_audio, loudness_gain_db, stretch_clip_pcm_by_speed, PlanarPcm,
+    apply_gain_db, conform_owned_clip_pcm, decode_clip_audio, loudness_gain_db, PlanarPcm,
 };
 use crate::regions::SpeedSegment;
 use std::collections::VecDeque;
@@ -54,7 +54,7 @@ pub fn decode_and_stretch_clip_audio(
 ) -> Option<PlanarPcm> {
     match decode_clip_audio(screen_path, source_start_sec, source_end_sec) {
         Ok(Some(pcm)) => {
-            let mut pcm = stretch_clip_pcm_by_speed(&pcm, speed_segments, out_fps);
+            let mut pcm = conform_owned_clip_pcm(pcm, speed_segments, out_fps);
             apply_gain_db(&mut pcm, loudness_gain_db(screen_path));
             Some(pcm)
         }

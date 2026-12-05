@@ -141,29 +141,81 @@ fn true_peak_kernels() -> [[f32; 2 * TRUE_PEAK_HALF_TAPS]; TRUE_PEAK_OVERSAMPLIN
     kernels
 }
 
+const PEAK_BLOCK: usize = 8192;
+
 /// The highest point the waveform reaches around each sample, across every channel: the
 /// sample itself and the interpolated points on both sides of it. The waveform between two
 /// samples is what a decoder and a DAC reproduce, so it is the peak the export must cap.
-fn true_peak_envelope(pcm: &[Vec<f32>]) -> Vec<f32> {
-    let len = pcm.first().map(Vec::len).unwrap_or(0);
-    let kernels = true_peak_kernels();
-    let mut envelope = vec![0.0f32; len];
-    // Silence on both sides, so the edges read zeros instead of a shorter kernel.
-    let mut padded = vec![0.0f32; len + 2 * TRUE_PEAK_HALF_TAPS];
-    for channel in pcm {
-        padded[TRUE_PEAK_HALF_TAPS..TRUE_PEAK_HALF_TAPS + len].copy_from_slice(&channel[..len]);
-        let mut before = 0.0f32;
-        for (index, peak) in envelope.iter_mut().enumerate() {
-            let window = &padded[index + 1..index + 1 + 2 * TRUE_PEAK_HALF_TAPS];
-            let after = kernels.iter().fold(0.0f32, |highest, kernel| {
-                let point: f32 = kernel.iter().zip(window).map(|(k, x)| k * x).sum();
-                highest.max(point.abs())
-            });
-            *peak = peak.max(channel[index].abs()).max(before).max(after);
-            before = after;
+struct PeakBlocks {
+    start: usize,
+    envelope: Vec<f32>,
+    padded: Vec<f32>,
+    kernels: [[f32; 2 * TRUE_PEAK_HALF_TAPS]; TRUE_PEAK_OVERSAMPLING - 1],
+}
+
+impl PeakBlocks {
+    fn new() -> Self {
+        Self {
+            start: 0,
+            envelope: Vec::new(),
+            padded: Vec::new(),
+            kernels: true_peak_kernels(),
         }
     }
-    envelope
+
+    fn peak(&mut self, pcm: &[Vec<f32>], sample: usize) -> f32 {
+        if sample == self.start + self.envelope.len() {
+            self.fill(pcm, sample);
+        }
+        self.envelope[sample - self.start]
+    }
+
+    fn fill(&mut self, pcm: &[Vec<f32>], start: usize) {
+        self.start = start;
+        let end = (start + PEAK_BLOCK).min(pcm[0].len());
+        let count = end - start;
+        let left = start.saturating_sub(TRUE_PEAK_HALF_TAPS);
+        let right = (end + TRUE_PEAK_HALF_TAPS).min(pcm[0].len());
+        let padding = TRUE_PEAK_HALF_TAPS - (start - left);
+        self.envelope.resize(count, 0.0);
+        self.envelope.fill(0.0);
+        self.padded.resize(count + 2 * TRUE_PEAK_HALF_TAPS, 0.0);
+        for channel in pcm {
+            self.padded[..padding].fill(0.0);
+            self.padded[padding..padding + right - left].copy_from_slice(&channel[left..right]);
+            self.padded[padding + right - left..].fill(0.0);
+            let mut before = if start == 0 { 0.0 } else { self.interpolated_peak(0) };
+            for index in 0..count {
+                let after = self.interpolated_peak(index + 1);
+                self.envelope[index] = self.envelope[index]
+                    .max(channel[start + index].abs()).max(before).max(after);
+                before = after;
+            }
+        }
+    }
+
+    fn interpolated_peak(&self, index: usize) -> f32 {
+        let window = &self.padded[index..index + 2 * TRUE_PEAK_HALF_TAPS];
+        self.kernels.iter().fold(0.0f32, |highest, kernel| {
+            let point: f32 = kernel.iter().zip(window).map(|(k, x)| k * x).sum();
+            highest.max(point.abs())
+        })
+    }
+}
+
+/// Find a peak above the ceiling without storing the programme's envelope.
+fn needs_limiting(pcm: &[Vec<f32>]) -> bool {
+    let len = pcm.first().map_or(0, Vec::len);
+    let mut peaks = PeakBlocks::new();
+    (0..len).any(|sample| peaks.peak(pcm, sample) > LIMITER_CEILING)
+}
+
+#[cfg(test)]
+fn true_peak_envelope(pcm: &[Vec<f32>]) -> Vec<f32> {
+    let mut peaks = PeakBlocks::new();
+    (0..pcm.first().map_or(0, Vec::len))
+        .map(|sample| peaks.peak(pcm, sample))
+        .collect()
 }
 
 /// Gain that brings a true peak of `peak` under the ceiling, 1 when it already is.
@@ -185,13 +237,19 @@ fn gain_to_ceiling(peak: f32) -> f32 {
 /// from a window that contains the current sample, so the average never exceeds what the
 /// sample needs: the ceiling holds exactly, and the gain still reaches each peak as a straight
 /// 5 ms ramp instead of a step. The recovery after it is exponential.
-fn limiter_gains(envelope: &[f32], makeup: f32, mut apply: impl FnMut(usize, f32)) {
-    let len = envelope.len();
+fn limiter_gains<T>(
+    state: &mut T,
+    len: usize,
+    makeup: f32,
+    mut peak: impl FnMut(&T, usize) -> f32,
+    mut apply: impl FnMut(&mut T, usize, f32),
+) {
     let window = LIMITER_LOOKAHEAD as isize;
     let release = 1.0 - (-1.0 / (LIMITER_RELEASE_SEC * AUDIO_OUTPUT_SAMPLE_RATE as f32)).exp();
     // Rising minimum of the needed gain over the look-ahead window, as (index, gain).
     let mut held: VecDeque<(usize, f32)> = VecDeque::new();
     let mut ring = vec![1.0f32; LIMITER_LOOKAHEAD];
+    let mut needed_gains = vec![1.0; LIMITER_LOOKAHEAD];
     let mut ring_sum = LIMITER_LOOKAHEAD as f64;
     let mut next = 0usize;
     let mut gain = 1.0f32;
@@ -199,7 +257,8 @@ fn limiter_gains(envelope: &[f32], makeup: f32, mut apply: impl FnMut(usize, f32
     for index in (1 - window)..len as isize {
         let horizon = ((index + window) as usize).min(len);
         while next < horizon {
-            let needed = gain_to_ceiling(makeup * envelope[next]);
+            let needed = gain_to_ceiling(makeup * peak(state, next));
+            needed_gains[next % LIMITER_LOOKAHEAD] = needed;
             while held.back().is_some_and(|&(_, g)| g >= needed) {
                 held.pop_back();
             }
@@ -221,21 +280,23 @@ fn limiter_gains(envelope: &[f32], makeup: f32, mut apply: impl FnMut(usize, f32
         // The last `min` only absorbs the running sum's rounding: the average already obeys it.
         gain = ((ring_sum / LIMITER_LOOKAHEAD as f64) as f32)
             .min(gain + (1.0 - gain) * release)
-            .min(gain_to_ceiling(makeup * envelope[sample]));
-        apply(sample, makeup * gain);
+            .min(needed_gains[sample % LIMITER_LOOKAHEAD]);
+        apply(state, sample, makeup * gain);
     }
 }
 
 /// Integrated loudness of `pcm` once `limiter_gains(envelope, makeup)` has run on it, without
 /// writing the result anywhere: it is fed to the meter a block at a time.
-fn limited_loudness(pcm: &[Vec<f32>], envelope: &[f32], makeup: f32) -> Option<f64> {
+fn limited_loudness(pcm: &[Vec<f32>], makeup: f32) -> Option<f64> {
     let mut meter = LoudnessMeter::new();
     let mut block = vec![Vec::with_capacity(LOUDNESS_STEP); pcm.len()];
-    limiter_gains(envelope, makeup, |sample, gain| {
+    let len = pcm.first().map_or(0, Vec::len);
+    let mut peaks = PeakBlocks::new();
+    limiter_gains(&mut (), len, makeup, |_, sample| peaks.peak(pcm, sample), |_, sample, gain| {
         for (plane, channel) in block.iter_mut().zip(pcm) {
             plane.push(channel[sample] * gain);
         }
-        if block[0].len() == LOUDNESS_STEP || sample + 1 == envelope.len() {
+        if block[0].len() == LOUDNESS_STEP || sample + 1 == len {
             meter.push(&block);
             block.iter_mut().for_each(Vec::clear);
         }
@@ -249,7 +310,7 @@ fn limited_loudness(pcm: &[Vec<f32>], envelope: &[f32], makeup: f32) -> Option<f
 /// Loudness rises with the makeup, but by less than the makeup, so this is a secant search:
 /// each pass steps by the loudness still missing over the loudness per decibel that the last
 /// two passes measured (one decibel per decibel before there are two).
-fn loudness_makeup(pcm: &[Vec<f32>], envelope: &[f32]) -> f32 {
+fn loudness_makeup(pcm: &[Vec<f32>]) -> f32 {
     let mut meter = LoudnessMeter::new();
     meter.push(pcm);
     let Some(target) = meter.integrated() else {
@@ -259,7 +320,7 @@ fn loudness_makeup(pcm: &[Vec<f32>], envelope: &[f32]) -> f32 {
     let mut previous: Option<(f64, f64)> = None;
     for _ in 0..LIMITER_MAKEUP_PASSES {
         let makeup = 10.0f32.powf(makeup_db as f32 / 20.0);
-        let Some(limited) = limited_loudness(pcm, envelope, makeup) else {
+        let Some(limited) = limited_loudness(pcm, makeup) else {
             break;
         };
         let shortfall = target - limited;
@@ -290,29 +351,38 @@ fn loudness_makeup(pcm: &[Vec<f32>], envelope: &[f32]) -> f32 {
 /// preview does not run, so it should move the level the preview plays at as little as it
 /// can. How far that goes is `LIMITER_MAX_MAKEUP_DB`'s story.
 fn limit_peaks(pcm: &mut PlanarPcm) {
-    let envelope = true_peak_envelope(pcm);
-    if envelope.iter().all(|&peak| peak <= LIMITER_CEILING) {
+    if !needs_limiting(pcm) {
         return;
     }
-    let makeup = loudness_makeup(pcm, &envelope);
-    apply_limiter(pcm, &envelope, makeup);
+    let makeup = loudness_makeup(pcm);
+    apply_limiter(pcm, makeup);
     // The envelope was read before the gain, and the gain moves across the dozen samples an
     // interpolated point is made of, so a sharp transient can come out a few thousandths of a
     // decibel over. One more pass on what was written catches it; its own gain is all but
     // flat, so what it leaves is smaller again by orders of magnitude.
-    let residual = true_peak_envelope(pcm);
-    if residual.iter().any(|&peak| peak > LIMITER_CEILING) {
-        apply_limiter(pcm, &residual, 1.0);
+    if needs_limiting(pcm) {
+        apply_limiter(pcm, 1.0);
     }
 }
 
 /// `limiter_gains` written into `pcm`.
-fn apply_limiter(pcm: &mut PlanarPcm, envelope: &[f32], makeup: f32) {
-    limiter_gains(envelope, makeup, |sample, gain| {
-        for channel in pcm.iter_mut() {
-            channel[sample] *= gain;
-        }
-    });
+fn apply_limiter(pcm: &mut PlanarPcm, makeup: f32) {
+    // At each refill the look-ahead is ahead of the write cursor by more than the
+    // interpolation kernel's history, so every peak reads original samples.
+    const { assert!(LIMITER_LOOKAHEAD > TRUE_PEAK_HALF_TAPS) };
+    let mut peaks = PeakBlocks::new();
+    let len = pcm.first().map_or(0, Vec::len);
+    limiter_gains(
+        pcm,
+        len,
+        makeup,
+        |pcm, sample| peaks.peak(pcm, sample),
+        |pcm, sample, gain| {
+            for channel in pcm {
+                channel[sample] *= gain;
+            }
+        },
+    );
 }
 
 /// Integrated loudness every voice source is brought to: −16 LUFS, the usual delivery target
@@ -1686,8 +1756,30 @@ unsafe fn avfilter_atempo_stretch(
     Some(stretched)
 }
 
+/// Keep the decoded allocation when the source span and its output grid already agree.
+pub fn conform_owned_clip_pcm(
+    mut pcm: PlanarPcm,
+    speed_segments: &[SpeedSegment],
+    output_fps: f64,
+) -> PlanarPcm {
+    if let [segment] = speed_segments {
+        let rate = AUDIO_OUTPUT_SAMPLE_RATE as f64;
+        let input = ((segment.end_sec - segment.start_sec) * rate).round() as usize;
+        let output = (segment.frame_count as f64 / output_fps * rate).round() as usize;
+        let kept = input.min(pcm[0].len());
+        if kept.abs_diff(output) <= 1 {
+            for plane in &mut pcm {
+                plane.truncate(kept);
+                plane.resize(output, 0.0);
+            }
+            return pcm;
+        }
+    }
+    stretch_clip_pcm_by_speed(&pcm, speed_segments, output_fps)
+}
+
 /// Découpe le PCM gardé avec les mêmes spans et la même quantification frame que la vidéo.
-pub fn stretch_clip_pcm_by_speed(
+fn stretch_clip_pcm_by_speed(
     pcm: &[Vec<f32>],
     speed_segments: &[SpeedSegment],
     output_fps: f64,
@@ -1763,6 +1855,22 @@ pub fn build_audio_concat_plan(
         cursor += sample_count;
     }
     AudioConcatPlan { total_samples: cursor, segments }
+}
+
+/// Reuse the clip allocation when there are no boundaries to mix.
+pub fn assemble_owned_pcm(mut clips: Vec<Option<PlanarPcm>>, plan: &AudioConcatPlan) -> PlanarPcm {
+    if let [segment] = plan.segments.as_slice() {
+        if !segment.silence && clips.len() == 1 {
+            if let Some(mut pcm) = clips[0].take() {
+                pcm.resize_with(AUDIO_OUTPUT_CHANNELS, Vec::new);
+                for channel in &mut pcm {
+                    channel.resize(plan.total_samples, 0.0);
+                }
+                return pcm;
+            }
+        }
+    }
+    assemble_concatenated_pcm(&clips, plan)
 }
 
 pub fn assemble_concatenated_pcm(
@@ -2260,6 +2368,21 @@ mod hold_tests {
         assert_eq!(out[0].len(), 2 * one_sec);
         assert!((out[0][0] - 0.5).abs() < 1e-6, "le vrai son est bien là");
         assert_eq!(out[0][2 * one_sec - 1], 0.0, "la queue du créneau est du silence");
+    }
+
+    #[test]
+    fn owned_assembly_matches_the_existing_path() {
+        let take = Some(vec![vec![0.25; 12_000], vec![-0.5; 12_000]]);
+        for (counts, flags, clips) in [
+            (vec![1], vec![true], vec![take.clone()]),
+            (vec![20], vec![true], vec![take.clone()]),
+            (vec![1], vec![false], vec![take.clone()]),
+            (vec![6, 8], vec![true, true], vec![take.clone(), take.clone()]),
+        ] {
+            let plan = build_audio_concat_plan(&counts, &flags, 30.0);
+            let expected = assemble_concatenated_pcm(&clips, &plan);
+            assert_eq!(assemble_owned_pcm(clips, &plan), expected);
+        }
     }
 
     /// Et le son réel n'est PAS étiré pour remplir le créneau : la voix garde son rythme.
@@ -2931,6 +3054,53 @@ mod tests {
         assert_eq!(result, pcm, "the limiter must be transparent below its ceiling");
     }
 
+    fn reference_envelope(pcm: &[Vec<f32>]) -> Vec<f32> {
+        let len = pcm.first().map(Vec::len).unwrap_or(0);
+        let kernels = true_peak_kernels();
+        let mut envelope = vec![0.0f32; len];
+        // Silence on both sides, so the edges read zeros instead of a shorter kernel.
+        let mut padded = vec![0.0f32; len + 2 * TRUE_PEAK_HALF_TAPS];
+        for channel in pcm {
+            padded[TRUE_PEAK_HALF_TAPS..TRUE_PEAK_HALF_TAPS + len].copy_from_slice(&channel[..len]);
+            let mut before = 0.0f32;
+            for (index, peak) in envelope.iter_mut().enumerate() {
+                let window = &padded[index + 1..index + 1 + 2 * TRUE_PEAK_HALF_TAPS];
+                let after = kernels.iter().fold(0.0f32, |highest, kernel| {
+                    let point: f32 = kernel.iter().zip(window).map(|(k, x)| k * x).sum();
+                    highest.max(point.abs())
+                });
+                *peak = peak.max(channel[index].abs()).max(before).max(after);
+                before = after;
+            }
+        }
+        envelope
+    }
+
+    #[test]
+    fn block_limiting_matches_the_whole_envelope_across_joins() {
+        let signal: Vec<f32> = (0..PEAK_BLOCK * 3 + 73)
+            .map(|i| (i as f32 * 0.19).sin() * if i % PEAK_BLOCK < 17 { 1.2 } else { 0.35 })
+            .collect();
+        let mut pcm = vec![signal.clone(), signal.into_iter().map(|x| -x * 0.9).collect()];
+        let envelope = reference_envelope(&pcm);
+        assert_eq!(true_peak_envelope(&pcm), envelope);
+        let mut reference = pcm.clone();
+        let makeup = 1.15;
+        limiter_gains(
+            &mut reference,
+            envelope.len(),
+            makeup,
+            |_, sample| envelope[sample],
+            |pcm, sample, gain| {
+                for channel in pcm {
+                    channel[sample] *= gain;
+                }
+            },
+        );
+        apply_limiter(&mut pcm, makeup);
+        assert_eq!(pcm, reference);
+    }
+
     #[test]
     fn the_limiter_holds_its_ceiling_and_the_length() {
         // A tone at +6 dBFS with a +12 dB trim on top, and a burst 20 dB hotter still: the
@@ -2955,7 +3125,11 @@ mod tests {
         let envelope: Vec<f32> = (0..pcm[0].len())
             .map(|i| pcm.iter().fold(0.0f32, |peak, channel| peak.max(channel[i].abs())))
             .collect();
-        apply_limiter(pcm, &envelope, 1.0);
+        limiter_gains(pcm, envelope.len(), 1.0, |_, sample| envelope[sample], |pcm, sample, gain| {
+            for channel in pcm {
+                channel[sample] *= gain;
+            }
+        });
     }
 
     #[test]
@@ -3126,7 +3300,7 @@ mod tests {
         assert_lufs(loudness_of(&recording), -16.0);
         let hot = true_peak_dbtp(&recording);
         assert!(hot > 1.0, "crests over full scale, like #1157's +4.9 dBTP: {hot:.2}");
-        let unmade = limited_loudness(&recording, &true_peak_envelope(&recording), 1.0).unwrap();
+        let unmade = limited_loudness(&recording, 1.0).unwrap();
 
         let finished = finish_audio(recording, SceneAudio { gain_db: 0.0 });
         let exported = through_aac(&finished, "clipped-export");
@@ -3195,9 +3369,8 @@ mod tests {
             pcm[1][start + 25] -= click * 0.6;
         }
 
-        let envelope = true_peak_envelope(&pcm);
         let mut single = pcm.clone();
-        apply_limiter(&mut single, &envelope, loudness_makeup(&pcm, &envelope));
+        apply_limiter(&mut single, loudness_makeup(&pcm));
         let single_peak = true_peak_envelope(&single).into_iter().fold(0.0f32, f32::max);
         assert!(single_peak > LIMITER_CEILING, "the fixture must reach past one pass");
 
@@ -3214,8 +3387,7 @@ mod tests {
             .map(|i| if (i / 24) % 2 == 0 { 1.0 } else { -1.0 })
             .collect();
         let pcm = vec![plane.clone(), plane];
-        let envelope = true_peak_envelope(&pcm);
-        let makeup = loudness_makeup(&pcm, &envelope);
+        let makeup = loudness_makeup(&pcm);
         assert!(makeup <= 10.0f32.powf(LIMITER_MAX_MAKEUP_DB as f32 / 20.0) * 1.0001);
         let result = finish_audio(pcm, SceneAudio { gain_db: 0.0 });
         assert!(true_peak_envelope(&result).iter().all(|&p| p <= LIMITER_CEILING * 1.01));

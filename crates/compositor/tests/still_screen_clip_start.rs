@@ -31,6 +31,9 @@
 //! OPENSCREEN_THREE_UPDATES_SOURCE=/path/three_updates.mp4 \
 //!   cargo test -p openscreen-compositor --test still_screen_clip_start
 //! ```
+//!
+//! The third test needs both files: `three_updates.mp4` as the screen, and `still_gap.mp4` as a
+//! camera that stops delivering frames for six seconds and then resumes.
 
 use openscreen_compositor::compositor::Compositor;
 use openscreen_compositor::config::Cfg;
@@ -130,4 +133,48 @@ fn frame_inspection_keeps_a_due_update_before_a_still_stretch() {
     let at = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
     let (r, g, b) = (f.rgba[at], f.rgba[at + 1], f.rgba[at + 2]);
     assert!(g > 80 && r < 60 && b < 60, "frame 63 shows the green update: {:?}", (r, g, b));
+}
+
+/// A camera drops frames for seconds under load and then resumes. A cut inside such a hole must
+/// export the last camera frame before it, as a clip that starts before the hole already does,
+/// instead of failing with "the camera video has no readable frame at the clip's start".
+#[test]
+fn a_cut_inside_a_camera_hole_holds_the_last_camera_frame() {
+    let (Some(camera), Some(screen)) = (
+        std::env::var_os("OPENSCREEN_STILL_GAP_SOURCE"),
+        std::env::var_os("OPENSCREEN_THREE_UPDATES_SOURCE"),
+    ) else {
+        eprintln!("skipped: set OPENSCREEN_STILL_GAP_SOURCE and OPENSCREEN_THREE_UPDATES_SOURCE");
+        return;
+    };
+    let camera = camera.to_string_lossy().replace('\\', "/");
+    let screen = screen.to_string_lossy().replace('\\', "/");
+    let gpu = Gpu::create_auto(false).expect("device");
+    let comp = Compositor::new_sized(&gpu, 640, 360).expect("compositor");
+    let with_camera = |start: f64, end: f64| ClipSource {
+        webcam: camera.clone(),
+        ..clip(&screen, start, end)
+    };
+    // Clip 2 starts at 5 s: the screen holds green (1 s), the camera holds red (its last frame
+    // is at 1.983 s, the next one at 8 s). Both are white from 8 s.
+    let clips = [with_camera(0.0, 1.0), with_camera(5.0, 9.0)];
+    let start = FPS as u64;
+    let frames = unsafe {
+        render_frames(&clips, &gpu, &comp, &Cfg::c8(), FPS, &[start, start + 60, start + 105])
+    }
+    .expect("a clip starting in a camera hole must export");
+    assert_eq!(frames.len(), 3);
+    // The camera is the only red thing on screen, wherever the layout puts it.
+    let red_pixels = |i: usize| {
+        frames[i]
+            .rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] > 200 && px[1] < 60 && px[2] < 60)
+            .count()
+    };
+    for i in [0, 1] {
+        assert!(red_pixels(i) > 500, "frame {i} holds the red camera frame: {} px", red_pixels(i));
+    }
+    // 8.5 s: the camera resumed at 8 s, and the held frame is gone.
+    assert_eq!(red_pixels(2), 0, "frame 2 adopts the white camera frame");
 }

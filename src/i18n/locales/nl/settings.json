@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Opname dempen tijdens deze voice-over",
 		"defaultLabel": "Audiospoor",
 		"importFailed": "Kon de audio niet toevoegen",
 		"fadeOut": "Uitfaden",

@@ -269,6 +269,7 @@
 		"medium": "Média"
 	},
 	"audioTrack": {
+		"muteRecording": "Silenciar a gravação durante esta narração",
 		"defaultLabel": "Faixa de áudio",
 		"importFailed": "Não foi possível adicionar o áudio",
 		"fadeOut": "Fade out",

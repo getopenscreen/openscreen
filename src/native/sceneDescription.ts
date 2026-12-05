@@ -599,6 +599,7 @@ export interface SceneDescription {
 		fadeOutSec: number;
 		/** A voiceover is voice: the export levels it like the recording's own audio. */
 		kind: AxcutAudioTrack["kind"];
+		muteRecording?: boolean;
 	}>;
 	/**
 	 * The "mouse clicks" toggle (see `src/lib/ai-edition/clickSound.ts`): the recorded clicks as
@@ -978,6 +979,7 @@ export function buildSceneDescription(
 			fadeInSec: track.fadeInMs / 1000,
 			fadeOutSec: track.fadeOutMs / 1000,
 			kind: track.kind,
+			...(track.kind === "voiceover" && track.muteRecording ? { muteRecording: true } : {}),
 		};
 		// The window the file has left after the offset. Without a probed duration
 		// there is nothing to loop over and nothing to cap the tail with, so the

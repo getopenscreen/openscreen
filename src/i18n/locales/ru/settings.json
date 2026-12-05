@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Заглушить исходный звук под озвучкой",
 		"defaultLabel": "Аудиодорожка",
 		"importFailed": "Не удалось добавить аудио",
 		"fadeOut": "Затухание",

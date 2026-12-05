@@ -726,6 +726,7 @@ export function VirtualPreview({
 			: 0;
 	const voiceGainDbRef = useRef(voiceGainDb);
 	voiceGainDbRef.current = voiceGainDb;
+	const replacementActiveRef = useRef(false);
 
 	// Which imported-track elements are actually mounted (a track is rendered only once its
 	// asset URL resolves — see the JSX). Re-routing the graph is keyed on this set, NOT on the
@@ -778,7 +779,12 @@ export function VirtualPreview({
 		if (!graph) {
 			// WebAudio can be unavailable in unit tests or under a denied audio policy. No source
 			// node was created, so `volume` still reaches the output — capped at 0 dB.
-			applyPreviewAudioSettings(null, elements, audioGainDbRef.current, voiceGainDbRef.current);
+			applyPreviewAudioSettings(
+				null,
+				elements,
+				audioGainDbRef.current,
+				replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
+			);
 			return;
 		}
 
@@ -831,7 +837,12 @@ export function VirtualPreview({
 			}
 		}
 		audioGraphRef.current = graph;
-		applyPreviewAudioSettings(graph, elements, audioGainDbRef.current, voiceGainDbRef.current);
+		applyPreviewAudioSettings(
+			graph,
+			elements,
+			audioGainDbRef.current,
+			replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
+		);
 		return () => {
 			audioGraphRef.current = null;
 			for (const source of connectedSources) source.disconnect();
@@ -883,19 +894,29 @@ export function VirtualPreview({
 			audioGraphRef.current,
 			[primaryAudioRef.current, supplementalAudioRef.current],
 			settings.audioGainDb,
-			voiceGainDb,
+			replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDb,
 		);
 	}, [settings.audioGainDb, voiceGainDb]);
 
 	// A new element plays straight to the output until the graph takes it over, which waits
 	// on the audio probe: give it the current levels first, so a muted recording stays silent.
 	const setPrimaryAudioElement = useCallback((element: HTMLAudioElement | null) => {
-		applyPreviewAudioSettings(null, [element], audioGainDbRef.current, voiceGainDbRef.current);
+		applyPreviewAudioSettings(
+			null,
+			[element],
+			audioGainDbRef.current,
+			replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
+		);
 		primaryAudioRef.current = element;
 		setPrimaryAudioEl(element);
 	}, []);
 	const setSupplementalAudioElement = useCallback((element: HTMLAudioElement | null) => {
-		applyPreviewAudioSettings(null, [element], audioGainDbRef.current, voiceGainDbRef.current);
+		applyPreviewAudioSettings(
+			null,
+			[element],
+			audioGainDbRef.current,
+			replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
+		);
 		supplementalAudioRef.current = element;
 		setSupplementalAudioEl(element);
 	}, []);
@@ -1098,6 +1119,7 @@ export function VirtualPreview({
 				}
 			}
 			duck.db = nextMusicDuckDb(duck.db, (now - duck.voiceAt) / 1000, frameSec);
+			let replacementActive = false;
 			for (const fragment of audioTracksRef.current) {
 				const el = audioTrackElsRef.current.get(fragment.id);
 				if (!el) continue;
@@ -1157,6 +1179,16 @@ export function VirtualPreview({
 							spanSec,
 							removedHeadSec(removedRef.current, track.startMs / 1000),
 						);
+				if (
+					track.kind === "voiceover" &&
+					track.muteRecording &&
+					!track.muted &&
+					trackTarget.shouldPlay &&
+					Number.isFinite(el.duration) &&
+					trackTarget.targetTimeSec < el.duration
+				) {
+					replacementActive = true;
+				}
 				// Fades measure against the SOURCE the walk consumes, never the take's ruler
 				// extent: an insertion grows the extent without adding a second of file, and
 				// a fade-out measured on it would start early here and nowhere else.
@@ -1222,6 +1254,15 @@ export function VirtualPreview({
 				} else if ((v.paused || !trackTarget.shouldPlay) && !el.paused) {
 					el.pause();
 				}
+			}
+			if (replacementActive !== replacementActiveRef.current) {
+				replacementActiveRef.current = replacementActive;
+				applyPreviewAudioSettings(
+					audioGraphRef.current,
+					[primaryAudioRef.current, supplementalAudioRef.current],
+					audioGainDbRef.current,
+					replacementActive ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
+				);
 			}
 			// A reload is in flight: the decoder is dead and `currentTime` is
 			// frozen (or already reset to 0), so every decision below — trim

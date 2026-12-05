@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Couper le son de l’enregistrement pendant cette voix off",
 		"defaultLabel": "Piste audio",
 		"importFailed": "Impossible d’ajouter l’audio",
 		"fadeOut": "Fondu de sortie",

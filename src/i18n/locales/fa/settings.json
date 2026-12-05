@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "قطع صدای ضبط اصلی هنگام پخش این گویندگی",
 		"defaultLabel": "ترک صوتی",
 		"importFailed": "افزودن صدا ممکن نشد",
 		"fadeOut": "محو تدریجی صدا",

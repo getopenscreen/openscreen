@@ -1837,6 +1837,7 @@ pub fn mix_external_tracks(mut programme: PlanarPcm, tracks: &[SceneAudioTrack])
     let (voice, music): (Vec<&SceneAudioTrack>, Vec<&SceneAudioTrack>) = tracks
         .iter()
         .partition(|track| track.kind == SceneAudioTrackKind::Voiceover);
+    mute_recording_under_voiceovers(&mut programme, &voice);
     for track in voice {
         overlay_external_track(&mut programme, track, &[]);
     }
@@ -1847,6 +1848,23 @@ pub fn mix_external_tracks(mut programme: PlanarPcm, tracks: &[SceneAudioTrack])
         }
     }
     programme
+}
+
+fn mute_recording_under_voiceovers(programme: &mut PlanarPcm, voiceovers: &[&SceneAudioTrack]) {
+    let rate = AUDIO_OUTPUT_SAMPLE_RATE as f64;
+    for track in voiceovers.iter().filter(|track| track.mute_recording) {
+        let Some(trim_end) = track.trim_end_sec else {
+            continue;
+        };
+        let start = (track.start_sec.max(0.0) * rate).round() as usize;
+        let length = ((trim_end - track.trim_start_sec.max(0.0)).max(0.0) * rate).round() as usize;
+        for channel in programme.iter_mut() {
+            let end = start.saturating_add(length).min(channel.len());
+            if start < end {
+                channel[start..end].fill(0.0);
+            }
+        }
+    }
 }
 
 /// One entry of `mix_external_tracks`: decode its window, level it, sum it in under `duck`.
@@ -2576,6 +2594,26 @@ mod tests {
         // untouched even though the path does not exist.
         let out = mix_external_tracks(programme, &tracks);
         assert_eq!(out[0], vec![0.4, 0.4]);
+    }
+
+    #[test]
+    fn replacement_voiceovers_mute_only_the_union_of_their_playback_windows() {
+        let rate = AUDIO_OUTPUT_SAMPLE_RATE as f64;
+        let voiceover = |start, duration, mute_recording| SceneAudioTrack {
+            start_sec: start as f64 / rate,
+            trim_start_sec: 1.0,
+            trim_end_sec: Some(1.0 + duration as f64 / rate),
+            mute_recording,
+            ..SceneAudioTrack::default()
+        };
+        let first = voiceover(2, 2, true);
+        let overlap = voiceover(3, 2, true);
+        let ordinary_voiceover = voiceover(0, 7, false);
+        let mut programme = planar(&[1.0; 7]);
+        mute_recording_under_voiceovers(&mut programme, &[&first, &overlap, &ordinary_voiceover]);
+        for channel in programme {
+            assert_eq!(channel, [1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
+        }
     }
 
     #[test]

@@ -1796,7 +1796,10 @@ export function useTimeline() {
 		async (
 			trackId: string,
 			patch: Partial<
-				Pick<AxcutAudioTrack, "gainDb" | "muted" | "loop" | "fadeInMs" | "fadeOutMs" | "offsetMs">
+				Pick<
+					AxcutAudioTrack,
+					"gainDb" | "muted" | "muteRecording" | "loop" | "fadeInMs" | "fadeOutMs" | "offsetMs"
+				>
 			>,
 		) => {
 			const doc = useProjectStore.getState().document;

@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Tắt tiếng bản ghi trong đoạn lời thoại này",
 		"defaultLabel": "Bản âm thanh",
 		"importFailed": "Không thể thêm âm thanh",
 		"fadeOut": "Mờ ra",

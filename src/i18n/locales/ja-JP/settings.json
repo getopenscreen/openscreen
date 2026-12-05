@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "このナレーション区間の録画音声をミュート",
 		"defaultLabel": "オーディオトラック",
 		"importFailed": "オーディオを追加できませんでした",
 		"fadeOut": "フェードアウト",

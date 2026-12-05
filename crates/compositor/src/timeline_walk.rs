@@ -24,7 +24,7 @@ use crate::pipeline::{ClipSource, Decoder};
 use crate::regions::{speed_segments_for_window, SpeedSegment};
 use crate::scene::Scene;
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// Ce que le décodeur sait de la PROCHAINE frame, sans l'adopter.
 ///
@@ -408,12 +408,11 @@ unsafe fn walk_timeline(
     // le dessin (`cursor_alpha`), la parallaxe, l'impact du clic et l'orbite en focus auto.
     let cursor_enabled = scene.is_some();
     let cursor_smoothing = scene.as_ref().map(|s| s.cursor.smoothing).unwrap_or(0.0);
-    // One smoothed track per file and turn (`raw_key`), with the key of the breaks it was built
-    // for: as many as base kept, so alternating between files never smooths one twice.
-    let mut cursor_tracks: HashMap<String, (String, CursorTrack)> = HashMap::new();
+    // Keep the two most recently used track variants, keyed by file, turn and break set.
+    let mut cursor_tracks: VecDeque<(String, Vec<f32>, CursorTrack)> = VecDeque::new();
     // `None`: the file has no readable telemetry, so it is not read again for the next clip.
     let mut raw_cursor_tracks: HashMap<String, Option<CursorTrack>> = HashMap::new();
-    let mut cursor_active_path: Option<String> = None;
+    let mut cursor_active_path: Option<(String, Vec<f32>)> = None;
 
     let mut frames: u64 = 0;
     // Temps programme continu où commence le prochain clip : toute la timeline partage une
@@ -580,29 +579,31 @@ unsafe fn walk_timeline(
                 .and_then(|s| s.cursor_breaks(clip_index))
                 .map(|b| b.active_set().to_vec())
                 .unwrap_or_default();
-            let key = breaks.iter().fold(raw_key.clone(), |key, at| format!("{key}#{}", at.to_bits()));
-            if cursor_tracks.get(&raw_key).is_none_or(|(built, _)| *built != key) {
-                if !raw_cursor_tracks.contains_key(&raw_key) {
-                    let path = format!("{}.cursor.json", clip.screen);
-                    let raw = CursorTrack::load(&path, 0.0, 24.0 * 3600.0)
-                        .ok()
-                        .map(|raw| if turned { raw.turned() } else { raw });
-                    raw_cursor_tracks.insert(raw_key.clone(), raw);
-                }
-                if let Some(Some(raw)) = raw_cursor_tracks.get(&raw_key) {
-                    // One smoothed track per file: each spans the whole recording (240 Hz lists,
-                    // about 10 MB each per hour). Footage played twice on one file needs another
-                    // break set; coming back to the first then costs one spring pass, the raw
-                    // telemetry staying cached.
-                    let track = raw.smoothed_with_breaks(cursor_smoothing, &breaks);
-                    cursor_tracks.insert(raw_key.clone(), (key.clone(), track));
-                }
-                // absente/illisible → pas d'entrée : ce clip s'exporte sans curseur (visible,
-                // pas masqué en un curseur fantôme d'un autre clip).
-            }
-            if cursor_active_path.as_deref() != Some(key.as_str()) {
-                if let Some((_, track)) = cursor_tracks.get(&raw_key).filter(|(built, _)| *built == key) {
-                    comp.set_cursor(track.clone());
+            let key = (raw_key.clone(), breaks.clone());
+            if cursor_active_path.as_ref() != Some(&key) {
+                let cached = cursor_tracks.iter().position(|(file, cuts, _)| {
+                    *file == raw_key && *cuts == breaks
+                });
+                let entry = if let Some(index) = cached {
+                    cursor_tracks.remove(index)
+                } else {
+                    let raw = raw_cursor_tracks.entry(raw_key.clone()).or_insert_with(|| {
+                        let path = format!("{}.cursor.json", clip.screen);
+                        CursorTrack::load(&path, 0.0, 24.0 * 3600.0)
+                            .ok()
+                            .map(|raw| if turned { raw.turned() } else { raw })
+                    });
+                    raw.as_ref().map(|raw| {
+                        if cursor_tracks.len() == 2 {
+                            cursor_tracks.pop_back();
+                        }
+                        let track = raw.smoothed_with_breaks(cursor_smoothing, &breaks);
+                        (raw_key, breaks, track)
+                    })
+                };
+                if let Some(entry) = entry {
+                    comp.set_cursor(entry.2.clone());
+                    cursor_tracks.push_front(entry);
                     cursor_active_path = Some(key);
                 } else {
                     comp.clear_cursor();

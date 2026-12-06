@@ -100,23 +100,72 @@ await page
 if (sb.prepare) await sb.prepare(page);
 
 // A screenshot loop keeps the device pixels at `scale`; a screencast would give CSS pixels.
-const cdp = await ctx.newCDPSession(page);
+const screenshotTimeoutMs = 3000;
+const maxConsecutiveFailures = 3;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function withDeadline(operation, request) {
+	let timer;
+	try {
+		return await Promise.race([
+			request,
+			new Promise((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error(`${operation} timed out after ${screenshotTimeoutMs} ms`)),
+					screenshotTimeoutMs,
+				);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 const frames = [];
 let capturing = true;
+let captureError;
 const capture = (async () => {
+	let cdp;
+	let failures = 0;
 	while (capturing) {
+		cdp ??= await withDeadline("Opening screenshot session", ctx.newCDPSession(page));
+		if (!capturing) break;
 		const t = Date.now();
-		const { data } = await cdp.send("Page.captureScreenshot", {
-			format: "jpeg",
-			quality: 92,
-			optimizeForSpeed: true,
-			clip: { x: 0, y: 0, width: vp.width, height: vp.height, scale },
-		});
+		let data;
+		try {
+			({ data } = await withDeadline(
+				"Page.captureScreenshot",
+				cdp.send("Page.captureScreenshot", {
+					format: "jpeg",
+					quality: 92,
+					optimizeForSpeed: true,
+					clip: { x: 0, y: 0, width: vp.width, height: vp.height, scale },
+				}),
+			));
+		} catch (error) {
+			if (!capturing) break;
+			failures += 1;
+			if (page.isClosed() || failures >= maxConsecutiveFailures) throw error;
+			console.error(`Retrying screenshot after: ${error.message}`);
+			// A deadline only stops our wait. Detach before issuing another screenshot
+			// so an unanswered command cannot build up on the old session.
+			await withDeadline("Detaching screenshot session", cdp.detach()).catch((detachError) => {
+				if (!/closed|not attached|session with given id not found/i.test(detachError.message)) {
+					throw detachError;
+				}
+			});
+			cdp = undefined;
+			await sleep(100);
+			continue;
+		}
+		failures = 0;
 		const f = join(framesDir, `${String(frames.length).padStart(5, "0")}.jpg`);
 		writeFileSync(f, Buffer.from(data, "base64"));
 		frames.push({ f, t });
 	}
-})();
+})().catch((error) => {
+	captureError = error;
+});
 
 // The pointer log: where each move starts and ends, and each click. OpenScreen glides between them.
 const events = [];
@@ -131,7 +180,6 @@ const log = (click = false) =>
 		y: fraction(pos.y, vp.height),
 		...(click ? { click: true } : {}),
 	});
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ease = (k) => (k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2);
 const s = {
 	page,
@@ -181,6 +229,7 @@ try {
 	await capture;
 	await browser.close();
 }
+if (captureError) throw captureError;
 if (frames.length < 2) fail("Fewer than two frames were captured.");
 
 // Frames come only as fast as the page renders: hold each until the next, then resample to 30 fps.

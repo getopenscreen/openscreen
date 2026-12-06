@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+const capture =
+	process.env.CAPTURE_SCRIPT ?? fileURLToPath(new URL("./capture.mjs", import.meta.url));
+
+for (const mode of ["ordinary", "navigation", "reject", "unanswered", "stop", "persistent"]) {
+	test(mode, { timeout: 35000 }, async (t) => {
+		const dir = await mkdtemp(join(process.cwd(), "capture-test-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const server = createServer((request, response) => {
+			const second = request.url === "/b";
+			setTimeout(
+				() => {
+					response.setHeader("Content-Type", "text/html");
+					response.end(`<body style="background:${second ? "blue" : "red"}">`);
+				},
+				second ? 800 : 0,
+			);
+		});
+		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+		t.after(() => new Promise((resolve) => server.close(resolve)));
+		const storyboard = join(dir, "storyboard.mjs");
+		await writeFile(
+			storyboard,
+			`
+export const url = "http://127.0.0.1:${server.address().port}/a";
+export const viewport = { width: 160, height: 90 };
+const mode = ${JSON.stringify(mode)};
+let navigate = false;
+let injected = false;
+export function prepare(page) {
+	if (mode === "ordinary" || mode === "navigation") return;
+	const context = page.context();
+	const open = context.newCDPSession.bind(context);
+	context.newCDPSession = async (...args) => {
+		const session = await open(...args);
+		const send = session.send.bind(session);
+		let interrupted = false;
+		session.send = async (method, params) => {
+			if (method === "Page.captureScreenshot" && navigate && (!injected || interrupted || mode === "persistent")) {
+				injected = true;
+				interrupted = true;
+				if (mode === "reject" || mode === "persistent") {
+					throw new Error("Protocol error (Page.captureScreenshot): Not attached to an active page");
+				}
+				if (mode === "unanswered" || mode === "stop") return new Promise(() => {});
+			}
+			return send(method, params);
+		};
+		return session;
+	};
+}
+export async function run(s) {
+	if (mode === "ordinary") return;
+	navigate = true;
+	await s.page.goto(new URL("/b", url).href, { waitUntil: "domcontentloaded" });
+	if (mode === "unanswered") await s.wait(3400);
+}
+`,
+		);
+		const video = join(dir, "take.mp4");
+		const run = exec(process.execPath, [capture, storyboard, video], {
+			env: { ...process.env, TEMP: dir, TMP: dir, TMPDIR: dir },
+			timeout: 20000,
+		});
+		if (mode === "persistent") {
+			await assert.rejects(run, (error) => {
+				assert.equal(error.code, 1);
+				assert.equal(error.stderr.match(/Retrying screenshot/g)?.length, 2);
+				assert.match(error.stderr, /Not attached to an active page/);
+				return true;
+			});
+			return;
+		}
+		const { stderr, stdout } = await run;
+		if (mode === "reject") assert.match(stderr, /Retrying screenshot after:.*Not attached/);
+		if (mode === "unanswered") assert.match(stderr, /Retrying screenshot after:.*timed out/);
+		const { clicksAtSec, seconds } = JSON.parse(stdout);
+		assert.deepEqual(clicksAtSec, []);
+		assert.ok(seconds >= 0.8 || mode === "stop");
+		const pointer = JSON.parse(await readFile(`${video}.pointer.json`, "utf8"));
+		assert.ok(pointer.events.length > 0);
+		const frames = execFileSync(process.env.FFMPEG ?? "ffmpeg", [
+			"-v",
+			"error",
+			"-i",
+			video,
+			"-vf",
+			"scale=1:1,format=rgb24",
+			"-f",
+			"rawvideo",
+			"-",
+		]);
+		assert.ok(frames.length >= 6);
+		assert.ok(frames[0] > 200 && frames[2] < 30, "first frame is red");
+		const lastFrame = frames.subarray(-3);
+		if (mode === "ordinary" || mode === "stop") {
+			assert.ok(lastFrame[0] > 200 && lastFrame[2] < 30, "last frame is red");
+		} else {
+			assert.ok(lastFrame[2] > 200 && lastFrame[0] < 30, "last frame is blue");
+		}
+	});
+}

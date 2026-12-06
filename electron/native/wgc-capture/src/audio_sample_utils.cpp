@@ -90,21 +90,6 @@ double readMappedChannel(const BYTE* source, const AudioInputFormat& format, siz
     return readSampleAsDouble(source, format, frameIndex, std::min(targetChannel, format.channels - 1));
 }
 
-UINT32 aacCompatibleSampleRate(UINT32 sampleRate) {
-    constexpr UINT32 kAacSampleRates[] = {
-        8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000,
-    };
-    if (sampleRate == 0) {
-        return 48000;
-    }
-    for (UINT32 rate : kAacSampleRates) {
-        if (sampleRate == rate) {
-            return rate;
-        }
-    }
-    return 48000;
-}
-
 // --- Checked arithmetic for the interpolation stream's cumulative counters ---
 // (issue #920, item 24). The API accepts arbitrary DWORD-sized packets and
 // UINT32 rates, so the products below can in principle exceed 64 bits; a
@@ -212,16 +197,13 @@ bool sameAudioFormatForMixing(const AudioInputFormat& left, const AudioInputForm
            left.avgBytesPerSec == right.avgBytesPerSec;
 }
 
-// Microsoft AAC encoder (MFAudioFormat_AAC) sample rates. WASAPI loopback
-// often reports 96000 or 192000; those are legal PCM mix rates but not AAC
-// input rates, and SetInputMediaType then fails with MF_E_INVALIDMEDIATYPE
-// (0xc00d36b4). Keep legal rates as-is so a working 44100/48000 path is
-// unchanged; snap everything else (including 0) to 48000. The mixer already
-// resamples through convertAudioWithGain when the source rate differs.
+// The Media Foundation AAC encoder accepts 44.1 and 48 kHz PCM. WASAPI can
+// report other rates, including 16 kHz Bluetooth HFP and 96 kHz loopback.
+// The mixer resamples those sources to the encoder rate.
 AudioInputFormat makeAacCompatibleAudioFormat(const AudioInputFormat& source) {
     AudioInputFormat format{};
     format.subtype = MFAudioFormat_PCM;
-    format.sampleRate = aacCompatibleSampleRate(source.sampleRate);
+    format.sampleRate = source.sampleRate == 44100 ? 44100 : 48000;
     format.channels = 2;
     format.bitsPerSample = 16;
     format.blockAlign = format.channels * (format.bitsPerSample / 8);

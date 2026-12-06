@@ -1638,9 +1638,25 @@ int main(int argc, char** argv) {
         makeAacCompatibleAudioFormat(makeFormat(MFAudioFormat_PCM, 0, 2, 16));
     expect("zero-rate", zeroRate.sampleRate == 48000, describe(zeroRate));
 
-    const AudioInputFormat keep32000 =
+    const AudioInputFormat snapped32000 =
         makeAacCompatibleAudioFormat(makeFormat(MFAudioFormat_PCM, 32000, 2, 16));
-    expect("keep-32000", keep32000.sampleRate == 32000, describe(keep32000));
+    expect("snap-32000", snapped32000.sampleRate == 48000, describe(snapped32000));
+
+    const AudioInputFormat hfp = makeFormat(MFAudioFormat_Float, 16000, 1, 32);
+    const AudioInputFormat hfpTarget = makeAacCompatibleAudioFormat(hfp);
+    expect(
+        "hfp-16000-encoder-format",
+        hfpTarget.sampleRate == 48000 && hfpTarget.channels == 2 &&
+            hfpTarget.bitsPerSample == 16 && hfpTarget.subtype == MFAudioFormat_PCM &&
+            hfpTarget.blockAlign == 4 && hfpTarget.avgBytesPerSec == 192000,
+        describe(hfpTarget));
+    const auto hfpSignal = monoFloatSine(16000, 997.0, 0.5, 16000);
+    const auto hfpPackets = runPartitioned(hfpSignal, hfp, hfpTarget, 1.0, {159, 161, 17}, 16000, true);
+    const auto hfpWhole = runPartitioned(hfpSignal, hfp, hfpTarget, 1.0, {16000}, 16000, true);
+    expect(
+        "hfp-16000-packetized-duration",
+        hfpPackets.output.size() == 48000 * 4 && hfpPackets.output == hfpWhole.output,
+        "one second of mono float input becomes one second of stereo PCM");
 
     const AudioInputFormat source96k = makeFormat(MFAudioFormat_PCM, 96000, 2, 16);
     const AudioInputFormat target48k = makeAacCompatibleAudioFormat(source96k);
@@ -3138,7 +3154,7 @@ int main(int argc, char** argv) {
                 if (FAILED(hr) && static_cast<unsigned long>(hr) == 0xc00d36b4ul) {
                     expect(name, true, "");
                 } else if (SUCCEEDED(hr)) {
-                    skip(name, "host AAC accepts 96 kHz");
+                    skip(name, "host AAC accepts the probed rate");
                 } else {
                     skip(name, std::string("host cannot probe this rate hr=") + hex);
                 }
@@ -3155,7 +3171,12 @@ int main(int argc, char** argv) {
                 return false;
             };
             runReject("mf-reject-96000", trySetAacPcmRate(96000));
+            runReject("mf-reject-16000", trySetAacPcmRate(16000));
             if (runAccept("mf-accept-48000", trySetAacPcmRate(48000))) {
+                expect(
+                    "mf-accept-hfp-encoder-rate",
+                    SUCCEEDED(trySetAacPcmRate(hfpTarget.sampleRate)),
+                    describe(hfpTarget));
                 runReject("mf-reject-96000-with-video", trySetAacPcmRateWithVideo(96000));
                 runAccept("mf-accept-48000-with-video", trySetAacPcmRateWithVideo(48000));
                 Microsoft::WRL::ComPtr<IMFAttributes> swAttr;

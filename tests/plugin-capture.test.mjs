@@ -19,6 +19,7 @@ for (const mode of [
 	"navigation",
 	"reject",
 	"unanswered",
+	"navigation-click",
 	"initial-open",
 	"replacement-open",
 	"detach",
@@ -34,9 +35,12 @@ for (const mode of [
 			setTimeout(
 				() => {
 					response.setHeader("Content-Type", "text/html");
-					response.end(`<body style="background:${second ? "blue" : "red"}">`);
+					response.end(
+						`<body style="background:${second ? "blue" : "red"}">
+						<script>onmousedown = () => document.body.style.background = "#00ff00"</script>`,
+					);
 				},
-				second ? 800 : 0,
+				second ? (mode === "navigation-click" ? 30 : 800) : 0,
 			);
 		});
 		await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -51,6 +55,8 @@ const mode = ${JSON.stringify(mode)};
 let navigate = false;
 let injected = false;
 let openFailed = false;
+let signalInjection;
+const injection = new Promise((resolve) => { signalInjection = resolve; });
 export function prepare(page) {
 	if (mode === "ordinary" || mode === "navigation") return;
 	const context = page.context();
@@ -73,7 +79,8 @@ export function prepare(page) {
 			if (method === "Page.captureScreenshot" && navigate && (!injected || interrupted || mode === "persistent" || mode === "stop")) {
 				injected = true;
 				interrupted = true;
-				if (mode !== "unanswered" && mode !== "stop") {
+				signalInjection();
+				if (mode !== "unanswered" && mode !== "navigation-click" && mode !== "stop") {
 					throw new Error("Protocol error (Page.captureScreenshot): Not attached to an active page");
 				}
 				return new Promise(() => {});
@@ -86,8 +93,10 @@ export function prepare(page) {
 export async function run(s) {
 	if (mode === "ordinary") return;
 	navigate = mode !== "stop";
+	if (mode === "navigation-click") await injection;
 	await s.page.goto(new URL("/b", url).href, { waitUntil: "domcontentloaded" });
 	if (mode === "unanswered") await s.wait(700);
+	if (mode === "navigation-click") await s.click();
 	if (mode === "stop") {
 		await s.wait(250);
 		navigate = true;
@@ -111,14 +120,15 @@ export async function run(s) {
 		}
 		const { stderr, stdout } = await run;
 		if (mode === "reject") assert.match(stderr, /Retrying screenshot after:.*Not attached/);
-		if (mode === "unanswered") assert.match(stderr, /Retrying screenshot after:.*timed out/);
+		if (mode === "unanswered" || mode === "navigation-click")
+			assert.match(stderr, /Retrying screenshot after:.*timed out/);
 		if (mode.endsWith("-open"))
 			assert.match(stderr, /Retrying screenshot after:.*session creation failure/);
 		if (mode === "detach")
 			assert.match(stderr, /Screenshot session cleanup:.*Injected detach failure/);
 		if (mode === "detach-timeout") assert.match(stderr, /Screenshot session cleanup:.*timed out/);
 		const { clicksAtSec, seconds } = JSON.parse(stdout);
-		assert.deepEqual(clicksAtSec, []);
+		assert.equal(clicksAtSec.length, mode === "navigation-click" ? 1 : 0);
 		assert.ok(seconds >= 0.8 || mode === "stop");
 		const pointer = JSON.parse(await readFile(`${video}.pointer.json`, "utf8"));
 		assert.ok(pointer.events.length > 0);
@@ -136,6 +146,18 @@ export async function run(s) {
 		assert.ok(frames.length >= 6);
 		assert.ok(frames[0] > 200 && frames[2] < 30, "first frame is red");
 		const lastFrame = frames.subarray(-3);
+		if (mode === "navigation-click") {
+			let blue = -1;
+			let green = -1;
+			for (let i = 0; i < frames.length; i += 3) {
+				if (blue === -1 && frames[i + 2] > 200) blue = i / 3;
+				if (green === -1 && frames[i + 1] > 200) green = i / 3;
+			}
+			assert.ok(blue >= 0 && green > blue, "destination is visible before the click response");
+			const click = pointer.events.find((event) => event.click);
+			assert.ok(Math.abs((green * 1000) / 30 - click.at) < 200, "click matches its response");
+			return;
+		}
 		if (mode === "ordinary") {
 			assert.ok(lastFrame[0] > 200 && lastFrame[2] < 30, "last frame is red");
 		} else {

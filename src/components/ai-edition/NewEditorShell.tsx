@@ -167,10 +167,17 @@ async function runVoiceTreatmentWrite(
 			item.id === asset.id ? { ...item, voiceTreatment: treatment } : item,
 		),
 	};
-	const saved = await saveDocument(
-		resetAudio ? applySettingsPatch(next, { audioGainDb: 0, recordingMuted: false }) : next,
-		{ history: true, protectLiveEdits: true },
+	const abandon = new AbortController();
+	const saved = await saveWithDeadline(
+		saveDocument(
+			resetAudio ? applySettingsPatch(next, { audioGainDb: 0, recordingMuted: false }) : next,
+			{ history: true, protectLiveEdits: true, signal: abandon.signal },
+		),
 	);
+	// This runs on the shared timeline queue, so a save that never answers would hold every
+	// later edit. Past the deadline the write is abandoned instead: the edits behind it run
+	// on the document without the treatment, and a late answer installs nothing over them.
+	if (saved === "timeout") abandon.abort();
 	// A write without an acknowledgement may already have reached disk.
 	return saved === true ? true : "uncertain";
 }
@@ -182,10 +189,12 @@ export function queueVoiceTreatmentWrite(
 	return new Promise((resolve, reject) => {
 		let started = false;
 		let expired = false;
-		// Only the panel's wait is bounded. Timeline edits must read the settled document.
+		// Bounds the wait behind other edits. Once the write starts, its own deadline answers,
+		// so the panel hears "saved" only when the store holds the treatment.
 		const deadline = setTimeout(() => {
+			if (started) return;
 			expired = true;
-			resolve(started ? "uncertain" : false);
+			resolve(false);
 		}, DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
 		void enqueue(async () => {
 			// The caller may already have discarded the unused derivative.

@@ -781,6 +781,116 @@ describe("useProjectStore", () => {
 			});
 		});
 
+		it("installs nothing from an abandoned write that lands late, and stays dirty", async () => {
+			const later = { ...sampleDoc, project: { ...sampleDoc.project, title: "Later edit" } };
+			const stale = { ...sampleDoc, project: { ...sampleDoc.project, title: "Stale" } };
+			useProjectStore.setState({
+				projectId: "proj_test",
+				document: later,
+				revision: 5,
+				dirty: false,
+			});
+			let answer!: (value: unknown) => void;
+			bridgeMocks.save.mockReturnValue(
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+			);
+			const abandon = new AbortController();
+			const write = useProjectStore
+				.getState()
+				.saveDocument(stale, { history: true, signal: abandon.signal });
+
+			// The caller's deadline passed and the edits behind it ran; then the bytes landed.
+			abandon.abort();
+			answer({ success: true, document: stale });
+
+			await expect(write).resolves.toBe(false);
+			const state = useProjectStore.getState();
+			expect(state.document?.project.title).toBe("Later edit");
+			expect(state.revision).toBe(5);
+			expect(past).toHaveLength(0);
+			// Disk may now hold the stale document, so the newer one is still unsaved.
+			expect(state.dirty).toBe(true);
+		});
+
+		it("leaves the next project clean when an abandoned write from the last one lands", async () => {
+			useProjectStore.setState({ projectId: "proj_test", document: sampleDoc, dirty: false });
+			let answer!: (value: unknown) => void;
+			bridgeMocks.save.mockReturnValue(
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+			);
+			const abandon = new AbortController();
+			const write = useProjectStore
+				.getState()
+				.saveDocument(sampleDoc, { history: true, signal: abandon.signal });
+
+			abandon.abort();
+			// What a project switch does to writes still in flight.
+			clearHistory();
+			answer({ success: true, document: sampleDoc });
+
+			await expect(write).resolves.toBe(false);
+			expect(useProjectStore.getState().dirty).toBe(false);
+		});
+
+		it("stops counting an abandoned write as in flight, exactly once", async () => {
+			useProjectStore.setState({ projectId: "proj_test", document: sampleDoc, dirty: false });
+			let answerAbandoned!: (value: unknown) => void;
+			let answerNext!: (value: unknown) => void;
+			bridgeMocks.save
+				.mockReturnValueOnce(
+					new Promise((resolve) => {
+						answerAbandoned = resolve;
+					}),
+				)
+				.mockReturnValueOnce(
+					new Promise((resolve) => {
+						answerNext = resolve;
+					}),
+				);
+			const abandon = new AbortController();
+			const abandoned = useProjectStore
+				.getState()
+				.saveDocument(sampleDoc, { history: true, signal: abandon.signal });
+			const waiting = waitForDocumentSaves();
+
+			abandon.abort();
+			await expect(waiting).resolves.toBe("idle");
+
+			// A later write is in flight when the abandoned one finally answers: that answer
+			// must not count the later write as done.
+			const next = useProjectStore.getState().saveDocument(sampleDoc, { history: true });
+			answerAbandoned({ success: true, document: sampleDoc });
+			await expect(abandoned).resolves.toBe(false);
+			await expect(waitForDocumentSaves(20)).resolves.toBe("timeout");
+			answerNext({ success: true, document: sampleDoc });
+			await expect(next).resolves.toBe(true);
+			await expect(waitForDocumentSaves(20)).resolves.toBe("idle");
+		});
+
+		it("does not toast a failure for a write its caller abandoned", async () => {
+			useProjectStore.setState({ projectId: "proj_test", document: sampleDoc, dirty: false });
+			let fail!: (error: Error) => void;
+			bridgeMocks.save.mockReturnValue(
+				new Promise((_, reject) => {
+					fail = reject;
+				}),
+			);
+			const abandon = new AbortController();
+			const write = useProjectStore
+				.getState()
+				.saveDocument(sampleDoc, { history: true, signal: abandon.signal });
+
+			abandon.abort();
+			fail(new Error("bridge is gone"));
+
+			await expect(write).resolves.toBe(false);
+			expect(toastMocks.error).not.toHaveBeenCalled();
+		});
+
 		it("resolves true and commits on success", async () => {
 			const saved = { ...sampleDoc, project: { ...sampleDoc.project, title: "Saved" } };
 			useProjectStore.setState({ projectId: "proj_test", document: sampleDoc, dirty: true });

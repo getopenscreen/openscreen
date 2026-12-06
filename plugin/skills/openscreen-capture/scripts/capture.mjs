@@ -142,9 +142,13 @@ async function openSession() {
 
 const frames = [];
 let navigation = 0;
+let destinationFrameAt;
 let nextFrame;
 page.on("framenavigated", (frame) => {
-	if (frame === page.mainFrame()) navigation += 1;
+	if (frame === page.mainFrame()) {
+		navigation += 1;
+		destinationFrameAt = undefined;
+	}
 });
 let captureError;
 const capture = (async () => {
@@ -191,7 +195,11 @@ const capture = (async () => {
 		const f = join(framesDir, `${String(frames.length).padStart(5, "0")}.jpg`);
 		writeFileSync(f, Buffer.from(data, "base64"));
 		frames.push({ f, t });
-		if (nextFrame && screenshotNavigation === navigation) {
+		if (screenshotNavigation !== navigation) continue;
+		destinationFrameAt ??= t;
+		// The JPEG concat input has 40 ms ticks. Keep a destination frame long enough
+		// to survive resampling before input can replace it.
+		if (nextFrame && (navigation === 0 || t - destinationFrameAt >= 40)) {
 			nextFrame.signal();
 			nextFrame = undefined;
 			// Let waiting input dispatch before submitting another screenshot.

@@ -26,4 +26,5 @@ The storyboard MP4s differ in frame counts and timing. Pixel-identical OpenScree
 
 ## Reproduction
 
-The raw measurements and test logs are adjacent. Run the harness in scratch with playwright-core, Chrome and FFmpeg. Extract each revision's capture.mjs as base.mjs or head.mjs and guard both frames-directory removal calls with if (!process.env.KEEP_FRAMES). That instrumentation preserves the JPEGs and concat list. Videos and JPEGs were generated in ephemeral scratch.
+The raw measurements and test transcripts are adjacent. Run the harness in scratch with playwright-core, Chrome and FFmpeg. Extract each revision's capture.mjs as base.mjs or head.mjs and guard both frames-directory removal calls with if (!process.env.KEEP_FRAMES). That instrumentation preserves the JPEGs and concat list. Videos and JPEGs were generated in ephemeral scratch.
+

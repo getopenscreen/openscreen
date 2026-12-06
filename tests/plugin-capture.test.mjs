@@ -9,7 +9,10 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 const capture =
-	process.env.CAPTURE_SCRIPT ?? fileURLToPath(new URL("./capture.mjs", import.meta.url));
+	process.env.CAPTURE_SCRIPT ??
+	fileURLToPath(
+		new URL("../plugin/skills/openscreen-capture/scripts/capture.mjs", import.meta.url),
+	);
 
 for (const mode of ["ordinary", "navigation", "reject", "unanswered", "stop", "persistent"]) {
 	test(mode, { timeout: 35000 }, async (t) => {

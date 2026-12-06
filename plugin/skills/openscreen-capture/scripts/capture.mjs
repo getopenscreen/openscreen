@@ -141,9 +141,10 @@ async function openSession() {
 }
 
 const frames = [];
-let signalFirstFrame;
-const firstFrame = new Promise((resolve) => {
-	signalFirstFrame = resolve;
+let navigation = 0;
+let nextFrame;
+page.on("framenavigated", (frame) => {
+	if (frame === page.mainFrame()) navigation += 1;
 });
 let captureError;
 const capture = (async () => {
@@ -152,9 +153,11 @@ const capture = (async () => {
 	while (!stop.signal.aborted) {
 		let t;
 		let data;
+		let screenshotNavigation;
 		try {
 			cdp ??= await openSession();
 			if (stop.signal.aborted) break;
+			screenshotNavigation = navigation;
 			t = Date.now();
 			({ data } = await withDeadline(
 				"Page.captureScreenshot",
@@ -188,11 +191,32 @@ const capture = (async () => {
 		const f = join(framesDir, `${String(frames.length).padStart(5, "0")}.jpg`);
 		writeFileSync(f, Buffer.from(data, "base64"));
 		frames.push({ f, t });
-		if (frames.length === 1) signalFirstFrame();
+		if (nextFrame && screenshotNavigation === navigation) {
+			nextFrame.signal();
+			nextFrame = undefined;
+			// Let waiting input dispatch before submitting another screenshot.
+			await new Promise((resolve) => setImmediate(resolve));
+		}
 	}
-})().catch((error) => {
-	captureError = error;
-});
+})()
+	.catch((error) => {
+		captureError = error;
+	})
+	.finally(() => nextFrame?.signal());
+
+async function waitForVisibleFrame() {
+	if (captureError) throw captureError;
+	if (!nextFrame) {
+		let signal;
+		const promise = new Promise((resolve) => {
+			signal = resolve;
+		});
+		nextFrame = { promise, signal };
+	}
+	await nextFrame.promise;
+	if (captureError) throw captureError;
+	stop.signal.throwIfAborted();
+}
 
 // The pointer log: where each move starts and ends, and each click. OpenScreen glides between them.
 const events = [];
@@ -231,6 +255,8 @@ const s = {
 		await s.move(box.x + box.width / 2, box.y + box.height / 2, ms);
 	},
 	click: async () => {
+		// Record the destination before a click can change it while capture is recovering.
+		await waitForVisibleFrame();
 		log(true);
 		await page.mouse.down();
 		await sleep(70);
@@ -247,8 +273,7 @@ const s = {
 };
 
 try {
-	await Promise.race([firstFrame, capture]);
-	if (captureError) throw captureError;
+	await waitForVisibleFrame();
 	await s.wait(400);
 	log();
 	if (sb.run) await sb.run(s);

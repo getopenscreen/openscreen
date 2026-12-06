@@ -14,9 +14,20 @@ const capture =
 		new URL("../plugin/skills/openscreen-capture/scripts/capture.mjs", import.meta.url),
 	);
 
-for (const mode of ["ordinary", "navigation", "reject", "unanswered", "stop", "persistent"]) {
+for (const mode of [
+	"ordinary",
+	"navigation",
+	"reject",
+	"unanswered",
+	"initial-open",
+	"replacement-open",
+	"detach",
+	"detach-timeout",
+	"stop",
+	"persistent",
+]) {
 	test(mode, { timeout: 35000 }, async (t) => {
-		const dir = await mkdtemp(join(process.cwd(), "capture-test-"));
+		const dir = await mkdtemp(join(process.env.RUSUBAN_WORK ?? process.cwd(), "capture-test-"));
 		t.after(() => rm(dir, { recursive: true, force: true }));
 		const server = createServer((request, response) => {
 			const second = request.url === "/b";
@@ -39,22 +50,33 @@ export const viewport = { width: 160, height: 90 };
 const mode = ${JSON.stringify(mode)};
 let navigate = false;
 let injected = false;
+let openFailed = false;
 export function prepare(page) {
 	if (mode === "ordinary" || mode === "navigation") return;
 	const context = page.context();
 	const open = context.newCDPSession.bind(context);
 	context.newCDPSession = async (...args) => {
+		if (!openFailed && (mode === "initial-open" || (mode === "replacement-open" && injected))) {
+			openFailed = true;
+			throw new Error("Injected session creation failure");
+		}
 		const session = await open(...args);
+		const detach = session.detach.bind(session);
+		session.detach = async () => {
+			if (mode === "detach") throw new Error("Injected detach failure");
+			if (mode === "detach-timeout") return new Promise(() => {});
+			await detach();
+		};
 		const send = session.send.bind(session);
 		let interrupted = false;
 		session.send = async (method, params) => {
-			if (method === "Page.captureScreenshot" && navigate && (!injected || interrupted || mode === "persistent")) {
+			if (method === "Page.captureScreenshot" && navigate && (!injected || interrupted || mode === "persistent" || mode === "stop")) {
 				injected = true;
 				interrupted = true;
-				if (mode === "reject" || mode === "persistent") {
+				if (mode !== "unanswered" && mode !== "stop") {
 					throw new Error("Protocol error (Page.captureScreenshot): Not attached to an active page");
 				}
-				if (mode === "unanswered" || mode === "stop") return new Promise(() => {});
+				return new Promise(() => {});
 			}
 			return send(method, params);
 		};
@@ -63,9 +85,13 @@ export function prepare(page) {
 }
 export async function run(s) {
 	if (mode === "ordinary") return;
-	navigate = true;
+	navigate = mode !== "stop";
 	await s.page.goto(new URL("/b", url).href, { waitUntil: "domcontentloaded" });
-	if (mode === "unanswered") await s.wait(3400);
+	if (mode === "unanswered") await s.wait(700);
+	if (mode === "stop") {
+		await s.wait(250);
+		navigate = true;
+	}
 }
 `,
 		);
@@ -86,6 +112,11 @@ export async function run(s) {
 		const { stderr, stdout } = await run;
 		if (mode === "reject") assert.match(stderr, /Retrying screenshot after:.*Not attached/);
 		if (mode === "unanswered") assert.match(stderr, /Retrying screenshot after:.*timed out/);
+		if (mode.endsWith("-open"))
+			assert.match(stderr, /Retrying screenshot after:.*session creation failure/);
+		if (mode === "detach")
+			assert.match(stderr, /Screenshot session cleanup:.*Injected detach failure/);
+		if (mode === "detach-timeout") assert.match(stderr, /Screenshot session cleanup:.*timed out/);
 		const { clicksAtSec, seconds } = JSON.parse(stdout);
 		assert.deepEqual(clicksAtSec, []);
 		assert.ok(seconds >= 0.8 || mode === "stop");
@@ -105,10 +136,13 @@ export async function run(s) {
 		assert.ok(frames.length >= 6);
 		assert.ok(frames[0] > 200 && frames[2] < 30, "first frame is red");
 		const lastFrame = frames.subarray(-3);
-		if (mode === "ordinary" || mode === "stop") {
+		if (mode === "ordinary") {
 			assert.ok(lastFrame[0] > 200 && lastFrame[2] < 30, "last frame is red");
 		} else {
-			assert.ok(lastFrame[2] > 200 && lastFrame[0] < 30, "last frame is blue");
+			assert.ok(
+				lastFrame[2] > 200 && lastFrame[0] < 30,
+				`last frame is blue (RGB ${[...lastFrame]})`,
+			);
 		}
 	});
 }

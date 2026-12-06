@@ -403,7 +403,7 @@
 		"adjustStart": "調整片段起點",
 		"adjustEnd": "調整片段終點",
 		"originalDuration": "原始時長",
-		"trimRange": "刪減範圍",
+		"trimRange": "保留範圍",
 		"duration": "最終時長",
 		"reset": "重設",
 		"apply": "套用",

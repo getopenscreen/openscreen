@@ -100,39 +100,62 @@ await page
 if (sb.prepare) await sb.prepare(page);
 
 // A screenshot loop keeps the device pixels at `scale`; a screencast would give CSS pixels.
-const screenshotTimeoutMs = 3000;
+const screenshotTimeoutMs = 450;
+const detachTimeoutMs = 100;
 const maxConsecutiveFailures = 3;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const stop = new AbortController();
 
-async function withDeadline(operation, request) {
+async function withDeadline(operation, request, timeoutMs = screenshotTimeoutMs) {
 	let timer;
+	let cancel;
+	const deadline = new Promise((_, reject) => {
+		cancel = () => reject(stop.signal.reason);
+		timer = setTimeout(
+			() => reject(new Error(`${operation} timed out after ${timeoutMs} ms`)),
+			timeoutMs,
+		);
+	});
+	stop.signal.addEventListener("abort", cancel, { once: true });
 	try {
-		return await Promise.race([
-			request,
-			new Promise((_, reject) => {
-				timer = setTimeout(
-					() => reject(new Error(`${operation} timed out after ${screenshotTimeoutMs} ms`)),
-					screenshotTimeoutMs,
-				);
-			}),
-		]);
+		return await Promise.race([request, deadline]);
 	} finally {
 		clearTimeout(timer);
+		stop.signal.removeEventListener("abort", cancel);
+	}
+}
+
+async function openSession() {
+	let abandoned = false;
+	const request = ctx.newCDPSession(page).then(async (session) => {
+		// If creation completes after its deadline, release the unused session.
+		if (abandoned) await session.detach();
+		return session;
+	});
+	try {
+		return await withDeadline("Opening screenshot session", request);
+	} catch (error) {
+		abandoned = true;
+		throw error;
 	}
 }
 
 const frames = [];
-let capturing = true;
+let signalFirstFrame;
+const firstFrame = new Promise((resolve) => {
+	signalFirstFrame = resolve;
+});
 let captureError;
 const capture = (async () => {
 	let cdp;
 	let failures = 0;
-	while (capturing) {
-		cdp ??= await withDeadline("Opening screenshot session", ctx.newCDPSession(page));
-		if (!capturing) break;
-		const t = Date.now();
+	while (!stop.signal.aborted) {
+		let t;
 		let data;
 		try {
+			cdp ??= await openSession();
+			if (stop.signal.aborted) break;
+			t = Date.now();
 			({ data } = await withDeadline(
 				"Page.captureScreenshot",
 				cdp.send("Page.captureScreenshot", {
@@ -141,27 +164,31 @@ const capture = (async () => {
 					optimizeForSpeed: true,
 					clip: { x: 0, y: 0, width: vp.width, height: vp.height, scale },
 				}),
+				// Give a slow renderer more time after a failed attempt.
+				screenshotTimeoutMs * 2 ** failures,
 			));
 		} catch (error) {
-			if (!capturing) break;
+			if (stop.signal.aborted) break;
 			failures += 1;
 			if (page.isClosed() || failures >= maxConsecutiveFailures) throw error;
 			console.error(`Retrying screenshot after: ${error.message}`);
-			// A deadline only stops our wait. Detach before issuing another screenshot
-			// so an unanswered command cannot build up on the old session.
-			await withDeadline("Detaching screenshot session", cdp.detach()).catch((detachError) => {
-				if (!/closed|not attached|session with given id not found/i.test(detachError.message)) {
-					throw detachError;
+			// Retire the failed session even if Chrome does not acknowledge the detach.
+			if (cdp) {
+				try {
+					await withDeadline("Detaching screenshot session", cdp.detach(), detachTimeoutMs);
+				} catch (detachError) {
+					if (!stop.signal.aborted)
+						console.error(`Screenshot session cleanup: ${detachError.message}`);
 				}
-			});
-			cdp = undefined;
-			await sleep(100);
+				cdp = undefined;
+			}
 			continue;
 		}
 		failures = 0;
 		const f = join(framesDir, `${String(frames.length).padStart(5, "0")}.jpg`);
 		writeFileSync(f, Buffer.from(data, "base64"));
 		frames.push({ f, t });
+		if (frames.length === 1) signalFirstFrame();
 	}
 })().catch((error) => {
 	captureError = error;
@@ -220,12 +247,14 @@ const s = {
 };
 
 try {
+	await Promise.race([firstFrame, capture]);
+	if (captureError) throw captureError;
 	await s.wait(400);
 	log();
 	if (sb.run) await sb.run(s);
 	await s.wait(600);
 } finally {
-	capturing = false;
+	stop.abort();
 	await capture;
 	await browser.close();
 }

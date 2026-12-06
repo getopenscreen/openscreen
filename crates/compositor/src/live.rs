@@ -108,13 +108,32 @@ impl PrefetchedCursor {
         Some(Self { stamp, track })
     }
 
-    fn for_advance(prefetched: Option<Self>, path: &str) -> Option<CursorTrack> {
-        if let Some(prefetched) = prefetched {
+    fn for_advance(
+        prefetched: Option<Self>,
+        path: &str,
+        turned: bool,
+        previous: Option<&CursorTrack>,
+    ) -> Option<CursorTrack> {
+        if let Some(prefetched) = &prefetched {
             if Self::stamp(path) == Some(prefetched.stamp) {
-                return Some(prefetched.track);
+                return Some(oriented_cursor(prefetched.track.clone(), turned));
             }
         }
-        CursorTrack::load(path, 0.0, 24.0 * 3600.0).ok()
+        match CursorTrack::load(path, 0.0, 24.0 * 3600.0) {
+            Ok(track) => Some(oriented_cursor(track, turned)),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                None
+            }
+            // A rewrite can leave the file temporarily unreadable. Keep valid telemetry
+            // from this source, and check the file again on the next advance.
+            Err(_) => previous
+                .cloned()
+                .or_else(|| prefetched.map(|cursor| oriented_cursor(cursor.track, turned))),
+        }
     }
 }
 
@@ -1904,12 +1923,12 @@ unsafe fn advance_to_next_scene_clip(
             // habituelle, comme avant cette optimisation. The prefetched track is the raw
             // file: it is turned here, where the clip it belongs to is known.
             let cursor_path = format!("{}.cursor.json", active_screen_path);
-            let reread = PrefetchedCursor::for_advance(prefetched_cursor, &cursor_path)
-                .map(|t| oriented_cursor(t, turned));
-            // Le fichier est noté avec la piste. Sinon une requête de clip qui revient sur le
-            // fichier d'avant le croit encore chargé, ne relit rien, et dessine sur ce clip la
-            // télémétrie de celui qu'on vient de quitter.
             let key = cursor_key(active_screen_path, turned);
+            let previous = (*loaded_cursor_path == key)
+                .then(|| raw_cursor.as_ref())
+                .flatten();
+            let reread =
+                PrefetchedCursor::for_advance(prefetched_cursor, &cursor_path, turned, previous);
             let unchanged = match (&*raw_cursor, &reread) {
                 (Some(previous), Some(next)) => previous.same_telemetry(next),
                 (None, None) => true,
@@ -3060,13 +3079,26 @@ mod tests {
         let path = path.to_str().unwrap();
         std::fs::write(path, r#"{"samples":[{"timeMs":0,"cx":0.1,"cy":0.2}]}"#).unwrap();
         let prefetched = super::PrefetchedCursor::load(path).unwrap();
-        let unchanged = super::PrefetchedCursor::for_advance(Some(prefetched.clone()), path).unwrap();
+        let unchanged =
+            super::PrefetchedCursor::for_advance(Some(prefetched.clone()), path, false, None)
+                .unwrap();
         assert_eq!(unchanged.at(0.0), Some((0.1, 0.2)));
 
+        std::fs::write(path, "{").unwrap();
+        let fallback =
+            super::PrefetchedCursor::for_advance(Some(prefetched.clone()), path, false, None)
+                .unwrap();
+        assert_eq!(fallback.at(0.0), Some((0.1, 0.2)));
+        let fallback =
+            super::PrefetchedCursor::for_advance(None, path, false, Some(&unchanged)).unwrap();
+        assert_eq!(fallback.at(0.0), Some((0.1, 0.2)));
+
         std::fs::write(path, r#"{"samples":[{"timeMs":0,"cx":0.875,"cy":0.2}]}"#).unwrap();
-        let advanced = super::PrefetchedCursor::for_advance(Some(prefetched), path).unwrap();
+        let advanced =
+            super::PrefetchedCursor::for_advance(Some(prefetched), path, false, None).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(advanced.at(0.0), Some((0.875, 0.2)));
+        assert!(super::PrefetchedCursor::for_advance(None, path, false, Some(&advanced)).is_none());
     }
 
     #[test]

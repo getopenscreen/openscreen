@@ -87,6 +87,7 @@ import {
 	type ProjectSummary,
 	type ProjectVersion,
 } from "../ai-edition/document-service";
+import { writeFileReplacing } from "../atomic-rename";
 import type { SttTranscribeRequest, SttTranscribeResponse } from "../stt/transcriptionContract";
 import { EFFECTS_CONTRACT, EFFECTS_CONTRACT_URI, EFFECTS_NOTE } from "./effects-contract";
 import type { MediaTools } from "./media-tools";
@@ -521,7 +522,7 @@ export function createToolRunner(deps: McpToolDeps): McpToolRunner {
 					}
 				}
 				if (content === null) await fs.rm(path, { force: true });
-				else await fs.writeFile(path, content, "utf8");
+				else await writeFileReplacing(path, Buffer.from(content, "utf8"));
 			}
 			return null;
 		} catch (error) {

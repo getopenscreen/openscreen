@@ -7,21 +7,21 @@
 		"larger": "放大預覽"
 	},
 	"tooltips": {
-		"hideHUD": "隱藏控制面板",
-		"hideHUDTip": "隱藏控制面板。可從系統匣圖示重新顯示。",
-		"closeApp": "關閉應用程式",
-		"restartRecording": "刪除此錄製並重新開始",
-		"cancelRecording": "停止並刪除此錄製",
+		"hideHUD": "隱藏錄製欄",
+		"hideHUDTip": "隱藏錄製欄，可從系統匣圖示重新顯示",
+		"closeApp": "結束 OpenScreen",
+		"restartRecording": "刪除本次錄製並重新開始",
+		"cancelRecording": "停止錄製並刪除本次錄製內容",
 		"pauseRecording": "暫停錄製",
 		"resumeRecording": "繼續錄製",
-		"useVerticalTray": "使用直向托盤",
-		"useHorizontalTray": "使用橫向托盤",
+		"useVerticalTray": "改為直向錄製欄",
+		"useHorizontalTray": "改為橫向錄製欄",
 		"changeSource": "選擇其他螢幕或視窗",
 		"systemAudio": "系統音訊：錄製電腦播放的聲音",
 		"microphone": "麥克風：錄製語音",
-		"camera": "攝影機：錄製為獨立圖層，可在編輯器中移動",
-		"openStudio": "開啟工作室：錄製內容的編輯器",
-		"openNotes": "開啟筆記：錄製時閱讀的文字",
+		"camera": "攝影機：單獨錄製攝影機畫面，可在編輯器中調整位置",
+		"openStudio": "開啟 Studio，編輯錄製內容",
+		"openNotes": "開啟筆記，查看錄製時需要閱讀的文字",
 		"openNotesPlaceholder": "在此輸入筆記...",
 		"notesToolbar": {
 			"bold": "粗體",
@@ -61,8 +61,8 @@
 	},
 	"cursor": {
 		"name": "可編輯游標",
-		"editableTip": "可編輯游標：單獨錄製，可在編輯器中修改樣式並使用自動縮放",
-		"systemTip": "系統游標：真實游標，直接錄進影片。無法修改樣式，沒有自動縮放。"
+		"editableTip": "可編輯游標：單獨記錄游標，可在編輯器中修改樣式並使用自動縮放",
+		"systemTip": "系統游標：直接錄製到影片中，無法修改樣式或使用自動縮放"
 	},
 	"sourceSelector": {
 		"loading": "正在載入來源...",
@@ -74,10 +74,10 @@
 		"defaultSourceName": "螢幕"
 	},
 	"recording": {
-		"selectSource": "請選擇要錄製的來源",
-		"systemPicker": "系統將詢問要分享的內容",
+		"selectSource": "選擇要錄製的螢幕或視窗",
+		"systemPicker": "系統將提示您選擇要分享的內容",
 		"start": "開始錄製",
-		"stop": "停止並儲存錄製",
+		"stop": "停止錄製並儲存",
 		"saving": "正在儲存..."
 	},
 	"language": "語言",

@@ -128,7 +128,7 @@ impl Decoder {
     pub unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut AVFrame> {
         let seconds = seconds.max(0.0);
         let idx = (seconds * self.fps).round() as u32;
-        let raw = self.sw.decode_at_time(seconds)?;
+        let raw = self.sw.decode_at(idx)?;
         let carrier = self.frames.present(raw);
         SwDecoder::free_frame(raw);
         self.cur = carrier?;

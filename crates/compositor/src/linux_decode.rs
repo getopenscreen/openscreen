@@ -381,12 +381,11 @@ impl SwDecoder {
     /// fragmenté). On skippe ces packets avec `send_packet` qui renvoie
     /// `AVERROR_INVALIDDATA` plutôt que de paniquer : la prochaine itération
     /// lira le packet complet suivant.
-    #[cfg(test)]
-    unsafe fn decode_at(&mut self, frame_idx: u32) -> Result<*mut AVFrame> {
+    pub(crate) unsafe fn decode_at(&mut self, frame_idx: u32) -> Result<*mut AVFrame> {
         self.decode_at_time(frame_idx as f64 / self.fps)
     }
 
-    pub(crate) unsafe fn decode_at_time(&mut self, target_ts_seconds: f64) -> Result<*mut AVFrame> {
+    unsafe fn decode_at_time(&mut self, target_ts_seconds: f64) -> Result<*mut AVFrame> {
         // Tout seek invalide un éventuel peek en attente — cf. pipeline_macos::Decoder::seek_to.
         self.has_peek = false;
         let target_ts = target_ts_seconds * 1_000_000.0; // AV_TIME_BASE = µs
@@ -477,6 +476,24 @@ impl SwDecoder {
     /// <= `target_ts_seconds`, ou la toute dernière frame du flux si la cible est
     /// au-delà. Renvoie un pointeur NUL si aucune frame n'a pu être décodée — le
     /// caller décide alors de rembobiner et de re-pomper.
+    // Ordinary seeks keep their existing frame selection and decode position.
+    // Preserve lookahead only across gaps large enough to exceed the clip-start tail margin.
+    unsafe fn keep_gap_lookahead(&mut self, current: *mut AVFrame, next: *mut AVFrame) -> bool {
+        let current_pts = (*current).best_effort_timestamp;
+        let next_pts = (*next).best_effort_timestamp;
+        if current_pts == i64::MIN
+            || next_pts == i64::MIN
+            || next_pts.saturating_sub(current_pts) as f64 * self.stream_timebase
+                <= crate::timeline_walk::CLIP_START_TAIL_TOLERANCE_SEC
+        {
+            return false;
+        }
+        av_frame_unref(self.peek_frame);
+        av_frame_move_ref(self.peek_frame, next);
+        self.has_peek = true;
+        true
+    }
+
     unsafe fn pump_to_target(&mut self, target_ts_seconds: f64) -> Result<*mut AVFrame> {
         let mut pkt: *mut crate::ffi::AVPacket = ptr::null_mut();
         let mut frame: *mut AVFrame = ptr::null_mut();
@@ -518,11 +535,9 @@ impl SwDecoder {
                         break;
                     }
                     let pts_sec = (*frame).best_effort_timestamp as f64 * self.stream_timebase;
-                    let step = seek_step(pts_sec, target_ts_seconds, !found.is_null());
-                    if step == SeekStep::Stop {
-                        av_frame_unref(self.peek_frame);
-                        av_frame_move_ref(self.peek_frame, frame);
-                        self.has_peek = true;
+                    if seek_step(pts_sec, target_ts_seconds, !found.is_null()) == SeekStep::Stop
+                        && self.keep_gap_lookahead(found, frame)
+                    {
                         break;
                     }
                     if found.is_null() {
@@ -534,7 +549,9 @@ impl SwDecoder {
                     av_frame_unref(found);
                     av_frame_move_ref(found, frame);
                     av_frame_unref(frame);
-                    if step == SeekStep::AdoptAndStop {
+                    if (*found).best_effort_timestamp as f64 * self.stream_timebase
+                        >= target_ts_seconds
+                    {
                         break;
                     }
                 }
@@ -587,11 +604,8 @@ impl SwDecoder {
                     // rendait une image du FUTUR, jusqu'à plusieurs centaines de ms
                     // en avance.
                     let step = seek_step(pts_sec, target_ts_seconds, !found.is_null());
-                    // Keep the first future frame for sequential playback.
                     if step == SeekStep::Stop {
-                        av_frame_unref(self.peek_frame);
-                        av_frame_move_ref(self.peek_frame, frame);
-                        self.has_peek = true;
+                        self.keep_gap_lookahead(found, frame);
                         break 'outer;
                     }
                     if found.is_null() {

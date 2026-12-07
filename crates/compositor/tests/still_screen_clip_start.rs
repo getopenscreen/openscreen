@@ -178,3 +178,27 @@ fn a_cut_inside_a_camera_hole_holds_the_last_camera_frame() {
     // At 8 s the first resumed frame replaces the held frame.
     assert_eq!(red_pixels(2), 0, "frame 2 adopts the white camera frame");
 }
+
+#[test]
+fn a_cut_after_a_truncated_camera_is_rejected() {
+    let (Some(camera), Some(screen)) = (
+        std::env::var_os("OPENSCREEN_TRUNCATED_CAMERA_SOURCE"),
+        std::env::var_os("OPENSCREEN_STILL_GAP_SOURCE"),
+    ) else {
+        eprintln!("skipped: use the still-gap fixture and a camera ending before 4.5 s");
+        return;
+    };
+    let camera = camera.to_string_lossy().replace('\\', "/");
+    let screen = screen.to_string_lossy().replace('\\', "/");
+    let gpu = Gpu::create_auto(false).expect("device");
+    let comp = Compositor::new_sized(&gpu, 640, 360).expect("compositor");
+    let clips = [ClipSource {
+        webcam: camera,
+        ..clip(&screen, 5.0, 9.0)
+    }];
+    let result = unsafe { render_frames(&clips, &gpu, &comp, &Cfg::c8(), FPS, &[0]) };
+    let Err(error) = result else {
+        panic!("a truncated camera must be rejected");
+    };
+    assert!(error.to_string().contains("camera video has no readable frame"), "{error:#}");
+}

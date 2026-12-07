@@ -298,7 +298,7 @@ unsafe fn catch_up(dec: &mut Decoder, target: f64, clip_start: f64) -> Result<()
 /// fallback would hide a genuinely truncated camera recording. A screen whose
 /// container covers the clip start is held without bound (see `walk_timeline`),
 /// and so is a camera across a hole it comes back from (see `seek_clip_start`).
-const CLIP_START_TAIL_TOLERANCE_SEC: f64 = 0.5;
+pub(crate) const CLIP_START_TAIL_TOLERANCE_SEC: f64 = 0.5;
 
 /// Whether the frame a clip-start seek landed on (`current`) can stand in at
 /// `target`, or `None` when only the first frame can tell. `hold_tail_sec` is how

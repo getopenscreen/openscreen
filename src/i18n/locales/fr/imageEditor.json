@@ -3,7 +3,22 @@
 	"menu": {
 		"bar": "Editor menus",
 		"file": "File",
-		"edit": "Edit"
+		"edit": "Edit",
+		"color": "Couleur"
+	},
+	"color": {
+		"adjustTitle": "Ajuster les couleurs…",
+		"countTitle": "Compter les couleurs…",
+		"reduceTitle": "Réduire les couleurs…",
+		"scope": "Appliquer à",
+		"scopeImage": "Toute l'image",
+		"scopeSelection": "Sélection",
+		"brightness": "Luminosité",
+		"contrast": "Contraste",
+		"exposure": "Lumière (exposition)",
+		"saturation": "Saturation",
+		"countValue": "{{count}} couleurs distinctes",
+		"levels": "Paliers de couleur"
 	},
 	"file": {
 		"save": "Save image",

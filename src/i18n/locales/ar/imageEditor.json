@@ -3,7 +3,22 @@
 	"menu": {
 		"bar": "Editor menus",
 		"file": "File",
-		"edit": "Edit"
+		"edit": "Edit",
+		"color": "الألوان"
+	},
+	"color": {
+		"adjustTitle": "اضبط الألوان…",
+		"countTitle": "عُدّ الألوان…",
+		"reduceTitle": "قلّل عدد الألوان…",
+		"scope": "التطبيق على",
+		"scopeImage": "الصورة كلها",
+		"scopeSelection": "التحديد",
+		"brightness": "السطوع",
+		"contrast": "التباين",
+		"exposure": "الإضاءة",
+		"saturation": "التشبع",
+		"countValue": "{{count}} لونًا مختلفًا",
+		"levels": "درجات اللون"
 	},
 	"file": {
 		"save": "Save image",

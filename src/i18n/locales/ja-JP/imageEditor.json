@@ -3,7 +3,22 @@
 	"menu": {
 		"bar": "Editor menus",
 		"file": "File",
-		"edit": "Edit"
+		"edit": "Edit",
+		"color": "色"
+	},
+	"color": {
+		"adjustTitle": "色を調整…",
+		"countTitle": "色を数える…",
+		"reduceTitle": "色数を減らす…",
+		"scope": "適用先",
+		"scopeImage": "画像全体",
+		"scopeSelection": "選択範囲",
+		"brightness": "明るさ",
+		"contrast": "コントラスト",
+		"exposure": "光（露出）",
+		"saturation": "彩度",
+		"countValue": "{{count}} 色の異なる色",
+		"levels": "色の段数"
 	},
 	"file": {
 		"save": "Save image",

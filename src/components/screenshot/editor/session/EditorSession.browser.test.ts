@@ -166,6 +166,27 @@ describe("editor session with a real image", () => {
 		]);
 	});
 
+	it("turns colours over the whole image or only the chosen pixels, and counts", async () => {
+		const { session } = await open();
+
+		// Over everything: the white ground brightens past its cap and stays white.
+		session.adjustColors({ brightness: 20, contrast: 0, exposure: 0, saturation: 0 }, "image");
+		expect(pixelOf(session)(90, 40)).toEqual([255, 255, 255, 255]);
+		session.undo();
+
+		// Over the choice only: the red block turns, the ground next to it does not.
+		session.setSelections([{ kind: "rectangle", x: 100, y: 50, width: 50, height: 40 }]);
+		session.reduceColors(2, "selection");
+		const pixel = pixelOf(session);
+		// 255 snaps to the top step, and stays 255; the value only shows on the mid block.
+		expect(pixel(120, 60)).toEqual([255, 0, 0, 255]);
+		expect(pixel(90, 40)).toEqual([255, 255, 255, 255]);
+		session.undo();
+
+		expect(session.countColors("image")).toBeGreaterThan(1);
+		expect(session.countColors("selection")).toBeGreaterThan(0);
+	});
+
 	it("closes a bitmap once no undo state shows it any more", async () => {
 		const { session, bitmap } = await open();
 		const close = vi.spyOn(bitmap, "close");

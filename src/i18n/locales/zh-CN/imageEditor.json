@@ -3,7 +3,22 @@
 	"menu": {
 		"bar": "Editor menus",
 		"file": "File",
-		"edit": "Edit"
+		"edit": "Edit",
+		"color": "颜色"
+	},
+	"color": {
+		"adjustTitle": "调整颜色…",
+		"countTitle": "统计颜色…",
+		"reduceTitle": "减少颜色…",
+		"scope": "应用范围",
+		"scopeImage": "整幅图像",
+		"scopeSelection": "选区",
+		"brightness": "亮度",
+		"contrast": "对比度",
+		"exposure": "光照（曝光）",
+		"saturation": "饱和度",
+		"countValue": "{{count}} 种不同颜色",
+		"levels": "颜色级数"
 	},
 	"file": {
 		"save": "Save image",

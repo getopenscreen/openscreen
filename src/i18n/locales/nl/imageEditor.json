@@ -3,7 +3,22 @@
 	"menu": {
 		"bar": "Editor menus",
 		"file": "File",
-		"edit": "Edit"
+		"edit": "Edit",
+		"color": "Kleur"
+	},
+	"color": {
+		"adjustTitle": "Kleuren aanpassen…",
+		"countTitle": "Kleuren tellen…",
+		"reduceTitle": "Kleuren verminderen…",
+		"scope": "Toepassen op",
+		"scopeImage": "Hele afbeelding",
+		"scopeSelection": "Selectie",
+		"brightness": "Helderheid",
+		"contrast": "Contrast",
+		"exposure": "Licht (belichting)",
+		"saturation": "Verzadiging",
+		"countValue": "{{count}} verschillende kleuren",
+		"levels": "Kleurstappen"
 	},
 	"file": {
 		"save": "Save image",

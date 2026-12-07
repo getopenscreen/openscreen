@@ -3,7 +3,22 @@
 	"menu": {
 		"bar": "Editor menus",
 		"file": "File",
-		"edit": "Edit"
+		"edit": "Edit",
+		"color": "Barvy"
+	},
+	"color": {
+		"adjustTitle": "Upravit barvy…",
+		"countTitle": "Spočítat barvy…",
+		"reduceTitle": "Snížit počet barev…",
+		"scope": "Použít na",
+		"scopeImage": "Celý obrázek",
+		"scopeSelection": "Výběr",
+		"brightness": "Jas",
+		"contrast": "Kontrast",
+		"exposure": "Světlost",
+		"saturation": "Sytost",
+		"countValue": "{{count}} odlišných barev",
+		"levels": "Barevné stupně"
 	},
 	"file": {
 		"save": "Save image",

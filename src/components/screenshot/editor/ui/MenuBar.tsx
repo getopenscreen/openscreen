@@ -11,7 +11,7 @@ import { useScopedT } from "@/contexts/I18nContext";
 import { formatBinding, type ShortcutBinding } from "@/lib/shortcuts";
 import { isMac } from "@/utils/platformUtils";
 import { useEditor, useEditorSession } from "../session/sessionStore";
-import type { EditorClipboard, TransformOpener } from "./EditorShell";
+import type { ColorOpener, EditorClipboard, TransformOpener } from "./EditorShell";
 import styles from "./EditorShell.module.css";
 
 interface MenuEntry {
@@ -28,11 +28,13 @@ export function MenuBar({
 	onSaveSelection,
 	clipboard,
 	onTransform,
+	onColor,
 }: {
 	onSave?: () => Promise<boolean>;
 	onSaveSelection?: () => Promise<boolean>;
 	clipboard?: EditorClipboard;
 	onTransform?: TransformOpener;
+	onColor?: ColorOpener;
 }) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
@@ -165,6 +167,26 @@ export function MenuBar({
 					label: t("edit.canvasSize"),
 					run: () => onTransform?.("canvas"),
 					disabled: !onTransform,
+				},
+			],
+		},
+		{
+			label: t("menu.color"),
+			entries: [
+				{
+					label: t("color.adjustTitle"),
+					run: () => onColor?.("adjust"),
+					disabled: !onColor,
+				},
+				{
+					label: t("color.countTitle"),
+					run: () => onColor?.("count"),
+					disabled: !onColor,
+				},
+				{
+					label: t("color.reduceTitle"),
+					run: () => onColor?.("posterize"),
+					disabled: !onColor,
 				},
 			],
 		},

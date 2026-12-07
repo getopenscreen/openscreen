@@ -3,7 +3,22 @@
 	"menu": {
 		"bar": "Editor menus",
 		"file": "File",
-		"edit": "Edit"
+		"edit": "Edit",
+		"color": "Цвет"
+	},
+	"color": {
+		"adjustTitle": "Настроить цвета…",
+		"countTitle": "Сосчитать цвета…",
+		"reduceTitle": "Уменьшить число цветов…",
+		"scope": "Применить к",
+		"scopeImage": "Всему изображению",
+		"scopeSelection": "Выделению",
+		"brightness": "Яркость",
+		"contrast": "Контраст",
+		"exposure": "Свет (экспозиция)",
+		"saturation": "Насыщенность",
+		"countValue": "{{count}} различных цветов",
+		"levels": "Ступеней цвета"
 	},
 	"file": {
 		"save": "Save image",

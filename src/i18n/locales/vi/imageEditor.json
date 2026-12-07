@@ -3,7 +3,22 @@
 	"menu": {
 		"bar": "Menu của trình chỉnh ảnh",
 		"file": "Tệp",
-		"edit": "Sửa"
+		"edit": "Sửa",
+		"color": "Màu"
+	},
+	"color": {
+		"adjustTitle": "Chỉnh màu…",
+		"countTitle": "Đếm màu…",
+		"reduceTitle": "Giảm số màu…",
+		"scope": "Áp dụng lên",
+		"scopeImage": "Cả ảnh",
+		"scopeSelection": "Vùng chọn",
+		"brightness": "Sáng tối",
+		"contrast": "Tương phản",
+		"exposure": "Ánh sáng",
+		"saturation": "Bão hòa",
+		"countValue": "{{count}} màu khác nhau",
+		"levels": "Số bậc màu"
 	},
 	"file": {
 		"save": "Lưu ảnh",

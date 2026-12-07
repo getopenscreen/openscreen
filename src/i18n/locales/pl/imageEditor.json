@@ -3,7 +3,22 @@
 	"menu": {
 		"bar": "Editor menus",
 		"file": "File",
-		"edit": "Edit"
+		"edit": "Edit",
+		"color": "Kolor"
+	},
+	"color": {
+		"adjustTitle": "Dostosuj kolory…",
+		"countTitle": "Policz kolory…",
+		"reduceTitle": "Zmniejsz liczbę kolorów…",
+		"scope": "Zastosuj do",
+		"scopeImage": "Całego obrazu",
+		"scopeSelection": "Zaznaczenia",
+		"brightness": "Jasność",
+		"contrast": "Kontrast",
+		"exposure": "Światło (ekspozycja)",
+		"saturation": "Nasycenie",
+		"countValue": "{{count}} różnych kolorów",
+		"levels": "Stopnie kolorów"
 	},
 	"file": {
 		"save": "Save image",

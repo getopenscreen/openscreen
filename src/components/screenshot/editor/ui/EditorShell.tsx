@@ -2,6 +2,7 @@ import { type ReactNode, useState } from "react";
 import { useScopedT } from "@/contexts/I18nContext";
 import { useEditorSession } from "../session/sessionStore";
 import { useEditorShortcuts } from "../shortcuts/useEditorShortcuts";
+import { type ColorDialog, ColorDialogs } from "./ColorDialogs";
 import styles from "./EditorShell.module.css";
 import { MenuBar } from "./MenuBar";
 import { OptionBar } from "./OptionBar";
@@ -34,6 +35,9 @@ export interface EditorShellProps {
 /** What a press on Ctrl+R or an Edit-menu entry opens for the whole image. */
 export type TransformOpener = (dialog: Exclude<TransformDialog, null>) => void;
 
+/** What a colour-menu entry opens. */
+export type ColorOpener = (dialog: Exclude<ColorDialog, null>) => void;
+
 /** The frame around the image: menus, toolbar, tool options, status bar, and the keys. */
 export function EditorShell({
 	children,
@@ -45,6 +49,7 @@ export function EditorShell({
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
 	const [transform, setTransform] = useState<TransformDialog>(null);
+	const [color, setColor] = useState<ColorDialog>(null);
 
 	useEditorShortcuts({
 		undo: () => session.undo(),
@@ -108,6 +113,7 @@ export function EditorShell({
 				onSaveSelection={onSaveSelection}
 				clipboard={clipboard}
 				onTransform={setTransform}
+				onColor={setColor}
 			/>
 			<Toolbar onSave={onSave} actions={actions} />
 			<OptionBar />
@@ -116,6 +122,7 @@ export function EditorShell({
 			{transform !== null && (
 				<TransformDialogs open={transform} onClose={() => setTransform(null)} />
 			)}
+			{color !== null && <ColorDialogs open={color} onClose={() => setColor(null)} />}
 		</section>
 	);
 }

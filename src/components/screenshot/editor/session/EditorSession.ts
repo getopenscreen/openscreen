@@ -34,6 +34,7 @@ import {
 	type SelectionShape,
 } from "../model/types";
 import { bitmapOf, canvasOf, createCanvas, pixelsOf } from "../pixel/canvas";
+import { adjustPixels, type ColorAdjustments, countColors, posterizePixels } from "../pixel/color";
 import type { Pixels } from "../pixel/pixels";
 import { rotateCanvas } from "../pixel/rotate";
 import {
@@ -626,6 +627,26 @@ export class EditorSession {
 		this.editSelectionPixels((pixels, mask) => clearMasked(pixels, mask));
 	}
 
+	/** Turns the whole image — or only the chosen pixels — through the colour turns. */
+	adjustColors(params: ColorAdjustments, scope: "image" | "selection"): void {
+		this.editImagePixels((pixels, mask) => adjustPixels(pixels, params, mask), scope);
+	}
+
+	/** Snaps the whole image — or only the chosen pixels — to fewer colour steps. */
+	reduceColors(levels: number, scope: "image" | "selection"): void {
+		this.editImagePixels((pixels, mask) => posterizePixels(pixels, levels, mask), scope);
+	}
+
+	/** Counts the distinct colours of the whole image, or of the chosen pixels. */
+	countColors(scope: "image" | "selection"): number {
+		const document = this.document;
+		const source = this.bitmap(document);
+		if (!source) return 0;
+		const pixels = pixelsOf(source);
+		const mask = scope === "selection" ? (this.selectionMask() ?? undefined) : undefined;
+		return countColors(pixels, mask);
+	}
+
 	/** Paints the pixels the chosen regions cover with one colour, as one undo step. The regions stay chosen. */
 	fillSelection(color: string): void {
 		const rgb = hexToRgb(color);
@@ -732,6 +753,30 @@ export class EditorSession {
 		if (!source || !mask || !mask.data.some((coverage) => coverage > 0)) return false;
 		const pixels = pixelsOf(source);
 		edit(pixels, mask);
+		this.replaceBitmap(
+			bitmapOf(canvasOf(pixels)),
+			document.width,
+			document.height,
+			document.objects,
+			{ keepSelections: true },
+		);
+		return true;
+	}
+
+	/**
+	 * One destructive change to the image's pixels, over everything or only over
+	 * the chosen regions, as one undo step. The regions stay chosen.
+	 */
+	private editImagePixels(
+		edit: (pixels: Pixels, mask: Mask | undefined) => void,
+		scope: "image" | "selection",
+	): boolean {
+		if (scope === "selection") return this.editSelectionPixels(edit);
+		const document = this.document;
+		const source = this.bitmap(document);
+		if (!source) return false;
+		const pixels = pixelsOf(source);
+		edit(pixels, undefined);
 		this.replaceBitmap(
 			bitmapOf(canvasOf(pixels)),
 			document.width,

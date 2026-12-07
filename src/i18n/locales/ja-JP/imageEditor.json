@@ -4,7 +4,8 @@
 		"bar": "Editor menus",
 		"file": "File",
 		"edit": "Edit",
-		"color": "色"
+		"color": "色",
+		"effect": "効果"
 	},
 	"color": {
 		"adjustTitle": "色を調整…",
@@ -19,6 +20,13 @@
 		"saturation": "彩度",
 		"countValue": "{{count}} 色の異なる色",
 		"levels": "色の段数"
+	},
+	"effect": {
+		"sharpen": "シャープ",
+		"blur": "ぼかし",
+		"invert": "階調の反転",
+		"grayscale": "グレースケール",
+		"sepia": "セピア"
 	},
 	"file": {
 		"save": "Save image",

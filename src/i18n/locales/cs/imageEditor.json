@@ -4,7 +4,8 @@
 		"bar": "Editor menus",
 		"file": "File",
 		"edit": "Edit",
-		"color": "Barvy"
+		"color": "Barvy",
+		"effect": "Efekty"
 	},
 	"color": {
 		"adjustTitle": "Upravit barvy…",
@@ -19,6 +20,13 @@
 		"saturation": "Sytost",
 		"countValue": "{{count}} odlišných barev",
 		"levels": "Barevné stupně"
+	},
+	"effect": {
+		"sharpen": "Doostřit",
+		"blur": "Rozmazat",
+		"invert": "Invertovat",
+		"grayscale": "Odstíny šedé",
+		"sepia": "Sepia"
 	},
 	"file": {
 		"save": "Save image",

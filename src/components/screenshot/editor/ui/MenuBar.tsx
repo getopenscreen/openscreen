@@ -190,6 +190,23 @@ export function MenuBar({
 				},
 			],
 		},
+		{
+			label: t("menu.effect"),
+			entries: (
+				[
+					["sharpen", "effect.sharpen"],
+					["blur", "effect.blur"],
+					["invert", "effect.invert"],
+					["grayscale", "effect.grayscale"],
+					["sepia", "effect.sepia"],
+				] as const
+			).map(([name, key]) => ({
+				label: t(key),
+				run: () =>
+					session.applyEffect(name, session.snapshot.selections.length > 0 ? "selection" : "image"),
+				disabled: false,
+			})),
+		},
 	];
 
 	return (

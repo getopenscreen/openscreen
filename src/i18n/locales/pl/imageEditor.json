@@ -4,7 +4,8 @@
 		"bar": "Editor menus",
 		"file": "File",
 		"edit": "Edit",
-		"color": "Kolor"
+		"color": "Kolor",
+		"effect": "Efekty"
 	},
 	"color": {
 		"adjustTitle": "Dostosuj kolory…",
@@ -19,6 +20,13 @@
 		"saturation": "Nasycenie",
 		"countValue": "{{count}} różnych kolorów",
 		"levels": "Stopnie kolorów"
+	},
+	"effect": {
+		"sharpen": "Wyostrz",
+		"blur": "Rozmyj",
+		"invert": "Odwróć",
+		"grayscale": "Skala szarości",
+		"sepia": "Sepia"
 	},
 	"file": {
 		"save": "Save image",

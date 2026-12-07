@@ -4,7 +4,8 @@
 		"bar": "Menu của trình chỉnh ảnh",
 		"file": "Tệp",
 		"edit": "Sửa",
-		"color": "Màu"
+		"color": "Màu",
+		"effect": "Hiệu ứng"
 	},
 	"color": {
 		"adjustTitle": "Chỉnh màu…",
@@ -19,6 +20,13 @@
 		"saturation": "Bão hòa",
 		"countValue": "{{count}} màu khác nhau",
 		"levels": "Số bậc màu"
+	},
+	"effect": {
+		"sharpen": "Làm nét",
+		"blur": "Làm mờ",
+		"invert": "Âm bản",
+		"grayscale": "Thang xám",
+		"sepia": "Sepia"
 	},
 	"file": {
 		"save": "Lưu ảnh",

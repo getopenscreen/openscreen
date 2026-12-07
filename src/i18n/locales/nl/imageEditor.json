@@ -4,7 +4,8 @@
 		"bar": "Editor menus",
 		"file": "File",
 		"edit": "Edit",
-		"color": "Kleur"
+		"color": "Kleur",
+		"effect": "Effecten"
 	},
 	"color": {
 		"adjustTitle": "Kleuren aanpassen…",
@@ -19,6 +20,13 @@
 		"saturation": "Verzadiging",
 		"countValue": "{{count}} verschillende kleuren",
 		"levels": "Kleurstappen"
+	},
+	"effect": {
+		"sharpen": "Verscherpen",
+		"blur": "Vervagen",
+		"invert": "Inverteren",
+		"grayscale": "Grijstinten",
+		"sepia": "Sepia"
 	},
 	"file": {
 		"save": "Save image",

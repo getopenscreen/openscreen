@@ -4,7 +4,8 @@
 		"bar": "Editor menus",
 		"file": "File",
 		"edit": "Edit",
-		"color": "الألوان"
+		"color": "الألوان",
+		"effect": "التأثيرات"
 	},
 	"color": {
 		"adjustTitle": "اضبط الألوان…",
@@ -19,6 +20,13 @@
 		"saturation": "التشبع",
 		"countValue": "{{count}} لونًا مختلفًا",
 		"levels": "درجات اللون"
+	},
+	"effect": {
+		"sharpen": "زيادة الحدة",
+		"blur": "تمويه",
+		"invert": "سالب",
+		"grayscale": "تدرج رمادي",
+		"sepia": "سيبيا"
 	},
 	"file": {
 		"save": "Save image",

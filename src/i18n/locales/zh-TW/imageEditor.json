@@ -4,7 +4,8 @@
 		"bar": "Editor menus",
 		"file": "File",
 		"edit": "Edit",
-		"color": "顏色"
+		"color": "顏色",
+		"effect": "效果"
 	},
 	"color": {
 		"adjustTitle": "調整顏色…",
@@ -19,6 +20,13 @@
 		"saturation": "飽和度",
 		"countValue": "{{count}} 種不同顏色",
 		"levels": "顏色層級"
+	},
+	"effect": {
+		"sharpen": "銳利化",
+		"blur": "模糊",
+		"invert": "負片",
+		"grayscale": "灰階",
+		"sepia": "復古"
 	},
 	"file": {
 		"save": "Save image",

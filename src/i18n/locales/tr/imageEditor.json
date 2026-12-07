@@ -4,7 +4,8 @@
 		"bar": "Editor menus",
 		"file": "File",
 		"edit": "Edit",
-		"color": "Renk"
+		"color": "Renk",
+		"effect": "Efektler"
 	},
 	"color": {
 		"adjustTitle": "Renkleri ayarla…",
@@ -19,6 +20,13 @@
 		"saturation": "Doygunluk",
 		"countValue": "{{count}} farklı renk",
 		"levels": "Renk basamağı"
+	},
+	"effect": {
+		"sharpen": "Netleştir",
+		"blur": "Bulanıklaştır",
+		"invert": "Ters çevir",
+		"grayscale": "Gri tonlama",
+		"sepia": "Sepya"
 	},
 	"file": {
 		"save": "Save image",

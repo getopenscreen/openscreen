@@ -4,7 +4,8 @@
 		"bar": "Editor menus",
 		"file": "File",
 		"edit": "Edit",
-		"color": "색"
+		"color": "색",
+		"effect": "효과"
 	},
 	"color": {
 		"adjustTitle": "색 조정…",
@@ -19,6 +20,13 @@
 		"saturation": "채도",
 		"countValue": "서로 다른 색 {{count}}개",
 		"levels": "색 단계 수"
+	},
+	"effect": {
+		"sharpen": "선명하게",
+		"blur": "흐리게",
+		"invert": "반전",
+		"grayscale": "그레이스케일",
+		"sepia": "세피아"
 	},
 	"file": {
 		"save": "Save image",

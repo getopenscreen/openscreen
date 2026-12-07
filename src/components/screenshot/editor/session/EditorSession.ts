@@ -35,6 +35,7 @@ import {
 } from "../model/types";
 import { bitmapOf, canvasOf, createCanvas, pixelsOf } from "../pixel/canvas";
 import { adjustPixels, type ColorAdjustments, countColors, posterizePixels } from "../pixel/color";
+import { applyEffectPixels, type EffectName } from "../pixel/effect";
 import type { Pixels } from "../pixel/pixels";
 import { rotateCanvas } from "../pixel/rotate";
 import {
@@ -635,6 +636,11 @@ export class EditorSession {
 	/** Snaps the whole image — or only the chosen pixels — to fewer colour steps. */
 	reduceColors(levels: number, scope: "image" | "selection"): void {
 		this.editImagePixels((pixels, mask) => posterizePixels(pixels, levels, mask), scope);
+	}
+
+	/** Lays one effect over the whole image, or only over the chosen pixels. */
+	applyEffect(name: EffectName, scope: "image" | "selection"): void {
+		this.editImagePixels((pixels, mask) => applyEffectPixels(pixels, name, mask), scope);
 	}
 
 	/** Counts the distinct colours of the whole image, or of the chosen pixels. */

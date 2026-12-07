@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+	app,
 	BrowserWindow,
 	clipboard,
 	type DesktopCapturerSource,
@@ -791,6 +792,27 @@ export class ScreenshotService {
 			throw new ScreenshotError("INVALID_REQUEST", "The exported image exceeds 64 MB.");
 		await fs.writeFile(result.filePath, bytes);
 		return { canceled: false, path: result.filePath };
+	}
+
+	/**
+	 * Prints the picture: a hidden window holds just the image, and its print
+	 * call opens the system dialog with Chromium's own preview of the page.
+	 */
+	async printImage(dataUrl: unknown, sender: WebContents): Promise<void> {
+		if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/"))
+			throw new ScreenshotError("INVALID_REQUEST", "Print needs a picture.");
+		const parent = requireDialogParent(sender);
+		const file = path.join(app.getPath("temp"), "openscreen-print-" + Date.now() + ".png");
+		const image = decodeScreenshotDataUrl(dataUrl);
+		await fs.writeFile(file, image.toPNG());
+		const print = new BrowserWindow({ show: false, parent, webPreferences: { sandbox: true } });
+		print.on("closed", () => {
+			fs.unlink(file).catch(() => undefined);
+		});
+		await print.loadFile(file);
+		print.webContents.print({ silent: false, printBackground: true }, () => {
+			print.destroy();
+		});
 	}
 
 	copyImage(dataUrl: unknown) {

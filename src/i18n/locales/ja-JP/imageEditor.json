@@ -49,7 +49,8 @@
 	},
 	"file": {
 		"save": "Save image",
-		"saveSelection": "選択範囲を保存"
+		"saveSelection": "選択範囲を保存",
+		"print": "印刷…"
 	},
 	"edit": {
 		"undo": "Undo",

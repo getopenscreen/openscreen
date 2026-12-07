@@ -1023,6 +1023,11 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 							);
 						case "pasteImage":
 							return createSuccessResponse(requestId, screenshotService.pasteImage());
+						case "printImage":
+							return createSuccessResponse(
+								requestId,
+								await screenshotService.printImage(request.payload?.dataUrl, event.sender),
+							);
 						case "recognizeText":
 							return createSuccessResponse(
 								requestId,

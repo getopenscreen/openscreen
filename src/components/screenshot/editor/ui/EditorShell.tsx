@@ -34,6 +34,8 @@ export interface EditorShellProps {
 	active?: boolean;
 	/** Saves every tab that has changed; the workspace knows them all. */
 	onSaveAll?: () => void;
+	/** Prints the picture — whole, or the chosen regions only. */
+	onPrint?: () => void;
 }
 
 /** What a press on Ctrl+R or an Edit-menu entry opens for the whole image. */
@@ -51,6 +53,7 @@ export function EditorShell({
 	actions,
 	active = true,
 	onSaveAll,
+	onPrint,
 }: EditorShellProps) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
@@ -124,6 +127,7 @@ export function EditorShell({
 		edges: whenActive(() => setColor("edges")),
 		spotlight: whenActive(() => setColor("spotlight")),
 		transparentBg: whenActive(() => setColor("transparent")),
+		print: whenActive(() => onPrint?.()),
 	});
 
 	return (
@@ -131,6 +135,7 @@ export function EditorShell({
 			<MenuBar
 				onSave={onSave}
 				onSaveSelection={onSaveSelection}
+				onPrint={onPrint}
 				clipboard={clipboard}
 				onTransform={setTransform}
 				onColor={setColor}

@@ -49,7 +49,8 @@
 	},
 	"file": {
 		"save": "Save image",
-		"saveSelection": "Auswahl speichern"
+		"saveSelection": "Auswahl speichern",
+		"print": "Drucken…"
 	},
 	"edit": {
 		"undo": "Undo",

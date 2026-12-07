@@ -27,7 +27,8 @@ export type EditorCommand =
 				| "spotlight"
 				| "caption"
 				| "edges"
-				| "transparentBg";
+				| "transparentBg"
+				| "print";
 	  }
 	| { id: "zoom.preset"; zoom: number }
 	| { id: "nudge"; dx: number; dy: number; shift: boolean };
@@ -96,6 +97,8 @@ const SHORTCUTS: readonly Entry[] = [
 	[{ key: "b" }, "blurSelection"],
 	[{ key: "t" }, "caption"],
 	[{ key: "g" }, "edges"],
+	// Ctrl+P prints the picture through the system dialog.
+	[{ key: "p", ctrl: true }, "print"],
 	[{ key: "o" }, "spotlight"],
 	[{ key: "t", ctrl: true }, "transparentBg"],
 	[{ key: "0" }, "zoom.fit"],

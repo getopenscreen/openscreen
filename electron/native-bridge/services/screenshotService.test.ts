@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 	createFromBuffer: vi.fn(),
 }));
 vi.mock("electron", () => ({
+	app: { getPath: () => "/tmp" },
 	BrowserWindow: { getAllWindows: mocks.getAllWindows, getFocusedWindow: mocks.getFocusedWindow },
 	desktopCapturer: { getSources: mocks.getSources },
 	screen: {

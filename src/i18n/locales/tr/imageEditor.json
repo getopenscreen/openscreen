@@ -49,7 +49,8 @@
 	},
 	"file": {
 		"save": "Save image",
-		"saveSelection": "Seçili alanı kaydet"
+		"saveSelection": "Seçili alanı kaydet",
+		"print": "Yazdır…"
 	},
 	"edit": {
 		"undo": "Undo",

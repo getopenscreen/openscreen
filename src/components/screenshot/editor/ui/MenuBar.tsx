@@ -29,12 +29,14 @@ export function MenuBar({
 	clipboard,
 	onTransform,
 	onColor,
+	onPrint,
 }: {
 	onSave?: () => Promise<boolean>;
 	onSaveSelection?: () => Promise<boolean>;
 	clipboard?: EditorClipboard;
 	onTransform?: TransformOpener;
 	onColor?: ColorOpener;
+	onPrint?: () => void;
 }) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
@@ -58,6 +60,12 @@ export function MenuBar({
 					run: () => void onSaveSelection?.(),
 					disabled: !onSaveSelection || !hasSelection,
 					binding: { key: "s", shift: true },
+				},
+				{
+					label: t("file.print"),
+					run: () => onPrint?.(),
+					disabled: !onPrint,
+					binding: { key: "p", ctrl: true },
 				},
 			],
 		},

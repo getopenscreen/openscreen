@@ -254,6 +254,27 @@ export default function ScreenshotEditor({
 		if (saveAllSignal > 0) void saveRef.current();
 	}, [saveAllSignal]);
 
+	/** Prints the picture — the chosen regions' flattening when there is one. */
+	const printImage = useCallback(async () => {
+		if (!session || busyRef.current) return;
+		const bounds = session.selectionBounds();
+		const source = stageRef.current?.exportCanvas();
+		if (!source) return;
+		busyRef.current = true;
+		session.setBusy(true);
+		session.setError("");
+		try {
+			const canvas = bounds ? cropCanvas(source, bounds) : source;
+			await nativeBridgeClient.screenshot.printImage(encodeImage(canvas, "png"));
+			session.setMessage(t("editor.printed"));
+		} catch (failure) {
+			session.setError(failure instanceof Error ? failure.message : t("editor.exportError"));
+		} finally {
+			busyRef.current = false;
+			session.setBusy(false);
+		}
+	}, [session, t]);
+
 	const copy = useCallback(async () => {
 		if (!session || busyRef.current) return;
 		busyRef.current = true;
@@ -554,6 +575,7 @@ export default function ScreenshotEditor({
 					actions={actions}
 					active={active}
 					onSaveAll={() => void save()}
+					onPrint={() => void printImage()}
 				>
 					<EditorStage ref={stageRef} wheelMode={wheelMode}>
 						<OcrFrame show={ocrVisible}>

@@ -479,6 +479,12 @@ export const nativeBridgeClient = {
 				action: "saveImage",
 				payload: { dataUrl, format, quality },
 			}),
+		printImage: (dataUrl: string) =>
+			requireNativeBridgeData<void>({
+				domain: "screenshot",
+				action: "printImage",
+				payload: { dataUrl },
+			}),
 		pickImages: () =>
 			requireNativeBridgeData<ScreenshotImage[] | null>({
 				domain: "screenshot",

@@ -49,7 +49,8 @@
 	},
 	"file": {
 		"save": "Save image",
-		"saveSelection": "Zapisz zaznaczony obszar"
+		"saveSelection": "Zapisz zaznaczony obszar",
+		"print": "Drukuj…"
 	},
 	"edit": {
 		"undo": "Undo",

@@ -49,7 +49,8 @@
 	},
 	"file": {
 		"save": "Save image",
-		"saveSelection": "Uložit vybranou oblast"
+		"saveSelection": "Uložit vybranou oblast",
+		"print": "Tisk…"
 	},
 	"edit": {
 		"undo": "Undo",

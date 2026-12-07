@@ -9,6 +9,8 @@
 	"combineHorizontal": "Lado a lado",
 	"combineVertical": "Apiladas",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "Combinar en PDF",
+	"dialogMerge": "Combinar",
 	"dialogCancel": "Cancelar",
 	"dialogApply": "Combinar",
 	"sourceType": "Capture source",

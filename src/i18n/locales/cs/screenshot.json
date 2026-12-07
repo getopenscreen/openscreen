@@ -9,6 +9,8 @@
 	"combineHorizontal": "Vedle sebe",
 	"combineVertical": "Pod sebou",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "Sloučit do PDF",
+	"dialogMerge": "Sloučit",
 	"dialogCancel": "Zrušit",
 	"dialogApply": "Sloučit",
 	"sourceType": "Capture source",

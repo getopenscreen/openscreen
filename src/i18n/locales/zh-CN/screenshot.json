@@ -9,6 +9,8 @@
 	"combineHorizontal": "横向排列",
 	"combineVertical": "纵向堆叠",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "合并为 PDF",
+	"dialogMerge": "合并",
 	"dialogCancel": "取消",
 	"dialogApply": "合并",
 	"sourceType": "Capture source",

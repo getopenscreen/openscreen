@@ -9,6 +9,8 @@
 	"combineHorizontal": "Nằm ngang",
 	"combineVertical": "Dồn dọc",
 	"combinedName": "ghep.png",
+	"mergePdfTitle": "Gộp thành PDF",
+	"dialogMerge": "Gộp",
 	"dialogCancel": "Hủy",
 	"dialogApply": "Ghép",
 	"sourceType": "Nguồn chụp",

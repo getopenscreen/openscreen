@@ -9,6 +9,8 @@
 	"combineHorizontal": "Naast elkaar",
 	"combineVertical": "Gestapeld",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "Samenvoegen tot PDF",
+	"dialogMerge": "Samenvoegen",
 	"dialogCancel": "Annuleren",
 	"dialogApply": "Combineren",
 	"sourceType": "Opnamebron",

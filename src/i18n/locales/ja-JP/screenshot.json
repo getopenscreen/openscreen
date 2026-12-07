@@ -9,6 +9,8 @@
 	"combineHorizontal": "横に並べる",
 	"combineVertical": "縦に積む",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "PDF にまとめる",
+	"dialogMerge": "まとめる",
 	"dialogCancel": "キャンセル",
 	"dialogApply": "結合",
 	"sourceType": "Capture source",

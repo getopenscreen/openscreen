@@ -9,6 +9,8 @@
 	"combineHorizontal": "Рядами",
 	"combineVertical": "Столбцом",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "Объединить в PDF",
+	"dialogMerge": "Объединить",
 	"dialogCancel": "Отмена",
 	"dialogApply": "Объединить",
 	"sourceType": "Capture source",

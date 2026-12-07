@@ -1,4 +1,5 @@
 import { AppWindow, Camera, FolderOpen, Monitor, RefreshCw, ScanLine } from "lucide-react";
+import { PDFDocument } from "pdf-lib";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
@@ -38,6 +39,19 @@ export default function ScreenshotWorkspace() {
 		layout: "horizontal" | "vertical";
 		picks: Set<number>;
 	}>({ open: false, layout: "horizontal", picks: new Set() });
+	const [mergePdf, setMergePdf] = useState<{
+		open: boolean;
+		picks: Set<number>;
+		busy: boolean;
+	}>({ open: false, picks: new Set(), busy: false });
+	const exporters = useRef(new Map<number, () => string>());
+	const registerExport = useCallback(
+		(index: number) => (exporter: (() => string) | null) => {
+			if (exporter) exporters.current.set(index, exporter);
+			else exporters.current.delete(index);
+		},
+		[],
+	);
 	const inFlight = useRef(false);
 	const refreshId = useRef(0);
 
@@ -144,6 +158,13 @@ export default function ScreenshotWorkspace() {
 				if (tabs.length < 2) return;
 				event.preventDefault();
 				setCombine({ open: true, layout: "horizontal", picks: new Set(tabs.keys()) });
+				return;
+			}
+			// Ctrl+G opens the PDF merge over the open tabs.
+			if (event.ctrlKey && (event.key === "g" || event.key === "G")) {
+				if (tabs.length < 2) return;
+				event.preventDefault();
+				setMergePdf({ open: true, picks: new Set(tabs.keys()), busy: false });
 				return;
 			}
 			if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -254,6 +275,7 @@ export default function ScreenshotWorkspace() {
 						session={tab.session}
 						active={index === activeTab}
 						saveAllSignal={saveAllSignal}
+						registerExport={registerExport(index)}
 						onBack={() => {
 							closeTab(index);
 							if (tabs.length === 1) void refreshSources();
@@ -364,6 +386,92 @@ export default function ScreenshotWorkspace() {
 									}}
 								>
 									{t("dialogApply")}
+								</button>
+							</div>
+						</div>
+					</div>
+				)}
+				{mergePdf.open && (
+					<div
+						role="dialog"
+						aria-modal="true"
+						aria-label={t("mergePdfTitle")}
+						className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+					>
+						<div className="flex min-w-72 flex-col gap-3 rounded-lg border border-white/10 bg-[#141619] p-4 text-zinc-100">
+							<p className="text-sm font-semibold">{t("mergePdfTitle")}</p>
+							<div className="flex flex-col gap-1" role="group" aria-label={t("mergePdfTitle")}>
+								{tabs.map((tab, index) => (
+									<label key={tab.image.dataUrl} className="flex items-center gap-2 text-sm">
+										<input
+											type="checkbox"
+											data-testid={"editor-pdf-pick-" + index}
+											checked={mergePdf.picks.has(index)}
+											onChange={(event) => {
+												const picks = new Set(mergePdf.picks);
+												if (event.target.checked) picks.add(index);
+												else picks.delete(index);
+												setMergePdf({ ...mergePdf, picks });
+											}}
+										/>
+										{tab.image.name}
+									</label>
+								))}
+							</div>
+							<div className="flex justify-end gap-2">
+								<button
+									type="button"
+									className="rounded border border-white/15 px-3 py-1 text-sm"
+									onClick={() => setMergePdf({ ...mergePdf, open: false })}
+								>
+									{t("dialogCancel")}
+								</button>
+								<button
+									type="button"
+									data-testid="editor-pdf-apply"
+									className="rounded bg-emerald-500 px-3 py-1 text-sm font-medium text-zinc-950 disabled:opacity-40"
+									disabled={mergePdf.picks.size < 1 || mergePdf.busy}
+									onClick={() => {
+										const order = tabs
+											.map((_, index) => index)
+											.filter((index) => mergePdf.picks.has(index));
+										const pageUrls = order
+											.map((index) => exporters.current.get(index)?.())
+											.filter((url): url is string => Boolean(url));
+										if (pageUrls.length === 0) return;
+										setMergePdf((state) => ({ ...state, busy: true }));
+										void (async () => {
+											try {
+												const pdf = await PDFDocument.create();
+												for (const url of pageUrls) {
+													const page = await pdf.embedPng(url);
+													const sheet = pdf.addPage([page.width, page.height]);
+													sheet.drawImage(page, {
+														x: 0,
+														y: 0,
+														width: page.width,
+														height: page.height,
+													});
+												}
+												const bytes = await pdf.save();
+												let binary = "";
+												const chunk = 0x8000;
+												for (let start = 0; start < bytes.length; start += chunk) {
+													binary += String.fromCharCode(...bytes.subarray(start, start + chunk));
+												}
+												const result = await nativeBridgeClient.screenshot.saveImageBytes(
+													btoa(binary),
+													"pdf",
+												);
+												if (!result.canceled)
+													toast.success(t("saved"), { description: result.path });
+											} finally {
+												setMergePdf((state) => ({ ...state, open: false, busy: false }));
+											}
+										})();
+									}}
+								>
+									{t("dialogMerge")}
 								</button>
 							</div>
 						</div>

@@ -1111,7 +1111,7 @@ export type NativeBridgeRequest =
 	| {
 			domain: "screenshot";
 			action: "saveImageBytes";
-			payload: { base64: string; format: ScreenshotFormat };
+			payload: { base64: string; format: string };
 			requestId?: string;
 	  }
 	| {

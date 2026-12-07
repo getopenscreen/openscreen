@@ -9,6 +9,8 @@
 	"combineHorizontal": "Nebeneinander",
 	"combineVertical": "Übereinander",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "Zu PDF zusammenfügen",
+	"dialogMerge": "Zusammenfügen",
 	"dialogCancel": "Abbrechen",
 	"dialogApply": "Zusammenfügen",
 	"sourceType": "Capture source",

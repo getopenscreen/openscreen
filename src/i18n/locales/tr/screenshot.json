@@ -9,6 +9,8 @@
 	"combineHorizontal": "Yan yana",
 	"combineVertical": "Alt alta",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "PDF olarak birleştir",
+	"dialogMerge": "Birleştir",
 	"dialogCancel": "İptal",
 	"dialogApply": "Birleştir",
 	"sourceType": "Capture source",

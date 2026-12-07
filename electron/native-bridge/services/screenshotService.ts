@@ -766,11 +766,12 @@ export class ScreenshotService {
 			bmp: "bmp",
 			gif: "gif",
 			tiff: "tif",
+			pdf: "pdf",
 		} as const;
 		if (typeof format !== "string" || !(format in extensions))
 			throw new ScreenshotError(
 				"INVALID_REQUEST",
-				"Choose PNG, JPEG, WEBP, BMP, GIF or TIFF export.",
+				"Choose PNG, JPEG, WEBP, BMP, GIF, TIFF or PDF export.",
 			);
 		const parent = requireDialogParent(sender);
 		const extension = extensions[format as keyof typeof extensions];

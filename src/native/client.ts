@@ -484,7 +484,7 @@ export const nativeBridgeClient = {
 				domain: "screenshot",
 				action: "pickImages",
 			}),
-		saveImageBytes: (base64: string, format: ScreenshotFormat) =>
+		saveImageBytes: (base64: string, format: string) =>
 			requireNativeBridgeData<ScreenshotSaveResult>({
 				domain: "screenshot",
 				action: "saveImageBytes",

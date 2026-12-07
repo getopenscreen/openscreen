@@ -9,6 +9,8 @@
 	"combineHorizontal": "Obok siebie",
 	"combineVertical": "Jeden pod drugim",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "Scal do PDF",
+	"dialogMerge": "Scal",
 	"dialogCancel": "Anuluj",
 	"dialogApply": "Połącz",
 	"sourceType": "Źródło przechwytywania",

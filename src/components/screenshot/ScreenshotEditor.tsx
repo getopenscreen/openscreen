@@ -35,6 +35,8 @@ export interface ScreenshotEditorProps {
 	active?: boolean;
 	/** A counter the workspace bumps to ask every tab to save what changed. */
 	saveAllSignal?: number;
+	/** Hands the workspace this tab's flattened picture, for the PDF merge. */
+	registerExport?: (exporter: (() => string) | null) => void;
 	onBack: () => void;
 	/** Writes a PNG or JPEG the main process encodes; quality tunes the JPEG. */
 	onSave: (dataUrl: string, format: ScreenshotFormat, quality?: number) => Promise<boolean>;
@@ -73,6 +75,7 @@ export default function ScreenshotEditor({
 	session: presetSession,
 	active = true,
 	saveAllSignal = 0,
+	registerExport,
 	onBack,
 	onSave,
 	onSaveBytes,
@@ -233,6 +236,14 @@ export default function ScreenshotEditor({
 			session.setBusy(false);
 		}
 	}, [exportDataUrl, format, onSave, onSaveBytes, quality, session, t]);
+
+	// The workspace collects each tab's flattened picture through this, even
+	// while the tab is hidden, for the PDF merge.
+	useEffect(() => {
+		if (!registerExport) return;
+		registerExport(() => exportDataUrl("png"));
+		return () => registerExport(null);
+	}, [exportDataUrl, registerExport]);
 
 	// The workspace's save-all asks every tab at once; each saves only itself.
 	const saveRef = useRef(save);

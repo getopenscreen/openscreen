@@ -9,6 +9,8 @@
 	"combineHorizontal": "나란히",
 	"combineVertical": "쌓기",
 	"combinedName": "combined.png",
+	"mergePdfTitle": "PDF 로 합치기",
+	"dialogMerge": "합치기",
 	"dialogCancel": "취소",
 	"dialogApply": "합치기",
 	"sourceType": "Capture source",

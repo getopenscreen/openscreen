@@ -34,6 +34,10 @@
 //!
 //! The third test needs both files: `three_updates.mp4` as the screen, and `still_gap.mp4` as a
 //! camera that stops delivering frames for six seconds and then resumes.
+//!
+//! For the truncated-camera test, set `OPENSCREEN_TRUNCATED_CAMERA_SOURCE` to a camera whose
+//! video ends before 4.5 s. Keeping an audio track past 5 s exercises decoder EOF after the
+//! container duration check. A short video-only container exercises the duration check instead.
 
 use openscreen_compositor::compositor::Compositor;
 use openscreen_compositor::config::Cfg;
@@ -200,5 +204,10 @@ fn a_cut_after_a_truncated_camera_is_rejected() {
     let Err(error) = result else {
         panic!("a truncated camera must be rejected");
     };
-    assert!(error.to_string().contains("camera video has no readable frame"), "{error:#}");
+    let message = error.to_string();
+    assert!(
+        message.contains("camera video has no readable frame")
+            || message.contains("camera video ends before this clip starts"),
+        "{error:#}"
+    );
 }

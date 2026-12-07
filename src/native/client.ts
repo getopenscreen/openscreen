@@ -485,6 +485,11 @@ export const nativeBridgeClient = {
 				action: "printImage",
 				payload: { dataUrl },
 			}),
+		openFolder: () =>
+			requireNativeBridgeData<boolean>({
+				domain: "screenshot",
+				action: "openFolder",
+			}),
 		pickDirectory: () =>
 			requireNativeBridgeData<string | null>({
 				domain: "screenshot",

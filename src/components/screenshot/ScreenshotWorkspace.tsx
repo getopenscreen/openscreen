@@ -22,6 +22,13 @@ interface EditorTab {
 	session: EditorSession;
 }
 
+/** A named group of tabs; the bar lists these and the tabs of the one in hand. */
+interface EditorWorkspace {
+	name: string;
+	tabs: EditorTab[];
+	starred: boolean;
+}
+
 /** The dirty mark of one tab, read through its session's own store. */
 function TabMark({ session }: { session: EditorSession }) {
 	const dirty = useCallback(() => session.dirty, [session]);
@@ -39,8 +46,12 @@ export default function ScreenshotWorkspace() {
 	const [loading, setLoading] = useState(true);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	const [tabs, setTabs] = useState<EditorTab[]>([]);
+	const [workspaces, setWorkspaces] = useState<EditorWorkspace[]>([
+		{ name: "Workspace", tabs: [], starred: false },
+	]);
+	const [activeWorkspace, setActiveWorkspace] = useState(0);
 	const [activeTab, setActiveTab] = useState(0);
+	const tabs = workspaces[activeWorkspace]?.tabs ?? [];
 	const [saveAllSignal, setSaveAllSignal] = useState(0);
 	const [combine, setCombine] = useState<{
 		open: boolean;
@@ -58,6 +69,12 @@ export default function ScreenshotWorkspace() {
 		name: string;
 		dir: string | null;
 	} | null>(null);
+	const [prefs, setPrefs] = useState<{ enabled: boolean; name: string }>({
+		enabled: false,
+		name: "Workspace",
+	});
+	const draggedTab = useRef<{ workspace: number; tab: number } | null>(null);
+	const [wsMenu, setWsMenu] = useState<{ at: number; x: number; y: number } | null>(null);
 	const exporters = useRef(new Map<number, () => string>());
 	const registerExport = useCallback(
 		(index: number) => (exporter: (() => string) | null) => {
@@ -113,34 +130,46 @@ export default function ScreenshotWorkspace() {
 	}, [refreshSources]);
 
 	/** Opens the picked pictures as tabs, each with its own session, and lands on the last. */
-	const openImages = useCallback(async (picked: ScreenshotImage[] | null) => {
-		if (!picked || picked.length === 0) return;
-		const opened: EditorTab[] = [];
-		for (const image of picked) {
-			try {
-				const session = await EditorSession.open(image.dataUrl, image.name);
-				opened.push({ image, session });
-			} catch {
-				// A picture that will not decode is skipped, like the single-tab flow did.
+	const openImages = useCallback(
+		async (picked: ScreenshotImage[] | null) => {
+			if (!picked || picked.length === 0) return;
+			const opened: EditorTab[] = [];
+			for (const image of picked) {
+				try {
+					const session = await EditorSession.open(image.dataUrl, image.name);
+					opened.push({ image, session });
+				} catch {
+					// A picture that will not decode is skipped, like the single-tab flow did.
+				}
 			}
-		}
-		if (opened.length === 0) return;
-		setTabs((previous) => {
-			setActiveTab(previous.length + opened.length - 1);
-			return [...previous, ...opened];
-		});
-	}, []);
+			if (opened.length === 0) return;
+			setWorkspaces((previous) => {
+				const next = [...previous];
+				const at = Math.min(activeWorkspace, next.length - 1);
+				next[at] = { ...next[at], tabs: [...next[at].tabs, ...opened] };
+				return next;
+			});
+			setActiveTab((previous) => previous + opened.length);
+		},
+		[activeWorkspace],
+	);
 
 	/** Closes one tab; the last one leaving returns to the picker. */
-	const closeTab = useCallback((index: number) => {
-		setTabs((previous) => {
-			const next = previous.filter((_, at) => at !== index);
-			setActiveTab((active) =>
-				Math.min(active > index ? active - 1 : active, Math.max(0, next.length - 1)),
-			);
-			return next;
-		});
-	}, []);
+	const closeTab = useCallback(
+		(index: number) => {
+			setWorkspaces((previous) => {
+				const next = [...previous];
+				const at = Math.min(activeWorkspace, next.length - 1);
+				const rest = next[at].tabs.filter((_, tabAt) => tabAt !== index);
+				next[at] = { ...next[at], tabs: rest };
+				setActiveTab((active) =>
+					Math.min(active > index ? active - 1 : active, Math.max(0, rest.length - 1)),
+				);
+				return next;
+			});
+		},
+		[activeWorkspace],
+	);
 
 	// The tab keys live at the workspace level, above every editor: Alt walks the
 	// tabs, Tab and Q cycle them when no field has the caret, and Alt+A returns
@@ -173,8 +202,59 @@ export default function ScreenshotWorkspace() {
 			.then(() => setSettings(null));
 	}, [settings]);
 
+	const openSettingsRef = useRef<() => void>(() => undefined);
+
+	useEffect(() => {
+		openSettingsRef.current = openSettings;
+	}, [openSettings]);
+
+	// The bar follows the stored workspace name and enabled flag.
+	useEffect(() => {
+		nativeBridgeClient.editorPreferences
+			.get()
+			.then((preferences) => {
+				setPrefs({ enabled: preferences.workspaceEnabled, name: preferences.workspaceName });
+				setWorkspaces((previous) => {
+					const next = [...previous];
+					if (next[0] && next[0].name === "Workspace" && preferences.workspaceName) {
+						next[0] = { ...next[0], name: preferences.workspaceName };
+					}
+					return next;
+				});
+			})
+			.catch(() => undefined);
+	}, []);
+
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
+			// Workspace switching answers even with one tab, whenever workspaces exist.
+			if (workspaces.length > 0 && event.ctrlKey && !event.altKey) {
+				const target = event.target as Element | null;
+				if (
+					!target?.matches(
+						"input, textarea, select, [contenteditable='true'], [contenteditable='']",
+					)
+				) {
+					const jumpWorkspace = (to: number) => {
+						event.preventDefault();
+						setActiveWorkspace((to + workspaces.length) % workspaces.length);
+						setActiveTab(0);
+					};
+					if (/^[1-9]$/.test(event.key)) {
+						const to = Number(event.key) - 1;
+						if (to < workspaces.length) return jumpWorkspace(to);
+						return;
+					}
+					if (event.key === "ArrowLeft") return jumpWorkspace(activeWorkspace - 1);
+					if (event.key === "ArrowRight") return jumpWorkspace(activeWorkspace + 1);
+					if (event.key === "Tab") return jumpWorkspace(activeWorkspace + 1);
+				}
+			}
+			if (event.ctrlKey && event.key === "F12") {
+				event.preventDefault();
+				openSettingsRef.current();
+				return;
+			}
 			if (tabs.length < 2) return;
 			const target = event.target as Element | null;
 			if (
@@ -195,6 +275,7 @@ export default function ScreenshotWorkspace() {
 				return;
 			}
 			if (event.altKey && (event.key === "a" || event.key === "A")) return jump(activeTab - 1);
+
 			// Ctrl+H opens the combine dialog over the open tabs.
 			if (event.ctrlKey && (event.key === "h" || event.key === "H")) {
 				if (tabs.length < 2) return;
@@ -214,7 +295,7 @@ export default function ScreenshotWorkspace() {
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [tabs.length, activeTab]);
+	}, [tabs.length, activeTab, workspaces.length, activeWorkspace]);
 
 	const acquireImage = useCallback(
 		async (operation: () => Promise<ScreenshotImage | null>) => {
@@ -263,7 +344,8 @@ export default function ScreenshotWorkspace() {
 		});
 		const removeDiscard = window.electronAPI?.onScreenshotRegionShortcutDiscard?.(() => {
 			// Ctrl+R on an unsaved snapshot: discard it and start a fresh capture.
-			setTabs([]);
+			setWorkspaces([{ name: "Workspace", tabs: [], starred: false }]);
+			setActiveWorkspace(0);
 			setActiveTab(0);
 			void captureFromRegion();
 		});
@@ -280,6 +362,152 @@ export default function ScreenshotWorkspace() {
 	if (tabs.length > 0) {
 		return (
 			<main className="flex h-screen flex-col bg-[#101214] text-zinc-100">
+				{prefs.enabled && workspaces.length > 0 && (
+					<div
+						role="toolbar"
+						aria-label={t("workspaceBar")}
+						className="flex items-center gap-1 overflow-x-auto border-b border-white/10 px-3 py-1"
+						onDragOver={(event) => event.preventDefault()}
+					>
+						{workspaces.map((workspace, index) => (
+							<button
+								key={workspace.name + index}
+								type="button"
+								data-testid={"workspace-chip-" + index}
+								aria-pressed={index === activeWorkspace}
+								draggable
+								onDragOver={(event) => event.preventDefault()}
+								onDrop={(event) => {
+									event.preventDefault();
+									const drag = draggedTab.current;
+									draggedTab.current = null;
+									if (!drag || drag.workspace === index) return;
+									const move = !event.ctrlKey;
+									setWorkspaces((previous) => {
+										const next = [...previous];
+										const tab = next[drag.workspace].tabs[drag.tab];
+										if (!tab) return previous;
+										next[drag.workspace] = {
+											...next[drag.workspace],
+											tabs: next[drag.workspace].tabs.filter((_, at) => at !== drag.tab),
+										};
+										next[index] = { ...next[index], tabs: [...next[index].tabs, tab] };
+										if (move && drag.workspace === activeWorkspace) {
+											setActiveWorkspace(index);
+											setActiveTab(next[index].tabs.length - 1);
+										}
+										return next;
+									});
+								}}
+								onClick={() => {
+									setActiveWorkspace(index);
+									setActiveTab(0);
+								}}
+								onContextMenu={(event) => {
+									event.preventDefault();
+									setWsMenu({ at: index, x: event.clientX, y: event.clientY });
+								}}
+								className={
+									"flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs " +
+									(index === activeWorkspace
+										? "border-emerald-400/50 bg-emerald-400/10 text-emerald-100"
+										: "border-white/10 text-zinc-300 hover:bg-white/5")
+								}
+							>
+								<span
+									role="button"
+									tabIndex={-1}
+									aria-label={t("workspaceStar")}
+									className={workspace.starred ? "text-amber-400" : "text-zinc-600"}
+									onClick={(event) => {
+										event.stopPropagation();
+										setWorkspaces((previous) => {
+											const next = [...previous];
+											next[index] = { ...next[index], starred: !next[index].starred };
+											for (let other = 0; other < next.length; other++) {
+												if (other !== index) next[other] = { ...next[other], starred: false };
+											}
+											return next;
+										});
+									}}
+								>
+									★
+								</span>
+								{workspace.name}
+							</button>
+						))}
+						<button
+							type="button"
+							data-testid="workspace-add"
+							aria-label={t("workspaceAdd")}
+							className="shrink-0 rounded-md border border-white/15 px-2 py-0.5 text-xs text-zinc-300 hover:bg-white/5"
+							onClick={() => {
+								setWorkspaces((previous) => [
+									...previous,
+									{
+										name: (t("workspaceName") || "Workspace") + " " + (previous.length + 1),
+										tabs: [],
+										starred: false,
+									},
+								]);
+								setActiveWorkspace(workspaces.length);
+								setActiveTab(0);
+							}}
+						>
+							+
+						</button>
+						<button
+							type="button"
+							data-testid="workspace-open-folder"
+							aria-label={t("openFolder")}
+							className="ml-auto shrink-0 rounded-md border border-white/15 px-2 py-0.5 text-xs text-zinc-300 hover:bg-white/5"
+							onClick={() => void nativeBridgeClient.screenshot.openFolder()}
+						>
+							{t("openFolder")}
+						</button>
+					</div>
+				)}
+				{wsMenu && (
+					<div
+						role="menu"
+						className="fixed z-50 flex flex-col rounded-md border border-white/10 bg-[#141619] p-1 text-sm text-zinc-100"
+						style={{ left: wsMenu.x, top: wsMenu.y }}
+						onMouseLeave={() => setWsMenu(null)}
+					>
+						{workspaces.map((workspace, index) =>
+							index === wsMenu.at ? null : (
+								<button
+									key={workspace.name + index}
+									type="button"
+									role="menuitem"
+									className="rounded px-2 py-1 text-left text-xs hover:bg-white/10"
+									onClick={() => {
+										const drag = draggedTab.current ?? {
+											workspace: activeWorkspace,
+											tab: activeTab,
+										};
+										setWorkspaces((previous) => {
+											const next = [...previous];
+											const tab = next[drag.workspace].tabs[drag.tab];
+											if (!tab) return previous;
+											next[drag.workspace] = {
+												...next[drag.workspace],
+												tabs: next[drag.workspace].tabs.filter((_, at) => at !== drag.tab),
+											};
+											next[index] = { ...next[index], tabs: [...next[index].tabs, tab] };
+											setActiveWorkspace(index);
+											setActiveTab(next[index].tabs.length - 1);
+											return next;
+										});
+										setWsMenu(null);
+									}}
+								>
+									{t("sendTo")} {workspace.name}
+								</button>
+							),
+						)}
+					</div>
+				)}
 				{tabs.length > 1 && (
 					<div
 						role="tablist"
@@ -293,6 +521,10 @@ export default function ScreenshotWorkspace() {
 								role="tab"
 								aria-selected={index === activeTab}
 								data-testid="editor-tab"
+								draggable
+								onDragStart={() => {
+									draggedTab.current = { workspace: activeWorkspace, tab: index };
+								}}
 								className={`flex items-center gap-2 rounded-md border px-3 py-1 text-sm ${index === activeTab ? "border-emerald-400/50 bg-emerald-400/10 text-emerald-100" : "border-white/10 text-zinc-300 hover:bg-white/5"}`}
 								onClick={() => setActiveTab(index)}
 							>
@@ -487,18 +719,21 @@ export default function ScreenshotWorkspace() {
 										const combined = EditorSession.combine(sessions, combine.layout);
 										setCombine({ ...combine, open: false });
 										if (combined) {
-											setTabs((previous) => [
-												...previous,
-												{
-													image: {
-														dataUrl: "",
-														width: combined.document.width,
-														height: combined.document.height,
-														name: t("combinedName"),
-													},
-													session: combined,
+											const added = {
+												image: {
+													dataUrl: "",
+													width: combined.document.width,
+													height: combined.document.height,
+													name: t("combinedName"),
 												},
-											]);
+												session: combined,
+											};
+											setWorkspaces((previous) => {
+												const next = [...previous];
+												const at = Math.min(activeWorkspace, next.length - 1);
+												next[at] = { ...next[at], tabs: [...next[at].tabs, added] };
+												return next;
+											});
 											setActiveTab(tabs.length);
 										}
 									}}

@@ -1140,6 +1140,12 @@ export type NativeBridgeRequest =
 	  }
 	| {
 			domain: "screenshot";
+			action: "openFolder";
+			payload?: undefined;
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
 			action: "recognizeText";
 			payload: { dataUrl: string };
 			requestId?: string;

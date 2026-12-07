@@ -1027,6 +1027,8 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 							);
 						case "pasteImage":
 							return createSuccessResponse(requestId, screenshotService.pasteImage());
+						case "openFolder":
+							return createSuccessResponse(requestId, await screenshotService.openFolder());
 						case "pickDirectory":
 							return createSuccessResponse(
 								requestId,

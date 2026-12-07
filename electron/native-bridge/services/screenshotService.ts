@@ -12,6 +12,7 @@ import {
 	type Rectangle,
 	type SourcesOptions,
 	screen,
+	shell,
 	systemPreferences,
 	type WebContents,
 } from "electron";
@@ -822,6 +823,14 @@ export class ScreenshotService {
 		const folder = this.settings?.getEditorPreferences().defaultDir;
 		const base = `Screenshot-${new Date().toISOString().replace(/[:.]/g, "-")}.${extension}`;
 		return folder ? path.join(folder, base) : base;
+	}
+
+	/** Reveals the workspace's default folder in the file manager. */
+	async openFolder(): Promise<boolean> {
+		const dir = this.settings?.getEditorPreferences().defaultDir;
+		if (!dir) return false;
+		shell.showItemInFolder(path.join(dir, "."));
+		return true;
 	}
 
 	/** Asks for a folder, for the workspace's default directory. */

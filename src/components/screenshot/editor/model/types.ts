@@ -4,6 +4,9 @@
  * exported file.
  */
 
+/** Which ends of an arrow grow a head. */
+export type ArrowHead = "tip" | "both";
+
 /** Fields every draw object shares. */
 interface DrawBase {
 	id: string;
@@ -15,6 +18,14 @@ interface DrawBase {
 	/** Stroke colour, or the fill of a filled object. Any CSS colour. */
 	color: string;
 	strokeWidth: number;
+	/** Colour the shape is painted with behind its stroke, or null for an outline only. */
+	fill?: string | null;
+	/** Whether a drop shadow is drawn under the shape. */
+	shadow?: boolean;
+	/** How round the corners of a drawn box are, in image pixels. */
+	cornerRadius?: number;
+	/** Which ends of an arrow grow a head. */
+	arrowhead?: ArrowHead;
 }
 
 /** Freehand stroke through its points, each an x/y pair relative to the origin. */
@@ -93,6 +104,10 @@ export interface ObjectPatch {
 	rotation?: number;
 	color?: string;
 	strokeWidth?: number;
+	fill?: string | null;
+	shadow?: boolean;
+	cornerRadius?: number;
+	arrowhead?: ArrowHead;
 	/** Box kinds only. */
 	width?: number;
 	height?: number;

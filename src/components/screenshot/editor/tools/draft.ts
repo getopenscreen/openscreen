@@ -30,25 +30,40 @@ export function startDraft(
 		rotation: 0,
 		color: settings.color,
 		strokeWidth: settings.strokeWidth,
+		fill: settings.fill,
+		shadow: settings.shadow,
 	};
 	switch (tool) {
 		case "pen":
-			return { kind: "pen", ...common, points: [0, 0] };
+			return { kind: "pen", ...common, fill: null, points: [0, 0] };
 		case "arrow":
-			return { kind: "arrow", ...common, points: [0, 0, 0, 0] };
+			return {
+				kind: "arrow",
+				...common,
+				fill: null,
+				points: [0, 0, 0, 0],
+				arrowhead: settings.arrowhead,
+			};
 		case "blur":
 			return {
 				kind: "blur",
 				...common,
+				fill: null,
 				width: 0,
 				height: 0,
 				mode: settings.blurMode,
 				strength: settings.blurStrength,
 			};
 		case "redact":
-			return { kind: "redact", ...common, width: 0, height: 0 };
+			return { kind: "redact", ...common, fill: null, width: 0, height: 0 };
 		case "rectangle":
-			return { kind: "rectangle", ...common, width: 0, height: 0 };
+			return {
+				kind: "rectangle",
+				...common,
+				width: 0,
+				height: 0,
+				cornerRadius: settings.cornerRadius,
+			};
 	}
 }
 
@@ -135,6 +150,7 @@ export function createImage(
 		rotation: 0,
 		color: settings.color,
 		strokeWidth: settings.strokeWidth,
+		shadow: settings.shadow,
 		width,
 		height,
 		imageDataUrl,

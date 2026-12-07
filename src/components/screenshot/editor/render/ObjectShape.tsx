@@ -1,5 +1,5 @@
 import Konva from "konva";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Arrow, Image as CanvasImage, Group, Line, Rect, Text } from "react-konva";
 import type { BlurObject, DrawObject, ImageObject, TextObject } from "../model/types";
 import { DEFAULT_FONT_FAMILY } from "../tools/toolSettings";
@@ -19,6 +19,45 @@ export interface ObjectShapeProps {
 	onDragMove?: (event: Konva.KonvaEventObject<DragEvent>) => void;
 	onDragEnd?: () => void;
 	onEdit?: (id: string) => void;
+}
+
+/** The drop shadow a shape carries, as the Konva props that draw it. */
+const SHADOW_PROPS = {
+	shadowColor: "#000000",
+	shadowOpacity: 0.45,
+	shadowBlur: 8,
+	shadowOffsetX: 6,
+	shadowOffsetY: 6,
+} as const;
+
+/**
+ * An arrow's shaft, with a head on each end the object asks for. Konva's Arrow
+ * always points at the last point of its list, so a second head is the same
+ * arrow with its points turned around.
+ */
+function ArrowShape({
+	object,
+	className,
+}: {
+	object: Extract<DrawObject, { kind: "arrow" }>;
+	className: Record<string, unknown>;
+}) {
+	const heads = object.arrowhead === "both" ? ["tip", "tail"] : [object.arrowhead ?? "tip"];
+	return (
+		<>
+			{heads.map((head) => (
+				<Fragment key={head}>
+					<Arrow
+						{...className}
+						points={head === "tip" ? object.points : [...object.points].reverse()}
+						fill={object.color}
+						pointerLength={object.strokeWidth * 4}
+						pointerWidth={object.strokeWidth * 4}
+					/>
+				</Fragment>
+			))}
+		</>
+	);
 }
 
 /** The box a text needs: its own box, or the text's length and its lines, whichever is larger. */
@@ -125,6 +164,12 @@ export function ObjectShape({
 	const edit = () => {
 		if (object.kind === "text") onEdit?.(id);
 	};
+	// Shadows need a filled or stroked shape underneath; a blur or a redaction carries none.
+	const shadowed =
+		object.shadow === true &&
+		object.kind !== "blur" &&
+		object.kind !== "redact" &&
+		object.kind !== "text";
 
 	let shape;
 	if (object.kind === "text") {
@@ -166,6 +211,8 @@ export function ObjectShape({
 				height={object.height}
 				stroke={color}
 				strokeWidth={strokeWidth}
+				fill={object.fill ?? undefined}
+				cornerRadius={object.cornerRadius ?? 0}
 				hitStrokeWidth={Math.max(16, strokeWidth)}
 			/>
 		);
@@ -180,12 +227,7 @@ export function ObjectShape({
 		};
 		shape =
 			object.kind === "arrow" ? (
-				<Arrow
-					{...line}
-					fill={color}
-					pointerLength={strokeWidth * 4}
-					pointerWidth={strokeWidth * 4}
-				/>
+				<ArrowShape object={object} className={line} />
 			) : (
 				<Line {...line} />
 			);
@@ -198,6 +240,7 @@ export function ObjectShape({
 			x={object.x}
 			y={object.y}
 			rotation={object.rotation}
+			{...(shadowed ? SHADOW_PROPS : {})}
 			listening={interactive}
 			draggable={interactive}
 			onClick={() => onSelect(id)}

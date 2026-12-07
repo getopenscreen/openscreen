@@ -31,6 +31,8 @@ describe("drawing drafts", () => {
 			rotation: 0,
 			color: "#ef4444",
 			strokeWidth: 4,
+			fill: null,
+			shadow: false,
 			points: [0, 0],
 		});
 		expect(startDraft("blur", at, settings, "b")).toMatchObject({
@@ -77,6 +79,29 @@ describe("drawing drafts", () => {
 			y: 100,
 			width: 40,
 			height: 100,
+		});
+	});
+
+	it("takes the fill, the shadow, the corner roundness and the arrow heads along", () => {
+		const carried = {
+			...defaultSettings(800),
+			fill: "#22d3ee",
+			shadow: true,
+			cornerRadius: 9,
+			arrowhead: "both" as const,
+		};
+		const rect = startDraft("rectangle", { x: 10, y: 10 }, carried, "r1");
+		expect(rect).toMatchObject({
+			fill: "#22d3ee",
+			shadow: true,
+			cornerRadius: 9,
+		});
+		const arrow = startDraft("arrow", { x: 10, y: 10 }, carried, "a1");
+		expect(arrow).toMatchObject({ arrowhead: "both", shadow: true, fill: null });
+		// A stroke has nothing to fill.
+		expect(startDraft("pen", { x: 0, y: 0 }, carried, "p1")).toMatchObject({
+			fill: null,
+			shadow: true,
 		});
 	});
 
@@ -138,6 +163,7 @@ describe("placed objects", () => {
 			rotation: 0,
 			color: "#ef4444",
 			strokeWidth: 4,
+			shadow: false,
 			width: 80,
 			height: 50,
 			imageDataUrl: "data:image/png;base64,AA",

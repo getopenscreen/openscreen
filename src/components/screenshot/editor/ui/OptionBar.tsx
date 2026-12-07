@@ -7,6 +7,7 @@ import {
 	ChevronsDown,
 	ChevronsUp,
 	ChevronUp,
+	Cloudy,
 	Copy,
 	ImagePlus,
 	Italic,
@@ -22,6 +23,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { useScopedT } from "@/contexts/I18nContext";
 import { isBoxObject } from "../model/geometry";
 import type {
+	ArrowHead,
 	BlurMode,
 	DrawObject,
 	FontStyle,
@@ -261,16 +263,33 @@ function FontControls({
 	);
 }
 
+/**
+ * The look a stroked shape shares: its colour and stroke, the paint behind it,
+ * a drop shadow, the roundness of a drawn box's corners, and which ends of an
+ * arrow grow a head. Whatever the object lacks, the bar does not show.
+ */
 function StrokeControls({
 	color,
 	strokeWidth,
+	fill,
+	shadow,
+	cornerRadius,
+	arrowhead,
 	onChange,
+	testIdPrefix,
 }: {
 	color: string;
 	strokeWidth: number;
-	onChange: (patch: { color?: string; strokeWidth?: number }) => void;
+	fill?: string | null;
+	shadow?: boolean;
+	/** A drawn box may round its corners; a stroke or an arrow has none. */
+	cornerRadius?: number;
+	arrowhead?: ArrowHead;
+	onChange: (patch: ObjectPatch) => void;
+	testIdPrefix: string;
 }) {
 	const t = useScopedT("imageEditor");
+	const filled = (fill ?? null) !== null;
 
 	return (
 		<span className={styles.controlGroup}>
@@ -278,15 +297,81 @@ function StrokeControls({
 				label={t("optionBar.color")}
 				value={color}
 				onCommit={(color) => onChange({ color })}
-				testId="editor-option-color"
+				testId={`${testIdPrefix}-color`}
 			/>
 			<NumberField
 				label={t("optionBar.strokeWidth")}
 				value={strokeWidth}
 				min={1}
 				onCommit={(strokeWidth) => onChange({ strokeWidth })}
-				testId="editor-option-stroke-width"
+				testId={`${testIdPrefix}-stroke-width`}
 			/>
+			{fill !== undefined && (
+				<span className={styles.controlGroup} role="group" aria-label={t("optionBar.fill")}>
+					<Tooltip content={t("optionBar.fill")}>
+						<Toggle
+							variant="outline"
+							className={ICON_TOGGLE}
+							aria-label={t("optionBar.fill")}
+							data-testid={`${testIdPrefix}-fill`}
+							pressed={filled}
+							onPressedChange={(pressed) => onChange({ fill: pressed ? "#ffffff" : null })}
+						>
+							<PaintBucket />
+						</Toggle>
+					</Tooltip>
+					{filled && (
+						<input
+							aria-label={t("optionBar.fill")}
+							className={SWATCH}
+							type="color"
+							value={fill ?? "#ffffff"}
+							onChange={(event) => onChange({ fill: event.target.value })}
+						/>
+					)}
+				</span>
+			)}
+			{shadow !== undefined && (
+				<Tooltip content={t("optionBar.shadow")}>
+					<Toggle
+						variant="outline"
+						className={ICON_TOGGLE}
+						aria-label={t("optionBar.shadow")}
+						data-testid={`${testIdPrefix}-shadow`}
+						pressed={shadow}
+						onPressedChange={(pressed) => onChange({ shadow: pressed })}
+					>
+						<Cloudy />
+					</Toggle>
+				</Tooltip>
+			)}
+			{cornerRadius !== undefined && (
+				<NumberField
+					label={t("optionBar.cornerRadius")}
+					value={cornerRadius}
+					min={0}
+					onCommit={(cornerRadius) => onChange({ cornerRadius })}
+					testId={`${testIdPrefix}-corner-radius`}
+				/>
+			)}
+			{arrowhead !== undefined && (
+				<span className={styles.controlGroup} role="group" aria-label={t("optionBar.arrowhead")}>
+					{(["tip", "both"] as const).map((value) => (
+						<Toggle
+							key={value}
+							variant="outline"
+							size="sm"
+							className="h-7"
+							aria-label={t(`optionBar.arrow${value === "tip" ? "Tip" : "Both"}`)}
+							data-testid={`${testIdPrefix}-arrowhead-${value}`}
+							pressed={arrowhead === value}
+							onPressedChange={(pressed) => pressed && onChange({ arrowhead: value })}
+						>
+							{t(`optionBar.arrow${value === "tip" ? "Tip" : "Both"}`)}
+						</Toggle>
+					))}
+				</span>
+			)}
 		</span>
 	);
 }
@@ -374,10 +459,37 @@ function ToolOptions({ tool, settings }: { tool: DrawObject["kind"]; settings: T
 
 	switch (tool) {
 		case "pen":
+			return (
+				<StrokeControls
+					color={settings.color}
+					strokeWidth={settings.strokeWidth}
+					shadow={settings.shadow}
+					onChange={set}
+					testIdPrefix="editor-option"
+				/>
+			);
 		case "rectangle":
+			return (
+				<StrokeControls
+					color={settings.color}
+					strokeWidth={settings.strokeWidth}
+					fill={settings.fill}
+					shadow={settings.shadow}
+					cornerRadius={settings.cornerRadius}
+					onChange={set}
+					testIdPrefix="editor-option"
+				/>
+			);
 		case "arrow":
 			return (
-				<StrokeControls color={settings.color} strokeWidth={settings.strokeWidth} onChange={set} />
+				<StrokeControls
+					color={settings.color}
+					strokeWidth={settings.strokeWidth}
+					shadow={settings.shadow}
+					arrowhead={settings.arrowhead}
+					onChange={set}
+					testIdPrefix="editor-option"
+				/>
 			);
 		case "text":
 			return (
@@ -490,7 +602,12 @@ function ObjectOptions({
 			<StrokeControls
 				color={object.color}
 				strokeWidth={object.strokeWidth}
+				fill={object.kind === "rectangle" ? (object.fill ?? null) : undefined}
+				shadow={object.shadow ?? false}
+				cornerRadius={object.kind === "rectangle" ? (object.cornerRadius ?? 0) : undefined}
+				arrowhead={object.kind === "arrow" ? (object.arrowhead ?? "tip") : undefined}
 				onChange={(patch) => apply(patch)}
+				testIdPrefix="editor-object"
 			/>
 		);
 	} else if (object.kind === "blur") {

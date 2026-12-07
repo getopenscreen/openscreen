@@ -54,8 +54,19 @@ describe("tool settings", () => {
 			strength: 20,
 		};
 
-		expect(settingsOf(arrow)).toEqual({ color: "#2563eb", strokeWidth: 9 });
-		expect(settingsOf(box)).toEqual({ color: "#ef4444", strokeWidth: 2 });
+		expect(settingsOf(arrow)).toEqual({
+			color: "#2563eb",
+			strokeWidth: 9,
+			shadow: false,
+			arrowhead: "tip",
+		});
+		expect(settingsOf(box)).toEqual({
+			color: "#ef4444",
+			strokeWidth: 2,
+			fill: null,
+			shadow: false,
+			cornerRadius: 0,
+		});
 		expect(settingsOf(blur)).toEqual({ blurMode: "blur", blurStrength: 20 });
 	});
 
@@ -71,6 +82,58 @@ describe("tool settings", () => {
 			textAlign: "center",
 			textBackground: "#ffff00",
 		});
+	});
+
+	it("carries a filled shape's paint, shadow and corner roundness, and an arrow's heads", () => {
+		const filled = settingsOf({
+			id: "r",
+			kind: "rectangle",
+			x: 0,
+			y: 0,
+			rotation: 0,
+			color: "#ef4444",
+			strokeWidth: 4,
+			fill: "#22d3ee",
+			shadow: true,
+			cornerRadius: 12,
+			width: 40,
+			height: 20,
+		});
+		expect(filled).toEqual({
+			color: "#ef4444",
+			strokeWidth: 4,
+			fill: "#22d3ee",
+			shadow: true,
+			cornerRadius: 12,
+		});
+
+		const arrow = settingsOf({
+			id: "a",
+			kind: "arrow",
+			x: 0,
+			y: 0,
+			rotation: 0,
+			color: "#ef4444",
+			strokeWidth: 4,
+			shadow: true,
+			arrowhead: "both",
+			points: [0, 0, 10, 10],
+		});
+		expect(arrow).toMatchObject({ arrowhead: "both", shadow: true });
+
+		// An outline-only object carries no paint to fill with.
+		expect(
+			settingsOf({
+				id: "p",
+				kind: "pen",
+				x: 0,
+				y: 0,
+				rotation: 0,
+				color: "#000000",
+				strokeWidth: 2,
+				points: [0, 0],
+			}),
+		).not.toHaveProperty("fill");
 	});
 
 	it("has nothing to carry over from a redaction or an inserted picture", () => {

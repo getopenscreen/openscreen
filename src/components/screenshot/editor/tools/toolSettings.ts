@@ -1,4 +1,4 @@
-import type { BlurMode, DrawObject } from "../model/types";
+import type { ArrowHead, BlurMode, DrawObject } from "../model/types";
 
 /**
  * The values the option bar shows for the tool in hand. They are the user's
@@ -19,6 +19,14 @@ export interface ToolSettings {
 	textBackground: string;
 	blurMode: BlurMode;
 	blurStrength: number;
+	/** Colour the next filled shape is painted with, or null for an outline. */
+	fill: string | null;
+	/** Whether the next shape carries a drop shadow. */
+	shadow: boolean;
+	/** How round the next drawn box's corners are. */
+	cornerRadius: number;
+	/** Which ends of the next arrow grow a head. */
+	arrowhead: ArrowHead;
 }
 
 /** Shared so a rendered text and its measured width cannot drift apart. */
@@ -39,6 +47,10 @@ export function defaultSettings(imageWidth: number): ToolSettings {
 		textBackground: "transparent",
 		blurMode: "mosaic",
 		blurStrength: 12,
+		fill: null,
+		shadow: false,
+		cornerRadius: 0,
+		arrowhead: "tip",
 	};
 }
 
@@ -50,9 +62,26 @@ export function defaultSettings(imageWidth: number): ToolSettings {
 export function settingsOf(object: DrawObject): Partial<ToolSettings> | null {
 	switch (object.kind) {
 		case "pen":
+			return {
+				color: object.color,
+				strokeWidth: object.strokeWidth,
+				shadow: object.shadow ?? false,
+			};
 		case "arrow":
+			return {
+				color: object.color,
+				strokeWidth: object.strokeWidth,
+				shadow: object.shadow ?? false,
+				arrowhead: object.arrowhead ?? "tip",
+			};
 		case "rectangle":
-			return { color: object.color, strokeWidth: object.strokeWidth };
+			return {
+				color: object.color,
+				strokeWidth: object.strokeWidth,
+				fill: object.fill ?? null,
+				shadow: object.shadow ?? false,
+				cornerRadius: object.cornerRadius ?? 0,
+			};
 		case "text":
 			return {
 				color: object.color,

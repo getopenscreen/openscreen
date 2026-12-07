@@ -1018,3 +1018,56 @@ describe("image editor crop and rotation", () => {
 		expect(session.selectionBounds()).toEqual({ x: 0, y: 0, width: 400, height: 240 });
 	});
 });
+
+describe("shared object properties", () => {
+	it("draws a filled, rounded rectangle with a shadow, and drops the fill from the option bar", async () => {
+		const { session, stage } = await mount();
+		await chooseTool(/^Rectangle$/);
+		await userEvent.click(screen.getByTestId("editor-option-fill"));
+		await userEvent.click(screen.getByTestId("editor-option-shadow"));
+		fire(session, stage, "down", { x: 40, y: 40 });
+		fire(session, stage, "move", { x: 140, y: 120 });
+		fire(session, stage, "up", { x: 140, y: 120 });
+
+		const rect = objects(session)[0];
+		expect(rect).toMatchObject({ kind: "rectangle", fill: "#ffffff", shadow: true });
+
+		// Back to the select tool, then picking it shows the object's own controls;
+		// turning the paint off is one undo step.
+		await chooseTool(/^Select$/);
+		fire(session, stage, "down", { x: 80, y: 80 });
+		fire(session, stage, "up", { x: 80, y: 80 });
+		await vi.waitFor(() => expect(screen.getByTestId("editor-object-fill")).toBeTruthy());
+		await userEvent.click(screen.getByTestId("editor-object-fill"));
+		expect(objects(session)[0]).toMatchObject({ fill: null, shadow: true });
+		session.undo();
+		expect(objects(session)[0]).toMatchObject({ fill: "#ffffff" });
+	});
+
+	it("grows a second head on the arrow's tail when both ends ask for one", async () => {
+		const { session, stage } = await mount();
+		await chooseTool(/^Arrow$/);
+		await userEvent.click(screen.getByTestId("editor-option-arrowhead-both"));
+		fire(session, stage, "down", { x: 200, y: 40 });
+		fire(session, stage, "move", { x: 320, y: 90 });
+		fire(session, stage, "up", { x: 320, y: 90 });
+
+		expect(objects(session)[0]).toMatchObject({ kind: "arrow", arrowhead: "both" });
+		await vi.waitFor(() => {
+			const group = stage.findOne(`#${objects(session)[0].id}`) as Konva.Group | null;
+			expect(group?.find("Arrow")).toHaveLength(2);
+		});
+
+		// Back to one head through the picked object's own controls.
+		await chooseTool(/^Select$/);
+		fire(session, stage, "down", { x: 240, y: 60 });
+		fire(session, stage, "up", { x: 240, y: 60 });
+		await vi.waitFor(() => expect(screen.getByTestId("editor-object-arrowhead-tip")).toBeTruthy());
+		await userEvent.click(screen.getByTestId("editor-object-arrowhead-tip"));
+		expect(objects(session)[0]).toMatchObject({ arrowhead: "tip" });
+		await vi.waitFor(() => {
+			const group = stage.findOne(`#${objects(session)[0].id}`) as Konva.Group | null;
+			expect(group?.find("Arrow")).toHaveLength(1);
+		});
+	});
+});

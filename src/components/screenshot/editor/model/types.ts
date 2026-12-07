@@ -99,6 +99,39 @@ export interface TextObject extends DrawBase {
 	height: number;
 }
 
+/** A translucent box that blurs and tints the pixels underneath it. */
+export interface HighlightBoxObject extends DrawBase {
+	kind: "highlightBox";
+	width: number;
+	height: number;
+}
+
+/** A wide translucent stroke that blurs the pixels under its run. */
+export interface HighlightLineObject extends DrawBase {
+	kind: "highlightLine";
+	points: number[];
+}
+
+/** A numbered badge; the editor hands out the numbers in drawing order. */
+export interface BadgeObject extends DrawBase {
+	kind: "badge";
+	value: number;
+}
+
+/** A rubber stamp: a bordered label in one colour, like APPROVED. */
+export interface StampObject extends DrawBase {
+	kind: "stamp";
+	text: string;
+	width: number;
+	height: number;
+}
+
+/** One emoji, drawn at the text size. */
+export interface EmojiObject extends DrawBase {
+	kind: "emoji";
+	char: string;
+}
+
 /** Text laid along the arc a drag bends: from the first point, through the sag, to the last. */
 export interface ArcTextObject extends DrawBase {
 	kind: "arcText";
@@ -122,6 +155,8 @@ export interface ObjectPatch {
 	color?: string;
 	strokeWidth?: number;
 	fill?: string | null;
+	value?: number;
+	char?: string;
 	shadow?: boolean;
 	cornerRadius?: number;
 	arrowhead?: ArrowHead;
@@ -148,7 +183,9 @@ export type BoxObject =
 	| BlurObject
 	| ImageObject
 	| EllipseObject
-	| BracketObject;
+	| BracketObject
+	| HighlightBoxObject
+	| StampObject;
 
 /** A closed outline drawn through click points, filled behind its stroke. */
 export interface PolygonObject extends DrawBase {
@@ -203,10 +240,15 @@ export type DrawObject =
 	| TextObject
 	| PolygonObject
 	| EllipseObject
-	| BracketObject;
+	| BracketObject
+	| HighlightBoxObject
+	| HighlightLineObject
+	| BadgeObject
+	| StampObject
+	| EmojiObject;
 
 /** What a press on the image does. Every object kind is a tool that draws that object; the eraser takes objects back off. */
-export type EditorTool = "select" | DrawObject["kind"] | "eraser";
+export type EditorTool = "select" | DrawObject["kind"] | "eraser" | "number";
 
 /** Paint-order change of one object relative to the others. */
 export type ObjectOrder = "backward" | "forward" | "back" | "front";

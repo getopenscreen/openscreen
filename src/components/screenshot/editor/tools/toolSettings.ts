@@ -30,6 +30,14 @@ export interface ToolSettings {
 	cornerRadius: number;
 	/** Which ends of the next arrow grow a head. */
 	arrowhead: ArrowHead;
+	/** The tint the next highlighter lays over the blur. */
+	highlightColor: string;
+	/** The number the next badge takes; it grows by one with every badge placed. */
+	stampNext: number;
+	/** The label the next stamp carries. */
+	stampText: string;
+	/** The emoji the emoji tool places. */
+	emoji: string;
 }
 
 /** Shared so a rendered text and its measured width cannot drift apart. */
@@ -55,6 +63,10 @@ export function defaultSettings(imageWidth: number): ToolSettings {
 		shadow: false,
 		cornerRadius: 0,
 		arrowhead: "tip",
+		highlightColor: "#facc15",
+		stampNext: 1,
+		stampText: "DRAFT",
+		emoji: "😀",
 	};
 }
 
@@ -108,6 +120,15 @@ export function settingsOf(object: DrawObject): Partial<ToolSettings> | null {
 				fontWeight: object.fontWeight,
 				fontStyle: object.fontStyle,
 			};
+		case "highlightBox":
+		case "highlightLine":
+			return { color: object.color, strokeWidth: object.strokeWidth };
+		case "stamp":
+			return { color: object.color, strokeWidth: object.strokeWidth, text: object.text };
+		case "emoji":
+			return { emoji: object.char, fontSize: object.strokeWidth };
+		case "badge":
+			return { fontSize: object.strokeWidth };
 		case "blur":
 			return { blurMode: object.mode, blurStrength: object.strength };
 		default:

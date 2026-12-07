@@ -1141,6 +1141,46 @@ describe("shared object properties", () => {
 		expect(objects(session)[0].points).toEqual([0, 0, 140, 0, 280, 0]);
 	});
 
+	it("highlights, hands out numbers in order, stamps and drops an emoji", async () => {
+		const { session, stage } = await mount();
+		const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+		session.setTool("highlightBox");
+		await nextFrame();
+		fire(session, stage, "down", { x: 20, y: 20 });
+		fire(session, stage, "move", { x: 120, y: 80 });
+		fire(session, stage, "up", { x: 120, y: 80 });
+		expect(objects(session)[0]).toMatchObject({ kind: "highlightBox", color: "#facc15" });
+
+		session.setTool("number");
+		await nextFrame();
+		fire(session, stage, "down", { x: 200, y: 40 });
+		fire(session, stage, "up", { x: 200, y: 40 });
+		// A frame passes between real clicks, and the next number rides in with it.
+		await nextFrame();
+		fire(session, stage, "down", { x: 260, y: 40 });
+		fire(session, stage, "up", { x: 260, y: 40 });
+		expect(objects(session).filter((object) => object.kind === "badge")).toMatchObject([
+			{ value: 1 },
+			{ value: 2 },
+		]);
+		expect(session.snapshot.settings.stampNext).toBe(3);
+
+		session.setTool("stamp");
+		await nextFrame();
+		fire(session, stage, "down", { x: 200, y: 100 });
+		fire(session, stage, "move", { x: 300, y: 140 });
+		fire(session, stage, "up", { x: 300, y: 140 });
+		expect(objects(session)[3]).toMatchObject({ kind: "stamp", text: "DRAFT" });
+
+		session.setTool("emoji");
+		await nextFrame();
+		fire(session, stage, "down", { x: 340, y: 180 });
+		fire(session, stage, "up", { x: 340, y: 180 });
+		expect(objects(session)[4]).toMatchObject({ kind: "emoji", char: "😀" });
+		expect(stage).toBeDefined();
+	});
+
 	it("grows a second head on the arrow's tail when both ends ask for one", async () => {
 		const { session, stage } = await mount();
 		await chooseTool(/^Arrow$/);

@@ -423,6 +423,41 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			window.document.getElementById(TEXT_INPUT_ID)?.focus();
 			return;
 		}
+		// A badge takes the next number in line, and hands the following one on.
+		if (tool === "number") {
+			const value = settings.stampNext;
+			session.addObject(
+				{
+					id: crypto.randomUUID(),
+					kind: "badge",
+					x: point.x,
+					y: point.y,
+					rotation: 0,
+					color: settings.color,
+					strokeWidth: Math.max(12, Math.round(settings.fontSize * 0.8)),
+					value,
+				},
+				{ select: false },
+			);
+			session.setSettings({ stampNext: value + 1 });
+			return;
+		}
+		if (tool === "emoji") {
+			session.addObject(
+				{
+					id: crypto.randomUUID(),
+					kind: "emoji",
+					x: point.x,
+					y: point.y,
+					rotation: 0,
+					color: settings.color,
+					strokeWidth: settings.fontSize,
+					char: settings.emoji,
+				},
+				{ select: false },
+			);
+			return;
+		}
 		if (isDragTool(tool)) {
 			const next = startDraft(tool, point, settings, crypto.randomUUID());
 			originRef.current = point;

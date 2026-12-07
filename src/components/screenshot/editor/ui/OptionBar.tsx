@@ -606,6 +606,85 @@ function ToolOptions({
 					testIdPrefix="editor-option"
 				/>
 			);
+		case "highlightBox":
+		case "highlightLine":
+			return (
+				<span className={styles.controlGroup}>
+					<ColorField
+						label={t("optionBar.highlight")}
+						value={settings.highlightColor}
+						onCommit={(highlightColor) => set({ highlightColor })}
+						testId="editor-option-highlight-color"
+					/>
+					{tool === "highlightLine" && (
+						<NumberField
+							label={t("optionBar.strokeWidth")}
+							value={settings.strokeWidth}
+							min={1}
+							onCommit={(strokeWidth) => set({ strokeWidth })}
+							testId="editor-option-stroke-width"
+						/>
+					)}
+				</span>
+			);
+		case "number":
+			return (
+				<span className={styles.controlGroup}>
+					<ColorField
+						label={t("optionBar.color")}
+						value={settings.color}
+						onCommit={(color) => set({ color })}
+						testId="editor-option-color"
+					/>
+					<NumberField
+						label={t("optionBar.nextNumber")}
+						value={settings.stampNext}
+						min={1}
+						onCommit={(stampNext) => set({ stampNext })}
+						testId="editor-option-next-number"
+					/>
+				</span>
+			);
+		case "stamp":
+			return (
+				<span className={styles.controlGroup}>
+					<ColorField
+						label={t("optionBar.color")}
+						value={settings.color}
+						onCommit={(color) => set({ color })}
+						testId="editor-option-color"
+					/>
+					<textarea
+						data-testid="editor-option-stamp-text"
+						className={TEXT_INPUT}
+						rows={1}
+						aria-label={t("optionBar.stampText")}
+						value={settings.stampText}
+						onChange={(event) => set({ stampText: event.target.value })}
+					/>
+				</span>
+			);
+		case "emoji":
+			return (
+				<span className={styles.controlGroup}>
+					<textarea
+						data-testid="editor-option-emoji"
+						className={TEXT_INPUT}
+						rows={1}
+						maxLength={8}
+						aria-label={t("optionBar.emoji")}
+						value={settings.emoji}
+						onChange={(event) => set({ emoji: event.target.value })}
+					/>
+					<NumberField
+						label={t("optionBar.fontSize")}
+						value={settings.fontSize}
+						min={8}
+						onCommit={(fontSize) => set({ fontSize })}
+						testId="editor-option-font-size"
+					/>
+				</span>
+			);
 		case "elbow":
 			return (
 				<StrokeControls
@@ -781,6 +860,64 @@ function ObjectOptions({
 				arrowhead={object.arrowhead ?? "none"}
 				onChange={(patch) => apply(patch)}
 				testIdPrefix="editor-object"
+			/>
+		);
+	} else if (object.kind === "highlightBox" || object.kind === "highlightLine") {
+		look = (
+			<ColorField
+				label={t("optionBar.highlight")}
+				value={object.color}
+				onCommit={(color) => apply({ color })}
+				testId="editor-object-highlight-color"
+			/>
+		);
+	} else if (object.kind === "badge") {
+		look = (
+			<>
+				<ColorField
+					label={t("optionBar.color")}
+					value={object.color}
+					onCommit={(color) => apply({ color })}
+					testId="editor-object-color"
+				/>
+				<NumberField
+					label={t("optionBar.number")}
+					value={object.value}
+					min={1}
+					onCommit={(value) => apply({ value })}
+					testId="editor-object-number"
+				/>
+			</>
+		);
+	} else if (object.kind === "stamp") {
+		look = (
+			<>
+				<ColorField
+					label={t("optionBar.color")}
+					value={object.color}
+					onCommit={(color) => apply({ color })}
+					testId="editor-object-color"
+				/>
+				<textarea
+					data-testid="editor-object-stamp-text"
+					className={TEXT_INPUT}
+					rows={1}
+					aria-label={t("optionBar.stampText")}
+					value={object.text}
+					onChange={(event) => apply({ text: event.target.value }, `stamp:${object.id}`)}
+				/>
+			</>
+		);
+	} else if (object.kind === "emoji") {
+		look = (
+			<textarea
+				data-testid="editor-object-emoji"
+				className={TEXT_INPUT}
+				rows={1}
+				maxLength={8}
+				aria-label={t("optionBar.emoji")}
+				value={object.char}
+				onChange={(event) => apply({ char: event.target.value }, `emoji:${object.id}`)}
 			/>
 		);
 	} else if (object.kind === "blur") {

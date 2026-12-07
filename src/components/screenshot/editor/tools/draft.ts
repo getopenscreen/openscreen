@@ -16,6 +16,9 @@ export const DRAG_TOOLS = [
 	"bracket",
 	"arcText",
 	"curve",
+	"highlightBox",
+	"highlightLine",
+	"stamp",
 ] as const;
 
 export type DragTool = (typeof DRAG_TOOLS)[number];
@@ -67,6 +70,31 @@ export function startDraft(
 				fill: null,
 				points: [0, 0, 0, 0, 0, 0],
 				arrowhead: settings.arrowhead === "none" ? undefined : settings.arrowhead,
+			};
+		case "highlightBox":
+			return {
+				kind: "highlightBox",
+				...common,
+				color: settings.highlightColor,
+				width: 0,
+				height: 0,
+			};
+		case "highlightLine":
+			return {
+				kind: "highlightLine",
+				...common,
+				color: settings.highlightColor,
+				fill: null,
+				points: [0, 0],
+			};
+		case "stamp":
+			return {
+				kind: "stamp",
+				...common,
+				fill: null,
+				text: settings.stampText,
+				width: 0,
+				height: 0,
 			};
 		case "arcText":
 			return {
@@ -126,6 +154,9 @@ export function resizeDraft(draft: DrawObject, from: Point, to: Point): DrawObje
 	if (draft.kind === "arcText") return { ...draft, points: [0, 0, dx, dy] };
 	// The control point rides the chord's middle until a handle bends it away.
 	if (draft.kind === "curve") return { ...draft, points: [0, 0, dx / 2, dy / 2, dx, dy] };
+	// The highlighter's run collects its points like a pen does.
+	if (draft.kind === "highlightLine") return { ...draft, points: [...draft.points, dx, dy] };
+	if (!("width" in draft)) return draft;
 	return {
 		...draft,
 		x: Math.min(from.x, to.x),
@@ -182,7 +213,15 @@ export function draftIsVisible(draft: DrawObject): boolean {
 			points.length >= 6 && Math.hypot(points[4] - points[0], points[5] - points[1]) >= MIN_SIZE
 		);
 	}
-	return draft.width >= MIN_SIZE && draft.height >= MIN_SIZE;
+	if (draft.kind === "highlightLine") {
+		const { points } = draft;
+		if (points.length < 4) return false;
+		return (
+			Math.hypot(points[points.length - 2] - points[0], points[points.length - 1] - points[1]) >=
+			MIN_SIZE
+		);
+	}
+	return "width" in draft && draft.width >= MIN_SIZE && draft.height >= MIN_SIZE;
 }
 
 /** A text object placed on the image. Its box fits the text until the user stretches it. */

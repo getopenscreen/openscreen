@@ -63,7 +63,7 @@ export function moveCurvePoint(
 export function objectBoundsOf(object: DrawObject): CropRect {
 	if (isBoxObject(object))
 		return { x: object.x, y: object.y, width: object.width, height: object.height };
-	if (isPathObject(object) || object.kind === "polygon") {
+	if (isPathObject(object) || object.kind === "polygon" || object.kind === "highlightLine") {
 		const points = object.points;
 		let left = Number.POSITIVE_INFINITY;
 		let top = Number.POSITIVE_INFINITY;
@@ -76,6 +76,10 @@ export function objectBoundsOf(object: DrawObject): CropRect {
 			bottom = Math.max(bottom, points[index + 1]);
 		}
 		return { x: object.x + left, y: object.y + top, width: right - left, height: bottom - top };
+	}
+	if (object.kind === "badge" || object.kind === "emoji") {
+		const side = object.strokeWidth * 4;
+		return { x: object.x - side / 2, y: object.y - side / 2, width: side, height: side };
 	}
 	// A text's box may be smaller than the text it holds.
 	const width = Math.max(object.width, object.fontSize * 5);
@@ -219,6 +223,10 @@ function localSpan(object: DrawObject, textSpan: number): Point {
 		return { x: Math.max(textSpan, object.fontSize, MIN_HANDLE_SPAN), y: 0 };
 	}
 	if (isBoxObject(object)) return { x: object.width, y: object.height };
+	// A badge or an emoji has no far end to reach for.
+	if (object.kind === "badge" || object.kind === "emoji") {
+		return { x: MIN_HANDLE_SPAN, y: 0 };
+	}
 	const points = object.points;
 	if (points.length < 4) return { x: MIN_HANDLE_SPAN, y: 0 };
 	return {
@@ -277,7 +285,10 @@ export function resizeObject<T extends DrawObject>(
 	if (isBoxObject(object)) {
 		return { ...object, ...placed, width: object.width * scale, height: object.height * scale };
 	}
-	return { ...object, ...placed, points: object.points.map((value) => value * scale) };
+	if (object.kind === "badge" || object.kind === "emoji") {
+		return { ...object, ...placed };
+	}
+	return { ...object, ...placed, points: object.points.map((value: number) => value * scale) };
 }
 
 /**
@@ -352,8 +363,14 @@ export function transformObject<T extends DrawObject>(
 			return null;
 		next = { ...object, x, y, rotation, width, height };
 		geometryChanged = width !== object.width || height !== object.height;
+	} else if (object.kind === "badge" || object.kind === "emoji") {
+		next = { ...object, x, y, rotation };
+		geometryChanged =
+			next.x !== object.x || next.y !== object.y || next.rotation !== object.rotation;
 	} else {
-		const points = object.points.map((value, index) => value * (index % 2 === 0 ? scaleX : scaleY));
+		const points = object.points.map(
+			(value: number, index: number) => value * (index % 2 === 0 ? scaleX : scaleY),
+		);
 		if (points.some((value) => !Number.isFinite(value))) return null;
 		const xs = points.filter((_value, index) => index % 2 === 0);
 		const ys = points.filter((_value, index) => index % 2 === 1);

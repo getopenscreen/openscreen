@@ -3,6 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import {
 	Arrow,
 	Image as CanvasImage,
+	Circle,
 	Group,
 	Ellipse as KonvaEllipse,
 	Line,
@@ -265,6 +266,49 @@ function BlurShape({
 	);
 }
 
+/**
+ * A highlighter: the pixels under the shape blurred, then tinted with the
+ * highlighter's colour. `crop` bounds the blur; `tint` is the translucent
+ * shape the pen lays over it.
+ */
+function HighlightShape({
+	baseBitmap,
+	crop,
+	tint,
+}: {
+	baseBitmap: ImageBitmap | undefined;
+	crop: { x: number; y: number; width: number; height: number };
+	tint: React.ReactNode;
+}) {
+	const imageRef = useRef<Konva.Image>(null);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the cache must also rebuild when the covered pixels or the filter change, which the body reads only through it
+	useEffect(() => {
+		const image = imageRef.current;
+		if (!image || !baseBitmap) return;
+		image.clearCache();
+		image.cache({ pixelRatio: 1 });
+		image.getLayer()?.batchDraw();
+	}, [baseBitmap, crop.x, crop.y, crop.width, crop.height]);
+	if (!baseBitmap) return tint;
+	return (
+		<>
+			<CanvasImage
+				ref={imageRef}
+				image={baseBitmap}
+				width={crop.width}
+				height={crop.height}
+				crop={crop}
+				filters={[Konva.Filters.Blur]}
+				blurRadius={6}
+			/>
+			{tint}
+		</>
+	);
+}
+
+/** The tint the highlighter lays: the colour at less than half strength. */
+const HIGHLIGHT_TINT = { fillOpacity: 0.4 } as const;
+
 /** An inserted picture, decoded from its data URL. */
 function InsertedImage({ object }: { object: ImageObject }) {
 	const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
@@ -373,6 +417,103 @@ export function ObjectShape({
 		shape = <ArcTextShape object={object} />;
 	} else if (object.kind === "curve") {
 		shape = <CurveShape object={object} />;
+	} else if (object.kind === "highlightBox") {
+		shape = (
+			<HighlightShape
+				baseBitmap={baseBitmap}
+				crop={{
+					x: Math.max(0, object.x),
+					y: Math.max(0, object.y),
+					width: Math.max(1, object.width),
+					height: Math.max(1, object.height),
+				}}
+				tint={
+					<Rect
+						width={object.width}
+						height={object.height}
+						fill={object.color}
+						{...HIGHLIGHT_TINT}
+					/>
+				}
+			/>
+		);
+	} else if (object.kind === "highlightLine") {
+		// The blur runs under the stroke's whole bounding box; the tint only on the stroke.
+		const left = Math.min(...object.points.filter((_, index) => index % 2 === 0));
+		const right = Math.max(...object.points.filter((_, index) => index % 2 === 0));
+		const top = Math.min(...object.points.filter((_, index) => index % 2 === 1));
+		const bottom = Math.max(...object.points.filter((_, index) => index % 2 === 1));
+		shape = (
+			<HighlightShape
+				baseBitmap={baseBitmap}
+				crop={{
+					x: Math.max(0, object.x + left - strokeWidth * 2),
+					y: Math.max(0, object.y + top - strokeWidth * 2),
+					width: right - left + strokeWidth * 4,
+					height: bottom - top + strokeWidth * 4,
+				}}
+				tint={
+					<Line
+						points={object.points}
+						stroke={object.color}
+						strokeWidth={strokeWidth * 3}
+						lineCap="round"
+						lineJoin="round"
+						opacity={0.4}
+					/>
+				}
+			/>
+		);
+	} else if (object.kind === "badge") {
+		shape = (
+			<>
+				<Circle radius={strokeWidth * 2} fill={object.color} />
+				<Text
+					text={String(object.value)}
+					fontSize={strokeWidth * 2}
+					fontStyle="bold"
+					fontFamily={DEFAULT_FONT_FAMILY}
+					fill="#ffffff"
+					align="center"
+					width={strokeWidth * 4}
+					height={strokeWidth * 4}
+					x={-strokeWidth * 2}
+					y={-strokeWidth}
+				/>
+			</>
+		);
+	} else if (object.kind === "stamp") {
+		shape = (
+			<>
+				<Rect
+					width={object.width}
+					height={object.height}
+					stroke={color}
+					strokeWidth={Math.max(2, strokeWidth)}
+					cornerRadius={6}
+				/>
+				<Text
+					text={object.text}
+					fontSize={Math.max(12, object.height * 0.5)}
+					fontStyle="bold"
+					fontFamily={DEFAULT_FONT_FAMILY}
+					fill={color}
+					align="center"
+					width={object.width}
+					height={object.height}
+					verticalAlign="middle"
+				/>
+			</>
+		);
+	} else if (object.kind === "emoji") {
+		shape = (
+			<Text
+				text={object.char}
+				fontSize={strokeWidth}
+				fontFamily={DEFAULT_FONT_FAMILY}
+				y={-strokeWidth / 2}
+			/>
+		);
 	} else if (object.kind === "image") {
 		shape = <InsertedImage object={object} />;
 	} else if (object.kind === "blur") {

@@ -22,6 +22,7 @@ export const I18N_NAMESPACES = [
 	"common",
 	"dialogs",
 	"editor",
+	"imageEditor",
 	"launch",
 	"screenshot",
 	"settings",

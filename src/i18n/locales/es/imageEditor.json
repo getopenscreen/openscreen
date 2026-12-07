@@ -1,0 +1,93 @@
+{
+	"name": "Image editor",
+	"menu": {
+		"bar": "Editor menus",
+		"file": "File",
+		"edit": "Edit"
+	},
+	"file": {
+		"save": "Save image"
+	},
+	"edit": {
+		"undo": "Undo",
+		"redo": "Redo",
+		"duplicate": "Duplicate",
+		"delete": "Delete",
+		"rotate": "Rotate 90° clockwise"
+	},
+	"toolbar": {
+		"label": "Image editor toolbar",
+		"save": "Save",
+		"zoomIn": "Zoom in",
+		"zoomOut": "Zoom out",
+		"zoomLevel": "Zoom level",
+		"draw": "Draw"
+	},
+	"zoom": {
+		"fit": "Fit window",
+		"actual": "Actual size",
+		"percent": "{{percent}}%"
+	},
+	"optionBar": {
+		"label": "Tool options",
+		"text": "Text",
+		"color": "Colour",
+		"strokeWidth": "Stroke",
+		"fontSize": "Size",
+		"style": "Font style",
+		"bold": "Bold",
+		"italic": "Italic",
+		"underline": "Underline",
+		"align": "Alignment",
+		"alignLeft": "Align left",
+		"alignCenter": "Centre",
+		"alignRight": "Align right",
+		"background": "Background",
+		"backgroundColor": "Background colour",
+		"blurMode": "Blur or mosaic",
+		"blur": "Blur",
+		"mosaic": "Mosaic",
+		"strength": "Strength",
+		"chooseImage": "Insert image…",
+		"x": "X",
+		"y": "Y",
+		"rotation": "Angle",
+		"width": "Width",
+		"height": "Height",
+		"actions": "Object actions",
+		"duplicate": "Duplicate",
+		"delete": "Delete",
+		"toBack": "Send to back",
+		"backward": "Send backward",
+		"forward": "Bring forward",
+		"toFront": "Bring to front"
+	},
+	"tool": {
+		"select": "Select",
+		"pen": "Pencil",
+		"rectangle": "Rectangle",
+		"arrow": "Arrow",
+		"text": "Text",
+		"image": "Image",
+		"blur": "Blur / mosaic",
+		"redact": "Redact"
+	},
+	"hint": {
+		"select": "Drag on the image to choose an area, or click a shape to pick it.",
+		"pen": "Drag on the image to draw.",
+		"rectangle": "Drag on the image to draw a rectangle.",
+		"arrow": "Drag from the tail to the tip of the arrow.",
+		"text": "Type the text, then click the image to place it.",
+		"image": "Choose a picture, then drag it where it belongs.",
+		"blur": "Drag over the area to blur or pixelate.",
+		"redact": "Drag over the area to cover."
+	},
+	"error": {
+		"image": "The picture could not be opened."
+	},
+	"status": {
+		"saved": "Saved",
+		"unsaved": "Unsaved",
+		"size": "{{width}} × {{height}} px"
+	}
+}

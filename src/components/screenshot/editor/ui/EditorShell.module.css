@@ -1,0 +1,100 @@
+.shell {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100dvh;
+	min-height: 0;
+	color: var(--fg);
+	background: var(--bg);
+	font-size: var(--fs-app);
+}
+
+.bar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--border-soft);
+}
+
+.stage {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.divider {
+	width: 1px;
+	height: 20px;
+	margin: 0 6px;
+	background: var(--border);
+}
+
+.hint {
+	flex: none;
+	margin: 0 0 0 auto;
+	color: var(--muted);
+	font-size: var(--fs-app-sm);
+}
+
+/* The tool options stay on one line and scroll sideways rather than wrap. */
+.optionBar {
+	flex-wrap: nowrap;
+	overflow-x: auto;
+	white-space: nowrap;
+}
+
+/* Controls that belong together, set off from the next group by a rule. */
+.controlGroup {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 6px;
+	padding-right: 10px;
+	margin-right: 4px;
+	border-right: 1px solid var(--border-soft);
+}
+
+.field {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 6px;
+	color: var(--muted);
+	font-size: var(--fs-app-sm);
+}
+
+.fieldLabel {
+	white-space: nowrap;
+}
+
+.statusBar {
+	display: flex;
+	flex: none;
+	gap: 16px;
+	align-items: center;
+	min-height: 32px;
+	padding: 6px 12px;
+	border-top: 1px solid var(--border-soft);
+	color: var(--muted);
+	font-size: var(--fs-app-sm);
+	font-variant-numeric: tabular-nums;
+}
+
+.statusBar > span:nth-child(2) {
+	flex: 1;
+	overflow: hidden;
+	text-align: center;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.unsaved {
+	color: var(--warn);
+}
+
+.error {
+	color: var(--danger);
+}

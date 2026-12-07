@@ -171,6 +171,8 @@
 		"@types/react": "^18.3.28",
 		"@types/react-dom": "^18.3.7",
 		"@vitejs/plugin-react": "^5.2.0",
+		"@vitest/browser": "^4.1.10",
+		"@vitest/browser-playwright": "^4.1.10",
 		"autoprefixer": "^10.5.0",
 		"electron": "41.2.1",
 		"electron-builder": "^26.16.1",

@@ -1,0 +1,218 @@
+import Konva from "konva";
+import { useEffect, useRef, useState } from "react";
+import { Arrow, Image as CanvasImage, Group, Line, Rect, Text } from "react-konva";
+import type { BlurObject, DrawObject, ImageObject, TextObject } from "../model/types";
+import { DEFAULT_FONT_FAMILY } from "../tools/toolSettings";
+
+/** Konva node name shared by every draw object, whatever its kind. */
+export const OBJECT_NAME = "draw-object";
+
+export interface ObjectShapeProps {
+	object: DrawObject;
+	/** The image as drawn underneath, which a blur or a mosaic reads from. */
+	baseBitmap: ImageBitmap | undefined;
+	/** Whether the object takes the pointer. Only the select tool picks and drags. */
+	interactive: boolean;
+	onSelect: (id: string) => void;
+	onPlace: (id: string, x: number, y: number, rotation: number) => void;
+	/** The object followed the pointer; the stage snaps it into place here. */
+	onDragMove?: (event: Konva.KonvaEventObject<DragEvent>) => void;
+	onDragEnd?: () => void;
+	onEdit?: (id: string) => void;
+}
+
+/** The box a text needs: its own box, or the text's length and its lines, whichever is larger. */
+function textBoxOf(object: TextObject) {
+	const lines = object.text.split("\n");
+	return {
+		width: Math.max(
+			object.width,
+			...lines.map((line) => line.length * object.fontSize * 0.62 + 12),
+			object.fontSize,
+		),
+		height: Math.max(object.height, lines.length * object.fontSize * 1.2 + 8),
+	};
+}
+
+/** A blur filters a copy of the pixels that lie under it, so the result is the image, blurred, and nothing else. */
+function BlurShape({
+	object,
+	baseBitmap,
+}: {
+	object: BlurObject;
+	baseBitmap: ImageBitmap | undefined;
+}) {
+	const imageRef = useRef<Konva.Image>(null);
+	const mosaic = object.mode === "mosaic";
+	const strength = Math.max(2, object.strength);
+	// The copy is cut out of the image by the object's place on it.
+	const crop = {
+		x: Math.max(0, object.x),
+		y: Math.max(0, object.y),
+		width: Math.max(1, object.width),
+		height: Math.max(1, object.height),
+	};
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the cache must also rebuild when the covered pixels or the filter change, which the body reads only through it
+	useEffect(() => {
+		const image = imageRef.current;
+		if (!image || !baseBitmap) return;
+		// Konva draws a filter only from a cache, and a cache holds the pixels the
+		// object covered when it was built, so any change to what should show rebuilds it.
+		image.clearCache();
+		image.cache({ pixelRatio: 1 });
+		image.getLayer()?.batchDraw();
+	}, [baseBitmap, object.x, object.y, crop.width, crop.height, mosaic, strength]);
+
+	return (
+		<CanvasImage
+			ref={imageRef}
+			image={baseBitmap}
+			width={crop.width}
+			height={crop.height}
+			crop={crop}
+			filters={[mosaic ? Konva.Filters.Pixelate : Konva.Filters.Blur]}
+			blurRadius={strength}
+			pixelSize={strength}
+		/>
+	);
+}
+
+/** An inserted picture, decoded from its data URL. */
+function InsertedImage({ object }: { object: ImageObject }) {
+	const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
+	useEffect(() => {
+		let cancelled = false;
+		let decoded: ImageBitmap | undefined;
+		setBitmap(null);
+		fetch(object.imageDataUrl)
+			.then((response) => response.blob())
+			.then((blob) => createImageBitmap(blob))
+			.then((created) => {
+				if (cancelled) created.close();
+				else {
+					decoded = created;
+					setBitmap(created);
+				}
+			})
+			.catch(() => {
+				// A picture that no longer decodes draws nothing. Its place on the image remains.
+			});
+		return () => {
+			cancelled = true;
+			decoded?.close();
+		};
+	}, [object.imageDataUrl]);
+
+	return <CanvasImage image={bitmap ?? undefined} width={object.width} height={object.height} />;
+}
+
+/**
+ * One draw object on the image. Its node sits at the object's origin and turns
+ * by its rotation, so what Konva reports after a drag is what the document
+ * stores.
+ */
+export function ObjectShape({
+	object,
+	baseBitmap,
+	interactive,
+	onSelect,
+	onPlace,
+	onDragMove,
+	onDragEnd,
+	onEdit,
+}: ObjectShapeProps) {
+	const { id, color, strokeWidth } = object;
+	const edit = () => {
+		if (object.kind === "text") onEdit?.(id);
+	};
+
+	let shape;
+	if (object.kind === "text") {
+		const box = textBoxOf(object);
+		shape = (
+			<>
+				<Rect
+					width={box.width}
+					height={box.height}
+					fill={object.backgroundColor}
+					cornerRadius={4}
+				/>
+				<Text
+					name="draw-text"
+					text={object.text}
+					fontSize={object.fontSize}
+					fontFamily={object.fontFamily || DEFAULT_FONT_FAMILY}
+					fontStyle={`${object.fontWeight} ${object.fontStyle}`}
+					textDecoration={object.textDecoration}
+					align={object.textAlign}
+					width={box.width}
+					height={box.height}
+					padding={object.backgroundColor === "transparent" ? 0 : 4}
+					fill={color}
+					lineHeight={1.2}
+				/>
+			</>
+		);
+	} else if (object.kind === "image") {
+		shape = <InsertedImage object={object} />;
+	} else if (object.kind === "blur") {
+		shape = <BlurShape object={object} baseBitmap={baseBitmap} />;
+	} else if (object.kind === "redact") {
+		shape = <Rect width={object.width} height={object.height} fill="#000000" />;
+	} else if (object.kind === "rectangle") {
+		shape = (
+			<Rect
+				width={object.width}
+				height={object.height}
+				stroke={color}
+				strokeWidth={strokeWidth}
+				hitStrokeWidth={Math.max(16, strokeWidth)}
+			/>
+		);
+	} else {
+		const line = {
+			points: object.points,
+			stroke: color,
+			strokeWidth,
+			lineCap: "round" as const,
+			lineJoin: "round" as const,
+			hitStrokeWidth: Math.max(16, strokeWidth),
+		};
+		shape =
+			object.kind === "arrow" ? (
+				<Arrow
+					{...line}
+					fill={color}
+					pointerLength={strokeWidth * 4}
+					pointerWidth={strokeWidth * 4}
+				/>
+			) : (
+				<Line {...line} />
+			);
+	}
+
+	return (
+		<Group
+			id={id}
+			name={OBJECT_NAME}
+			x={object.x}
+			y={object.y}
+			rotation={object.rotation}
+			listening={interactive}
+			draggable={interactive}
+			onClick={() => onSelect(id)}
+			onTap={() => onSelect(id)}
+			onDragStart={() => onSelect(id)}
+			onDragMove={onDragMove}
+			onDragEnd={(event) => {
+				onDragMove?.(event);
+				onPlace(id, event.target.x(), event.target.y(), object.rotation);
+				onDragEnd?.();
+			}}
+			onDblClick={edit}
+			onDblTap={edit}
+		>
+			{shape}
+		</Group>
+	);
+}

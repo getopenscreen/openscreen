@@ -1,0 +1,93 @@
+{
+	"name": "Trình chỉnh ảnh",
+	"menu": {
+		"bar": "Menu của trình chỉnh ảnh",
+		"file": "Tệp",
+		"edit": "Sửa"
+	},
+	"file": {
+		"save": "Lưu ảnh"
+	},
+	"edit": {
+		"undo": "Hoàn tác",
+		"redo": "Làm lại",
+		"duplicate": "Nhân bản",
+		"delete": "Xóa",
+		"rotate": "Xoay 90° theo chiều kim đồng hồ"
+	},
+	"toolbar": {
+		"label": "Thanh công cụ chỉnh ảnh",
+		"save": "Lưu",
+		"zoomIn": "Phóng to",
+		"zoomOut": "Thu nhỏ",
+		"zoomLevel": "Mức thu phóng",
+		"draw": "Vẽ"
+	},
+	"zoom": {
+		"fit": "Vừa khít cửa sổ",
+		"actual": "Kích thước thật",
+		"percent": "{{percent}}%"
+	},
+	"optionBar": {
+		"label": "Tùy chọn công cụ",
+		"text": "Nội dung",
+		"color": "Màu",
+		"strokeWidth": "Độ rộng nét",
+		"fontSize": "Cỡ chữ",
+		"style": "Kiểu chữ",
+		"bold": "Đậm",
+		"italic": "Nghiêng",
+		"underline": "Gạch chân",
+		"align": "Canh lề",
+		"alignLeft": "Canh trái",
+		"alignCenter": "Canh giữa",
+		"alignRight": "Canh phải",
+		"background": "Nền chữ",
+		"backgroundColor": "Màu nền chữ",
+		"blurMode": "Làm mờ hoặc mosaic",
+		"blur": "Làm mờ",
+		"mosaic": "Mosaic",
+		"strength": "Độ mạnh",
+		"chooseImage": "Chèn ảnh…",
+		"x": "X",
+		"y": "Y",
+		"rotation": "Góc xoay",
+		"width": "Rộng",
+		"height": "Cao",
+		"actions": "Thao tác với đối tượng",
+		"duplicate": "Nhân bản",
+		"delete": "Xóa",
+		"toBack": "Đưa ra sau cùng",
+		"backward": "Đưa ra sau một lớp",
+		"forward": "Đưa ra trước một lớp",
+		"toFront": "Đưa ra trước cùng"
+	},
+	"tool": {
+		"select": "Chọn",
+		"pen": "Bút chì",
+		"rectangle": "Hình chữ nhật",
+		"arrow": "Mũi tên",
+		"text": "Chữ",
+		"image": "Chèn ảnh",
+		"blur": "Làm mờ / Mosaic",
+		"redact": "Che thông tin"
+	},
+	"hint": {
+		"select": "Kéo trên ảnh để chọn một vùng, hoặc nhấp vào một hình để chọn nó.",
+		"pen": "Kéo trên ảnh để vẽ.",
+		"rectangle": "Kéo trên ảnh để vẽ hình chữ nhật.",
+		"arrow": "Kéo từ đuôi đến đầu mũi tên.",
+		"text": "Nhập nội dung rồi nhấp vào ảnh để đặt chữ.",
+		"image": "Chọn một bức ảnh rồi kéo nó đến vị trí cần thiết.",
+		"blur": "Kéo qua vùng cần làm mờ hoặc pixel hóa.",
+		"redact": "Kéo qua vùng cần che."
+	},
+	"error": {
+		"image": "Không mở được bức ảnh."
+	},
+	"status": {
+		"saved": "Đã lưu",
+		"unsaved": "Chưa lưu",
+		"size": "{{width}} × {{height}} px"
+	}
+}

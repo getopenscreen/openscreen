@@ -1,0 +1,661 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { userEvent } from "@vitest/browser/context";
+import Konva from "konva";
+import { createRef } from "react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { I18nProvider } from "@/contexts/I18nContext";
+import { encodeImage } from "../io/codecs";
+import { EditorSession } from "../session/EditorSession";
+import { EditorSessionProvider } from "../session/sessionStore";
+import { EditorShell } from "../ui/EditorShell";
+import { EditorStage, type EditorStageHandle } from "./EditorStage";
+import { OBJECT_NAME } from "./ObjectShape";
+
+afterEach(cleanup);
+
+// Konva captures the pointer when a drag starts. A synthetic pointerId is not a
+// real pointer, so the browser rejects the capture and the drag never begins.
+beforeAll(() => {
+	Element.prototype.setPointerCapture = () => undefined;
+	Element.prototype.releasePointerCapture = () => undefined;
+	Element.prototype.hasPointerCapture = () => true;
+});
+
+function blankImage(width: number, height: number) {
+	const canvas = document.createElement("canvas");
+	canvas.width = width;
+	canvas.height = height;
+	const context = canvas.getContext("2d");
+	if (!context) throw new Error("Canvas is unavailable.");
+	context.fillStyle = "#ffffff";
+	context.fillRect(0, 0, width, height);
+	return canvas.toDataURL("image/png");
+}
+
+interface Point {
+	x: number;
+	y: number;
+}
+
+async function mount(
+	onSave?: (stage: EditorStageHandle) => Promise<boolean>,
+	image = blankImage(400, 240),
+) {
+	const session = await EditorSession.open(image, "test.png");
+	const stageRef = createRef<EditorStageHandle>();
+	render(
+		<I18nProvider>
+			<TooltipProvider>
+				<EditorSessionProvider session={session}>
+					<EditorShell
+						onSave={onSave ? () => onSave(stageRef.current as EditorStageHandle) : undefined}
+					>
+						<EditorStage ref={stageRef} />
+					</EditorShell>
+				</EditorSessionProvider>
+			</TooltipProvider>
+		</I18nProvider>,
+	);
+	// The stage measures its viewport a tick after mounting, and fits the image to it then.
+	const stage = await vi.waitFor(
+		() => {
+			const found = Konva.stages.filter((candidate) =>
+				document.body.contains(candidate.container()),
+			);
+			expect(found.length).toBeGreaterThan(0);
+			expect(session.snapshot.viewport).not.toBeNull();
+			return found[found.length - 1];
+		},
+		{ timeout: 5_000 },
+	);
+	return { session, stage };
+}
+
+/** A point of the image, in the stage's own pixels. */
+function onStage(session: EditorSession, point: Point): Point {
+	const { zoom, panX, panY } = session.snapshot;
+	return { x: (point.x - panX) * zoom, y: (point.y - panY) * zoom };
+}
+
+/**
+ * Konva reads hit targets from pointer events on its content div but runs drags
+ * from mouse events, so a realistic gesture has to emit both, the way a real
+ * pointer does.
+ */
+function fireAt(
+	stage: Konva.Stage,
+	phase: "down" | "move" | "up",
+	at: Point,
+	extra: MouseEventInit = {},
+) {
+	const rect = stage.content.getBoundingClientRect();
+	const shared = {
+		clientX: rect.left + at.x,
+		clientY: rect.top + at.y,
+		bubbles: true,
+		cancelable: true,
+		button: 0,
+		buttons: phase === "up" ? 0 : 1,
+		...extra,
+	};
+	stage.content.dispatchEvent(
+		new PointerEvent(`pointer${phase}`, { ...shared, pointerId: 1, isPrimary: true }),
+	);
+	stage.content.dispatchEvent(new MouseEvent(`mouse${phase}`, shared));
+}
+
+function fire(
+	session: EditorSession,
+	stage: Konva.Stage,
+	phase: "down" | "move" | "up",
+	point: Point,
+	extra: MouseEventInit = {},
+) {
+	fireAt(stage, phase, onStage(session, point), extra);
+}
+
+function click(testId: string) {
+	const element = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+	if (!element) throw new Error(`"${testId}" did not render.`);
+	element.click();
+}
+
+async function chooseTool(name: RegExp) {
+	await userEvent.click(screen.getByRole("button", { name: "Draw" }));
+	await userEvent.click(await screen.findByRole("menuitem", { name }));
+}
+
+function key(key: string, modifiers: KeyboardEventInit = {}) {
+	window.dispatchEvent(
+		new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers }),
+	);
+}
+
+/** A text placed on the image with the text tool, which leaves it picked. */
+async function addSelectedText(
+	session: EditorSession,
+	stage: Konva.Stage,
+	at: Point,
+	text = "Label",
+) {
+	await chooseTool(/^Text$/);
+	const field = screen.getByTestId("editor-option-text");
+	await userEvent.clear(field);
+	await userEvent.type(field, text);
+	fire(session, stage, "down", at);
+	fire(session, stage, "up", at);
+	await vi.waitFor(() => expect(stage.find(`.${OBJECT_NAME}`)).toHaveLength(1), { timeout: 5_000 });
+	return stage.findOne(`.${OBJECT_NAME}`) as Konva.Group;
+}
+
+const objects = (session: EditorSession) => session.document.objects;
+
+/** The filtered image a blur or a mosaic object is drawn with. */
+function filteredImageOf(stage: Konva.Stage, selector: string): Konva.Image | undefined {
+	return (stage.findOne(selector) as Konva.Group | undefined)?.findOne("Image") as
+		| Konva.Image
+		| undefined;
+}
+
+describe("image editor objects", () => {
+	it("snaps a dragged text to the image centre, clears the guides, and undoes the snapped move", async () => {
+		const { session, stage } = await mount();
+		const node = await addSelectedText(session, stage, { x: 60, y: 60 });
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		const geometry = {
+			relativeTo: node.getLayer() as Konva.Layer,
+			skipStroke: true,
+			skipShadow: true,
+		};
+		const before = node.getClientRect(geometry);
+		const centre = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+		fire(session, stage, "down", centre);
+		fire(session, stage, "move", { x: 203, y: 116 });
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		fire(session, stage, "move", { x: 203, y: 116 });
+		await vi.waitFor(() => expect(stage.find(".canvas-snap-guide")).toHaveLength(2));
+		let bounds = node.getClientRect(geometry);
+		expect(bounds.x + bounds.width / 2).toBeCloseTo(200);
+		expect(bounds.y + bounds.height / 2).toBeCloseTo(120);
+		fire(session, stage, "up", { x: 203, y: 116 });
+		await vi.waitFor(() => expect(stage.find(".canvas-snap-guide")).toHaveLength(0));
+		bounds = node.getClientRect(geometry);
+		expect(bounds.x + bounds.width / 2).toBeCloseTo(200);
+		expect(bounds.y + bounds.height / 2).toBeCloseTo(120);
+		expect(objects(session)[0]).toMatchObject({ x: bounds.x, y: bounds.y });
+
+		key("z", { ctrlKey: true });
+		await vi.waitFor(() => expect(node.x()).toBeCloseTo(60));
+		expect(node.y()).toBeCloseTo(60);
+	});
+
+	it("lets Alt drag an object freely near the guides", async () => {
+		const { session, stage } = await mount();
+		const node = await addSelectedText(session, stage, { x: 60, y: 60 });
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		const geometry = {
+			relativeTo: node.getLayer() as Konva.Layer,
+			skipStroke: true,
+			skipShadow: true,
+		};
+		const before = node.getClientRect(geometry);
+		const centre = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+		fire(session, stage, "down", centre);
+		for (const phase of ["move", "up"] as const) {
+			fire(session, stage, phase, { x: 203, y: 116 }, { altKey: true });
+		}
+		await vi.waitFor(() => {
+			const bounds = node.getClientRect(geometry);
+			expect(bounds.x + bounds.width / 2).toBeCloseTo(203, 0);
+			expect(bounds.y + bounds.height / 2).toBeCloseTo(116, 0);
+		});
+		expect(stage.find(".canvas-snap-guide")).toHaveLength(0);
+	});
+
+	it("gives a text resize anchors and a rotation handle, and keeps the two-end handles for strokes", async () => {
+		const { session, stage } = await mount();
+		await addSelectedText(session, stage, { x: 60, y: 60 });
+
+		const transformer = stage.findOne("Transformer") as Konva.Transformer;
+		await vi.waitFor(() => expect(transformer.nodes()).toHaveLength(1), { timeout: 5_000 });
+		for (const name of ["top-left", "top-right", "bottom-left", "bottom-right", "rotater"]) {
+			const handle = transformer.findOne(`.${name}`);
+			expect(handle, `${name} handle`).toBeTruthy();
+			expect(handle?.isListening()).toBe(true);
+		}
+		// Text has conventional controls: a text is never stretched along its own length.
+		expect(transformer.findOne(".top-center")?.visible()).toBe(false);
+		expect(stage.find("Circle.edit-handle")).toHaveLength(0);
+	});
+
+	it("bakes a resize by the anchors into the text's font size and leaves no scale behind", async () => {
+		const { session, stage } = await mount();
+		const node = await addSelectedText(session, stage, { x: 60, y: 60 });
+		const initialFontSize = (objects(session)[0] as { fontSize: number }).fontSize;
+		const transformer = stage.findOne("Transformer") as Konva.Transformer;
+		await vi.waitFor(() => expect(transformer.nodes()).toHaveLength(1), { timeout: 5_000 });
+		const resizeHandle = transformer.findOne(".bottom-right");
+		if (!resizeHandle) throw new Error("The bottom-right resize handle did not render.");
+		const bounds = resizeHandle.getClientRect({ relativeTo: stage });
+		const origin = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+		await vi.waitFor(() => expect(stage.getIntersection(origin)).toBe(resizeHandle), {
+			timeout: 5_000,
+		});
+		fireAt(stage, "down", origin);
+		fireAt(stage, "move", { x: origin.x + 45, y: origin.y + 30 });
+		fireAt(stage, "up", { x: origin.x + 45, y: origin.y + 30 });
+
+		await vi.waitFor(
+			() =>
+				expect((objects(session)[0] as { fontSize: number }).fontSize).toBeGreaterThan(
+					initialFontSize,
+				),
+			{ timeout: 5_000 },
+		);
+		expect(node.scaleX()).toBe(1);
+		expect(node.scaleY()).toBe(1);
+		expect(node.rotation()).toBeCloseTo(0, 5);
+	});
+
+	it("moves a turned text from anywhere inside its selection without resizing it", async () => {
+		const { session, stage } = await mount();
+		const node = await addSelectedText(session, stage, { x: 60, y: 60 });
+		const transformer = stage.findOne("Transformer") as Konva.Transformer;
+		await vi.waitFor(() => expect(transformer.nodes()).toHaveLength(1), { timeout: 5_000 });
+		const rotater = transformer.findOne(".rotater");
+		const back = transformer.findOne(".back");
+		if (!rotater || !back) throw new Error("The selection controls did not render.");
+		const rotaterBounds = rotater.getClientRect({ relativeTo: stage });
+		const rotateFrom = {
+			x: rotaterBounds.x + rotaterBounds.width / 2,
+			y: rotaterBounds.y + rotaterBounds.height / 2,
+		};
+		const backBounds = back.getClientRect({ relativeTo: stage });
+		const centre = {
+			x: backBounds.x + backBounds.width / 2,
+			y: backBounds.y + backBounds.height / 2,
+		};
+		const radius = Math.hypot(rotateFrom.x - centre.x, rotateFrom.y - centre.y);
+		await vi.waitFor(() => expect(stage.getIntersection(rotateFrom)).toBe(rotater), {
+			timeout: 5_000,
+		});
+		fireAt(stage, "down", rotateFrom);
+		fireAt(stage, "move", { x: centre.x + radius, y: centre.y });
+		fireAt(stage, "up", { x: centre.x + radius, y: centre.y });
+		await vi.waitFor(() => expect(Math.abs(node.rotation())).toBeGreaterThan(45), {
+			timeout: 5_000,
+		});
+
+		const before = {
+			x: node.x(),
+			y: node.y(),
+			rotation: node.rotation(),
+			fontSize: (objects(session)[0] as { fontSize: number }).fontSize,
+		};
+		const origin = back
+			.getAbsoluteTransform(stage)
+			.point({ x: back.width() / 2, y: back.height() / 2 });
+		await vi.waitFor(() => expect(stage.getIntersection(origin)).toBe(back), { timeout: 5_000 });
+		const { zoom } = session.snapshot;
+		const target = { x: origin.x + 45, y: origin.y + 30 };
+		// Alt keeps the drag from snapping to a guide, which would move it a little further.
+		fireAt(stage, "down", origin);
+		fireAt(stage, "move", target, { altKey: true });
+		fireAt(stage, "up", target, { altKey: true });
+
+		await vi.waitFor(() => expect(Math.abs(node.x() - (before.x + 45 / zoom))).toBeLessThan(1), {
+			timeout: 5_000,
+		});
+		expect(Math.abs(node.y() - (before.y + 30 / zoom))).toBeLessThan(1);
+		expect(node.rotation()).toBeCloseTo(before.rotation, 5);
+
+		key("z", { ctrlKey: true });
+		await vi.waitFor(() => expect(node.x()).toBeCloseTo(before.x, 0), { timeout: 5_000 });
+		expect(node.y()).toBeCloseTo(before.y, 0);
+		key("y", { ctrlKey: true });
+		await vi.waitFor(() => expect(Math.abs(node.x() - (before.x + 45 / zoom))).toBeLessThan(1), {
+			timeout: 5_000,
+		});
+		expect(Math.abs(node.y() - (before.y + 30 / zoom))).toBeLessThan(1);
+	});
+
+	it("edits multiline text on the image without moving it", async () => {
+		const { session, stage } = await mount();
+		const node = await addSelectedText(session, stage, { x: 60, y: 60 });
+		const before = { x: node.x(), y: node.y(), rotation: node.rotation() };
+		const centre = { x: before.x + 20, y: before.y + 10 };
+		for (let tap = 0; tap < 2; tap++) {
+			fire(session, stage, "down", centre);
+			fire(session, stage, "up", centre);
+		}
+		const editor = await vi.waitFor(() => {
+			const found = document.querySelector<HTMLTextAreaElement>(
+				'[data-testid="editor-inline-text"]',
+			);
+			expect(found).not.toBeNull();
+			return found as HTMLTextAreaElement;
+		});
+		await userEvent.clear(editor);
+		await userEvent.type(editor, "First line{Shift>}{Enter}{/Shift}Second line");
+		editor.dispatchEvent(
+			new KeyboardEvent("keydown", {
+				key: "Enter",
+				ctrlKey: true,
+				bubbles: true,
+				cancelable: true,
+			}),
+		);
+
+		await vi.waitFor(
+			() => expect(objects(session)[0]).toMatchObject({ text: "First line\nSecond line" }),
+			{
+				timeout: 5_000,
+			},
+		);
+		expect(node.x()).toBeCloseTo(before.x, 5);
+		expect(node.y()).toBeCloseTo(before.y, 5);
+		expect(node.rotation()).toBeCloseTo(before.rotation, 5);
+		expect(document.querySelector('[data-testid="editor-inline-text"]')).toBeNull();
+	});
+
+	it("exports what is on screen, at the image's own size, including a text still being edited", async () => {
+		let konvaStage: Konva.Stage | undefined;
+		let textSeenBySave = "";
+		const onSave = vi.fn(async (handle: EditorStageHandle) => {
+			const canvas = handle.exportCanvas();
+			expect([canvas.width, canvas.height]).toEqual([400, 240]);
+			textSeenBySave = (konvaStage?.findOne(".draw-text") as Konva.Text).text();
+			expect(encodeImage(canvas, "png")).toMatch(/^data:image\/png;base64,/);
+			return true;
+		});
+		const { session, stage } = await mount(onSave);
+		konvaStage = stage;
+		await addSelectedText(session, stage, { x: 140, y: 100 });
+		// Zoomed in three times over, the file still has the image's own pixels.
+		session.setZoom(3);
+		// The stage needs a frame to show the image at the new zoom before it can be clicked.
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		fire(session, stage, "down", { x: 160, y: 110 });
+		fire(session, stage, "up", { x: 160, y: 110 });
+		fire(session, stage, "down", { x: 160, y: 110 });
+		fire(session, stage, "up", { x: 160, y: 110 });
+		const editor = await vi.waitFor(() => {
+			const found = document.querySelector<HTMLTextAreaElement>(
+				'[data-testid="editor-inline-text"]',
+			);
+			expect(found).not.toBeNull();
+			return found as HTMLTextAreaElement;
+		});
+		await userEvent.clear(editor);
+		await userEvent.type(editor, "Saved while typing");
+
+		await userEvent.click(screen.getByRole("button", { name: "Save" }));
+		await vi.waitFor(() => expect(onSave).toHaveBeenCalledOnce(), { timeout: 5_000 });
+		expect(textSeenBySave).toBe("Saved while typing");
+		await vi.waitFor(() =>
+			expect(document.querySelector('[data-testid="editor-inline-text"]')).toBeNull(),
+		);
+		expect(objects(session)[0]).toMatchObject({ text: "Saved while typing" });
+	});
+
+	it("takes a changed property onto the picked object and into what is drawn next", async () => {
+		const { session, stage } = await mount();
+		await addSelectedText(session, stage, { x: 60, y: 60 });
+		const originalX = objects(session)[0].x;
+
+		// A number half typed, then abandoned, changes nothing.
+		const xInput = screen.getByTestId("editor-object-x");
+		await userEvent.clear(xInput);
+		xInput.blur();
+		expect(objects(session)[0].x).toBe(originalX);
+
+		const rotationInput = screen.getByTestId("editor-object-rotation");
+		await userEvent.clear(rotationInput);
+		await userEvent.type(rotationInput, "45{Enter}");
+		expect(objects(session)[0]).toMatchObject({ x: originalX, rotation: 45 });
+
+		const textField = screen.getByTestId("editor-object-text");
+		await userEvent.clear(textField);
+		await userEvent.type(textField, "Inspector text");
+		expect(objects(session)[0]).toMatchObject({ text: "Inspector text" });
+		// The whole typed text is one undo step.
+		expect(session.snapshot.history.past).toHaveLength(3);
+		// The next text takes the picked one's words along.
+		expect(session.snapshot.settings.text).toBe("Inspector text");
+	});
+
+	it("duplicates the picked object, moves it with the arrow keys, and changes its paint order", async () => {
+		const { session, stage } = await mount();
+		const source = await addSelectedText(session, stage, { x: 60, y: 60 });
+		const before = { x: source.x(), y: source.y() };
+		const transformer = stage.findOne("Transformer") as Konva.Transformer;
+
+		click("editor-object-duplicate");
+		await vi.waitFor(() => expect(objects(session)).toHaveLength(2), { timeout: 5_000 });
+		const copy = objects(session)[1];
+		expect(copy).toMatchObject({ x: before.x + 12, y: before.y + 12 });
+		expect(session.snapshot.selectedObjectId).toBe(copy.id);
+		await vi.waitFor(() => expect(transformer.nodes()[0]).toBe(stage.findOne(`#${copy.id}`)), {
+			timeout: 5_000,
+		});
+		expect(screen.getByTestId("editor-object-back").hasAttribute("disabled")).toBe(false);
+
+		click("editor-object-back");
+		await vi.waitFor(() => expect(objects(session)[0].id).toBe(copy.id));
+		// At the very back there is no further back to send it.
+		expect(screen.getByTestId("editor-object-back").hasAttribute("disabled")).toBe(true);
+
+		key("ArrowRight");
+		key("ArrowDown", { shiftKey: true });
+		await vi.waitFor(() =>
+			expect(objects(session)[0]).toMatchObject({ x: before.x + 13, y: before.y + 22 }),
+		);
+		// One undo takes back the last key press only.
+		key("z", { ctrlKey: true });
+		await vi.waitFor(() =>
+			expect(objects(session)[0]).toMatchObject({ x: before.x + 13, y: before.y + 12 }),
+		);
+	});
+
+	it("deletes the picked object with Delete", async () => {
+		const { session, stage } = await mount();
+		await addSelectedText(session, stage, { x: 60, y: 60 });
+
+		key("Delete");
+
+		await vi.waitFor(() => expect(objects(session)).toHaveLength(0));
+		expect(session.snapshot.selectedObjectId).toBeNull();
+	});
+
+	it("draws a rectangle by dragging, and drops a click", async () => {
+		const { session, stage } = await mount();
+		await chooseTool(/^Rectangle$/);
+		fire(session, stage, "down", { x: 50, y: 40 });
+		fire(session, stage, "move", { x: 150, y: 120 });
+		fire(session, stage, "up", { x: 150, y: 120 });
+
+		await vi.waitFor(() =>
+			expect(objects(session)[0]).toMatchObject({
+				kind: "rectangle",
+				x: 50,
+				y: 40,
+				width: 100,
+				height: 80,
+				color: "#ef4444",
+			}),
+		);
+		// A drawn stroke is left unpicked, and the tool stays for the next one.
+		expect(session.snapshot.selectedObjectId).toBeNull();
+		expect(session.snapshot.tool).toBe("rectangle");
+
+		fire(session, stage, "down", { x: 200, y: 40 });
+		fire(session, stage, "up", { x: 200, y: 40 });
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		expect(objects(session)).toHaveLength(1);
+	});
+
+	it("follows a freehand stroke and keeps its points relative to where it began", async () => {
+		const { session, stage } = await mount();
+		await chooseTool(/^Pencil$/);
+		fire(session, stage, "down", { x: 100, y: 100 });
+		fire(session, stage, "move", { x: 130, y: 110 });
+		fire(session, stage, "move", { x: 160, y: 140 });
+		// Dragging past the edge keeps the stroke inside the image.
+		fire(session, stage, "move", { x: 900, y: 900 });
+		fire(session, stage, "up", { x: 900, y: 900 });
+
+		await vi.waitFor(() =>
+			expect(objects(session)[0]).toMatchObject({
+				kind: "pen",
+				x: 100,
+				y: 100,
+				points: [0, 0, 30, 10, 60, 40, 300, 140],
+			}),
+		);
+	});
+
+	it("places the typed text where the image is clicked", async () => {
+		const { session, stage } = await mount();
+		await chooseTool(/^Text$/);
+		// With nothing typed, a click sends the user to the text field instead.
+		fire(session, stage, "down", { x: 40, y: 30 });
+		fire(session, stage, "up", { x: 40, y: 30 });
+		expect(objects(session)).toHaveLength(0);
+		expect(document.activeElement).toBe(screen.getByTestId("editor-option-text"));
+
+		await userEvent.type(document.activeElement as HTMLElement, "Hello");
+		fire(session, stage, "down", { x: 40, y: 30 });
+		fire(session, stage, "up", { x: 40, y: 30 });
+
+		await vi.waitFor(() =>
+			expect(objects(session)[0]).toMatchObject({ kind: "text", text: "Hello", x: 40, y: 30 }),
+		);
+		// Placing the text returns to the select tool and picks what was placed.
+		expect(session.snapshot.tool).toBe("select");
+		expect(session.snapshot.selectedObjectId).toBe(objects(session)[0].id);
+	});
+
+	it("creates a real mosaic and a blur from the image under them", async () => {
+		const { session, stage } = await mount();
+		await chooseTool(/^Blur \/ mosaic$/);
+		fire(session, stage, "down", { x: 80, y: 70 });
+		fire(session, stage, "move", { x: 190, y: 135 });
+		fire(session, stage, "up", { x: 190, y: 135 });
+
+		const mosaic = await vi.waitFor(() => {
+			const found = filteredImageOf(stage, `.${OBJECT_NAME}`);
+			expect(found).toBeTruthy();
+			return found as Konva.Image;
+		});
+		expect(mosaic.filters()).toContain(Konva.Filters.Pixelate);
+		await vi.waitFor(() => expect(mosaic.isCached()).toBe(true), { timeout: 5_000 });
+
+		// The mode is a setting: the next one is a blur.
+		await userEvent.click(screen.getByRole("button", { name: "Blur" }));
+		fire(session, stage, "down", { x: 20, y: 20 });
+		fire(session, stage, "move", { x: 60, y: 60 });
+		fire(session, stage, "up", { x: 60, y: 60 });
+		await vi.waitFor(() => expect(objects(session)).toHaveLength(2));
+		expect(objects(session)[1]).toMatchObject({ kind: "blur", mode: "blur", x: 20, y: 20 });
+		const blur = filteredImageOf(stage, `#${objects(session)[1].id}`) as Konva.Image;
+		expect(blur.filters()).toContain(Konva.Filters.Blur);
+		await vi.waitFor(() => expect(blur.isCached()).toBe(true), { timeout: 5_000 });
+	});
+
+	it("inserts an uploaded picture as a picked object in the middle of the image", async () => {
+		const { session, stage } = await mount();
+		await chooseTool(/^Image$/);
+		const input = screen.getByTestId("editor-image-input") as HTMLInputElement;
+		const bytes = await (await fetch(blankImage(80, 50))).arrayBuffer();
+		const transfer = new DataTransfer();
+		transfer.items.add(new File([bytes], "insert.png", { type: "image/png" }));
+		Object.defineProperty(input, "files", { configurable: true, value: transfer.files });
+		input.dispatchEvent(new Event("change", { bubbles: true }));
+
+		await vi.waitFor(() =>
+			expect(objects(session)[0]).toMatchObject({
+				kind: "image",
+				x: 160,
+				y: 95,
+				width: 80,
+				height: 50,
+			}),
+		);
+		expect(session.snapshot.tool).toBe("select");
+		const transformer = stage.findOne("Transformer") as Konva.Transformer;
+		await vi.waitFor(
+			() => expect(transformer.nodes()[0]).toBe(stage.findOne(`#${objects(session)[0].id}`)),
+			{ timeout: 5_000 },
+		);
+	});
+});
+
+describe("image editor crop and rotation", () => {
+	it("chooses a rectangle with the select tool and crops to it with X", async () => {
+		const { session, stage } = await mount();
+		// A press on empty image with the select tool starts a choice, not a drawing.
+		fire(session, stage, "down", { x: 40.4, y: 30.6 });
+		fire(session, stage, "move", { x: 200, y: 150 });
+		expect(session.snapshot.selection).toBeNull();
+
+		fire(session, stage, "up", { x: 200, y: 150 });
+		expect(session.snapshot.selection).toEqual({ x: 40, y: 31, width: 160, height: 119 });
+		// A plain click on the image is no choice at all.
+		fire(session, stage, "down", { x: 10, y: 10 });
+		fire(session, stage, "up", { x: 11, y: 10 });
+		expect(session.snapshot.selection).toBeNull();
+
+		fire(session, stage, "down", { x: 40, y: 30 });
+		fire(session, stage, "up", { x: 200, y: 150 });
+		expect(session.snapshot.selection).toEqual({ x: 40, y: 30, width: 160, height: 120 });
+		key("x");
+
+		await vi.waitFor(() =>
+			expect([session.document.width, session.document.height]).toEqual([160, 120]),
+		);
+		expect(session.snapshot.selection).toBeNull();
+		expect(session.dirty).toBe(true);
+
+		// The cut is one undo step, and gives the image back whole.
+		key("z", { ctrlKey: true });
+		await vi.waitFor(() =>
+			expect([session.document.width, session.document.height]).toEqual([400, 240]),
+		);
+	});
+
+	it("crops to the chosen rectangle with Enter, and gives the rectangle up with Ctrl+D", async () => {
+		const { session, stage } = await mount();
+		fire(session, stage, "down", { x: 100, y: 60 });
+		fire(session, stage, "up", { x: 300, y: 180 });
+
+		key("d", { ctrlKey: true });
+		expect(session.snapshot.selection).toBeNull();
+		expect([session.document.width, session.document.height]).toEqual([400, 240]);
+
+		fire(session, stage, "down", { x: 100, y: 60 });
+		fire(session, stage, "up", { x: 300, y: 180 });
+		key("Enter");
+		await vi.waitFor(() =>
+			expect([session.document.width, session.document.height]).toEqual([200, 120]),
+		);
+	});
+
+	it("turns the image and its objects a quarter turn clockwise from the Edit menu", async () => {
+		const { session, stage } = await mount();
+		await addSelectedText(session, stage, { x: 40, y: 30 });
+		session.setSelection({ x: 10, y: 10, width: 50, height: 50 });
+
+		await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: "Rotate 90° clockwise" }));
+
+		await vi.waitFor(() =>
+			expect([session.document.width, session.document.height]).toEqual([240, 400]),
+		);
+		// 240 px of height minus the text's 30 px from the top is its distance from the left.
+		expect(objects(session)[0]).toMatchObject({ x: 210, y: 40, rotation: 90 });
+		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.selectedObjectId).toBeNull();
+	});
+});

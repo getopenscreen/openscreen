@@ -26,7 +26,7 @@ describe("tool settings", () => {
 
 		expect([small.strokeWidth, small.fontSize]).toEqual([4, 24]);
 		expect([large.strokeWidth, large.fontSize]).toEqual([6, 50]);
-		expect(small.fontFamily).toBe("Arial, sans-serif");
+		expect(small.fontFamily).toBe("Inter");
 		expect(small.blurMode).toBe("mosaic");
 	});
 
@@ -81,7 +81,37 @@ describe("tool settings", () => {
 			textDecoration: "underline",
 			textAlign: "center",
 			textBackground: "#ffff00",
+			textShape: "square",
 		});
+	});
+
+	it("carries a curved text's words and face, and an oval box's shape", () => {
+		const curved = settingsOf({
+			id: "c",
+			kind: "arcText",
+			x: 0,
+			y: 0,
+			rotation: 0,
+			color: "#111827",
+			strokeWidth: 0,
+			text: "Bent",
+			fontSize: 28,
+			fontFamily: "Oswald",
+			fontWeight: "bold",
+			fontStyle: "normal",
+			points: [0, 0, 120, 40],
+		});
+		expect(curved).toEqual({
+			color: "#111827",
+			text: "Bent",
+			fontSize: 28,
+			fontFamily: "Oswald",
+			fontWeight: "bold",
+			fontStyle: "normal",
+		});
+
+		const oval = { ...text, shape: "oval" as const };
+		expect(settingsOf(oval)).toMatchObject({ textShape: "oval" });
 	});
 
 	it("carries a filled shape's paint, shadow and corner roundness, and an arrow's heads", () => {

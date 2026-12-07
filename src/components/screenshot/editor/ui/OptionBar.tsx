@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Toggle } from "@/components/ui/toggle";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useScopedT } from "@/contexts/I18nContext";
+import { TEXT_FONT_FAMILIES } from "@/lib/textFonts";
 import { isBoxObject } from "../model/geometry";
 import type {
 	ArrowHead,
@@ -33,6 +34,7 @@ import type {
 	ObjectPatch,
 	TextAlign,
 	TextDecoration,
+	TextShape,
 } from "../model/types";
 import { useEditor, useEditorSession } from "../session/sessionStore";
 import { DRAW_TOOLS } from "../tools/drawTools";
@@ -149,6 +151,46 @@ interface TextLook {
 	textAlign: TextAlign;
 	/** Colour behind the text; "transparent" draws no box. */
 	background: string;
+	/** The box behind the text: sharp, rounded, oval, or a balloon with a tail. */
+	shape: TextShape;
+	/** The face the text is set in, one of the families the app ships. */
+	fontFamily: string;
+}
+
+const SHAPE_KEYS = {
+	square: "optionBar.shapeSquare",
+	rounded: "optionBar.shapeRounded",
+	oval: "optionBar.shapeOval",
+	callout: "optionBar.shapeCallout",
+} as const;
+
+/** The face the text is set in, which the picker lists from the families the app ships. */
+function FontSelect({
+	fontFamily,
+	onChange,
+}: {
+	fontFamily: string;
+	onChange: (family: string) => void;
+}) {
+	const t = useScopedT("imageEditor");
+	return (
+		<Field label={t("optionBar.font")} htmlFor="editor-option-font">
+			<select
+				id="editor-option-font"
+				data-testid="editor-option-font"
+				className="h-7 rounded-md border border-input bg-background px-1 text-sm text-foreground"
+				aria-label={t("optionBar.font")}
+				value={fontFamily}
+				onChange={(event) => onChange(event.target.value)}
+			>
+				{TEXT_FONT_FAMILIES.map((family) => (
+					<option key={family} value={family}>
+						{family}
+					</option>
+				))}
+			</select>
+		</Field>
+	);
 }
 
 function FontControls({
@@ -260,6 +302,28 @@ function FontControls({
 					/>
 				)}
 			</span>
+			{backgroundOn && (
+				<span className={styles.controlGroup} role="group" aria-label={t("optionBar.textBox")}>
+					{(["square", "rounded", "oval", "callout"] as const).map((shape) => (
+						<Toggle
+							key={shape}
+							variant="outline"
+							size="sm"
+							className="h-7"
+							aria-label={t(SHAPE_KEYS[shape])}
+							data-testid={`editor-text-shape-${shape}`}
+							pressed={look.shape === shape}
+							onPressedChange={(pressed) => pressed && onChange({ shape })}
+						>
+							{t(SHAPE_KEYS[shape])}
+						</Toggle>
+					))}
+				</span>
+			)}
+			<FontSelect
+				fontFamily={look.fontFamily}
+				onChange={(fontFamily) => onChange({ fontFamily })}
+			/>
 		</>
 	);
 }
@@ -563,10 +627,17 @@ function ToolOptions({
 							textDecoration: settings.textDecoration,
 							textAlign: settings.textAlign,
 							background: settings.textBackground,
+							shape: settings.textShape,
+							fontFamily: settings.fontFamily,
 						}}
 						onChange={(patch) => {
-							const { background, ...rest } = patch;
-							set(background === undefined ? rest : { ...rest, textBackground: background });
+							const { background, shape, fontFamily, ...rest } = patch;
+							set({
+								...rest,
+								...(background === undefined ? {} : { textBackground: background }),
+								...(shape === undefined ? {} : { textShape: shape }),
+								...(fontFamily === undefined ? {} : { fontFamily }),
+							});
 						}}
 						testIdPrefix="editor-option"
 					/>
@@ -639,10 +710,17 @@ function ObjectOptions({
 						textDecoration: object.textDecoration,
 						textAlign: object.textAlign,
 						background: object.backgroundColor,
+						shape: object.shape ?? "square",
+						fontFamily: object.fontFamily,
 					}}
 					onChange={(patch) => {
-						const { background, ...rest } = patch;
-						apply(background === undefined ? rest : { ...rest, backgroundColor: background });
+						const { background, shape, fontFamily, ...rest } = patch;
+						apply({
+							...rest,
+							...(background === undefined ? {} : { backgroundColor: background }),
+							...(shape === undefined ? {} : { shape }),
+							...(fontFamily === undefined ? {} : { fontFamily }),
+						});
 					}}
 					testIdPrefix="editor-object"
 				/>

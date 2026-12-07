@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Pole tekstowe",
+		"shapeSquare": "Prostokątne",
+		"shapeRounded": "Zaokrąglone",
+		"shapeOval": "Owal",
+		"shapeCallout": "Dymek",
+		"font": "Czcionka",
 		"fill": "Wypełnienie",
 		"shadow": "Cień",
 		"cornerRadius": "Zaokrąglenie narożników",
@@ -91,6 +97,7 @@
 		"elbow": "Linia w kształcie L",
 		"bracket": "Nawias",
 		"eraser": "Gumka",
+		"arcText": "Tekst po łuku",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Przeciągnij wzdłuż linii; zachowuje załamania.",
 		"elbow": "Przeciągnij z jednego końca litery L do drugiego.",
 		"bracket": "Przeciągnij obrys, wzdłuż którego biegnie nawias.",
-		"eraser": "Przeciągnij po obiektach, aby je wymazać."
+		"eraser": "Przeciągnij po obiektach, aby je wymazać.",
+		"arcText": "Wpisz tekst, a następnie przeciągnij łuk, po którym pójdzie."
 	},
 	"error": {
 		"image": "The picture could not be opened."

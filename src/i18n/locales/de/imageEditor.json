@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Textrahmen",
+		"shapeSquare": "Eckig",
+		"shapeRounded": "Abgerundet",
+		"shapeOval": "Oval",
+		"shapeCallout": "Sprechblase",
+		"font": "Schrift",
 		"fill": "Füllung",
 		"shadow": "Schatten",
 		"cornerRadius": "Eckenradius",
@@ -91,6 +97,7 @@
 		"elbow": "Winkellinie",
 		"bracket": "Klammer",
 		"eraser": "Radierer",
+		"arcText": "Gebogener Text",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Ziehen Sie die Linie entlang; sie behält ihre Knicke.",
 		"elbow": "Ziehen Sie von einem Ende der Winkellinie zum anderen.",
 		"bracket": "Ziehen Sie den Rahmen auf, an dem die Klammer entläuft.",
-		"eraser": "Ziehen Sie über Objekte, um sie zu entfernen."
+		"eraser": "Ziehen Sie über Objekte, um sie zu entfernen.",
+		"arcText": "Tippen Sie den Text, dann ziehen Sie den Bogen, dem er folgt."
 	},
 	"error": {
 		"image": "The picture could not be opened."

@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Текстовое поле",
+		"shapeSquare": "Прямоугольное",
+		"shapeRounded": "Скруглённое",
+		"shapeOval": "Овальное",
+		"shapeCallout": "Выноска",
+		"font": "Шрифт",
 		"fill": "Заливка",
 		"shadow": "Тень",
 		"cornerRadius": "Радиус углов",
@@ -91,6 +97,7 @@
 		"elbow": "Линия-уголок",
 		"bracket": "Скобка",
 		"eraser": "Ластик",
+		"arcText": "Текст по дуге",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Проведите вдоль линии; она сохранит изломы.",
 		"elbow": "Проведите от одного конца уголка до другого.",
 		"bracket": "Растяните рамку, вдоль которой пойдёт скобка.",
-		"eraser": "Проведите по объектам, чтобы стереть их."
+		"eraser": "Проведите по объектам, чтобы стереть их.",
+		"arcText": "Введите текст, затем растяните дугу, по которой он пойдёт."
 	},
 	"error": {
 		"image": "The picture could not be opened."

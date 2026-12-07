@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "صندوق النص",
+		"shapeSquare": "مربع",
+		"shapeRounded": "مدور",
+		"shapeOval": "بيضوي",
+		"shapeCallout": "فتحة تعليق",
+		"font": "الخط",
 		"fill": "تعبئة",
 		"shadow": "ظل",
 		"cornerRadius": "استدارة الزوايا",
@@ -91,6 +97,7 @@
 		"elbow": "خط بزاوية",
 		"bracket": "قوس",
 		"eraser": "ممحاة",
+		"arcText": "نص منحنٍ",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "اسحب على طول الخط؛ يحتفظ بانحناءاته.",
 		"elbow": "اسحب من طرف الـ L إلى الطرف الآخر.",
 		"bracket": "اسحب لرسم الإطار الذي يسير عليه القوس.",
-		"eraser": "اسحب فوق العناصر لمسحها."
+		"eraser": "اسحب فوق العناصر لمسحها.",
+		"arcText": "اكتب النص، ثم اسحب القوس الذي يسري عليه."
 	},
 	"error": {
 		"image": "The picture could not be opened."

@@ -1071,6 +1071,44 @@ describe("shared object properties", () => {
 		expect(objects(session)).toHaveLength(2);
 	});
 
+	it("puts text in an oval box, and lays typed words along a drag's arc", async () => {
+		const { session, stage } = await mount();
+		await chooseTool(/^Text$/);
+		const field = screen.getByTestId("editor-option-text");
+		await userEvent.clear(field);
+		await userEvent.type(field, "Oval");
+
+		// A background first: the box's shapes ride behind it.
+		await userEvent.click(screen.getByRole("button", { name: "Background" }));
+		await userEvent.click(screen.getByTestId("editor-text-shape-oval"));
+		fire(session, stage, "down", { x: 60, y: 60 });
+		fire(session, stage, "up", { x: 60, y: 60 });
+		expect(objects(session)[0]).toMatchObject({ kind: "text", shape: "oval" });
+		await vi.waitFor(() => {
+			const group = stage.findOne(`#${objects(session)[0].id}`) as Konva.Group | null;
+			expect(group?.find("Ellipse")).toHaveLength(1);
+		});
+
+		// The curved text takes the same words along the arc a drag bends.
+		// (The menu lists it; picking a second tool through the Radix menu here is
+		// flaky under synthetic clicks, so the session switches directly.)
+		session.setTool("arcText");
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		fire(session, stage, "down", { x: 60, y: 180 });
+		fire(session, stage, "move", { x: 300, y: 180 });
+		fire(session, stage, "up", { x: 300, y: 180 });
+		const arc = objects(session)[1];
+		expect(arc).toMatchObject({ kind: "arcText", text: "Oval" });
+		expect(arc.points).toEqual([0, 0, 240, 0]);
+		await vi.waitFor(() => {
+			const group = stage.findOne(`#${arc.id}`) as Konva.Group | null;
+			expect(group?.find("Text")).toHaveLength(4);
+		});
+		// Every character is its own node, turned along the curve.
+		const chars = (stage.findOne(`#${arc.id}`) as Konva.Group).find("Text");
+		expect(Number((chars[0] as Konva.Text).rotation())).not.toBe(0);
+	});
+
 	it("grows a second head on the arrow's tail when both ends ask for one", async () => {
 		const { session, stage } = await mount();
 		await chooseTool(/^Arrow$/);

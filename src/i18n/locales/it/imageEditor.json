@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Casella di testo",
+		"shapeSquare": "Quadrato",
+		"shapeRounded": "Arrotondato",
+		"shapeOval": "Ovale",
+		"shapeCallout": "Callout",
+		"font": "Carattere",
 		"fill": "Riempimento",
 		"shadow": "Ombra",
 		"cornerRadius": "Raggio angoli",
@@ -91,6 +97,7 @@
 		"elbow": "Linea a L",
 		"bracket": "Parentesi",
 		"eraser": "Gomma",
+		"arcText": "Testo curvo",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Trascina lungo la linea; mantiene i suoi angoli.",
 		"elbow": "Trascina da un'estremità della L all'altra.",
 		"bracket": "Trascina la cornice lungo cui corre la parentesi.",
-		"eraser": "Trascina sugli oggetti per cancellarli."
+		"eraser": "Trascina sugli oggetti per cancellarli.",
+		"arcText": "Digitare il testo, poi trascinare l'arcо su cui correrà."
 	},
 	"error": {
 		"image": "The picture could not be opened."

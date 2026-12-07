@@ -416,6 +416,11 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			session.addObject(createText(point, settings.text, settings, width, crypto.randomUUID()));
 			return;
 		}
+		// The arc text needs words to lay along its curve, exactly as the text tool does.
+		if (tool === "arcText" && !settings.text.trim()) {
+			window.document.getElementById(TEXT_INPUT_ID)?.focus();
+			return;
+		}
 		if (isDragTool(tool)) {
 			const next = startDraft(tool, point, settings, crypto.randomUUID());
 			originRef.current = point;

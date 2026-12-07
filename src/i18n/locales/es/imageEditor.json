@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Cuadro de texto",
+		"shapeSquare": "Cuadrado",
+		"shapeRounded": "Redondeado",
+		"shapeOval": "Ovalado",
+		"shapeCallout": "Globo",
+		"font": "Fuente",
 		"fill": "Relleno",
 		"shadow": "Sombra",
 		"cornerRadius": "Radio de esquinas",
@@ -91,6 +97,7 @@
 		"elbow": "Línea en L",
 		"bracket": "Corchete",
 		"eraser": "Borrador",
+		"arcText": "Texto curvo",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Arrastre a lo largo de la línea; conserva sus quiebres.",
 		"elbow": "Arrastre de un extremo de la L al otro.",
 		"bracket": "Arrastre el recuadro por el que corre el corchete.",
-		"eraser": "Arrastre sobre los objetos para borrarlos."
+		"eraser": "Arrastre sobre los objetos para borrarlos.",
+		"arcText": "Escriba el texto y arrastre la curva que recorrerá."
 	},
 	"error": {
 		"image": "The picture could not be opened."

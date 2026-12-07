@@ -1,4 +1,5 @@
-import type { ArrowHead, BlurMode, DrawObject } from "../model/types";
+import { DEFAULT_TEXT_FONT_FAMILY } from "@/lib/textFonts";
+import type { ArrowHead, BlurMode, DrawObject, TextShape } from "../model/types";
 
 /**
  * The values the option bar shows for the tool in hand. They are the user's
@@ -17,6 +18,8 @@ export interface ToolSettings {
 	textDecoration: "none" | "underline";
 	textAlign: "left" | "center" | "right";
 	textBackground: string;
+	/** The box behind the next text: sharp, rounded, oval, or a balloon with a tail. */
+	textShape: TextShape;
 	blurMode: BlurMode;
 	blurStrength: number;
 	/** Colour the next filled shape is painted with, or null for an outline. */
@@ -30,7 +33,7 @@ export interface ToolSettings {
 }
 
 /** Shared so a rendered text and its measured width cannot drift apart. */
-export const DEFAULT_FONT_FAMILY = "Arial, sans-serif";
+export const DEFAULT_FONT_FAMILY = DEFAULT_TEXT_FONT_FAMILY;
 
 /** Defaults that follow the image's width, so a stroke or a label reads well on any capture. */
 export function defaultSettings(imageWidth: number): ToolSettings {
@@ -45,6 +48,7 @@ export function defaultSettings(imageWidth: number): ToolSettings {
 		textDecoration: "none",
 		textAlign: "left",
 		textBackground: "transparent",
+		textShape: "square",
 		blurMode: "mosaic",
 		blurStrength: 12,
 		fill: null,
@@ -93,6 +97,16 @@ export function settingsOf(object: DrawObject): Partial<ToolSettings> | null {
 				textDecoration: object.textDecoration,
 				textAlign: object.textAlign,
 				textBackground: object.backgroundColor,
+				textShape: object.shape ?? "square",
+			};
+		case "arcText":
+			return {
+				color: object.color,
+				text: object.text,
+				fontSize: object.fontSize,
+				fontFamily: object.fontFamily,
+				fontWeight: object.fontWeight,
+				fontStyle: object.fontStyle,
 			};
 		case "blur":
 			return { blurMode: object.mode, blurStrength: object.strength };

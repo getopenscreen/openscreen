@@ -73,6 +73,9 @@ export interface ImageObject extends DrawBase {
 	imageDataUrl: string;
 }
 
+/** The box behind a text: sharp corners, rounded ones, an oval, or a balloon with a tail. */
+export type TextShape = "square" | "rounded" | "oval" | "callout";
+
 export type FontWeight = "normal" | "bold";
 export type FontStyle = "normal" | "italic";
 export type TextDecoration = "none" | "underline";
@@ -89,9 +92,23 @@ export interface TextObject extends DrawBase {
 	textAlign: TextAlign;
 	/** Colour of the box behind the text; "transparent" draws no box. */
 	backgroundColor: string;
+	/** The box behind the text, whatever outline it takes. */
+	shape?: TextShape;
 	/** Box the text is laid out in. A zero side lets the text size itself. */
 	width: number;
 	height: number;
+}
+
+/** Text laid along the arc a drag bends: from the first point, through the sag, to the last. */
+export interface ArcTextObject extends DrawBase {
+	kind: "arcText";
+	text: string;
+	fontSize: number;
+	fontFamily: string;
+	fontWeight: FontWeight;
+	fontStyle: FontStyle;
+	/** The run: start, then end, both relative to the origin. */
+	points: number[];
 }
 
 /**
@@ -114,6 +131,7 @@ export interface ObjectPatch {
 	text?: string;
 	fontSize?: number;
 	fontFamily?: string;
+	shape?: TextShape;
 	fontWeight?: FontWeight;
 	fontStyle?: FontStyle;
 	textDecoration?: TextDecoration;
@@ -165,7 +183,7 @@ export interface BracketObject extends DrawBase {
 }
 
 /** Objects drawn through a point list. */
-export type PathObject = PenObject | ArrowObject | PolylineObject | ElbowObject;
+export type PathObject = PenObject | ArrowObject | PolylineObject | ElbowObject | ArcTextObject;
 
 export type DrawObject =
 	| PathObject

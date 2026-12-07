@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Metin kutusu",
+		"shapeSquare": "Kare",
+		"shapeRounded": "Yuvarlak köşe",
+		"shapeOval": "Oval",
+		"shapeCallout": "Balon",
+		"font": "Yazı tipi",
 		"fill": "Dolgu",
 		"shadow": "Gölge",
 		"cornerRadius": "Köşe yarıçapı",
@@ -91,6 +97,7 @@
 		"elbow": "L çizgisi",
 		"bracket": "Ayraç",
 		"eraser": "Silgi",
+		"arcText": "Eğri metin",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Çizgi boyunca sürükleyin; kırılmalarını korur.",
 		"elbow": "L'nin bir ucundan diğer ucuna sürükleyin.",
 		"bracket": "Ayracın izleyeceği çerçeveyi sürükleyin.",
-		"eraser": "Nesneleri silmek için üzerilerine sürükleyin."
+		"eraser": "Nesneleri silmek için üzerilerine sürükleyin.",
+		"arcText": "Metni yazın, ardından izleyeceği eğriyi sürükleyin."
 	},
 	"error": {
 		"image": "The picture could not be opened."

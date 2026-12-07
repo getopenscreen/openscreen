@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "文字方塊",
+		"shapeSquare": "方形",
+		"shapeRounded": "圓角",
+		"shapeOval": "橢圓",
+		"shapeCallout": "註解氣泡",
+		"font": "字型",
 		"fill": "填滿",
 		"shadow": "陰影",
 		"cornerRadius": "圓角半徑",
@@ -91,6 +97,7 @@
 		"elbow": "L形線",
 		"bracket": "括號",
 		"eraser": "橡皮擦",
+		"arcText": "弧形文字",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "沿線拖曳；轉折點會保留。",
 		"elbow": "從 L 的一端拖到另一端。",
 		"bracket": "拖出括號所沿的框線。",
-		"eraser": "在物件上拖曳以擦除它們。"
+		"eraser": "在物件上拖曳以擦除它們。",
+		"arcText": "先輸入文字，再拖出文字所沿的弧線。"
 	},
 	"error": {
 		"image": "The picture could not be opened."

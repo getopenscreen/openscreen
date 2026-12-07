@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Text box",
+		"shapeSquare": "Square",
+		"shapeRounded": "Rounded",
+		"shapeOval": "Oval",
+		"shapeCallout": "Callout",
+		"font": "Font",
 		"fill": "Fill",
 		"shadow": "Shadow",
 		"cornerRadius": "Corner radius",
@@ -91,6 +97,7 @@
 		"elbow": "L-line",
 		"bracket": "Bracket",
 		"eraser": "Eraser",
+		"arcText": "Curved text",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Drag along the line; it keeps its corners.",
 		"elbow": "Drag from one end of the L to the other.",
 		"bracket": "Drag out the box the bracket runs along.",
-		"eraser": "Drag over objects to erase them."
+		"eraser": "Drag over objects to erase them.",
+		"arcText": "Type the text, then drag the curve it runs along."
 	},
 	"error": {
 		"image": "The picture could not be opened."

@@ -9,7 +9,13 @@ import {
 	Rect,
 	Text,
 } from "react-konva";
-import type { BlurObject, DrawObject, ImageObject, TextObject } from "../model/types";
+import type {
+	ArcTextObject,
+	BlurObject,
+	DrawObject,
+	ImageObject,
+	TextObject,
+} from "../model/types";
 import { DEFAULT_FONT_FAMILY } from "../tools/toolSettings";
 
 /** Konva node name shared by every draw object, whatever its kind. */
@@ -27,6 +33,73 @@ export interface ObjectShapeProps {
 	onDragMove?: (event: Konva.KonvaEventObject<DragEvent>) => void;
 	onDragEnd?: () => void;
 	onEdit?: (id: string) => void;
+}
+
+/** The roundness a text box takes for its shape, in image pixels. */
+const TEXT_BOX_RADIUS = 10;
+
+/** The tail of a callout, drawn from the box's lower-left corner, as points of that box. */
+const CALLOUT_TAIL = [6, 0, -14, 22, 24, 0] as const;
+
+/**
+ * Text laid along the arc its drag bent. The arc runs through the drag's two
+ * ends and sags by a quarter of their distance; each character sits at its own
+ * place on it, turned to follow the curve.
+ */
+function ArcTextShape({ object }: { object: ArcTextObject }) {
+	const [x0, y0, x1, y1] = object.points;
+	const chars = Array.from(object.text);
+	if (chars.length === 0) return null;
+	const measureCanvas = document.createElement("canvas");
+	const context = measureCanvas.getContext("2d");
+	if (!context) return null;
+	context.font = `${object.fontStyle} ${object.fontWeight} ${object.fontSize}px ${object.fontFamily || DEFAULT_FONT_FAMILY}`;
+	const widths = chars.map((char) => context.measureText(char).width);
+	const total = widths.reduce((sum, width) => sum + width, 0);
+	if (total === 0) return null;
+
+	const chord = Math.max(1, Math.hypot(x1 - x0, y1 - y0));
+	const bend = chord / 4;
+	// The circle whose arc passes `bend` above the chord's middle: a standard
+	// sagitta gives its radius, and the centre sits on the chord's normal there.
+	const radius = (chord * chord) / (8 * bend) + bend / 2;
+	const midX = (x0 + x1) / 2;
+	const midY = (y0 + y1) / 2;
+	const length = Math.max(1, chord);
+	// The arc bulges to the drag's left, so a left-to-right drag curves it up.
+	const centreX = midX + ((y1 - y0) / length) * (radius - bend);
+	const centreY = midY - ((x1 - x0) / length) * (radius - bend);
+	const startAngle = Math.atan2(y0 - centreY, x0 - centreX);
+	const endAngle = Math.atan2(y1 - centreY, x1 - centreX);
+	// Sweep the short way round from the first end to the second.
+	let sweep = endAngle - startAngle;
+	while (sweep > Math.PI) sweep -= 2 * Math.PI;
+	while (sweep < -Math.PI) sweep += 2 * Math.PI;
+	const arcLength = Math.abs(sweep) * radius;
+	// Characters that would run past the arc shrink to fit it.
+	const fit = Math.min(1, arcLength / total);
+	let travelled = (arcLength - total * fit) / 2;
+	const nodes = chars.map((char, index) => {
+		travelled += (widths[index] * fit) / 2;
+		const angle = startAngle + sweep * (travelled / arcLength);
+		travelled += (widths[index] * fit) / 2;
+		const tangent = angle + (sweep >= 0 ? Math.PI / 2 : -Math.PI / 2);
+		return (
+			<Text
+				key={index}
+				x={centreX + Math.cos(angle) * radius}
+				y={centreY + Math.sin(angle) * radius}
+				rotation={(tangent * 180) / Math.PI}
+				offsetY={-object.fontSize * fit * 0.15}
+				text={char}
+				fontSize={object.fontSize * fit}
+				fontFamily={object.fontFamily || DEFAULT_FONT_FAMILY}
+				fontStyle={`${object.fontWeight} ${object.fontStyle}`}
+				fill={object.color}
+			/>
+		);
+	});
+	return <Group>{nodes}</Group>;
 }
 
 /** The drop shadow a shape carries, as the Konva props that draw it. */
@@ -182,14 +255,36 @@ export function ObjectShape({
 	let shape;
 	if (object.kind === "text") {
 		const box = textBoxOf(object);
+		const boxed = object.backgroundColor !== "transparent";
 		shape = (
 			<>
-				<Rect
-					width={box.width}
-					height={box.height}
-					fill={object.backgroundColor}
-					cornerRadius={4}
-				/>
+				{boxed &&
+					(object.shape === "oval" ? (
+						<KonvaEllipse
+							x={box.width / 2}
+							y={box.height / 2}
+							radiusX={box.width / 2}
+							radiusY={box.height / 2}
+							fill={object.backgroundColor}
+						/>
+					) : (
+						<Rect
+							width={box.width}
+							height={box.height}
+							fill={object.backgroundColor}
+							cornerRadius={object.shape === "rounded" ? TEXT_BOX_RADIUS : 0}
+						/>
+					))}
+				{boxed && object.shape === "callout" && (
+					// The balloon's tail: a filled triangle hanging off the lower-left corner.
+					<Line
+						points={[...CALLOUT_TAIL]}
+						closed
+						fill={object.backgroundColor}
+						stroke={object.backgroundColor}
+						strokeWidth={1}
+					/>
+				)}
 				<Text
 					name="draw-text"
 					text={object.text}
@@ -200,12 +295,14 @@ export function ObjectShape({
 					align={object.textAlign}
 					width={box.width}
 					height={box.height}
-					padding={object.backgroundColor === "transparent" ? 0 : 4}
+					padding={boxed ? 4 : 0}
 					fill={color}
 					lineHeight={1.2}
 				/>
 			</>
 		);
+	} else if (object.kind === "arcText") {
+		shape = <ArcTextShape object={object} />;
 	} else if (object.kind === "image") {
 		shape = <InsertedImage object={object} />;
 	} else if (object.kind === "blur") {

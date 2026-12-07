@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "텍스트 상자",
+		"shapeSquare": "사각형",
+		"shapeRounded": "둥근 모서리",
+		"shapeOval": "타원",
+		"shapeCallout": "말풍선",
+		"font": "글꼴",
 		"fill": "채우기",
 		"shadow": "그림자",
 		"cornerRadius": "모서리 반경",
@@ -91,6 +97,7 @@
 		"elbow": "L자 선",
 		"bracket": "괄호",
 		"eraser": "지우개",
+		"arcText": "곡선 텍스트",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "선을 따라 드래그합니다. 꺾이는 점은 유지됩니다.",
 		"elbow": "L자의 한 끝에서 다른 끝으로 드래그합니다.",
 		"bracket": "괄호가 따라갈 테두리를 드래그합니다.",
-		"eraser": "개체 위를 드래그해 지웁니다."
+		"eraser": "개체 위를 드래그해 지웁니다.",
+		"arcText": "텍스트를 입력한 뒤 따라갈 곡선을 드래그합니다."
 	},
 	"error": {
 		"image": "The picture could not be opened."

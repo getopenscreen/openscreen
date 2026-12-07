@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Tekstkader",
+		"shapeSquare": "Vierkant",
+		"shapeRounded": "Afgerond",
+		"shapeOval": "Ovaal",
+		"shapeCallout": "Ballon",
+		"font": "Lettertype",
 		"fill": "Vulling",
 		"shadow": "Schaduw",
 		"cornerRadius": "Hoekstraal",
@@ -91,6 +97,7 @@
 		"elbow": "L-lijn",
 		"bracket": "Haakje",
 		"eraser": "Gum",
+		"arcText": "Kromme tekst",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Sleep langs de lijn; hij houdt zijn knikken.",
 		"elbow": "Sleep van het ene uiteinde van de L naar het andere.",
 		"bracket": "Sleep het kader waar het haakje langs loopt.",
-		"eraser": "Sleep over objecten om ze te wissen."
+		"eraser": "Sleep over objecten om ze te wissen.",
+		"arcText": "Typ de tekst en sleep de boog waarlangs hij loopt."
 	},
 	"error": {
 		"image": "The picture could not be opened."

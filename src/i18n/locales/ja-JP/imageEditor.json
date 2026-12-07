@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "文字ボックス",
+		"shapeSquare": "四角",
+		"shapeRounded": "角丸",
+		"shapeOval": "楕円",
+		"shapeCallout": "吹き出し",
+		"font": "フォント",
 		"fill": "塗り",
 		"shadow": "影",
 		"cornerRadius": "角の丸み",
@@ -91,6 +97,7 @@
 		"elbow": "L字線",
 		"bracket": "括弧",
 		"eraser": "消しゴム",
+		"arcText": "カーブ文字",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "線に沿ってドラッグします。折れ点は残ります。",
 		"elbow": "L字の端から端までドラッグします。",
 		"bracket": "括弧が沿う枠をドラッグします。",
-		"eraser": "オブジェクトの上をドラッグして消します。"
+		"eraser": "オブジェクトの上をドラッグして消します。",
+		"arcText": "文字を入力し、沿う弧をドラッグします。"
 	},
 	"error": {
 		"image": "The picture could not be opened."

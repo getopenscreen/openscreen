@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Caixa de texto",
+		"shapeSquare": "Quadrada",
+		"shapeRounded": "Arredondada",
+		"shapeOval": "Oval",
+		"shapeCallout": "Balão",
+		"font": "Fonte",
 		"fill": "Preenchimento",
 		"shadow": "Sombra",
 		"cornerRadius": "Raio dos cantos",
@@ -91,6 +97,7 @@
 		"elbow": "Linha em L",
 		"bracket": "Colchete",
 		"eraser": "Borracha",
+		"arcText": "Texto curvo",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Arraste ao longo da linha; ela mantém as dobras.",
 		"elbow": "Arraste de uma extremidade do L à outra.",
 		"bracket": "Arraste a moldura ao longo da qual o colchete corre.",
-		"eraser": "Arraste sobre os objetos para apagá-los."
+		"eraser": "Arraste sobre os objetos para apagá-los.",
+		"arcText": "Digite o texto e arraste o arco que ele seguirá."
 	},
 	"error": {
 		"image": "The picture could not be opened."

@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Zone de texte",
+		"shapeSquare": "Carré",
+		"shapeRounded": "Arrondi",
+		"shapeOval": "Ovale",
+		"shapeCallout": "Bulle",
+		"font": "Police",
 		"fill": "Remplissage",
 		"shadow": "Ombre",
 		"cornerRadius": "Rayon des coins",
@@ -91,6 +97,7 @@
 		"elbow": "Ligne en L",
 		"bracket": "Crochet",
 		"eraser": "Gomme",
+		"arcText": "Texte courbé",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Faites glisser le long de la ligne ; elle garde ses angles.",
 		"elbow": "Faites glisser d'un bout du L à l'autre.",
 		"bracket": "Faites glisser le cadre que suit le crochet.",
-		"eraser": "Faites glisser sur les objets pour les effacer."
+		"eraser": "Faites glisser sur les objets pour les effacer.",
+		"arcText": "Saisissez le texte, puis tracez l'arc qu'il suivra."
 	},
 	"error": {
 		"image": "The picture could not be opened."

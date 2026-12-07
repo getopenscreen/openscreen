@@ -56,6 +56,12 @@
 		"alignCenter": "Centre",
 		"alignRight": "Align right",
 		"background": "Background",
+		"textBox": "Textové pole",
+		"shapeSquare": "Hranaté",
+		"shapeRounded": "Zaoblené",
+		"shapeOval": "Ovál",
+		"shapeCallout": "Bublina",
+		"font": "Písmo",
 		"fill": "Výplň",
 		"shadow": "Stín",
 		"cornerRadius": "Zaoblení rohů",
@@ -91,6 +97,7 @@
 		"elbow": "Lámaná čára L",
 		"bracket": "Závorka",
 		"eraser": "Guma",
+		"arcText": "Zakřivený text",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -111,7 +118,8 @@
 		"polyline": "Tažením podél čáry; zachová si zlomy.",
 		"elbow": "Tažením z jednoho konce L na druhý.",
 		"bracket": "Tažením vymezte obdélník, podél kterého závorka jde.",
-		"eraser": "Tažením přes objekty je smažete."
+		"eraser": "Tažením přes objekty je smažete.",
+		"arcText": "Napište text a poté táhněte oblouk, po kterém pobeží."
 	},
 	"error": {
 		"image": "The picture could not be opened."

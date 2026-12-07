@@ -14,6 +14,7 @@ export const DRAG_TOOLS = [
 	"polyline",
 	"elbow",
 	"bracket",
+	"arcText",
 ] as const;
 
 export type DragTool = (typeof DRAG_TOOLS)[number];
@@ -58,6 +59,18 @@ export function startDraft(
 			return { kind: "elbow", ...common, fill: null, points: [0, 0, 0, 0, 0, 0] };
 		case "bracket":
 			return { kind: "bracket", ...common, width: 0, height: 0 };
+		case "arcText":
+			return {
+				kind: "arcText",
+				...common,
+				fill: null,
+				text: settings.text,
+				fontSize: settings.fontSize,
+				fontFamily: settings.fontFamily,
+				fontWeight: settings.fontWeight,
+				fontStyle: settings.fontStyle,
+				points: [0, 0, 0, 0],
+			};
 		case "arrow":
 			return {
 				kind: "arrow",
@@ -100,6 +113,8 @@ export function resizeDraft(draft: DrawObject, from: Point, to: Point): DrawObje
 	if (draft.kind === "polygon" || draft.kind === "polyline") {
 		return { ...draft, points: [...draft.points, dx, dy] };
 	}
+	// The arc text's curve is the drag itself: start, then end.
+	if (draft.kind === "arcText") return { ...draft, points: [0, 0, dx, dy] };
 	return {
 		...draft,
 		x: Math.min(from.x, to.x),
@@ -144,6 +159,12 @@ export function draftIsVisible(draft: DrawObject): boolean {
 			MIN_SIZE
 		);
 	}
+	if (draft.kind === "arcText") {
+		const { points } = draft;
+		return (
+			points.length >= 4 && Math.hypot(points[2] - points[0], points[3] - points[1]) >= MIN_SIZE
+		);
+	}
 	return draft.width >= MIN_SIZE && draft.height >= MIN_SIZE;
 }
 
@@ -172,6 +193,7 @@ export function createText(
 		textDecoration: settings.textDecoration,
 		textAlign: settings.textAlign,
 		backgroundColor: settings.textBackground,
+		shape: settings.textShape,
 		width: Math.min(imageWidth - at.x, Math.max(settings.fontSize * 5, imageWidth * 0.25)),
 		height: Math.max(settings.fontSize * 1.5, lines * settings.fontSize * 1.2 + 8),
 	};

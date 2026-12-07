@@ -56,6 +56,12 @@
 		"alignCenter": "Canh giữa",
 		"alignRight": "Canh phải",
 		"background": "Nền chữ",
+		"textBox": "Hộp chữ",
+		"shapeSquare": "Vuông",
+		"shapeRounded": "Bo góc",
+		"shapeOval": "Oval",
+		"shapeCallout": "Chú thích",
+		"font": "Phông",
 		"fill": "Nền",
 		"shadow": "Đổ bóng",
 		"cornerRadius": "Bo góc",
@@ -91,6 +97,7 @@
 		"elbow": "Chữ L",
 		"bracket": "Dấu ngoặc",
 		"eraser": "Tẩy",
+		"arcText": "Chữ cong",
 		"arrow": "Mũi tên",
 		"text": "Chữ",
 		"image": "Chèn ảnh",
@@ -111,7 +118,8 @@
 		"polyline": "Kéo theo đường đi; đường giữ các khúc rẽ.",
 		"elbow": "Kéo từ đầu này sang đầu kia của chữ L.",
 		"bracket": "Kéo ra khung mà dấu ngoặc chạy theo.",
-		"eraser": "Kéo qua các đối tượng để xóa chúng."
+		"eraser": "Kéo qua các đối tượng để xóa chúng.",
+		"arcText": "Gõ chữ, rồi kéo cung mà chữ chạy theo."
 	},
 	"error": {
 		"image": "Không mở được bức ảnh."

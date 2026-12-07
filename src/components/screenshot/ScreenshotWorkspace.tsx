@@ -1,10 +1,26 @@
 import { AppWindow, Camera, FolderOpen, Monitor, RefreshCw, ScanLine } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
 import { nativeBridgeClient } from "@/native";
 import type { ScreenshotImage } from "@/native/contracts";
+import { EditorSession } from "./editor/session/EditorSession";
 import ScreenshotEditor from "./ScreenshotEditor";
+
+/** One open image and the session it keeps, as a tab holds them. */
+interface EditorTab {
+	image: ScreenshotImage;
+	session: EditorSession;
+}
+
+/** The dirty mark of one tab, read through its session's own store. */
+function TabMark({ session }: { session: EditorSession }) {
+	const dirty = useCallback(() => session.dirty, [session]);
+	const subscribe = useCallback((onChange: () => void) => session.subscribe(onChange), [session]);
+	const changed = useSyncExternalStore(subscribe, dirty);
+	if (!changed) return null;
+	return <span aria-hidden className="ml-auto h-1.5 w-1.5 rounded-full bg-amber-400" />;
+}
 
 export default function ScreenshotWorkspace() {
 	const t = useScopedT("screenshot");
@@ -14,7 +30,9 @@ export default function ScreenshotWorkspace() {
 	const [loading, setLoading] = useState(true);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	const [image, setImage] = useState<ScreenshotImage | null>(null);
+	const [tabs, setTabs] = useState<EditorTab[]>([]);
+	const [activeTab, setActiveTab] = useState(0);
+	const [saveAllSignal, setSaveAllSignal] = useState(0);
 	const inFlight = useRef(false);
 	const refreshId = useRef(0);
 
@@ -61,6 +79,68 @@ export default function ScreenshotWorkspace() {
 		};
 	}, [refreshSources]);
 
+	/** Opens the picked pictures as tabs, each with its own session, and lands on the last. */
+	const openImages = useCallback(async (picked: ScreenshotImage[] | null) => {
+		if (!picked || picked.length === 0) return;
+		const opened: EditorTab[] = [];
+		for (const image of picked) {
+			try {
+				const session = await EditorSession.open(image.dataUrl, image.name);
+				opened.push({ image, session });
+			} catch {
+				// A picture that will not decode is skipped, like the single-tab flow did.
+			}
+		}
+		if (opened.length === 0) return;
+		setTabs((previous) => {
+			setActiveTab(previous.length + opened.length - 1);
+			return [...previous, ...opened];
+		});
+	}, []);
+
+	/** Closes one tab; the last one leaving returns to the picker. */
+	const closeTab = useCallback((index: number) => {
+		setTabs((previous) => {
+			const next = previous.filter((_, at) => at !== index);
+			setActiveTab((active) =>
+				Math.min(active > index ? active - 1 : active, Math.max(0, next.length - 1)),
+			);
+			return next;
+		});
+	}, []);
+
+	// The tab keys live at the workspace level, above every editor: Alt walks the
+	// tabs, Tab and Q cycle them when no field has the caret, and Alt+A returns
+	// to the tab before the one in hand.
+	useEffect(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (tabs.length < 2) return;
+			const target = event.target as Element | null;
+			if (
+				target?.matches("input, textarea, select, [contenteditable='true'], [contenteditable='']")
+			)
+				return;
+			const jump = (to: number) => {
+				event.preventDefault();
+				setActiveTab((to + tabs.length) % tabs.length);
+			};
+			if (event.altKey && event.key === "ArrowLeft") return jump(activeTab - 1);
+			if (event.altKey && event.key === "ArrowRight") return jump(activeTab + 1);
+			if (event.altKey && event.key === "Home") return jump(0);
+			if (event.altKey && event.key === "End") return jump(tabs.length - 1);
+			if (event.altKey && /^[1-9]$/.test(event.key)) {
+				const to = Number(event.key) - 1;
+				if (to < tabs.length) return jump(to);
+				return;
+			}
+			if (event.altKey && (event.key === "a" || event.key === "A")) return jump(activeTab - 1);
+			if (event.altKey || event.ctrlKey || event.metaKey) return;
+			if (event.key === "Tab" || event.key === "q" || event.key === "Q") return jump(activeTab + 1);
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [tabs.length, activeTab]);
+
 	const acquireImage = useCallback(
 		async (operation: () => Promise<ScreenshotImage | null>) => {
 			if (inFlight.current) return;
@@ -69,7 +149,7 @@ export default function ScreenshotWorkspace() {
 			setError("");
 			try {
 				const result = await operation();
-				if (result) setImage(result);
+				if (result) void openImages([result]);
 			} catch (cause) {
 				setError(cause instanceof Error ? cause.message : t("captureError"));
 			} finally {
@@ -81,11 +161,13 @@ export default function ScreenshotWorkspace() {
 	);
 
 	useEffect(() => {
-		if (image) return;
+		if (tabs.length > 0) return;
 		return window.electronAPI?.onMenuLoadProject?.(() => {
-			void acquireImage(() => nativeBridgeClient.screenshot.openImage());
+			void acquireImage(() =>
+				nativeBridgeClient.screenshot.pickImages().then((picked) => picked?.[0] ?? null),
+			);
 		});
-	}, [image, acquireImage]);
+	}, [tabs.length, acquireImage]);
 
 	const captureFromRegion = useCallback(async () => {
 		await acquireImage(async () => {
@@ -106,7 +188,8 @@ export default function ScreenshotWorkspace() {
 		});
 		const removeDiscard = window.electronAPI?.onScreenshotRegionShortcutDiscard?.(() => {
 			// Ctrl+R on an unsaved snapshot: discard it and start a fresh capture.
-			setImage(null);
+			setTabs([]);
+			setActiveTab(0);
 			void captureFromRegion();
 		});
 		const removeBlocked = window.electronAPI?.onScreenshotRegionShortcutBlocked?.(() => {
@@ -119,26 +202,74 @@ export default function ScreenshotWorkspace() {
 		};
 	}, [acquireImage, captureFromRegion, t]);
 
-	if (image) {
+	if (tabs.length > 0) {
 		return (
-			<ScreenshotEditor
-				image={image}
-				onBack={() => {
-					setImage(null);
-					void refreshSources();
-				}}
-				onSave={async (dataUrl, format) => {
-					const result = await nativeBridgeClient.screenshot.saveImage(dataUrl, format);
-					if (result.canceled) return false;
-					toast.success(t("saved"), { description: result.path });
-					return true;
-				}}
-				onCopy={async (dataUrl) => {
-					await nativeBridgeClient.screenshot.copyImage(dataUrl);
-					toast.success(t("copied"));
-				}}
-				onRecognize={(dataUrl) => nativeBridgeClient.screenshot.recognizeText(dataUrl)}
-			/>
+			<main className="flex h-screen flex-col bg-[#101214] text-zinc-100">
+				{tabs.length > 1 && (
+					<div
+						role="tablist"
+						aria-label={t("title")}
+						className="flex items-center gap-1 overflow-x-auto border-b border-white/10 px-3 py-2"
+					>
+						{tabs.map((tab, index) => (
+							<button
+								key={tab.image.dataUrl}
+								type="button"
+								role="tab"
+								aria-selected={index === activeTab}
+								data-testid="editor-tab"
+								className={`flex items-center gap-2 rounded-md border px-3 py-1 text-sm ${index === activeTab ? "border-emerald-400/50 bg-emerald-400/10 text-emerald-100" : "border-white/10 text-zinc-300 hover:bg-white/5"}`}
+								onClick={() => setActiveTab(index)}
+							>
+								<span className="max-w-40 truncate">{tab.image.name}</span>
+								<TabMark session={tab.session} />
+							</button>
+						))}
+						<button
+							type="button"
+							data-testid="editor-save-all"
+							className="ml-auto shrink-0 rounded-md border border-white/15 px-2 py-1 text-xs text-zinc-300 hover:bg-white/5"
+							onClick={() => setSaveAllSignal((signal) => signal + 1)}
+						>
+							{t("saveAll")}
+						</button>
+					</div>
+				)}
+				{tabs.map((tab, index) => (
+					<ScreenshotEditor
+						key={tab.image.dataUrl + index}
+						image={tab.image}
+						session={tab.session}
+						active={index === activeTab}
+						saveAllSignal={saveAllSignal}
+						onBack={() => {
+							closeTab(index);
+							if (tabs.length === 1) void refreshSources();
+						}}
+						onSave={async (dataUrl, format, quality) => {
+							const result = await nativeBridgeClient.screenshot.saveImage(
+								dataUrl,
+								format,
+								quality,
+							);
+							if (result.canceled) return false;
+							toast.success(t("saved"), { description: result.path });
+							return true;
+						}}
+						onSaveBytes={async (base64, format) => {
+							const result = await nativeBridgeClient.screenshot.saveImageBytes(base64, format);
+							if (result.canceled) return false;
+							toast.success(t("saved"), { description: result.path });
+							return true;
+						}}
+						onCopy={async (dataUrl) => {
+							await nativeBridgeClient.screenshot.copyImage(dataUrl);
+							toast.success(t("copied"));
+						}}
+						onRecognize={(dataUrl) => nativeBridgeClient.screenshot.recognizeText(dataUrl)}
+					/>
+				))}
+			</main>
 		);
 	}
 

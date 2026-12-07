@@ -30,6 +30,10 @@ export interface EditorShellProps {
 	clipboard?: EditorClipboard;
 	/** Controls the host window adds at the left of the toolbar: back, OCR, copy. */
 	actions?: ReactNode;
+	/** Whether this shell answers the keyboard; hidden tabs stay quiet. */
+	active?: boolean;
+	/** Saves every tab that has changed; the workspace knows them all. */
+	onSaveAll?: () => void;
 }
 
 /** What a press on Ctrl+R or an Edit-menu entry opens for the whole image. */
@@ -45,42 +49,50 @@ export function EditorShell({
 	onSaveSelection,
 	clipboard,
 	actions,
+	active = true,
+	onSaveAll,
 }: EditorShellProps) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
 	const [transform, setTransform] = useState<TransformDialog>(null);
 	const [color, setColor] = useState<ColorDialog>(null);
 
+	// A hidden tab keeps its handlers but never runs them: the same key press
+	// reaches every mounted shell, and only the visible one may act.
+	const whenActive = (run: () => void) => () => {
+		if (active) run();
+	};
 	useEditorShortcuts({
-		undo: () => session.undo(),
-		redo: () => session.redo(),
-		save: () => void onSave?.(),
-		saveSelection: () => void onSaveSelection?.(),
-		"zoom.fit": () => session.fitTo(),
-		"zoom.actual": () => session.setZoom(1),
+		undo: whenActive(() => session.undo()),
+		redo: whenActive(() => session.redo()),
+		save: whenActive(() => void onSave?.()),
+		saveAll: whenActive(() => onSaveAll?.()),
+		saveSelection: whenActive(() => void onSaveSelection?.()),
+		"zoom.fit": whenActive(() => session.fitTo()),
+		"zoom.actual": whenActive(() => session.setZoom(1)),
 		"zoom.preset": (command) => {
-			if (command.id === "zoom.preset") session.setZoom(command.zoom);
+			if (active && command.id === "zoom.preset") session.setZoom(command.zoom);
 		},
-		"zoom.in": () => session.zoomIn(),
-		"zoom.out": () => session.zoomOut(),
-		"zoom.selection": () => {
+		"zoom.in": whenActive(() => session.zoomIn()),
+		"zoom.out": whenActive(() => session.zoomOut()),
+		"zoom.selection": whenActive(() => {
 			const bounds = session.selectionBounds();
 			if (bounds) session.zoomTo(bounds);
-		},
-		delete: () => {
+		}),
+		delete: whenActive(() => {
 			// Delete takes the picked object first; with no pick, it clears the
 			// pixels the chosen regions cover.
 			const { selectedObjectId } = session.snapshot;
 			if (selectedObjectId) session.deleteSelected();
 			else session.deleteSelection();
-		},
-		escape: () => session.escape(),
-		selectAll: () => session.selectAll(),
-		cut: () => clipboard?.cut(),
-		copy: () => clipboard?.copy(),
-		paste: () => clipboard?.paste(),
+		}),
+		escape: whenActive(() => session.escape()),
+		selectAll: whenActive(() => session.selectAll()),
+		cut: whenActive(() => clipboard?.cut()),
+		copy: whenActive(() => clipboard?.copy()),
+		paste: whenActive(() => clipboard?.paste()),
 		nudge: (command) => {
-			if (command.id !== "nudge") return;
+			if (!active || command.id !== "nudge") return;
 			const { selectedObjectId } = session.snapshot;
 			if (selectedObjectId) {
 				// Shift carries a picked object further.
@@ -102,16 +114,16 @@ export function EditorShell({
 			if (session.snapshot.polygonDraft) session.commitPolygonDraft(false);
 			else session.cropToSelection();
 		},
-		deselect: () => session.setSelections([]),
-		resize: () => setTransform("resize"),
-		blurSelection: () => {
+		deselect: whenActive(() => session.setSelections([])),
+		resize: whenActive(() => setTransform("resize")),
+		blurSelection: whenActive(() => {
 			const { blurMode, blurStrength } = session.snapshot.settings;
 			session.softenSelection(blurMode, blurStrength);
-		},
-		caption: () => setColor("caption"),
-		edges: () => setColor("edges"),
-		spotlight: () => setColor("spotlight"),
-		transparentBg: () => setColor("transparent"),
+		}),
+		caption: whenActive(() => setColor("caption")),
+		edges: whenActive(() => setColor("edges")),
+		spotlight: whenActive(() => setColor("spotlight")),
+		transparentBg: whenActive(() => setColor("transparent")),
 	});
 
 	return (

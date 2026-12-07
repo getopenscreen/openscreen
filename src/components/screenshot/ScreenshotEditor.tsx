@@ -29,6 +29,12 @@ import styles from "./ScreenshotEditor.module.css";
 
 export interface ScreenshotEditorProps {
 	image: ScreenshotImage;
+	/** A session built before this editor mounted; tabs keep one per image. */
+	session?: EditorSession;
+	/** Whether this tab answers the keyboard; hidden tabs stay quiet. */
+	active?: boolean;
+	/** A counter the workspace bumps to ask every tab to save what changed. */
+	saveAllSignal?: number;
 	onBack: () => void;
 	/** Writes a PNG or JPEG the main process encodes; quality tunes the JPEG. */
 	onSave: (dataUrl: string, format: ScreenshotFormat, quality?: number) => Promise<boolean>;
@@ -64,6 +70,9 @@ function cropCanvas(source: HTMLCanvasElement, bounds: CropRect): HTMLCanvasElem
 
 export default function ScreenshotEditor({
 	image,
+	session: presetSession,
+	active = true,
+	saveAllSignal = 0,
 	onBack,
 	onSave,
 	onSaveBytes,
@@ -71,8 +80,7 @@ export default function ScreenshotEditor({
 	onRecognize,
 }: ScreenshotEditorProps) {
 	const t = useScopedT("screenshot");
-	const [session, setSession] = useState<EditorSession | null>(null);
-	const [loadError, setLoadError] = useState("");
+
 	const [format, setFormat] = useState<ScreenshotFormat>("png");
 	const [quality, setQuality] = useState(92);
 	const [ocrBlocks, setOcrBlocks] = useState<ScreenshotOcrBlock[]>([]);
@@ -86,14 +94,21 @@ export default function ScreenshotEditor({
 	const allowCloseRef = useRef(false);
 	const ocrRequestRef = useRef(0);
 
-	// One session per opened image; opening takes a tick to decode.
+	// One session per opened image; a tab hands its session in already open.
+	const [builtSession, setBuiltSession] = useState<EditorSession | null>(null);
+	const [loadError, setLoadError] = useState("");
 	useEffect(() => {
+		if (presetSession) {
+			setBuiltSession(null);
+			setLoadError("");
+			return;
+		}
 		let cancelled = false;
-		setSession(null);
+		setBuiltSession(null);
 		setLoadError("");
 		EditorSession.open(image.dataUrl, image.name).then(
 			(opened) => {
-				if (!cancelled) setSession(opened);
+				if (!cancelled) setBuiltSession(opened);
 			},
 			() => {
 				if (!cancelled) setLoadError(t("editor.loadError"));
@@ -102,7 +117,8 @@ export default function ScreenshotEditor({
 		return () => {
 			cancelled = true;
 		};
-	}, [image.dataUrl, image.name, t]);
+	}, [image.dataUrl, image.name, presetSession, t]);
+	const session = presetSession ?? builtSession;
 
 	useEffect(
 		() => () => {
@@ -217,6 +233,15 @@ export default function ScreenshotEditor({
 			session.setBusy(false);
 		}
 	}, [exportDataUrl, format, onSave, onSaveBytes, quality, session, t]);
+
+	// The workspace's save-all asks every tab at once; each saves only itself.
+	const saveRef = useRef(save);
+	useEffect(() => {
+		saveRef.current = save;
+	}, [save]);
+	useEffect(() => {
+		if (saveAllSignal > 0) void saveRef.current();
+	}, [saveAllSignal]);
 
 	const copy = useCallback(async () => {
 		if (!session || busyRef.current) return;
@@ -505,54 +530,62 @@ export default function ScreenshotEditor({
 	);
 
 	return (
-		<EditorSessionProvider session={session}>
-			<EditorShell
-				onSave={save}
-				onSaveSelection={saveSelection}
-				clipboard={clipboard}
-				actions={actions}
-			>
-				<EditorStage ref={stageRef} wheelMode={wheelMode}>
-					<OcrFrame show={ocrVisible}>
-						<OcrTextOverlay
-							blocks={ocrBlocks}
-							renderedHeight={session.document.height * session.snapshot.zoom}
-							label={t("editor.ocr.overlayLabel")}
-						/>
-					</OcrFrame>
-				</EditorStage>
-			</EditorShell>
-			<Dialog open={showDiscard} onOpenChange={handleDiscardOpenChange}>
-				<DialogContent className="border-white/10 bg-[#141619] text-white">
-					<DialogTitle>{t("editor.discardTitle")}</DialogTitle>
-					<DialogDescription>{t("editor.discardDescription")}</DialogDescription>
-					<DialogFooter>
-						<button
-							type="button"
-							className={styles.tool}
-							onClick={() => {
-								handleDiscardOpenChange(false);
-							}}
-						>
-							{t("editor.keepEditing")}
-						</button>
-						<button
-							type="button"
-							className={`${styles.tool} ${styles.danger}`}
-							onClick={() => {
-								if (leaveIntent === "back") onBack();
-								else {
-									allowCloseRef.current = true;
-									window.close();
-								}
-							}}
-						>
-							{t("editor.discard")}
-						</button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
-		</EditorSessionProvider>
+		<div
+			className={styles.holder}
+			style={active ? undefined : { display: "none" }}
+			aria-hidden={!active}
+		>
+			<EditorSessionProvider session={session}>
+				<EditorShell
+					onSave={save}
+					onSaveSelection={saveSelection}
+					clipboard={clipboard}
+					actions={actions}
+					active={active}
+					onSaveAll={() => void save()}
+				>
+					<EditorStage ref={stageRef} wheelMode={wheelMode}>
+						<OcrFrame show={ocrVisible}>
+							<OcrTextOverlay
+								blocks={ocrBlocks}
+								renderedHeight={session.document.height * session.snapshot.zoom}
+								label={t("editor.ocr.overlayLabel")}
+							/>
+						</OcrFrame>
+					</EditorStage>
+				</EditorShell>
+				<Dialog open={showDiscard} onOpenChange={handleDiscardOpenChange}>
+					<DialogContent className="border-white/10 bg-[#141619] text-white">
+						<DialogTitle>{t("editor.discardTitle")}</DialogTitle>
+						<DialogDescription>{t("editor.discardDescription")}</DialogDescription>
+						<DialogFooter>
+							<button
+								type="button"
+								className={styles.tool}
+								onClick={() => {
+									handleDiscardOpenChange(false);
+								}}
+							>
+								{t("editor.keepEditing")}
+							</button>
+							<button
+								type="button"
+								className={`${styles.tool} ${styles.danger}`}
+								onClick={() => {
+									if (leaveIntent === "back") onBack();
+									else {
+										allowCloseRef.current = true;
+										window.close();
+									}
+								}}
+							>
+								{t("editor.discard")}
+							</button>
+						</DialogFooter>
+					</DialogContent>
+				</Dialog>
+			</EditorSessionProvider>
+		</div>
 	);
 }
 

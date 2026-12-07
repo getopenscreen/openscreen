@@ -26,6 +26,13 @@ interface DrawBase {
 	cornerRadius?: number;
 	/** Which ends of an arrow grow a head. */
 	arrowhead?: ArrowHead;
+	/** How strongly the whole object shows through, 1 by default. A watermark is fainter. */
+	opacity?: number;
+}
+
+/** A circular lens that magnifies the pixels under it. */
+export interface MagnifierObject extends DrawBase {
+	kind: "magnifier";
 }
 
 /** Freehand stroke through its points, each an x/y pair relative to the origin. */
@@ -157,6 +164,7 @@ export interface ObjectPatch {
 	fill?: string | null;
 	value?: number;
 	char?: string;
+	opacity?: number;
 	shadow?: boolean;
 	cornerRadius?: number;
 	arrowhead?: ArrowHead;
@@ -245,10 +253,20 @@ export type DrawObject =
 	| HighlightLineObject
 	| BadgeObject
 	| StampObject
-	| EmojiObject;
+	| EmojiObject
+	| MagnifierObject;
 
 /** What a press on the image does. Every object kind is a tool that draws that object; the eraser takes objects back off. */
-export type EditorTool = "select" | DrawObject["kind"] | "eraser" | "number";
+export type EditorTool =
+	| "select"
+	| DrawObject["kind"]
+	| "eraser"
+	/** Places a numbered badge without being one itself. */
+	| "number"
+	/** Lays the typed words over the image faintly, as text objects. */
+	| "watermarkText"
+	/** Inserts a picture faintly, as a watermark. */
+	| "watermarkImage";
 
 /** Paint-order change of one object relative to the others. */
 export type ObjectOrder = "backward" | "forward" | "back" | "front";

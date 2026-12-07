@@ -480,7 +480,7 @@ function BlurControls({
 }
 
 /** The image tool: choosing it opens the picker at once, and the button brings the picker back. */
-function ImageOption() {
+function ImageOption({ watermarkOpacity }: { watermarkOpacity?: number } = {}) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -492,7 +492,10 @@ function ImageOption() {
 		input.value = "";
 		if (!file) return;
 		try {
-			await session.insertImage(file);
+			await session.insertImage(
+				file,
+				watermarkOpacity !== undefined ? { opacity: watermarkOpacity } : {},
+			);
 		} catch {
 			session.setError(t("error.image"));
 		}
@@ -505,14 +508,48 @@ function ImageOption() {
 				type="file"
 				accept="image/*"
 				hidden
-				data-testid="editor-image-input"
+				data-testid={
+					watermarkOpacity === undefined ? "editor-image-input" : "editor-watermark-input"
+				}
 				onChange={(event) => void insert(event.currentTarget)}
 			/>
 			<Button variant="outline" size="sm" onClick={() => inputRef.current?.click()}>
 				<ImagePlus />
-				{t("optionBar.chooseImage")}
+				{watermarkOpacity === undefined
+					? t("optionBar.chooseImage")
+					: t("optionBar.chooseWatermark")}
 			</Button>
+			<OpacityControl
+				value={watermarkOpacity ?? 1}
+				onChange={(opacity) => setSettingsOpacity(session, opacity)}
+			/>
 		</span>
+	);
+}
+
+/** Writes the watermark opacity the next picture takes, as a whole percent. */
+function setSettingsOpacity(session: ReturnType<typeof useEditorSession>, percent: number): void {
+	session.setSettings({ watermarkOpacity: Math.max(0, Math.min(1, percent / 100)) });
+}
+
+/** The watermark's strength, shown and set as whole percent. */
+function OpacityControl({
+	value,
+	onChange,
+	testId = "editor-option-opacity",
+}: {
+	value: number;
+	onChange: (percent: number) => void;
+	testId?: string;
+}) {
+	const t = useScopedT("imageEditor");
+	return (
+		<NumberField
+			label={t("optionBar.opacity")}
+			value={Math.round(value * 100)}
+			onCommit={(percent) => onChange(percent)}
+			testId={testId}
+		/>
 	);
 }
 
@@ -680,6 +717,43 @@ function ToolOptions({
 						label={t("optionBar.fontSize")}
 						value={settings.fontSize}
 						min={8}
+						onCommit={(fontSize) => set({ fontSize })}
+						testId="editor-option-font-size"
+					/>
+				</span>
+			);
+		case "watermarkText":
+			return (
+				<span className={styles.controlGroup}>
+					<textarea
+						data-testid="editor-option-watermark-text"
+						className={TEXT_INPUT}
+						rows={1}
+						aria-label={t("optionBar.text")}
+						value={settings.text}
+						onChange={(event) => set({ text: event.target.value })}
+					/>
+					<OpacityControl
+						value={settings.watermarkOpacity}
+						onChange={(percent) => setSettingsOpacity(session, percent)}
+					/>
+				</span>
+			);
+		case "watermarkImage":
+			return <ImageOption watermarkOpacity={settings.watermarkOpacity} />;
+		case "magnifier":
+			return (
+				<span className={styles.controlGroup}>
+					<ColorField
+						label={t("optionBar.color")}
+						value={settings.color}
+						onCommit={(color) => set({ color })}
+						testId="editor-option-color"
+					/>
+					<NumberField
+						label={t("optionBar.fontSize")}
+						value={settings.fontSize}
+						min={16}
 						onCommit={(fontSize) => set({ fontSize })}
 						testId="editor-option-font-size"
 					/>

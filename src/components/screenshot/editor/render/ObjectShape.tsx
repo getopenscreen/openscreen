@@ -514,6 +514,28 @@ export function ObjectShape({
 				y={-strokeWidth / 2}
 			/>
 		);
+	} else if (object.kind === "magnifier") {
+		// The lens: the pixels under it at twice their size, cut to a circle with a rim.
+		const radius = strokeWidth * 2;
+		const scale = 2;
+		shape = (
+			<>
+				<Group
+					clipFunc={(context) => {
+						context.arc(0, 0, radius, 0, 2 * Math.PI);
+					}}
+				>
+					<CanvasImage
+						image={baseBitmap}
+						x={-object.x * scale}
+						y={-object.y * scale}
+						width={(baseBitmap?.width ?? 0) * scale}
+						height={(baseBitmap?.height ?? 0) * scale}
+					/>
+				</Group>
+				<Circle radius={radius} stroke={color} strokeWidth={Math.max(2, strokeWidth / 6)} />
+			</>
+		);
 	} else if (object.kind === "image") {
 		shape = <InsertedImage object={object} />;
 	} else if (object.kind === "blur") {
@@ -632,6 +654,7 @@ export function ObjectShape({
 			y={object.y}
 			rotation={object.rotation}
 			{...(shadowed ? SHADOW_PROPS : {})}
+			{...(object.opacity !== undefined && object.opacity < 1 ? { opacity: object.opacity } : {})}
 			listening={interactive}
 			draggable={interactive}
 			onClick={() => onSelect(id)}

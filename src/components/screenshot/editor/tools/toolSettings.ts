@@ -38,6 +38,8 @@ export interface ToolSettings {
 	stampText: string;
 	/** The emoji the emoji tool places. */
 	emoji: string;
+	/** How faint the next watermark is, 0 to 1. */
+	watermarkOpacity: number;
 }
 
 /** Shared so a rendered text and its measured width cannot drift apart. */
@@ -67,6 +69,7 @@ export function defaultSettings(imageWidth: number): ToolSettings {
 		stampNext: 1,
 		stampText: "DRAFT",
 		emoji: "😀",
+		watermarkOpacity: 0.3,
 	};
 }
 
@@ -129,6 +132,8 @@ export function settingsOf(object: DrawObject): Partial<ToolSettings> | null {
 			return { emoji: object.char, fontSize: object.strokeWidth };
 		case "badge":
 			return { fontSize: object.strokeWidth };
+		case "magnifier":
+			return { fontSize: object.strokeWidth * 2 };
 		case "blur":
 			return { blurMode: object.mode, blurStrength: object.strength };
 		default:

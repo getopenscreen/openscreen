@@ -1181,6 +1181,37 @@ describe("shared object properties", () => {
 		expect(stage).toBeDefined();
 	});
 
+	it("lays a faint text watermark and a lens that magnifies the pixels under it", async () => {
+		const { session, stage } = await mount();
+		const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+		// Words for the watermark to carry, typed once for both text tools.
+		session.setTool("text");
+		await nextFrame();
+		const field = screen.getByTestId("editor-option-text");
+		await userEvent.clear(field);
+		await userEvent.type(field, "OpenScreen");
+
+		session.setTool("watermarkText");
+		await nextFrame();
+		fire(session, stage, "down", { x: 120, y: 60 });
+		fire(session, stage, "up", { x: 120, y: 60 });
+		expect(objects(session)[0]).toMatchObject({ kind: "text", opacity: 0.3 });
+
+		session.setTool("magnifier");
+		await nextFrame();
+		fire(session, stage, "down", { x: 200, y: 120 });
+		fire(session, stage, "up", { x: 200, y: 120 });
+		const lens = objects(session)[1];
+		expect(lens).toMatchObject({ kind: "magnifier" });
+		// The lens draws a zoomed copy of the bitmap inside its clipped circle.
+		await vi.waitFor(() => {
+			const group = stage.findOne(`#${lens.id}`) as Konva.Group | null;
+			const lensImage = group?.find("Image")[0] as Konva.Image | undefined;
+			expect(lensImage?.width()).toBe(800); // 400 * 2
+		});
+	});
+
 	it("grows a second head on the arrow's tail when both ends ask for one", async () => {
 		const { session, stage } = await mount();
 		await chooseTool(/^Arrow$/);

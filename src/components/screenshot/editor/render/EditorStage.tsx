@@ -458,6 +458,36 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			);
 			return;
 		}
+		// The lens takes its size from the working font, and its rim from the colour.
+		if (tool === "magnifier") {
+			session.addObject(
+				{
+					id: crypto.randomUUID(),
+					kind: "magnifier",
+					x: point.x,
+					y: point.y,
+					rotation: 0,
+					color: settings.color,
+					strokeWidth: Math.max(24, Math.round(settings.fontSize * 1.5)),
+				},
+				{ select: false },
+			);
+			return;
+		}
+		// The text watermark is the typed words, faint, at three times their size.
+		if (tool === "watermarkText") {
+			if (!settings.text.trim()) {
+				window.document.getElementById(TEXT_INPUT_ID)?.focus();
+				return;
+			}
+			const enlarged = { ...settings, fontSize: Math.round(settings.fontSize * 3) };
+			const placed = createText(point, settings.text, enlarged, width, crypto.randomUUID());
+			session.addObject({ ...placed, opacity: settings.watermarkOpacity });
+			session.setTool("select");
+			return;
+		}
+		// The picture watermark is chosen from a file, so a press does nothing here.
+		if (tool === "watermarkImage") return;
 		if (isDragTool(tool)) {
 			const next = startDraft(tool, point, settings, crypto.randomUUID());
 			originRef.current = point;

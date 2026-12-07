@@ -247,7 +247,7 @@ export class EditorSession {
 	}
 
 	/** Adds a picture from a file in the middle of the image, picks it and returns to the select tool. */
-	async insertImage(file: File): Promise<void> {
+	async insertImage(file: File, options: { opacity?: number } = {}): Promise<void> {
 		if (!file.type.startsWith("image/")) return;
 		const dataUrl = await new Promise<string>((resolve, reject) => {
 			const reader = new FileReader();
@@ -256,7 +256,7 @@ export class EditorSession {
 			reader.readAsDataURL(file);
 		});
 		if (!dataUrl) throw new Error("The picture could not be read.");
-		await this.insertImageFromDataUrl(dataUrl);
+		await this.insertImageFromDataUrl(dataUrl, options);
 	}
 
 	/** Copies an object to sit just above its source and selects the copy. */
@@ -566,17 +566,24 @@ export class EditorSession {
 	 * returns to the select tool. With `choose`, the picture's rectangle is also
 	 * chosen on the image, which is how a pasted picture lands as a new region.
 	 */
-	async insertImageFromDataUrl(dataUrl: string, options: { choose?: boolean } = {}): Promise<void> {
+	async insertImageFromDataUrl(
+		dataUrl: string,
+		options: { choose?: boolean; opacity?: number } = {},
+	): Promise<void> {
 		const image = new Image();
 		image.src = dataUrl;
 		await image.decode();
-		const object = createImage(
+		const placed = createImage(
 			dataUrl,
 			{ width: image.naturalWidth, height: image.naturalHeight },
 			this.document,
 			this.snapshot.settings,
 			crypto.randomUUID(),
 		);
+		const object =
+			options.opacity !== undefined && options.opacity < 1
+				? { ...placed, opacity: options.opacity }
+				: placed;
 		this.addObject(object);
 		this.store.setState({ tool: "select" });
 		if (options.choose) {

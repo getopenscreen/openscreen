@@ -77,7 +77,7 @@ export function objectBoundsOf(object: DrawObject): CropRect {
 		}
 		return { x: object.x + left, y: object.y + top, width: right - left, height: bottom - top };
 	}
-	if (object.kind === "badge" || object.kind === "emoji") {
+	if (object.kind === "badge" || object.kind === "emoji" || object.kind === "magnifier") {
 		const side = object.strokeWidth * 4;
 		return { x: object.x - side / 2, y: object.y - side / 2, width: side, height: side };
 	}
@@ -224,7 +224,7 @@ function localSpan(object: DrawObject, textSpan: number): Point {
 	}
 	if (isBoxObject(object)) return { x: object.width, y: object.height };
 	// A badge or an emoji has no far end to reach for.
-	if (object.kind === "badge" || object.kind === "emoji") {
+	if (object.kind === "badge" || object.kind === "emoji" || object.kind === "magnifier") {
 		return { x: MIN_HANDLE_SPAN, y: 0 };
 	}
 	const points = object.points;
@@ -285,7 +285,7 @@ export function resizeObject<T extends DrawObject>(
 	if (isBoxObject(object)) {
 		return { ...object, ...placed, width: object.width * scale, height: object.height * scale };
 	}
-	if (object.kind === "badge" || object.kind === "emoji") {
+	if (object.kind === "badge" || object.kind === "emoji" || object.kind === "magnifier") {
 		return { ...object, ...placed };
 	}
 	return { ...object, ...placed, points: object.points.map((value: number) => value * scale) };
@@ -363,7 +363,7 @@ export function transformObject<T extends DrawObject>(
 			return null;
 		next = { ...object, x, y, rotation, width, height };
 		geometryChanged = width !== object.width || height !== object.height;
-	} else if (object.kind === "badge" || object.kind === "emoji") {
+	} else if (object.kind === "badge" || object.kind === "emoji" || object.kind === "magnifier") {
 		next = { ...object, x, y, rotation };
 		geometryChanged =
 			next.x !== object.x || next.y !== object.y || next.rotation !== object.rotation;

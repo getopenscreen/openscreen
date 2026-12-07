@@ -26,6 +26,8 @@ interface EditorTab {
 interface EditorWorkspace {
 	name: string;
 	tabs: EditorTab[];
+	/** Which of this workspace's tabs shows. Kept here so one pure update moves both. */
+	active: number;
 	starred: boolean;
 }
 
@@ -47,10 +49,26 @@ export default function ScreenshotWorkspace() {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const [workspaces, setWorkspaces] = useState<EditorWorkspace[]>([
-		{ name: "Workspace", tabs: [], starred: false },
+		{ name: "Workspace", tabs: [], active: 0, starred: false },
 	]);
 	const [activeWorkspace, setActiveWorkspace] = useState(0);
-	const [activeTab, setActiveTab] = useState(0);
+	const activeTab = workspaces[activeWorkspace]?.active ?? 0;
+	/** Moves the active tab of the workspace in hand; clamped by the tabs there. */
+	const setActiveTab = useCallback(
+		(value: number | ((previous: number) => number)) => {
+			setWorkspaces((previous) => {
+				const next = [...previous];
+				const at = Math.min(activeWorkspace, next.length - 1);
+				const resolved = typeof value === "function" ? value(next[at].active) : value;
+				next[at] = {
+					...next[at],
+					active: Math.max(0, Math.min(resolved, Math.max(0, next[at].tabs.length - 1))),
+				};
+				return next;
+			});
+		},
+		[activeWorkspace],
+	);
 	const tabs = workspaces[activeWorkspace]?.tabs ?? [];
 	const [saveAllSignal, setSaveAllSignal] = useState(0);
 	const [combine, setCombine] = useState<{
@@ -146,10 +164,14 @@ export default function ScreenshotWorkspace() {
 			setWorkspaces((previous) => {
 				const next = [...previous];
 				const at = Math.min(activeWorkspace, next.length - 1);
-				next[at] = { ...next[at], tabs: [...next[at].tabs, ...opened] };
+				const base = next[at].tabs.length;
+				next[at] = {
+					...next[at],
+					tabs: [...next[at].tabs, ...opened],
+					active: base + opened.length - 1,
+				};
 				return next;
 			});
-			setActiveTab((previous) => previous + opened.length);
 		},
 		[activeWorkspace],
 	);
@@ -161,10 +183,17 @@ export default function ScreenshotWorkspace() {
 				const next = [...previous];
 				const at = Math.min(activeWorkspace, next.length - 1);
 				const rest = next[at].tabs.filter((_, tabAt) => tabAt !== index);
-				next[at] = { ...next[at], tabs: rest };
-				setActiveTab((active) =>
-					Math.min(active > index ? active - 1 : active, Math.max(0, rest.length - 1)),
-				);
+				next[at] = {
+					...next[at],
+					tabs: rest,
+					active: Math.max(
+						0,
+						Math.min(
+							next[at].active > index ? next[at].active - 1 : next[at].active,
+							rest.length - 1,
+						),
+					),
+				};
 				return next;
 			});
 		},
@@ -344,9 +373,8 @@ export default function ScreenshotWorkspace() {
 		});
 		const removeDiscard = window.electronAPI?.onScreenshotRegionShortcutDiscard?.(() => {
 			// Ctrl+R on an unsaved snapshot: discard it and start a fresh capture.
-			setWorkspaces([{ name: "Workspace", tabs: [], starred: false }]);
+			setWorkspaces([{ name: "Workspace", tabs: [], active: 0, starred: false }]);
 			setActiveWorkspace(0);
-			setActiveTab(0);
 			void captureFromRegion();
 		});
 		const removeBlocked = window.electronAPI?.onScreenshotRegionShortcutBlocked?.(() => {
@@ -447,6 +475,7 @@ export default function ScreenshotWorkspace() {
 									{
 										name: (t("workspaceName") || "Workspace") + " " + (previous.length + 1),
 										tabs: [],
+										active: 0,
 										starred: false,
 									},
 								]);

@@ -246,7 +246,7 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 		await saveImage(app, editor, croppedPath);
 		const cropped = await compareImages(app, croppedPath, sourcePath);
 		expect([cropped.width, cropped.height]).toEqual(selectedDimensions);
-		await pickMenu(editor, "Edit", /Rotate 90°/);
+		await pickMenu(editor, "Edit", /Rotate 90° clockwise/);
 		const jpegPath = path.join(testDirectory, "cropped-rotated.jpg");
 		await saveImage(app, editor, jpegPath, "jpeg");
 		const rotated = await compareImages(app, jpegPath, sourcePath);
@@ -292,17 +292,32 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 				new Promise<void>((resolve) => setTimeout(resolve, 5_000)),
 			]);
 		}
+		// On Windows the killed Electron's helpers can hold the profile for a beat
+		// after the kill, so the removal is best-effort: a locked leftover in the
+		// OS temp directory must not fail an otherwise green test.
 		const resolvedDirectory = path.resolve(testDirectory);
 		if (
 			path.dirname(resolvedDirectory) === path.resolve(os.tmpdir()) &&
 			path.basename(resolvedDirectory).startsWith("openscreen-screenshot-e2e-")
 		) {
-			fs.rmSync(resolvedDirectory, {
-				recursive: true,
-				force: true,
-				maxRetries: 5,
-				retryDelay: 100,
-			});
+			try {
+				if (child.pid && process.platform === "win32") {
+					child.kill();
+					spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+				}
+			} catch {
+				// The child may already be gone.
+			}
+			try {
+				fs.rmSync(resolvedDirectory, {
+					recursive: true,
+					force: true,
+					maxRetries: 5,
+					retryDelay: 100,
+				});
+			} catch {
+				// Left for the OS to clean; the profile holds nothing of the user's.
+			}
 		}
 	}
 });

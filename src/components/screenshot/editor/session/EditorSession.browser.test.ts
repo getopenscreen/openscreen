@@ -235,7 +235,12 @@ describe("editor session with a real image", () => {
 			align: "center",
 		});
 
-		const caption = session.document.objects[0];
+		const caption = session.document.objects[0] as {
+			id: string;
+			x: number;
+			y: number;
+			height: number;
+		};
 		expect(caption).toMatchObject({ kind: "text", border: "#111315", textAlign: "center" });
 		// The box sits at the bottom, clear of the edge by eight pixels.
 		expect(caption.y + caption.height).toBeLessThanOrEqual(240);

@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { I18nProvider } from "@/contexts/I18nContext";
 import { encodeImage } from "../io/codecs";
+import type { DrawObject } from "../model/types";
 import { EditorSession } from "../session/EditorSession";
 import { EditorSessionProvider } from "../session/sessionStore";
 import { EditorShell } from "../ui/EditorShell";
@@ -1099,7 +1100,7 @@ describe("shared object properties", () => {
 		fire(session, stage, "up", { x: 300, y: 180 });
 		const arc = objects(session)[1];
 		expect(arc).toMatchObject({ kind: "arcText", text: "Oval" });
-		expect(arc.points).toEqual([0, 0, 240, 0]);
+		expect((arc as Extract<DrawObject, { points: number[] }>).points).toEqual([0, 0, 240, 0]);
 		await vi.waitFor(() => {
 			const group = stage.findOne(`#${arc.id}`) as Konva.Group | null;
 			expect(group?.find("Text")).toHaveLength(4);
@@ -1135,10 +1136,16 @@ describe("shared object properties", () => {
 		fireAt(stage, "down", onStage(session, { x: 180, y: 80 }));
 		control.fire("dragmove");
 		control.fire("dragend", { target: control });
-		await vi.waitFor(() => expect(objects(session)[0].points).toEqual([0, 0, 140, -100, 280, 0]));
+		await vi.waitFor(() =>
+			expect((objects(session)[0] as Extract<DrawObject, { points: number[] }>).points).toEqual([
+				0, 0, 140, -100, 280, 0,
+			]),
+		);
 		expect(session.canUndo).toBe(true);
 		session.undo();
-		expect(objects(session)[0].points).toEqual([0, 0, 140, 0, 280, 0]);
+		expect((objects(session)[0] as Extract<DrawObject, { points: number[] }>).points).toEqual([
+			0, 0, 140, 0, 280, 0,
+		]);
 	});
 
 	it("highlights, hands out numbers in order, stamps and drops an emoji", async () => {

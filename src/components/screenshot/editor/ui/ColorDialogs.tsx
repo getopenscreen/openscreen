@@ -10,6 +10,7 @@ export type ColorDialog =
 	| "spotlight"
 	| "transparent"
 	| "caption"
+	| "edges"
 	| null;
 
 const field = "h-7 w-20 rounded-md border border-input bg-background px-2 text-sm text-foreground";
@@ -45,6 +46,12 @@ export function ColorDialogs({
 	const [base, setBase] = useState("#ffffff");
 	const [tolerance, setTolerance] = useState("40");
 	const [antiAlias, setAntiAlias] = useState(true);
+	const [edge, setEdge] = useState({
+		kind: "frame" as "frame" | "shadow" | "torn" | "fade",
+		width: 12,
+		color: "#111315",
+		fadeToClear: false,
+	});
 	const [caption, setCaption] = useState({
 		text: "",
 		anchor: { horizontal: "center", vertical: "bottom" } as {
@@ -73,7 +80,9 @@ export function ColorDialogs({
 						? "color.spotlightTitle"
 						: open === "transparent"
 							? "color.transparentTitle"
-							: "color.captionTitle",
+							: open === "caption"
+								? "color.captionTitle"
+								: "edge.title",
 	);
 
 	const apply = () => {
@@ -98,6 +107,19 @@ export function ColorDialogs({
 				value,
 				antiAlias,
 			);
+		} else if (open === "edges") {
+			const match = /^#([0-9a-f]{6})$/i.exec(edge.color);
+			if (!match) return;
+			const colour = {
+				red: Number.parseInt(match[1].slice(0, 2), 16),
+				green: Number.parseInt(match[1].slice(2, 4), 16),
+				blue: Number.parseInt(match[1].slice(4, 6), 16),
+			};
+			const band = Math.max(2, edge.width);
+			if (edge.kind === "frame") session.frameImage(band, colour);
+			else if (edge.kind === "shadow") session.shadowImage(band, colour);
+			else if (edge.kind === "torn") session.tornEdges(band);
+			else session.fadeEdges(band, edge.fadeToClear ? null : colour);
 		} else if (open === "caption") {
 			session.addCaption({
 				text: caption.text,
@@ -138,6 +160,77 @@ export function ColorDialogs({
 		>
 			<div className="flex min-w-72 flex-col gap-3 rounded-lg border border-white/10 bg-[#141619] p-4 text-zinc-100">
 				<p className="text-sm font-semibold">{title}</p>
+				{open === "edges" && (
+					<>
+						<label className="flex items-center gap-3 text-sm">
+							<span>{t("edge.kind")}</span>
+							<span className="flex flex-wrap gap-2" role="group" aria-label={t("edge.kind")}>
+								{(
+									[
+										["frame", "edge.frame"],
+										["shadow", "edge.shadow"],
+										["torn", "edge.torn"],
+										["fade", "edge.fade"],
+									] as const
+								).map(([value, key]) => (
+									<button
+										key={value}
+										type="button"
+										data-testid={"editor-edge-" + value}
+										aria-pressed={edge.kind === value}
+										className={
+											"h-7 rounded border px-2 text-xs " +
+											(edge.kind === value
+												? "border-emerald-400 bg-emerald-400/10"
+												: "border-white/15")
+										}
+										onClick={() => setEdge({ ...edge, kind: value })}
+									>
+										{t(key)}
+									</button>
+								))}
+							</span>
+						</label>
+						<label className="flex items-center justify-between gap-4 text-sm">
+							{t("edge.width")}
+							<input
+								type="number"
+								data-testid="editor-edge-width"
+								className={field}
+								min={2}
+								value={edge.width}
+								onChange={(event) => setEdge({ ...edge, width: Number(event.target.value) })}
+							/>
+						</label>
+						{edge.kind !== "torn" && (
+							<label className="flex items-center justify-between gap-4 text-sm">
+								{t("edge.colour")}
+								<span className="flex items-center gap-2">
+									{edge.kind === "fade" && (
+										<label className="flex items-center gap-1 text-xs">
+											<input
+												type="checkbox"
+												data-testid="editor-edge-clear"
+												checked={edge.fadeToClear}
+												onChange={(event) =>
+													setEdge({ ...edge, fadeToClear: event.target.checked })
+												}
+											/>
+											{t("edge.toClear")}
+										</label>
+									)}
+									<input
+										type="color"
+										data-testid="editor-edge-colour"
+										className="h-7 w-7 cursor-pointer rounded-md border border-input bg-transparent p-0"
+										value={edge.color}
+										onChange={(event) => setEdge({ ...edge, color: event.target.value })}
+									/>
+								</span>
+							</label>
+						)}
+					</>
+				)}
 				{open === "caption" && (
 					<>
 						<textarea

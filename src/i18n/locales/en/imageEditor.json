@@ -29,6 +29,17 @@
 		"captionTitle": "Caption",
 		"border": "Border"
 	},
+	"edge": {
+		"title": "Edges",
+		"kind": "Effect",
+		"frame": "Frame",
+		"shadow": "Drop shadow",
+		"torn": "Torn edge",
+		"fade": "Fade edge",
+		"width": "Band width (px)",
+		"colour": "Colour",
+		"toClear": "Fade to clear"
+	},
 	"effect": {
 		"sharpen": "Sharpen",
 		"blur": "Blur",

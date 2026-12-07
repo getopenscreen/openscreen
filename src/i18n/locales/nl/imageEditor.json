@@ -29,6 +29,17 @@
 		"captionTitle": "Bijschrift",
 		"border": "Rand"
 	},
+	"edge": {
+		"title": "Randen",
+		"kind": "Effect",
+		"frame": "Kader",
+		"shadow": "Slagschaduw",
+		"torn": "Gescheurde rand",
+		"fade": "Vervagen rand",
+		"width": "Bandbreedte (px)",
+		"colour": "Kleur",
+		"toClear": "Vervagen naar transparant"
+	},
 	"effect": {
 		"sharpen": "Verscherpen",
 		"blur": "Vervagen",

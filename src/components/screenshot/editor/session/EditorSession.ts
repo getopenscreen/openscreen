@@ -36,6 +36,7 @@ import {
 } from "../model/types";
 import { bitmapOf, canvasOf, createCanvas, pixelsOf } from "../pixel/canvas";
 import { adjustPixels, type ColorAdjustments, countColors, posterizePixels } from "../pixel/color";
+import { fadePixels, framePixels, shadowCanvas, tornPixels } from "../pixel/edge";
 import { applyEffectPixels, type EffectName } from "../pixel/effect";
 import type { Pixels, Rgb } from "../pixel/pixels";
 import { dimOutside, softenRegion, transparentBackground } from "../pixel/region";
@@ -703,6 +704,36 @@ export class EditorSession {
 					? height - boxed.height - 8
 					: Math.round((height - boxed.height) / 2);
 		this.addObject({ ...boxed, x: Math.max(0, x), y: Math.max(0, y), border: options.border });
+	}
+
+	/** Paints a frame of the colour just inside every edge, as one undo step. */
+	frameImage(width: number, color: Rgb): void {
+		this.editImagePixels((pixels) => framePixels(pixels, width, color), "image");
+	}
+
+	/** Puts the picture in a drop shadow on a canvas one margin larger all round. */
+	shadowImage(margin: number, color: Rgb): void {
+		const document = this.document;
+		const source = this.bitmap(document);
+		if (!source) return;
+		const shadowed = shadowCanvas(source, margin, color);
+		const shift = Math.max(2, Math.round(margin));
+		this.replaceBitmap(
+			shadowed,
+			shadowed.width,
+			shadowed.height,
+			document.objects.map((object) => ({ ...object, x: object.x + shift, y: object.y + shift })),
+		);
+	}
+
+	/** Tears every edge of the picture, as one undo step. */
+	tornEdges(width: number): void {
+		this.editImagePixels((pixels) => tornPixels(pixels, width), "image");
+	}
+
+	/** Fades every edge into the colour, or out to clear, as one undo step. */
+	fadeEdges(width: number, color: Rgb | null): void {
+		this.editImagePixels((pixels) => fadePixels(pixels, width, color), "image");
 	}
 
 	/** Lays one effect over the whole image, or only over the chosen pixels. */

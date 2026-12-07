@@ -29,6 +29,17 @@
 		"captionTitle": "Titulek",
 		"border": "Rámeček"
 	},
+	"edge": {
+		"title": "Okraje",
+		"kind": "Efekt",
+		"frame": "Rám",
+		"shadow": "Vržený stín",
+		"torn": "Trhaný okraj",
+		"fade": "Blednoucí okraj",
+		"width": "Šířka pásu (px)",
+		"colour": "Barva",
+		"toClear": "Blednutí do průhledna"
+	},
 	"effect": {
 		"sharpen": "Doostřit",
 		"blur": "Rozmazat",

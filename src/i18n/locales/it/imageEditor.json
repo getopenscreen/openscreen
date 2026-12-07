@@ -29,6 +29,17 @@
 		"captionTitle": "Didascalia",
 		"border": "Bordo"
 	},
+	"edge": {
+		"title": "Bordi",
+		"kind": "Effetto",
+		"frame": "Cornice",
+		"shadow": "Ombra",
+		"torn": "Bordo strappato",
+		"fade": "Bordo sfumato",
+		"width": "Larghezza banda (px)",
+		"colour": "Colore",
+		"toClear": "Sfuma verso trasparente"
+	},
 	"effect": {
 		"sharpen": "Nitidezza",
 		"blur": "Sfoca",

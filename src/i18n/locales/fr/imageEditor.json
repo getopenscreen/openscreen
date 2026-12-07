@@ -29,6 +29,17 @@
 		"captionTitle": "Légende",
 		"border": "Bordure"
 	},
+	"edge": {
+		"title": "Bords",
+		"kind": "Effet",
+		"frame": "Cadre",
+		"shadow": "Ombre portée",
+		"torn": "Bord déchiré",
+		"fade": "Bord fondu",
+		"width": "Largeur de bande (px)",
+		"colour": "Couleur",
+		"toClear": "Fondu vers transparent"
+	},
 	"effect": {
 		"sharpen": "Netteté",
 		"blur": "Flou",

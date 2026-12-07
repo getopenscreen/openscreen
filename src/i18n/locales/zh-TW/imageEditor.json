@@ -29,6 +29,17 @@
 		"captionTitle": "說明文字",
 		"border": "框線"
 	},
+	"edge": {
+		"title": "邊緣",
+		"kind": "效果",
+		"frame": "框線",
+		"shadow": "陰影",
+		"torn": "撕邊",
+		"fade": "漸變邊緣",
+		"width": "帶寬 (px)",
+		"colour": "顏色",
+		"toClear": "漸變至透明"
+	},
 	"effect": {
 		"sharpen": "銳利化",
 		"blur": "模糊",

@@ -29,6 +29,17 @@
 		"captionTitle": "Título",
 		"border": "Borde"
 	},
+	"edge": {
+		"title": "Bordes",
+		"kind": "Efecto",
+		"frame": "Marco",
+		"shadow": "Sombra",
+		"torn": "Borde rasgado",
+		"fade": "Borde difuminado",
+		"width": "Ancho de banda (px)",
+		"colour": "Color",
+		"toClear": "Difuminar a transparente"
+	},
 	"effect": {
 		"sharpen": "Enfocar",
 		"blur": "Desenfocar",

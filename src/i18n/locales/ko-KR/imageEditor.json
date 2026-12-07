@@ -29,6 +29,17 @@
 		"captionTitle": "캡션",
 		"border": "테두리"
 	},
+	"edge": {
+		"title": "가장자리",
+		"kind": "효과",
+		"frame": "테두리",
+		"shadow": "그림자",
+		"torn": "찢어진 가장자리",
+		"fade": "페이드 가장자리",
+		"width": "띠 너비 (px)",
+		"colour": "색",
+		"toClear": "투명으로 페이드"
+	},
 	"effect": {
 		"sharpen": "선명하게",
 		"blur": "흐리게",

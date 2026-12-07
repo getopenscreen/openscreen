@@ -29,6 +29,17 @@
 		"captionTitle": "Altyazı",
 		"border": "Kenarlık"
 	},
+	"edge": {
+		"title": "Kenarlar",
+		"kind": "Efekt",
+		"frame": "Çerçeve",
+		"shadow": "Gölge",
+		"torn": "Yırtık kenar",
+		"fade": "Solma kenarı",
+		"width": "Şerit genişliği (px)",
+		"colour": "Renk",
+		"toClear": "Şeffafa sol"
+	},
 	"effect": {
 		"sharpen": "Netleştir",
 		"blur": "Bulanıklaştır",

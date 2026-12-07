@@ -29,6 +29,17 @@
 		"captionTitle": "Legenda",
 		"border": "Borda"
 	},
+	"edge": {
+		"title": "Bordas",
+		"kind": "Efeito",
+		"frame": "Moldura",
+		"shadow": "Sombra",
+		"torn": "Borda rasgada",
+		"fade": "Borda desvanecida",
+		"width": "Largura da faixa (px)",
+		"colour": "Cor",
+		"toClear": "Desvanecer para transparente"
+	},
 	"effect": {
 		"sharpen": "Nitidez",
 		"blur": "Desfoque",

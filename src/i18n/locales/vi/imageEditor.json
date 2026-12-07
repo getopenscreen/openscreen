@@ -29,6 +29,17 @@
 		"captionTitle": "Chú thích",
 		"border": "Viền"
 	},
+	"edge": {
+		"title": "Viền và cạnh",
+		"kind": "Hiệu ứng",
+		"frame": "Khung",
+		"shadow": "Bóng đổ",
+		"torn": "Cạnh rách",
+		"fade": "Cạnh mờ dần",
+		"width": "Bề rộng dải (px)",
+		"colour": "Màu",
+		"toClear": "Mờ dần về trong suốt"
+	},
 	"effect": {
 		"sharpen": "Làm nét",
 		"blur": "Làm mờ",

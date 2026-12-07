@@ -29,6 +29,17 @@
 		"captionTitle": "キャプション",
 		"border": "枠線"
 	},
+	"edge": {
+		"title": "縁取り",
+		"kind": "効果",
+		"frame": "枠",
+		"shadow": "影",
+		"torn": "破れた縁",
+		"fade": "フェード縁",
+		"width": "帯の幅 (px)",
+		"colour": "色",
+		"toClear": "透明へフェード"
+	},
 	"effect": {
 		"sharpen": "シャープ",
 		"blur": "ぼかし",

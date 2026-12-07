@@ -26,6 +26,7 @@ export type EditorCommand =
 				| "blurSelection"
 				| "spotlight"
 				| "caption"
+				| "edges"
 				| "transparentBg";
 	  }
 	| { id: "zoom.preset"; zoom: number }
@@ -94,6 +95,7 @@ const SHORTCUTS: readonly Entry[] = [
 	// on them; Ctrl+T clears the background.
 	[{ key: "b" }, "blurSelection"],
 	[{ key: "t" }, "caption"],
+	[{ key: "g" }, "edges"],
 	[{ key: "o" }, "spotlight"],
 	[{ key: "t", ctrl: true }, "transparentBg"],
 	[{ key: "0" }, "zoom.fit"],

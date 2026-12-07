@@ -29,6 +29,17 @@
 		"captionTitle": "说明文字",
 		"border": "边框"
 	},
+	"edge": {
+		"title": "边缘",
+		"kind": "效果",
+		"frame": "边框",
+		"shadow": "投影",
+		"torn": "撕边",
+		"fade": "渐隐边缘",
+		"width": "带宽 (px)",
+		"colour": "颜色",
+		"toClear": "渐隐至透明"
+	},
 	"effect": {
 		"sharpen": "锐化",
 		"blur": "模糊",

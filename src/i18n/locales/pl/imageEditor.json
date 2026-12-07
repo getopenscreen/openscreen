@@ -29,6 +29,17 @@
 		"captionTitle": "Podpis",
 		"border": "Obramowanie"
 	},
+	"edge": {
+		"title": "Krawędzie",
+		"kind": "Efekt",
+		"frame": "Ramka",
+		"shadow": "Cień",
+		"torn": "Poszarpana krawędź",
+		"fade": "Zanikająca krawędź",
+		"width": "Szerokość pasa (px)",
+		"colour": "Kolor",
+		"toClear": "Zanik do przezroczystości"
+	},
 	"effect": {
 		"sharpen": "Wyostrz",
 		"blur": "Rozmyj",

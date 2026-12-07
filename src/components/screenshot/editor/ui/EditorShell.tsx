@@ -109,6 +109,7 @@ export function EditorShell({
 			session.softenSelection(blurMode, blurStrength);
 		},
 		caption: () => setColor("caption"),
+		edges: () => setColor("edges"),
 		spotlight: () => setColor("spotlight"),
 		transparentBg: () => setColor("transparent"),
 	});

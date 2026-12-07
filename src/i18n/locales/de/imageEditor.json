@@ -29,6 +29,17 @@
 		"captionTitle": "Beschriftung",
 		"border": "Rahmen"
 	},
+	"edge": {
+		"title": "Ränder",
+		"kind": "Effekt",
+		"frame": "Rahmen",
+		"shadow": "Schatten",
+		"torn": "Eingerissener Rand",
+		"fade": "Ausblendender Rand",
+		"width": "Bandbreite (px)",
+		"colour": "Farbe",
+		"toClear": "Ausblenden nach transparent"
+	},
 	"effect": {
 		"sharpen": "Scharfen",
 		"blur": "Weichzeichnen",

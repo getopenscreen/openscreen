@@ -14,6 +14,7 @@ import {
 	Spline,
 	Square,
 	Type,
+	Waypoints,
 } from "lucide-react";
 import type { EditorTool } from "../model/types";
 
@@ -32,7 +33,8 @@ export const DRAW_TOOLS: readonly ToolDefinition[] = [
 	{ id: "arrow", labelKey: "tool.arrow", icon: ArrowUpRight },
 	{ id: "ellipse", labelKey: "tool.ellipse", icon: Circle },
 	{ id: "polygon", labelKey: "tool.polygon", icon: Hexagon },
-	{ id: "polyline", labelKey: "tool.polyline", icon: Spline },
+	{ id: "polyline", labelKey: "tool.polyline", icon: Waypoints },
+	{ id: "curve", labelKey: "tool.curve", icon: Spline },
 	{ id: "elbow", labelKey: "tool.elbow", icon: CornerRightDown },
 	{ id: "bracket", labelKey: "tool.bracket", icon: Brackets },
 	{ id: "eraser", labelKey: "tool.eraser", icon: Eraser },

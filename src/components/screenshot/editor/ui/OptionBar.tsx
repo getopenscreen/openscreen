@@ -421,18 +421,18 @@ function StrokeControls({
 			)}
 			{arrowhead !== undefined && (
 				<span className={styles.controlGroup} role="group" aria-label={t("optionBar.arrowhead")}>
-					{(["tip", "both"] as const).map((value) => (
+					{(["none", "tip", "both"] as const).map((value) => (
 						<Toggle
 							key={value}
 							variant="outline"
 							size="sm"
 							className="h-7"
-							aria-label={t(`optionBar.arrow${value === "tip" ? "Tip" : "Both"}`)}
+							aria-label={t(`optionBar.arrow${value[0].toUpperCase()}${value.slice(1)}`)}
 							data-testid={`${testIdPrefix}-arrowhead-${value}`}
 							pressed={arrowhead === value}
 							onPressedChange={(pressed) => pressed && onChange({ arrowhead: value })}
 						>
-							{t(`optionBar.arrow${value === "tip" ? "Tip" : "Both"}`)}
+							{t(`optionBar.arrow${value[0].toUpperCase()}${value.slice(1)}`)}
 						</Toggle>
 					))}
 				</span>
@@ -591,6 +591,17 @@ function ToolOptions({
 					color={settings.color}
 					strokeWidth={settings.strokeWidth}
 					shadow={settings.shadow}
+					onChange={set}
+					testIdPrefix="editor-option"
+				/>
+			);
+		case "curve":
+			return (
+				<StrokeControls
+					color={settings.color}
+					strokeWidth={settings.strokeWidth}
+					shadow={settings.shadow}
+					arrowhead={settings.arrowhead}
 					onChange={set}
 					testIdPrefix="editor-option"
 				/>
@@ -757,6 +768,17 @@ function ObjectOptions({
 				strokeWidth={object.strokeWidth}
 				shadow={object.shadow ?? false}
 				arrowhead={object.kind === "elbow" ? (object.arrowhead ?? "tip") : undefined}
+				onChange={(patch) => apply(patch)}
+				testIdPrefix="editor-object"
+			/>
+		);
+	} else if (object.kind === "curve") {
+		look = (
+			<StrokeControls
+				color={object.color}
+				strokeWidth={object.strokeWidth}
+				shadow={object.shadow ?? false}
+				arrowhead={object.arrowhead ?? "none"}
 				onChange={(patch) => apply(patch)}
 				testIdPrefix="editor-object"
 			/>

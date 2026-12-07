@@ -1,6 +1,7 @@
 import type {
 	BoxObject,
 	CropRect,
+	CurveObject,
 	DrawObject,
 	ObjectOrder,
 	ObjectPatch,
@@ -24,8 +25,38 @@ export function isPathObject(object: DrawObject): object is PathObject {
 		object.kind === "pen" ||
 		object.kind === "arrow" ||
 		object.kind === "polyline" ||
-		object.kind === "elbow"
+		object.kind === "elbow" ||
+		object.kind === "curve"
 	);
+}
+
+/**
+ * The three drag handles of a curve, on the image: its two ends and the
+ * control point between them, which bends the shaft without moving an end.
+ */
+export function curveHandles(object: CurveObject): {
+	start: Point;
+	control: Point;
+	end: Point;
+} {
+	return {
+		start: { x: object.x + object.points[0], y: object.y + object.points[1] },
+		control: { x: object.x + object.points[2], y: object.y + object.points[3] },
+		end: { x: object.x + object.points[4], y: object.y + object.points[5] },
+	};
+}
+
+/** Puts one curve handle at an image point; the other two stay where they were. */
+export function moveCurvePoint(
+	object: CurveObject,
+	which: "start" | "control" | "end",
+	to: Point,
+): CurveObject {
+	const points = [...object.points];
+	const at = which === "start" ? 0 : which === "control" ? 2 : 4;
+	points[at] = to.x - object.x;
+	points[at + 1] = to.y - object.y;
+	return { ...object, points };
 }
 
 /** The smallest rectangle that holds an object on the image, for hit tests. */

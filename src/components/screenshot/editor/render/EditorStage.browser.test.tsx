@@ -1109,6 +1109,38 @@ describe("shared object properties", () => {
 		expect(Number((chars[0] as Konva.Text).rotation())).not.toBe(0);
 	});
 
+	it("draws a curved arrow and bends it by its middle handle", async () => {
+		const { session, stage } = await mount();
+		session.setTool("curve");
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		fire(session, stage, "down", { x: 40, y: 180 });
+		fire(session, stage, "move", { x: 320, y: 180 });
+		fire(session, stage, "up", { x: 320, y: 180 });
+
+		const curve = objects(session)[0];
+		expect(curve).toMatchObject({ kind: "curve", points: [0, 0, 140, 0, 280, 0] });
+
+		// Picking it shows the control handle; dragging it bends the shaft in one step.
+		session.setTool("select");
+		session.selectObject(curve.id);
+		await new Promise((resolve) => requestAnimationFrame(resolve));
+		await vi.waitFor(() => {
+			// The handles sit on the chrome layer above the objects, not in the group.
+			expect(stage.find(".edit-handle")).toHaveLength(3);
+		});
+		// The control handle is the first of the three in tree order.
+		const control = stage.find(".edit-handle")[0] as Konva.Circle;
+		control.x(180);
+		control.y(80);
+		fireAt(stage, "down", onStage(session, { x: 180, y: 80 }));
+		control.fire("dragmove");
+		control.fire("dragend", { target: control });
+		await vi.waitFor(() => expect(objects(session)[0].points).toEqual([0, 0, 140, -100, 280, 0]));
+		expect(session.canUndo).toBe(true);
+		session.undo();
+		expect(objects(session)[0].points).toEqual([0, 0, 140, 0, 280, 0]);
+	});
+
 	it("grows a second head on the arrow's tail when both ends ask for one", async () => {
 		const { session, stage } = await mount();
 		await chooseTool(/^Arrow$/);

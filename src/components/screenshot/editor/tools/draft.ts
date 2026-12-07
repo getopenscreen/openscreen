@@ -15,6 +15,7 @@ export const DRAG_TOOLS = [
 	"elbow",
 	"bracket",
 	"arcText",
+	"curve",
 ] as const;
 
 export type DragTool = (typeof DRAG_TOOLS)[number];
@@ -59,6 +60,14 @@ export function startDraft(
 			return { kind: "elbow", ...common, fill: null, points: [0, 0, 0, 0, 0, 0] };
 		case "bracket":
 			return { kind: "bracket", ...common, width: 0, height: 0 };
+		case "curve":
+			return {
+				kind: "curve",
+				...common,
+				fill: null,
+				points: [0, 0, 0, 0, 0, 0],
+				arrowhead: settings.arrowhead === "none" ? undefined : settings.arrowhead,
+			};
 		case "arcText":
 			return {
 				kind: "arcText",
@@ -115,6 +124,8 @@ export function resizeDraft(draft: DrawObject, from: Point, to: Point): DrawObje
 	}
 	// The arc text's curve is the drag itself: start, then end.
 	if (draft.kind === "arcText") return { ...draft, points: [0, 0, dx, dy] };
+	// The control point rides the chord's middle until a handle bends it away.
+	if (draft.kind === "curve") return { ...draft, points: [0, 0, dx / 2, dy / 2, dx, dy] };
 	return {
 		...draft,
 		x: Math.min(from.x, to.x),
@@ -163,6 +174,12 @@ export function draftIsVisible(draft: DrawObject): boolean {
 		const { points } = draft;
 		return (
 			points.length >= 4 && Math.hypot(points[2] - points[0], points[3] - points[1]) >= MIN_SIZE
+		);
+	}
+	if (draft.kind === "curve") {
+		const { points } = draft;
+		return (
+			points.length >= 6 && Math.hypot(points[4] - points[0], points[5] - points[1]) >= MIN_SIZE
 		);
 	}
 	return draft.width >= MIN_SIZE && draft.height >= MIN_SIZE;

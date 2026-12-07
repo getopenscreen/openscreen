@@ -4,8 +4,8 @@
  * exported file.
  */
 
-/** Which ends of an arrow grow a head. */
-export type ArrowHead = "tip" | "both";
+/** Which ends of an arrow grow a head; "none" leaves the shaft bare. */
+export type ArrowHead = "none" | "tip" | "both";
 
 /** Fields every draw object shares. */
 interface DrawBase {
@@ -168,6 +168,12 @@ export interface ElbowObject extends DrawBase {
 	points: number[];
 }
 
+/** A quadratic curve: origin, the control point a handle bends, the end. */
+export interface CurveObject extends DrawBase {
+	kind: "curve";
+	points: number[];
+}
+
 /** An oval inside its axis-aligned box. */
 export interface EllipseObject extends DrawBase {
 	kind: "ellipse";
@@ -183,7 +189,13 @@ export interface BracketObject extends DrawBase {
 }
 
 /** Objects drawn through a point list. */
-export type PathObject = PenObject | ArrowObject | PolylineObject | ElbowObject | ArcTextObject;
+export type PathObject =
+	| PenObject
+	| ArrowObject
+	| PolylineObject
+	| ElbowObject
+	| ArcTextObject
+	| CurveObject;
 
 export type DrawObject =
 	| PathObject

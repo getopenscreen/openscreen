@@ -6,12 +6,14 @@ import {
 	Group,
 	Ellipse as KonvaEllipse,
 	Line,
+	Path,
 	Rect,
 	Text,
 } from "react-konva";
 import type {
 	ArcTextObject,
 	BlurObject,
+	CurveObject,
 	DrawObject,
 	ImageObject,
 	TextObject,
@@ -123,9 +125,11 @@ function ArrowShape({
 	object: Extract<DrawObject, { kind: "arrow" }>;
 	className: Record<string, unknown>;
 }) {
-	const heads = object.arrowhead === "both" ? ["tip", "tail"] : [object.arrowhead ?? "tip"];
+	const heads =
+		object.arrowhead === "both" ? ["tip", "tail"] : object.arrowhead === "none" ? [] : ["tip"];
 	return (
 		<>
+			{heads.length === 0 && <Line {...className} />}
 			{heads.map((head) => (
 				<Fragment key={head}>
 					<Arrow
@@ -137,6 +141,70 @@ function ArrowShape({
 					/>
 				</Fragment>
 			))}
+		</>
+	);
+}
+
+/**
+ * A curved arrow's head: a small triangle at one end of the shaft, pointing
+ * the way the shaft leaves that end. `at` is the tip; `from` the control the
+ * tangent reads through.
+ */
+function CurveArrowHead({
+	at,
+	from,
+	color,
+	strokeWidth,
+}: {
+	at: { x: number; y: number };
+	from: { x: number; y: number };
+	color: string;
+	strokeWidth: number;
+}) {
+	const angle = Math.atan2(at.y - from.y, at.x - from.x);
+	const size = Math.max(strokeWidth * 4, strokeWidth + 6);
+	const spread = 0.45;
+	const points = [
+		at.x,
+		at.y,
+		at.x - size * Math.cos(angle - spread),
+		at.y - size * Math.sin(angle - spread),
+		at.x - size * Math.cos(angle + spread),
+		at.y - size * Math.sin(angle + spread),
+	];
+	return <Line points={points} closed fill={color} stroke={color} strokeWidth={1} />;
+}
+
+/** A quadratic shaft with a head on each end the object asks for. */
+function CurveShape({ object }: { object: CurveObject }) {
+	const [x0, y0, cx, cy, x1, y1] = object.points;
+	const className = {
+		stroke: object.color,
+		strokeWidth: object.strokeWidth,
+		lineCap: "round" as const,
+		hitStrokeWidth: Math.max(16, object.strokeWidth),
+	};
+	const heads =
+		object.arrowhead === "none" ? [] : object.arrowhead === "both" ? ["start", "end"] : ["end"];
+	return (
+		<>
+			<Path {...className} data={`M ${x0} ${y0} Q ${cx} ${cy} ${x1} ${y1}`} />
+			{heads.includes("end") && (
+				<CurveArrowHead
+					at={{ x: x1, y: y1 }}
+					from={{ x: cx, y: cy }}
+					color={object.color}
+					strokeWidth={object.strokeWidth}
+				/>
+			)}
+			{heads.includes("start") && (
+				<CurveArrowHead
+					at={{ x: x0, y: y0 }}
+					from={{ x: cx, y: cy }}
+					color={object.color}
+					strokeWidth={object.strokeWidth}
+				/>
+			)}
 		</>
 	);
 }
@@ -303,6 +371,8 @@ export function ObjectShape({
 		);
 	} else if (object.kind === "arcText") {
 		shape = <ArcTextShape object={object} />;
+	} else if (object.kind === "curve") {
+		shape = <CurveShape object={object} />;
 	} else if (object.kind === "image") {
 		shape = <InsertedImage object={object} />;
 	} else if (object.kind === "blur") {

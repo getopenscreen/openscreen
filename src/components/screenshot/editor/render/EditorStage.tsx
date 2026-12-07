@@ -28,7 +28,9 @@ import {
 import { exportImageCanvas } from "../io/codecs";
 import {
 	clampCrop,
+	curveHandles,
 	isPathObject,
+	moveCurvePoint,
 	objectBoundsOf,
 	objectHandles,
 	resizeObject,
@@ -843,6 +845,39 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 									dash={[4 / zoom, 4 / zoom]}
 									opacity={0.7}
 								/>
+								{/* The curve's middle handle bends the shaft without moving an end. */}
+								{shown?.kind === "curve" && tool === "select" && !busy && (
+									<Circle
+										name="edit-handle"
+										x={curveHandles(shown).control.x}
+										y={curveHandles(shown).control.y}
+										radius={8 / zoom}
+										fill={HANDLE_COLOR}
+										stroke="#ffffff"
+										strokeWidth={2 / zoom}
+										hitStrokeWidth={16 / zoom}
+										draggable
+										onPointerDown={(event) => {
+											event.cancelBubble = true;
+										}}
+										onDragMove={(event) => {
+											setHandlePreview(
+												moveCurvePoint(shown, "control", {
+													x: event.target.x(),
+													y: event.target.y(),
+												}),
+											);
+										}}
+										onDragEnd={(event) => {
+											const next = moveCurvePoint(shown, "control", {
+												x: event.target.x(),
+												y: event.target.y(),
+											});
+											setHandlePreview(null);
+											session.replaceObject(next.id, next);
+										}}
+									/>
+								)}
 								{(["start", "end"] as const).map((handle) => (
 									<Circle
 										key={handle}

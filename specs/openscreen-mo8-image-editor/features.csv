@@ -1,96 +1,96 @@
 feature,area,priority,original,clone,notes
-Zoom in or out one step with + and -,view,must,yes,no,nguồn: help 11.3; hiện chỉ tự vừa khung
-Zoom to 100% (1 / Space /) and fit window (0) and fit selection (Z),view,must,yes,no,nguồn: help 11.3
-Zoom presets 200..900% with keys 2-9,view,must,yes,no,nguồn: help 11.3
-Pan image by right-mouse drag,view,must,yes,no,nguồn: help 11.3
-Zoom percentage dropdown,view,must,yes,no,nguồn: ảnh Toolbar.gif trong help 11.3
-Mouse wheel scrolls or zooms (setting),view,should,yes,no,nguồn: help 11.3 (Cài đặt > Editor)
-Select modes (rectangle plus others),selection,must,yes,no,danh sách chế độ chưa đối chiếu app thật
-Move selection with arrow keys; resize with Shift+arrows,selection,must,yes,no,nguồn: help 11.3
-Move selected pixels by drag; Ctrl+drag a copy; Alt+drag outline only,selection,must,yes,no,nguồn: help 11.3
-Multiple selections with Shift,selection,must,yes,no,nguồn: help 11.3
-Crop to selection with Enter / X / double-click; Ctrl+D cancels selection,selection,must,yes,partial,đã có crop bằng công cụ riêng; chưa có phím và Ctrl+D
-Cut / copy selected part; paste as a new selection,selection,must,yes,partial,đã có sao chép toàn ảnh; chưa có cắt và dán
-Select all; delete selection; fill selection with color,selection,must,yes,no,nguồn: tutorial 6.9
-Save selected part (Shift+S),selection,must,yes,no,nguồn: help 11.3
-Apply adjustments and effects to the selection only,selection,must,yes,partial,blur hiện chỉ có dạng vùng chữ nhật
-Move and select tool,draw,must,yes,partial,đã có công cụ chọn
-Text box (square / rounded / oval) with background border line spacing opacity drop shadow,draw,must,yes,partial,đã có chữ với nền; thiếu oval bo góc khoảng cách dòng độ đậm bóng đổ
-Curved text (text along a curve),draw,should,yes,no,nguồn: trang sản phẩm và ảnh FSCAnnotation.gif
-Callout with tail and callout shapes,draw,must,yes,no,nguồn: trang sản phẩm và ảnh FSCAnnotation.gif
-Straight line with arrow option; arrow styles; opacity; shadow,draw,must,yes,partial,đã có mũi tên thẳng; đầu mũi tên cố định
-Curved arrow and curved line with control handles,draw,must,yes,no,nguồn: ảnh FSCAnnotation.gif
-Pencil (freehand),draw,must,yes,yes,đã có
-Eraser,draw,should,yes,no,nguồn: trang sản phẩm
-Rectangle border-only and filled; round corners; opacity; shadow,draw,must,yes,partial,đã có khung chữ nhật; thiếu bo góc độ đậm bóng đổ
-Ellipse border-only and filled,draw,must,yes,no,nguồn: trang sản phẩm
-Polygon,draw,should,yes,no,nguồn: trang sản phẩm
-Polyline,draw,should,yes,no,nguồn: trang sản phẩm
-L-line (elbow arrow),draw,should,yes,no,nguồn: trang sản phẩm
-Bracket tool,draw,should,yes,no,nguồn: trang sản phẩm
-Rectangle highlighter with blur,draw,must,yes,no,nguồn: tutorial 6.9 và imagingtips
-Line highlighter with blur,draw,must,yes,no,nguồn: tutorial 6.9 và imagingtips
-Step numbers with auto increment,draw,must,yes,no,nguồn: trang sản phẩm
-Number and letter stamps,draw,must,yes,no,nguồn: trang sản phẩm
-Emoji,draw,should,yes,no,nguồn: trang sản phẩm
-Insert mouse pointer,draw,could,yes,no,nguồn: trang sản phẩm
-Magnifier (zoom lens) object,draw,should,yes,no,nguồn: trang sản phẩm
-Insert image from file,draw,must,yes,yes,đã có (giới hạn 45% khung ảnh)
-Text watermark,draw,must,yes,no,nguồn: trang sản phẩm
-Image watermark,draw,must,yes,no,nguồn: trang sản phẩm
-Clone tool (C),draw,could,yes,no,nguồn: trang sản phẩm
-Tool option bar (color width background border opacity shadow blur arrow corners),draw,must,yes,partial,hiện có inspector; thay theo mô hình FastStone
-Re-edit any object until export,draw,must,yes,partial,mũi tên chỉ sửa hai đầu
-Bring to front / send to back,draw,must,yes,partial,đã có nút lên một lớp / xuống một lớp
-Delete object,draw,must,yes,yes,đã có
-Crop image,transform,must,yes,yes,đã có
-Resize / resample dialog (px or percent; keep aspect; filters),transform,must,yes,no,nguồn: help 11.3; bộ lọc là suy luận
-Rotate 90 / 180 / 270,transform,must,yes,partial,đã có 90° theo chiều kim đồng hồ
-Flip horizontal / vertical,transform,must,yes,no,chưa đối chiếu app thật
-Rotate by arbitrary angle,transform,should,yes,no,chưa đối chiếu app thật
-Canvas size / add border area,transform,should,yes,no,chưa đối chiếu app thật
-Brightness / contrast,color,must,yes,no,tên mục menu chưa đối chiếu app thật
-Adjust lighting,color,must,yes,no,nguồn: trang sản phẩm (menu Colors)
-Saturation / hue,color,should,yes,no,chưa đối chiếu app thật
-Count colors,color,should,yes,no,nguồn: tutorial 6.9
-Reduce colors (color depth),color,should,yes,no,nguồn: tutorial 6.9
-Sharpen,effect,must,yes,no,nguồn: trang sản phẩm
-Blur / soften image or selection,effect,should,yes,no,chưa đối chiếu app thật
-Negative (invert),effect,must,yes,no,nguồn: trang sản phẩm
-Grayscale / sepia,effect,should,yes,no,nguồn: trang sản phẩm
-Oil painting,effect,could,yes,no,nguồn: trang sản phẩm
-Sketch,effect,could,yes,no,nguồn: trang sản phẩm
-Reflection,effect,could,yes,no,nguồn: trang sản phẩm
-Blur selected area (B) with strength,obscure,must,yes,partial,đã có làm mờ vùng chữ nhật
-Pixelate (mosaic) option,obscure,must,yes,partial,đã có khảm
-Spotlight selected area (O),obscure,must,yes,no,nguồn: help 11.3
-Make background transparent (Ctrl+T; tolerance; anti-alias),obscure,should,yes,no,nguồn: trang sản phẩm
-Caption bar (text; above or below; border; colors; font; alignment),decorate,must,yes,no,nguồn: help 11.3 và tutorial 6.9
-Edge: torn edge,decorate,must,yes,no,nguồn: trang sản phẩm; tham số chưa rõ
-Edge: fade edge,decorate,must,yes,no,nguồn: trang sản phẩm; tham số chưa rõ
-Edge: frame,decorate,must,yes,no,nguồn: trang sản phẩm; tham số chưa rõ
-Edge: drop shadow,decorate,must,yes,no,nguồn: trang sản phẩm; tham số chưa rõ
-Auto edge / watermark for new captures (setting),decorate,could,yes,no,nguồn: tài liệu hướng dẫn (bản cũ)
-Paint window (brush; eraser; fill; shapes; text; palette),paint,should,yes,no,nội dung chưa đối chiếu app thật
-Multiple images in tabs; new tab (Q); close tab,tabs,must,yes,no,nguồn: help 11.3
-Switch tabs (Alt+Left/Right; Alt+Home/End; Alt+wheel; Tab),tabs,must,yes,no,nguồn: help 11.3
-Unsaved indicator; ask before closing,tabs,must,yes,partial,đã có hỏi khi đóng cho một ảnh
-Save all changed images (Ctrl+Shift+S),tabs,must,yes,no,nguồn: help 11.3
-Recent files (Alt+1..9; Alt+A),tabs,should,yes,no,nguồn: help 11.3
-Enable workspaces; names; default folders,workspaces,must,yes,no,nguồn: help 11.3
-Switch workspace (click; Ctrl+n; Ctrl+Left/Right; Ctrl+Tab),workspaces,must,yes,no,nguồn: help 11.3
-Move or copy a tab to another workspace (drag; Shift+n; right-click menu; Ctrl = copy),workspaces,must,yes,no,nguồn: help 11.3
-Move or copy all tabs; workspace stars; Shift+W; options (Ctrl+F12),workspaces,should,yes,no,nguồn: help 11.3
-Save As with format and options (JPEG quality),output,must,yes,partial,đã có PNG và JPEG; chất lượng cố định
-Formats PNG / JPEG / WEBP,output,must,yes,partial,đã có PNG và JPEG
-Formats GIF / BMP / TIFF,output,should,yes,no,chưa đối chiếu app thật
+Zoom in or out one step with + and -,view,must,yes,yes,mo8.7: phím +, =, −
+Zoom to 100% (1 / Space /) and fit window (0) and fit selection (Z),view,must,yes,yes,mo8.7
+Zoom presets 200..900% with keys 2-9,view,must,yes,yes,mo8.7
+Pan image by right-mouse drag,view,must,yes,yes,mo8.7
+Zoom percentage dropdown,view,must,yes,yes,mo8.7: thanh trạng thái hiện %; zoom.setLevel
+Mouse wheel scrolls or zooms (setting),view,should,yes,yes,mo8.7: wheelMode trong editorPreferences
+Select modes (rectangle plus others),selection,must,yes,yes,mo8.8: chữ nhật, elip, đa giác click, freehand
+Move selection with arrow keys; resize with Shift+arrows,selection,must,yes,yes,mo8.8
+Move selected pixels by drag; Ctrl+drag a copy; Alt+drag outline only,selection,must,yes,yes,mo8.9
+Multiple selections with Shift,selection,must,yes,yes,mo8.8
+Crop to selection with Enter / X / double-click; Ctrl+D cancels selection,selection,must,yes,yes,mo8.8-9; double-click đóng đa giác, Ctrl+D bỏ chọn
+Cut / copy selected part; paste as a new selection,selection,must,yes,yes,mo8.9: Ctrl+X/C/V qua IPC copyImage/pasteImage
+Select all; delete selection; fill selection with color,selection,must,yes,yes,mo8.9: Ctrl+A, Delete, Fill màu trong OptionBar
+Save selected part (Shift+S),selection,must,yes,yes,mo8.9
+Apply adjustments and effects to the selection only,selection,must,yes,yes,mo8.17-18: mask blend theo coverage
+Move and select tool,draw,must,yes,yes,mo8.5-8
+Text box (square / rounded / oval) with background border line spacing opacity drop shadow,draw,must,yes,yes,mo8.12: 4 dạng hộp + viền; riêng line spacing chưa có (could nội bộ)
+Curved text (text along a curve),draw,should,yes,yes,mo8.12: arcText, ký tự xoay theo tiếp tuyến
+Callout with tail and callout shapes,draw,must,yes,yes,mo8.12: shape callout với đuôi tam giác
+Straight line with arrow option; arrow styles; opacity; shadow,draw,must,yes,yes,mo8.10: arrowhead tip/both/none + shadow; opacity chung cho mọi object qua DrawBase.opacity
+Curved arrow and curved line with control handles,draw,must,yes,yes,mo8.13: curve, tay nắm giữa bẻ cong
+Pencil (freehand),draw,must,yes,yes,mo8.5
+Eraser,draw,should,yes,yes,mo8.11: tẩy xóa nguyên object; tẩy pixel ở Paint mo8.22
+Rectangle border-only and filled; round corners; opacity; shadow,draw,must,yes,yes,mo8.10
+Ellipse border-only and filled,draw,must,yes,yes,mo8.11
+Polygon,draw,should,yes,yes,mo8.11
+Polyline,draw,should,yes,yes,mo8.11
+L-line (elbow arrow),draw,should,yes,yes,mo8.11
+Bracket tool,draw,should,yes,yes,mo8.11
+Rectangle highlighter with blur,draw,must,yes,yes,mo8.14
+Line highlighter with blur,draw,must,yes,yes,mo8.14
+Step numbers with auto increment,draw,must,yes,yes,mo8.14: badge, stampNext tự tăng
+Number and letter stamps,draw,must,yes,yes,mo8.14: stamp chữ (badge là số)
+Emoji,draw,should,yes,yes,mo8.14
+Insert mouse pointer,draw,could,yes,no,could — chờ người duyệt (mo8.15 đã ghi)
+Magnifier (zoom lens) object,draw,should,yes,yes,mo8.15: lens x2 clip tròn, kéo được
+Insert image from file,draw,must,yes,yes,mo8.5
+Text watermark,draw,must,yes,yes,mo8.15
+Image watermark,draw,must,yes,yes,mo8.15
+Clone tool (C),draw,could,yes,no,could — chờ người duyệt (mo8.19 đã ghi)
+Tool option bar (color width background border opacity shadow blur arrow corners),draw,must,yes,yes,mo8.10: StrokeControls cho mọi loại, ghi nhớ giá trị cuối
+Re-edit any object until export,draw,must,yes,yes,mọi object sửa được tới khi xuất; curve có 3 tay nắm
+Bring to front / send to back,draw,must,yes,yes,mo8.5: 4 hướng sắp thứ tự
+Delete object,draw,must,yes,yes,mo8.5
+Crop image,transform,must,yes,yes,mo8.5
+Resize / resample dialog (px or percent; keep aspect; filters),transform,must,yes,yes,mo8.16: dialog px/% + giữ tỉ lệ (bộ lọc thu mẫu của canvas)
+Rotate 90 / 180 / 270,transform,must,yes,yes,mo8.16: menu CW/CCW/180
+Flip horizontal / vertical,transform,must,yes,yes,mo8.16
+Rotate by arbitrary angle,transform,should,yes,yes,mo8.16: dialog góc, canvas giãn theo bbox
+Canvas size / add border area,transform,should,yes,yes,mo8.16: dialog canvas + 9 anchor + nền
+Brightness / contrast,color,must,yes,yes,mo8.17: dialog Adjust colours
+Adjust lighting,color,must,yes,yes,mo8.17: exposure
+Saturation / hue,color,should,yes,partial,mo8.17: saturation có; hue chưa
+Count colors,color,should,yes,yes,mo8.17: đếm theo scope
+Reduce colors (color depth),color,should,yes,yes,mo8.17: posterize N bậc
+Sharpen,effect,must,yes,yes,mo8.18: kernel 3x3
+Blur / soften image or selection,effect,should,yes,yes,mo8.18 + B mo8.19
+Negative (invert),effect,must,yes,yes,mo8.18
+Grayscale / sepia,effect,should,yes,yes,mo8.18
+Oil painting,effect,could,yes,no,could — chờ người duyệt (mo8.18 đã ghi)
+Sketch,effect,could,yes,no,could — chờ người duyệt (mo8.18 đã ghi)
+Reflection,effect,could,yes,no,could — chờ người duyệt (mo8.18 đã ghi)
+Blur selected area (B) with strength,obscure,must,yes,yes,mo8.19: 3-pass box blur + strength của blur tool
+Pixelate (mosaic) option,obscure,must,yes,yes,mo8.19
+Spotlight selected area (O),obscure,must,yes,yes,mo8.19: dialog mức sáng còn lại
+Make background transparent (Ctrl+T; tolerance; anti-alias),obscure,should,yes,yes,mo8.19
+Caption bar (text; above or below; border; colors; font; alignment),decorate,must,yes,yes,mo8.20: dialog Caption (đặt theo 9 anchor thay vì thanh trên/dưới ảnh)
+Edge: torn edge,decorate,must,yes,yes,mo8.21
+Edge: fade edge,decorate,must,yes,yes,mo8.21
+Edge: frame,decorate,must,yes,yes,mo8.21
+Edge: drop shadow,decorate,must,yes,yes,mo8.21
+Auto edge / watermark for new captures (setting),decorate,could,yes,no,could — chờ người duyệt
+Paint window (brush; eraser; fill; shapes; text; palette),paint,should,yes,partial,mo8.22: bút pixel/tẩy pixel/tô loang trong trình edit (không phải cửa sổ riêng); hình+chữ dùng draw tool; palette = màu OptionBar
+Multiple images in tabs; new tab (Q); close tab,tabs,must,yes,yes,mo8.25: Q vòng tab; đóng qua Back với xác nhận
+Switch tabs (Alt+Left/Right; Alt+Home/End; Alt+wheel; Tab),tabs,must,yes,partial,mo8.25: Alt+←→/Home/End + Tab + Q; riêng Alt+wheel chưa
+Unsaved indicator; ask before closing,tabs,must,yes,yes,mo8.25: chấm vàng theo session.dirty + hộp thoại bỏ ảnh
+Save all changed images (Ctrl+Shift+S),tabs,must,yes,yes,mo8.25: saveAllSignal phát mọi tab
+Recent files (Alt+1..9; Alt+A),tabs,should,yes,yes,mo8.25: Alt+1..9 nhảy tab, Alt+A về tab trước
+Enable workspaces; names; default folders,workspaces,must,yes,yes,mo8.29: dialog Cài đặt, EditorPreferences mới
+Switch workspace (click; Ctrl+n; Ctrl+Left/Right; Ctrl+Tab),workspaces,must,yes,yes,mo8.30
+Move or copy a tab to another workspace (drag; Shift+n; right-click menu; Ctrl = copy),workspaces,must,yes,partial,mo8.30: kéo thả + Send-to menu; Ctrl+kéo sao chép qua drop; Shift+n chưa
+Move or copy all tabs; workspace stars; Shift+W; options (Ctrl+F12),workspaces,should,yes,partial,mo8.30: sao + Shift+W + Ctrl+F12; move/copy all tabs chưa
+Save As with format and options (JPEG quality),output,must,yes,yes,mo8.23: chất lượng 10-100 cho JPEG/WEBP
+Formats PNG / JPEG / WEBP,output,must,yes,yes,mo8.23
+Formats GIF / BMP / TIFF,output,should,yes,yes,mo8.24: BMP tự viết, GIF omggif, TIFF baseline tự viết
 Formats PCX / TGA,output,could,yes,no,chưa đối chiếu app thật
-Combine images into one image (Ctrl+H),output,must,yes,no,chỉ biết tên chức năng; tùy chọn chưa rõ
-Convert images into a single PDF (Ctrl+G),output,must,yes,no,chỉ biết tên chức năng; tùy chọn chưa rõ
-Print whole or selected part with preview (Ctrl+P),output,must,yes,no,chỉ biết tên chức năng
-Copy whole or selected part to clipboard,output,must,yes,yes,đã có
-Undo / redo for every editor operation,history,must,yes,partial,đã có 40 bước cho thao tác hiện có
-OCR text overlay (OpenScreen; keep),existing,must,n/a,partial,giữ nguyên; không xuất vào file
+Combine images into one image (Ctrl+H),output,must,yes,yes,mo8.26: dialog chọn tab + ngang/dọc
+Convert images into a single PDF (Ctrl+G),output,must,yes,yes,mo8.27: pdf-lib, 1 trang/ảnh
+Print whole or selected part with preview (Ctrl+P),output,must,yes,yes,mo8.28: cửa sổ in ẩn + preview Chromium
+Copy whole or selected part to clipboard,output,must,yes,yes,mo8.9: Ctrl+C chọn vùng; toolbar copy cả ảnh
+Undo / redo for every editor operation,history,must,yes,yes,mọi thao tác pixel/object đều commit; coalesce gộp stroke
+OCR text overlay (OpenScreen; keep),existing,must,n/a,yes,giữ nguyên
 Opaque redaction rectangle (OpenScreen; keep),existing,must,n/a,yes,đã có
 Snapping guides when dragging (OpenScreen; keep),existing,must,n/a,yes,đã có
 FSC re-editable file format,output,skip,yes,skip,định dạng riêng của FastStone

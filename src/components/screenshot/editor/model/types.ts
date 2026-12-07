@@ -269,7 +269,13 @@ export type EditorTool =
 	/** Lays the typed words over the image faintly, as text objects. */
 	| "watermarkText"
 	/** Inserts a picture faintly, as a watermark. */
-	| "watermarkImage";
+	| "watermarkImage"
+	/** Paints straight onto the pixels. */
+	| "brush"
+	/** Wipes pixels clear. */
+	| "pixelEraser"
+	/** Floods a run of colour. */
+	| "fill";
 
 /** Paint-order change of one object relative to the others. */
 export type ObjectOrder = "backward" | "forward" | "back" | "front";

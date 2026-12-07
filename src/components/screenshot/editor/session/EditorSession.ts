@@ -38,6 +38,7 @@ import { bitmapOf, canvasOf, createCanvas, pixelsOf } from "../pixel/canvas";
 import { adjustPixels, type ColorAdjustments, countColors, posterizePixels } from "../pixel/color";
 import { fadePixels, framePixels, shadowCanvas, tornPixels } from "../pixel/edge";
 import { applyEffectPixels, type EffectName } from "../pixel/effect";
+import { eraseAt, floodFill, stampBrush } from "../pixel/paint";
 import type { Pixels, Rgb } from "../pixel/pixels";
 import { dimOutside, softenRegion, transparentBackground } from "../pixel/region";
 import { rotateCanvas } from "../pixel/rotate";
@@ -706,6 +707,29 @@ export class EditorSession {
 		this.addObject({ ...boxed, x: Math.max(0, x), y: Math.max(0, y), border: options.border });
 	}
 
+	/**
+	 * Lays one brush stamp of the colour down, or wipes one out — the pixel
+	 * brush and its eraser. Stamps made under one key fold into one undo step,
+	 * which a drag uses to stay a single stroke.
+	 */
+	stampPixels(
+		point: Point,
+		radius: number,
+		color: Rgb,
+		mode: "brush" | "eraser",
+		coalesceKey: string,
+	): void {
+		this.paintPixels((pixels) => {
+			if (mode === "brush") stampBrush(pixels, point.x, point.y, radius, color);
+			else eraseAt(pixels, point.x, point.y, radius);
+		}, coalesceKey);
+	}
+
+	/** Floods the run under the point with the colour, as one undo step. */
+	floodFillAt(point: Point, color: Rgb, tolerance: number): void {
+		this.paintPixels((pixels) => floodFill(pixels, point.x, point.y, color, tolerance));
+	}
+
 	/** Paints a frame of the colour just inside every edge, as one undo step. */
 	frameImage(width: number, color: Rgb): void {
 		this.editImagePixels((pixels) => framePixels(pixels, width, color), "image");
@@ -865,6 +889,28 @@ export class EditorSession {
 			{ keepSelections: true },
 		);
 		return true;
+	}
+
+	/**
+	 * One destructive change painted straight onto the bitmap. Stamps under one
+	 * key share an undo step; a keyless edit takes its own.
+	 */
+	private paintPixels(edit: (pixels: Pixels) => void, coalesceKey?: string): void {
+		const document = this.document;
+		const source = this.bitmap(document);
+		if (!source) return;
+		const pixels = pixelsOf(source);
+		edit(pixels);
+		this.commit(
+			{
+				bitmapId: this.keep(bitmapOf(canvasOf(pixels))),
+				width: document.width,
+				height: document.height,
+				objects: document.objects,
+			},
+			null,
+			coalesceKey,
+		);
 	}
 
 	/**

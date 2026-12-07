@@ -243,6 +243,31 @@ describe("editor session with a real image", () => {
 		expect(session.snapshot.selectedObjectId).toBe(caption.id);
 	});
 
+	it("paints a stroke of stamps as one undo step", async () => {
+		const { session } = await open();
+		const key = "paint:stroke-1";
+
+		session.stampPixels({ x: 10, y: 10 }, 2, { red: 255, green: 0, blue: 0 }, "brush", key);
+		session.stampPixels({ x: 14, y: 10 }, 2, { red: 255, green: 0, blue: 0 }, "brush", key);
+		session.stampPixels({ x: 18, y: 10 }, 2, { red: 255, green: 0, blue: 0 }, "brush", key);
+
+		const pixel = pixelOf(session);
+		expect(pixel(10, 10)).toEqual([255, 0, 0, 255]);
+		expect(pixel(18, 10)).toEqual([255, 0, 0, 255]);
+		// Three stamps, one undo.
+		session.undo();
+		expect(pixelOf(session)(10, 10)).toEqual([255, 255, 255, 255]);
+	});
+
+	it("floods the run under a point", async () => {
+		const { session } = await open();
+
+		session.floodFillAt({ x: 10, y: 10 }, { red: 0, green: 128, blue: 0 }, 10);
+
+		expect(pixelOf(session)(10, 10)).toEqual([0, 128, 0, 255]);
+		expect(pixelOf(session)(300, 200)).toEqual([0, 128, 0, 255]);
+	});
+
 	it("closes a bitmap once no undo state shows it any more", async () => {
 		const { session, bitmap } = await open();
 		const close = vi.spyOn(bitmap, "close");

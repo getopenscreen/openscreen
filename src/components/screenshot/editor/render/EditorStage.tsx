@@ -38,6 +38,7 @@ import {
 } from "../model/geometry";
 import { closePolygon } from "../model/selection";
 import type { CropRect, DrawObject, Point, SelectionShape, TextObject } from "../model/types";
+import { hexToRgb } from "../pixel/selection";
 import { useEditor, useEditorSession } from "../session/sessionStore";
 import {
 	createText,
@@ -254,6 +255,8 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 	} | null>(null);
 	/** The chosen pixels shown at their drag offset, until the move is committed. */
 	const [pixelDrag, setPixelDrag] = useState<{ x: number; y: number } | null>(null);
+	/** The undo key a pixel-brush drag folds its stamps under. */
+	const paintKeyRef = useRef<string | null>(null);
 	/**
 	 * An eraser drag: where it last swept, and the objects it has taken off so
 	 * far, whose removal folds into one undo step for the whole gesture.
@@ -309,6 +312,7 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		appendRef.current = false;
 		selectionDragRef.current = null;
 		eraseRef.current = null;
+		paintKeyRef.current = null;
 		setDraft(null);
 		setChoosing(null);
 		setPolyHover(null);
@@ -421,6 +425,23 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		// The arc text needs words to lay along its curve, exactly as the text tool does.
 		if (tool === "arcText" && !settings.text.trim()) {
 			window.document.getElementById(TEXT_INPUT_ID)?.focus();
+			return;
+		}
+		// The pixel brush and its eraser paint straight onto the bitmap; a whole
+		// drag folds into one undo step.
+		if (tool === "brush" || tool === "pixelEraser") {
+			paintKeyRef.current ??= "paint:" + crypto.randomUUID();
+			session.stampPixels(
+				point,
+				Math.max(1, Math.round(settings.strokeWidth / 2)),
+				hexToRgb(settings.color) ?? { red: 0, green: 0, blue: 0 },
+				tool === "brush" ? "brush" : "eraser",
+				paintKeyRef.current,
+			);
+			return;
+		}
+		if (tool === "fill") {
+			session.floodFillAt(point, hexToRgb(settings.color) ?? { red: 0, green: 0, blue: 0 }, 20);
 			return;
 		}
 		// A badge takes the next number in line, and hands the following one on.
@@ -541,8 +562,23 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			setPolyHover(pointerOnImage());
 			return;
 		}
-		const eraser = eraseRef.current;
+		const paintKey = paintKeyRef.current;
 		const point = pointerOnImage();
+		if (paintKey && point) {
+			// The stroke keeps stamping under its drag's key.
+			const paintTool = session.snapshot.tool;
+			if (paintTool === "brush" || paintTool === "pixelEraser") {
+				session.stampPixels(
+					point,
+					Math.max(1, Math.round(session.snapshot.settings.strokeWidth / 2)),
+					hexToRgb(session.snapshot.settings.color) ?? { red: 0, green: 0, blue: 0 },
+					paintTool === "brush" ? "brush" : "eraser",
+					paintKey,
+				);
+			}
+			return;
+		}
+		const eraser = eraseRef.current;
 		if (eraser) {
 			if (!point) return;
 			// Everything the sweep ran over goes in one undo step for the gesture.

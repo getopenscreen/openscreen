@@ -144,3 +144,14 @@ tmp_handoff.md
 .venv-ocr-build/
 tools/ocr/build/
 electron/ipc/system-orig.txt
+.gitnexus/
+.serena/cache/
+.serena/project.local.yml
+*.bak-ins-onboard
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*

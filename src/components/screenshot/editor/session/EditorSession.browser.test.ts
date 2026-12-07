@@ -268,6 +268,29 @@ describe("editor session with a real image", () => {
 		expect(pixelOf(session)(300, 200)).toEqual([0, 128, 0, 255]);
 	});
 
+	it("combines two sessions side by side on a fresh canvas", async () => {
+		const first = await open();
+		const second = await open();
+		second.session.setSelections([{ kind: "rectangle", x: 100, y: 50, width: 50, height: 40 }]);
+
+		const combined = EditorSession.combine([first.session, second.session], "horizontal");
+
+		if (!combined) throw new Error("Nothing to combine.");
+		expect([combined.document.width, combined.document.height]).toEqual([800, 240]);
+		const canvas = document.createElement("canvas");
+		const bitmap = combined.bitmap();
+		if (!bitmap) throw new Error("The combined image has no bitmap.");
+		canvas.width = bitmap.width;
+		canvas.height = bitmap.height;
+		const context = canvas.getContext("2d");
+		if (!context) throw new Error("Canvas is unavailable.");
+		context.drawImage(bitmap, 0, 0);
+		// The first picture's block sits where it always was.
+		expect(Array.from(context.getImageData(120, 60, 1, 1).data)).toEqual([255, 0, 0, 255]);
+		// The second copy's block rides 400 pixels over.
+		expect(Array.from(context.getImageData(520, 60, 1, 1).data)).toEqual([255, 0, 0, 255]);
+	});
+
 	it("closes a bitmap once no undo state shows it any more", async () => {
 		const { session, bitmap } = await open();
 		const close = vi.spyOn(bitmap, "close");

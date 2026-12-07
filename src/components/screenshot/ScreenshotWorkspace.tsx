@@ -33,6 +33,11 @@ export default function ScreenshotWorkspace() {
 	const [tabs, setTabs] = useState<EditorTab[]>([]);
 	const [activeTab, setActiveTab] = useState(0);
 	const [saveAllSignal, setSaveAllSignal] = useState(0);
+	const [combine, setCombine] = useState<{
+		open: boolean;
+		layout: "horizontal" | "vertical";
+		picks: Set<number>;
+	}>({ open: false, layout: "horizontal", picks: new Set() });
 	const inFlight = useRef(false);
 	const refreshId = useRef(0);
 
@@ -134,6 +139,13 @@ export default function ScreenshotWorkspace() {
 				return;
 			}
 			if (event.altKey && (event.key === "a" || event.key === "A")) return jump(activeTab - 1);
+			// Ctrl+H opens the combine dialog over the open tabs.
+			if (event.ctrlKey && (event.key === "h" || event.key === "H")) {
+				if (tabs.length < 2) return;
+				event.preventDefault();
+				setCombine({ open: true, layout: "horizontal", picks: new Set(tabs.keys()) });
+				return;
+			}
 			if (event.altKey || event.ctrlKey || event.metaKey) return;
 			if (event.key === "Tab" || event.key === "q" || event.key === "Q") return jump(activeTab + 1);
 		};
@@ -269,6 +281,94 @@ export default function ScreenshotWorkspace() {
 						onRecognize={(dataUrl) => nativeBridgeClient.screenshot.recognizeText(dataUrl)}
 					/>
 				))}
+				{combine.open && (
+					<div
+						role="dialog"
+						aria-modal="true"
+						aria-label={t("combineTitle")}
+						className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+					>
+						<div className="flex min-w-72 flex-col gap-3 rounded-lg border border-white/10 bg-[#141619] p-4 text-zinc-100">
+							<p className="text-sm font-semibold">{t("combineTitle")}</p>
+							<div className="flex flex-col gap-1" role="group" aria-label={t("combineTitle")}>
+								{tabs.map((tab, index) => (
+									<label key={tab.image.dataUrl} className="flex items-center gap-2 text-sm">
+										<input
+											type="checkbox"
+											data-testid={"editor-combine-pick-" + index}
+											checked={combine.picks.has(index)}
+											onChange={(event) => {
+												const picks = new Set(combine.picks);
+												if (event.target.checked) picks.add(index);
+												else picks.delete(index);
+												setCombine({ ...combine, picks });
+											}}
+										/>
+										{tab.image.name}
+									</label>
+								))}
+							</div>
+							<div className="flex gap-2" role="group" aria-label={t("combineLayout")}>
+								{(["horizontal", "vertical"] as const).map((layout) => (
+									<button
+										key={layout}
+										type="button"
+										data-testid={"editor-combine-" + layout}
+										aria-pressed={combine.layout === layout}
+										className={
+											"h-7 rounded border px-2 text-xs " +
+											(combine.layout === layout
+												? "border-emerald-400 bg-emerald-400/10"
+												: "border-white/15")
+										}
+										onClick={() => setCombine({ ...combine, layout })}
+									>
+										{t(layout === "horizontal" ? "combineHorizontal" : "combineVertical")}
+									</button>
+								))}
+							</div>
+							<div className="flex justify-end gap-2">
+								<button
+									type="button"
+									className="rounded border border-white/15 px-3 py-1 text-sm"
+									onClick={() => setCombine({ ...combine, open: false })}
+								>
+									{t("dialogCancel")}
+								</button>
+								<button
+									type="button"
+									data-testid="editor-combine-apply"
+									className="rounded bg-emerald-500 px-3 py-1 text-sm font-medium text-zinc-950 disabled:opacity-40"
+									disabled={combine.picks.size < 2}
+									onClick={() => {
+										const sessions = tabs
+											.filter((_, index) => combine.picks.has(index))
+											.map((tab) => tab.session);
+										const combined = EditorSession.combine(sessions, combine.layout);
+										setCombine({ ...combine, open: false });
+										if (combined) {
+											setTabs((previous) => [
+												...previous,
+												{
+													image: {
+														dataUrl: "",
+														width: combined.document.width,
+														height: combined.document.height,
+														name: t("combinedName"),
+													},
+													session: combined,
+												},
+											]);
+											setActiveTab(tabs.length);
+										}
+									}}
+								>
+									{t("dialogApply")}
+								</button>
+							</div>
+						</div>
+					</div>
+				)}
 			</main>
 		);
 	}

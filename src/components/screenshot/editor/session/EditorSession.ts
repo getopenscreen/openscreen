@@ -136,6 +136,37 @@ export class EditorSession {
 		}));
 	}
 
+	/**
+	 * Lays the sessions' pictures side by side or one under the other on a new
+	 * canvas, as one picture. Null when none of them still shows an image.
+	 */
+	static combine(
+		sources: EditorSession[],
+		direction: "horizontal" | "vertical",
+	): EditorSession | null {
+		const bitmaps = sources
+			.map((session) => session.bitmap())
+			.filter((bitmap): bitmap is ImageBitmap => bitmap !== undefined);
+		if (bitmaps.length === 0) return null;
+		const width =
+			direction === "horizontal"
+				? bitmaps.reduce((sum, bitmap) => sum + bitmap.width, 0)
+				: Math.max(...bitmaps.map((bitmap) => bitmap.width));
+		const height =
+			direction === "horizontal"
+				? Math.max(...bitmaps.map((bitmap) => bitmap.height))
+				: bitmaps.reduce((sum, bitmap) => sum + bitmap.height, 0);
+		const context = createCanvas(width, height);
+		let x = 0;
+		let y = 0;
+		for (const bitmap of bitmaps) {
+			context.drawImage(bitmap, x, y);
+			if (direction === "horizontal") x += bitmap.width;
+			else y += bitmap.height;
+		}
+		return new EditorSession({ bitmap: bitmapOf(context.canvas), name: "combined.png" });
+	}
+
 	static async open(dataUrl: string, name: string, filePath?: string): Promise<EditorSession> {
 		const image = new Image();
 		image.src = dataUrl;

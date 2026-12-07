@@ -85,14 +85,18 @@ describe("editor key bindings", () => {
 		expect(commandFor(press("z"), { ...FREE, typing: true })).toBeNull();
 	});
 
-	it("nudges the picked object by one image pixel, or ten with Shift", () => {
-		expect(commandFor(press("ArrowLeft"), FREE)).toEqual({ id: "nudge", dx: -1, dy: 0 });
-		expect(commandFor(press("ArrowRight"), FREE)).toEqual({ id: "nudge", dx: 1, dy: 0 });
-		expect(commandFor(press("ArrowUp"), FREE)).toEqual({ id: "nudge", dx: 0, dy: -1 });
+	it("nudges the picked object by one image pixel, or resizes a chosen region with Shift", () => {
+		expect(commandFor(press("ArrowLeft"), FREE)).toEqual({
+			id: "nudge",
+			dx: -1,
+			dy: 0,
+			shift: false,
+		});
 		expect(commandFor(press("ArrowDown", { shiftKey: true }), FREE)).toEqual({
 			id: "nudge",
 			dx: 0,
-			dy: 10,
+			dy: 1,
+			shift: true,
 		});
 		// The arrow keys of a menu or a field are not the object's.
 		expect(commandFor(press("ArrowLeft"), { ...FREE, overlay: true })).toBeNull();

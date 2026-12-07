@@ -4,10 +4,20 @@ import {
 	type ReactNode,
 	useEffect,
 	useImperativeHandle,
+	useMemo,
 	useRef,
 	useState,
 } from "react";
-import { Image as CanvasImage, Circle, Layer, Line, Rect, Stage, Transformer } from "react-konva";
+import {
+	Image as CanvasImage,
+	Circle,
+	Ellipse as KonvaEllipse,
+	Layer,
+	Line,
+	Rect,
+	Stage,
+	Transformer,
+} from "react-konva";
 import { useScopedT } from "@/contexts/I18nContext";
 import {
 	CANVAS_SNAP_COLOR,
@@ -23,7 +33,8 @@ import {
 	resizeObject,
 	transformObject,
 } from "../model/geometry";
-import type { CropRect, DrawObject, Point, TextObject } from "../model/types";
+import { closePolygon } from "../model/selection";
+import type { DrawObject, Point, SelectionShape, TextObject } from "../model/types";
 import { useEditor, useEditorSession } from "../session/sessionStore";
 import { createText, draftIsVisible, isDragTool, resizeDraft, startDraft } from "../tools/draft";
 import { DEFAULT_FONT_FAMILY } from "../tools/toolSettings";
@@ -46,11 +57,11 @@ export interface EditorStageProps {
 /** Air kept around the image inside the viewport, in screen pixels. */
 const VIEWPORT_MARGIN = 24;
 
-/** A chosen rectangle smaller than this both ways was only a click. */
-const MIN_CHOICE = 2;
-
 /** How far one notch of the mouse wheel zooms. */
 const WHEEL_ZOOM_STEP = 1.1;
+
+/** A chosen box smaller than this both ways was only a click, not a choice. */
+const MIN_CHOICE = 2;
 
 const HANDLE_COLOR = "#34b27b";
 
@@ -66,53 +77,99 @@ function contrastInk(color: string): string {
 	return luminance < 0.45 ? "#f8fafc" : "#111315";
 }
 
-/** Everything outside the chosen rectangle is dimmed, so the rectangle itself stands out. */
-function SelectionChrome({
-	rect,
+/** One dash of the outline a chosen region shows, in screen pixels of the zoom. */
+const OUTLINE_DASH = [6, 4] as const;
+
+/** Replaces the old whole-rect chrome: everything outside the shapes is dimmed by a canvas. */
+function SelectionDim({
+	shapes,
 	width,
 	height,
-	zoom,
 }: {
-	rect: CropRect;
+	shapes: SelectionShape[];
 	width: number;
 	height: number;
-	zoom: number;
 }) {
-	const shade = "rgba(0, 0, 0, 0.55)";
-	const bottom = rect.y + rect.height;
-	const right = rect.x + rect.width;
+	const canvas = useMemo(() => {
+		if (shapes.length === 0) return null;
+		const drawn = document.createElement("canvas");
+		drawn.width = Math.max(1, width);
+		drawn.height = Math.max(1, height);
+		const context = drawn.getContext("2d");
+		if (!context) return null;
+		context.fillStyle = "rgba(0, 0, 0, 0.55)";
+		context.fillRect(0, 0, drawn.width, drawn.height);
+		// The chosen areas are punched out of the shade, whatever their outline.
+		context.globalCompositeOperation = "destination-out";
+		context.fillStyle = "#000000";
+		for (const shape of shapes) {
+			context.beginPath();
+			if (shape.kind === "polygon") {
+				context.moveTo(shape.points[0], shape.points[1]);
+				for (let index = 2; index < shape.points.length; index += 2) {
+					context.lineTo(shape.points[index], shape.points[index + 1]);
+				}
+				context.closePath();
+			} else if (shape.kind === "ellipse") {
+				context.ellipse(
+					shape.x + shape.width / 2,
+					shape.y + shape.height / 2,
+					Math.abs(shape.width / 2),
+					Math.abs(shape.height / 2),
+					0,
+					0,
+					2 * Math.PI,
+				);
+			} else {
+				context.rect(shape.x, shape.y, shape.width, shape.height);
+			}
+			context.fill();
+		}
+		return drawn;
+	}, [shapes, width, height]);
+	if (!canvas) return null;
+	return <CanvasImage image={canvas} width={width} height={height} listening={false} />;
+}
 
-	return (
-		<>
-			<Rect x={0} y={0} width={width} height={rect.y} fill={shade} listening={false} />
-			<Rect
-				x={0}
-				y={bottom}
-				width={width}
-				height={height - bottom}
-				fill={shade}
+/** The white dashed outline of one chosen region, drawn at the view's zoom. */
+function SelectionOutline({ shape, zoom }: { shape: SelectionShape; zoom: number }) {
+	if (shape.kind === "polygon") {
+		return (
+			<Line
 				listening={false}
-			/>
-			<Rect x={0} y={rect.y} width={rect.x} height={rect.height} fill={shade} listening={false} />
-			<Rect
-				x={right}
-				y={rect.y}
-				width={width - right}
-				height={rect.height}
-				fill={shade}
-				listening={false}
-			/>
-			<Rect
-				x={rect.x}
-				y={rect.y}
-				width={rect.width}
-				height={rect.height}
+				points={shape.points}
+				closed
 				stroke="#ffffff"
 				strokeWidth={1.5 / zoom}
-				dash={[6 / zoom, 4 / zoom]}
-				listening={false}
+				dash={[OUTLINE_DASH[0] / zoom, OUTLINE_DASH[1] / zoom]}
 			/>
-		</>
+		);
+	}
+	if (shape.kind === "ellipse") {
+		return (
+			<KonvaEllipse
+				listening={false}
+				x={shape.x + shape.width / 2}
+				y={shape.y + shape.height / 2}
+				radiusX={Math.abs(shape.width / 2)}
+				radiusY={Math.abs(shape.height / 2)}
+				stroke="#ffffff"
+				strokeWidth={1.5 / zoom}
+				dash={[OUTLINE_DASH[0] / zoom, OUTLINE_DASH[1] / zoom]}
+			/>
+		);
+	}
+	return (
+		<Rect
+			listening={false}
+			x={shape.x}
+			y={shape.y}
+			width={shape.width}
+			height={shape.height}
+			stroke="#ffffff"
+			strokeWidth={1.5 / zoom}
+			dash={[OUTLINE_DASH[0] / zoom, OUTLINE_DASH[1] / zoom]}
+		/>
 	);
 }
 
@@ -134,7 +191,8 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 	const panX = useEditor((snapshot) => snapshot.panX);
 	const panY = useEditor((snapshot) => snapshot.panY);
 	const settings = useEditor((snapshot) => snapshot.settings);
-	const selection = useEditor((snapshot) => snapshot.selection);
+	const selections = useEditor((snapshot) => snapshot.selections);
+	const polygonDraft = useEditor((snapshot) => snapshot.polygonDraft);
 	const busy = useEditor((snapshot) => snapshot.busy);
 	const { width, height, objects } = state;
 	const bitmap = session.bitmap(state);
@@ -142,8 +200,10 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 	const [viewport, setViewport] = useState<{ width: number; height: number } | null>(null);
 	/** The object a drag is drawing. */
 	const [draft, setDraft] = useState<DrawObject | null>(null);
-	/** The rectangle a drag is choosing. */
-	const [choosing, setChoosing] = useState<CropRect | null>(null);
+	/** The region a drag is choosing, whatever its outline. */
+	const [choosing, setChoosing] = useState<SelectionShape | null>(null);
+	/** Where an open polygon would close next, for its preview line. */
+	const [polyHover, setPolyHover] = useState<Point | null>(null);
 	const [editingId, setEditingId] = useState<string | null>(null);
 	const [inlineText, setInlineText] = useState("");
 	/** The picked object as its endpoint handles drag it, so the shape follows the pointer. */
@@ -167,6 +227,9 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 	const panDragRef = useRef<{ stageX: number; stageY: number; panX: number; panY: number } | null>(
 		null,
 	);
+	/** How the choice in progress commits, and where a freehand drag has got to. */
+	const appendRef = useRef(false);
+	const freehandRef = useRef<Point[] | null>(null);
 
 	const selected = objects.find((object) => object.id === selectedId) ?? null;
 	const editing =
@@ -208,12 +271,16 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 	}, [viewport, session]);
 
 	// A tool change gives up the gesture the old tool was in the middle of.
+	// The session gives up the open polygon with the tool; only view-local state is left here.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: resetting on the tool change is the point; the body only clears state
 	useEffect(() => {
 		originRef.current = null;
 		draftRef.current = null;
+		freehandRef.current = null;
+		appendRef.current = false;
 		setDraft(null);
 		setChoosing(null);
+		setPolyHover(null);
 	}, [tool]);
 
 	useEffect(() => {
@@ -273,8 +340,17 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			// A press on an object picks it, which the object's own handler sees to.
 			if (event.target.hasName(OBJECT_NAME)) return;
 			session.selectObject(null);
-			session.setSelection(null);
+			appendRef.current = event.evt.shiftKey;
+			const shape = session.snapshot.selectionShape;
+			if (shape === "polygon") {
+				// Each click adds a vertex; a double click or Enter closes the outline.
+				session.addPolygonVertex(point);
+				return;
+			}
+			// A plain drag replaces the choice; Shift keeps it and adds the new one.
+			if (!event.evt.shiftKey) session.setSelections([]);
 			originRef.current = point;
+			freehandRef.current = shape === "freehand" ? [point] : null;
 			return;
 		}
 		if (tool === "image") return;
@@ -297,6 +373,18 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		}
 	}
 
+	/** The shape a select-tool drag is building right now, or null while nothing is dragged. */
+	function choosingShape(origin: Point, point: Point): SelectionShape | null {
+		const shape = session.snapshot.selectionShape;
+		if (shape === "freehand") {
+			const points = freehandRef.current ?? [];
+			freehandRef.current = [...points, point];
+			return closePolygon(freehandRef.current);
+		}
+		const box = clampCrop(origin, point, width, height);
+		return shape === "ellipse" ? { kind: "ellipse", ...box } : { kind: "rectangle", ...box };
+	}
+
 	function moveGesture(event: Konva.KonvaEventObject<PointerEvent>) {
 		const panning = panDragRef.current;
 		if (panning) {
@@ -309,6 +397,11 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			);
 			return;
 		}
+		if (session.snapshot.polygonDraft) {
+			// The open polygon shows where it would close next.
+			setPolyHover(pointerOnImage());
+			return;
+		}
 		const origin = originRef.current;
 		const point = pointerOnImage();
 		if (!origin || !point) return;
@@ -318,7 +411,7 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			draftRef.current = next;
 			setDraft(next);
 		} else {
-			setChoosing(clampCrop(origin, point, width, height));
+			setChoosing(choosingShape(origin, point));
 		}
 	}
 
@@ -326,9 +419,11 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		const origin = originRef.current;
 		const drawn = draftRef.current;
 		const panning = panDragRef.current;
+		const freehand = freehandRef.current;
 		originRef.current = null;
 		draftRef.current = null;
 		panDragRef.current = null;
+		freehandRef.current = null;
 		setDraft(null);
 		setChoosing(null);
 		if (panning || !origin) return;
@@ -336,8 +431,22 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			if (draftIsVisible(drawn)) session.addObject(drawn, { select: false });
 			return;
 		}
-		const chosen = clampCrop(origin, pointerOnImage() ?? origin, width, height);
-		if (chosen.width >= MIN_CHOICE && chosen.height >= MIN_CHOICE) session.setSelection(chosen);
+		// A freehand drag closes into a polygon; a plain click gives the choice up.
+		const finished = freehand
+			? closePolygon(freehand)
+			: choosingShape(origin, pointerOnImage() ?? origin);
+		// A hairline box was a click, not a choice.
+		const tiny =
+			finished !== null &&
+			finished.kind !== "polygon" &&
+			finished.width < MIN_CHOICE &&
+			finished.height < MIN_CHOICE;
+		if (!finished || tiny) {
+			if (!appendRef.current) session.setSelections([]);
+			return;
+		}
+		if (appendRef.current) session.addSelection(finished);
+		else session.setSelections([finished]);
 	}
 
 	/** What a wheel over the image does: zoom around the cursor, or scroll the view. */
@@ -453,7 +562,13 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		shown && isPathObject(shown) && tool === "select" && !busy
 			? objectHandles(shown, measureTextSpan(shown))
 			: null;
-	const chosen = choosing ?? selection;
+	// The committed choice, plus what a drag is building on top of it.
+	// The committed choice, plus what a drag is building on top of it. Memoised
+	// so the dim layer only rebuilds when the choice really changes.
+	const chosenShapes = useMemo(
+		() => (choosing ? [...selections, choosing] : [...selections]),
+		[choosing, selections],
+	);
 	const cursor = panDragRef.current ? "grabbing" : tool === "select" ? "default" : "crosshair";
 
 	return (
@@ -475,6 +590,15 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 					onPointerLeave={endGesture}
 					onPointerCancel={endGesture}
 					onWheel={handleWheel}
+					onDblClick={() => {
+						// A double click closes the polygon being clicked out. One also fires
+						// after the second click wherever it lands; commitPolygonDraft keeps
+						// the vertices until there are enough of them to close an outline.
+						if (session.snapshot.polygonDraft) session.commitPolygonDraft(appendRef.current);
+					}}
+					onDblTap={() => {
+						if (session.snapshot.polygonDraft) session.commitPolygonDraft(appendRef.current);
+					}}
 				>
 					<Layer
 						ref={layerRef}
@@ -648,7 +772,21 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 								))}
 							</>
 						)}
-						{chosen && <SelectionChrome rect={chosen} width={width} height={height} zoom={zoom} />}
+						{chosenShapes.length > 0 && (
+							<SelectionDim shapes={chosenShapes} width={width} height={height} />
+						)}
+						{chosenShapes.map((shape) => (
+							<SelectionOutline key={JSON.stringify(shape)} shape={shape} zoom={zoom} />
+						))}
+						{polygonDraft && (
+							<Line
+								listening={false}
+								points={polyHover ? [...polygonDraft, polyHover.x, polyHover.y] : polygonDraft}
+								stroke="#ffffff"
+								strokeWidth={1.5 / zoom}
+								dash={[OUTLINE_DASH[0] / zoom, OUTLINE_DASH[1] / zoom]}
+							/>
+						)}
 					</Layer>
 				</Stage>
 			</div>

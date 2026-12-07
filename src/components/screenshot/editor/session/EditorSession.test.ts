@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ArrowObject, TextObject } from "../model/types";
+import type { ArrowObject, SelectionShape, TextObject } from "../model/types";
 import type { ToolSettings } from "../tools/toolSettings";
 import { EditorSession } from "./EditorSession";
 
@@ -294,25 +294,97 @@ describe("editor session settings and selection", () => {
 		});
 	});
 
-	it("holds the chosen rectangle outside the history, and gives it up on escape and on undo", () => {
+	it("holds the chosen regions outside the history, and gives them up on escape and on undo", () => {
 		const session = open();
-		const rect = { x: 10, y: 20, width: 100, height: 50 };
+		const rect: SelectionShape = { kind: "rectangle", x: 10, y: 20, width: 100, height: 50 };
 
-		session.setSelection(rect);
+		session.setSelections([rect]);
 
-		expect(session.snapshot.selection).toEqual(rect);
+		expect(session.snapshot.selections).toEqual([rect]);
 		expect(session.snapshot.history.past).toEqual([]);
+		expect(session.selectionBounds()).toEqual({ x: 10, y: 20, width: 100, height: 50 });
 
-		// An edit to the objects leaves the chosen rectangle standing.
+		// An edit to the objects leaves the chosen regions standing.
 		session.addObject(arrow);
-		expect(session.snapshot.selection).toEqual(rect);
+		expect(session.snapshot.selections).toEqual([rect]);
 
 		session.undo();
-		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.selections).toEqual([]);
 
-		session.setSelection(rect);
+		session.setSelections([rect]);
 		session.escape();
-		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.selections).toEqual([]);
+	});
+
+	it("chooses regions one by one and moves or grows them by whole pixels", () => {
+		const session = open();
+
+		expect(session.moveSelections(5, 5)).toBe(false);
+		session.setSelectionShape("ellipse");
+		expect(session.snapshot.selectionShape).toBe("ellipse");
+
+		session.setSelections([{ kind: "rectangle", x: 10, y: 20, width: 30, height: 20 }]);
+		session.addSelection({ kind: "ellipse", x: 100, y: 100, width: 20, height: 10 });
+		expect(session.selectionBounds()).toEqual({ x: 10, y: 20, width: 110, height: 90 });
+
+		expect(session.moveSelections(5, -5)).toBe(true);
+		expect(session.snapshot.selections[0]).toMatchObject({ x: 15, y: 15 });
+		expect(session.resizeSelections("right", 3)).toBe(true);
+		expect(session.snapshot.selections[0]).toMatchObject({ width: 33 });
+		// A region cannot be shrunk through itself; the failed press changes nothing.
+		expect(session.resizeSelections("right", -40)).toBe(false);
+		expect(session.snapshot.selections[0]).toMatchObject({ width: 33 });
+	});
+
+	it("clicks a polygon out, keeps it open until it closes, and escapes one layer at a time", () => {
+		const session = open();
+
+		session.setSelectionShape("polygon");
+		session.setSelections([{ kind: "rectangle", x: 1, y: 1, width: 5, height: 5 }]);
+		session.addPolygonVertex({ x: 50, y: 40 });
+		session.addPolygonVertex({ x: 150, y: 40 });
+		// A double click adds its vertex twice, which the closed outline drops.
+		session.addPolygonVertex({ x: 100, y: 160 });
+		session.addPolygonVertex({ x: 100, y: 160 });
+		expect(session.snapshot.polygonDraft).toEqual([50, 40, 150, 40, 100, 160, 100, 160]);
+
+		// Too few vertices to close leaves the outline open for the next click.
+		session.cancelPolygonDraft();
+		session.addPolygonVertex({ x: 50, y: 40 });
+		session.addPolygonVertex({ x: 150, y: 40 });
+		expect(session.commitPolygonDraft(false)).toBe(false);
+		expect(session.snapshot.polygonDraft).toEqual([50, 40, 150, 40]);
+
+		session.addPolygonVertex({ x: 100, y: 160 });
+		// Closing with Shift keeps the chosen rectangle and adds the outline to it.
+		expect(session.commitPolygonDraft(true)).toBe(true);
+		expect(session.snapshot.polygonDraft).toBeNull();
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 1, y: 1, width: 5, height: 5 },
+			{ kind: "polygon", points: [50, 40, 150, 40, 100, 160] },
+		]);
+
+		// Escape peels one layer at a time: the open outline first.
+		session.addPolygonVertex({ x: 9, y: 9 });
+		session.escape();
+		expect(session.snapshot.polygonDraft).toBeNull();
+		expect(session.snapshot.selections).toHaveLength(2);
+		// Then the chosen regions, and at last the tool and the pick.
+		session.escape();
+		expect(session.snapshot.selections).toEqual([]);
+		session.setTool("pen");
+		session.escape();
+		expect(session.snapshot.tool).toBe("select");
+	});
+
+	it("gives up the draft when the tool changes", () => {
+		const session = open();
+		session.setSelectionShape("polygon");
+		session.addPolygonVertex({ x: 5, y: 5 });
+
+		session.setTool("pen");
+
+		expect(session.snapshot.polygonDraft).toBeNull();
 	});
 
 	it("folds edits made under one key into a single undo step", () => {

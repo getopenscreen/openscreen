@@ -13,12 +13,21 @@ import {
 } from "../model/geometry";
 import { commit, createHistory, type History, redo, undo } from "../model/history";
 import {
+	closePolygon,
+	moveShape,
+	resizeShapeEdge,
+	type SelectionMode,
+	unionBounds,
+} from "../model/selection";
+import {
 	type CropRect,
 	type DrawObject,
 	type EditorState,
 	type EditorTool,
 	type ObjectOrder,
 	type ObjectPatch,
+	type Point,
+	type SelectionShape,
 } from "../model/types";
 import { bitmapOf, createCanvas } from "../pixel/canvas";
 import { rotateCanvas } from "../pixel/rotate";
@@ -53,8 +62,12 @@ export interface EditorSnapshot {
 	savedState: EditorState;
 	/** What the option bar shows for the tool in hand, and what the next object takes with it. */
 	settings: ToolSettings;
-	/** The rectangle chosen on the image, if any. It is a view concern, so undo does not restore it. */
-	selection: CropRect | null;
+	/** The chosen regions of the image. A view concern, so undo does not restore them. */
+	selections: SelectionShape[];
+	/** The outline the Select tool draws next. */
+	selectionShape: SelectionMode;
+	/** The vertices clicked so far for a polygon still being outlined, flat x/y pairs. */
+	polygonDraft: number[] | null;
 	/** Set while an export runs, when the image must not change. */
 	busy: boolean;
 	/** The last thing that went right, and the last that went wrong, for the status bar. */
@@ -93,7 +106,9 @@ export class EditorSession {
 			filePath: options.filePath ?? null,
 			savedState: state,
 			settings: defaultSettings(bitmap.width),
-			selection: null,
+			selections: [],
+			selectionShape: "rectangle",
+			polygonDraft: null,
 			busy: false,
 			message: "",
 			error: "",
@@ -144,7 +159,8 @@ export class EditorSession {
 	}
 
 	setTool(tool: EditorTool): void {
-		this.store.setState({ tool, selectedObjectId: null });
+		// The open polygon belongs to the select tool's gesture, and the pick to the old one.
+		this.store.setState({ tool, selectedObjectId: null, polygonDraft: null });
 	}
 
 	selectObject(id: string | null): void {
@@ -265,9 +281,56 @@ export class EditorSession {
 		if (selectedObjectId) this.deleteObject(selectedObjectId);
 	}
 
-	/** Gives up whatever is in hand: the pick, the chosen rectangle and the tool. */
+	/**
+	 * Gives up whatever is in hand, one layer at a time: first the polygon being
+	 * clicked out, then the chosen regions, and at last the pick and the tool.
+	 */
 	escape(): void {
-		this.store.setState({ selectedObjectId: null, selection: null, tool: "select" });
+		const { polygonDraft, selections } = this.snapshot;
+		if (polygonDraft) {
+			this.cancelPolygonDraft();
+			return;
+		}
+		if (selections.length > 0) {
+			this.store.setState({ selections: [] });
+			return;
+		}
+		this.store.setState({ selectedObjectId: null, polygonDraft: null, tool: "select" });
+	}
+
+	/**
+	 * Adds a vertex to the polygon being clicked out. The Enter key and the
+	 * double click close it through `commitPolygonDraft`; an outline with too
+	 * few vertices simply waits for more clicks.
+	 */
+	addPolygonVertex(point: Point): void {
+		this.store.setState({
+			polygonDraft: [...(this.snapshot.polygonDraft ?? []), point.x, point.y],
+		});
+	}
+
+	/**
+	 * Closes the polygon being clicked out into a chosen region. False when the
+	 * outline does not close yet, which keeps the vertices for the next click.
+	 */
+	commitPolygonDraft(append: boolean): boolean {
+		const draft = this.snapshot.polygonDraft;
+		if (!draft) return false;
+		const points: Point[] = [];
+		for (let index = 0; index < draft.length; index += 2) {
+			points.push({ x: draft[index], y: draft[index + 1] });
+		}
+		const finished = closePolygon(points);
+		if (!finished) return false;
+		this.store.setState({ polygonDraft: null });
+		if (append) this.addSelection(finished);
+		else this.setSelections([finished]);
+		return true;
+	}
+
+	/** Gives an open polygon up without choosing anything. */
+	cancelPolygonDraft(): void {
+		this.store.setState({ polygonDraft: null });
 	}
 
 	/** Cuts the image down to the rectangle chosen on it, which the cut clears. */
@@ -285,10 +348,10 @@ export class EditorSession {
 		);
 	}
 
-	/** Cuts the image down to whatever rectangle was chosen on it, if there is one. */
+	/** Cuts the image down to the smallest rectangle holding the chosen regions, which the cut clears. */
 	cropToSelection(): void {
-		const { selection } = this.snapshot;
-		if (selection) this.crop(selection);
+		const bounds = this.selectionBounds();
+		if (bounds) this.crop(bounds);
 	}
 
 	/** Turns the image clockwise by a multiple of 90 degrees. The objects turn with it. */
@@ -403,9 +466,42 @@ export class EditorSession {
 		this.store.setState({ settings: Object.assign({ ...settings }, Object.fromEntries(given)) });
 	}
 
-	/** Records the rectangle chosen on the image, or that there is none. */
-	setSelection(rect: CropRect | null): void {
-		this.store.setState({ selection: rect });
+	/** The smallest rectangle holding every chosen region, or null with no selection. */
+	selectionBounds(): CropRect | null {
+		return unionBounds(this.snapshot.selections);
+	}
+
+	/** Replaces every chosen region — a plain drag chooses one, and nothing else. */
+	setSelections(shapes: SelectionShape[]): void {
+		this.store.setState({ selections: shapes });
+	}
+
+	/** Keeps what is chosen and adds one more region, the way Shift+drag does. */
+	addSelection(shape: SelectionShape): void {
+		this.store.setState({ selections: [...this.snapshot.selections, shape] });
+	}
+
+	/** Changes the outline the Select tool draws next. Nothing is chosen or undone. */
+	setSelectionShape(shape: SelectionMode): void {
+		this.store.setState({ selectionShape: shape });
+	}
+
+	/** Shifts every chosen region by whole image pixels. False when there is nothing to move. */
+	moveSelections(dx: number, dy: number): boolean {
+		const { selections } = this.snapshot;
+		if (selections.length === 0 || (!dx && !dy)) return false;
+		this.store.setState({ selections: selections.map((shape) => moveShape(shape, dx, dy)) });
+		return true;
+	}
+
+	/** Grows every chosen region by a pixel out of one edge. False when a side would collapse. */
+	resizeSelections(edge: "left" | "right" | "top" | "bottom", delta: number): boolean {
+		const { selections } = this.snapshot;
+		if (selections.length === 0) return false;
+		const grown = selections.map((shape) => resizeShapeEdge(shape, edge, delta));
+		if (grown.some((shape) => shape === null)) return false;
+		this.store.setState({ selections: grown as SelectionShape[] });
+		return true;
 	}
 
 	/** Records that a file now holds the present state. */
@@ -458,8 +554,8 @@ export class EditorSession {
 
 	private setHistory(history: History<EditorState>): void {
 		if (history === this.snapshot.history) return;
-		// Another state may show another image size, so a rectangle chosen on the old one means nothing.
-		this.store.setState({ history, selectedObjectId: null, selection: null, message: "" });
+		// Another state may show another image size, so regions chosen on the old one mean nothing.
+		this.store.setState({ history, selectedObjectId: null, selections: [], message: "" });
 		this.releaseSpareBitmaps();
 	}
 
@@ -470,7 +566,7 @@ export class EditorSession {
 		objects: DrawObject[],
 	): void {
 		this.commit({ bitmapId: this.keep(bitmap), width, height, objects }, null);
-		this.store.setState({ selection: null });
+		this.store.setState({ selections: [] });
 	}
 
 	/** Closes every bitmap no undo state shows any more. */

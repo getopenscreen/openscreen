@@ -18,10 +18,17 @@
 	"toolbar": {
 		"label": "Thanh công cụ chỉnh ảnh",
 		"save": "Lưu",
+		"select": "Chọn",
 		"zoomIn": "Phóng to",
 		"zoomOut": "Thu nhỏ",
 		"zoomLevel": "Mức thu phóng",
 		"draw": "Vẽ"
+	},
+	"selectionMode": {
+		"rectangle": "Hình chữ nhật",
+		"ellipse": "Hình elip",
+		"polygon": "Đa giác",
+		"freehand": "Vẽ tay tự do"
 	},
 	"zoom": {
 		"fit": "Vừa khít cửa sổ",

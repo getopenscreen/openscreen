@@ -64,6 +64,22 @@ describe("editor session with a real image", () => {
 		expect(session.snapshot.selectedObjectId).toBeNull();
 	});
 
+	it("crops to the smallest rectangle holding every chosen region", async () => {
+		const { session } = await open();
+		session.setSelections([
+			{ kind: "rectangle", x: 90, y: 40, width: 80, height: 60 },
+			{ kind: "ellipse", x: 200, y: 100, width: 50, height: 40 },
+		]);
+
+		session.cropToSelection();
+
+		expect([session.document.width, session.document.height]).toEqual([160, 100]);
+		expect(session.snapshot.selections).toEqual([]);
+		// The cut is one undo step, and the regions do not survive it.
+		session.undo();
+		expect([session.document.width, session.document.height]).toEqual([400, 240]);
+	});
+
 	it("turns the image and its objects a quarter turn clockwise", async () => {
 		const { session } = await open();
 		session.addObject(arrow);

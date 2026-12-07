@@ -599,24 +599,28 @@ describe("image editor crop and rotation", () => {
 		// A press on empty image with the select tool starts a choice, not a drawing.
 		fire(session, stage, "down", { x: 40.4, y: 30.6 });
 		fire(session, stage, "move", { x: 200, y: 150 });
-		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.selections).toEqual([]);
 
 		fire(session, stage, "up", { x: 200, y: 150 });
-		expect(session.snapshot.selection).toEqual({ x: 40, y: 31, width: 160, height: 119 });
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 40, y: 31, width: 160, height: 119 },
+		]);
 		// A plain click on the image is no choice at all.
 		fire(session, stage, "down", { x: 10, y: 10 });
 		fire(session, stage, "up", { x: 11, y: 10 });
-		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.selections).toEqual([]);
 
 		fire(session, stage, "down", { x: 40, y: 30 });
 		fire(session, stage, "up", { x: 200, y: 150 });
-		expect(session.snapshot.selection).toEqual({ x: 40, y: 30, width: 160, height: 120 });
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 40, y: 30, width: 160, height: 120 },
+		]);
 		key("x");
 
 		await vi.waitFor(() =>
 			expect([session.document.width, session.document.height]).toEqual([160, 120]),
 		);
-		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.selections).toEqual([]);
 		expect(session.dirty).toBe(true);
 
 		// The cut is one undo step, and gives the image back whole.
@@ -626,13 +630,117 @@ describe("image editor crop and rotation", () => {
 		);
 	});
 
+	it("chooses an ellipse with the select tool", async () => {
+		const { session, stage } = await mount();
+		session.setSelectionShape("ellipse");
+
+		fire(session, stage, "down", { x: 50, y: 40 });
+		fire(session, stage, "up", { x: 150, y: 120 });
+
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "ellipse", x: 50, y: 40, width: 100, height: 80 },
+		]);
+		expect(session.selectionBounds()).toEqual({ x: 50, y: 40, width: 100, height: 80 });
+	});
+
+	it("adds a second chosen region with Shift and crops to both with X", async () => {
+		const { session, stage } = await mount();
+		fire(session, stage, "down", { x: 20, y: 20 });
+		fire(session, stage, "up", { x: 100, y: 80 });
+		// Shift keeps the first region and adds the new one.
+		fire(session, stage, "down", { x: 200, y: 100 }, { shiftKey: true, buttons: 1 });
+		fire(session, stage, "up", { x: 300, y: 200 }, { shiftKey: true });
+
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 20, y: 20, width: 80, height: 60 },
+			{ kind: "rectangle", x: 200, y: 100, width: 100, height: 100 },
+		]);
+		expect(session.selectionBounds()).toEqual({ x: 20, y: 20, width: 280, height: 180 });
+
+		key("x");
+		await vi.waitFor(() =>
+			expect([session.document.width, session.document.height]).toEqual([280, 180]),
+		);
+		// The regions chosen on the old image mean nothing on the cropped one.
+		expect(session.snapshot.selections).toEqual([]);
+	});
+
+	it("chooses a polygon by clicks and closes it with a double click", async () => {
+		const { session, stage } = await mount();
+		session.setSelectionShape("polygon");
+
+		fire(session, stage, "down", { x: 50, y: 40 });
+		fire(session, stage, "up", { x: 50, y: 40 });
+		fire(session, stage, "down", { x: 150, y: 40 });
+		fire(session, stage, "up", { x: 150, y: 40 });
+		// Nothing is chosen while the outline is open.
+		expect(session.snapshot.selections, "open outline is not a choice yet").toEqual([]);
+
+		fire(session, stage, "down", { x: 100, y: 160 });
+		fire(session, stage, "up", { x: 100, y: 160 });
+		// The double click adds its point twice; the closed outline drops the repeat.
+		fire(session, stage, "down", { x: 100, y: 160 });
+		fire(session, stage, "up", { x: 100, y: 160 });
+		fire(session, stage, "down", { x: 100, y: 160 });
+		fire(session, stage, "up", { x: 100, y: 160 });
+
+		expect(session.snapshot.selections, "after the double click").toEqual([
+			{ kind: "polygon", points: [50, 40, 150, 40, 100, 160] },
+		]);
+		// Escape gives an open outline up instead of leaving it hanging.
+		session.setSelectionShape("polygon");
+		fire(session, stage, "down", { x: 10, y: 10 });
+		fire(session, stage, "up", { x: 10, y: 10 });
+		key("Escape");
+		expect(session.snapshot.selections, "after escaping the open outline").toEqual([
+			{ kind: "polygon", points: [50, 40, 150, 40, 100, 160] },
+		]);
+	});
+
+	it("chooses a freehand outline by dragging", async () => {
+		const { session, stage } = await mount();
+		session.setSelectionShape("freehand");
+
+		fire(session, stage, "down", { x: 50, y: 50 });
+		fire(session, stage, "move", { x: 150, y: 50 });
+		fire(session, stage, "move", { x: 150, y: 150 });
+		fire(session, stage, "move", { x: 50, y: 150 });
+		fire(session, stage, "up", { x: 50, y: 150 });
+
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "polygon", points: [50, 50, 150, 50, 150, 150, 50, 150] },
+		]);
+	});
+
+	it("moves the chosen regions with the arrow keys and grows them with Shift", async () => {
+		const { session, stage } = await mount();
+		fire(session, stage, "down", { x: 100, y: 60 });
+		fire(session, stage, "up", { x: 200, y: 160 });
+
+		key("ArrowRight");
+		key("ArrowDown");
+		expect(session.snapshot.selections[0]).toMatchObject({ x: 101, y: 61 });
+
+		// Shift grows the region out of the pressed direction, one pixel.
+		key("ArrowRight", { shiftKey: true });
+		expect(session.snapshot.selections[0]).toMatchObject({ x: 101, y: 61, width: 101 });
+		key("ArrowLeft", { shiftKey: true });
+		expect(session.snapshot.selections[0]).toMatchObject({ x: 100, width: 102 });
+		// Without a chosen region the keys do nothing to the image.
+		key("d", { ctrlKey: true });
+		const before = session.document.objects.length;
+		key("ArrowRight");
+		expect(session.document.objects).toHaveLength(before);
+		expect(session.snapshot.selections).toEqual([]);
+	});
+
 	it("crops to the chosen rectangle with Enter, and gives the rectangle up with Ctrl+D", async () => {
 		const { session, stage } = await mount();
 		fire(session, stage, "down", { x: 100, y: 60 });
 		fire(session, stage, "up", { x: 300, y: 180 });
 
 		key("d", { ctrlKey: true });
-		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.selections).toEqual([]);
 		expect([session.document.width, session.document.height]).toEqual([400, 240]);
 
 		fire(session, stage, "down", { x: 100, y: 60 });
@@ -662,7 +770,7 @@ describe("image editor crop and rotation", () => {
 		expect(panX).toBeCloseTo(before.panX + 50, 5);
 		expect(panY).toBeCloseTo(before.panY + 20, 5);
 		expect(objects(session)).toHaveLength(0);
-		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.selections).toEqual([]);
 		expect(session.snapshot.history.past).toHaveLength(0);
 
 		const contextMenu = new MouseEvent("contextmenu", {
@@ -728,7 +836,9 @@ describe("image editor crop and rotation", () => {
 
 		key("z");
 
-		expect(session.snapshot.selection).toEqual({ x: 200, y: 60, width: 100, height: 120 });
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 200, y: 60, width: 100, height: 120 },
+		]);
 		// The rectangle's limiting side is its 120 px height in the 200 px viewport.
 		const { zoom, panX, panY } = session.snapshot;
 		expect(zoom).toBeCloseTo(200 / 120, 5);
@@ -746,7 +856,7 @@ describe("image editor crop and rotation", () => {
 	it("turns the image and its objects a quarter turn clockwise from the Edit menu", async () => {
 		const { session, stage } = await mount();
 		await addSelectedText(session, stage, { x: 40, y: 30 });
-		session.setSelection({ x: 10, y: 10, width: 50, height: 50 });
+		session.setSelections([{ kind: "rectangle", x: 10, y: 10, width: 50, height: 50 }]);
 
 		await userEvent.click(screen.getByRole("button", { name: "Edit" }));
 		await userEvent.click(await screen.findByRole("menuitem", { name: "Rotate 90° clockwise" }));
@@ -756,7 +866,7 @@ describe("image editor crop and rotation", () => {
 		);
 		// 240 px of height minus the text's 30 px from the top is its distance from the left.
 		expect(objects(session)[0]).toMatchObject({ x: 210, y: 40, rotation: 90 });
-		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.selections).toEqual([]);
 		expect(session.snapshot.selectedObjectId).toBeNull();
 	});
 });

@@ -1,30 +1,13 @@
-import type { CropRect } from "../model/types";
+import type { CropRect, SelectionShape } from "../model/types";
 import { createCanvas } from "./canvas";
 import type { Pixels } from "./pixels";
 
-export interface RectangleShape {
-	kind: "rectangle";
-	x: number;
-	y: number;
-	width: number;
-	height: number;
-}
-
-export interface EllipseShape {
-	kind: "ellipse";
-	x: number;
-	y: number;
-	width: number;
-	height: number;
-}
-
-/** A closed outline through x/y pairs; a freehand selection is one too. */
-export interface PolygonShape {
-	kind: "polygon";
-	points: number[];
-}
-
-export type SelectionShape = RectangleShape | EllipseShape | PolygonShape;
+export type {
+	EllipseShape,
+	PolygonShape,
+	RectangleShape,
+	SelectionShape,
+} from "../model/types";
 
 /**
  * Which pixels of an image a selection covers: 0 outside, 255 inside, and in

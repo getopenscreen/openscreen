@@ -67,6 +67,15 @@ describe("image editor shell", () => {
 		expect(session.snapshot.tool).toBe("arrow");
 	});
 
+	it("picks the selection outline from the Select menu", async () => {
+		const { session } = await mount();
+
+		await userEvent.click(screen.getByRole("button", { name: "Select" }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: "Ellipse" }));
+
+		expect(session.snapshot.selectionShape).toBe("ellipse");
+	});
+
 	it("zooms from the toolbar and shows the zoom", async () => {
 		const { session } = await mount();
 

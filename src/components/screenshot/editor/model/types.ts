@@ -135,6 +135,33 @@ export interface CropRect {
 	height: number;
 }
 
+/** A rectangular selection. */
+export interface RectangleShape {
+	kind: "rectangle";
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+/** An elliptical selection inside its axis-aligned box. */
+export interface EllipseShape {
+	kind: "ellipse";
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+/** A closed outline through x/y pairs; a freehand selection is one too. */
+export interface PolygonShape {
+	kind: "polygon";
+	points: number[];
+}
+
+/** One chosen region of the image, whatever its outline. */
+export type SelectionShape = RectangleShape | EllipseShape | PolygonShape;
+
 /**
  * Everything an exported file contains, and so everything undo restores. View
  * state such as the selection or the zoom level lives in the session instead.

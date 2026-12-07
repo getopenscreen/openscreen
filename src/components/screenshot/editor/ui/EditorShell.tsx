@@ -34,18 +34,35 @@ export function EditorShell({ children, onSave, actions }: EditorShellProps) {
 		"zoom.in": () => session.zoomIn(),
 		"zoom.out": () => session.zoomOut(),
 		"zoom.selection": () => {
-			const { selection } = session.snapshot;
-			if (selection) session.zoomTo(selection);
+			const bounds = session.selectionBounds();
+			if (bounds) session.zoomTo(bounds);
 		},
 		delete: () => session.deleteSelected(),
 		escape: () => session.escape(),
 		nudge: (command) => {
 			if (command.id !== "nudge") return;
 			const { selectedObjectId } = session.snapshot;
-			if (selectedObjectId) session.nudgeObject(selectedObjectId, command.dx, command.dy);
+			if (selectedObjectId) {
+				// Shift carries a picked object further.
+				const step = command.shift ? 10 : 1;
+				session.nudgeObject(selectedObjectId, command.dx * step, command.dy * step);
+				return;
+			}
+			if (command.shift) {
+				// Shift grows a chosen region out of the pressed direction, one pixel.
+				const edge =
+					command.dx < 0 ? "left" : command.dx > 0 ? "right" : command.dy < 0 ? "top" : "bottom";
+				session.resizeSelections(edge, 1);
+			} else {
+				session.moveSelections(command.dx, command.dy);
+			}
 		},
-		crop: () => session.cropToSelection(),
-		deselect: () => session.setSelection(null),
+		crop: () => {
+			// Enter closes a polygon being clicked out before it ever means "crop".
+			if (session.snapshot.polygonDraft) session.commitPolygonDraft(false);
+			else session.cropToSelection();
+		},
+		deselect: () => session.setSelections([]),
 	});
 
 	return (

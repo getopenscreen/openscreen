@@ -1,4 +1,4 @@
-import { Save, ZoomIn, ZoomOut } from "lucide-react";
+import { MousePointer2, Save, ZoomIn, ZoomOut } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,10 +28,12 @@ export function Toolbar({
 	const session = useEditorSession();
 	const tool = useEditor((snapshot) => snapshot.tool);
 	const zoom = useEditor((snapshot) => snapshot.zoom);
+	const selectionShape = useEditor((snapshot) => snapshot.selectionShape);
 	const current = DRAW_TOOLS.find((entry) => entry.id === tool) ?? DRAW_TOOLS[0];
 	const saveLabel = t("toolbar.save");
 	const zoomOutLabel = t("toolbar.zoomOut");
 	const zoomInLabel = t("toolbar.zoomIn");
+	const SELECTION_MODES = ["rectangle", "ellipse", "polygon", "freehand"] as const;
 
 	return (
 		<div className={styles.bar} role="toolbar" aria-label={t("toolbar.label")}>
@@ -49,6 +51,21 @@ export function Toolbar({
 				</Button>
 			</Tooltip>
 			<span className={styles.divider} />
+			<DropdownMenu>
+				<DropdownMenuTrigger asChild>
+					<Button variant="ghost" size="sm" aria-label={t("toolbar.select")}>
+						<MousePointer2 />
+						{t(`selectionMode.${selectionShape}`)}
+					</Button>
+				</DropdownMenuTrigger>
+				<DropdownMenuContent align="start">
+					{SELECTION_MODES.map((mode) => (
+						<DropdownMenuItem key={mode} onSelect={() => session.setSelectionShape(mode)}>
+							{t(`selectionMode.${mode}`)}
+						</DropdownMenuItem>
+					))}
+				</DropdownMenuContent>
+			</DropdownMenu>
 			<Tooltip content={zoomOutLabel}>
 				<Button
 					variant="ghost"

@@ -18,10 +18,17 @@
 	"toolbar": {
 		"label": "Image editor toolbar",
 		"save": "Save",
+		"select": "Select",
 		"zoomIn": "Zoom in",
 		"zoomOut": "Zoom out",
 		"zoomLevel": "Zoom level",
 		"draw": "Draw"
+	},
+	"selectionMode": {
+		"rectangle": "Rectangle",
+		"ellipse": "Ellipse",
+		"polygon": "Polygon",
+		"freehand": "Freehand"
 	},
 	"zoom": {
 		"fit": "Fit window",

@@ -19,7 +19,7 @@ export type EditorCommand =
 				| "zoom.selection";
 	  }
 	| { id: "zoom.preset"; zoom: number }
-	| { id: "nudge"; dx: number; dy: number };
+	| { id: "nudge"; dx: number; dy: number; shift: boolean };
 
 export type EditorCommandId = EditorCommand["id"];
 
@@ -52,10 +52,6 @@ const ZOOM_PRESETS: Entry[] = ["2", "3", "4", "5", "6", "7", "8", "9"].map(
 );
 
 /** How far one press of an arrow key moves the picked object, in image pixels. */
-const NUDGE_STEP = 1;
-/** The same with Shift held. */
-const NUDGE_LARGE_STEP = 10;
-
 const NUDGE_VECTORS: Record<string, { dx: number; dy: number }> = {
 	arrowleft: { dx: -1, dy: 0 },
 	arrowright: { dx: 1, dy: 0 },
@@ -153,9 +149,10 @@ export function commandFor(input: KeyInput, context: ShortcutContext): EditorCom
 	if (alone && context.activating && (binding.key === " " || binding.key === "enter")) return null;
 	if (id === "zoom.preset") return { id, zoom: Number(binding.key) };
 	if (id === "nudge") {
+		// One image pixel per press, whichever direction; what Shift means is up
+		// to the target — a picked object moves further, a chosen region resizes.
 		const vector = NUDGE_VECTORS[binding.key];
-		const step = binding.shift ? NUDGE_LARGE_STEP : NUDGE_STEP;
-		return { id, dx: vector.dx * step, dy: vector.dy * step };
+		return { id, dx: vector.dx, dy: vector.dy, shift: binding.shift === true };
 	}
 	return { id };
 }

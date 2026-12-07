@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "Elips",
+		"polygon": "Çokgen",
+		"polyline": "Çoklu çizgi",
+		"elbow": "L çizgisi",
+		"bracket": "Ayraç",
+		"eraser": "Silgi",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "Elips çizmek için görüntü üzerinde sürükleyin.",
+		"polygon": "Çokgenin çevresi boyunca sürükleyin; köşeleri kalır.",
+		"polyline": "Çizgi boyunca sürükleyin; kırılmalarını korur.",
+		"elbow": "L'nin bir ucundan diğer ucuna sürükleyin.",
+		"bracket": "Ayracın izleyeceği çerçeveyi sürükleyin.",
+		"eraser": "Nesneleri silmek için üzerilerine sürükleyin."
 	},
 	"error": {
 		"image": "The picture could not be opened."

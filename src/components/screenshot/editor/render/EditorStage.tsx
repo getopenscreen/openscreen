@@ -29,6 +29,7 @@ import { exportImageCanvas } from "../io/codecs";
 import {
 	clampCrop,
 	isPathObject,
+	objectBoundsOf,
 	objectHandles,
 	resizeObject,
 	transformObject,
@@ -36,7 +37,14 @@ import {
 import { closePolygon } from "../model/selection";
 import type { CropRect, DrawObject, Point, SelectionShape, TextObject } from "../model/types";
 import { useEditor, useEditorSession } from "../session/sessionStore";
-import { createText, draftIsVisible, isDragTool, resizeDraft, startDraft } from "../tools/draft";
+import {
+	createText,
+	draftIsVisible,
+	finalizeDraft,
+	isDragTool,
+	resizeDraft,
+	startDraft,
+} from "../tools/draft";
 import { DEFAULT_FONT_FAMILY } from "../tools/toolSettings";
 import { TEXT_INPUT_ID } from "../ui/OptionBar";
 import styles from "./EditorStage.module.css";
@@ -244,6 +252,11 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 	} | null>(null);
 	/** The chosen pixels shown at their drag offset, until the move is committed. */
 	const [pixelDrag, setPixelDrag] = useState<{ x: number; y: number } | null>(null);
+	/**
+	 * An eraser drag: where it last swept, and the objects it has taken off so
+	 * far, whose removal folds into one undo step for the whole gesture.
+	 */
+	const eraseRef = useRef<{ last: Point; erased: Set<string>; key: string } | null>(null);
 
 	const selected = objects.find((object) => object.id === selectedId) ?? null;
 	const editing =
@@ -293,6 +306,7 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		freehandRef.current = null;
 		appendRef.current = false;
 		selectionDragRef.current = null;
+		eraseRef.current = null;
 		setDraft(null);
 		setChoosing(null);
 		setPolyHover(null);
@@ -386,6 +400,10 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			freehandRef.current = shape === "freehand" ? [point] : null;
 			return;
 		}
+		if (tool === "eraser") {
+			eraseRef.current = { last: point, erased: new Set(), key: `erase:${crypto.randomUUID()}` };
+			return;
+		}
 		if (tool === "image") return;
 		session.selectObject(null);
 		if (tool === "text") {
@@ -451,8 +469,40 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			setPolyHover(pointerOnImage());
 			return;
 		}
-		const origin = originRef.current;
+		const eraser = eraseRef.current;
 		const point = pointerOnImage();
+		if (eraser) {
+			if (!point) return;
+			// Everything the sweep ran over goes in one undo step for the gesture.
+			const swept = {
+				x: Math.min(eraser.last.x, point.x) - 3,
+				y: Math.min(eraser.last.y, point.y) - 3,
+				width: Math.abs(point.x - eraser.last.x) + 6,
+				height: Math.abs(point.y - eraser.last.y) + 6,
+			};
+			const touched = session.document.objects
+				.filter((object) => {
+					if (eraser.erased.has(object.id)) return false;
+					const bounds = objectBoundsOf(object);
+					return (
+						bounds.x <= swept.x + swept.width &&
+						swept.x <= bounds.x + bounds.width &&
+						bounds.y <= swept.y + swept.height &&
+						swept.y <= bounds.y + bounds.height
+					);
+				})
+				.map((object) => object.id);
+			if (touched.length > 0) {
+				for (const id of touched) eraser.erased.add(id);
+				session.updateObjects(
+					(objects) => objects.filter((object) => !eraser.erased.has(object.id)),
+					eraser.key,
+				);
+			}
+			eraser.last = point;
+			return;
+		}
+		const origin = originRef.current;
 		if (!origin || !point) return;
 		const drawing = draftRef.current;
 		if (drawing) {
@@ -470,11 +520,13 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		const panning = panDragRef.current;
 		const freehand = freehandRef.current;
 		const drag = selectionDragRef.current;
+		const eraser = eraseRef.current;
 		originRef.current = null;
 		draftRef.current = null;
 		panDragRef.current = null;
 		freehandRef.current = null;
 		selectionDragRef.current = null;
+		eraseRef.current = null;
 		setDraft(null);
 		setChoosing(null);
 		setPixelDrag(null);
@@ -489,9 +541,12 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			}
 			return;
 		}
+		if (eraser) return;
 		if (!origin) return;
 		if (drawn) {
-			if (draftIsVisible(drawn)) session.addObject(drawn, { select: false });
+			// A polygon or a polyline keeps only its corners.
+			const finished = finalizeDraft(drawn);
+			if (draftIsVisible(finished)) session.addObject(finished, { select: false });
 			return;
 		}
 		// A freehand drag closes into a polygon; a plain click gives the choice up.

@@ -124,15 +124,59 @@ export interface ObjectPatch {
 }
 
 /** Objects sized by a width and a height; they all transform the same way. */
-export type BoxObject = RectangleObject | RedactObject | BlurObject | ImageObject;
+export type BoxObject =
+	| RectangleObject
+	| RedactObject
+	| BlurObject
+	| ImageObject
+	| EllipseObject
+	| BracketObject;
+
+/** A closed outline drawn through click points, filled behind its stroke. */
+export interface PolygonObject extends DrawBase {
+	kind: "polygon";
+	points: number[];
+}
+
+/** An open path through points, simplified to its corners. */
+export interface PolylineObject extends DrawBase {
+	kind: "polyline";
+	points: number[];
+}
+
+/** A right-angle run: origin, the corner, the end. */
+export interface ElbowObject extends DrawBase {
+	kind: "elbow";
+	points: number[];
+}
+
+/** An oval inside its axis-aligned box. */
+export interface EllipseObject extends DrawBase {
+	kind: "ellipse";
+	width: number;
+	height: number;
+}
+
+/** A square bracket drawn along the edges of its box, opening left. */
+export interface BracketObject extends DrawBase {
+	kind: "bracket";
+	width: number;
+	height: number;
+}
 
 /** Objects drawn through a point list. */
-export type PathObject = PenObject | ArrowObject;
+export type PathObject = PenObject | ArrowObject | PolylineObject | ElbowObject;
 
-export type DrawObject = PathObject | BoxObject | TextObject;
+export type DrawObject =
+	| PathObject
+	| BoxObject
+	| TextObject
+	| PolygonObject
+	| EllipseObject
+	| BracketObject;
 
-/** What a press on the image does. Every object kind is a tool that draws that object. */
-export type EditorTool = "select" | DrawObject["kind"];
+/** What a press on the image does. Every object kind is a tool that draws that object; the eraser takes objects back off. */
+export type EditorTool = "select" | DrawObject["kind"] | "eraser";
 
 /** Paint-order change of one object relative to the others. */
 export type ObjectOrder = "backward" | "forward" | "back" | "front";

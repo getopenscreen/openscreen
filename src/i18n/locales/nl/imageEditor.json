@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "Ellips",
+		"polygon": "Veelhoek",
+		"polyline": "Polylijn",
+		"elbow": "L-lijn",
+		"bracket": "Haakje",
+		"eraser": "Gum",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "Sleep over de afbeelding om een ellips te tekenen.",
+		"polygon": "Sleep de omtrek van de veelhoek na; de hoekpunten blijven.",
+		"polyline": "Sleep langs de lijn; hij houdt zijn knikken.",
+		"elbow": "Sleep van het ene uiteinde van de L naar het andere.",
+		"bracket": "Sleep het kader waar het haakje langs loopt.",
+		"eraser": "Sleep over objecten om ze te wissen."
 	},
 	"error": {
 		"image": "The picture could not be opened."

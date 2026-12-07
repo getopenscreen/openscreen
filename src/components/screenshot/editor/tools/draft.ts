@@ -1,8 +1,20 @@
+import { simplifyFreehand } from "../model/selection";
 import type { DrawObject, EditorTool, ImageObject, Point, TextObject } from "../model/types";
 import type { ToolSettings } from "./toolSettings";
 
-/** The tools that draw by dragging on the image. */
-export const DRAG_TOOLS = ["pen", "rectangle", "arrow", "blur", "redact"] as const;
+/** The tools that draw by dragging on the image. The eraser is a drag that takes objects back off. */
+export const DRAG_TOOLS = [
+	"pen",
+	"rectangle",
+	"arrow",
+	"blur",
+	"redact",
+	"ellipse",
+	"polygon",
+	"polyline",
+	"elbow",
+	"bracket",
+] as const;
 
 export type DragTool = (typeof DRAG_TOOLS)[number];
 
@@ -36,6 +48,16 @@ export function startDraft(
 	switch (tool) {
 		case "pen":
 			return { kind: "pen", ...common, fill: null, points: [0, 0] };
+		case "ellipse":
+			return { kind: "ellipse", ...common, width: 0, height: 0 };
+		case "polygon":
+			return { kind: "polygon", ...common, points: [0, 0] };
+		case "polyline":
+			return { kind: "polyline", ...common, fill: null, points: [0, 0] };
+		case "elbow":
+			return { kind: "elbow", ...common, fill: null, points: [0, 0, 0, 0, 0, 0] };
+		case "bracket":
+			return { kind: "bracket", ...common, width: 0, height: 0 };
 		case "arrow":
 			return {
 				kind: "arrow",
@@ -73,6 +95,11 @@ export function resizeDraft(draft: DrawObject, from: Point, to: Point): DrawObje
 	const dy = to.y - from.y;
 	if (draft.kind === "pen") return { ...draft, points: [...draft.points, dx, dy] };
 	if (draft.kind === "arrow") return { ...draft, points: [0, 0, dx, dy] };
+	// An elbow is the L the two points make: along, then across.
+	if (draft.kind === "elbow") return { ...draft, points: [0, 0, dx, 0, dx, dy] };
+	if (draft.kind === "polygon" || draft.kind === "polyline") {
+		return { ...draft, points: [...draft.points, dx, dy] };
+	}
 	return {
 		...draft,
 		x: Math.min(from.x, to.x),
@@ -82,10 +109,36 @@ export function resizeDraft(draft: DrawObject, from: Point, to: Point): DrawObje
 	};
 }
 
+/**
+ * What a finished drag keeps. A polygon or a polyline drops the wobble of the
+ * drag and stays as its corners, the way the freehand selection does.
+ */
+export function finalizeDraft(draft: DrawObject): DrawObject {
+	if (draft.kind !== "polygon" && draft.kind !== "polyline") return draft;
+	const points: Point[] = [];
+	for (let index = 0; index < draft.points.length; index += 2) {
+		points.push({ x: draft.points[index], y: draft.points[index + 1] });
+	}
+	const simplified = simplifyFreehand(points);
+	return {
+		...draft,
+		points: simplified.flatMap((point) => [point.x, point.y]),
+	};
+}
+
 /** Whether a finished drag left anything worth an undo step, or was only a click. */
 export function draftIsVisible(draft: DrawObject): boolean {
-	if (draft.kind === "pen" || draft.kind === "arrow") {
+	if (draft.kind === "pen" || draft.kind === "arrow" || draft.kind === "elbow") {
 		const { points } = draft;
+		return (
+			Math.hypot(points[points.length - 2] - points[0], points[points.length - 1] - points[1]) >=
+			MIN_SIZE
+		);
+	}
+	if (draft.kind === "polygon" || draft.kind === "polyline") {
+		// Two corners a pixel apart at least: the drag went somewhere.
+		const { points } = draft;
+		if (points.length < 4) return false;
 		return (
 			Math.hypot(points[points.length - 2] - points[0], points[points.length - 1] - points[1]) >=
 			MIN_SIZE

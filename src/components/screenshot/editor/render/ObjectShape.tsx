@@ -1,6 +1,14 @@
 import Konva from "konva";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Arrow, Image as CanvasImage, Group, Line, Rect, Text } from "react-konva";
+import {
+	Arrow,
+	Image as CanvasImage,
+	Group,
+	Ellipse as KonvaEllipse,
+	Line,
+	Rect,
+	Text,
+} from "react-konva";
 import type { BlurObject, DrawObject, ImageObject, TextObject } from "../model/types";
 import { DEFAULT_FONT_FAMILY } from "../tools/toolSettings";
 
@@ -216,6 +224,81 @@ export function ObjectShape({
 				hitStrokeWidth={Math.max(16, strokeWidth)}
 			/>
 		);
+	} else if (object.kind === "ellipse") {
+		shape = (
+			<KonvaEllipse
+				x={object.width / 2}
+				y={object.height / 2}
+				radiusX={Math.abs(object.width / 2)}
+				radiusY={Math.abs(object.height / 2)}
+				stroke={color}
+				strokeWidth={strokeWidth}
+				fill={object.fill ?? undefined}
+				hitStrokeWidth={Math.max(16, strokeWidth)}
+			/>
+		);
+	} else if (object.kind === "bracket") {
+		// A square bracket: in along the top, down the spine, and back out along the bottom.
+		shape = (
+			<Line
+				points={[object.width, 0, 0, 0, 0, object.height, object.width, object.height]}
+				stroke={color}
+				strokeWidth={strokeWidth}
+				lineCap="round"
+				lineJoin="round"
+				hitStrokeWidth={Math.max(16, strokeWidth)}
+			/>
+		);
+	} else if (object.kind === "polygon" || object.kind === "polyline") {
+		shape = (
+			<Line
+				points={object.points}
+				closed={object.kind === "polygon"}
+				stroke={color}
+				strokeWidth={strokeWidth}
+				fill={object.kind === "polygon" ? (object.fill ?? undefined) : undefined}
+				lineCap="round"
+				lineJoin="round"
+				hitStrokeWidth={Math.max(16, strokeWidth)}
+			/>
+		);
+	} else if (object.kind === "elbow") {
+		shape =
+			object.arrowhead === "both" ? (
+				<>
+					<Arrow
+						points={object.points}
+						stroke={color}
+						strokeWidth={strokeWidth}
+						lineCap="round"
+						lineJoin="round"
+						fill={color}
+						pointerLength={strokeWidth * 4}
+						pointerWidth={strokeWidth * 4}
+						hitStrokeWidth={Math.max(16, strokeWidth)}
+					/>
+					<Arrow
+						points={[...object.points].reverse()}
+						stroke={color}
+						strokeWidth={strokeWidth}
+						lineCap="round"
+						lineJoin="round"
+						fill={color}
+						pointerLength={strokeWidth * 4}
+						pointerWidth={strokeWidth * 4}
+						hitStrokeWidth={Math.max(16, strokeWidth)}
+					/>
+				</>
+			) : (
+				<Line
+					points={object.points}
+					stroke={color}
+					strokeWidth={strokeWidth}
+					lineCap="round"
+					lineJoin="round"
+					hitStrokeWidth={Math.max(16, strokeWidth)}
+				/>
+			);
 	} else {
 		const line = {
 			points: object.points,

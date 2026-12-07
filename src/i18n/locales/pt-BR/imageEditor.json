@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "Elipse",
+		"polygon": "Polígono",
+		"polyline": "Polilinha",
+		"elbow": "Linha em L",
+		"bracket": "Colchete",
+		"eraser": "Borracha",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "Arraste sobre a imagem para desenhar uma elipse.",
+		"polygon": "Arraste pelo contorno do polígono; os vértices ficam.",
+		"polyline": "Arraste ao longo da linha; ela mantém as dobras.",
+		"elbow": "Arraste de uma extremidade do L à outra.",
+		"bracket": "Arraste a moldura ao longo da qual o colchete corre.",
+		"eraser": "Arraste sobre os objetos para apagá-los."
 	},
 	"error": {
 		"image": "The picture could not be opened."

@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "楕円",
+		"polygon": "多角形",
+		"polyline": "折れ線",
+		"elbow": "L字線",
+		"bracket": "括弧",
+		"eraser": "消しゴム",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "画像上をドラッグして楕円を描きます。",
+		"polygon": "多角形の輪郭をなぞってドラッグします。頂点は残ります。",
+		"polyline": "線に沿ってドラッグします。折れ点は残ります。",
+		"elbow": "L字の端から端までドラッグします。",
+		"bracket": "括弧が沿う枠をドラッグします。",
+		"eraser": "オブジェクトの上をドラッグして消します。"
 	},
 	"error": {
 		"image": "The picture could not be opened."

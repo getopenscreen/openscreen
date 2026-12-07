@@ -85,6 +85,12 @@
 		"select": "Chọn",
 		"pen": "Bút chì",
 		"rectangle": "Hình chữ nhật",
+		"ellipse": "Hình elip",
+		"polygon": "Đa giác",
+		"polyline": "Đường gấp khúc",
+		"elbow": "Chữ L",
+		"bracket": "Dấu ngoặc",
+		"eraser": "Tẩy",
 		"arrow": "Mũi tên",
 		"text": "Chữ",
 		"image": "Chèn ảnh",
@@ -99,7 +105,13 @@
 		"text": "Nhập nội dung rồi nhấp vào ảnh để đặt chữ.",
 		"image": "Chọn một bức ảnh rồi kéo nó đến vị trí cần thiết.",
 		"blur": "Kéo qua vùng cần làm mờ hoặc pixel hóa.",
-		"redact": "Kéo qua vùng cần che."
+		"redact": "Kéo qua vùng cần che.",
+		"ellipse": "Kéo trên ảnh để vẽ hình elip.",
+		"polygon": "Kéo theo viền đa giác; các đỉnh được giữ lại.",
+		"polyline": "Kéo theo đường đi; đường giữ các khúc rẽ.",
+		"elbow": "Kéo từ đầu này sang đầu kia của chữ L.",
+		"bracket": "Kéo ra khung mà dấu ngoặc chạy theo.",
+		"eraser": "Kéo qua các đối tượng để xóa chúng."
 	},
 	"error": {
 		"image": "Không mở được bức ảnh."

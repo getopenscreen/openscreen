@@ -13,12 +13,43 @@ export function isBoxObject(object: DrawObject): object is BoxObject {
 		object.kind === "rectangle" ||
 		object.kind === "redact" ||
 		object.kind === "blur" ||
-		object.kind === "image"
+		object.kind === "image" ||
+		object.kind === "ellipse" ||
+		object.kind === "bracket"
 	);
 }
 
 export function isPathObject(object: DrawObject): object is PathObject {
-	return object.kind === "pen" || object.kind === "arrow";
+	return (
+		object.kind === "pen" ||
+		object.kind === "arrow" ||
+		object.kind === "polyline" ||
+		object.kind === "elbow"
+	);
+}
+
+/** The smallest rectangle that holds an object on the image, for hit tests. */
+export function objectBoundsOf(object: DrawObject): CropRect {
+	if (isBoxObject(object))
+		return { x: object.x, y: object.y, width: object.width, height: object.height };
+	if (isPathObject(object) || object.kind === "polygon") {
+		const points = object.points;
+		let left = Number.POSITIVE_INFINITY;
+		let top = Number.POSITIVE_INFINITY;
+		let right = Number.NEGATIVE_INFINITY;
+		let bottom = Number.NEGATIVE_INFINITY;
+		for (let index = 0; index < points.length; index += 2) {
+			left = Math.min(left, points[index]);
+			right = Math.max(right, points[index]);
+			top = Math.min(top, points[index + 1]);
+			bottom = Math.max(bottom, points[index + 1]);
+		}
+		return { x: object.x + left, y: object.y + top, width: right - left, height: bottom - top };
+	}
+	// A text's box may be smaller than the text it holds.
+	const width = Math.max(object.width, object.fontSize * 5);
+	const height = Math.max(object.height, object.fontSize * 1.5);
+	return { x: object.x, y: object.y, width, height };
 }
 
 /** A rotate gesture reports an unbounded signed angle; stored rotations stay within [0, 360). */

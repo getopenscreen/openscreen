@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "타원",
+		"polygon": "다각형",
+		"polyline": "폴리라인",
+		"elbow": "L자 선",
+		"bracket": "괄호",
+		"eraser": "지우개",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "이미지 위를 드래그해 타원을 그립니다.",
+		"polygon": "다각형의 윤곽을 따라 드래그합니다. 꼭짓점은 유지됩니다.",
+		"polyline": "선을 따라 드래그합니다. 꺾이는 점은 유지됩니다.",
+		"elbow": "L자의 한 끝에서 다른 끝으로 드래그합니다.",
+		"bracket": "괄호가 따라갈 테두리를 드래그합니다.",
+		"eraser": "개체 위를 드래그해 지웁니다."
 	},
 	"error": {
 		"image": "The picture could not be opened."

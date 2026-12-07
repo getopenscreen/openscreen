@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "Ellipse",
+		"polygon": "Vieleck",
+		"polyline": "Linienzug",
+		"elbow": "Winkellinie",
+		"bracket": "Klammer",
+		"eraser": "Radierer",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "Ziehen Sie über das Bild, um eine Ellipse zu zeichnen.",
+		"polygon": "Ziehen Sie den Umriss des Vielecks nach; seine Ecken bleiben.",
+		"polyline": "Ziehen Sie die Linie entlang; sie behält ihre Knicke.",
+		"elbow": "Ziehen Sie von einem Ende der Winkellinie zum anderen.",
+		"bracket": "Ziehen Sie den Rahmen auf, an dem die Klammer entläuft.",
+		"eraser": "Ziehen Sie über Objekte, um sie zu entfernen."
 	},
 	"error": {
 		"image": "The picture could not be opened."

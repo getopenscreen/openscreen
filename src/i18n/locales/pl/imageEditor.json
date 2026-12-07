@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "Elipsa",
+		"polygon": "Wielokąt",
+		"polyline": "Linia łamana",
+		"elbow": "Linia w kształcie L",
+		"bracket": "Nawias",
+		"eraser": "Gumka",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "Przeciągnij po obrazie, aby narysować elipsę.",
+		"polygon": "Przeciągnij wzdłuż obrysu wielokąta; wierzchołki pozostają.",
+		"polyline": "Przeciągnij wzdłuż linii; zachowuje załamania.",
+		"elbow": "Przeciągnij z jednego końca litery L do drugiego.",
+		"bracket": "Przeciągnij obrys, wzdłuż którego biegnie nawias.",
+		"eraser": "Przeciągnij po obiektach, aby je wymazać."
 	},
 	"error": {
 		"image": "The picture could not be opened."

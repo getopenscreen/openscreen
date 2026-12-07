@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "شكل بيضوي",
+		"polygon": "مضلع",
+		"polyline": "خط متعدد الرؤوس",
+		"elbow": "خط بزاوية",
+		"bracket": "قوس",
+		"eraser": "ممحاة",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "اسحب على الصورة لرسم شكل بيضوي.",
+		"polygon": "اسحب حول محيط المضلع؛ تبقى رؤوسه.",
+		"polyline": "اسحب على طول الخط؛ يحتفظ بانحناءاته.",
+		"elbow": "اسحب من طرف الـ L إلى الطرف الآخر.",
+		"bracket": "اسحب لرسم الإطار الذي يسير عليه القوس.",
+		"eraser": "اسحب فوق العناصر لمسحها."
 	},
 	"error": {
 		"image": "The picture could not be opened."

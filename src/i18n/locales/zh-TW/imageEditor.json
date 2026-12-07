@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "橢圓",
+		"polygon": "多邊形",
+		"polyline": "折線",
+		"elbow": "L形線",
+		"bracket": "括號",
+		"eraser": "橡皮擦",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "在影像上拖曳以繪製橢圓。",
+		"polygon": "沿多邊形輪廓拖曳；頂點會保留。",
+		"polyline": "沿線拖曳；轉折點會保留。",
+		"elbow": "從 L 的一端拖到另一端。",
+		"bracket": "拖出括號所沿的框線。",
+		"eraser": "在物件上拖曳以擦除它們。"
 	},
 	"error": {
 		"image": "The picture could not be opened."

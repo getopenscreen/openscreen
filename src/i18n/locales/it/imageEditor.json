@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "Ellisse",
+		"polygon": "Poligono",
+		"polyline": "Polilinea",
+		"elbow": "Linea a L",
+		"bracket": "Parentesi",
+		"eraser": "Gomma",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "Trascina sull'immagine per disegnare un'ellisse.",
+		"polygon": "Trascina lungo il contorno del poligono; i vertici restano.",
+		"polyline": "Trascina lungo la linea; mantiene i suoi angoli.",
+		"elbow": "Trascina da un'estremità della L all'altra.",
+		"bracket": "Trascina la cornice lungo cui corre la parentesi.",
+		"eraser": "Trascina sugli oggetti per cancellarli."
 	},
 	"error": {
 		"image": "The picture could not be opened."

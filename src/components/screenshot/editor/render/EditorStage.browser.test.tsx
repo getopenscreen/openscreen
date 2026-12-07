@@ -1044,6 +1044,33 @@ describe("shared object properties", () => {
 		expect(objects(session)[0]).toMatchObject({ fill: "#ffffff" });
 	});
 
+	it("draws a filled ellipse, and the eraser takes objects back off", async () => {
+		const { session, stage } = await mount();
+		await chooseTool(/^Ellipse$/);
+		await userEvent.click(screen.getByTestId("editor-option-fill"));
+		fire(session, stage, "down", { x: 30, y: 30 });
+		fire(session, stage, "move", { x: 130, y: 110 });
+		fire(session, stage, "up", { x: 130, y: 110 });
+		expect(objects(session)[0]).toMatchObject({ kind: "ellipse", fill: "#ffffff" });
+
+		// An object drawn over: pencil stroke through the ellipse.
+		await chooseTool(/^Pencil$/);
+		fire(session, stage, "down", { x: 20, y: 40 });
+		fire(session, stage, "move", { x: 140, y: 60 });
+		fire(session, stage, "up", { x: 140, y: 60 });
+		expect(objects(session)).toHaveLength(2);
+
+		// The eraser sweeps over both; one undo step puts them back.
+		await chooseTool(/^Eraser$/);
+		fire(session, stage, "down", { x: 15, y: 35 });
+		fire(session, stage, "move", { x: 145, y: 70 });
+		fire(session, stage, "up", { x: 145, y: 70 });
+		expect(objects(session)).toHaveLength(0);
+		expect(session.canUndo).toBe(true);
+		session.undo();
+		expect(objects(session)).toHaveLength(2);
+	});
+
 	it("grows a second head on the arrow's tail when both ends ask for one", async () => {
 		const { session, stage } = await mount();
 		await chooseTool(/^Arrow$/);

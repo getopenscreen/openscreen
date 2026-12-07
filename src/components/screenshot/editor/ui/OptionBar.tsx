@@ -26,6 +26,7 @@ import type {
 	ArrowHead,
 	BlurMode,
 	DrawObject,
+	EditorTool,
 	FontStyle,
 	FontWeight,
 	ObjectOrder,
@@ -451,8 +452,14 @@ function ImageOption() {
 	);
 }
 
-/** What the next object drawn with the tool takes with it. */
-function ToolOptions({ tool, settings }: { tool: DrawObject["kind"]; settings: ToolSettings }) {
+/** What the next object drawn with the tool takes with it. The eraser has nothing to draw with. */
+function ToolOptions({
+	tool,
+	settings,
+}: {
+	tool: Exclude<EditorTool, "select">;
+	settings: ToolSettings;
+}) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
 	const set = (patch: Partial<ToolSettings>) => session.setSettings(patch);
@@ -481,6 +488,50 @@ function ToolOptions({ tool, settings }: { tool: DrawObject["kind"]; settings: T
 				/>
 			);
 		case "arrow":
+			return (
+				<StrokeControls
+					color={settings.color}
+					strokeWidth={settings.strokeWidth}
+					shadow={settings.shadow}
+					arrowhead={settings.arrowhead}
+					onChange={set}
+					testIdPrefix="editor-option"
+				/>
+			);
+		case "ellipse":
+			return (
+				<StrokeControls
+					color={settings.color}
+					strokeWidth={settings.strokeWidth}
+					fill={settings.fill}
+					shadow={settings.shadow}
+					onChange={set}
+					testIdPrefix="editor-option"
+				/>
+			);
+		case "polygon":
+			return (
+				<StrokeControls
+					color={settings.color}
+					strokeWidth={settings.strokeWidth}
+					fill={settings.fill}
+					shadow={settings.shadow}
+					onChange={set}
+					testIdPrefix="editor-option"
+				/>
+			);
+		case "polyline":
+		case "bracket":
+			return (
+				<StrokeControls
+					color={settings.color}
+					strokeWidth={settings.strokeWidth}
+					shadow={settings.shadow}
+					onChange={set}
+					testIdPrefix="editor-option"
+				/>
+			);
+		case "elbow":
 			return (
 				<StrokeControls
 					color={settings.color}
@@ -606,6 +657,28 @@ function ObjectOptions({
 				shadow={object.shadow ?? false}
 				cornerRadius={object.kind === "rectangle" ? (object.cornerRadius ?? 0) : undefined}
 				arrowhead={object.kind === "arrow" ? (object.arrowhead ?? "tip") : undefined}
+				onChange={(patch) => apply(patch)}
+				testIdPrefix="editor-object"
+			/>
+		);
+	} else if (object.kind === "ellipse" || object.kind === "polygon") {
+		look = (
+			<StrokeControls
+				color={object.color}
+				strokeWidth={object.strokeWidth}
+				fill={object.fill ?? null}
+				shadow={object.shadow ?? false}
+				onChange={(patch) => apply(patch)}
+				testIdPrefix="editor-object"
+			/>
+		);
+	} else if (object.kind === "polyline" || object.kind === "elbow" || object.kind === "bracket") {
+		look = (
+			<StrokeControls
+				color={object.color}
+				strokeWidth={object.strokeWidth}
+				shadow={object.shadow ?? false}
+				arrowhead={object.kind === "elbow" ? (object.arrowhead ?? "tip") : undefined}
 				onChange={(patch) => apply(patch)}
 				testIdPrefix="editor-object"
 			/>

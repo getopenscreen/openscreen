@@ -3,6 +3,7 @@ import {
 	createImage,
 	createText,
 	draftIsVisible,
+	finalizeDraft,
 	isDragTool,
 	resizeDraft,
 	startDraft,
@@ -102,6 +103,86 @@ describe("drawing drafts", () => {
 		expect(startDraft("pen", { x: 0, y: 0 }, carried, "p1")).toMatchObject({
 			fill: null,
 			shadow: true,
+		});
+	});
+
+	it("shapes the new drawings: an oval box, an elbow's two runs, a bracket's spine", () => {
+		const at = { x: 100, y: 100 };
+		expect(resizeDraft(startDraft("ellipse", at, settings, "e"), at, { x: 160, y: 150 })).toEqual({
+			kind: "ellipse",
+			id: "e",
+			x: 100,
+			y: 100,
+			rotation: 0,
+			color: "#ef4444",
+			strokeWidth: 4,
+			fill: null,
+			shadow: false,
+			width: 60,
+			height: 50,
+		});
+		// The elbow runs across first, then down.
+		expect(resizeDraft(startDraft("elbow", at, settings, "l"), at, { x: 160, y: 150 })).toEqual({
+			kind: "elbow",
+			id: "l",
+			x: 100,
+			y: 100,
+			rotation: 0,
+			color: "#ef4444",
+			strokeWidth: 4,
+			fill: null,
+			shadow: false,
+			points: [0, 0, 60, 0, 60, 50],
+		});
+		expect(resizeDraft(startDraft("bracket", at, settings, "b"), at, { x: 160, y: 150 })).toEqual({
+			kind: "bracket",
+			id: "b",
+			x: 100,
+			y: 100,
+			rotation: 0,
+			color: "#ef4444",
+			strokeWidth: 4,
+			fill: null,
+			shadow: false,
+			width: 60,
+			height: 50,
+		});
+	});
+
+	it("keeps a polygon's corners and closes it, and drops the drag's wobble", () => {
+		const at = { x: 100, y: 100 };
+		const wobbly = startDraft("polygon", at, settings, "p");
+		let drawn = resizeDraft(wobbly, at, { x: 105, y: 100 });
+		for (const point of [
+			// A one-pixel shake on the way: closer to the last point kept than the tolerance.
+			{ x: 106, y: 100 },
+			{ x: 152, y: 100 },
+			{ x: 150, y: 150 },
+			{ x: 101, y: 151 },
+		]) {
+			drawn = resizeDraft(drawn, at, point);
+		}
+		const finished = finalizeDraft(drawn);
+		// The shake is gone; every turn of the drag at least the tolerance apart stays.
+		expect(finished).toEqual({
+			kind: "polygon",
+			id: "p",
+			x: 100,
+			y: 100,
+			rotation: 0,
+			color: "#ef4444",
+			strokeWidth: 4,
+			fill: null,
+			shadow: false,
+			points: [0, 0, 5, 0, 52, 0, 50, 50, 1, 51],
+		});
+		expect(draftIsVisible(finished)).toBe(true);
+		// The polyline keeps the same corners without closing.
+		expect(
+			finalizeDraft(resizeDraft(startDraft("polyline", at, settings, "q"), at, { x: 160, y: 150 })),
+		).toMatchObject({
+			kind: "polyline",
+			points: [0, 0, 60, 50],
 		});
 	});
 

@@ -85,6 +85,12 @@
 		"select": "Select",
 		"pen": "Pencil",
 		"rectangle": "Rectangle",
+		"ellipse": "Эллипс",
+		"polygon": "Многоугольник",
+		"polyline": "Ломаная линия",
+		"elbow": "Линия-уголок",
+		"bracket": "Скобка",
+		"eraser": "Ластик",
 		"arrow": "Arrow",
 		"text": "Text",
 		"image": "Image",
@@ -99,7 +105,13 @@
 		"text": "Type the text, then click the image to place it.",
 		"image": "Choose a picture, then drag it where it belongs.",
 		"blur": "Drag over the area to blur or pixelate.",
-		"redact": "Drag over the area to cover."
+		"redact": "Drag over the area to cover.",
+		"ellipse": "Проведите по изображению, чтобы нарисовать эллипс.",
+		"polygon": "Проведите по контуру многоугольника; вершины сохранятся.",
+		"polyline": "Проведите вдоль линии; она сохранит изломы.",
+		"elbow": "Проведите от одного конца уголка до другого.",
+		"bracket": "Растяните рамку, вдоль которой пойдёт скобка.",
+		"eraser": "Проведите по объектам, чтобы стереть их."
 	},
 	"error": {
 		"image": "The picture could not be opened."

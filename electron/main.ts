@@ -374,8 +374,13 @@ function suppressTrayIcon(): () => void {
 	};
 }
 
+/** Windows that answer the File menu's project actions: the video editor and the screenshot editor. */
 function isEditorWindow(window: BrowserWindow) {
-	return window.webContents.getURL().includes("windowType=editor");
+	const url = window.webContents.getURL();
+	if (url.includes("windowType=editor")) return true;
+	// The region overlay is "screenshot-region", which must not be mistaken for the editor.
+	const type = new URL(url).searchParams.get("windowType");
+	return type === "screenshot";
 }
 
 function sendEditorMenuAction(

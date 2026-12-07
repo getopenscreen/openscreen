@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
 import { nativeBridgeClient } from "@/native";
 import type { ScreenshotImage } from "@/native/contracts";
-import ImageEditor from "./ImageEditor";
+import ScreenshotEditor from "./ScreenshotEditor";
 
 export default function ScreenshotWorkspace() {
 	const t = useScopedT("screenshot");
@@ -121,7 +121,7 @@ export default function ScreenshotWorkspace() {
 
 	if (image) {
 		return (
-			<ImageEditor
+			<ScreenshotEditor
 				image={image}
 				onBack={() => {
 					setImage(null);

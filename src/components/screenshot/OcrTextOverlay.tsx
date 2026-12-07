@@ -1,5 +1,5 @@
 import type { ScreenshotOcrBlock } from "@/native/contracts";
-import styles from "./ImageEditor.module.css";
+import styles from "./OcrTextOverlay.module.css";
 
 export interface OcrTextOverlayProps {
 	blocks: ScreenshotOcrBlock[];
@@ -20,7 +20,7 @@ export default function OcrTextOverlay({ blocks, renderedHeight, label }: OcrTex
 
 	return (
 		<div
-			className={styles.ocrOverlay}
+			className={styles.overlay}
 			data-testid="screenshot-ocr-overlay"
 			role="region"
 			aria-label={label}
@@ -28,7 +28,7 @@ export default function OcrTextOverlay({ blocks, renderedHeight, label }: OcrTex
 			{ordered.map((block) => (
 				<span
 					key={block.id}
-					className={styles.ocrText}
+					className={styles.text}
 					data-testid="screenshot-ocr-text"
 					style={{
 						left: `${block.box.x * 100}%`,

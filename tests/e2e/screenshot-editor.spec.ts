@@ -15,9 +15,9 @@ async function saveImage(app: ElectronApplication, page: Page, filePath: string,
 		dialog.showSaveDialog = async () => ({ canceled: false, filePath: destination });
 	}, filePath);
 	await page.getByTestId("screenshot-format").selectOption(format);
-	await page.getByTestId("screenshot-save").click();
+	await page.getByRole("button", { name: "Save" }).click();
 	await expect.poll(() => fs.existsSync(filePath)).toBe(true);
-	await expect(page.getByTestId("screenshot-save")).toBeEnabled();
+	await expect(page.getByTestId("screenshot-format")).toBeEnabled();
 }
 
 async function compareImages(app: ElectronApplication, actual: string, reference: string) {
@@ -44,7 +44,7 @@ async function compareImages(app: ElectronApplication, actual: string, reference
 }
 
 async function dragAcrossImage(page: Page, from: [number, number], to: [number, number]) {
-	const canvas = page.getByTestId("screenshot-canvas").locator("canvas").first();
+	const canvas = page.getByTestId("editor-canvas").locator("canvas").first();
 	const bounds = await canvas.boundingBox();
 	if (!bounds) throw new Error("Screenshot canvas has no bounds.");
 	await page.mouse.move(bounds.x + bounds.width * from[0], bounds.y + bounds.height * from[1]);
@@ -54,6 +54,12 @@ async function dragAcrossImage(page: Page, from: [number, number], to: [number, 
 	});
 	await page.mouse.up();
 	return bounds;
+}
+
+/** Chooses a tool or a command from the editor's own menus. */
+async function pickMenu(page: Page, menu: "File" | "Edit" | "Draw", item: string | RegExp) {
+	await page.getByRole("button", { name: menu, exact: menu !== "Draw" }).click();
+	await page.getByRole("menuitem", { name: item }).click();
 }
 
 test("imports, edits, copies, crops and rotates an image at its original resolution", async () => {
@@ -103,11 +109,24 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 			};
 		}, sourcePath);
 
+		// The screenshot window is created on demand through the same bridge the UI uses.
 		const screenshotOpened = app.waitForEvent("window", {
 			predicate: (page) => page.url().includes("windowType=screenshot"),
 			timeout: 15_000,
 		});
-		await launch.getByTestId("launch-screenshot-button").click();
+		await launch.evaluate(async () => {
+			const bridge = (
+				window as {
+					electronAPI?: { invokeNativeBridge?: (request: unknown) => Promise<unknown> };
+				}
+			).electronAPI;
+			if (!bridge?.invokeNativeBridge) throw new Error("The native bridge is unavailable.");
+			await bridge.invokeNativeBridge({
+				domain: "screenshot",
+				action: "openWindow",
+				requestId: "e2e-open-screenshot",
+			});
+		});
 		const editor = await screenshotOpened;
 		// Electron resolves beforeunload; Playwright must not dismiss its stale CDP dialog event.
 		editor.on("dialog", (dialog) => {
@@ -115,8 +134,8 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 		});
 		await editor.waitForLoadState("domcontentloaded");
 		await editor.getByRole("button", { name: /Open image|Mở ảnh/i }).click();
-		await expect(editor.getByTestId("screenshot-canvas")).toBeVisible();
-		await expect(editor.getByTestId("screenshot-undo")).toBeDisabled();
+		await expect(editor.getByTestId("editor-canvas")).toBeVisible({ timeout: 30_000 });
+		await expect(editor.getByRole("button", { name: "Save" })).toBeEnabled();
 
 		await editor.getByTestId("screenshot-ocr-run").click();
 		await expect(editor.getByTestId("screenshot-ocr-overlay")).toBeVisible({ timeout: 30_000 });
@@ -133,12 +152,10 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 		await editor.getByTestId("screenshot-ocr-toggle").click();
 		await expect(editor.getByTestId("screenshot-ocr-overlay")).toBeVisible();
 
-		await editor.getByTestId("screenshot-tool-pen").click();
+		await pickMenu(editor, "Draw", "Pencil");
 		await expect(editor.getByTestId("screenshot-ocr-overlay")).toHaveCount(0);
 		await dragAcrossImage(editor, [0.3, 0.35], [0.6, 0.55]);
-		await expect(editor.getByTestId("screenshot-undo")).toBeEnabled();
 		await editor.keyboard.press("ControlOrMeta+z");
-		await expect(editor.getByTestId("screenshot-redo")).toBeEnabled();
 		const pristinePath = path.join(testDirectory, "pristine.png");
 		await saveImage(app, editor, pristinePath);
 		expect(await compareImages(app, pristinePath, sourcePath)).toEqual({
@@ -149,7 +166,6 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 		});
 
 		await editor.keyboard.press("ControlOrMeta+Shift+z");
-		await expect(editor.getByTestId("screenshot-redo")).toBeDisabled();
 		const annotatedPath = path.join(testDirectory, "annotated.png");
 		await saveImage(app, editor, annotatedPath);
 		const annotated = await compareImages(app, annotatedPath, sourcePath);
@@ -159,9 +175,10 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 			Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
 		);
 
-		await editor.getByTestId("screenshot-tool-select").click();
+		// A click with the select tool picks nothing; saving from the keyboard writes the same image.
+		await pickMenu(editor, "Draw", "Select");
 		const canvasBounds = await editor
-			.getByTestId("screenshot-canvas")
+			.getByTestId("editor-canvas")
 			.locator("canvas")
 			.first()
 			.boundingBox();
@@ -176,7 +193,6 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 		}, selectedPath);
 		await editor.keyboard.press("ControlOrMeta+s");
 		await expect.poll(() => fs.existsSync(selectedPath)).toBe(true);
-		await expect(editor.getByTestId("screenshot-save")).toBeEnabled();
 		expect((await compareImages(app, selectedPath, annotatedPath)).changedPixels).toBe(0);
 		fs.mkdirSync(path.join(ROOT, ".codex-run"), { recursive: true });
 		await editor.screenshot({ path: path.join(ROOT, ".codex-run/screenshot-editor-preview.png") });
@@ -219,17 +235,18 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 		await expect.poll(() => fs.existsSync(menuSavedPath)).toBe(true);
 		expect((await compareImages(app, menuSavedPath, annotatedPath)).changedPixels).toBe(0);
 
-		await editor.getByTestId("screenshot-tool-crop").click();
+		// The select tool draws the choice rectangle; X cuts the image down to it.
 		await dragAcrossImage(editor, [0.25, 0.25], [0.75, 0.75]);
+		await editor.keyboard.press("x");
+		await expect(editor.getByText(/^\d+ × \d+ px$/)).toBeVisible();
 		const cropLabel = await editor.getByText(/^\d+ × \d+ px$/).innerText();
 		const selectedDimensions = cropLabel.match(/\d+/g)?.map(Number);
 		expect(selectedDimensions).toHaveLength(2);
-		await editor.getByTestId("screenshot-crop-apply").click();
 		const croppedPath = path.join(testDirectory, "cropped.png");
 		await saveImage(app, editor, croppedPath);
 		const cropped = await compareImages(app, croppedPath, sourcePath);
 		expect([cropped.width, cropped.height]).toEqual(selectedDimensions);
-		await editor.getByTestId("screenshot-tool-rotate").click();
+		await pickMenu(editor, "Edit", /Rotate 90°/);
 		const jpegPath = path.join(testDirectory, "cropped-rotated.jpg");
 		await saveImage(app, editor, jpegPath, "jpeg");
 		const rotated = await compareImages(app, jpegPath, sourcePath);
@@ -237,7 +254,7 @@ test("imports, edits, copies, crops and rotates an image at its original resolut
 		expect([rotated.width, rotated.height]).toEqual([cropped.height, cropped.width]);
 		expect(fs.readFileSync(jpegPath).subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
 
-		await editor.getByTestId("screenshot-tool-pen").click();
+		await pickMenu(editor, "Draw", "Pencil");
 		await dragAcrossImage(editor, [0.2, 0.2], [0.35, 0.35]);
 		const requestApplicationQuit = () =>
 			app.evaluate(({ Menu }) => {

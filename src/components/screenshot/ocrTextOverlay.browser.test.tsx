@@ -1,8 +1,10 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { userEvent } from "@vitest/browser/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { I18nProvider } from "@/contexts/I18nContext";
 import type { ScreenshotOcrResult } from "@/native/contracts";
-import ImageEditor from "./ImageEditor";
+import ScreenshotEditor from "./ScreenshotEditor";
 
 afterEach(cleanup);
 
@@ -30,13 +32,15 @@ function blankImage(width = 400, height = 200) {
 function mountEditor(onRecognize: (dataUrl: string) => Promise<ScreenshotOcrResult>) {
 	return render(
 		<I18nProvider>
-			<ImageEditor
-				image={blankImage()}
-				onSave={async () => true}
-				onCopy={async () => undefined}
-				onRecognize={onRecognize}
-				onBack={() => undefined}
-			/>
+			<TooltipProvider>
+				<ScreenshotEditor
+					image={blankImage()}
+					onSave={async () => true}
+					onCopy={async () => undefined}
+					onRecognize={onRecognize}
+					onBack={() => undefined}
+				/>
+			</TooltipProvider>
 		</I18nProvider>,
 	);
 }
@@ -53,6 +57,12 @@ async function waitForOcrButton() {
 		},
 		{ timeout: 10_000 },
 	);
+}
+
+/** Chooses an entry of a menu, the way a user opens and picks it. */
+async function pickMenu(menu: "Edit" | "Draw", item: RegExp) {
+	await userEvent.click(screen.getByRole("button", { name: menu }));
+	await userEvent.click(await screen.findByRole("menuitem", { name: item }));
 }
 
 describe("image editor OCR overlay", () => {
@@ -130,11 +140,7 @@ describe("image editor OCR overlay", () => {
 		);
 
 		(await waitForOcrButton()).click();
-		const rotate = document.querySelector<HTMLButtonElement>(
-			'[data-testid="screenshot-tool-rotate"]',
-		);
-		expect(rotate?.disabled).toBe(false);
-		rotate?.click();
+		await pickMenu("Edit", /Rotate 90° clockwise/);
 		await vi.waitFor(() => expect(resolveOcr).toBeTypeOf("function"));
 		await act(async () => {
 			resolveOcr?.({
@@ -166,10 +172,10 @@ describe("image editor OCR overlay", () => {
 		);
 
 		(await waitForOcrButton()).click();
-		const pen = document.querySelector<HTMLButtonElement>('[data-testid="screenshot-tool-pen"]');
-		expect(pen?.disabled).toBe(false);
-		pen?.click();
-		await vi.waitFor(() => expect(pen?.getAttribute("aria-pressed")).toBe("true"));
+		await pickMenu("Draw", /^Pencil$/);
+		await vi.waitFor(() =>
+			expect(screen.getByRole("button", { name: "Draw" }).textContent).toContain("Pencil"),
+		);
 
 		await act(async () => {
 			resolveOcr?.({
@@ -188,7 +194,7 @@ describe("image editor OCR overlay", () => {
 		await vi.waitFor(() =>
 			expect(document.querySelector('[data-testid="screenshot-ocr-toggle"]')).not.toBeNull(),
 		);
-		expect(pen?.getAttribute("aria-pressed")).toBe("true");
+		expect(screen.getByRole("button", { name: "Draw" }).textContent).toContain("Pencil");
 		expect(document.querySelector('[data-testid="screenshot-ocr-overlay"]')).toBeNull();
 	});
 });

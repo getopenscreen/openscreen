@@ -1,0 +1,33 @@
+/* The overlay covers exactly the image on screen; only its text takes the pointer. */
+.overlay {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.text {
+	position: absolute;
+	display: flex;
+	align-items: center;
+	overflow: hidden;
+	box-sizing: border-box;
+	padding: 0 2px;
+	color: #f4fffa;
+	background: #087f5b;
+	outline: 1px solid #52d7a480;
+	text-shadow: 0 1px 2px #000, 0 0 3px #000;
+	white-space: pre;
+	line-height: 1;
+	cursor: text;
+	pointer-events: auto;
+	user-select: text;
+	-webkit-user-select: text;
+}
+
+.text::selection {
+	color: #07140f;
+	background: #86efac;
+	text-shadow: none;
+}

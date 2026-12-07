@@ -1,6 +1,6 @@
 import type { CropRect, SelectionShape } from "../model/types";
 import { createCanvas } from "./canvas";
-import type { Pixels } from "./pixels";
+import type { Pixels, Rgb } from "./pixels";
 
 export type {
 	EllipseShape,
@@ -107,6 +107,47 @@ export function clearMasked(pixels: Pixels, mask: Mask): void {
 		const coverage = mask.data[index];
 		if (coverage === 0) continue;
 		pixels.data[index * 4 + 3] = pixels.data[index * 4 + 3] * (1 - coverage / 255);
+	}
+}
+
+/** Reads the colour the option bar's colour input provides: "#rgb" or "#rrggbb". */
+export function hexToRgb(color: string): Rgb | null {
+	const match = /^#([0-9a-f]{3,8})$/i.exec(color.trim());
+	if (!match) return null;
+	const hex = match[1];
+	if (hex.length === 3) {
+		return {
+			red: Number.parseInt(hex[0] + hex[0], 16),
+			green: Number.parseInt(hex[1] + hex[1], 16),
+			blue: Number.parseInt(hex[2] + hex[2], 16),
+		};
+	}
+	return {
+		red: Number.parseInt(hex.slice(0, 2), 16),
+		green: Number.parseInt(hex.slice(2, 4), 16),
+		blue: Number.parseInt(hex.slice(4, 6), 16),
+	};
+}
+
+/**
+ * Paints the selected pixels with one colour, in place, the way a fill would:
+ * source over at the mask's coverage, so an anti-aliased edge blends into it.
+ */
+export function fillMasked(pixels: Pixels, mask: Mask, color: Rgb): void {
+	for (let index = 0; index < mask.data.length; index++) {
+		const coverage = mask.data[index] / 255;
+		if (coverage === 0) continue;
+		const offset = index * 4;
+		const targetAlpha = pixels.data[offset + 3] / 255;
+		const alpha = coverage + targetAlpha * (1 - coverage);
+		if (alpha === 0) continue;
+		for (let channel = 0; channel < 3; channel++) {
+			pixels.data[offset + channel] =
+				((channel === 0 ? color.red : channel === 1 ? color.green : color.blue) * coverage +
+					pixels.data[offset + channel] * targetAlpha * (1 - coverage)) /
+				alpha;
+		}
+		pixels.data[offset + 3] = alpha * 255;
 	}
 }
 

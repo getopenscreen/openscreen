@@ -17,6 +17,7 @@ import type {
 	ScreenshotOcrResult,
 } from "@/native/contracts";
 import { encodeImage } from "./editor/io/codecs";
+import type { CropRect } from "./editor/model/types";
 import { EditorStage, type EditorStageHandle } from "./editor/render/EditorStage";
 import { EditorSession } from "./editor/session/EditorSession";
 import { EditorSessionProvider, useEditor } from "./editor/session/sessionStore";
@@ -43,6 +44,17 @@ function baseImageDataUrl(session: EditorSession): string | null {
 	if (!context) return null;
 	context.drawImage(bitmap, 0, 0);
 	return canvas.toDataURL("image/png");
+}
+
+/** The part of a rendered image a chosen region covers, at its own resolution. */
+function cropCanvas(source: HTMLCanvasElement, bounds: CropRect): HTMLCanvasElement {
+	const cropped = document.createElement("canvas");
+	cropped.width = bounds.width;
+	cropped.height = bounds.height;
+	const context = cropped.getContext("2d");
+	if (!context) throw new Error("Canvas is unavailable.");
+	context.drawImage(source, -bounds.x, -bounds.y);
+	return cropped;
 }
 
 export default function ScreenshotEditor({
@@ -194,6 +206,97 @@ export default function ScreenshotEditor({
 		}
 	}, [exportDataUrl, onCopy, session, t]);
 
+	/** The clipboard of the working image: the chosen regions give and take their pixels. */
+	const clipboard = {
+		cut: () => void cutSelection(),
+		copy: () => void copySelection(),
+		paste: () => void pasteFromClipboard(),
+	};
+
+	const copySelection = useCallback(async () => {
+		if (!session || busyRef.current) return;
+		busyRef.current = true;
+		session.setBusy(true);
+		session.setError("");
+		try {
+			const bounds = session.selectionBounds();
+			const source = stageRef.current?.exportCanvas();
+			if (!source) throw new Error(t("editor.exportError"));
+			await onCopy(encodeImage(bounds ? cropCanvas(source, bounds) : source, "png"));
+			session.setMessage(t("editor.copied"));
+		} catch (failure) {
+			session.setError(failure instanceof Error ? failure.message : t("editor.exportError"));
+		} finally {
+			busyRef.current = false;
+			session.setBusy(false);
+		}
+	}, [onCopy, session, t]);
+
+	const cutSelection = useCallback(async () => {
+		if (!session || busyRef.current) return;
+		busyRef.current = true;
+		session.setBusy(true);
+		session.setError("");
+		try {
+			const bounds = session.selectionBounds();
+			const source = stageRef.current?.exportCanvas();
+			if (!bounds || !source) throw new Error(t("editor.exportError"));
+			await onCopy(encodeImage(cropCanvas(source, bounds), "png"));
+			session.deleteSelection();
+			session.setMessage(t("editor.cut"));
+		} catch (failure) {
+			session.setError(failure instanceof Error ? failure.message : t("editor.exportError"));
+		} finally {
+			busyRef.current = false;
+			session.setBusy(false);
+		}
+	}, [onCopy, session, t]);
+
+	const pasteFromClipboard = useCallback(async () => {
+		if (!session || busyRef.current) return;
+		busyRef.current = true;
+		session.setBusy(true);
+		session.setError("");
+		try {
+			const dataUrl = await nativeBridgeClient.screenshot.pasteImage();
+			if (!dataUrl) {
+				session.setMessage(t("editor.pasteEmpty"));
+				return;
+			}
+			await session.insertImageFromDataUrl(dataUrl, { choose: true });
+			session.setMessage(t("editor.pasted"));
+		} catch (failure) {
+			session.setError(failure instanceof Error ? failure.message : t("editor.exportError"));
+		} finally {
+			busyRef.current = false;
+			session.setBusy(false);
+		}
+	}, [session, t]);
+
+	const saveSelection = useCallback(async () => {
+		if (!session || busyRef.current) return false;
+		const bounds = session.selectionBounds();
+		const source = stageRef.current?.exportCanvas();
+		if (!bounds || !source) return false;
+		busyRef.current = true;
+		session.setBusy(true);
+		session.setError("");
+		try {
+			// The file holds only what the regions cover; the image itself stays unsaved.
+			if (await onSave(encodeImage(cropCanvas(source, bounds), "png"), "png")) {
+				session.setMessage(t("editor.savedSelection"));
+				return true;
+			}
+			return false;
+		} catch (failure) {
+			session.setError(failure instanceof Error ? failure.message : t("editor.exportError"));
+			return false;
+		} finally {
+			busyRef.current = false;
+			session.setBusy(false);
+		}
+	}, [onSave, session, t]);
+
 	const recognizeText = useCallback(async () => {
 		if (!session || busyRef.current || ocrLoading) return;
 		const requestId = ++ocrRequestRef.current;
@@ -275,12 +378,23 @@ export default function ScreenshotEditor({
 		const removeSave = api?.onMenuSaveProject?.(() => void save());
 		const removeSaveAs = api?.onMenuSaveProjectAs?.(() => void save());
 		const removeLoad = api?.onMenuLoadProject?.(() => requestLeave("back"));
+		// The Edit menu's Cut/Copy/Paste/Select All reach here only on macOS, where
+		// the menu is the only route the keys have; elsewhere the keydown handler
+		// answers first and the menu accelerator never fires.
+		const removeCut = api?.onMenuCut?.(() => void cutSelection());
+		const removeCopy = api?.onMenuCopy?.(() => void copySelection());
+		const removePaste = api?.onMenuPaste?.(() => void pasteFromClipboard());
+		const removeSelectAll = api?.onMenuSelectAll?.(() => session?.selectAll());
 		return () => {
 			removeSave?.();
 			removeSaveAs?.();
 			removeLoad?.();
+			removeCut?.();
+			removeCopy?.();
+			removePaste?.();
+			removeSelectAll?.();
 		};
-	}, [requestLeave, save]);
+	}, [copySelection, cutSelection, pasteFromClipboard, requestLeave, save, session]);
 
 	if (!session) {
 		return (
@@ -347,7 +461,12 @@ export default function ScreenshotEditor({
 
 	return (
 		<EditorSessionProvider session={session}>
-			<EditorShell onSave={save} actions={actions}>
+			<EditorShell
+				onSave={save}
+				onSaveSelection={saveSelection}
+				clipboard={clipboard}
+				actions={actions}
+			>
 				<EditorStage ref={stageRef} wheelMode={wheelMode}>
 					<OcrFrame show={ocrVisible}>
 						<OcrTextOverlay

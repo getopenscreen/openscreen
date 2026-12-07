@@ -42,7 +42,13 @@ import { parseCliArgs } from "./cli/args";
 import { runCli } from "./cli/cliMain";
 import { disableHttpCacheForDevServer } from "./dev-http-cache";
 import { mainLogFile } from "./diagnostics/main-log-file";
-import { buildEditMenuSubmenu, type EditorUndoRedoChannel, routeEditorUndoRedo } from "./edit-menu";
+import {
+	buildEditMenuSubmenu,
+	type EditorClipboardChannel,
+	type EditorUndoRedoChannel,
+	routeEditorClipboard,
+	routeEditorUndoRedo,
+} from "./edit-menu";
 import {
 	isGlobalShortcutAvailable,
 	loadAndRegisterGlobalShortcut,
@@ -412,6 +418,16 @@ function sendEditorUndoRedo(channel: EditorUndoRedoChannel) {
 	routeEditorUndoRedo(channel, targetWindow, () => !!targetWindow && isEditorWindow(targetWindow));
 }
 
+/**
+ * The same routing for the Edit menu's Cut/Copy/Paste/Select All, which the
+ * image editor owns at the document level: `routeEditorClipboard`, in
+ * `edit-menu.ts`.
+ */
+function sendEditorClipboard(channel: EditorClipboardChannel) {
+	const targetWindow = BrowserWindow.getFocusedWindow() ?? mainWindow;
+	routeEditorClipboard(channel, targetWindow, () => !!targetWindow && isEditorWindow(targetWindow));
+}
+
 function setupApplicationMenu() {
 	const isMac = process.platform === "darwin";
 	const template: Electron.MenuItemConstructorOptions[] = [];
@@ -513,10 +529,12 @@ function setupApplicationMenu() {
 		},
 		{
 			label: mainT("common", "actions.edit") || "Edit",
-			// Built in `edit-menu.ts` — read its header for why Undo/Redo are not roles.
+			// Built in `edit-menu.ts` — read its header for why Undo/Redo — and now
+			// Cut/Copy/Paste/Select All — are not roles.
 			submenu: buildEditMenuSubmenu({
 				label: (key, fallback) => mainT("common", key) || fallback,
 				dispatch: sendEditorUndoRedo,
+				dispatchClipboard: sendEditorClipboard,
 			}),
 		},
 		{

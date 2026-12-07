@@ -869,4 +869,152 @@ describe("image editor crop and rotation", () => {
 		expect(session.snapshot.selections).toEqual([]);
 		expect(session.snapshot.selectedObjectId).toBeNull();
 	});
+
+	/** A white picture with one red block on it, to drag around by its pixels. */
+	function redBlockImage() {
+		const canvas = document.createElement("canvas");
+		canvas.width = 400;
+		canvas.height = 240;
+		const context = canvas.getContext("2d");
+		if (!context) throw new Error("Canvas is unavailable.");
+		context.fillStyle = "#ffffff";
+		context.fillRect(0, 0, 400, 240);
+		context.fillStyle = "#ff0000";
+		context.fillRect(20, 20, 40, 40);
+		return canvas.toDataURL("image/png");
+	}
+
+	/** A pixel of the image as it now stands, read back from its bitmap. */
+	function pixelOf(session: EditorSession) {
+		const canvas = document.createElement("canvas");
+		const bitmap = session.bitmap();
+		if (!bitmap) throw new Error("The image has no bitmap.");
+		canvas.width = bitmap.width;
+		canvas.height = bitmap.height;
+		const context = canvas.getContext("2d");
+		if (!context) throw new Error("Canvas is unavailable.");
+		context.drawImage(bitmap, 0, 0);
+		return (x: number, y: number) => Array.from(context.getImageData(x, y, 1, 1).data);
+	}
+
+	describe("dragging the chosen pixels", () => {
+		it("lifts them and drops them where the drag ends, as one undo step", async () => {
+			const { session, stage } = await mount(undefined, redBlockImage());
+			session.setSelections([{ kind: "rectangle", x: 10, y: 10, width: 60, height: 60 }]);
+
+			fire(session, stage, "down", { x: 30, y: 30 });
+			fire(session, stage, "move", { x: 50, y: 40 });
+			fire(session, stage, "up", { x: 50, y: 40 });
+
+			const pixel = pixelOf(session);
+			// The old place is transparent, the red block sits twenty pixels over.
+			expect(pixel(30, 30)).toEqual([0, 0, 0, 0]);
+			expect(pixel(50, 40)).toEqual([255, 0, 0, 255]);
+			expect(session.snapshot.selections).toEqual([
+				{ kind: "rectangle", x: 30, y: 20, width: 60, height: 60 },
+			]);
+			expect(session.canUndo).toBe(true);
+			key("z", { ctrlKey: true });
+			expect(pixelOf(session)(30, 30)).toEqual([255, 0, 0, 255]);
+		});
+
+		it("leaves the original behind when Ctrl drags a copy", async () => {
+			const { session, stage } = await mount(undefined, redBlockImage());
+			session.setSelections([{ kind: "rectangle", x: 10, y: 10, width: 60, height: 60 }]);
+
+			fire(session, stage, "down", { x: 30, y: 30 }, { ctrlKey: true });
+			fire(session, stage, "move", { x: 50, y: 40 }, { ctrlKey: true });
+			fire(session, stage, "up", { x: 50, y: 40 }, { ctrlKey: true });
+
+			const pixel = pixelOf(session);
+			expect(pixel(30, 30)).toEqual([255, 0, 0, 255]);
+			// The block is sixty pixels wide, so the copy only reaches to (80, 70).
+			expect(pixel(60, 50)).toEqual([255, 0, 0, 255]);
+			expect(pixel(90, 60)).toEqual([255, 255, 255, 255]);
+			session.undo();
+			expect(pixelOf(session)(60, 50)).toEqual([255, 255, 255, 255]);
+		});
+
+		it("moves only the outline when Alt drags, and takes no undo step", async () => {
+			const { session, stage } = await mount(undefined, redBlockImage());
+			session.setSelections([{ kind: "rectangle", x: 10, y: 10, width: 60, height: 60 }]);
+
+			fire(session, stage, "down", { x: 30, y: 30 }, { altKey: true });
+			fire(session, stage, "move", { x: 50, y: 40 }, { altKey: true });
+			fire(session, stage, "up", { x: 50, y: 40 }, { altKey: true });
+
+			const pixel = pixelOf(session);
+			expect(pixel(30, 30)).toEqual([255, 0, 0, 255]);
+			expect(pixel(70, 50)).toEqual([255, 255, 255, 255]);
+			expect(session.snapshot.selections).toEqual([
+				{ kind: "rectangle", x: 30, y: 20, width: 60, height: 60 },
+			]);
+			expect(session.canUndo).toBe(false);
+		});
+
+		it("treats a plain click inside the choice as no drag at all", async () => {
+			const { session, stage } = await mount(undefined, redBlockImage());
+			session.setSelections([{ kind: "rectangle", x: 10, y: 10, width: 60, height: 60 }]);
+
+			fire(session, stage, "down", { x: 30, y: 30 });
+			fire(session, stage, "up", { x: 30, y: 30 });
+
+			expect(pixelOf(session)(30, 30)).toEqual([255, 0, 0, 255]);
+			expect(session.snapshot.selections).toEqual([
+				{ kind: "rectangle", x: 10, y: 10, width: 60, height: 60 },
+			]);
+			expect(session.canUndo).toBe(false);
+		});
+	});
+
+	it("clears the chosen pixels with Delete and keeps the regions chosen", async () => {
+		const { session } = await mount(undefined, redBlockImage());
+		session.setSelections([{ kind: "rectangle", x: 10, y: 10, width: 60, height: 60 }]);
+
+		key("Delete");
+
+		const pixel = pixelOf(session);
+		expect(pixel(30, 30)).toEqual([0, 0, 0, 0]);
+		expect(pixel(5, 5)).toEqual([255, 255, 255, 255]);
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 10, y: 10, width: 60, height: 60 },
+		]);
+		session.undo();
+		expect(pixelOf(session)(30, 30)).toEqual([255, 0, 0, 255]);
+	});
+
+	it("still deletes the picked object first when one is picked", async () => {
+		const { session, stage } = await mount(undefined, redBlockImage());
+		await addSelectedText(session, stage, { x: 200, y: 100 });
+		session.setSelections([{ kind: "rectangle", x: 10, y: 10, width: 60, height: 60 }]);
+
+		key("Delete");
+
+		expect(objects(session)).toHaveLength(0);
+		// The chosen pixels are not the Delete of a picked object.
+		expect(pixelOf(session)(30, 30)).toEqual([255, 0, 0, 255]);
+	});
+
+	it("fills the chosen pixels with the working colour from the Edit menu", async () => {
+		const { session } = await mount(undefined, redBlockImage());
+		session.setSelections([{ kind: "rectangle", x: 100, y: 100, width: 60, height: 60 }]);
+
+		await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+		await userEvent.click(await screen.findByRole("menuitem", { name: "Fill with colour" }));
+
+		const pixel = pixelOf(session);
+		// The default working colour is #ef4444.
+		expect(pixel(130, 130)).toEqual([239, 68, 68, 255]);
+		expect(pixel(90, 90)).toEqual([255, 255, 255, 255]);
+		session.undo();
+		expect(pixelOf(session)(130, 130)).toEqual([255, 255, 255, 255]);
+	});
+
+	it("chooses the whole image with Ctrl+A", async () => {
+		const { session } = await mount();
+
+		key("a", { ctrlKey: true });
+
+		expect(session.selectionBounds()).toEqual({ x: 0, y: 0, width: 400, height: 240 });
+	});
 });

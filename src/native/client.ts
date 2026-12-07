@@ -485,6 +485,11 @@ export const nativeBridgeClient = {
 				action: "copyImage",
 				payload: { dataUrl },
 			}),
+		pasteImage: () =>
+			requireNativeBridgeData<string | null>({
+				domain: "screenshot",
+				action: "pasteImage",
+			}),
 		recognizeText: (dataUrl: string) =>
 			requireNativeBridgeData<ScreenshotOcrResult>({
 				domain: "screenshot",

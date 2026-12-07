@@ -53,6 +53,24 @@ const assetBaseUrl = assetBaseUrlArg ? assetBaseUrlArg.slice(ASSET_BASE_URL_ARG_
 // so a synchronous read here saves the renderer's every-call IPC round-trip.
 const PLATFORM = process.platform;
 
+/**
+ * One Edit-menu clipboard channel. A request that arrives while the caret is in
+ * a text field goes back to main for the WebContents call — the field's text
+ * keeps the key — and only a press outside one reaches the editor's own handler.
+ */
+function listenMenuClipboard(channel: string, callback: () => void): () => void {
+	const listener = () => {
+		const active = document.activeElement;
+		const typing = Boolean(
+			active?.matches("input, textarea, select, [contenteditable='true'], [contenteditable='']"),
+		);
+		if (typing) ipcRenderer.send("menu-clipboard-native", channel);
+		else callback();
+	};
+	ipcRenderer.on(channel, listener);
+	return () => ipcRenderer.removeListener(channel, listener);
+}
+
 // Preview frames the main process hands over as shared GPU textures (see
 // `compositorViewService`). Electron gives up on a send after 1 s without a receiver, so it is
 // registered here, at load, and forwards to whichever listener the page has set.
@@ -610,6 +628,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		ipcRenderer.on("menu-redo", listener);
 		return () => ipcRenderer.removeListener("menu-redo", listener);
 	},
+	// The Edit menu's Cut/Copy/Paste/Select All, with the same macOS caveat as
+	// Undo/Redo above. While the caret is in a text field, the key keeps its text
+	// meaning: the request is forwarded back to main for the WebContents call the
+	// menu role this replaced used to make, and the editor never sees it.
+	onMenuCut: (callback: () => void) => listenMenuClipboard("menu-cut", callback),
+	onMenuCopy: (callback: () => void) => listenMenuClipboard("menu-copy", callback),
+	onMenuPaste: (callback: () => void) => listenMenuClipboard("menu-paste", callback),
+	onMenuSelectAll: (callback: () => void) => listenMenuClipboard("menu-select-all", callback),
 	quitApp: () => {
 		ipcRenderer.send("app-quit");
 	},

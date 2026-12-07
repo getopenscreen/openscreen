@@ -711,4 +711,10 @@ export class ScreenshotService {
 	copyImage(dataUrl: unknown) {
 		clipboard.writeImage(decodeScreenshotDataUrl(dataUrl));
 	}
+
+	/** The image the system clipboard holds, as a data URL, or null when it holds none. */
+	pasteImage() {
+		const image = clipboard.readImage();
+		return image.isEmpty() ? null : image.toDataURL();
+	}
 }

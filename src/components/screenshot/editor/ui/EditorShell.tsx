@@ -8,17 +8,36 @@ import { OptionBar } from "./OptionBar";
 import { StatusBar } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
 
+export interface EditorClipboard {
+	/** Takes the chosen pixels out of the image and onto the clipboard. */
+	cut: () => void;
+	/** Puts the chosen pixels, or the whole image without any, on the clipboard. */
+	copy: () => void;
+	/** Pastes what the clipboard holds as a new picture and a new chosen region. */
+	paste: () => void;
+}
+
 export interface EditorShellProps {
 	/** The image itself, which the shell leaves to the stage. */
 	children: ReactNode;
 	/** Writes the image to a file and tells whether it was written. Absent when saving is not possible. */
 	onSave?: () => Promise<boolean>;
+	/** Writes only the pixels of the chosen regions to a file. Absent when saving is not possible. */
+	onSaveSelection?: () => Promise<boolean>;
+	/** The clipboard of the working image. Absent when the host cannot reach the system clipboard. */
+	clipboard?: EditorClipboard;
 	/** Controls the host window adds at the left of the toolbar: back, OCR, copy. */
 	actions?: ReactNode;
 }
 
 /** The frame around the image: menus, toolbar, tool options, status bar, and the keys. */
-export function EditorShell({ children, onSave, actions }: EditorShellProps) {
+export function EditorShell({
+	children,
+	onSave,
+	onSaveSelection,
+	clipboard,
+	actions,
+}: EditorShellProps) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
 
@@ -26,6 +45,7 @@ export function EditorShell({ children, onSave, actions }: EditorShellProps) {
 		undo: () => session.undo(),
 		redo: () => session.redo(),
 		save: () => void onSave?.(),
+		saveSelection: () => void onSaveSelection?.(),
 		"zoom.fit": () => session.fitTo(),
 		"zoom.actual": () => session.setZoom(1),
 		"zoom.preset": (command) => {
@@ -37,8 +57,18 @@ export function EditorShell({ children, onSave, actions }: EditorShellProps) {
 			const bounds = session.selectionBounds();
 			if (bounds) session.zoomTo(bounds);
 		},
-		delete: () => session.deleteSelected(),
+		delete: () => {
+			// Delete takes the picked object first; with no pick, it clears the
+			// pixels the chosen regions cover.
+			const { selectedObjectId } = session.snapshot;
+			if (selectedObjectId) session.deleteSelected();
+			else session.deleteSelection();
+		},
 		escape: () => session.escape(),
+		selectAll: () => session.selectAll(),
+		cut: () => clipboard?.cut(),
+		copy: () => clipboard?.copy(),
+		paste: () => clipboard?.paste(),
 		nudge: (command) => {
 			if (command.id !== "nudge") return;
 			const { selectedObjectId } = session.snapshot;
@@ -67,7 +97,7 @@ export function EditorShell({ children, onSave, actions }: EditorShellProps) {
 
 	return (
 		<section className={styles.shell} aria-label={t("name")}>
-			<MenuBar onSave={onSave} />
+			<MenuBar onSave={onSave} onSaveSelection={onSaveSelection} clipboard={clipboard} />
 			<Toolbar onSave={onSave} actions={actions} />
 			<OptionBar />
 			<div className={styles.stage}>{children}</div>

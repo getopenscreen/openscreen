@@ -6,13 +6,19 @@
 		"edit": "Edit"
 	},
 	"file": {
-		"save": "Save image"
+		"save": "Save image",
+		"saveSelection": "Seçili alanı kaydet"
 	},
 	"edit": {
 		"undo": "Undo",
 		"redo": "Redo",
 		"duplicate": "Duplicate",
 		"delete": "Delete",
+		"cut": "Kes",
+		"copy": "Kopyala",
+		"paste": "Yapıştır",
+		"selectAll": "Tümünü seç",
+		"fillSelection": "Renkle doldur",
 		"rotate": "Rotate 90° clockwise"
 	},
 	"toolbar": {

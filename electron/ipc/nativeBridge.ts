@@ -1006,6 +1006,8 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 								requestId,
 								screenshotService.copyImage(request.payload?.dataUrl),
 							);
+						case "pasteImage":
+							return createSuccessResponse(requestId, screenshotService.pasteImage());
 						case "recognizeText":
 							return createSuccessResponse(
 								requestId,

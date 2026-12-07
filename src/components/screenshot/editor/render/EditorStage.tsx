@@ -34,7 +34,7 @@ import {
 	transformObject,
 } from "../model/geometry";
 import { closePolygon } from "../model/selection";
-import type { DrawObject, Point, SelectionShape, TextObject } from "../model/types";
+import type { CropRect, DrawObject, Point, SelectionShape, TextObject } from "../model/types";
 import { useEditor, useEditorSession } from "../session/sessionStore";
 import { createText, draftIsVisible, isDragTool, resizeDraft, startDraft } from "../tools/draft";
 import { DEFAULT_FONT_FAMILY } from "../tools/toolSettings";
@@ -230,6 +230,20 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 	/** How the choice in progress commits, and where a freehand drag has got to. */
 	const appendRef = useRef(false);
 	const freehandRef = useRef<Point[] | null>(null);
+	/**
+	 * A drag on the chosen pixels: the pixels move, a copy of them moves under
+	 * Ctrl, or only the outlines move under Alt. `applied` is the whole-pixel
+	 * offset the view already shows, so each pointer move shifts by the delta.
+	 */
+	const selectionDragRef = useRef<{
+		mode: "move" | "copy" | "frame";
+		origin: Point;
+		pixels: OffscreenCanvas;
+		bounds: CropRect;
+		applied: Point;
+	} | null>(null);
+	/** The chosen pixels shown at their drag offset, until the move is committed. */
+	const [pixelDrag, setPixelDrag] = useState<{ x: number; y: number } | null>(null);
 
 	const selected = objects.find((object) => object.id === selectedId) ?? null;
 	const editing =
@@ -278,9 +292,11 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		draftRef.current = null;
 		freehandRef.current = null;
 		appendRef.current = false;
+		selectionDragRef.current = null;
 		setDraft(null);
 		setChoosing(null);
 		setPolyHover(null);
+		setPixelDrag(null);
 	}, [tool]);
 
 	useEffect(() => {
@@ -339,14 +355,31 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		if (tool === "select") {
 			// A press on an object picks it, which the object's own handler sees to.
 			if (event.target.hasName(OBJECT_NAME)) return;
-			session.selectObject(null);
-			appendRef.current = event.evt.shiftKey;
 			const shape = session.snapshot.selectionShape;
 			if (shape === "polygon") {
 				// Each click adds a vertex; a double click or Enter closes the outline.
+				session.selectObject(null);
 				session.addPolygonVertex(point);
 				return;
 			}
+			// A press inside the choice drags it — the pixels with it, a copy of them
+			// under Ctrl, or only the outlines under Alt. Shift keeps the choice and
+			// adds a new region instead, as below.
+			if (!event.evt.shiftKey && session.selectionsContain(point)) {
+				const pixels = session.selectionPixels();
+				if (pixels) {
+					selectionDragRef.current = {
+						mode: event.evt.altKey ? "frame" : event.evt.ctrlKey ? "copy" : "move",
+						origin: point,
+						pixels: pixels.canvas,
+						bounds: pixels.bounds,
+						applied: { x: 0, y: 0 },
+					};
+					return;
+				}
+			}
+			session.selectObject(null);
+			appendRef.current = event.evt.shiftKey;
 			// A plain drag replaces the choice; Shift keeps it and adds the new one.
 			if (!event.evt.shiftKey) session.setSelections([]);
 			originRef.current = point;
@@ -397,6 +430,22 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			);
 			return;
 		}
+		const drag = selectionDragRef.current;
+		if (drag) {
+			const point = pointerOnImage();
+			if (!point) return;
+			// Whole pixels only: the offset the view already shows is advanced by
+			// the rounded delta, so the outline never drifts from the pointer.
+			const dx = Math.round(point.x - drag.origin.x);
+			const dy = Math.round(point.y - drag.origin.y);
+			if (dx === drag.applied.x && dy === drag.applied.y) return;
+			session.moveSelections(dx - drag.applied.x, dy - drag.applied.y);
+			if (drag.mode !== "frame") {
+				setPixelDrag({ x: drag.bounds.x + dx, y: drag.bounds.y + dy });
+			}
+			drag.applied = { x: dx, y: dy };
+			return;
+		}
 		if (session.snapshot.polygonDraft) {
 			// The open polygon shows where it would close next.
 			setPolyHover(pointerOnImage());
@@ -420,13 +469,27 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		const drawn = draftRef.current;
 		const panning = panDragRef.current;
 		const freehand = freehandRef.current;
+		const drag = selectionDragRef.current;
 		originRef.current = null;
 		draftRef.current = null;
 		panDragRef.current = null;
 		freehandRef.current = null;
+		selectionDragRef.current = null;
 		setDraft(null);
 		setChoosing(null);
-		if (panning || !origin) return;
+		setPixelDrag(null);
+		if (panning) return;
+		// A drag on the choice commits the pixels it moved; the outlines are
+		// already where the drag left them, and a plain click moved nothing.
+		if (drag) {
+			if (drag.mode !== "frame") {
+				session.moveSelectionPixels(drag.applied.x, drag.applied.y, drag.mode, {
+					keepSelections: true,
+				});
+			}
+			return;
+		}
+		if (!origin) return;
 		if (drawn) {
 			if (draftIsVisible(drawn)) session.addObject(drawn, { select: false });
 			return;
@@ -778,6 +841,15 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 						{chosenShapes.map((shape) => (
 							<SelectionOutline key={JSON.stringify(shape)} shape={shape} zoom={zoom} />
 						))}
+						{/* The chosen pixels follow the pointer while a drag lasts; the bitmap itself changes when it commits. */}
+						{pixelDrag && selectionDragRef.current && (
+							<CanvasImage
+								image={selectionDragRef.current.pixels}
+								x={pixelDrag.x}
+								y={pixelDrag.y}
+								listening={false}
+							/>
+						)}
 						{polygonDraft && (
 							<Line
 								listening={false}

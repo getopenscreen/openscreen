@@ -6,13 +6,19 @@
 		"edit": "Edit"
 	},
 	"file": {
-		"save": "Save image"
+		"save": "Save image",
+		"saveSelection": "Save selected area"
 	},
 	"edit": {
 		"undo": "Undo",
 		"redo": "Redo",
 		"duplicate": "Duplicate",
 		"delete": "Delete",
+		"cut": "Cut",
+		"copy": "Copy",
+		"paste": "Paste",
+		"selectAll": "Select All",
+		"fillSelection": "Fill with colour",
 		"rotate": "Rotate 90° clockwise"
 	},
 	"toolbar": {

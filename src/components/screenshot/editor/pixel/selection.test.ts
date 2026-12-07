@@ -4,6 +4,8 @@ import {
 	clearMasked,
 	compositePixels,
 	copyMasked,
+	fillMasked,
+	hexToRgb,
 	type Mask,
 	maskBounds,
 	moveMasked,
@@ -212,5 +214,41 @@ describe("moving a selection", () => {
 		const empty = coverage(4, 2, () => 0);
 
 		expect(moveMasked(checkerboard(), empty, 1, 1, "move")).toBeNull();
+	});
+});
+
+describe("filling a selection", () => {
+	it("paints the covered pixels with the colour and leaves the rest alone", () => {
+		const pixels = redRow();
+		fillMasked(
+			pixels,
+			coverage(3, 1, (x) => (x === 1 ? 255 : 0)),
+			{ red: 0, green: 128, blue: 0 },
+		);
+
+		expect([pixelAt(pixels, 0, 0), pixelAt(pixels, 2, 0)]).toEqual([RED, RED]);
+		expect(pixelAt(pixels, 1, 0)).toEqual([0, 128, 0, 255]);
+	});
+
+	it("blends an anti-aliased edge instead of stepping over it", () => {
+		const pixels = redRow();
+		// Half coverage: the fill lands at half strength over the red.
+		fillMasked(
+			pixels,
+			coverage(3, 1, (x) => (x === 1 ? 128 : 0)),
+			{ red: 0, green: 0, blue: 255 },
+		);
+
+		const blended = pixelAt(pixels, 1, 0);
+		// 128 of 255 coverage: 127 parts of the red survive, 128 of the blue join.
+		expect(blended[0]).toBe(127);
+		expect(blended[2]).toBe(128);
+		expect(blended[3]).toBe(255);
+	});
+
+	it("reads the colour the option bar gives it", () => {
+		expect(hexToRgb("#ef4444")).toEqual({ red: 239, green: 68, blue: 68 });
+		expect(hexToRgb("#f00")).toEqual({ red: 255, green: 0, blue: 0 });
+		expect(hexToRgb("red")).toBeNull();
 	});
 });

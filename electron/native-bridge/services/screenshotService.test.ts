@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ScreenshotService } from "./screenshotService";
 
 const mocks = vi.hoisted(() => ({
+	readClipboardImage: vi.fn(),
 	getSources: vi.fn(),
 	getAllWindows: vi.fn(),
 	getFocusedWindow: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock("electron", () => ({
 	},
 	systemPreferences: { getMediaAccessStatus: () => "granted" },
 	nativeImage: { createFromBuffer: mocks.createFromBuffer },
-	clipboard: {},
+	clipboard: { readImage: mocks.readClipboardImage },
 	dialog: {},
 }));
 
@@ -618,5 +619,20 @@ describe("screenshot desktop capture", () => {
 		await vi.runAllTimersAsync();
 		await result;
 		expect(second.showInactive).toHaveBeenCalledOnce();
+	});
+});
+
+describe("the editor clipboard", () => {
+	it("pastes the clipboard image as a data URL, or null when it holds none", () => {
+		const service = new ScreenshotService({ openWindow: vi.fn() });
+
+		mocks.readClipboardImage.mockReturnValue({
+			isEmpty: () => false,
+			toDataURL: () => "data:image/png;base64,AAA",
+		});
+		expect(service.pasteImage()).toBe("data:image/png;base64,AAA");
+
+		mocks.readClipboardImage.mockReturnValue({ isEmpty: () => true });
+		expect(service.pasteImage()).toBeNull();
 	});
 });

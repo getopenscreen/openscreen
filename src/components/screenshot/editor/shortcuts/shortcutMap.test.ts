@@ -56,25 +56,37 @@ describe("editor key bindings", () => {
 			alt: false,
 			shift: false,
 		});
-		expect(commandFor(press("S", { shiftKey: true }), FREE)).toBeNull();
 	});
 
-	it("saves, deletes and escapes", () => {
+	it("saves, saves the chosen area, deletes and escapes", () => {
 		expect(commandFor(press("s", { ctrlKey: true }), FREE)).toEqual({ id: "save" });
 		const all = press("S", { ctrlKey: true, shiftKey: true });
 		expect(commandFor(all, FREE)).toEqual({ id: "saveAll" });
+		// Shift+S alone saves only the chosen area.
+		expect(commandFor(press("S", { shiftKey: true }), FREE)).toEqual({ id: "saveSelection" });
 		expect(commandFor(press("Delete"), FREE)).toEqual({ id: "delete" });
 		expect(commandFor(press("Backspace"), FREE)).toEqual({ id: "delete" });
 		expect(commandFor(press("Escape"), FREE)).toEqual({ id: "escape" });
+	});
+
+	it("cuts, copies, pastes and selects all with the primary modifier", () => {
+		expect(commandFor(press("x", { ctrlKey: true }), FREE)).toEqual({ id: "cut" });
+		expect(commandFor(press("c", { ctrlKey: true }), FREE)).toEqual({ id: "copy" });
+		expect(commandFor(press("v", { ctrlKey: true }), FREE)).toEqual({ id: "paste" });
+		expect(commandFor(press("a", { ctrlKey: true }), FREE)).toEqual({ id: "selectAll" });
+		// On a Mac the same keys answer to Cmd, and the other modifier stays idle.
+		expect(commandFor(press("x", { metaKey: true }), onMac(FREE))).toEqual({ id: "cut" });
+		expect(commandFor(press("x", { ctrlKey: true }), onMac(FREE))).toBeNull();
+		// A bare C is not the clipboard's.
+		expect(commandFor(press("c"), FREE)).toBeNull();
 	});
 
 	it("crops to the chosen rectangle, which Ctrl+D gives up", () => {
 		expect(commandFor(press("x"), FREE)).toEqual({ id: "crop" });
 		expect(commandFor(press("Enter"), FREE)).toEqual({ id: "crop" });
 		expect(commandFor(press("d", { ctrlKey: true }), FREE)).toEqual({ id: "deselect" });
-		// A shifted or modified letter is not the bare key.
+		// A shifted letter is not the bare key.
 		expect(commandFor(press("X", { shiftKey: true }), FREE)).toBeNull();
-		expect(commandFor(press("x", { ctrlKey: true }), FREE)).toBeNull();
 	});
 
 	it("fills the window with the chosen rectangle on Z, which Shift+Z is not", () => {
@@ -113,6 +125,11 @@ describe("where a key press lands", () => {
 		expect(commandFor(press("+"), typing)).toBeNull();
 		expect(commandFor(press("Delete"), typing)).toBeNull();
 		expect(commandFor(press("z", { ctrlKey: true }), typing)).toBeNull();
+		// The clipboard of the image is not the text's; Shift+S is not either.
+		expect(commandFor(press("x", { ctrlKey: true }), typing)).toBeNull();
+		expect(commandFor(press("v", { ctrlKey: true }), typing)).toBeNull();
+		expect(commandFor(press("a", { ctrlKey: true }), typing)).toBeNull();
+		expect(commandFor(press("S", { shiftKey: true }), typing)).toBeNull();
 		expect(commandFor(press("s", { ctrlKey: true }), typing)).toEqual({ id: "save" });
 	});
 

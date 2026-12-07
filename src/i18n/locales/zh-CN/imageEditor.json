@@ -6,13 +6,19 @@
 		"edit": "Edit"
 	},
 	"file": {
-		"save": "Save image"
+		"save": "Save image",
+		"saveSelection": "保存选区"
 	},
 	"edit": {
 		"undo": "Undo",
 		"redo": "Redo",
 		"duplicate": "Duplicate",
 		"delete": "Delete",
+		"cut": "剪切",
+		"copy": "复制",
+		"paste": "粘贴",
+		"selectAll": "全选",
+		"fillSelection": "填充颜色",
 		"rotate": "Rotate 90° clockwise"
 	},
 	"toolbar": {

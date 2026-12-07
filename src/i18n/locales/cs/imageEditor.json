@@ -6,13 +6,19 @@
 		"edit": "Edit"
 	},
 	"file": {
-		"save": "Save image"
+		"save": "Save image",
+		"saveSelection": "Uložit vybranou oblast"
 	},
 	"edit": {
 		"undo": "Undo",
 		"redo": "Redo",
 		"duplicate": "Duplicate",
 		"delete": "Delete",
+		"cut": "Vyjmout",
+		"copy": "Kopírovat",
+		"paste": "Vložit",
+		"selectAll": "Vybrat vše",
+		"fillSelection": "Vyplnit barvou",
 		"rotate": "Rotate 90° clockwise"
 	},
 	"toolbar": {

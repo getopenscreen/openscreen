@@ -28,18 +28,27 @@ import type { MenuItemConstructorOptions } from "electron";
 /** IPC channels the Edit menu forwards to the editor renderer. */
 export type EditorUndoRedoChannel = "menu-undo" | "menu-redo";
 
+/** IPC channels the Edit menu's clipboard entries forward to the editor renderer. */
+export type EditorClipboardChannel = "menu-cut" | "menu-copy" | "menu-paste" | "menu-select-all";
+
 export interface EditMenuOptions {
 	/** Localised label for `key`, falling back to `fallback` when untranslated. */
 	label: (key: string, fallback: string) => string;
 	/** Route an undo/redo request to whichever window should service it. */
 	dispatch: (channel: EditorUndoRedoChannel) => void;
+	/** Route a clipboard request to whichever window should service it. */
+	dispatchClipboard: (channel: EditorClipboardChannel) => void;
 }
 
 /** The slice of `WebContents` the routing below touches. */
 export interface UndoRedoWebContents {
-	send: (channel: EditorUndoRedoChannel) => void;
+	send: (channel: EditorUndoRedoChannel | EditorClipboardChannel) => void;
 	undo: () => void;
 	redo: () => void;
+	cut: () => void;
+	copy: () => void;
+	paste: () => void;
+	selectAll: () => void;
 }
 
 /** The slice of `BrowserWindow` the routing below touches. */
@@ -80,9 +89,35 @@ export function routeEditorUndoRedo(
 	window.webContents.send(channel);
 }
 
+/**
+ * Deliver a clipboard request to the window that should service it, the same
+ * three cases `routeEditorUndoRedo` has. Outside an editor window the
+ * `WebContents` calls are exactly what the roles this replaces used to do. In
+ * one, the renderer decides: a keydown that reaches it `preventDefault()`s the
+ * accelerator on Windows and Linux anyway, and on macOS this send is the only
+ * route the keys have — see the file header.
+ */
+export function routeEditorClipboard(
+	channel: EditorClipboardChannel,
+	window: UndoRedoWindow | null | undefined,
+	isEditor: () => boolean,
+): void {
+	if (!window || window.isDestroyed()) return;
+	if (!isEditor()) {
+		const contents = window.webContents;
+		if (channel === "menu-cut") contents.cut();
+		else if (channel === "menu-copy") contents.copy();
+		else if (channel === "menu-paste") contents.paste();
+		else contents.selectAll();
+		return;
+	}
+	window.webContents.send(channel);
+}
+
 export function buildEditMenuSubmenu({
 	label,
 	dispatch,
+	dispatchClipboard,
 }: EditMenuOptions): MenuItemConstructorOptions[] {
 	return [
 		{
@@ -96,12 +131,31 @@ export function buildEditMenuSubmenu({
 			click: () => dispatch("menu-redo"),
 		},
 		{ type: "separator" },
-		// The clipboard roles keep theirs: they act on the focused text selection,
-		// which is precisely what `webContents.cut/copy/paste` do, and the editor has
-		// no document-level meaning for them to shadow.
-		{ role: "cut", label: label("actions.cut", "Cut") },
-		{ role: "copy", label: label("actions.copy", "Copy") },
-		{ role: "paste", label: label("actions.paste", "Paste") },
-		{ role: "selectAll", label: label("actions.selectAll", "Select All") },
+		// Cut/Copy/Paste/Select All are not roles any more: the image editor now has
+		// a document-level meaning for them (the chosen regions' pixels), and on
+		// macOS a role's key equivalent would swallow the key before the renderer
+		// ever saw it, the way Cmd+Z once did (#433). Outside an editor window
+		// `routeEditorClipboard` runs the very `webContents` calls the roles did,
+		// so text fields everywhere keep their clipboard.
+		{
+			label: label("actions.cut", "Cut"),
+			accelerator: "CmdOrCtrl+X",
+			click: () => dispatchClipboard("menu-cut"),
+		},
+		{
+			label: label("actions.copy", "Copy"),
+			accelerator: "CmdOrCtrl+C",
+			click: () => dispatchClipboard("menu-copy"),
+		},
+		{
+			label: label("actions.paste", "Paste"),
+			accelerator: "CmdOrCtrl+V",
+			click: () => dispatchClipboard("menu-paste"),
+		},
+		{
+			label: label("actions.selectAll", "Select All"),
+			accelerator: "CmdOrCtrl+A",
+			click: () => dispatchClipboard("menu-select-all"),
+		},
 	];
 }

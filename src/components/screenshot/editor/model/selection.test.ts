@@ -3,7 +3,9 @@ import {
 	closePolygon,
 	moveShape,
 	resizeShapeEdge,
+	selectionsContain,
 	shapeBounds,
+	shapeContains,
 	simplifyFreehand,
 	unionBounds,
 } from "./selection";
@@ -101,5 +103,38 @@ describe("selection shapes", () => {
 			{ x: 0, y: 0 },
 			{ x: 1, y: 1 },
 		]);
+	});
+});
+
+describe("point in a chosen region", () => {
+	it("takes a point inside or on the edge of a rectangle, and refuses one outside", () => {
+		expect(shapeContains(rect, { x: 10, y: 20 })).toBe(true);
+		expect(shapeContains(rect, { x: 110, y: 70 })).toBe(true);
+		expect(shapeContains(rect, { x: 60, y: 45 })).toBe(true);
+		expect(shapeContains(rect, { x: 9, y: 45 })).toBe(false);
+		expect(shapeContains(rect, { x: 111, y: 45 })).toBe(false);
+		expect(shapeContains(rect, { x: 60, y: 19 })).toBe(false);
+		expect(shapeContains(rect, { x: 60, y: 71 })).toBe(false);
+	});
+
+	it("takes a point inside an ellipse and refuses one in its box's corner", () => {
+		expect(shapeContains(ellipse, { x: 15, y: 20 })).toBe(true);
+		// The centre's neighbours, but the corner of the bounding box lies outside the curve.
+		expect(shapeContains(ellipse, { x: 0, y: 0 })).toBe(false);
+		expect(shapeContains(ellipse, { x: 30, y: 40 })).toBe(false);
+	});
+
+	it("takes a point inside a polygon by crossing its outline, concave included", () => {
+		expect(shapeContains(triangle, { x: 15, y: 10 })).toBe(true);
+		// Under the line the two top corners make, though the bounding box covers it.
+		expect(shapeContains(triangle, { x: 6, y: 20 })).toBe(false);
+		expect(shapeContains(triangle, { x: 15, y: 20 })).toBe(true);
+	});
+
+	it("asks every chosen region, any of which may take the point", () => {
+		expect(selectionsContain([rect], { x: 60, y: 45 })).toBe(true);
+		expect(selectionsContain([rect, triangle], { x: 15, y: 10 })).toBe(true);
+		expect(selectionsContain([rect, triangle], { x: 0, y: 0 })).toBe(false);
+		expect(selectionsContain([], { x: 60, y: 45 })).toBe(false);
 	});
 });

@@ -6,13 +6,19 @@
 		"edit": "Edit"
 	},
 	"file": {
-		"save": "Save image"
+		"save": "Save image",
+		"saveSelection": "Selectie opslaan"
 	},
 	"edit": {
 		"undo": "Undo",
 		"redo": "Redo",
 		"duplicate": "Duplicate",
 		"delete": "Delete",
+		"cut": "Knippen",
+		"copy": "Kopiëren",
+		"paste": "Plakken",
+		"selectAll": "Alles selecteren",
+		"fillSelection": "Met kleur vullen",
 		"rotate": "Rotate 90° clockwise"
 	},
 	"toolbar": {

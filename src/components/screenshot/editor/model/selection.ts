@@ -38,6 +38,46 @@ export function unionBounds(shapes: readonly SelectionShape[]): CropRect | null 
 	return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+/** Whether a point of the image lies inside one chosen region. */
+export function shapeContains(shape: SelectionShape, point: Point): boolean {
+	if (shape.kind === "polygon") {
+		// Ray casting: a point is inside when a ray towards the right crosses the
+		// outline an odd number of times.
+		let inside = false;
+		const count = shape.points.length / 2;
+		for (let index = 0; index < count; index++) {
+			const ax = shape.points[index * 2];
+			const ay = shape.points[index * 2 + 1];
+			const bx = shape.points[((index + 1) % count) * 2];
+			const by = shape.points[((index + 1) % count) * 2 + 1];
+			if (ay > point.y !== by > point.y) {
+				const crossing = ax + ((point.y - ay) / (by - ay)) * (bx - ax);
+				if (point.x < crossing) inside = !inside;
+			}
+		}
+		return inside;
+	}
+	if (shape.kind === "ellipse") {
+		const rx = Math.abs(shape.width / 2);
+		const ry = Math.abs(shape.height / 2);
+		if (rx === 0 || ry === 0) return false;
+		const dx = (point.x - (shape.x + shape.width / 2)) / rx;
+		const dy = (point.y - (shape.y + shape.height / 2)) / ry;
+		return dx * dx + dy * dy <= 1;
+	}
+	return (
+		point.x >= shape.x &&
+		point.y >= shape.y &&
+		point.x <= shape.x + shape.width &&
+		point.y <= shape.y + shape.height
+	);
+}
+
+/** Whether a point of the image lies inside any chosen region. */
+export function selectionsContain(shapes: readonly SelectionShape[], point: Point): boolean {
+	return shapes.some((shape) => shapeContains(shape, point));
+}
+
 /** Shifts a shape, keeping its size. */
 export function moveShape(shape: SelectionShape, dx: number, dy: number): SelectionShape {
 	if (shape.kind === "polygon") {

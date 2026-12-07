@@ -155,4 +155,118 @@ describe("editor session with a real image", () => {
 		).rejects.toThrow();
 		expect(session.document.objects).toEqual([]);
 	});
+
+	it("pastes a data URL as a new picture and chooses its rectangle", async () => {
+		const { session } = await open();
+
+		await session.insertImageFromDataUrl(picture(80, 50), { choose: true });
+
+		const added = session.document.objects[0];
+		expect(added).toMatchObject({ kind: "image", x: 160, y: 95, width: 80, height: 50 });
+		expect(session.snapshot.selectedObjectId).toBe(added.id);
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 160, y: 95, width: 80, height: 50 },
+		]);
+	});
+});
+
+describe("the pixels a chosen region covers", () => {
+	it("select all chooses the whole image", async () => {
+		const { session } = await open();
+
+		session.selectAll();
+
+		expect(session.selectionBounds()).toEqual({ x: 0, y: 0, width: 400, height: 240 });
+	});
+
+	it("cut out, the regions' pixels carry their picture and their bounds", async () => {
+		const { session } = await open();
+		session.setSelections([{ kind: "rectangle", x: 100, y: 50, width: 50, height: 40 }]);
+
+		const pixels = session.selectionPixels();
+
+		expect(pixels?.bounds).toEqual({ x: 100, y: 50, width: 50, height: 40 });
+		if (!pixels) throw new Error("Nothing was chosen.");
+		const context = pixels.canvas.getContext("2d");
+		if (!context) throw new Error("Canvas is unavailable.");
+		// The red block began at (100, 50), the very corner of the cut.
+		expect(Array.from(context.getImageData(0, 0, 1, 1).data)).toEqual([255, 0, 0, 255]);
+		expect(Array.from(context.getImageData(49, 39, 1, 1).data)).toEqual([255, 0, 0, 255]);
+	});
+
+	it("delete makes the chosen pixels transparent, keeps the regions and undoes in one step", async () => {
+		const { session } = await open();
+		session.setSelections([{ kind: "rectangle", x: 90, y: 40, width: 80, height: 60 }]);
+
+		session.deleteSelection();
+
+		const pixel = pixelOf(session);
+		expect(pixel(120, 60)).toEqual([0, 0, 0, 0]);
+		expect(pixel(80, 40)).toEqual([255, 255, 255, 255]);
+		// The regions stay chosen, so the same command can run again.
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 90, y: 40, width: 80, height: 60 },
+		]);
+		expect(session.canUndo).toBe(true);
+		session.undo();
+		expect(pixelOf(session)(120, 60)).toEqual([255, 0, 0, 255]);
+	});
+
+	it("fill paints the chosen pixels with the given colour and undoes in one step", async () => {
+		const { session } = await open();
+		session.setSelections([{ kind: "rectangle", x: 100, y: 50, width: 50, height: 40 }]);
+
+		session.fillSelection("#00ff00");
+
+		const pixel = pixelOf(session);
+		expect(pixel(120, 60)).toEqual([0, 255, 0, 255]);
+		expect(pixel(90, 40)).toEqual([255, 255, 255, 255]);
+		session.undo();
+		expect(pixelOf(session)(120, 60)).toEqual([255, 0, 0, 255]);
+	});
+
+	it("move lifts the chosen pixels and drops them, the regions going along", async () => {
+		const { session } = await open();
+		session.setSelections([{ kind: "rectangle", x: 100, y: 50, width: 50, height: 40 }]);
+
+		session.moveSelectionPixels(20, 10, "move");
+
+		const pixel = pixelOf(session);
+		expect(pixel(120, 60)).toEqual([255, 0, 0, 255]);
+		// The old place is transparent, and the region sits over the pixels now.
+		expect(pixel(110, 55)).toEqual([0, 0, 0, 0]);
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 120, y: 60, width: 50, height: 40 },
+		]);
+		session.undo();
+		const restored = pixelOf(session);
+		expect(restored(110, 55)).toEqual([255, 0, 0, 255]);
+		// A point neither block ever reached is white again.
+		expect(restored(180, 100)).toEqual([255, 255, 255, 255]);
+		expect(session.snapshot.selections).toEqual([]);
+	});
+
+	it("copy leaves the original pixels where they were", async () => {
+		const { session } = await open();
+		session.setSelections([{ kind: "rectangle", x: 100, y: 50, width: 50, height: 40 }]);
+
+		session.moveSelectionPixels(20, 10, "copy");
+
+		const pixel = pixelOf(session);
+		expect(pixel(110, 55)).toEqual([255, 0, 0, 255]);
+		expect(pixel(120, 60)).toEqual([255, 0, 0, 255]);
+		expect(pixel(130, 70)).toEqual([255, 0, 0, 255]);
+		session.undo();
+		expect(pixelOf(session)(120, 60)).toEqual([255, 0, 0, 255]);
+	});
+
+	it("does nothing, not even an undo step, when nothing is chosen", async () => {
+		const { session } = await open();
+
+		session.deleteSelection();
+		session.fillSelection("#00ff00");
+		session.moveSelectionPixels(10, 10, "move");
+
+		expect(session.canUndo).toBe(false);
+	});
 });

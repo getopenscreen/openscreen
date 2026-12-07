@@ -8,6 +8,7 @@ export type EditorCommand =
 				| "redo"
 				| "save"
 				| "saveAll"
+				| "saveSelection"
 				| "zoom.fit"
 				| "zoom.actual"
 				| "zoom.in"
@@ -16,7 +17,11 @@ export type EditorCommand =
 				| "escape"
 				| "crop"
 				| "deselect"
-				| "zoom.selection";
+				| "zoom.selection"
+				| "cut"
+				| "copy"
+				| "paste"
+				| "selectAll";
 	  }
 	| { id: "zoom.preset"; zoom: number }
 	| { id: "nudge"; dx: number; dy: number; shift: boolean };
@@ -70,6 +75,14 @@ const SHORTCUTS: readonly Entry[] = [
 	[{ key: "y", ctrl: true }, "redo"],
 	[{ key: "s", ctrl: true }, "save"],
 	[{ key: "s", ctrl: true, shift: true }, "saveAll"],
+	// Shift+S saves only the chosen area, FastStone's way.
+	[{ key: "s", shift: true }, "saveSelection"],
+	// The clipboard of the working image: X and C give the chosen pixels to the
+	// clipboard, V pastes what it holds as a new chosen region.
+	[{ key: "x", ctrl: true }, "cut"],
+	[{ key: "c", ctrl: true }, "copy"],
+	[{ key: "v", ctrl: true }, "paste"],
+	[{ key: "a", ctrl: true }, "selectAll"],
 	[{ key: "0" }, "zoom.fit"],
 	[{ key: "1" }, "zoom.actual"],
 	[{ key: " " }, "zoom.actual"],

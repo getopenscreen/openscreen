@@ -588,6 +588,13 @@ interface Window {
 		 *  renderer at all — see `electron/edit-menu.ts`. */
 		onMenuUndo: (callback: () => void) => () => void;
 		onMenuRedo: (callback: () => void) => () => void;
+		/** Edit > Cut / Copy / Paste / Select All over the image, the same route and
+		 *  the same macOS caveat as Undo/Redo. Never fires while the caret is in a
+		 *  text field, where the key keeps its text meaning. */
+		onMenuCut: (callback: () => void) => () => void;
+		onMenuCopy: (callback: () => void) => () => void;
+		onMenuPaste: (callback: () => void) => () => void;
+		onMenuSelectAll: (callback: () => void) => () => void;
 		quitApp: () => void;
 		setTitleBarOverlay: (color: string, symbolColor: string) => void;
 		getPlatform: () => string;

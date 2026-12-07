@@ -6,13 +6,19 @@
 		"edit": "Sửa"
 	},
 	"file": {
-		"save": "Lưu ảnh"
+		"save": "Lưu ảnh",
+		"saveSelection": "Lưu vùng chọn"
 	},
 	"edit": {
 		"undo": "Hoàn tác",
 		"redo": "Làm lại",
 		"duplicate": "Nhân bản",
 		"delete": "Xóa",
+		"cut": "Cắt",
+		"copy": "Sao chép",
+		"paste": "Dán",
+		"selectAll": "Chọn tất cả",
+		"fillSelection": "Tô màu",
 		"rotate": "Xoay 90° theo chiều kim đồng hồ"
 	},
 	"toolbar": {

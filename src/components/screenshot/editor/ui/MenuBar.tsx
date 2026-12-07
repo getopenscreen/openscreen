@@ -11,6 +11,7 @@ import { useScopedT } from "@/contexts/I18nContext";
 import { formatBinding, type ShortcutBinding } from "@/lib/shortcuts";
 import { isMac } from "@/utils/platformUtils";
 import { useEditor, useEditorSession } from "../session/sessionStore";
+import type { EditorClipboard } from "./EditorShell";
 import styles from "./EditorShell.module.css";
 
 interface MenuEntry {
@@ -22,12 +23,21 @@ interface MenuEntry {
 	separated?: boolean;
 }
 
-export function MenuBar({ onSave }: { onSave?: () => Promise<boolean> }) {
+export function MenuBar({
+	onSave,
+	onSaveSelection,
+	clipboard,
+}: {
+	onSave?: () => Promise<boolean>;
+	onSaveSelection?: () => Promise<boolean>;
+	clipboard?: EditorClipboard;
+}) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
 	const canUndo = useEditor((snapshot) => snapshot.history.past.length > 0);
 	const canRedo = useEditor((snapshot) => snapshot.history.future.length > 0);
 	const hasPick = useEditor((snapshot) => snapshot.selectedObjectId !== null);
+	const hasSelection = useEditor((snapshot) => snapshot.selections.length > 0);
 
 	const menus: { label: string; entries: MenuEntry[] }[] = [
 		{
@@ -38,6 +48,12 @@ export function MenuBar({ onSave }: { onSave?: () => Promise<boolean> }) {
 					run: () => void onSave?.(),
 					disabled: !onSave,
 					binding: { key: "s", ctrl: true },
+				},
+				{
+					label: t("file.saveSelection"),
+					run: () => void onSaveSelection?.(),
+					disabled: !onSaveSelection || !hasSelection,
+					binding: { key: "s", shift: true },
 				},
 			],
 		},
@@ -57,6 +73,31 @@ export function MenuBar({ onSave }: { onSave?: () => Promise<boolean> }) {
 					binding: { key: "z", ctrl: true, shift: true },
 				},
 				{
+					label: t("edit.cut"),
+					run: () => clipboard?.cut(),
+					disabled: !clipboard || !hasSelection,
+					binding: { key: "x", ctrl: true },
+					separated: true,
+				},
+				{
+					label: t("edit.copy"),
+					run: () => clipboard?.copy(),
+					disabled: !clipboard,
+					binding: { key: "c", ctrl: true },
+				},
+				{
+					label: t("edit.paste"),
+					run: () => clipboard?.paste(),
+					disabled: !clipboard,
+					binding: { key: "v", ctrl: true },
+				},
+				{
+					label: t("edit.selectAll"),
+					run: () => session.selectAll(),
+					disabled: false,
+					binding: { key: "a", ctrl: true },
+				},
+				{
 					label: t("edit.duplicate"),
 					run: () => {
 						const { selectedObjectId } = session.snapshot;
@@ -67,9 +108,18 @@ export function MenuBar({ onSave }: { onSave?: () => Promise<boolean> }) {
 				},
 				{
 					label: t("edit.delete"),
-					run: () => session.deleteSelected(),
-					disabled: !hasPick,
+					run: () => {
+						const { selectedObjectId } = session.snapshot;
+						if (selectedObjectId) session.deleteSelected();
+						else session.deleteSelection();
+					},
+					disabled: !hasPick && !hasSelection,
 					binding: { key: "delete" },
+				},
+				{
+					label: t("edit.fillSelection"),
+					run: () => session.fillSelection(session.snapshot.settings.color),
+					disabled: !hasSelection,
 				},
 				{
 					label: t("edit.rotate"),

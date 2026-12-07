@@ -2101,6 +2101,18 @@ export function registerIpcHandlers(
 		clipboard.writeText(text);
 	});
 
+	// The Edit menu's Cut/Copy/Paste/Select All forward to the focused window's
+	// renderer (`routeEditorClipboard`, in `edit-menu.ts`); while the caret is in
+	// a text field, the preload forwards back here so the WebContents call the
+	// menu role used to make still happens on the field's own selection.
+	ipcMain.on("menu-clipboard-native", (event, channel: unknown) => {
+		const contents = event.sender;
+		if (channel === "menu-cut") contents.cut();
+		else if (channel === "menu-copy") contents.copy();
+		else if (channel === "menu-paste") contents.paste();
+		else if (channel === "menu-select-all") contents.selectAll();
+	});
+
 	/** The sources the pickers list, in their order: the in-app MCP server's startRecording
 	 *  picks from the same list its listSources shows. */
 	async function getSourcesForPickers(opts: Electron.SourcesOptions) {

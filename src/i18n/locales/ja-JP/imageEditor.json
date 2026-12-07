@@ -6,13 +6,19 @@
 		"edit": "Edit"
 	},
 	"file": {
-		"save": "Save image"
+		"save": "Save image",
+		"saveSelection": "選択範囲を保存"
 	},
 	"edit": {
 		"undo": "Undo",
 		"redo": "Redo",
 		"duplicate": "Duplicate",
 		"delete": "Delete",
+		"cut": "切り取り",
+		"copy": "コピー",
+		"paste": "貼り付け",
+		"selectAll": "すべて選択",
+		"fillSelection": "色で塗りつぶし",
 		"rotate": "Rotate 90° clockwise"
 	},
 	"toolbar": {

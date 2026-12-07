@@ -17,6 +17,7 @@ import {
 	moveShape,
 	resizeShapeEdge,
 	type SelectionMode,
+	selectionsContain,
 	unionBounds,
 } from "../model/selection";
 import {
@@ -29,8 +30,18 @@ import {
 	type Point,
 	type SelectionShape,
 } from "../model/types";
-import { bitmapOf, createCanvas } from "../pixel/canvas";
+import { bitmapOf, canvasOf, createCanvas, pixelsOf } from "../pixel/canvas";
+import type { Pixels } from "../pixel/pixels";
 import { rotateCanvas } from "../pixel/rotate";
+import {
+	clearMasked,
+	copyMasked,
+	fillMasked,
+	hexToRgb,
+	type Mask,
+	moveMasked,
+	rasterizeSelection,
+} from "../pixel/selection";
 import { createImage } from "../tools/draft";
 import { defaultSettings, settingsOf, type ToolSettings } from "../tools/toolSettings";
 
@@ -245,20 +256,7 @@ export class EditorSession {
 			reader.readAsDataURL(file);
 		});
 		if (!dataUrl) throw new Error("The picture could not be read.");
-		const image = new Image();
-		image.src = dataUrl;
-		await image.decode();
-		const { width, height } = this.document;
-		this.addObject(
-			createImage(
-				dataUrl,
-				{ width: image.naturalWidth, height: image.naturalHeight },
-				{ width, height },
-				this.snapshot.settings,
-				crypto.randomUUID(),
-			),
-		);
-		this.store.setState({ tool: "select" });
+		await this.insertImageFromDataUrl(dataUrl);
 	}
 
 	/** Copies an object to sit just above its source and selects the copy. */
@@ -504,6 +502,89 @@ export class EditorSession {
 		return true;
 	}
 
+	/** Whether a point of the image lies inside a chosen region. */
+	selectionsContain(point: Point): boolean {
+		return selectionsContain(this.snapshot.selections, point);
+	}
+
+	/** Chooses the whole image, the way Ctrl+A does. */
+	selectAll(): void {
+		const { width, height } = this.document;
+		this.setSelections([{ kind: "rectangle", x: 0, y: 0, width, height }]);
+	}
+
+	/**
+	 * The pixels the chosen regions cover, cut out of the base image as a canvas
+	 * over the rectangle they came from, or null when no region covers anything.
+	 */
+	selectionPixels(): { canvas: OffscreenCanvas; bounds: CropRect } | null {
+		const mask = this.selectionMask();
+		const source = this.bitmap(this.document);
+		if (!mask || !source) return null;
+		const copied = copyMasked(pixelsOf(source), mask);
+		if (!copied) return null;
+		return { canvas: canvasOf(copied.pixels), bounds: copied.bounds };
+	}
+
+	/** Makes the pixels the chosen regions cover transparent, as one undo step. The regions stay chosen. */
+	deleteSelection(): void {
+		this.editSelectionPixels((pixels, mask) => clearMasked(pixels, mask));
+	}
+
+	/** Paints the pixels the chosen regions cover with one colour, as one undo step. The regions stay chosen. */
+	fillSelection(color: string): void {
+		const rgb = hexToRgb(color);
+		if (rgb) this.editSelectionPixels((pixels, mask) => fillMasked(pixels, mask, rgb));
+	}
+
+	/**
+	 * Moves — or, in copy mode, duplicates — the pixels the chosen regions cover,
+	 * and moves the regions with them, as one undo step. The offset is in image
+	 * pixels, which the drag gesture has already rounded. A drag that is already
+	 * showing the outlines at their new place asks to keep them, so they are not
+	 * moved a second time.
+	 */
+	moveSelectionPixels(
+		dx: number,
+		dy: number,
+		mode: "move" | "copy",
+		options: { keepSelections?: boolean } = {},
+	): void {
+		const round = Math.round;
+		if (!round(dx) && !round(dy)) return;
+		const chosen = this.snapshot.selections;
+		this.editSelectionPixels((pixels, mask) => moveMasked(pixels, mask, dx, dy, mode));
+		if (!options.keepSelections) {
+			this.store.setState({
+				selections: chosen.map((shape) => moveShape(shape, round(dx), round(dy))),
+			});
+		}
+	}
+
+	/**
+	 * Adds a picture from a data URL in the middle of the image, picks it and
+	 * returns to the select tool. With `choose`, the picture's rectangle is also
+	 * chosen on the image, which is how a pasted picture lands as a new region.
+	 */
+	async insertImageFromDataUrl(dataUrl: string, options: { choose?: boolean } = {}): Promise<void> {
+		const image = new Image();
+		image.src = dataUrl;
+		await image.decode();
+		const object = createImage(
+			dataUrl,
+			{ width: image.naturalWidth, height: image.naturalHeight },
+			this.document,
+			this.snapshot.settings,
+			crypto.randomUUID(),
+		);
+		this.addObject(object);
+		this.store.setState({ tool: "select" });
+		if (options.choose) {
+			this.setSelections([
+				{ kind: "rectangle", x: object.x, y: object.y, width: object.width, height: object.height },
+			]);
+		}
+	}
 	/** Records that a file now holds the present state. */
 	markSaved(filePath?: string): void {
 		this.store.setState({
@@ -528,6 +609,35 @@ export class EditorSession {
 		const id = this.nextBitmapId++;
 		this.bitmaps.set(id, bitmap);
 		return id;
+	}
+
+	/** The chosen regions as one coverage mask for the present image, or null when nothing is chosen. */
+	private selectionMask(): Mask | null {
+		const document = this.document;
+		if (this.snapshot.selections.length === 0) return null;
+		return rasterizeSelection(this.snapshot.selections, document.width, document.height);
+	}
+
+	/**
+	 * One destructive change to the selected pixels: rasterizes the regions,
+	 * edits the base bitmap and records the result as one undo step. The regions
+	 * stay chosen. False when nothing is chosen or the regions cover no pixel.
+	 */
+	private editSelectionPixels(edit: (pixels: Pixels, mask: Mask) => void): boolean {
+		const document = this.document;
+		const source = this.bitmap(document);
+		const mask = this.selectionMask();
+		if (!source || !mask || !mask.data.some((coverage) => coverage > 0)) return false;
+		const pixels = pixelsOf(source);
+		edit(pixels, mask);
+		this.replaceBitmap(
+			bitmapOf(canvasOf(pixels)),
+			document.width,
+			document.height,
+			document.objects,
+			{ keepSelections: true },
+		);
+		return true;
 	}
 
 	private bytesOf(states: readonly EditorState[]): number {
@@ -564,9 +674,10 @@ export class EditorSession {
 		width: number,
 		height: number,
 		objects: DrawObject[],
+		options: { keepSelections?: boolean } = {},
 	): void {
 		this.commit({ bitmapId: this.keep(bitmap), width, height, objects }, null);
-		this.store.setState({ selections: [] });
+		if (!options.keepSelections) this.store.setState({ selections: [] });
 	}
 
 	/** Closes every bitmap no undo state shows any more. */

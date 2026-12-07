@@ -19,7 +19,14 @@
 		"paste": "붙여넣기",
 		"selectAll": "모두 선택",
 		"fillSelection": "색으로 채우기",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "시계 반대방향으로 90° 회전",
+		"rotate180": "180° 회전",
+		"rotateAngle": "임의 각도로 회전…",
+		"flipH": "수평 뒤집기",
+		"flipV": "수직 뒤집기",
+		"resize": "크기 조정…",
+		"canvasSize": "캔버스 크기…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "이미지 크기 조정",
+		"canvasTitle": "캔버스 크기",
+		"angleTitle": "임의 각도로 회전",
+		"width": "너비",
+		"height": "높이",
+		"percent": "크기를 퍼센트로",
+		"keepRatio": "가로세로 비율 유지",
+		"anchor": "기준 위치",
+		"transparent": "투명 배경",
+		"fill": "채우기 색",
+		"angle": "각도(도, 시계 방향)",
+		"apply": "적용",
+		"cancel": "취소"
 	},
 	"optionBar": {
 		"label": "Tool options",

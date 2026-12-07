@@ -19,7 +19,14 @@
 		"paste": "Vložit",
 		"selectAll": "Vybrat vše",
 		"fillSelection": "Vyplnit barvou",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "Otočit o 90° proti směru hodinových ručiček",
+		"rotate180": "Otočit o 180°",
+		"rotateAngle": "Otočit o úhel…",
+		"flipH": "Překlopit vodorovně",
+		"flipV": "Překlopit svisle",
+		"resize": "Změnit velikost…",
+		"canvasSize": "Velikost plátna…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "Změnit velikost obrázku",
+		"canvasTitle": "Velikost plátna",
+		"angleTitle": "Otočit o úhel",
+		"width": "Šířka",
+		"height": "Výška",
+		"percent": "Rozměry v procentech",
+		"keepRatio": "Zachovat poměr stran",
+		"anchor": "Uchycení",
+		"transparent": "Průhledné pozadí",
+		"fill": "Barva výplně",
+		"angle": "Úhel (stupně, po směru hodinových ručiček)",
+		"apply": "Použít",
+		"cancel": "Zrušit"
 	},
 	"optionBar": {
 		"label": "Tool options",

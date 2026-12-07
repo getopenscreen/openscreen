@@ -11,7 +11,7 @@ import { useScopedT } from "@/contexts/I18nContext";
 import { formatBinding, type ShortcutBinding } from "@/lib/shortcuts";
 import { isMac } from "@/utils/platformUtils";
 import { useEditor, useEditorSession } from "../session/sessionStore";
-import type { EditorClipboard } from "./EditorShell";
+import type { EditorClipboard, TransformOpener } from "./EditorShell";
 import styles from "./EditorShell.module.css";
 
 interface MenuEntry {
@@ -27,10 +27,12 @@ export function MenuBar({
 	onSave,
 	onSaveSelection,
 	clipboard,
+	onTransform,
 }: {
 	onSave?: () => Promise<boolean>;
 	onSaveSelection?: () => Promise<boolean>;
 	clipboard?: EditorClipboard;
+	onTransform?: TransformOpener;
 }) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
@@ -126,6 +128,43 @@ export function MenuBar({
 					run: () => session.rotate(90),
 					disabled: false,
 					separated: true,
+				},
+				{
+					label: t("edit.rotateCCW"),
+					run: () => session.rotate(-90),
+					disabled: false,
+				},
+				{
+					label: t("edit.rotate180"),
+					run: () => session.rotate(180),
+					disabled: false,
+				},
+				{
+					label: t("edit.rotateAngle"),
+					run: () => onTransform?.("angle"),
+					disabled: !onTransform,
+				},
+				{
+					label: t("edit.flipH"),
+					run: () => session.flipDocument("horizontal"),
+					disabled: false,
+				},
+				{
+					label: t("edit.flipV"),
+					run: () => session.flipDocument("vertical"),
+					disabled: false,
+				},
+				{
+					label: t("edit.resize"),
+					run: () => onTransform?.("resize"),
+					disabled: !onTransform,
+					binding: { key: "r", ctrl: true },
+					separated: true,
+				},
+				{
+					label: t("edit.canvasSize"),
+					run: () => onTransform?.("canvas"),
+					disabled: !onTransform,
 				},
 			],
 		},

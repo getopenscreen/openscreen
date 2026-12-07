@@ -19,7 +19,14 @@
 		"paste": "貼り付け",
 		"selectAll": "すべて選択",
 		"fillSelection": "色で塗りつぶし",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "反時計回りに90°回転",
+		"rotate180": "180°回転",
+		"rotateAngle": "任意の角度で回転…",
+		"flipH": "左右反転",
+		"flipV": "上下反転",
+		"resize": "サイズ変更…",
+		"canvasSize": "キャンバスサイズ…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "画像のサイズ変更",
+		"canvasTitle": "キャンバスサイズ",
+		"angleTitle": "任意の角度で回転",
+		"width": "幅",
+		"height": "高さ",
+		"percent": "サイズはパーセント",
+		"keepRatio": "縦横比を保持",
+		"anchor": "基準位置",
+		"transparent": "背景を透過",
+		"fill": "塗りつぶし色",
+		"angle": "角度（度、時計回り）",
+		"apply": "適用",
+		"cancel": "キャンセル"
 	},
 	"optionBar": {
 		"label": "Tool options",

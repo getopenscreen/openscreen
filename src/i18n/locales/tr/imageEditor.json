@@ -19,7 +19,14 @@
 		"paste": "Yapıştır",
 		"selectAll": "Tümünü seç",
 		"fillSelection": "Renkle doldur",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "90° saat yönünün tersine döndür",
+		"rotate180": "180° döndür",
+		"rotateAngle": "Açıyla döndür…",
+		"flipH": "Yatay çevir",
+		"flipV": "Dikey çevir",
+		"resize": "Boyutlandır…",
+		"canvasSize": "Tuval boyutu…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "Resmi yeniden boyutlandır",
+		"canvasTitle": "Tuval boyutu",
+		"angleTitle": "Açıyla döndür",
+		"width": "Genişlik",
+		"height": "Yükseklik",
+		"percent": "Boyutlar yüzde olarak",
+		"keepRatio": "En-boy oranını koru",
+		"anchor": "Çapa",
+		"transparent": "Şeffaf arka plan",
+		"fill": "Dolgu rengi",
+		"angle": "Açı (derece, saat yönünde)",
+		"apply": "Uygula",
+		"cancel": "İptal"
 	},
 	"optionBar": {
 		"label": "Tool options",

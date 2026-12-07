@@ -19,7 +19,14 @@
 		"paste": "Dán",
 		"selectAll": "Chọn tất cả",
 		"fillSelection": "Tô màu",
-		"rotate": "Xoay 90° theo chiều kim đồng hồ"
+		"rotate": "Xoay 90° theo chiều kim đồng hồ",
+		"rotateCCW": "Xoay 90° ngược kim đồng hồ",
+		"rotate180": "Xoay 180°",
+		"rotateAngle": "Xoay góc tùy ý…",
+		"flipH": "Lật ngang",
+		"flipV": "Lật dọc",
+		"resize": "Đổi kích thước…",
+		"canvasSize": "Kích thước khung…"
 	},
 	"toolbar": {
 		"label": "Thanh công cụ chỉnh ảnh",
@@ -40,6 +47,21 @@
 		"fit": "Vừa khít cửa sổ",
 		"actual": "Kích thước thật",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "Đổi kích thước ảnh",
+		"canvasTitle": "Kích thước khung",
+		"angleTitle": "Xoay góc tùy ý",
+		"width": "Rộng",
+		"height": "Cao",
+		"percent": "Kích thước theo phần trăm",
+		"keepRatio": "Giữ tỉ lệ khung hình",
+		"anchor": "Vị trí neo",
+		"transparent": "Nền trong suốt",
+		"fill": "Màu nền",
+		"angle": "Góc (độ, theo kim đồng hồ)",
+		"apply": "Áp dụng",
+		"cancel": "Hủy"
 	},
 	"optionBar": {
 		"label": "Tùy chọn công cụ",

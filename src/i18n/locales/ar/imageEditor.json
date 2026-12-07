@@ -19,7 +19,14 @@
 		"paste": "لصق",
 		"selectAll": "تحديد الكل",
 		"fillSelection": "تعبئة باللون",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "تدوير 90° عكس عقارب الساعة",
+		"rotate180": "تدوير 180°",
+		"rotateAngle": "تدوير بزاوية…",
+		"flipH": "قلب أفقي",
+		"flipV": "قلب عمودي",
+		"resize": "تغيير الحجم…",
+		"canvasSize": "حجم اللوحة…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "تغيير حجم الصورة",
+		"canvasTitle": "حجم اللوحة",
+		"angleTitle": "تدوير بزاوية",
+		"width": "العرض",
+		"height": "الارتفاع",
+		"percent": "الأحجام بالنسبة المئوية",
+		"keepRatio": "الحفاظ على نسبة الأبعاد",
+		"anchor": "المرساة",
+		"transparent": "خلفية شفافة",
+		"fill": "لون التعبئة",
+		"angle": "الزاوية (درجات، مع عقارب الساعة)",
+		"apply": "تطبيق",
+		"cancel": "إلغاء"
 	},
 	"optionBar": {
 		"label": "Tool options",

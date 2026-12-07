@@ -19,7 +19,14 @@
 		"paste": "貼上",
 		"selectAll": "全選",
 		"fillSelection": "填入顏色",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "逆時針旋轉 90°",
+		"rotate180": "旋轉 180°",
+		"rotateAngle": "依角度旋轉…",
+		"flipH": "水平翻轉",
+		"flipV": "垂直翻轉",
+		"resize": "調整大小…",
+		"canvasSize": "畫布大小…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "調整影像大小",
+		"canvasTitle": "畫布大小",
+		"angleTitle": "依角度旋轉",
+		"width": "寬度",
+		"height": "高度",
+		"percent": "以百分比輸入",
+		"keepRatio": "保持寬高比",
+		"anchor": "錨點",
+		"transparent": "透明背景",
+		"fill": "填滿顏色",
+		"angle": "角度（度，順時針）",
+		"apply": "套用",
+		"cancel": "取消"
 	},
 	"optionBar": {
 		"label": "Tool options",

@@ -105,6 +105,67 @@ describe("editor session with a real image", () => {
 		expect(session.document.objects[0]).toMatchObject({ x: 40, y: 30, rotation: 0 });
 	});
 
+	it("resizes the image and its objects together", async () => {
+		const { session } = await open();
+		session.addObject(arrow);
+
+		session.resizeDocument(200, 120);
+
+		const pixel = pixelOf(session);
+		expect([session.document.width, session.document.height]).toEqual([200, 120]);
+		// The red block (100-150 by 50-90) halves with the image.
+		expect(pixel(60, 30)).toEqual([255, 0, 0, 255]);
+		expect(pixel(40, 20)).toEqual([255, 255, 255, 255]);
+		expect(session.document.objects[0]).toMatchObject({ x: 20, y: 15 });
+		session.undo();
+		expect([session.document.width, session.document.height]).toEqual([400, 240]);
+	});
+
+	it("mirrors the image and its objects across the middle", async () => {
+		const { session } = await open();
+
+		session.flipDocument("horizontal");
+
+		const pixel = pixelOf(session);
+		// The red block (100-150 by 50-90) reappears mirrored at the far side:
+		// x' = width - 1 - x puts it at 249-299.
+		expect(pixel(260, 60)).toEqual([255, 0, 0, 255]);
+		expect(pixel(120, 60)).toEqual([255, 255, 255, 255]);
+		session.undo();
+		expect(pixelOf(session)(120, 60)).toEqual([255, 0, 0, 255]);
+	});
+
+	it("turns the image by an arbitrary angle on a growing canvas", async () => {
+		const { session } = await open();
+
+		session.rotateDocument(30);
+
+		// 400*cos30 + 240*sin30, and the other way round, rounded.
+		expect([session.document.width, session.document.height]).toEqual([466, 408]);
+		// A corner of the turned canvas shows through: nothing was ever drawn there.
+		expect(pixelOf(session)(465, 407)[3]).toBe(0);
+		session.undo();
+		expect([session.document.width, session.document.height]).toEqual([400, 240]);
+	});
+
+	it("puts the image on a larger canvas, laid by its anchor", async () => {
+		const { session } = await open();
+		session.setSelections([{ kind: "rectangle", x: 100, y: 50, width: 50, height: 40 }]);
+
+		session.setCanvasSize(600, 300, { horizontal: "left", vertical: "top" }, null);
+
+		expect([session.document.width, session.document.height]).toEqual([600, 300]);
+		const pixel = pixelOf(session);
+		// The image sits at the top-left, its red block untouched.
+		expect(pixel(120, 60)).toEqual([255, 0, 0, 255]);
+		// The new ground is clear.
+		expect(pixel(590, 290)).toEqual([0, 0, 0, 0]);
+		// The chosen region moves with the image, which the anchor did not move at all.
+		expect(session.snapshot.selections).toEqual([
+			{ kind: "rectangle", x: 100, y: 50, width: 50, height: 40 },
+		]);
+	});
+
 	it("closes a bitmap once no undo state shows it any more", async () => {
 		const { session, bitmap } = await open();
 		const close = vi.spyOn(bitmap, "close");

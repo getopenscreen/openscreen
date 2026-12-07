@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useScopedT } from "@/contexts/I18nContext";
 import { useEditorSession } from "../session/sessionStore";
 import { useEditorShortcuts } from "../shortcuts/useEditorShortcuts";
@@ -7,6 +7,7 @@ import { MenuBar } from "./MenuBar";
 import { OptionBar } from "./OptionBar";
 import { StatusBar } from "./StatusBar";
 import { Toolbar } from "./Toolbar";
+import { type TransformDialog, TransformDialogs } from "./TransformDialogs";
 
 export interface EditorClipboard {
 	/** Takes the chosen pixels out of the image and onto the clipboard. */
@@ -30,6 +31,9 @@ export interface EditorShellProps {
 	actions?: ReactNode;
 }
 
+/** What a press on Ctrl+R or an Edit-menu entry opens for the whole image. */
+export type TransformOpener = (dialog: Exclude<TransformDialog, null>) => void;
+
 /** The frame around the image: menus, toolbar, tool options, status bar, and the keys. */
 export function EditorShell({
 	children,
@@ -40,6 +44,7 @@ export function EditorShell({
 }: EditorShellProps) {
 	const t = useScopedT("imageEditor");
 	const session = useEditorSession();
+	const [transform, setTransform] = useState<TransformDialog>(null);
 
 	useEditorShortcuts({
 		undo: () => session.undo(),
@@ -93,15 +98,24 @@ export function EditorShell({
 			else session.cropToSelection();
 		},
 		deselect: () => session.setSelections([]),
+		resize: () => setTransform("resize"),
 	});
 
 	return (
 		<section className={styles.shell} aria-label={t("name")}>
-			<MenuBar onSave={onSave} onSaveSelection={onSaveSelection} clipboard={clipboard} />
+			<MenuBar
+				onSave={onSave}
+				onSaveSelection={onSaveSelection}
+				clipboard={clipboard}
+				onTransform={setTransform}
+			/>
 			<Toolbar onSave={onSave} actions={actions} />
 			<OptionBar />
 			<div className={styles.stage}>{children}</div>
 			<StatusBar />
+			{transform !== null && (
+				<TransformDialogs open={transform} onClose={() => setTransform(null)} />
+			)}
 		</section>
 	);
 }

@@ -101,6 +101,182 @@ export function clampCrop(start: Point, end: Point, width: number, height: numbe
 	return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+/** Shrinks or stretches every object with the image, about the image's top-left corner. */
+export function scaleObjects<T extends DrawObject>(
+	objects: T[],
+	scaleX: number,
+	scaleY: number,
+): T[] {
+	return objects.map((object) => scaleOne(object, scaleX, scaleY));
+}
+
+function scaleOne<T extends DrawObject>(object: T, scaleX: number, scaleY: number): T {
+	const base = { ...object, x: object.x * scaleX, y: object.y * scaleY };
+	if (isBoxObject(object)) {
+		return { ...base, width: object.width * scaleX, height: object.height * scaleY };
+	}
+	if (object.kind === "badge" || object.kind === "emoji" || object.kind === "magnifier")
+		return base;
+	if (object.kind === "text") {
+		return {
+			...base,
+			fontSize: object.fontSize * scaleY,
+			width: object.width * scaleX,
+			height: object.height * scaleY,
+		};
+	}
+	const points = object.points.map(
+		(value: number, index: number) => value * (index % 2 === 0 ? scaleX : scaleY),
+	);
+	return { ...base, points };
+}
+
+/**
+ * Mirrors every object across the image's vertical or horizontal middle. The
+ * run of a stroke flips with the shape; a turn reads mirrored too.
+ */
+export function flipObjects<T extends DrawObject>(
+	objects: T[],
+	axis: "horizontal" | "vertical",
+	width: number,
+	height: number,
+): T[] {
+	return objects.map((object) => flipOne(object, axis, width, height));
+}
+
+function flipOne<T extends DrawObject>(
+	object: T,
+	axis: "horizontal" | "vertical",
+	width: number,
+	height: number,
+): T {
+	const span = objectExtent(object);
+	const flip = (value: number, size: number, origin: number) => size - origin - value;
+	let next: T;
+	if (isBoxObject(object)) {
+		next = {
+			...object,
+			x: axis === "horizontal" ? flip(object.width, width, object.x) : object.x,
+			y: axis === "vertical" ? flip(object.height, height, object.y) : object.y,
+			rotation:
+				axis === "horizontal"
+					? normalizeRotation(180 - object.rotation)
+					: normalizeRotation(-object.rotation),
+		} as T;
+	} else if (object.kind === "badge" || object.kind === "emoji" || object.kind === "magnifier") {
+		next = {
+			...object,
+			x: axis === "horizontal" ? flip(span.width, width, object.x) : object.x,
+			y: axis === "vertical" ? flip(span.height, height, object.y) : object.y,
+		} as T;
+	} else if (object.kind === "text") {
+		next = {
+			...object,
+			x: axis === "horizontal" ? flip(object.width, width, object.x) : object.x,
+			y: axis === "vertical" ? flip(object.height, height, object.y) : object.y,
+			rotation:
+				axis === "horizontal"
+					? normalizeRotation(180 - object.rotation)
+					: normalizeRotation(-object.rotation),
+		} as T;
+	} else {
+		const points = object.points.map((value: number, index: number) => {
+			const isX = index % 2 === 0;
+			if (axis === "horizontal") return isX ? span.width - value : value;
+			return isX ? value : span.height - value;
+		});
+		const originX = axis === "horizontal" ? width - object.x - span.width : object.x;
+		const originY = axis === "vertical" ? height - object.y - span.height : object.y;
+		next = {
+			...object,
+			x: originX,
+			y: originY,
+			points,
+			rotation:
+				axis === "horizontal"
+					? normalizeRotation(180 - object.rotation)
+					: normalizeRotation(-object.rotation),
+		} as T;
+	}
+	return next;
+}
+
+/** The width and height an object covers, whatever it is built from. */
+function objectExtent(object: DrawObject): { width: number; height: number } {
+	if (isBoxObject(object)) return { width: object.width, height: object.height };
+	if (object.kind === "text") return { width: object.width, height: object.height };
+	if (object.kind === "badge" || object.kind === "emoji" || object.kind === "magnifier") {
+		return { width: object.strokeWidth * 4, height: object.strokeWidth * 4 };
+	}
+	let maxX = 0;
+	let maxY = 0;
+	for (let index = 0; index < object.points.length; index += 2) {
+		maxX = Math.max(maxX, object.points[index]);
+		maxY = Math.max(maxY, object.points[index + 1]);
+	}
+	return { width: maxX, height: maxY };
+}
+
+/**
+ * Turns every object by an arbitrary angle about the image's centre. The
+ * canvas grows to the turn's bounding box, and each shape rides inside it the
+ * way its centre did on the old image.
+ */
+export function rotateObjectsAny<T extends DrawObject>(
+	objects: T[],
+	degrees: number,
+	oldWidth: number,
+	oldHeight: number,
+	newWidth: number,
+	newHeight: number,
+): T[] {
+	const radians = (degrees * Math.PI) / 180;
+	const cos = Math.cos(radians);
+	const sin = Math.sin(radians);
+	const shiftX = (newWidth - oldWidth) / 2;
+	const shiftY = (newHeight - oldHeight) / 2;
+	const centreX = oldWidth / 2;
+	const centreY = oldHeight / 2;
+	return objects.map((object) => {
+		const extent = objectExtent(object);
+		const boxX =
+			isBoxObject(object) || object.kind === "text" ? extent.width / 2 : extent.width / 2;
+		const centre = {
+			x: object.x + boxX,
+			y: object.y + extent.height / 2,
+		};
+		const turned = {
+			x: centreX + (centre.x - centreX) * cos - (centre.y - centreY) * sin + shiftX,
+			y: centreY + (centre.x - centreX) * sin + (centre.y - centreY) * cos + shiftY,
+		};
+		const origin = {
+			x: turned.x - boxX,
+			y: turned.y - extent.height / 2,
+		};
+		if (isPathObject(object) || object.kind === "polygon" || object.kind === "highlightLine") {
+			// The shape turns about its own box's centre, so it stays centred under the origin.
+			const localCentreX = extent.width / 2;
+			const localCentreY = extent.height / 2;
+			const points = object.points.map((value, index) => {
+				const px = index % 2 === 0 ? value : 0;
+				const py = index % 2 === 0 ? 0 : value;
+				const dx = px - localCentreX;
+				const dy = py - localCentreY;
+				const rx = dx * cos - dy * sin;
+				const ry = dx * sin + dy * cos;
+				return index % 2 === 0 ? localCentreX + rx : localCentreY + ry;
+			});
+			return {
+				...object,
+				...origin,
+				rotation: normalizeRotation(object.rotation + degrees),
+				points,
+			} as T;
+		}
+		return { ...object, ...origin, rotation: normalizeRotation(object.rotation + degrees) } as T;
+	});
+}
+
 /** Shifts every object by the crop's origin so it keeps its place on the cropped image. */
 export function cropObjects<T extends DrawObject>(objects: T[], crop: CropRect): T[] {
 	return objects.map((object) => ({ ...object, x: object.x - crop.x, y: object.y - crop.y }));

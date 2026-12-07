@@ -19,7 +19,14 @@
 		"paste": "粘贴",
 		"selectAll": "全选",
 		"fillSelection": "填充颜色",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "逆时针旋转 90°",
+		"rotate180": "旋转 180°",
+		"rotateAngle": "按角度旋转…",
+		"flipH": "水平翻转",
+		"flipV": "垂直翻转",
+		"resize": "调整大小…",
+		"canvasSize": "画布大小…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "调整图像大小",
+		"canvasTitle": "画布大小",
+		"angleTitle": "按角度旋转",
+		"width": "宽度",
+		"height": "高度",
+		"percent": "按百分比输入",
+		"keepRatio": "保持宽高比",
+		"anchor": "锚点",
+		"transparent": "透明背景",
+		"fill": "填充颜色",
+		"angle": "角度（度，顺时针）",
+		"apply": "应用",
+		"cancel": "取消"
 	},
 	"optionBar": {
 		"label": "Tool options",

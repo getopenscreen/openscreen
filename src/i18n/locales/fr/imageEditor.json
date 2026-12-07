@@ -19,7 +19,14 @@
 		"paste": "Coller",
 		"selectAll": "Tout sélectionner",
 		"fillSelection": "Remplir avec la couleur",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "Pivoter de 90° anti-horaire",
+		"rotate180": "Pivoter de 180°",
+		"rotateAngle": "Pivoter d'un angle…",
+		"flipH": "Miroir horizontal",
+		"flipV": "Miroir vertical",
+		"resize": "Redimensionner…",
+		"canvasSize": "Taille du canevas…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "Redimensionner l'image",
+		"canvasTitle": "Taille du canevas",
+		"angleTitle": "Pivoter d'un angle",
+		"width": "Largeur",
+		"height": "Hauteur",
+		"percent": "Dimensions en pourcentage",
+		"keepRatio": "Conserver les proportions",
+		"anchor": "Ancre",
+		"transparent": "Fond transparent",
+		"fill": "Couleur de remplissage",
+		"angle": "Angle (degrés, horaire)",
+		"apply": "Appliquer",
+		"cancel": "Annuler"
 	},
 	"optionBar": {
 		"label": "Tool options",

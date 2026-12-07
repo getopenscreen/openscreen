@@ -19,7 +19,14 @@
 		"paste": "Colar",
 		"selectAll": "Selecionar tudo",
 		"fillSelection": "Preencher com cor",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "Girar 90° anti-horário",
+		"rotate180": "Girar 180°",
+		"rotateAngle": "Girar por ângulo…",
+		"flipH": "Inverter horizontal",
+		"flipV": "Inverter vertical",
+		"resize": "Redimensionar…",
+		"canvasSize": "Tamanho da tela…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "Redimensionar imagem",
+		"canvasTitle": "Tamanho da tela",
+		"angleTitle": "Girar por ângulo",
+		"width": "Largura",
+		"height": "Altura",
+		"percent": "Tamanhos em porcentagem",
+		"keepRatio": "Manter proporção",
+		"anchor": "Ancoragem",
+		"transparent": "Fundo transparente",
+		"fill": "Cor de preenchimento",
+		"angle": "Ângulo (graus, horário)",
+		"apply": "Aplicar",
+		"cancel": "Cancelar"
 	},
 	"optionBar": {
 		"label": "Tool options",

@@ -21,7 +21,8 @@ export type EditorCommand =
 				| "cut"
 				| "copy"
 				| "paste"
-				| "selectAll";
+				| "selectAll"
+				| "resize";
 	  }
 	| { id: "zoom.preset"; zoom: number }
 	| { id: "nudge"; dx: number; dy: number; shift: boolean };
@@ -83,6 +84,8 @@ const SHORTCUTS: readonly Entry[] = [
 	[{ key: "c", ctrl: true }, "copy"],
 	[{ key: "v", ctrl: true }, "paste"],
 	[{ key: "a", ctrl: true }, "selectAll"],
+	// Ctrl+R opens Resize, FastStone's way.
+	[{ key: "r", ctrl: true }, "resize"],
 	[{ key: "0" }, "zoom.fit"],
 	[{ key: "1" }, "zoom.actual"],
 	[{ key: " " }, "zoom.actual"],

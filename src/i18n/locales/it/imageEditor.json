@@ -19,7 +19,14 @@
 		"paste": "Incolla",
 		"selectAll": "Seleziona tutto",
 		"fillSelection": "Riempi con il colore",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "Ruota di 90° in senso antiorario",
+		"rotate180": "Ruota di 180°",
+		"rotateAngle": "Ruota di un angolo…",
+		"flipH": "Capovolgi orizzontale",
+		"flipV": "Capovolgi verticale",
+		"resize": "Ridimensiona…",
+		"canvasSize": "Dimensione tela…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "Ridimensiona immagine",
+		"canvasTitle": "Dimensione tela",
+		"angleTitle": "Ruota di un angolo",
+		"width": "Larghezza",
+		"height": "Altezza",
+		"percent": "Dimensioni in percentuale",
+		"keepRatio": "Mantieni le proporzioni",
+		"anchor": "Ancoraggio",
+		"transparent": "Sfondo trasparente",
+		"fill": "Colore di riempimento",
+		"angle": "Angolo (gradi, orario)",
+		"apply": "Applica",
+		"cancel": "Annulla"
 	},
 	"optionBar": {
 		"label": "Tool options",

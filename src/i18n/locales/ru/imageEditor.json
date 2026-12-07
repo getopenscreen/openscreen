@@ -19,7 +19,14 @@
 		"paste": "Вставить",
 		"selectAll": "Выделить всё",
 		"fillSelection": "Залить цветом",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "Повернуть на 90° против часовой",
+		"rotate180": "Повернуть на 180°",
+		"rotateAngle": "Повернуть на угол…",
+		"flipH": "Отразить по горизонтали",
+		"flipV": "Отразить по вертикали",
+		"resize": "Изменить размер…",
+		"canvasSize": "Размер холста…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "Изменить размер изображения",
+		"canvasTitle": "Размер холста",
+		"angleTitle": "Повернуть на угол",
+		"width": "Ширина",
+		"height": "Высота",
+		"percent": "Размеры в процентах",
+		"keepRatio": "Сохранять пропорции",
+		"anchor": "Привязка",
+		"transparent": "Прозрачный фон",
+		"fill": "Цвет заливки",
+		"angle": "Угол (градусы, по часовой)",
+		"apply": "Применить",
+		"cancel": "Отмена"
 	},
 	"optionBar": {
 		"label": "Tool options",

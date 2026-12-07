@@ -19,7 +19,14 @@
 		"paste": "Plakken",
 		"selectAll": "Alles selecteren",
 		"fillSelection": "Met kleur vullen",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "90° tegen de klok in draaien",
+		"rotate180": "180° draaien",
+		"rotateAngle": "Over een hoek draaien…",
+		"flipH": "Horizontaal spiegelen",
+		"flipV": "Verticaal spiegelen",
+		"resize": "Formaat wijzigen…",
+		"canvasSize": "Canvasgrootte…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "Afbeeldingsformaat wijzigen",
+		"canvasTitle": "Canvasgrootte",
+		"angleTitle": "Over een hoek draaien",
+		"width": "Breedte",
+		"height": "Hoogte",
+		"percent": "Maten in procenten",
+		"keepRatio": "Beeldverhouding houden",
+		"anchor": "Anker",
+		"transparent": "Transparante achtergrond",
+		"fill": "Opvulkleur",
+		"angle": "Hoek (graden, met de klok mee)",
+		"apply": "Toepassen",
+		"cancel": "Annuleren"
 	},
 	"optionBar": {
 		"label": "Tool options",

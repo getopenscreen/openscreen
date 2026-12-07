@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import {
 	cropObjects,
 	duplicateObject,
+	flipObjects,
 	normalizeRotation,
 	nudgeObject,
 	type ObjectTransform,
@@ -9,6 +10,8 @@ import {
 	placeObject,
 	reorderObject,
 	rotateObjects,
+	rotateObjectsAny,
+	scaleObjects,
 	transformObject,
 } from "../model/geometry";
 import { commit, createHistory, type History, redo, undo } from "../model/history";
@@ -42,6 +45,7 @@ import {
 	moveMasked,
 	rasterizeSelection,
 } from "../pixel/selection";
+import { flipCanvas, reframeCanvas, rotateAnyCanvas, scaleCanvas } from "../pixel/transform";
 import { createImage } from "../tools/draft";
 import { defaultSettings, settingsOf, type ToolSettings } from "../tools/toolSettings";
 
@@ -350,6 +354,97 @@ export class EditorSession {
 	cropToSelection(): void {
 		const bounds = this.selectionBounds();
 		if (bounds) this.crop(bounds);
+	}
+
+	/** Draws the image at a new size, every object riding the same scale. */
+	resizeDocument(width: number, height: number): void {
+		const document = this.document;
+		const source = this.bitmap(document);
+		if (!source || width < 1 || height < 1) return;
+		this.replaceBitmap(
+			scaleCanvas(source, Math.round(width), Math.round(height)),
+			Math.round(width),
+			Math.round(height),
+			scaleObjects(
+				document.objects,
+				Math.round(width) / document.width,
+				Math.round(height) / document.height,
+			),
+		);
+	}
+
+	/** Mirrors the image and every object across its middle, one way or the other. */
+	flipDocument(axis: "horizontal" | "vertical"): void {
+		const document = this.document;
+		const source = this.bitmap(document);
+		if (!source) return;
+		this.replaceBitmap(
+			flipCanvas(source, axis),
+			document.width,
+			document.height,
+			flipObjects(document.objects, axis, document.width, document.height),
+		);
+	}
+
+	/** Turns the image by any angle; the canvas grows to the turn and the corners stay clear. */
+	rotateDocument(degrees: number): void {
+		const document = this.document;
+		const source = this.bitmap(document);
+		const turn = normalizeRotation(degrees);
+		if (!source || turn === 0) return;
+		const turned = rotateAnyCanvas(source, turn);
+		this.replaceBitmap(
+			turned,
+			turned.width,
+			turned.height,
+			rotateObjectsAny(
+				document.objects,
+				turn,
+				document.width,
+				document.height,
+				turned.width,
+				turned.height,
+			),
+		);
+	}
+
+	/** Puts the image on a canvas of the given size, laid by its anchor over the fill. */
+	setCanvasSize(
+		width: number,
+		height: number,
+		anchor: { horizontal: "left" | "center" | "right"; vertical: "top" | "center" | "bottom" },
+		fill: string | null,
+	): void {
+		const document = this.document;
+		const source = this.bitmap(document);
+		if (!source || width < 1 || height < 1) return;
+		const offsetX =
+			anchor.horizontal === "left"
+				? 0
+				: anchor.horizontal === "right"
+					? width - document.width
+					: Math.round((width - document.width) / 2);
+		const offsetY =
+			anchor.vertical === "top"
+				? 0
+				: anchor.vertical === "bottom"
+					? height - document.height
+					: Math.round((height - document.height) / 2);
+		const chosen = this.snapshot.selections;
+		this.replaceBitmap(
+			reframeCanvas(source, Math.round(width), Math.round(height), anchor, fill),
+			Math.round(width),
+			Math.round(height),
+			document.objects.map((object) => ({
+				...object,
+				x: object.x + offsetX,
+				y: object.y + offsetY,
+			})),
+			{ keepSelections: true },
+		);
+		this.store.setState({
+			selections: chosen.map((shape) => moveShape(shape, offsetX, offsetY)),
+		});
 	}
 
 	/** Turns the image clockwise by a multiple of 90 degrees. The objects turn with it. */

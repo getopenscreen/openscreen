@@ -19,7 +19,14 @@
 		"paste": "Einfügen",
 		"selectAll": "Alles auswählen",
 		"fillSelection": "Mit Farbe füllen",
-		"rotate": "Rotate 90° clockwise"
+		"rotate": "Rotate 90° clockwise",
+		"rotateCCW": "90° gegen den Uhrzeigersinn drehen",
+		"rotate180": "180° drehen",
+		"rotateAngle": "Um Winkel drehen…",
+		"flipH": "Horizontal spiegeln",
+		"flipV": "Vertikal spiegeln",
+		"resize": "Größe ändern…",
+		"canvasSize": "Leinwandgröße…"
 	},
 	"toolbar": {
 		"label": "Image editor toolbar",
@@ -40,6 +47,21 @@
 		"fit": "Fit window",
 		"actual": "Actual size",
 		"percent": "{{percent}}%"
+	},
+	"dialog": {
+		"resizeTitle": "Bildgröße ändern",
+		"canvasTitle": "Leinwandgröße",
+		"angleTitle": "Um Winkel drehen",
+		"width": "Breite",
+		"height": "Höhe",
+		"percent": "Maße in Prozent",
+		"keepRatio": "Seitenverhältnis beibehalten",
+		"anchor": "Anker",
+		"transparent": "Transparenter Hintergrund",
+		"fill": "Füllfarbe",
+		"angle": "Winkel (Grad, im Uhrzeigersinn)",
+		"apply": "Anwenden",
+		"cancel": "Abbrechen"
 	},
 	"optionBar": {
 		"label": "Tool options",

@@ -19,7 +19,13 @@
 		"exposure": "Světlost",
 		"saturation": "Sytost",
 		"countValue": "{{count}} odlišných barev",
-		"levels": "Barevné stupně"
+		"levels": "Barevné stupně",
+		"spotlightTitle": "Nasvícení",
+		"spotlightLevel": "Světlo ponechané vně (%)",
+		"transparentTitle": "Průhledné pozadí",
+		"baseColour": "Barva pozadí",
+		"tolerance": "Tolerance",
+		"antiAlias": "Vyhlazení okraje"
 	},
 	"effect": {
 		"sharpen": "Doostřit",

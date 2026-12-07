@@ -19,7 +19,13 @@
 		"exposure": "光（露出）",
 		"saturation": "彩度",
 		"countValue": "{{count}} 色の異なる色",
-		"levels": "色の段数"
+		"levels": "色の段数",
+		"spotlightTitle": "スポットライト",
+		"spotlightLevel": "外に残す光 (%)",
+		"transparentTitle": "背景を透過",
+		"baseColour": "背景色",
+		"tolerance": "許容範囲",
+		"antiAlias": "縁をスムーズに"
 	},
 	"effect": {
 		"sharpen": "シャープ",

@@ -19,7 +19,13 @@
 		"exposure": "光照（曝光）",
 		"saturation": "飽和度",
 		"countValue": "{{count}} 種不同顏色",
-		"levels": "顏色層級"
+		"levels": "顏色層級",
+		"spotlightTitle": "聚光燈",
+		"spotlightLevel": "外部保留亮度 (%)",
+		"transparentTitle": "透明背景",
+		"baseColour": "背景顏色",
+		"tolerance": "容許差",
+		"antiAlias": "邊緣抗鋸齒"
 	},
 	"effect": {
 		"sharpen": "銳利化",

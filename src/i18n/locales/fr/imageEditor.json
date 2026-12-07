@@ -19,7 +19,13 @@
 		"exposure": "Lumière (exposition)",
 		"saturation": "Saturation",
 		"countValue": "{{count}} couleurs distinctes",
-		"levels": "Paliers de couleur"
+		"levels": "Paliers de couleur",
+		"spotlightTitle": "Projecteur",
+		"spotlightLevel": "Lumière laissée dehors (%)",
+		"transparentTitle": "Fond transparent",
+		"baseColour": "Couleur du fond",
+		"tolerance": "Tolérance",
+		"antiAlias": "Adoucir le bord"
 	},
 	"effect": {
 		"sharpen": "Netteté",

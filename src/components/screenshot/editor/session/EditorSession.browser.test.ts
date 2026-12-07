@@ -201,6 +201,28 @@ describe("editor session with a real image", () => {
 		expect(pixelOf(session)(120, 60)).toEqual([255, 0, 0, 255]);
 	});
 
+	it("softens, spots the light on and clears the background of a choice", async () => {
+		const { session } = await open();
+		session.setSelections([{ kind: "rectangle", x: 100, y: 50, width: 50, height: 40 }]);
+
+		// The spotlight: outside dims, the block stays.
+		session.spotlightSelection(0.6);
+		const pixel = pixelOf(session);
+		expect(pixel(120, 60)).toEqual([255, 0, 0, 255]);
+		expect(pixel(90, 40)[0]).toBeLessThan(255);
+		session.undo();
+
+		// The blur spreads the block's red into its ground.
+		session.softenSelection("blur", 8);
+		expect(pixelOf(session)(120, 60)[0]).toBeGreaterThan(0);
+		session.undo();
+
+		// The white ground vanishes; the block keeps its pixels.
+		session.makeBackgroundTransparent({ red: 255, green: 255, blue: 255 }, 10, false);
+		expect(pixelOf(session)(90, 40)).toEqual([0, 0, 0, 0]);
+		expect(pixelOf(session)(120, 60)).toEqual([255, 0, 0, 255]);
+	});
+
 	it("closes a bitmap once no undo state shows it any more", async () => {
 		const { session, bitmap } = await open();
 		const close = vi.spyOn(bitmap, "close");

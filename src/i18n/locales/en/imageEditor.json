@@ -19,7 +19,13 @@
 		"exposure": "Light (exposure)",
 		"saturation": "Saturation",
 		"countValue": "{{count}} distinct colours",
-		"levels": "Colour steps"
+		"levels": "Colour steps",
+		"spotlightTitle": "Spotlight",
+		"spotlightLevel": "Light left outside (%)",
+		"transparentTitle": "Transparent background",
+		"baseColour": "Background colour",
+		"tolerance": "Tolerance",
+		"antiAlias": "Anti-alias the edge"
 	},
 	"effect": {
 		"sharpen": "Sharpen",

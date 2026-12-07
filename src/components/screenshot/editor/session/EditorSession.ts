@@ -24,6 +24,7 @@ import {
 	unionBounds,
 } from "../model/selection";
 import {
+	type BlurMode,
 	type CropRect,
 	type DrawObject,
 	type EditorState,
@@ -36,7 +37,8 @@ import {
 import { bitmapOf, canvasOf, createCanvas, pixelsOf } from "../pixel/canvas";
 import { adjustPixels, type ColorAdjustments, countColors, posterizePixels } from "../pixel/color";
 import { applyEffectPixels, type EffectName } from "../pixel/effect";
-import type { Pixels } from "../pixel/pixels";
+import type { Pixels, Rgb } from "../pixel/pixels";
+import { dimOutside, softenRegion, transparentBackground } from "../pixel/region";
 import { rotateCanvas } from "../pixel/rotate";
 import {
 	clearMasked,
@@ -636,6 +638,24 @@ export class EditorSession {
 	/** Snaps the whole image — or only the chosen pixels — to fewer colour steps. */
 	reduceColors(levels: number, scope: "image" | "selection"): void {
 		this.editImagePixels((pixels, mask) => posterizePixels(pixels, levels, mask), scope);
+	}
+
+	/** Blurs or pixelates the chosen pixels, by the mode and strength in hand. */
+	softenSelection(mode: BlurMode, strength: number): void {
+		this.editSelectionPixels((pixels, mask) => softenRegion(pixels, mask, mode, strength));
+	}
+
+	/** Dims everything outside the chosen regions to the level left visible. */
+	spotlightSelection(level: number): void {
+		this.editSelectionPixels((pixels, mask) => dimOutside(pixels, mask, level));
+	}
+
+	/** Clears the background colour's pixels, past the tolerance and its feather. */
+	makeBackgroundTransparent(base: Rgb, tolerance: number, antiAlias: boolean): void {
+		this.editImagePixels(
+			(pixels) => transparentBackground(pixels, base, tolerance, antiAlias),
+			"image",
+		);
 	}
 
 	/** Lays one effect over the whole image, or only over the chosen pixels. */

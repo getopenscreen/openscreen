@@ -19,7 +19,13 @@
 		"exposure": "Ánh sáng",
 		"saturation": "Bão hòa",
 		"countValue": "{{count}} màu khác nhau",
-		"levels": "Số bậc màu"
+		"levels": "Số bậc màu",
+		"spotlightTitle": "Đánh sáng vùng chọn",
+		"spotlightLevel": "Ánh sáng còn lại bên ngoài (%)",
+		"transparentTitle": "Nền trong suốt",
+		"baseColour": "Màu nền",
+		"tolerance": "Ngưỡng",
+		"antiAlias": "Chống răng cưa ở rìa"
 	},
 	"effect": {
 		"sharpen": "Làm nét",

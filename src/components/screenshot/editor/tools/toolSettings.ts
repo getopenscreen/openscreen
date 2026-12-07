@@ -40,6 +40,8 @@ export interface ToolSettings {
 	emoji: string;
 	/** How faint the next watermark is, 0 to 1. */
 	watermarkOpacity: number;
+	/** How much light the spotlight leaves outside the choice, 0 to 1. */
+	spotlightLevel: number;
 }
 
 /** Shared so a rendered text and its measured width cannot drift apart. */
@@ -70,6 +72,7 @@ export function defaultSettings(imageWidth: number): ToolSettings {
 		stampText: "DRAFT",
 		emoji: "😀",
 		watermarkOpacity: 0.3,
+		spotlightLevel: 0.6,
 	};
 }
 

@@ -19,7 +19,13 @@
 		"exposure": "Luce (esposizione)",
 		"saturation": "Saturazione",
 		"countValue": "{{count}} colori distinti",
-		"levels": "Livelli di colore"
+		"levels": "Livelli di colore",
+		"spotlightTitle": "Spotlight",
+		"spotlightLevel": "Luce lasciata fuori (%)",
+		"transparentTitle": "Sfondo trasparente",
+		"baseColour": "Colore dello sfondo",
+		"tolerance": "Tolleranza",
+		"antiAlias": "Anti-aliasing del bordo"
 	},
 	"effect": {
 		"sharpen": "Nitidezza",

@@ -19,7 +19,13 @@
 		"exposure": "빛(노출)",
 		"saturation": "채도",
 		"countValue": "서로 다른 색 {{count}}개",
-		"levels": "색 단계 수"
+		"levels": "색 단계 수",
+		"spotlightTitle": "스포트라이트",
+		"spotlightLevel": "바깥에 남길 빛 (%)",
+		"transparentTitle": "투명 배경",
+		"baseColour": "배경색",
+		"tolerance": "허용 오차",
+		"antiAlias": "가장자리 계단 현상 제거"
 	},
 	"effect": {
 		"sharpen": "선명하게",

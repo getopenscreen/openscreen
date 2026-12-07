@@ -19,7 +19,13 @@
 		"exposure": "Licht (Belichtung)",
 		"saturation": "Sättigung",
 		"countValue": "{{count}} verschiedene Farben",
-		"levels": "Farbstufen"
+		"levels": "Farbstufen",
+		"spotlightTitle": "Spotlight",
+		"spotlightLevel": "Außen verbleibendes Licht (%)",
+		"transparentTitle": "Transparenter Hintergrund",
+		"baseColour": "Hintergrundfarbe",
+		"tolerance": "Toleranz",
+		"antiAlias": "Kante glätten"
 	},
 	"effect": {
 		"sharpen": "Scharfen",

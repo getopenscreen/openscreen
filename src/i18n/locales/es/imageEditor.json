@@ -19,7 +19,13 @@
 		"exposure": "Luz (exposición)",
 		"saturation": "Saturación",
 		"countValue": "{{count}} colores distintos",
-		"levels": "Niveles de color"
+		"levels": "Niveles de color",
+		"spotlightTitle": "Foco",
+		"spotlightLevel": "Luz dejada fuera (%)",
+		"transparentTitle": "Fondo transparente",
+		"baseColour": "Color del fondo",
+		"tolerance": "Tolerancia",
+		"antiAlias": "Suavizar el borde"
 	},
 	"effect": {
 		"sharpen": "Enfocar",

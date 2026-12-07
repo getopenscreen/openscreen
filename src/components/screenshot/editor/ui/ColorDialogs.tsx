@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useScopedT } from "@/contexts/I18nContext";
 import { useEditor, useEditorSession } from "../session/sessionStore";
 
-export type ColorDialog = "adjust" | "count" | "posterize" | null;
+export type ColorDialog = "adjust" | "count" | "posterize" | "spotlight" | "transparent" | null;
 
 const field = "h-7 w-20 rounded-md border border-input bg-background px-2 text-sm text-foreground";
 
@@ -21,16 +21,50 @@ export function ColorDialogs({
 	const [adjust, setAdjust] = useState({ brightness: 0, contrast: 0, exposure: 0, saturation: 0 });
 	const [levels, setLevels] = useState("8");
 	const [count, setCount] = useState<number | null>(null);
+	const [spotLevel, setSpotLevel] = useState("60");
+	const [base, setBase] = useState("#ffffff");
+	const [tolerance, setTolerance] = useState("40");
+	const [antiAlias, setAntiAlias] = useState(true);
 
 	useEffect(() => {
 		if (open === "count") setCount(session.countColors(scope));
 	}, [open, scope, session]);
+
+	/** One title across the frame's five dialogs. */
+	const title = t(
+		open === "adjust"
+			? "color.adjustTitle"
+			: open === "count"
+				? "color.countTitle"
+				: open === "posterize"
+					? "color.reduceTitle"
+					: open === "spotlight"
+						? "color.spotlightTitle"
+						: "color.transparentTitle",
+	);
 
 	const apply = () => {
 		if (open === "adjust") session.adjustColors(adjust, scope);
 		else if (open === "posterize") {
 			const value = Number(levels);
 			if (Number.isFinite(value)) session.reduceColors(value, scope);
+		} else if (open === "spotlight") {
+			const level = Number(spotLevel);
+			if (Number.isFinite(level)) session.spotlightSelection(Math.max(0, Math.min(1, level / 100)));
+		} else if (open === "transparent") {
+			const match = /^#([0-9a-f]{6})$/i.exec(base);
+			if (!match) return;
+			const value = Number(tolerance);
+			if (!Number.isFinite(value)) return;
+			session.makeBackgroundTransparent(
+				{
+					red: Number.parseInt(match[1].slice(0, 2), 16),
+					green: Number.parseInt(match[1].slice(2, 4), 16),
+					blue: Number.parseInt(match[1].slice(4, 6), 16),
+				},
+				value,
+				antiAlias,
+			);
 		}
 		onClose();
 	};
@@ -54,28 +88,14 @@ export function ColorDialogs({
 		<div
 			role="dialog"
 			aria-modal="true"
-			aria-label={t(
-				open === "adjust"
-					? "color.adjustTitle"
-					: open === "count"
-						? "color.countTitle"
-						: "color.reduceTitle",
-			)}
+			aria-label={title}
 			className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
 			onKeyDown={(event) => {
 				if (event.key === "Escape") onClose();
 			}}
 		>
 			<div className="flex min-w-72 flex-col gap-3 rounded-lg border border-white/10 bg-[#141619] p-4 text-zinc-100">
-				<p className="text-sm font-semibold">
-					{t(
-						open === "adjust"
-							? "color.adjustTitle"
-							: open === "count"
-								? "color.countTitle"
-								: "color.reduceTitle",
-					)}
-				</p>
+				<p className="text-sm font-semibold">{title}</p>
 				<label className="flex items-center gap-3 text-sm">
 					<span>{t("color.scope")}</span>
 					<span className="flex gap-2" role="group" aria-label={t("color.scope")}>
@@ -120,6 +140,55 @@ export function ColorDialogs({
 							onChange={(event) => setLevels(event.target.value)}
 						/>
 					</label>
+				)}
+				{open === "spotlight" && (
+					<label className="flex items-center justify-between gap-4 text-sm">
+						{t("color.spotlightLevel")}
+						<input
+							type="number"
+							data-testid="editor-spotlight-level"
+							className={field}
+							min={0}
+							max={100}
+							value={spotLevel}
+							onChange={(event) => setSpotLevel(event.target.value)}
+						/>
+					</label>
+				)}
+				{open === "transparent" && (
+					<>
+						<label className="flex items-center justify-between gap-4 text-sm">
+							{t("color.baseColour")}
+							<input
+								type="color"
+								data-testid="editor-transparent-base"
+								className="h-7 w-7 cursor-pointer rounded-md border border-input bg-transparent p-0"
+								value={base}
+								onChange={(event) => setBase(event.target.value)}
+							/>
+						</label>
+						<label className="flex items-center justify-between gap-4 text-sm">
+							{t("color.tolerance")}
+							<input
+								type="number"
+								data-testid="editor-transparent-tolerance"
+								className={field}
+								min={0}
+								max={255}
+								value={tolerance}
+								onChange={(event) => setTolerance(event.target.value)}
+							/>
+						</label>
+						<label className="flex items-center gap-2 text-sm">
+							<input
+								type="checkbox"
+								data-testid="editor-transparent-aa"
+								checked={antiAlias}
+								onChange={(event) => setAntiAlias(event.target.checked)}
+							/>
+							{t("color.antiAlias")}
+						</label>
+					</>
 				)}
 				<div className="flex justify-end gap-2">
 					<button

@@ -19,7 +19,13 @@
 		"exposure": "Luz (exposição)",
 		"saturation": "Saturação",
 		"countValue": "{{count}} cores distintas",
-		"levels": "Níveis de cor"
+		"levels": "Níveis de cor",
+		"spotlightTitle": "Holofote",
+		"spotlightLevel": "Luz deixada por fora (%)",
+		"transparentTitle": "Fundo transparente",
+		"baseColour": "Cor do fundo",
+		"tolerance": "Tolerância",
+		"antiAlias": "Suavizar a borda"
 	},
 	"effect": {
 		"sharpen": "Nitidez",

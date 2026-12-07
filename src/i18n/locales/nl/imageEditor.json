@@ -19,7 +19,13 @@
 		"exposure": "Licht (belichting)",
 		"saturation": "Verzadiging",
 		"countValue": "{{count}} verschillende kleuren",
-		"levels": "Kleurstappen"
+		"levels": "Kleurstappen",
+		"spotlightTitle": "Spotlight",
+		"spotlightLevel": "Buiten gelaten licht (%)",
+		"transparentTitle": "Transparante achtergrond",
+		"baseColour": "Achtergrondkleur",
+		"tolerance": "Tolerantie",
+		"antiAlias": "Rand verzachten"
 	},
 	"effect": {
 		"sharpen": "Verscherpen",

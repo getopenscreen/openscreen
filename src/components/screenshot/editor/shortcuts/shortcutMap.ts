@@ -22,7 +22,10 @@ export type EditorCommand =
 				| "copy"
 				| "paste"
 				| "selectAll"
-				| "resize";
+				| "resize"
+				| "blurSelection"
+				| "spotlight"
+				| "transparentBg";
 	  }
 	| { id: "zoom.preset"; zoom: number }
 	| { id: "nudge"; dx: number; dy: number; shift: boolean };
@@ -86,6 +89,10 @@ const SHORTCUTS: readonly Entry[] = [
 	[{ key: "a", ctrl: true }, "selectAll"],
 	// Ctrl+R opens Resize, FastStone's way.
 	[{ key: "r", ctrl: true }, "resize"],
+	// B softens the chosen pixels; O spots the light on them; Ctrl+T clears the background.
+	[{ key: "b" }, "blurSelection"],
+	[{ key: "o" }, "spotlight"],
+	[{ key: "t", ctrl: true }, "transparentBg"],
 	[{ key: "0" }, "zoom.fit"],
 	[{ key: "1" }, "zoom.actual"],
 	[{ key: " " }, "zoom.actual"],

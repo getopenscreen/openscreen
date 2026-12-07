@@ -19,7 +19,13 @@
 		"exposure": "Işık (pozlama)",
 		"saturation": "Doygunluk",
 		"countValue": "{{count}} farklı renk",
-		"levels": "Renk basamağı"
+		"levels": "Renk basamağı",
+		"spotlightTitle": "Spot ışığı",
+		"spotlightLevel": "Dışarıda bırakılan ışık (%)",
+		"transparentTitle": "Şeffaf arka plan",
+		"baseColour": "Arka plan rengi",
+		"tolerance": "Tolerans",
+		"antiAlias": "Kenarı yumuşat"
 	},
 	"effect": {
 		"sharpen": "Netleştir",

@@ -104,6 +104,12 @@ export function EditorShell({
 		},
 		deselect: () => session.setSelections([]),
 		resize: () => setTransform("resize"),
+		blurSelection: () => {
+			const { blurMode, blurStrength } = session.snapshot.settings;
+			session.softenSelection(blurMode, blurStrength);
+		},
+		spotlight: () => setColor("spotlight"),
+		transparentBg: () => setColor("transparent"),
 	});
 
 	return (

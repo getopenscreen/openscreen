@@ -75,6 +75,7 @@ describe("editor key bindings", () => {
 		expect(commandFor(press("v", { ctrlKey: true }), FREE)).toEqual({ id: "paste" });
 		expect(commandFor(press("a", { ctrlKey: true }), FREE)).toEqual({ id: "selectAll" });
 		expect(commandFor(press("r", { ctrlKey: true }), FREE)).toEqual({ id: "resize" });
+		expect(commandFor(press("t", { ctrlKey: true }), FREE)).toEqual({ id: "transparentBg" });
 		// On a Mac the same keys answer to Cmd, and the other modifier stays idle.
 		expect(commandFor(press("x", { metaKey: true }), onMac(FREE))).toEqual({ id: "cut" });
 		expect(commandFor(press("x", { ctrlKey: true }), onMac(FREE))).toBeNull();

@@ -19,7 +19,13 @@
 		"exposure": "Свет (экспозиция)",
 		"saturation": "Насыщенность",
 		"countValue": "{{count}} различных цветов",
-		"levels": "Ступеней цвета"
+		"levels": "Ступеней цвета",
+		"spotlightTitle": "Прожектор",
+		"spotlightLevel": "Света оставлено снаружи (%)",
+		"transparentTitle": "Прозрачный фон",
+		"baseColour": "Цвет фона",
+		"tolerance": "Допуск",
+		"antiAlias": "Сгладить край"
 	},
 	"effect": {
 		"sharpen": "Резкость",

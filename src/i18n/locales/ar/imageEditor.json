@@ -19,7 +19,13 @@
 		"exposure": "الإضاءة",
 		"saturation": "التشبع",
 		"countValue": "{{count}} لونًا مختلفًا",
-		"levels": "درجات اللون"
+		"levels": "درجات اللون",
+		"spotlightTitle": "إبراز",
+		"spotlightLevel": "الضوء المتبقي خارجًا (%)",
+		"transparentTitle": "خلفية شفافة",
+		"baseColour": "لون الخلفية",
+		"tolerance": "التفاوت",
+		"antiAlias": "تنعيم الحواف"
 	},
 	"effect": {
 		"sharpen": "زيادة الحدة",

@@ -346,6 +346,41 @@ export class EditorSession {
 		});
 	}
 
+	/**
+	 * Zooms so a rectangle of the image fills the viewport, centred — the way
+	 * the Z key treats the chosen rectangle.
+	 */
+	zoomTo(rect: CropRect): void {
+		const { viewport } = this.snapshot;
+		if (!viewport) return;
+		const width = Math.max(1, rect.width);
+		const height = Math.max(1, rect.height);
+		const zoom = Math.max(
+			MIN_ZOOM,
+			Math.min(MAX_ZOOM, Math.min(viewport.width / width, viewport.height / height)),
+		);
+		this.store.setState({
+			zoom,
+			panX: rect.x + width / 2 - viewport.width / (2 * zoom),
+			panY: rect.y + height / 2 - viewport.height / (2 * zoom),
+		});
+	}
+
+	/**
+	 * Sets the zoom keeping the image point under a screen point of the viewport
+	 * where it is — how a wheel over the image zooms around the cursor.
+	 */
+	setZoomAt(screenX: number, screenY: number, zoom: number): void {
+		const { zoom: current, panX, panY } = this.snapshot;
+		const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+		if (!Number.isFinite(next) || next === current) return;
+		this.store.setState({
+			zoom: next,
+			panX: panX + screenX / current - screenX / next,
+			panY: panY + screenY / current - screenY / next,
+		});
+	}
+
 	/** Records the size of the area the image is shown in, which fitting and zooming need. */
 	setViewport(width: number, height: number): void {
 		this.store.setState({ viewport: { width, height } });

@@ -39,6 +39,8 @@ export interface EditorStageHandle {
 export interface EditorStageProps {
 	/** Drawn over the image, inside the viewport: what OCR found, for instance. */
 	children?: ReactNode;
+	/** What a plain wheel over the image does; Ctrl+wheel always zooms. */
+	wheelMode?: "zoom" | "scroll";
 }
 
 /** Air kept around the image inside the viewport, in screen pixels. */
@@ -46,6 +48,9 @@ const VIEWPORT_MARGIN = 24;
 
 /** A chosen rectangle smaller than this both ways was only a click. */
 const MIN_CHOICE = 2;
+
+/** How far one notch of the mouse wheel zooms. */
+const WHEEL_ZOOM_STEP = 1.1;
 
 const HANDLE_COLOR = "#34b27b";
 
@@ -117,7 +122,7 @@ function SelectionChrome({
  * reports every gesture to the session, which owns what is drawn.
  */
 export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(function EditorStage(
-	{ children },
+	{ children, wheelMode = "zoom" },
 	ref,
 ) {
 	const session = useEditorSession();
@@ -158,6 +163,10 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 	const handleDragRef = useRef<{ object: DrawObject; span: number } | null>(null);
 	const measureCanvasRef = useRef<HTMLCanvasElement | null>(null);
 	const inlineTextRef = useRef<HTMLTextAreaElement>(null);
+	/** A pan in progress: the right button held, with the view as it looked then. */
+	const panDragRef = useRef<{ stageX: number; stageY: number; panX: number; panY: number } | null>(
+		null,
+	);
 
 	const selected = objects.find((object) => object.id === selectedId) ?? null;
 	const editing =
@@ -239,8 +248,25 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		};
 	}
 
+	/** Where an event's pointer is over the stage, in screen pixels of the viewport. */
+	function pointerInStage(event: PointerEvent): Point | null {
+		const content = stageRef.current?.content;
+		if (!content) return null;
+		const rect = content.getBoundingClientRect();
+		return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+	}
+
 	function beginGesture(event: Konva.KonvaEventObject<PointerEvent>) {
-		if (busy || event.evt.button > 0) return;
+		if (busy) return;
+		// The right button drags the view, FastStone's way; nothing is drawn or chosen.
+		// Konva does not update its cached pointer for the right button, so the pan
+		// reads the pointer straight from the event.
+		if (event.evt.button === 2) {
+			const point = pointerInStage(event.evt);
+			if (point) panDragRef.current = { stageX: point.x, stageY: point.y, panX, panY };
+			return;
+		}
+		if (event.evt.button > 0) return;
 		const point = pointerOnImage();
 		if (!point) return;
 		if (tool === "select") {
@@ -271,7 +297,18 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 		}
 	}
 
-	function moveGesture() {
+	function moveGesture(event: Konva.KonvaEventObject<PointerEvent>) {
+		const panning = panDragRef.current;
+		if (panning) {
+			const point = pointerInStage(event.evt);
+			if (!point) return;
+			// The image follows the pointer: dragging it right scrolls the view left.
+			session.setPan(
+				panning.panX - (point.x - panning.stageX) / zoom,
+				panning.panY - (point.y - panning.stageY) / zoom,
+			);
+			return;
+		}
 		const origin = originRef.current;
 		const point = pointerOnImage();
 		if (!origin || !point) return;
@@ -288,17 +325,41 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 	function endGesture() {
 		const origin = originRef.current;
 		const drawn = draftRef.current;
+		const panning = panDragRef.current;
 		originRef.current = null;
 		draftRef.current = null;
+		panDragRef.current = null;
 		setDraft(null);
 		setChoosing(null);
-		if (!origin) return;
+		if (panning || !origin) return;
 		if (drawn) {
 			if (draftIsVisible(drawn)) session.addObject(drawn, { select: false });
 			return;
 		}
 		const chosen = clampCrop(origin, pointerOnImage() ?? origin, width, height);
 		if (chosen.width >= MIN_CHOICE && chosen.height >= MIN_CHOICE) session.setSelection(chosen);
+	}
+
+	/** What a wheel over the image does: zoom around the cursor, or scroll the view. */
+	function handleWheel(event: Konva.KonvaEventObject<WheelEvent>) {
+		event.evt.preventDefault();
+		if (busy) return;
+		const zoomIn = event.evt.deltaY < 0;
+		const point = stageRef.current?.getPointerPosition();
+		if (event.evt.ctrlKey || wheelMode === "zoom") {
+			if (!point) return;
+			session.setZoomAt(
+				point.x,
+				point.y,
+				session.snapshot.zoom * (zoomIn ? WHEEL_ZOOM_STEP : 1 / WHEEL_ZOOM_STEP),
+			);
+			return;
+		}
+		const { panX: atPanX, panY: atPanY } = session.snapshot;
+		// Shift turns a vertical wheel into a horizontal scroll, as in lists.
+		const dx = event.evt.shiftKey && !event.evt.deltaX ? event.evt.deltaY : event.evt.deltaX;
+		const dy = event.evt.shiftKey ? 0 : event.evt.deltaY;
+		session.setPan(atPanX + dx / zoom, atPanY + dy / zoom);
 	}
 
 	/** Snaps a dragged object to the image's edges and centre and to the other objects. */
@@ -393,10 +454,15 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 			? objectHandles(shown, measureTextSpan(shown))
 			: null;
 	const chosen = choosing ?? selection;
-	const cursor = tool === "select" ? "default" : "crosshair";
+	const cursor = panDragRef.current ? "grabbing" : tool === "select" ? "default" : "crosshair";
 
 	return (
-		<div ref={viewportRef} className={styles.viewport} style={{ inset: VIEWPORT_MARGIN }}>
+		<div
+			ref={viewportRef}
+			className={styles.viewport}
+			style={{ inset: VIEWPORT_MARGIN, cursor }}
+			onContextMenu={(event) => event.preventDefault()}
+		>
 			<div data-testid="editor-canvas">
 				<Stage
 					ref={stageRef}
@@ -408,6 +474,7 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 					onPointerUp={endGesture}
 					onPointerLeave={endGesture}
 					onPointerCancel={endGesture}
+					onWheel={handleWheel}
 				>
 					<Layer
 						ref={layerRef}

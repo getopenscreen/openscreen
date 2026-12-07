@@ -8,7 +8,9 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { useScopedT } from "@/contexts/I18nContext";
+import { nativeBridgeClient } from "@/native";
 import type {
+	EditorWheelMode,
 	ScreenshotFormat,
 	ScreenshotImage,
 	ScreenshotOcrBlock,
@@ -59,6 +61,7 @@ export default function ScreenshotEditor({
 	const [ocrLoading, setOcrLoading] = useState(false);
 	const [showDiscard, setShowDiscard] = useState(false);
 	const [leaveIntent, setLeaveIntent] = useState<"back" | "close">("back");
+	const [wheelMode, setWheelMode] = useState<EditorWheelMode>("zoom");
 	const stageRef = useRef<EditorStageHandle>(null);
 	const busyRef = useRef(false);
 	const allowCloseRef = useRef(false);
@@ -88,6 +91,19 @@ export default function ScreenshotEditor({
 		},
 		[],
 	);
+	// The wheel behaviour lives in the app's settings; a failure leaves the default.
+	useEffect(() => {
+		let cancelled = false;
+		nativeBridgeClient.editorPreferences
+			.get()
+			.then((preferences) => {
+				if (!cancelled) setWheelMode(preferences.wheelMode);
+			})
+			.catch(() => undefined);
+		return () => {
+			cancelled = true;
+		};
+	}, []);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: dropping the OCR of an image that is no longer shown is the point
 	useEffect(() => {
 		setOcrBlocks([]);
@@ -332,7 +348,7 @@ export default function ScreenshotEditor({
 	return (
 		<EditorSessionProvider session={session}>
 			<EditorShell onSave={save} actions={actions}>
-				<EditorStage ref={stageRef}>
+				<EditorStage ref={stageRef} wheelMode={wheelMode}>
 					<OcrFrame show={ocrVisible}>
 						<OcrTextOverlay
 							blocks={ocrBlocks}

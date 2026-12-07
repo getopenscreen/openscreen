@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AppSettingsStore, DEFAULT_RECORDING_PREFERENCES } from "./app-settings";
+import type { EditorPreferences } from "../src/native/contracts";
 
 const dirs: string[] = [];
 const temp = () => {
@@ -164,5 +165,27 @@ describe("app settings store", () => {
 		);
 
 		expect(new AppSettingsStore(dir).getSnapshot().recording.camQuality).toBe("2160p");
+	});
+
+	it("defaults the editor wheel to zoom, persists a change and survives a corrupt file", () => {
+		const dir = temp();
+		const file = path.join(dir, "recording-settings.json");
+		const store = new AppSettingsStore(dir);
+
+		expect(store.getEditorPreferences()).toEqual({ wheelMode: "zoom" });
+
+		expect(store.setEditorPreferences({ wheelMode: "scroll" })).toEqual({ wheelMode: "scroll" });
+		expect(JSON.parse(readFileSync(file, "utf8")).editor).toEqual({ wheelMode: "scroll" });
+		expect(new AppSettingsStore(dir).getEditorPreferences()).toEqual({ wheelMode: "scroll" });
+
+		// Unknown keys are rejected; undefined leaves the value; a broken file reads as default.
+		const bogus = { pace: "fast" } as unknown as Partial<EditorPreferences>;
+		expect(() => store.setEditorPreferences(bogus)).toThrow(TypeError);
+		store.setEditorPreferences({ wheelMode: undefined });
+		expect(store.getEditorPreferences()).toEqual({ wheelMode: "scroll" });
+		writeFileSync(file, "{broken");
+		expect(store.getEditorPreferences()).toEqual({ wheelMode: "zoom" });
+		writeFileSync(file, JSON.stringify({ editor: { wheelMode: "diagonal" } }));
+		expect(store.getEditorPreferences()).toEqual({ wheelMode: "zoom" });
 	});
 });

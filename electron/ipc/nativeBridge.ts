@@ -14,6 +14,7 @@ import {
 import { type ChatEventSink, deleteProjectChat } from "../ai-edition/chat-service";
 import type { DocumentService } from "../ai-edition/document-service";
 import { StylePresetError, type StylePresetService } from "../ai-edition/style-preset-service";
+import { AppSettingsStore } from "../app-settings";
 import { isValidMcpPort } from "../mcp/mcp-settings-store";
 import {
 	type CursorTelemetryLoadResult,
@@ -22,6 +23,7 @@ import {
 import { AiEditionService } from "../native-bridge/services/aiEditionService";
 import { CompositorViewService } from "../native-bridge/services/compositorViewService";
 import { CursorService } from "../native-bridge/services/cursorService";
+import { EditorPreferencesService } from "../native-bridge/services/editorPreferencesService";
 import { ProjectService } from "../native-bridge/services/projectService";
 import { ScreenshotOcrService } from "../native-bridge/services/screenshotOcrService";
 import { ScreenshotService } from "../native-bridge/services/screenshotService";
@@ -261,6 +263,9 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 		activateRegionWindow: activateScreenshotRegionWindow,
 		suppressTray: context.suppressTrayIcon,
 	});
+	const editorPreferencesService = new EditorPreferencesService(
+		new AppSettingsStore(app.getPath("userData")),
+	);
 	// OCR chain on Windows: Snipping Tool's oneocr (extracts its runtime from the
 	// locally installed package at first use) -> Tesseract -> ONNX -> Paddle ->
 	// Windows.Media.Ocr.
@@ -934,6 +939,25 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 								requestId,
 								"UNSUPPORTED_ACTION",
 								`Unsupported presets action: ${action}`,
+							);
+					}
+				}
+
+				case "editorPreferences": {
+					const action = request.action as string;
+					switch (request.action) {
+						case "get":
+							return createSuccessResponse(requestId, editorPreferencesService.get());
+						case "set":
+							return createSuccessResponse(
+								requestId,
+								editorPreferencesService.set(request.payload?.patch),
+							);
+						default:
+							return createErrorResponse(
+								requestId,
+								"UNSUPPORTED_ACTION",
+								`Unsupported editorPreferences action: ${action}`,
 							);
 					}
 				}

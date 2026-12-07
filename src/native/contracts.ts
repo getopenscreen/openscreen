@@ -1080,6 +1080,17 @@ export type NativeBridgeRequest =
 			requestId?: string;
 	  }
 	| {
+			domain: "editorPreferences";
+			action: "get";
+			requestId?: string;
+	  }
+	| {
+			domain: "editorPreferences";
+			action: "set";
+			payload: { patch: Partial<EditorPreferences> };
+			requestId?: string;
+	  }
+	| {
 			domain: "screenshot";
 			action: "capture";
 			payload: { sourceId: string };
@@ -1183,6 +1194,15 @@ export interface ScreenshotImage {
 }
 
 export type ScreenshotFormat = "png" | "jpeg";
+
+/** How the image editor's mouse wheel behaves over the image. */
+export type EditorWheelMode = "zoom" | "scroll";
+
+/** The image editor's persisted preferences, shared by every editor window. */
+export interface EditorPreferences {
+	/** "zoom" zooms with the wheel and pans with Ctrl held; "scroll" is the other way round. */
+	wheelMode: EditorWheelMode;
+}
 
 /** Coordinates relative to the full captured display, in the range 0..1. */
 export interface ScreenshotRegion {

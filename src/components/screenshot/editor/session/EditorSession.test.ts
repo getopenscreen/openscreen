@@ -379,4 +379,33 @@ describe("editor session settings and selection", () => {
 		// The 640 px image sits 320 px in from each side of the 1280 px viewport.
 		expect([zoom, panX, panY]).toEqual([1, -320, 0]);
 	});
+
+	it("fills the window with a rectangle of the image, centred", () => {
+		const session = open();
+		session.setViewport(400, 200);
+
+		session.zoomTo({ x: 100, y: 50, width: 100, height: 50 });
+
+		// Either side of the rectangle fits the window exactly at 400%.
+		expect(session.snapshot.zoom).toBe(4);
+		expect([session.snapshot.panX, session.snapshot.panY]).toEqual([100, 50]);
+
+		// A rectangle far smaller than the window is capped, not zoomed to infinity.
+		session.zoomTo({ x: 0, y: 0, width: 1, height: 1 });
+		expect(session.snapshot.zoom).toBe(32);
+	});
+
+	it("keeps the image point under a screen point while that point sets the zoom", () => {
+		const session = open();
+
+		session.setZoomAt(100, 50, 2);
+
+		expect(session.snapshot.zoom).toBe(2);
+		// The image point that sat under (100, 50) still sits there.
+		expect([session.snapshot.panX, session.snapshot.panY]).toEqual([50, 25]);
+
+		// Zooming back out at the same point returns the view to where it began.
+		session.setZoomAt(100, 50, 1);
+		expect([session.snapshot.panX, session.snapshot.panY]).toEqual([0, 0]);
+	});
 });

@@ -77,6 +77,14 @@ describe("editor key bindings", () => {
 		expect(commandFor(press("x", { ctrlKey: true }), FREE)).toBeNull();
 	});
 
+	it("fills the window with the chosen rectangle on Z, which Shift+Z is not", () => {
+		expect(commandFor(press("z"), FREE)).toEqual({ id: "zoom.selection" });
+		expect(commandFor(press("Z", { shiftKey: true }), FREE)).toBeNull();
+		// Ctrl+Z stays the undo it has always been.
+		expect(commandFor(press("z", { ctrlKey: true }), FREE)).toEqual({ id: "undo" });
+		expect(commandFor(press("z"), { ...FREE, typing: true })).toBeNull();
+	});
+
 	it("nudges the picked object by one image pixel, or ten with Shift", () => {
 		expect(commandFor(press("ArrowLeft"), FREE)).toEqual({ id: "nudge", dx: -1, dy: 0 });
 		expect(commandFor(press("ArrowRight"), FREE)).toEqual({ id: "nudge", dx: 1, dy: 0 });

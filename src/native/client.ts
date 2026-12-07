@@ -20,6 +20,7 @@ import {
 	type CursorCapabilities,
 	type CursorRecordingData,
 	type CursorTelemetryPoint,
+	type EditorPreferences,
 	NATIVE_BRIDGE_CHANNEL,
 	type NativeBridgeError,
 	type NativeBridgeErrorCode,
@@ -489,6 +490,16 @@ export const nativeBridgeClient = {
 				domain: "screenshot",
 				action: "recognizeText",
 				payload: { dataUrl },
+			}),
+	},
+	editorPreferences: {
+		get: () =>
+			requireNativeBridgeData<EditorPreferences>({ domain: "editorPreferences", action: "get" }),
+		set: (patch: Partial<EditorPreferences>) =>
+			requireNativeBridgeData<EditorPreferences>({
+				domain: "editorPreferences",
+				action: "set",
+				payload: { patch },
 			}),
 	},
 };

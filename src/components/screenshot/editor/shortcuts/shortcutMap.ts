@@ -15,7 +15,8 @@ export type EditorCommand =
 				| "delete"
 				| "escape"
 				| "crop"
-				| "deselect";
+				| "deselect"
+				| "zoom.selection";
 	  }
 	| { id: "zoom.preset"; zoom: number }
 	| { id: "nudge"; dx: number; dy: number };
@@ -81,6 +82,8 @@ const SHORTCUTS: readonly Entry[] = [
 	[{ key: "+" }, "zoom.in"],
 	[{ key: "=" }, "zoom.in"],
 	[{ key: "-" }, "zoom.out"],
+	// With a rectangle chosen, Z fills the window with it.
+	[{ key: "z" }, "zoom.selection"],
 	[{ key: "delete" }, "delete"],
 	[{ key: "backspace" }, "delete"],
 	[{ key: "escape" }, "escape"],

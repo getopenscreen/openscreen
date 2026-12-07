@@ -41,6 +41,7 @@ interface Point {
 async function mount(
 	onSave?: (stage: EditorStageHandle) => Promise<boolean>,
 	image = blankImage(400, 240),
+	wheelMode: "zoom" | "scroll" = "zoom",
 ) {
 	const session = await EditorSession.open(image, "test.png");
 	const stageRef = createRef<EditorStageHandle>();
@@ -51,7 +52,7 @@ async function mount(
 					<EditorShell
 						onSave={onSave ? () => onSave(stageRef.current as EditorStageHandle) : undefined}
 					>
-						<EditorStage ref={stageRef} />
+						<EditorStage ref={stageRef} wheelMode={wheelMode} />
 					</EditorShell>
 				</EditorSessionProvider>
 			</TooltipProvider>
@@ -640,6 +641,106 @@ describe("image editor crop and rotation", () => {
 		await vi.waitFor(() =>
 			expect([session.document.width, session.document.height]).toEqual([200, 120]),
 		);
+	});
+
+	it("pans the view with the right button, leaving nothing drawn or chosen behind", async () => {
+		const { session, stage } = await mount();
+		const before = {
+			zoom: session.snapshot.zoom,
+			panX: session.snapshot.panX,
+			panY: session.snapshot.panY,
+		};
+
+		// A right press, a drag, and the button released; the context menu never shows.
+		fire(session, stage, "down", { x: 200, y: 100 }, { button: 2, buttons: 2 });
+		fire(session, stage, "move", { x: 150, y: 80 }, { button: 2, buttons: 2 });
+		fire(session, stage, "up", { x: 150, y: 80 }, { button: 2, buttons: 0 });
+
+		const { zoom, panX, panY } = session.snapshot;
+		expect(zoom).toBe(before.zoom);
+		// The image follows the pointer: dragging it 50 px left scrolls the view 50 px right.
+		expect(panX).toBeCloseTo(before.panX + 50, 5);
+		expect(panY).toBeCloseTo(before.panY + 20, 5);
+		expect(objects(session)).toHaveLength(0);
+		expect(session.snapshot.selection).toBeNull();
+		expect(session.snapshot.history.past).toHaveLength(0);
+
+		const contextMenu = new MouseEvent("contextmenu", {
+			bubbles: true,
+			cancelable: true,
+			button: 2,
+		});
+		stage.content.dispatchEvent(contextMenu);
+		expect(contextMenu.defaultPrevented).toBe(true);
+	});
+
+	it("zooms with the wheel around the pointer, and scrolls when that is the setting", async () => {
+		const { session, stage } = await mount();
+		const { zoom: firstZoom } = session.snapshot;
+		const rect = stage.content.getBoundingClientRect();
+		const at = { x: rect.left + 100, y: rect.top + 60 };
+		// The image point under the cursor before the wheel.
+		const under = {
+			x: session.snapshot.panX + 100 / firstZoom,
+			y: session.snapshot.panY + 60 / firstZoom,
+		};
+
+		stage.content.dispatchEvent(
+			new WheelEvent("wheel", {
+				bubbles: true,
+				cancelable: true,
+				clientX: at.x,
+				clientY: at.y,
+				deltaY: -100,
+			}),
+		);
+
+		const zoomed = session.snapshot;
+		expect(zoomed.zoom).toBeGreaterThan(firstZoom);
+		// The wheel zooms around the cursor: the point under it stays under it.
+		expect(zoomed.panX + 100 / zoomed.zoom).toBeCloseTo(under.x, 5);
+		expect(zoomed.panY + 60 / zoomed.zoom).toBeCloseTo(under.y, 5);
+
+		// In scroll mode the plain wheel pans instead, and Ctrl still zooms.
+		const scrolled = await mount(undefined, undefined, "scroll");
+		const panBefore = {
+			panX: scrolled.session.snapshot.panX,
+			panY: scrolled.session.snapshot.panY,
+		};
+		scrolled.stage.content.dispatchEvent(
+			new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 }),
+		);
+		expect(scrolled.session.snapshot.zoom).toBe(firstZoom);
+		expect(scrolled.session.snapshot.panX).toBeCloseTo(panBefore.panX, 5);
+		expect(scrolled.session.snapshot.panY).toBeCloseTo(panBefore.panY + 120 / firstZoom, 5);
+
+		scrolled.stage.content.dispatchEvent(
+			new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -120, ctrlKey: true }),
+		);
+		expect(scrolled.session.snapshot.zoom).toBeGreaterThan(firstZoom);
+	});
+
+	it("fills the window with the chosen rectangle on Z", async () => {
+		const { session, stage } = await mount();
+		fire(session, stage, "down", { x: 200, y: 60 });
+		fire(session, stage, "up", { x: 300, y: 180 });
+		session.setViewport(400, 200);
+
+		key("z");
+
+		expect(session.snapshot.selection).toEqual({ x: 200, y: 60, width: 100, height: 120 });
+		// The rectangle's limiting side is its 120 px height in the 200 px viewport.
+		const { zoom, panX, panY } = session.snapshot;
+		expect(zoom).toBeCloseTo(200 / 120, 5);
+		expect(panX).toBeCloseTo(250 - 400 / (2 * zoom), 5);
+		expect(panY).toBeCloseTo(120 - 200 / (2 * zoom), 5);
+
+		// Without a chosen rectangle, Z does nothing.
+		key("Escape");
+		const before = { zoom: session.snapshot.zoom, panX: session.snapshot.panX };
+		key("z");
+		expect(session.snapshot.zoom).toBe(before.zoom);
+		expect(session.snapshot.panX).toBe(before.panX);
 	});
 
 	it("turns the image and its objects a quarter turn clockwise from the Edit menu", async () => {

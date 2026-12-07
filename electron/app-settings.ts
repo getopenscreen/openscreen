@@ -7,6 +7,7 @@ import {
 	webcamQualityFrom,
 } from "../src/hooks/webcamCaptureTarget";
 import type { CursorCaptureMode } from "../src/lib/recordingSession";
+import type { EditorPreferences } from "../src/native/contracts";
 import { renameSyncWithFallback } from "./atomic-rename";
 
 export interface RecordingPreferences {
@@ -66,10 +67,15 @@ export const DEFAULT_STAR_PROMPT: StarPromptPreferences = {
 	dismissed: false,
 };
 
+export const DEFAULT_EDITOR_PREFERENCES: EditorPreferences = {
+	wheelMode: "zoom",
+};
+
 export interface AppSettingsSnapshot {
 	recording: RecordingPreferences;
 	lastSource: RecordingSourceDescriptor | null;
 	starPrompt: StarPromptPreferences;
+	editor: EditorPreferences;
 }
 
 type RawSettings = Record<string, unknown>;
@@ -162,6 +168,32 @@ function parseStarPrompt(value: unknown): StarPromptPreferences {
 	};
 }
 
+function parseEditor(raw: RawSettings): EditorPreferences {
+	const value = raw.editor;
+	const candidate =
+		value !== null && typeof value === "object" && !Array.isArray(value)
+			? (value as Record<string, unknown>)
+			: {};
+	return {
+		wheelMode:
+			candidate.wheelMode === "scroll" || candidate.wheelMode === "zoom"
+				? candidate.wheelMode
+				: DEFAULT_EDITOR_PREFERENCES.wheelMode,
+	};
+}
+
+function validateEditorPatch(patch: Partial<EditorPreferences>): void {
+	for (const [key, value] of Object.entries(patch)) {
+		if (key === "wheelMode") {
+			if (value !== undefined && value !== "zoom" && value !== "scroll") {
+				throw new TypeError('wheelMode must be "zoom" or "scroll"');
+			}
+			continue;
+		}
+		throw new TypeError(`unknown editor preference: ${key}`);
+	}
+}
+
 function validateRecordingPatch(patch: Partial<RecordingPreferences>): void {
 	const allowed = new Set(Object.keys(DEFAULT_RECORDING_PREFERENCES));
 	for (const [key, value] of Object.entries(patch)) {
@@ -198,7 +230,23 @@ export class AppSettingsStore {
 			recording: parseRecording(raw),
 			lastSource: parseSource(raw.lastSource),
 			starPrompt: parseStarPrompt(raw.starPrompt),
+			editor: parseEditor(raw),
 		};
+	}
+
+	/** The image editor's preferences, such as what the mouse wheel does over the image. */
+	getEditorPreferences(): EditorPreferences {
+		return this.getSnapshot().editor;
+	}
+
+	setEditorPreferences(patch: Partial<EditorPreferences>): EditorPreferences {
+		validateEditorPatch(patch);
+		const raw = readRaw(this.userData);
+		const next = Object.fromEntries(
+			Object.entries(patch).filter(([, value]) => value !== undefined),
+		) as Partial<EditorPreferences>;
+		atomicWrite(this.userData, { ...raw, editor: { ...parseEditor(raw), ...next } });
+		return this.getEditorPreferences();
 	}
 
 	setRecordingPreferences(patch: Partial<RecordingPreferences>): AppSettingsSnapshot {

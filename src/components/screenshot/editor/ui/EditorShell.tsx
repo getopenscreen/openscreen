@@ -33,6 +33,10 @@ export function EditorShell({ children, onSave, actions }: EditorShellProps) {
 		},
 		"zoom.in": () => session.zoomIn(),
 		"zoom.out": () => session.zoomOut(),
+		"zoom.selection": () => {
+			const { selection } = session.snapshot;
+			if (selection) session.zoomTo(selection);
+		},
 		delete: () => session.deleteSelected(),
 		escape: () => session.escape(),
 		nudge: (command) => {

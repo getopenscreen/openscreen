@@ -687,6 +687,7 @@ export class ScreenshotService {
 		dataUrl: unknown,
 		format: unknown,
 		sender: WebContents,
+		quality: unknown = 92,
 	): Promise<ScreenshotSaveResult> {
 		if (format !== "png" && format !== "jpeg")
 			throw new ScreenshotError("INVALID_REQUEST", "Choose PNG or JPEG export.");
@@ -701,7 +702,90 @@ export class ScreenshotService {
 			properties: ["createDirectory", "showOverwriteConfirmation"],
 		});
 		if (result.canceled || !result.filePath) return { canceled: true };
-		const bytes = format === "jpeg" ? image.toJPEG(92) : image.toPNG();
+		const jpgQuality =
+			typeof quality === "number" && Number.isFinite(quality)
+				? Math.max(1, Math.min(100, Math.round(quality)))
+				: 92;
+		const bytes = format === "jpeg" ? image.toJPEG(jpgQuality) : image.toPNG();
+		if (bytes.length > MAX_SCREENSHOT_BYTES)
+			throw new ScreenshotError("INVALID_REQUEST", "The exported image exceeds 64 MB.");
+		await fs.writeFile(result.filePath, bytes);
+		return { canceled: false, path: result.filePath };
+	}
+
+	/** Opens pictures of any of the formats the editor saves. */
+	async pickImages(sender: WebContents): Promise<ScreenshotImage[] | null> {
+		const parent = requireDialogParent(sender);
+		const result = await dialog.showOpenDialog(parent, {
+			properties: ["openFile", "multiSelections"],
+			filters: [
+				{
+					name: "PNG / JPEG / WEBP / BMP / GIF / TIFF",
+					extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"],
+				},
+			],
+		});
+		if (result.canceled || result.filePaths.length === 0) return null;
+		const images: ScreenshotImage[] = [];
+		for (const filePath of result.filePaths) {
+			const file = await fs.open(filePath, "r");
+			try {
+				const stat = await file.stat();
+				if (!stat.isFile() || stat.size > MAX_SCREENSHOT_BYTES)
+					throw new ScreenshotError("INVALID_REQUEST", "Choose picture files smaller than 64 MB.");
+				const bytes = await file.readFile();
+				const mime = bytes[0] === 0x42 && bytes[1] === 0x4d ? "bmp" : "image/webp";
+				// PNG and JPEG decode through the same reader the capture path uses;
+				// anything else rides to the renderer as bytes it can decode itself.
+				const dataUrl =
+					bytes[0] === 0x89 && bytes[1] === 0x50
+						? "data:image/png;base64," + bytes.toString("base64")
+						: bytes[0] === 0xff && bytes[1] === 0xd8
+							? "data:image/jpeg;base64," + bytes.toString("base64")
+							: "data:" + mime + ";base64," + bytes.toString("base64");
+				images.push({ dataUrl, width: 0, height: 0, name: path.basename(filePath) });
+			} finally {
+				await file.close();
+			}
+		}
+		return images;
+	}
+
+	/** Writes the bytes the renderer encoded — WEBP and BMP leave it as base64. */
+	async saveImageBytes(
+		base64: unknown,
+		format: unknown,
+		sender: WebContents,
+	): Promise<ScreenshotSaveResult> {
+		if (typeof base64 !== "string" || base64.length === 0)
+			throw new ScreenshotError("INVALID_REQUEST", "The export carried no bytes.");
+		const extensions = {
+			png: "png",
+			jpeg: "jpg",
+			webp: "webp",
+			bmp: "bmp",
+			gif: "gif",
+			tiff: "tif",
+		} as const;
+		if (typeof format !== "string" || !(format in extensions))
+			throw new ScreenshotError(
+				"INVALID_REQUEST",
+				"Choose PNG, JPEG, WEBP, BMP, GIF or TIFF export.",
+			);
+		const parent = requireDialogParent(sender);
+		const extension = extensions[format as keyof typeof extensions];
+		const result = await dialog.showSaveDialog(parent, {
+			defaultPath: `Screenshot-${new Date().toISOString().replace(/[:.]/g, "-")}.${extension}`,
+			filters: [
+				{
+					name: String(format).toUpperCase(),
+					extensions: extension === "jpg" ? ["jpg", "jpeg"] : [extension],
+				},
+			],
+			properties: ["createDirectory", "showOverwriteConfirmation"],
+		});
+		if (result.canceled || !result.filePath) return { canceled: true };
+		const bytes = Buffer.from(base64, "base64");
 		if (bytes.length > MAX_SCREENSHOT_BYTES)
 			throw new ScreenshotError("INVALID_REQUEST", "The exported image exceeds 64 MB.");
 		await fs.writeFile(result.filePath, bytes);

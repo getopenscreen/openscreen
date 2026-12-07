@@ -29,6 +29,7 @@
 		"pasteEmpty": "剪貼簿中沒有圖片",
 		"savedSelection": "已儲存選取範圍",
 		"format": "Image format",
+		"quality": "品質 (%)",
 		"save": "Save image",
 		"working": "Working…",
 		"tools": "Image editing tools",

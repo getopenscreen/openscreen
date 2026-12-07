@@ -29,6 +29,7 @@
 		"pasteEmpty": "El portapapeles no contiene ninguna imagen",
 		"savedSelection": "Zona seleccionada guardada",
 		"format": "Image format",
+		"quality": "Calidad (%)",
 		"save": "Save image",
 		"working": "Working…",
 		"tools": "Image editing tools",

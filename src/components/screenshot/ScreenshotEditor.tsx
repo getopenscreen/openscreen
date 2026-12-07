@@ -16,6 +16,8 @@ import type {
 	ScreenshotOcrBlock,
 	ScreenshotOcrResult,
 } from "@/native/contracts";
+import { encodeGifBytes, encodeTiffBytes } from "./editor/io/anim";
+import { base64OfBytes, encodeBmpBytes } from "./editor/io/bmp";
 import { encodeImage } from "./editor/io/codecs";
 import type { CropRect } from "./editor/model/types";
 import { EditorStage, type EditorStageHandle } from "./editor/render/EditorStage";
@@ -28,7 +30,10 @@ import styles from "./ScreenshotEditor.module.css";
 export interface ScreenshotEditorProps {
 	image: ScreenshotImage;
 	onBack: () => void;
-	onSave: (dataUrl: string, format: ScreenshotFormat) => Promise<boolean>;
+	/** Writes a PNG or JPEG the main process encodes; quality tunes the JPEG. */
+	onSave: (dataUrl: string, format: ScreenshotFormat, quality?: number) => Promise<boolean>;
+	/** Writes bytes the renderer encoded, for the formats the main process cannot. */
+	onSaveBytes?: (base64: string, format: ScreenshotFormat) => Promise<boolean>;
 	onCopy: (dataUrl: string) => Promise<void>;
 	onRecognize: (dataUrl: string) => Promise<ScreenshotOcrResult>;
 }
@@ -61,6 +66,7 @@ export default function ScreenshotEditor({
 	image,
 	onBack,
 	onSave,
+	onSaveBytes,
 	onCopy,
 	onRecognize,
 }: ScreenshotEditorProps) {
@@ -68,6 +74,7 @@ export default function ScreenshotEditor({
 	const [session, setSession] = useState<EditorSession | null>(null);
 	const [loadError, setLoadError] = useState("");
 	const [format, setFormat] = useState<ScreenshotFormat>("png");
+	const [quality, setQuality] = useState(92);
 	const [ocrBlocks, setOcrBlocks] = useState<ScreenshotOcrBlock[]>([]);
 	const [ocrVisible, setOcrVisible] = useState(false);
 	const [ocrLoading, setOcrLoading] = useState(false);
@@ -161,7 +168,7 @@ export default function ScreenshotEditor({
 	}, [session]);
 
 	const exportDataUrl = useCallback(
-		(target: ScreenshotFormat) => {
+		(target: "png" | "jpeg") => {
 			const canvas = stageRef.current?.exportCanvas();
 			if (!canvas) throw new Error(t("editor.exportError"));
 			return encodeImage(canvas, target);
@@ -175,7 +182,28 @@ export default function ScreenshotEditor({
 		session.setBusy(true);
 		session.setError("");
 		try {
-			if (await onSave(exportDataUrl(format), format)) {
+			if (format !== "png" && format !== "jpeg") {
+				// WEBP and BMP are encoded here; the main process only writes bytes.
+				const canvas = stageRef.current?.exportCanvas();
+				if (!canvas) throw new Error(t("editor.exportError"));
+				const base64 =
+					format === "webp"
+						? (canvas.toDataURL("image/webp", quality / 100).split(",")[1] ?? "")
+						: format === "gif"
+							? base64OfBytes(encodeGifBytes(canvas, 100))
+							: format === "tiff"
+								? base64OfBytes(encodeTiffBytes(canvas))
+								: base64OfBytes(encodeBmpBytes(canvas));
+				if (!base64) throw new Error(t("editor.exportError"));
+				const written = await onSaveBytes?.(base64, format);
+				if (written) {
+					session.markSaved();
+					session.setMessage(t("editor.saved"));
+					return true;
+				}
+				return false;
+			}
+			if (await onSave(exportDataUrl(format), format, quality)) {
 				session.markSaved();
 				session.setMessage(t("editor.saved"));
 				return true;
@@ -188,7 +216,7 @@ export default function ScreenshotEditor({
 			busyRef.current = false;
 			session.setBusy(false);
 		}
-	}, [exportDataUrl, format, onSave, session, t]);
+	}, [exportDataUrl, format, onSave, onSaveBytes, quality, session, t]);
 
 	const copy = useCallback(async () => {
 		if (!session || busyRef.current) return;
@@ -445,6 +473,19 @@ export default function ScreenshotEditor({
 			>
 				<Copy size={17} /> {t("editor.copy")}
 			</button>
+			{(format === "jpeg" || format === "webp") && (
+				<input
+					type="number"
+					data-testid="screenshot-quality"
+					className={styles.format}
+					aria-label={t("editor.quality")}
+					min={10}
+					max={100}
+					value={quality}
+					disabled={busy}
+					onChange={(event) => setQuality(Number(event.target.value))}
+				/>
+			)}
 			<select
 				data-testid="screenshot-format"
 				className={styles.format}
@@ -455,6 +496,10 @@ export default function ScreenshotEditor({
 			>
 				<option value="png">PNG</option>
 				<option value="jpeg">JPEG</option>
+				<option value="webp">WEBP</option>
+				<option value="bmp">BMP</option>
+				<option value="gif">GIF</option>
+				<option value="tiff">TIFF</option>
 			</select>
 		</>
 	);

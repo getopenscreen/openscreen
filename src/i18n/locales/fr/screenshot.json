@@ -29,6 +29,7 @@
 		"pasteEmpty": "Le presse-papiers ne contient pas d'image",
 		"savedSelection": "Zone sélectionnée enregistrée",
 		"format": "Image format",
+		"quality": "Qualité (%)",
 		"save": "Save image",
 		"working": "Working…",
 		"tools": "Image editing tools",

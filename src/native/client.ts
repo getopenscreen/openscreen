@@ -473,11 +473,22 @@ export const nativeBridgeClient = {
 				domain: "screenshot",
 				action: "openImage",
 			}),
-		saveImage: (dataUrl: string, format: ScreenshotFormat) =>
+		saveImage: (dataUrl: string, format: ScreenshotFormat, quality?: number) =>
 			requireNativeBridgeData<ScreenshotSaveResult>({
 				domain: "screenshot",
 				action: "saveImage",
-				payload: { dataUrl, format },
+				payload: { dataUrl, format, quality },
+			}),
+		pickImages: () =>
+			requireNativeBridgeData<ScreenshotImage[] | null>({
+				domain: "screenshot",
+				action: "pickImages",
+			}),
+		saveImageBytes: (base64: string, format: ScreenshotFormat) =>
+			requireNativeBridgeData<ScreenshotSaveResult>({
+				domain: "screenshot",
+				action: "saveImageBytes",
+				payload: { base64, format },
 			}),
 		copyImage: (dataUrl: string) =>
 			requireNativeBridgeData<void>({

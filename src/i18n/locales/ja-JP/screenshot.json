@@ -29,6 +29,7 @@
 		"pasteEmpty": "クリップボードに画像がありません",
 		"savedSelection": "選択範囲を保存しました",
 		"format": "Image format",
+		"quality": "品質 (%)",
 		"save": "Save image",
 		"working": "Working…",
 		"tools": "Image editing tools",

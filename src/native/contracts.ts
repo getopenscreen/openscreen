@@ -1099,7 +1099,19 @@ export type NativeBridgeRequest =
 	| {
 			domain: "screenshot";
 			action: "saveImage";
-			payload: { dataUrl: string; format: ScreenshotFormat };
+			payload: { dataUrl: string; format: ScreenshotFormat; quality?: number };
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "pickImages";
+			payload?: undefined;
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
+			action: "saveImageBytes";
+			payload: { base64: string; format: ScreenshotFormat };
 			requestId?: string;
 	  }
 	| {
@@ -1199,7 +1211,7 @@ export interface ScreenshotImage {
 	name: string;
 }
 
-export type ScreenshotFormat = "png" | "jpeg";
+export type ScreenshotFormat = "png" | "jpeg" | "webp" | "bmp" | "gif" | "tiff";
 
 /** How the image editor's mouse wheel behaves over the image. */
 export type EditorWheelMode = "zoom" | "scroll";

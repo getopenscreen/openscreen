@@ -29,6 +29,7 @@
 		"pasteEmpty": "剪贴板中没有图片",
 		"savedSelection": "已保存选区",
 		"format": "Image format",
+		"quality": "质量 (%)",
 		"save": "Save image",
 		"working": "Working…",
 		"tools": "Image editing tools",

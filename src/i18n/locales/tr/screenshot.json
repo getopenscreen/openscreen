@@ -29,6 +29,7 @@
 		"pasteEmpty": "Pano bir görüntü içermiyor",
 		"savedSelection": "Seçili alan kaydedildi",
 		"format": "Image format",
+		"quality": "Kalite (%)",
 		"save": "Save image",
 		"working": "Working…",
 		"tools": "Image editing tools",

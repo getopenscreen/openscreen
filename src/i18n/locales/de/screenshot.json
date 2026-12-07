@@ -29,6 +29,7 @@
 		"pasteEmpty": "Die Zwischenablage enthält kein Bild",
 		"savedSelection": "Auswahl gespeichert",
 		"format": "Image format",
+		"quality": "Qualität (%)",
 		"save": "Save image",
 		"working": "Working…",
 		"tools": "Image editing tools",

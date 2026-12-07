@@ -29,6 +29,7 @@
 		"pasteEmpty": "В буфере обмена нет изображения",
 		"savedSelection": "Выделенная область сохранена",
 		"format": "Image format",
+		"quality": "Качество (%)",
 		"save": "Save image",
 		"working": "Working…",
 		"tools": "Image editing tools",

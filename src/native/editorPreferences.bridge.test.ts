@@ -51,9 +51,9 @@ describe("editor preferences bridge actions", () => {
 	});
 
 	it("sets the wheel mode by patch and answers with the stored preferences", async () => {
-		await expect(nativeBridgeClient.editorPreferences.set({ wheelMode: "scroll" })).resolves.toEqual(
-			{ wheelMode: "zoom" },
-		);
+		await expect(
+			nativeBridgeClient.editorPreferences.set({ wheelMode: "scroll" }),
+		).resolves.toEqual({ wheelMode: "zoom" });
 		expect(invokes[0]).toMatchObject({
 			domain: "editorPreferences",
 			action: "set",

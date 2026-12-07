@@ -29,6 +29,7 @@
 		"pasteEmpty": "The clipboard holds no image",
 		"savedSelection": "Selected area saved",
 		"format": "Image format",
+		"quality": "Quality (%)",
 		"save": "Save image",
 		"working": "Working…",
 		"tools": "Image editing tools",

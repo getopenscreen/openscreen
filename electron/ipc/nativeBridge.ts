@@ -999,6 +999,21 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 									request.payload?.dataUrl,
 									request.payload?.format,
 									event.sender,
+									request.payload?.quality,
+								),
+							);
+						case "pickImages":
+							return createSuccessResponse(
+								requestId,
+								await screenshotService.pickImages(event.sender),
+							);
+						case "saveImageBytes":
+							return createSuccessResponse(
+								requestId,
+								await screenshotService.saveImageBytes(
+									request.payload?.base64,
+									request.payload?.format,
+									event.sender,
 								),
 							);
 						case "copyImage":

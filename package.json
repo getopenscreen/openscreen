@@ -139,6 +139,7 @@
 		"mediabunny": "^1.40.1",
 		"motion": "^12.38.0",
 		"mp4box": "^2.3.0",
+		"omggif": "^1.0.10",
 		"onnxruntime-node": "^1.22.0",
 		"pngjs": "^7.0.0",
 		"react": "^18.3.1",

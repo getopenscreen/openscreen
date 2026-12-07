@@ -16,6 +16,7 @@ import {
 	type WebContents,
 } from "electron";
 import type { ScreenshotImage, ScreenshotSaveResult } from "../../../src/native/contracts";
+import type { AppSettingsStore } from "../../app-settings";
 import {
 	decodeScreenshotBuffer,
 	decodeScreenshotDataUrl,
@@ -294,6 +295,7 @@ export class ScreenshotService {
 			/** Hides the tray icon for the capture; returns the restore call. */
 			suppressTray?: () => () => void;
 		},
+		private readonly settings?: AppSettingsStore,
 	) {}
 
 	openWindow() {
@@ -696,7 +698,7 @@ export class ScreenshotService {
 		const parent = requireDialogParent(sender);
 		const extension = format === "jpeg" ? "jpg" : "png";
 		const result = await dialog.showSaveDialog(parent, {
-			defaultPath: `Screenshot-${new Date().toISOString().replace(/[:.]/g, "-")}.${extension}`,
+			defaultPath: this.savePath(extension),
 			filters: [
 				{ name: format.toUpperCase(), extensions: format === "jpeg" ? ["jpg", "jpeg"] : ["png"] },
 			],
@@ -777,7 +779,7 @@ export class ScreenshotService {
 		const parent = requireDialogParent(sender);
 		const extension = extensions[format as keyof typeof extensions];
 		const result = await dialog.showSaveDialog(parent, {
-			defaultPath: `Screenshot-${new Date().toISOString().replace(/[:.]/g, "-")}.${extension}`,
+			defaultPath: this.savePath(extension),
 			filters: [
 				{
 					name: String(format).toUpperCase(),
@@ -813,6 +815,23 @@ export class ScreenshotService {
 		print.webContents.print({ silent: false, printBackground: true }, () => {
 			print.destroy();
 		});
+	}
+
+	/** Where a save dialog opens: the workspace's default folder when it has one. */
+	private savePath(extension: string): string {
+		const folder = this.settings?.getEditorPreferences().defaultDir;
+		const base = `Screenshot-${new Date().toISOString().replace(/[:.]/g, "-")}.${extension}`;
+		return folder ? path.join(folder, base) : base;
+	}
+
+	/** Asks for a folder, for the workspace's default directory. */
+	async pickDirectory(sender: WebContents): Promise<string | null> {
+		const parent = requireDialogParent(sender);
+		const result = await dialog.showOpenDialog(parent, {
+			properties: ["openDirectory", "createDirectory"],
+		});
+		if (result.canceled || !result.filePaths[0]) return null;
+		return result.filePaths[0];
 	}
 
 	copyImage(dataUrl: unknown) {

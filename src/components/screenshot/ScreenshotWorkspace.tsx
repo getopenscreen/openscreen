@@ -1,4 +1,12 @@
-import { AppWindow, Camera, FolderOpen, Monitor, RefreshCw, ScanLine } from "lucide-react";
+import {
+	AppWindow,
+	Camera,
+	FolderOpen,
+	Monitor,
+	RefreshCw,
+	ScanLine,
+	Settings2,
+} from "lucide-react";
 import { PDFDocument } from "pdf-lib";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
@@ -44,6 +52,12 @@ export default function ScreenshotWorkspace() {
 		picks: Set<number>;
 		busy: boolean;
 	}>({ open: false, picks: new Set(), busy: false });
+	const [settings, setSettings] = useState<{
+		open: boolean;
+		enabled: boolean;
+		name: string;
+		dir: string | null;
+	} | null>(null);
 	const exporters = useRef(new Map<number, () => string>());
 	const registerExport = useCallback(
 		(index: number) => (exporter: (() => string) | null) => {
@@ -131,6 +145,34 @@ export default function ScreenshotWorkspace() {
 	// The tab keys live at the workspace level, above every editor: Alt walks the
 	// tabs, Tab and Q cycle them when no field has the caret, and Alt+A returns
 	// to the tab before the one in hand.
+	/** Opens the settings dialog with what the store now holds. */
+	const openSettings = useCallback(() => {
+		nativeBridgeClient.editorPreferences
+			.get()
+			.then((preferences) => {
+				setSettings({
+					open: true,
+					enabled: preferences.workspaceEnabled,
+					name: preferences.workspaceName,
+					dir: preferences.defaultDir,
+				});
+			})
+			.catch(() => {
+				setSettings({ open: true, enabled: false, name: "Workspace", dir: null });
+			});
+	}, []);
+
+	const applySettings = useCallback(() => {
+		if (!settings) return;
+		void nativeBridgeClient.editorPreferences
+			.set({
+				workspaceEnabled: settings.enabled,
+				workspaceName: settings.name || "Workspace",
+				defaultDir: settings.dir,
+			})
+			.then(() => setSettings(null));
+	}, [settings]);
+
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (tabs.length < 2) return;
@@ -260,6 +302,15 @@ export default function ScreenshotWorkspace() {
 						))}
 						<button
 							type="button"
+							aria-label={t("settingsTitle")}
+							data-testid="editor-settings"
+							className="shrink-0 rounded-md border border-white/15 p-1 text-zinc-300 hover:bg-white/5"
+							onClick={openSettings}
+						>
+							<Settings2 size={15} />
+						</button>
+						<button
+							type="button"
 							data-testid="editor-save-all"
 							className="ml-auto shrink-0 rounded-md border border-white/15 px-2 py-1 text-xs text-zinc-300 hover:bg-white/5"
 							onClick={() => setSaveAllSignal((signal) => signal + 1)}
@@ -303,6 +354,73 @@ export default function ScreenshotWorkspace() {
 						onRecognize={(dataUrl) => nativeBridgeClient.screenshot.recognizeText(dataUrl)}
 					/>
 				))}
+				{settings?.open && (
+					<div
+						role="dialog"
+						aria-modal="true"
+						aria-label={t("settingsTitle")}
+						className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+					>
+						<div className="flex min-w-72 flex-col gap-3 rounded-lg border border-white/10 bg-[#141619] p-4 text-zinc-100">
+							<p className="text-sm font-semibold">{t("settingsTitle")}</p>
+							<label className="flex items-center gap-2 text-sm">
+								<input
+									type="checkbox"
+									data-testid="editor-settings-enabled"
+									checked={settings.enabled}
+									onChange={(event) => setSettings({ ...settings, enabled: event.target.checked })}
+								/>
+								{t("workspaceEnabled")}
+							</label>
+							<label className="flex items-center justify-between gap-4 text-sm">
+								{t("workspaceName")}
+								<input
+									data-testid="editor-settings-name"
+									className="h-7 w-40 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+									value={settings.name}
+									onChange={(event) => setSettings({ ...settings, name: event.target.value })}
+								/>
+							</label>
+							<label className="flex items-center justify-between gap-4 text-sm">
+								{t("defaultDir")}
+								<span className="flex items-center gap-2">
+									<span className="max-w-44 truncate text-xs text-zinc-400">
+										{settings.dir ?? t("dirSystem")}
+									</span>
+									<button
+										type="button"
+										data-testid="editor-settings-dir"
+										className="rounded border border-white/15 px-2 py-1 text-xs"
+										onClick={() => {
+											void nativeBridgeClient.screenshot.pickDirectory().then((dir) => {
+												if (dir) setSettings((state) => (state ? { ...state, dir } : state));
+											});
+										}}
+									>
+										{t("dirChoose")}
+									</button>
+								</span>
+							</label>
+							<div className="flex justify-end gap-2">
+								<button
+									type="button"
+									className="rounded border border-white/15 px-3 py-1 text-sm"
+									onClick={() => setSettings(null)}
+								>
+									{t("dialogCancel")}
+								</button>
+								<button
+									type="button"
+									data-testid="editor-settings-apply"
+									className="rounded bg-emerald-500 px-3 py-1 text-sm font-medium text-zinc-950"
+									onClick={applySettings}
+								>
+									{t("dialogApplySettings")}
+								</button>
+							</div>
+						</div>
+					</div>
+				)}
 				{combine.open && (
 					<div
 						role="dialog"

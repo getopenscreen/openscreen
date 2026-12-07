@@ -69,6 +69,9 @@ export const DEFAULT_STAR_PROMPT: StarPromptPreferences = {
 
 export const DEFAULT_EDITOR_PREFERENCES: EditorPreferences = {
 	wheelMode: "zoom",
+	workspaceEnabled: false,
+	workspaceName: "Workspace",
+	defaultDir: null,
 };
 
 export interface AppSettingsSnapshot {
@@ -179,6 +182,18 @@ function parseEditor(raw: RawSettings): EditorPreferences {
 			candidate.wheelMode === "scroll" || candidate.wheelMode === "zoom"
 				? candidate.wheelMode
 				: DEFAULT_EDITOR_PREFERENCES.wheelMode,
+		workspaceEnabled:
+			typeof candidate.workspaceEnabled === "boolean"
+				? candidate.workspaceEnabled
+				: DEFAULT_EDITOR_PREFERENCES.workspaceEnabled,
+		workspaceName:
+			typeof candidate.workspaceName === "string"
+				? candidate.workspaceName
+				: DEFAULT_EDITOR_PREFERENCES.workspaceName,
+		defaultDir:
+			typeof candidate.defaultDir === "string"
+				? candidate.defaultDir
+				: DEFAULT_EDITOR_PREFERENCES.defaultDir,
 	};
 }
 
@@ -187,6 +202,24 @@ function validateEditorPatch(patch: Partial<EditorPreferences>): void {
 		if (key === "wheelMode") {
 			if (value !== undefined && value !== "zoom" && value !== "scroll") {
 				throw new TypeError('wheelMode must be "zoom" or "scroll"');
+			}
+			continue;
+		}
+		if (key === "workspaceEnabled") {
+			if (value !== undefined && typeof value !== "boolean") {
+				throw new TypeError("workspaceEnabled must be a boolean");
+			}
+			continue;
+		}
+		if (key === "workspaceName") {
+			if (value !== undefined && typeof value !== "string") {
+				throw new TypeError("workspaceName must be a string");
+			}
+			continue;
+		}
+		if (key === "defaultDir") {
+			if (value !== undefined && value !== null && typeof value !== "string") {
+				throw new TypeError("defaultDir must be a string or null");
 			}
 			continue;
 		}

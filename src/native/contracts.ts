@@ -1134,6 +1134,12 @@ export type NativeBridgeRequest =
 	  }
 	| {
 			domain: "screenshot";
+			action: "pickDirectory";
+			payload?: undefined;
+			requestId?: string;
+	  }
+	| {
+			domain: "screenshot";
 			action: "recognizeText";
 			payload: { dataUrl: string };
 			requestId?: string;
@@ -1226,6 +1232,12 @@ export type EditorWheelMode = "zoom" | "scroll";
 export interface EditorPreferences {
 	/** "zoom" zooms with the wheel and pans with Ctrl held; "scroll" is the other way round. */
 	wheelMode: EditorWheelMode;
+	/** Whether the workspace bar shows at all. */
+	workspaceEnabled: boolean;
+	/** The workspace's name, shown on its bar. */
+	workspaceName: string;
+	/** Where saving starts, or null for the system default. */
+	defaultDir: string | null;
 }
 
 /** Coordinates relative to the full captured display, in the range 0..1. */

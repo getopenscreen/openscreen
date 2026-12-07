@@ -257,12 +257,16 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 		getAssetBasePath: context.resolveAssetBasePath,
 		getCursorCapabilities: () => cursorService.getCapabilities(),
 	});
-	const screenshotService = new ScreenshotService({
-		openWindow: createScreenshotWindow,
-		openRegionWindow: createScreenshotRegionWindow,
-		activateRegionWindow: activateScreenshotRegionWindow,
-		suppressTray: context.suppressTrayIcon,
-	});
+	const appSettings = new AppSettingsStore(app.getPath("userData"));
+	const screenshotService = new ScreenshotService(
+		{
+			openWindow: createScreenshotWindow,
+			openRegionWindow: createScreenshotRegionWindow,
+			activateRegionWindow: activateScreenshotRegionWindow,
+			suppressTray: context.suppressTrayIcon,
+		},
+		appSettings,
+	);
 	const editorPreferencesService = new EditorPreferencesService(
 		new AppSettingsStore(app.getPath("userData")),
 	);
@@ -1023,6 +1027,11 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 							);
 						case "pasteImage":
 							return createSuccessResponse(requestId, screenshotService.pasteImage());
+						case "pickDirectory":
+							return createSuccessResponse(
+								requestId,
+								await screenshotService.pickDirectory(event.sender),
+							);
 						case "printImage":
 							return createSuccessResponse(
 								requestId,

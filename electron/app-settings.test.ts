@@ -172,20 +172,56 @@ describe("app settings store", () => {
 		const file = path.join(dir, "recording-settings.json");
 		const store = new AppSettingsStore(dir);
 
-		expect(store.getEditorPreferences()).toEqual({ wheelMode: "zoom" });
+		expect(store.getEditorPreferences()).toEqual({
+			wheelMode: "zoom",
+			workspaceEnabled: false,
+			workspaceName: "Workspace",
+			defaultDir: null,
+		});
 
-		expect(store.setEditorPreferences({ wheelMode: "scroll" })).toEqual({ wheelMode: "scroll" });
-		expect(JSON.parse(readFileSync(file, "utf8")).editor).toEqual({ wheelMode: "scroll" });
-		expect(new AppSettingsStore(dir).getEditorPreferences()).toEqual({ wheelMode: "scroll" });
+		expect(store.setEditorPreferences({ wheelMode: "scroll" })).toEqual({
+			wheelMode: "scroll",
+			workspaceEnabled: false,
+			workspaceName: "Workspace",
+			defaultDir: null,
+		});
+		// The store persists the whole parsed preference, defaults included.
+		expect(JSON.parse(readFileSync(file, "utf8")).editor).toEqual({
+			wheelMode: "scroll",
+			workspaceEnabled: false,
+			workspaceName: "Workspace",
+			defaultDir: null,
+		});
+		expect(new AppSettingsStore(dir).getEditorPreferences()).toEqual({
+			wheelMode: "scroll",
+			workspaceEnabled: false,
+			workspaceName: "Workspace",
+			defaultDir: null,
+		});
 
 		// Unknown keys are rejected; undefined leaves the value; a broken file reads as default.
 		const bogus = { pace: "fast" } as unknown as Partial<EditorPreferences>;
 		expect(() => store.setEditorPreferences(bogus)).toThrow(TypeError);
 		store.setEditorPreferences({ wheelMode: undefined });
-		expect(store.getEditorPreferences()).toEqual({ wheelMode: "scroll" });
+		expect(store.getEditorPreferences()).toEqual({
+			wheelMode: "scroll",
+			workspaceEnabled: false,
+			workspaceName: "Workspace",
+			defaultDir: null,
+		});
 		writeFileSync(file, "{broken");
-		expect(store.getEditorPreferences()).toEqual({ wheelMode: "zoom" });
+		expect(store.getEditorPreferences()).toEqual({
+			wheelMode: "zoom",
+			workspaceEnabled: false,
+			workspaceName: "Workspace",
+			defaultDir: null,
+		});
 		writeFileSync(file, JSON.stringify({ editor: { wheelMode: "diagonal" } }));
-		expect(store.getEditorPreferences()).toEqual({ wheelMode: "zoom" });
+		expect(store.getEditorPreferences()).toEqual({
+			wheelMode: "zoom",
+			workspaceEnabled: false,
+			workspaceName: "Workspace",
+			defaultDir: null,
+		});
 	});
 });

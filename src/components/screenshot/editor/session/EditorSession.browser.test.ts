@@ -223,6 +223,26 @@ describe("editor session with a real image", () => {
 		expect(pixelOf(session)(120, 60)).toEqual([255, 0, 0, 255]);
 	});
 
+	it("lays a caption where its anchor puts it, with its border", async () => {
+		const { session } = await open();
+
+		session.addCaption({
+			text: "Bottom line",
+			anchor: { horizontal: "center", vertical: "bottom" },
+			border: "#111315",
+			fontFamily: "Inter",
+			fontSize: 28,
+			align: "center",
+		});
+
+		const caption = session.document.objects[0];
+		expect(caption).toMatchObject({ kind: "text", border: "#111315", textAlign: "center" });
+		// The box sits at the bottom, clear of the edge by eight pixels.
+		expect(caption.y + caption.height).toBeLessThanOrEqual(240);
+		expect(caption.y).toBeGreaterThan(100);
+		expect(session.snapshot.selectedObjectId).toBe(caption.id);
+	});
+
 	it("closes a bitmap once no undo state shows it any more", async () => {
 		const { session, bitmap } = await open();
 		const close = vi.spyOn(bitmap, "close");

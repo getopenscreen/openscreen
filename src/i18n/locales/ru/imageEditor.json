@@ -25,7 +25,9 @@
 		"transparentTitle": "Прозрачный фон",
 		"baseColour": "Цвет фона",
 		"tolerance": "Допуск",
-		"antiAlias": "Сгладить край"
+		"antiAlias": "Сгладить край",
+		"captionTitle": "Подпись",
+		"border": "Рамка"
 	},
 	"effect": {
 		"sharpen": "Резкость",

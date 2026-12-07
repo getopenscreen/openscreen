@@ -25,6 +25,7 @@ export type EditorCommand =
 				| "resize"
 				| "blurSelection"
 				| "spotlight"
+				| "caption"
 				| "transparentBg";
 	  }
 	| { id: "zoom.preset"; zoom: number }
@@ -89,8 +90,10 @@ const SHORTCUTS: readonly Entry[] = [
 	[{ key: "a", ctrl: true }, "selectAll"],
 	// Ctrl+R opens Resize, FastStone's way.
 	[{ key: "r", ctrl: true }, "resize"],
-	// B softens the chosen pixels; O spots the light on them; Ctrl+T clears the background.
+	// B softens the chosen pixels; T opens the caption dialog; O spots the light
+	// on them; Ctrl+T clears the background.
 	[{ key: "b" }, "blurSelection"],
+	[{ key: "t" }, "caption"],
 	[{ key: "o" }, "spotlight"],
 	[{ key: "t", ctrl: true }, "transparentBg"],
 	[{ key: "0" }, "zoom.fit"],

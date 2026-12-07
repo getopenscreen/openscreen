@@ -101,6 +101,8 @@ export interface TextObject extends DrawBase {
 	backgroundColor: string;
 	/** The box behind the text, whatever outline it takes. */
 	shape?: TextShape;
+	/** Colour of the box's outline, or null for none. */
+	border?: string | null;
 	/** Box the text is laid out in. A zero side lets the text size itself. */
 	width: number;
 	height: number;
@@ -175,6 +177,7 @@ export interface ObjectPatch {
 	fontSize?: number;
 	fontFamily?: string;
 	shape?: TextShape;
+	border?: string | null;
 	fontWeight?: FontWeight;
 	fontStyle?: FontStyle;
 	textDecoration?: TextDecoration;

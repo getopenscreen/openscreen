@@ -25,7 +25,9 @@
 		"transparentTitle": "Transparenter Hintergrund",
 		"baseColour": "Hintergrundfarbe",
 		"tolerance": "Toleranz",
-		"antiAlias": "Kante glätten"
+		"antiAlias": "Kante glätten",
+		"captionTitle": "Beschriftung",
+		"border": "Rahmen"
 	},
 	"effect": {
 		"sharpen": "Scharfen",

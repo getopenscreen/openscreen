@@ -25,7 +25,9 @@
 		"transparentTitle": "背景を透過",
 		"baseColour": "背景色",
 		"tolerance": "許容範囲",
-		"antiAlias": "縁をスムーズに"
+		"antiAlias": "縁をスムーズに",
+		"captionTitle": "キャプション",
+		"border": "枠線"
 	},
 	"effect": {
 		"sharpen": "シャープ",

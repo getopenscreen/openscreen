@@ -25,7 +25,9 @@
 		"transparentTitle": "Şeffaf arka plan",
 		"baseColour": "Arka plan rengi",
 		"tolerance": "Tolerans",
-		"antiAlias": "Kenarı yumuşat"
+		"antiAlias": "Kenarı yumuşat",
+		"captionTitle": "Altyazı",
+		"border": "Kenarlık"
 	},
 	"effect": {
 		"sharpen": "Netleştir",

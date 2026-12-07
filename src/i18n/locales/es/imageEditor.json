@@ -25,7 +25,9 @@
 		"transparentTitle": "Fondo transparente",
 		"baseColour": "Color del fondo",
 		"tolerance": "Tolerancia",
-		"antiAlias": "Suavizar el borde"
+		"antiAlias": "Suavizar el borde",
+		"captionTitle": "Título",
+		"border": "Borde"
 	},
 	"effect": {
 		"sharpen": "Enfocar",

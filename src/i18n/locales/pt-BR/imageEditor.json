@@ -25,7 +25,9 @@
 		"transparentTitle": "Fundo transparente",
 		"baseColour": "Cor do fundo",
 		"tolerance": "Tolerância",
-		"antiAlias": "Suavizar a borda"
+		"antiAlias": "Suavizar a borda",
+		"captionTitle": "Legenda",
+		"border": "Borda"
 	},
 	"effect": {
 		"sharpen": "Nitidez",

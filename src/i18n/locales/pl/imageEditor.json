@@ -25,7 +25,9 @@
 		"transparentTitle": "Przezroczyste tło",
 		"baseColour": "Kolor tła",
 		"tolerance": "Tolerancja",
-		"antiAlias": "Wygładź krawędź"
+		"antiAlias": "Wygładź krawędź",
+		"captionTitle": "Podpis",
+		"border": "Obramowanie"
 	},
 	"effect": {
 		"sharpen": "Wyostrz",

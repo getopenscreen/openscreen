@@ -25,7 +25,9 @@
 		"transparentTitle": "Transparante achtergrond",
 		"baseColour": "Achtergrondkleur",
 		"tolerance": "Tolerantie",
-		"antiAlias": "Rand verzachten"
+		"antiAlias": "Rand verzachten",
+		"captionTitle": "Bijschrift",
+		"border": "Rand"
 	},
 	"effect": {
 		"sharpen": "Verscherpen",

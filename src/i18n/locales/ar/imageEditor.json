@@ -25,7 +25,9 @@
 		"transparentTitle": "خلفية شفافة",
 		"baseColour": "لون الخلفية",
 		"tolerance": "التفاوت",
-		"antiAlias": "تنعيم الحواف"
+		"antiAlias": "تنعيم الحواف",
+		"captionTitle": "تعليق",
+		"border": "إطار"
 	},
 	"effect": {
 		"sharpen": "زيادة الحدة",

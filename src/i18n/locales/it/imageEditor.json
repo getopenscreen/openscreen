@@ -25,7 +25,9 @@
 		"transparentTitle": "Sfondo trasparente",
 		"baseColour": "Colore dello sfondo",
 		"tolerance": "Tolleranza",
-		"antiAlias": "Anti-aliasing del bordo"
+		"antiAlias": "Anti-aliasing del bordo",
+		"captionTitle": "Didascalia",
+		"border": "Bordo"
 	},
 	"effect": {
 		"sharpen": "Nitidezza",

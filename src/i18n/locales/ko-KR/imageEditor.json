@@ -25,7 +25,9 @@
 		"transparentTitle": "투명 배경",
 		"baseColour": "배경색",
 		"tolerance": "허용 오차",
-		"antiAlias": "가장자리 계단 현상 제거"
+		"antiAlias": "가장자리 계단 현상 제거",
+		"captionTitle": "캡션",
+		"border": "테두리"
 	},
 	"effect": {
 		"sharpen": "선명하게",

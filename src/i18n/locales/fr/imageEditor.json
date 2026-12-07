@@ -25,7 +25,9 @@
 		"transparentTitle": "Fond transparent",
 		"baseColour": "Couleur du fond",
 		"tolerance": "Tolérance",
-		"antiAlias": "Adoucir le bord"
+		"antiAlias": "Adoucir le bord",
+		"captionTitle": "Légende",
+		"border": "Bordure"
 	},
 	"effect": {
 		"sharpen": "Netteté",

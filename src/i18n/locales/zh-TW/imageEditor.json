@@ -25,7 +25,9 @@
 		"transparentTitle": "透明背景",
 		"baseColour": "背景顏色",
 		"tolerance": "容許差",
-		"antiAlias": "邊緣抗鋸齒"
+		"antiAlias": "邊緣抗鋸齒",
+		"captionTitle": "說明文字",
+		"border": "框線"
 	},
 	"effect": {
 		"sharpen": "銳利化",

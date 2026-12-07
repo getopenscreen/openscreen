@@ -25,7 +25,9 @@
 		"transparentTitle": "Nền trong suốt",
 		"baseColour": "Màu nền",
 		"tolerance": "Ngưỡng",
-		"antiAlias": "Chống răng cưa ở rìa"
+		"antiAlias": "Chống răng cưa ở rìa",
+		"captionTitle": "Chú thích",
+		"border": "Viền"
 	},
 	"effect": {
 		"sharpen": "Làm nét",

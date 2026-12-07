@@ -108,6 +108,7 @@ export function EditorShell({
 			const { blurMode, blurStrength } = session.snapshot.settings;
 			session.softenSelection(blurMode, blurStrength);
 		},
+		caption: () => setColor("caption"),
 		spotlight: () => setColor("spotlight"),
 		transparentBg: () => setColor("transparent"),
 	});

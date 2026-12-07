@@ -387,6 +387,25 @@ export function ObjectShape({
 							cornerRadius={object.shape === "rounded" ? TEXT_BOX_RADIUS : 0}
 						/>
 					))}
+				{boxed && object.border && object.shape !== "oval" && (
+					<Rect
+						width={box.width}
+						height={box.height}
+						stroke={object.border}
+						strokeWidth={2}
+						cornerRadius={object.shape === "rounded" ? TEXT_BOX_RADIUS : 0}
+					/>
+				)}
+				{boxed && object.border && object.shape === "oval" && (
+					<KonvaEllipse
+						x={box.width / 2}
+						y={box.height / 2}
+						radiusX={box.width / 2}
+						radiusY={box.height / 2}
+						stroke={object.border}
+						strokeWidth={2}
+					/>
+				)}
 				{boxed && object.shape === "callout" && (
 					// The balloon's tail: a filled triangle hanging off the lower-left corner.
 					<Line

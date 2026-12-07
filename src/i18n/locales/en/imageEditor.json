@@ -25,7 +25,9 @@
 		"transparentTitle": "Transparent background",
 		"baseColour": "Background colour",
 		"tolerance": "Tolerance",
-		"antiAlias": "Anti-alias the edge"
+		"antiAlias": "Anti-alias the edge",
+		"captionTitle": "Caption",
+		"border": "Border"
 	},
 	"effect": {
 		"sharpen": "Sharpen",

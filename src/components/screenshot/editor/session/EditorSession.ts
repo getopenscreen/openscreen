@@ -50,7 +50,7 @@ import {
 	rasterizeSelection,
 } from "../pixel/selection";
 import { flipCanvas, reframeCanvas, rotateAnyCanvas, scaleCanvas } from "../pixel/transform";
-import { createImage } from "../tools/draft";
+import { createImage, createText } from "../tools/draft";
 import { defaultSettings, settingsOf, type ToolSettings } from "../tools/toolSettings";
 
 const MIN_ZOOM = 0.01;
@@ -656,6 +656,53 @@ export class EditorSession {
 			(pixels) => transparentBackground(pixels, base, tolerance, antiAlias),
 			"image",
 		);
+	}
+
+	/**
+	 * Lays a caption down by its dialog's answers: the words, an anchor for
+	 * where the box sits, its border, its face and its alignment.
+	 */
+	addCaption(options: {
+		text: string;
+		anchor: { horizontal: "left" | "center" | "right"; vertical: "top" | "center" | "bottom" };
+		border: string | null;
+		fontFamily: string;
+		fontSize: number;
+		align: "left" | "center" | "right";
+	}): void {
+		if (!options.text.trim()) return;
+		const { width, height } = this.document;
+		const captionSettings: ToolSettings = {
+			...this.snapshot.settings,
+			fontFamily: options.fontFamily,
+			fontSize: options.fontSize,
+			textAlign: options.align,
+			textBackground:
+				options.border !== null && this.snapshot.settings.textBackground === "transparent"
+					? "#ffffff"
+					: this.snapshot.settings.textBackground,
+		};
+		const placed = createText(
+			{ x: 0, y: 0 },
+			options.text,
+			captionSettings,
+			width,
+			crypto.randomUUID(),
+		);
+		const boxed = placed;
+		const x =
+			options.anchor.horizontal === "left"
+				? 8
+				: options.anchor.horizontal === "right"
+					? width - boxed.width - 8
+					: Math.round((width - boxed.width) / 2);
+		const y =
+			options.anchor.vertical === "top"
+				? 8
+				: options.anchor.vertical === "bottom"
+					? height - boxed.height - 8
+					: Math.round((height - boxed.height) / 2);
+		this.addObject({ ...boxed, x: Math.max(0, x), y: Math.max(0, y), border: options.border });
 	}
 
 	/** Lays one effect over the whole image, or only over the chosen pixels. */

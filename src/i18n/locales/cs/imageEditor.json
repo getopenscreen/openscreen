@@ -25,7 +25,9 @@
 		"transparentTitle": "Průhledné pozadí",
 		"baseColour": "Barva pozadí",
 		"tolerance": "Tolerance",
-		"antiAlias": "Vyhlazení okraje"
+		"antiAlias": "Vyhlazení okraje",
+		"captionTitle": "Titulek",
+		"border": "Rámeček"
 	},
 	"effect": {
 		"sharpen": "Doostřit",

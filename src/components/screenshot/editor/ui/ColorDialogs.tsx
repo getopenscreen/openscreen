@@ -1,10 +1,30 @@
 import { useEffect, useState } from "react";
 import { useScopedT } from "@/contexts/I18nContext";
+import { TEXT_FONT_FAMILIES } from "@/lib/textFonts";
 import { useEditor, useEditorSession } from "../session/sessionStore";
 
-export type ColorDialog = "adjust" | "count" | "posterize" | "spotlight" | "transparent" | null;
+export type ColorDialog =
+	| "adjust"
+	| "count"
+	| "posterize"
+	| "spotlight"
+	| "transparent"
+	| "caption"
+	| null;
 
 const field = "h-7 w-20 rounded-md border border-input bg-background px-2 text-sm text-foreground";
+
+const ANCHOR_GLYPHS: Record<string, string> = {
+	"top-left": "\u2196",
+	"top-center": "\u2191",
+	"top-right": "\u2197",
+	"middle-left": "\u2190",
+	"middle-center": "\u2022",
+	"middle-right": "\u2192",
+	"bottom-left": "\u2199",
+	"bottom-center": "\u2193",
+	"bottom-right": "\u2198",
+};
 
 /** The three dialogs the colour menu opens, each over the whole image or the chosen pixels. */
 export function ColorDialogs({
@@ -25,6 +45,17 @@ export function ColorDialogs({
 	const [base, setBase] = useState("#ffffff");
 	const [tolerance, setTolerance] = useState("40");
 	const [antiAlias, setAntiAlias] = useState(true);
+	const [caption, setCaption] = useState({
+		text: "",
+		anchor: { horizontal: "center", vertical: "bottom" } as {
+			horizontal: "left" | "center" | "right";
+			vertical: "top" | "center" | "bottom";
+		},
+		border: "#111315" as string | null,
+		fontFamily: TEXT_FONT_FAMILIES[0] as string,
+		fontSize: 28,
+		align: "center" as "left" | "center" | "right",
+	});
 
 	useEffect(() => {
 		if (open === "count") setCount(session.countColors(scope));
@@ -40,7 +71,9 @@ export function ColorDialogs({
 					? "color.reduceTitle"
 					: open === "spotlight"
 						? "color.spotlightTitle"
-						: "color.transparentTitle",
+						: open === "transparent"
+							? "color.transparentTitle"
+							: "color.captionTitle",
 	);
 
 	const apply = () => {
@@ -65,6 +98,15 @@ export function ColorDialogs({
 				value,
 				antiAlias,
 			);
+		} else if (open === "caption") {
+			session.addCaption({
+				text: caption.text,
+				anchor: caption.anchor,
+				border: caption.border,
+				fontFamily: caption.fontFamily,
+				fontSize: caption.fontSize,
+				align: caption.align,
+			});
 		}
 		onClose();
 	};
@@ -96,6 +138,117 @@ export function ColorDialogs({
 		>
 			<div className="flex min-w-72 flex-col gap-3 rounded-lg border border-white/10 bg-[#141619] p-4 text-zinc-100">
 				<p className="text-sm font-semibold">{title}</p>
+				{open === "caption" && (
+					<>
+						<textarea
+							data-testid="editor-caption-text"
+							className="h-16 w-full resize-none rounded-md border border-input bg-background p-2 text-sm text-foreground"
+							aria-label={t("optionBar.text")}
+							value={caption.text}
+							onChange={(event) => setCaption({ ...caption, text: event.target.value })}
+						/>
+						<label className="flex items-center gap-3 text-sm">
+							<span>{t("dialog.anchor")}</span>
+							<span className="flex gap-1" role="group" aria-label={t("dialog.anchor")}>
+								{(["top", "center", "bottom"] as const).map((vertical) =>
+									(["left", "center", "right"] as const).map((horizontal) => {
+										const key = vertical + "-" + horizontal;
+										const active =
+											caption.anchor.vertical === vertical &&
+											caption.anchor.horizontal === horizontal;
+										return (
+											<button
+												key={key}
+												type="button"
+												data-testid={"editor-caption-anchor-" + key}
+												aria-pressed={active}
+												className={
+													"h-7 w-8 rounded border text-xs " +
+													(active ? "border-emerald-400 bg-emerald-400/10" : "border-white/15")
+												}
+												onClick={() => setCaption({ ...caption, anchor: { horizontal, vertical } })}
+											>
+												{ANCHOR_GLYPHS[key]}
+											</button>
+										);
+									}),
+								)}
+							</span>
+						</label>
+						<label className="flex items-center justify-between gap-4 text-sm">
+							{t("color.border")}
+							<span className="flex items-center gap-2">
+								<input
+									type="checkbox"
+									data-testid="editor-caption-border"
+									checked={caption.border !== null}
+									onChange={(event) =>
+										setCaption({ ...caption, border: event.target.checked ? "#111315" : null })
+									}
+								/>
+								{caption.border !== null && (
+									<input
+										type="color"
+										data-testid="editor-caption-border-color"
+										className="h-7 w-7 cursor-pointer rounded-md border border-input bg-transparent p-0"
+										value={caption.border}
+										onChange={(event) => setCaption({ ...caption, border: event.target.value })}
+									/>
+								)}
+							</span>
+						</label>
+						<label className="flex items-center justify-between gap-4 text-sm">
+							{t("optionBar.font")}
+							<select
+								data-testid="editor-caption-font"
+								className={field}
+								value={caption.fontFamily}
+								onChange={(event) => setCaption({ ...caption, fontFamily: event.target.value })}
+							>
+								{TEXT_FONT_FAMILIES.map((family) => (
+									<option key={family} value={family}>
+										{family}
+									</option>
+								))}
+							</select>
+						</label>
+						<label className="flex items-center justify-between gap-4 text-sm">
+							{t("optionBar.fontSize")}
+							<input
+								type="number"
+								data-testid="editor-caption-font-size"
+								className={field}
+								min={8}
+								value={caption.fontSize}
+								onChange={(event) =>
+									setCaption({ ...caption, fontSize: Number(event.target.value) })
+								}
+							/>
+						</label>
+						<label className="flex items-center gap-3 text-sm">
+							<span>{t("optionBar.align")}</span>
+							<span className="flex gap-2" role="group" aria-label={t("optionBar.align")}>
+								{(["left", "center", "right"] as const).map((value) => (
+									<button
+										key={value}
+										type="button"
+										data-testid={"editor-caption-align-" + value}
+										aria-pressed={caption.align === value}
+										className={
+											"h-7 rounded border px-2 text-xs " +
+											(caption.align === value
+												? "border-emerald-400 bg-emerald-400/10"
+												: "border-white/15")
+										}
+										onClick={() => setCaption({ ...caption, align: value })}
+									>
+										{t("optionBar.align" + value[0].toUpperCase() + value.slice(1))}
+									</button>
+								))}
+							</span>
+						</label>
+					</>
+				)}
 				<label className="flex items-center gap-3 text-sm">
 					<span>{t("color.scope")}</span>
 					<span className="flex gap-2" role="group" aria-label={t("color.scope")}>

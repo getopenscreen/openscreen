@@ -479,16 +479,16 @@ describe("VirtualPreview loudness measurement across a Retry", () => {
 			{ id: "a1", src: "file:///tmp/a1.mp4", filePath: "/tmp/a1.mp4", label: "a1" },
 		];
 		const { bumpRetryToken } = mount([clip("clip_1", "a1", 0)], sources);
-		await act(async () => {});
+		await act(async () => undefined);
 		expect(getLoudnessGain).toHaveBeenCalledTimes(1);
 
 		// A re-render with the same token must not ask again.
 		bumpRetryToken(0);
-		await act(async () => {});
+		await act(async () => undefined);
 		expect(getLoudnessGain).toHaveBeenCalledTimes(1);
 
 		bumpRetryToken(1);
-		await act(async () => {});
+		await act(async () => undefined);
 		expect(getLoudnessGain).toHaveBeenCalledTimes(2);
 		expect(getLoudnessGain).toHaveBeenLastCalledWith("/tmp/a1.mp4");
 	});

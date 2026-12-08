@@ -62,7 +62,7 @@ describe("useSegmentationSupport", () => {
 	});
 
 	it("hides the control until the probe answers", () => {
-		mocks.probeSegmentationSupport.mockReturnValue(new Promise(() => {}));
+		mocks.probeSegmentationSupport.mockReturnValue(new Promise(() => undefined));
 		const { result } = renderHook(() => useCanSegmentCamera());
 		// Fails closed: no flash of a control that is about to disappear.
 		expect(result.current).toBe(false);

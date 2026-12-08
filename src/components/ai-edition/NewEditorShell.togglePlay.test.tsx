@@ -161,9 +161,15 @@ describe("NewEditorShell togglePlay cross-asset replay", () => {
 		};
 		Element.prototype.scrollTo = () => undefined;
 		(globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver = class {
-			observe() {}
-			unobserve() {}
-			disconnect() {}
+			observe() {
+				/* noop */
+			}
+			unobserve() {
+				/* noop */
+			}
+			disconnect() {
+				/* noop */
+			}
 		};
 	});
 

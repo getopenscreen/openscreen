@@ -148,18 +148,18 @@ describe("NewEditorShell togglePlay cross-asset replay", () => {
 		mocks.previewPause.mockClear();
 		mocks.latestSeekTarget = null;
 		(window as unknown as { electronAPI?: unknown }).electronAPI = {
-			onAiEditionChatEvent: () => () => {},
-			setTitleBarOverlay: () => {},
-			setHasUnsavedChanges: () => {},
-			onRequestCloseConfirm: () => () => {},
-			onRequestSaveBeforeClose: () => () => {},
-			sendCloseConfirmResponse: () => {},
+			onAiEditionChatEvent: () => () => undefined,
+			setTitleBarOverlay: () => undefined,
+			setHasUnsavedChanges: () => undefined,
+			onRequestCloseConfirm: () => () => undefined,
+			onRequestSaveBeforeClose: () => () => undefined,
+			sendCloseConfirmResponse: () => undefined,
 			findRecordingCamera: () => Promise.resolve(null),
 			preparePreviewAudioTrack: () => Promise.resolve({ success: false, path: null }),
 			readBinaryFile: () => Promise.resolve(new Uint8Array(0)),
 			isAppPackaged: () => false,
 		};
-		Element.prototype.scrollTo = () => {};
+		Element.prototype.scrollTo = () => undefined;
 		(globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver = class {
 			observe() {}
 			unobserve() {}

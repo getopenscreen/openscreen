@@ -118,9 +118,13 @@
     // ERR_MODULE_NOT_FOUND (the installer of 2.5.0-rc.1 shipped without them). The closure
     // is listed explicitly: tesseract.js requires its worker deps by real paths, which do
     // not see into the asar once the worker itself is unpacked.
-    // Same for koffi: kept external for its native binding, and its .node binaries cannot
-    // load from inside the archive (the snipping-tool OCR bridge died in rc.3 without it).
+    // Same for koffi: kept external for its native binding. Its prebuilts live in the
+    // @koromix/koffi-<platform>-<arch> companion packages (optionalDeps — only the
+    // matching platform installs per machine), and rc.4-rc.7 shipped the koffi source
+    // without them, so the snipping-tool OCR bridge died with "Cannot find the native
+    // Koffi module".
     "node_modules/koffi/**",
+    "node_modules/@koromix/**",
     "node_modules/tesseract.js/**",
     "node_modules/tesseract.js-core/**",
     "node_modules/@tesseract.js-data/eng/**",
@@ -146,6 +150,7 @@
   // requires at runtime must therefore exist as real files beside it, not in the archive.
   "asarUnpack": [
     "node_modules/koffi/**",
+    "node_modules/@koromix/**",
     "node_modules/tesseract.js/**",
     "node_modules/tesseract.js-core/**",
     "node_modules/bmp-js/**",

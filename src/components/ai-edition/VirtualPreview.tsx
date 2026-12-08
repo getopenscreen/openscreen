@@ -1868,6 +1868,11 @@ export function VirtualPreview({
 								if (pendingSeekRef.current) {
 									const { sourceTimeSec, play } = pendingSeekRef.current;
 									pendingSeekRef.current = null;
+									// The load ended any seek the element had running, without a
+									// `seeked`, so a scrub queued behind that seek is older than this
+									// resume (later seeks re-aim the resume instead). Drop it, or the
+									// `seeked` this write brings would carry the playhead back to it.
+									pendingScrubTargetRef.current = null;
 									e.currentTarget.currentTime = sourceTimeSec;
 									if (play) {
 										// See the other video.play() catch above: a rejection means

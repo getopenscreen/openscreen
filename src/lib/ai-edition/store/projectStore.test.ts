@@ -814,7 +814,50 @@ describe("useProjectStore", () => {
 			expect(state.dirty).toBe(true);
 		});
 
-		it("leaves the next project clean when an abandoned write from the last one lands", async () => {
+		it("marks a clean project unsaved the moment its write is abandoned, answer or not", async () => {
+			useProjectStore.setState({ projectId: "proj_test", document: sampleDoc, dirty: false });
+			bridgeMocks.save
+				.mockReturnValueOnce(
+					new Promise(() => {
+						// The abandoned write's bridge call never answers.
+					}),
+				)
+				.mockResolvedValueOnce({ success: true, document: sampleDoc });
+			const abandon = new AbortController();
+			void useProjectStore
+				.getState()
+				.saveDocument(sampleDoc, { history: true, signal: abandon.signal });
+
+			abandon.abort();
+
+			// What the close and project-switch prompts read: disk may hold that write by now.
+			expect(useProjectStore.getState().dirty).toBe(true);
+			// A later write that lands puts disk and store back in step.
+			await expect(
+				useProjectStore.getState().saveDocument(sampleDoc, { history: true }),
+			).resolves.toBe(true);
+			expect(useProjectStore.getState().dirty).toBe(false);
+		});
+
+		it("abandons at once a write whose caller gave up before calling", async () => {
+			useProjectStore.setState({ projectId: "proj_test", document: sampleDoc, dirty: false });
+			bridgeMocks.save.mockReturnValueOnce(
+				new Promise(() => {
+					// Never answers.
+				}),
+			);
+			const abandon = new AbortController();
+			abandon.abort();
+
+			void useProjectStore
+				.getState()
+				.saveDocument(sampleDoc, { history: true, signal: abandon.signal });
+
+			expect(useProjectStore.getState().dirty).toBe(true);
+			await expect(waitForDocumentSaves(20)).resolves.toBe("idle");
+		});
+
+		it("leaves the next project clean when a write from the last one is abandoned there", async () => {
 			useProjectStore.setState({ projectId: "proj_test", document: sampleDoc, dirty: false });
 			let answer!: (value: unknown) => void;
 			bridgeMocks.save.mockReturnValue(
@@ -827,9 +870,11 @@ describe("useProjectStore", () => {
 				.getState()
 				.saveDocument(sampleDoc, { history: true, signal: abandon.signal });
 
-			abandon.abort();
-			// What a project switch does to writes still in flight.
+			// What a project switch does: the next project loads clean, and the writes still in
+			// flight from the last one are superseded.
+			useProjectStore.setState({ projectId: "proj_next", dirty: false });
 			clearHistory();
+			abandon.abort();
 			answer({ success: true, document: sampleDoc });
 
 			await expect(write).resolves.toBe(false);

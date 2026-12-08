@@ -123,7 +123,7 @@ export interface DocumentWriteOptions {
 	 * Aborted by a caller that stopped waiting for this write (`saveWithDeadline` gave up) and
 	 * let later edits run. The bytes may still land after those edits: installing them then would
 	 * put the older document back over the newer one, so the store keeps what it holds. Disk may
-	 * differ from it after that, so the project stays dirty until its next save.
+	 * differ from it from the abort on, so the project is marked dirty then, until its next save.
 	 */
 	signal?: AbortSignal;
 	/**
@@ -622,6 +622,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
 	async saveDocument(document, opts) {
 		beginDocumentSave();
+		// Read BEFORE the await: they name the project, and the state of it, this write is
+		// building on, and the await is where either can change underneath it.
+		const projectId = get().projectId;
+		const epoch = currentWriteEpoch();
 		// An abandoned write installs nothing whenever it answers, so nothing that waits for the
 		// store to settle (`waitForDocumentSaves`) has to wait for it, even if it never answers.
 		let released = false;
@@ -630,7 +634,17 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			released = true;
 			endDocumentSave();
 		};
-		opts.signal?.addEventListener("abort", release, { once: true });
+		// Its bytes may land later, or never: from here on, disk may differ from the store. Marked
+		// unsaved now, not when a late answer arrives, because that answer may never come, and a
+		// clean project would then close or switch without asking. Not when the user has left the
+		// project, or undone past this write: what is open then is not what it was writing.
+		const abandon = () => {
+			if (get().projectId === projectId && currentWriteEpoch() === epoch) set({ dirty: true });
+			release();
+		};
+		opts.signal?.addEventListener("abort", abandon, { once: true });
+		// A signal that aborted before the call fires no event at all.
+		if (opts.signal?.aborted) abandon();
 		try {
 			// Read BEFORE the await, while `get().document` is still the pre-edit one.
 			// This is where undo history actually comes from: the editor writes through
@@ -639,9 +653,6 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			// of live/optimistic paths. Recording only in `setDocument` left `past` empty
 			// for everything the user does, so Ctrl+Z was a no-op (#433).
 			const base = historyBaseFor(opts, get().document);
-			// Read alongside it, and for the same reason: both describe the world this write
-			// is building on, and the await is where that world can change underneath it.
-			const epoch = currentWriteEpoch();
 			const liveRevision = liveEditRevision;
 			try {
 				const result = await nativeBridgeClient.aiEdition.save(document);
@@ -664,8 +675,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 					(opts.protectLiveEdits && liveEditRevision !== liveRevision)
 				)
 					return false;
-				// After the epoch check, so a write abandoned in a project the user has since left
-				// does not mark the one now open as unsaved.
+				// Later edits ran once this write was abandoned, so installing it now would put the
+				// older document back over them. `abandon` marked the project unsaved; marked again
+				// here because a later write may have cleared that before these bytes answered.
 				if (opts.signal?.aborted) {
 					set({ dirty: true });
 					return false;
@@ -703,7 +715,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				return false;
 			}
 		} finally {
-			opts.signal?.removeEventListener("abort", release);
+			opts.signal?.removeEventListener("abort", abandon);
 			release();
 		}
 	},

@@ -44,6 +44,7 @@
 		"systemAudioUnavailable": "System audio not available. Recording without system audio.",
 		"microphoneBlocked": "Windows is blocking the microphone. Allow it, or turn the microphone off to record.",
 		"openMicrophoneSettings": "Open settings",
+		"microphoneSettingsFailed": "Could not open the settings. In Windows, go to Privacy & security > Microphone.",
 		"microphoneDenied": "Microphone access denied. Recording will continue without audio.",
 		"cameraDenied": "Camera access denied. Recording will continue without webcam.",
 		"cameraDisconnected": "Webcam disconnected.",

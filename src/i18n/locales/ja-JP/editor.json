@@ -44,6 +44,7 @@
 		"systemAudioUnavailable": "システム音声を利用できません。システム音声なしで録画します。",
 		"microphoneBlocked": "Windows がマイクをブロックしています。許可するか、マイクをオフにして録画してください。",
 		"openMicrophoneSettings": "設定を開く",
+		"microphoneSettingsFailed": "設定を開けませんでした。Windows の「プライバシーとセキュリティ」>「マイク」を開いてください。",
 		"microphoneDenied": "マイクへのアクセスが拒否されました。音声なしで録画を続行します。",
 		"cameraDenied": "カメラのアクセスが拒否されました。ウェブカメラなしで録画を続行します。",
 		"permissionDenied": "録画の権限が拒否されました。画面録画を許可してください。",

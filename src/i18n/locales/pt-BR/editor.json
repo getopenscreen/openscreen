@@ -44,6 +44,7 @@
 		"systemAudioUnavailable": "Áudio do sistema não disponível. Gravando sem áudio do sistema.",
 		"microphoneBlocked": "O Windows está bloqueando o microfone. Permita o acesso ou desligue o microfone para gravar.",
 		"openMicrophoneSettings": "Abrir configurações",
+		"microphoneSettingsFailed": "Não foi possível abrir as configurações. No Windows, acesse Privacidade e segurança > Microfone.",
 		"microphoneDenied": "Acesso ao microfone negado. A gravação continuará sem áudio.",
 		"cameraDenied": "Acesso à câmera negado. A gravação continuará sem webcam.",
 		"cameraDisconnected": "Webcam desconectada.",

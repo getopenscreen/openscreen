@@ -44,6 +44,7 @@
 		"systemAudioUnavailable": "Systémový zvuk není dostupný. Nahrávání probíhá bez systémového zvuku.",
 		"microphoneBlocked": "Windows blokuje mikrofon. Povolte ho, nebo nahrávejte s vypnutým mikrofonem.",
 		"openMicrophoneSettings": "Otevřít nastavení",
+		"microphoneSettingsFailed": "Nastavení se nepodařilo otevřít. Ve Windows přejděte na Soukromí a zabezpečení > Mikrofon.",
 		"microphoneDenied": "Přístup k mikrofonu odepřen. Nahrávání bude pokračovat bez zvuku.",
 		"cameraDenied": "Přístup ke kameře odepřen. Nahrávání bude pokračovat bez webkamery.",
 		"cameraDisconnected": "Webkamera odpojena.",

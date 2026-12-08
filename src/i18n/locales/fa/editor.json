@@ -44,6 +44,7 @@
 		"systemAudioUnavailable": "صدای سیستم در دسترس نیست. ضبط بدون صدای سیستم ادامه دارد.",
 		"microphoneBlocked": "Windows میکروفون را مسدود کرده است. اجازه دهید یا برای ضبط، میکروفون را خاموش کنید.",
 		"openMicrophoneSettings": "باز کردن تنظیمات",
+		"microphoneSettingsFailed": "تنظیمات باز نشد. در Windows به حریم خصوصی و امنیت > میکروفون بروید.",
 		"microphoneDenied": "دسترسی به میکروفون داده نشد. ضبط بدون صدا ادامه دارد.",
 		"cameraDenied": "دسترسی به دوربین داده نشد. ضبط بدون دوربین ادامه دارد.",
 		"cameraDisconnected": "اتصال دوربین قطع شد.",

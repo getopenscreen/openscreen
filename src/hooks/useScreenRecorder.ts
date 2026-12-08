@@ -2322,7 +2322,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 						duration: 15000,
 						action: {
 							label: t("recording.openMicrophoneSettings"),
-							onClick: () => void window.electronAPI.openMicrophoneSettings(),
+							onClick: () => {
+								const failed = () => toast.error(t("recording.microphoneSettingsFailed"));
+								window.electronAPI.openMicrophoneSettings().then((result) => {
+									if (!result.success) failed();
+								}, failed);
+							},
 						},
 					});
 				} else if (errorMsg.includes("Permission denied") || errorMsg.includes("NotAllowedError")) {

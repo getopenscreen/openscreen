@@ -44,6 +44,7 @@
 		"systemAudioUnavailable": "系统音频不可用。将在无系统音频的情况下录制。",
 		"microphoneBlocked": "Windows 阻止了麦克风访问。请允许访问，或关闭麦克风后录制。",
 		"openMicrophoneSettings": "打开设置",
+		"microphoneSettingsFailed": "无法打开设置。请在 Windows 中前往“隐私和安全性”>“麦克风”。",
 		"microphoneDenied": "麦克风权限被拒绝。录制将继续，但不包含音频。",
 		"cameraDenied": "摄像头权限被拒绝。录制将继续，但不包含摄像头画面。",
 		"cameraDisconnected": "摄像头已断开连接。",

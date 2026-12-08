@@ -64,7 +64,18 @@ describe("useScreenRecorder with the microphone blocked by Windows", () => {
 		const options = vi.mocked(toast.error).mock.calls[0][1] as unknown as {
 			action: { onClick: () => void };
 		};
-		options.action.onClick();
+		await act(async () => options.action.onClick());
 		expect(openMicrophoneSettings).toHaveBeenCalledTimes(1);
+		expect(toast.error).not.toHaveBeenCalledWith("recording.microphoneSettingsFailed");
+
+		for (const failure of [
+			async () => ({ success: false }),
+			async () => Promise.reject(new Error("IPC channel closed")),
+		]) {
+			vi.mocked(toast.error).mockClear();
+			openMicrophoneSettings.mockImplementationOnce(failure);
+			await act(async () => options.action.onClick());
+			expect(toast.error).toHaveBeenCalledWith("recording.microphoneSettingsFailed");
+		}
 	});
 });

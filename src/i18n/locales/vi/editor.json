@@ -44,6 +44,7 @@
 		"systemAudioUnavailable": "Âm thanh hệ thống không khả dụng. Ghi hình không có âm thanh hệ thống.",
 		"microphoneBlocked": "Windows đang chặn micrô. Hãy cho phép hoặc tắt micrô để ghi.",
 		"openMicrophoneSettings": "Mở cài đặt",
+		"microphoneSettingsFailed": "Không mở được cài đặt. Trong Windows, vào Quyền riêng tư và bảo mật > Micrô.",
 		"microphoneDenied": "Quyền truy cập micro bị từ chối. Sẽ tiếp tục ghi hình không có âm thanh.",
 		"cameraDenied": "Quyền truy cập máy ảnh bị từ chối. Sẽ tiếp tục ghi hình không có webcam.",
 		"cameraDisconnected": "Webcam bị ngắt kết nối.",

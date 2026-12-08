@@ -44,6 +44,7 @@
 		"systemAudioUnavailable": "صوت النظام غير متوفر. يتم التسجيل بدون صوت النظام.",
 		"microphoneBlocked": "يمنع Windows الوصول إلى الميكروفون. اسمح به أو أوقف الميكروفون للتسجيل.",
 		"openMicrophoneSettings": "فتح الإعدادات",
+		"microphoneSettingsFailed": "تعذّر فتح الإعدادات. افتح Windows: الخصوصية والأمان > الميكروفون.",
 		"microphoneDenied": "تم رفض الوصول إلى الميكروفون. سيستمر التسجيل بدون صوت.",
 		"cameraDenied": "تم رفض الوصول إلى الكاميرا. سيستمر التسجيل بدون كاميرا الويب.",
 		"cameraDisconnected": "تم فصل كاميرا الويب.",

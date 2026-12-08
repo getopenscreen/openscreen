@@ -312,6 +312,7 @@ interface Window {
 			error?: string;
 		}>;
 		onStopRecordingFromTray: (callback: () => void) => () => void;
+		openMicrophoneSettings: () => Promise<{ success: boolean; error?: string }>;
 		openExternalUrl: (url: string) => Promise<{ success: boolean; error?: string }>;
 		openRepoPage: () => Promise<void>;
 		starPromptExportFinished: () => Promise<{ offer: boolean; store: boolean }>;

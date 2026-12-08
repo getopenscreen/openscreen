@@ -42,6 +42,8 @@
 		"failedCameraAccess": "Der Kamerazugriff konnte nicht angefragt werden.",
 		"cameraBlocked": "Der Kamerazugriff ist blockiert. Aktiviere ihn in den Systemeinstellungen, um die Webcam zu nutzen.",
 		"systemAudioUnavailable": "Systemton nicht verfügbar. Die Aufnahme läuft ohne Systemton.",
+		"microphoneBlocked": "Windows blockiert das Mikrofon. Erlaube den Zugriff oder nimm ohne Mikrofon auf.",
+		"openMicrophoneSettings": "Einstellungen öffnen",
 		"microphoneDenied": "Mikrofonzugriff verweigert. Die Aufnahme läuft ohne Ton weiter.",
 		"cameraDenied": "Kamerazugriff verweigert. Die Aufnahme läuft ohne Webcam weiter.",
 		"cameraDisconnected": "Webcam getrennt.",

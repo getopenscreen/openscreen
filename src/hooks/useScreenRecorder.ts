@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
 import { mixAudioTracks, nativeMicrophoneGain } from "@/lib/audioMix";
 import { canTurnCameraOn } from "@/lib/cameraAvailability";
+import { isWindowsMicrophoneBlocked } from "@/lib/microphoneAccess";
 import { shouldRecordMicrophone } from "@/lib/microphoneAvailability";
 import {
 	type NativeLinuxRecordingRequest,
@@ -2316,7 +2317,15 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			const errorMsg = error instanceof Error ? error.message : "Failed to start recording";
 			if (!startCancelled) {
 				console.error("Failed to start recording:", error);
-				if (errorMsg.includes("Permission denied") || errorMsg.includes("NotAllowedError")) {
+				if (isWindowsMicrophoneBlocked(errorMsg)) {
+					toast.error(t("recording.microphoneBlocked"), {
+						duration: 15000,
+						action: {
+							label: t("recording.openMicrophoneSettings"),
+							onClick: () => void window.electronAPI.openMicrophoneSettings(),
+						},
+					});
+				} else if (errorMsg.includes("Permission denied") || errorMsg.includes("NotAllowedError")) {
 					toast.error(t("recording.permissionDenied"));
 				} else {
 					toast.error(errorMsg);

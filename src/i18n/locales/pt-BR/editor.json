@@ -42,6 +42,8 @@
 		"failedCameraAccess": "Falha ao solicitar acesso à câmera.",
 		"cameraBlocked": "O acesso à câmera está bloqueado. Ative-o nas configurações do sistema para usar a webcam.",
 		"systemAudioUnavailable": "Áudio do sistema não disponível. Gravando sem áudio do sistema.",
+		"microphoneBlocked": "O Windows está bloqueando o microfone. Permita o acesso ou desligue o microfone para gravar.",
+		"openMicrophoneSettings": "Abrir configurações",
 		"microphoneDenied": "Acesso ao microfone negado. A gravação continuará sem áudio.",
 		"cameraDenied": "Acesso à câmera negado. A gravação continuará sem webcam.",
 		"cameraDisconnected": "Webcam desconectada.",

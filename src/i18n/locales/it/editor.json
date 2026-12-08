@@ -42,6 +42,8 @@
 		"failedCameraAccess": "Impossibile richiedere l'accesso alla fotocamera.",
 		"cameraBlocked": "L'accesso alla fotocamera è bloccato. Abilita nelle impostazioni di sistema l'utilizzo della webcam.",
 		"systemAudioUnavailable": "Audio di sistema non disponibile. Registrazione senza audio di sistema.",
+		"microphoneBlocked": "Windows sta bloccando il microfono. Consentilo o disattivalo per registrare.",
+		"openMicrophoneSettings": "Apri impostazioni",
 		"microphoneDenied": "Accesso al microfono negato. La registrazione continuerà senza audio.",
 		"cameraDenied": "Accesso alla fotocamera negato. La registrazione continuerà senza webcam.",
 		"cameraDisconnected": "Webcam disconnessa.",

@@ -42,6 +42,8 @@
 		"failedCameraAccess": "請求攝影機權限失敗。",
 		"cameraBlocked": "攝影機權限已被封鎖。請在系統設定中啟用以使用攝影機。",
 		"systemAudioUnavailable": "系統音訊不可用。將在無系統音訊的情況下錄製。",
+		"microphoneBlocked": "Windows 封鎖了麥克風。請允許存取，或關閉麥克風後錄製。",
+		"openMicrophoneSettings": "開啟設定",
 		"microphoneDenied": "麥克風權限被拒絕。錄製將繼續，但不包含音訊。",
 		"cameraDenied": "攝影機權限被拒絕。錄製將繼續，但不包含攝影機畫面。",
 		"permissionDenied": "錄影權限被拒絕。請允許螢幕錄製。",

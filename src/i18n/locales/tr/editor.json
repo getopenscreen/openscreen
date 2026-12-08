@@ -34,6 +34,8 @@
 		"failedCameraAccess": "Kamera erişimi istenemedi.",
 		"cameraBlocked": "Kamera erişimi engellendi. Kamerayı kullanmak için sistem ayarlarından izin verin.",
 		"systemAudioUnavailable": "Sistem sesi kullanılamıyor. Sistem sesi olmadan kaydediliyor.",
+		"microphoneBlocked": "Windows mikrofonu engelliyor. İzin verin veya kayıt için mikrofonu kapatın.",
+		"openMicrophoneSettings": "Ayarları aç",
 		"microphoneDenied": "Mikrofon erişimi reddedildi. Kayıt ses olmadan devam edecek.",
 		"cameraDenied": "Kamera erişimi reddedildi. Kayıt kamera olmadan devam edecek.",
 		"permissionDenied": "Kayıt izni reddedildi. Lütfen ekran kaydına izin verin.",

@@ -167,6 +167,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		ipcRenderer.send("cancel-pending-exit");
 	},
 
+	triggerScreenshotRegionShortcut: () => {
+		ipcRenderer.send("screenshot:trigger-region-shortcut");
+	},
+
 	onScreenshotRegionShortcut: (callback: () => void) => {
 		screenshotRegionShortcutListeners.add(callback);
 		if (pendingScreenshotRegionShortcuts > 0) {

@@ -1,6 +1,7 @@
 import {
 	Check,
 	CircleArrowDown,
+	Crop,
 	Eye,
 	EyeOff,
 	Languages,
@@ -435,6 +436,34 @@ export const HudCursorButton = memo(function HudCursorButton({
 				onClick={locked ? undefined : onClick}
 			>
 				<CursorIcon off={!editableOverlay} />
+			</button>
+		</HudTooltip>
+	);
+});
+
+/** Region capture, the same flow the global Ctrl+R runs, straight from the bar. */
+export const HudScreenshotButton = memo(function HudScreenshotButton({
+	locked,
+	name,
+	tooltip,
+	onClick,
+}: {
+	locked: boolean;
+	name: string;
+	tooltip: string;
+	onClick: () => void;
+}) {
+	return (
+		<HudTooltip content={tooltip}>
+			<button
+				type="button"
+				data-testid="launch-screenshot-button"
+				aria-label={name}
+				aria-disabled={locked || undefined}
+				className={`flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] border-0 cursor-pointer transition-all duration-150 active:scale-95 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:active:scale-100 ${hudFocusClasses} ${styles.electronNoDrag} bg-transparent text-[#828c99] hover:bg-white/[0.08] hover:text-[#f5f7fa] aria-disabled:hover:bg-transparent`}
+				onClick={locked ? undefined : onClick}
+			>
+				<Crop size={20} />
 			</button>
 		</HudTooltip>
 	);

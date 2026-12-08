@@ -123,6 +123,8 @@ interface Window {
 
 		cancelPendingExit: () => void;
 
+		triggerScreenshotRegionShortcut: () => void;
+
 		onScreenshotRegionShortcut: (callback: () => void) => () => void;
 		onScreenshotRegionSelectionStart: (callback: () => void) => () => void;
 		onScreenshotRegionShortcutBlocked: (callback: () => void) => () => void;

@@ -286,6 +286,11 @@ function triggerScreenshotRegionShortcut() {
 	}
 }
 
+// The HUD's screenshot button runs the very same flow the global Ctrl+R runs.
+ipcMain.on("screenshot:trigger-region-shortcut", () => {
+	triggerScreenshotRegionShortcut();
+});
+
 function stopScreenshotRegionShortcutRegistration() {
 	if (screenshotRegionShortcutRetry) clearInterval(screenshotRegionShortcutRetry);
 	screenshotRegionShortcutRetry = null;

@@ -763,7 +763,10 @@ export function NewEditorShell() {
 		// Resume the microphone and picture together from the voiceover bar.
 		if (voiceoverPausedRef.current) return;
 		if (!videoElement) return;
-		if (videoElement.paused) {
+		// What the transport shows, not `paused` alone: a load (the voice treatment swapping in)
+		// pauses the element without a `pause` event on its way back to playing, and the button
+		// still reads Pause over it. Clicked there, it is a Pause.
+		if (videoElement.paused && !useProjectStore.getState().playing) {
 			const playhead = useProjectStore.getState().currentTimeSec;
 			const duration = totalVirtualDuration(clipsForEndedRef.current);
 			const endPos = locateVirtualPosition(clipsForEndedRef.current, duration);
@@ -793,6 +796,9 @@ export function NewEditorShell() {
 				// swallow: rejection just means playback never started
 			});
 		} else {
+			// The resume such a load has queued goes too, or the new file would start the
+			// picture again once it answers.
+			cancelPendingPlaybackRef.current?.();
 			videoElement.pause();
 		}
 	}, [videoElement, handleSeek]);

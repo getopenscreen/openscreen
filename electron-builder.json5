@@ -112,12 +112,46 @@
     "!dist/fonts/**",
     // Exclude dead-weight node_modules: all frontend and electron code is pre-bundled by Vite (saves ~238 MB)
     "!node_modules/**",
+    // EXCEPT tesseract.js: vite.config.ts deliberately keeps it external (bundling breaks
+    // tesseract's worker-script and WASM path resolution), so the main process resolves it
+    // from node_modules at runtime. Without these the packaged app dies at startup with
+    // ERR_MODULE_NOT_FOUND (the installer of 2.5.0-rc.1 shipped without them). The closure
+    // is listed explicitly: tesseract.js requires its worker deps by real paths, which do
+    // not see into the asar once the worker itself is unpacked.
+    "node_modules/tesseract.js/**",
+    "node_modules/tesseract.js-core/**",
+    "node_modules/@tesseract.js-data/eng/**",
+    "node_modules/@tesseract.js-data/vie/**",
+    "node_modules/bmp-js/**",
+    "node_modules/idb-keyval/**",
+    "node_modules/is-url/**",
+    "node_modules/node-fetch/**",
+    "node_modules/opencollective-postinstall/**",
+    "node_modules/regenerator-runtime/**",
+    "node_modules/wasm-feature-detect/**",
+    "node_modules/zlibjs/**",
     "!*.png",
     "!preview*.png",
     "!*.md",
     "!README.md",
     "!CONTRIBUTING.md",
     "!LICENSE"
+  ],
+  // The tesseract worker script is resolved by rewriting app.asar to app.asar.unpacked
+  // (resolveTesseractWorkerPath in tesseractOcrEngine.ts) and then run OUTSIDE the asar
+  // by Node's worker machinery, which cannot read archived files. Everything the worker
+  // requires at runtime must therefore exist as real files beside it, not in the archive.
+  "asarUnpack": [
+    "node_modules/tesseract.js/**",
+    "node_modules/tesseract.js-core/**",
+    "node_modules/bmp-js/**",
+    "node_modules/idb-keyval/**",
+    "node_modules/is-url/**",
+    "node_modules/node-fetch/**",
+    "node_modules/opencollective-postinstall/**",
+    "node_modules/regenerator-runtime/**",
+    "node_modules/wasm-feature-detect/**",
+    "node_modules/zlibjs/**"
   ],
   // Asset layout contract: "wallpapers/" and "cursors/" under resourcesPath must
   // align with assetBaseDir in electron/preload.ts (packaged branch).

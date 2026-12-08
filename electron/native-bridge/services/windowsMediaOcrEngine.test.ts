@@ -22,7 +22,7 @@ function payloadFixture(available = true) {
 
 describe("WindowsMediaOcrEngine", () => {
 	it("writes the image to a temp file and returns normalized line blocks", async () => {
-		const runScript = vi.fn(async () => ({
+		const runScript = vi.fn(async (_script: string) => ({
 			stdout: payloadFixture(),
 			stderr: "",
 			exitCode: 0,
@@ -41,7 +41,7 @@ describe("WindowsMediaOcrEngine", () => {
 	});
 
 	it("requests the configured language tag when provided", async () => {
-		const runScript = vi.fn(async () => ({
+		const runScript = vi.fn(async (_script: string) => ({
 			stdout: payloadFixture(),
 			stderr: "",
 			exitCode: 0,

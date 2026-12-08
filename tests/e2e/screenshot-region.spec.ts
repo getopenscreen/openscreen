@@ -69,7 +69,7 @@ async function withRegionSession(run: (session: RegionSession) => Promise<void>)
 				};
 				screen.getAllDisplays = () => [display];
 				screen.getDisplayNearestPoint = () => display;
-				desktopCapturer.getSources = async (options) =>
+				desktopCapturer.getSources = (async (options: { types: string[] }) =>
 					options.types.includes("screen")
 						? [
 								{
@@ -80,7 +80,7 @@ async function withRegionSession(run: (session: RegionSession) => Promise<void>)
 									appIcon: null,
 								},
 							]
-						: [];
+						: []) as unknown as typeof desktopCapturer.getSources;
 			},
 			{ dataUrl: fixtureDataUrl, width: IMAGE_WIDTH, height: IMAGE_HEIGHT },
 		);
@@ -156,7 +156,7 @@ async function openRegion(session: RegionSession, selectSource = true, viaShortc
 				window.webContents.getURL().includes("windowType=screenshot"),
 			);
 			if (!screenshot) throw new Error("Screenshot workspace is unavailable.");
-			const modifiers = [platform === "darwin" ? "meta" : "control"] as const;
+			const modifiers = [platform === "darwin" ? "meta" : "control"] as unknown as Electron.KeyboardInputEvent["modifiers"];
 			screenshot.webContents.sendInputEvent({ type: "keyDown", keyCode: "R", modifiers });
 			screenshot.webContents.sendInputEvent({ type: "keyUp", keyCode: "R", modifiers });
 		}, process.platform);
@@ -326,7 +326,7 @@ test("Ctrl+R opens one coordinated overlay for every connected display", async (
 					workArea: secondaryBounds,
 				};
 				screen.getAllDisplays = () => [secondary, primary];
-				desktopCapturer.getSources = async (options) =>
+				desktopCapturer.getSources = (async (options: { types: string[] }) =>
 					options.types.includes("screen")
 						? [
 								{
@@ -344,7 +344,7 @@ test("Ctrl+R opens one coordinated overlay for every connected display", async (
 									appIcon: null,
 								},
 							]
-						: [];
+						: []) as unknown as typeof desktopCapturer.getSources;
 				return [secondaryBounds, primary.bounds];
 			},
 			session.fixtureDataUrl,

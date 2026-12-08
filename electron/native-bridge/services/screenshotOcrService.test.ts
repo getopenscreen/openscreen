@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { NativeImage } from "electron";
 import { ScreenshotError } from "./screenshotImage";
 import { ScreenshotOcrService } from "./screenshotOcrService";
 
@@ -23,10 +24,11 @@ function response(payload: unknown, status = 200): Response {
 
 function primaryEngine(result: unknown = new Error("primary failed")) {
 	return {
-		recognize: vi.fn(async () => {
+		recognize: vi.fn(async (_image: Buffer) => {
 			if (result instanceof Error) throw result;
 			return result;
 		}),
+		prewarm: vi.fn(async () => undefined),
 		dispose: vi.fn(async () => undefined),
 	};
 }
@@ -34,10 +36,11 @@ function primaryEngine(result: unknown = new Error("primary failed")) {
 function onnxEngine(result: unknown) {
 	return {
 		providerId: "onnx-local" as const,
-		recognize: vi.fn(async () => {
+		recognize: vi.fn(async (_image: Buffer) => {
 			if (result instanceof Error) throw result;
 			return result;
 		}),
+		prewarm: vi.fn(async () => undefined),
 		dispose: vi.fn(async () => undefined),
 	};
 }
@@ -77,7 +80,7 @@ describe("ScreenshotOcrService", () => {
 
 	it("sends normalized PNG bytes to the bundled hybrid OCR profile", async () => {
 		const ensureServiceRunning = vi.fn(async () => undefined);
-		const fetchImpl = vi.fn(async () =>
+		const fetchImpl = vi.fn(async (_url: string, _init?: RequestInit) =>
 			response({
 				blocks: [
 					{
@@ -346,16 +349,18 @@ describe("ScreenshotOcrService", () => {
 		const decoded = {
 			getSize: () => ({ width: 1000, height: 500 }),
 			toPNG: () => Buffer.from("original-png"),
+			// Cast: the mock only implements the options overload, and its return is a
+			// plain image fixture — the service reads getSize/toPNG off the result.
 			resize: vi.fn((options: { width: number; height: number; quality: string }) => {
 				expect(options).toEqual({ width: 2000, height: 1000, quality: "best" });
 				return upscaledImage;
-			}),
+			}) as unknown as NativeImage["resize"],
 		};
 		const primary = primaryEngine({ blocks: [] });
 		const service = new ScreenshotOcrService({
 			decodeImage: () => decoded,
 			primaryEngine: primary,
-			secondaryEngine: null,
+			secondaryEngine: undefined,
 			ensureServiceRunning: async () => undefined,
 			fetchImpl: vi.fn(async () => response({ blocks: [] })) as unknown as typeof fetch,
 		});
@@ -375,7 +380,7 @@ describe("ScreenshotOcrService", () => {
 		const service = new ScreenshotOcrService({
 			decodeImage: () => decoded,
 			primaryEngine: primary,
-			secondaryEngine: null,
+			secondaryEngine: undefined,
 			ensureServiceRunning: async () => undefined,
 			fetchImpl: vi.fn(async () => response({ blocks: [] })) as unknown as typeof fetch,
 		});

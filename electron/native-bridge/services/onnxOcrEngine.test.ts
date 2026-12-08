@@ -297,7 +297,7 @@ describe("LocalOnnxOcrEngine", () => {
 
 		await engine.dispose();
 		expect(released.map((session) => session.release)).toHaveLength(3);
-		expect(released.every((session) => vi.mocked(session.release).mock.calls.length === 1)).toBe(
+		expect(released.every((session) => vi.mocked(session.release!).mock.calls.length === 1)).toBe(
 			true,
 		);
 	});

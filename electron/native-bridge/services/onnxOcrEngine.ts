@@ -31,7 +31,7 @@ export interface OnnxOcrPayload {
 	blocks: OnnxOcrBlock[];
 }
 
-interface OnnxTensorLike {
+export interface OnnxTensorLike {
 	dims: readonly number[];
 	data: Float32Array | Int32Array | Uint8Array;
 }

@@ -31,6 +31,7 @@ const electron = vi.hoisted(() => {
 			this.topmost = flag;
 		});
 		setIgnoreMouseEvents = vi.fn();
+		getNativeWindowHandle = vi.fn(() => Buffer.from([8, 0, 0, 0, 0, 0, 0, 0]));
 		once = vi.fn();
 		on = vi.fn();
 		loadURL = vi.fn();
@@ -71,11 +72,12 @@ const electron = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
-	app: {},
+	app: { once: vi.fn() },
 	BrowserWindow: electron.FakeWindow,
 	ipcMain: {
 		on: (channel: string, handler: (event: unknown, ...args: unknown[]) => void) =>
 			electron.handlers.set(channel, handler),
+		handle: vi.fn(),
 	},
 	screen: {
 		getPrimaryDisplay: () => electron.display,

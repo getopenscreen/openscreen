@@ -107,8 +107,8 @@ export class DefaultGuideOcrClient implements GuideOcrClient {
 	}
 
 	constructor(
-		private readonly httpClient = new PaddleOcrHttpClient(),
-		private readonly windowsClient = new WindowsOcrClient(),
+		private readonly httpClient: GuideOcrClient = new PaddleOcrHttpClient(),
+		private readonly windowsClient: GuideOcrClient = new WindowsOcrClient(),
 	) {}
 
 	async recognize(snapshot: GuideSnapshot): Promise<OcrBlock[]> {

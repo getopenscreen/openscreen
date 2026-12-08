@@ -7,9 +7,22 @@ import type { NativeBridgeResponse } from "../../src/native/contracts";
 import { type NativeBridgeContext, registerNativeBridgeHandlers } from "./nativeBridge";
 
 const electron = vi.hoisted(() => ({ handle: vi.fn() }));
+vi.hoisted(() => {
+	// windows.ts reads the Windows build number at import; a neutral pre-22H2
+	// value keeps the import-time constant identical to the Linux CI runner.
+	Object.defineProperty(process, "getSystemVersion", {
+		value: () => "10.0.19045",
+		configurable: true,
+	});
+});
 vi.mock("electron", () => ({
-	app: { getAppPath: () => "", isPackaged: false },
-	ipcMain: { handle: electron.handle, removeHandler: vi.fn() },
+	app: {
+		getAppPath: () => "",
+		isPackaged: false,
+		once: vi.fn(),
+		getPath: vi.fn(() => "/tmp/openscreen-test"),
+	},
+	ipcMain: { on: vi.fn(), handle: electron.handle, removeHandler: vi.fn() },
 	shell: {},
 }));
 vi.mock("../native-bridge/services/compositorViewService", () => ({

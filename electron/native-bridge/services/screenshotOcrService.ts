@@ -20,7 +20,7 @@ const OCR_REQUEST_TIMEOUT_MS = 120_000;
  */
 const PRE_UPSCALE_MIN_SIDE = 800;
 
-type OcrImage = Pick<NativeImage, "getSize" | "toPNG"> & {
+export type OcrImage = Pick<NativeImage, "getSize" | "toPNG"> & {
 	resize?: NativeImage["resize"];
 };
 

@@ -199,7 +199,9 @@ describe("region capture orchestration", () => {
 		const second = regionWindows();
 		const third = regionWindows();
 		const overlays = [first.overlay, second.overlay, third.overlay];
-		const openRegionWindow = vi.fn(() => overlays.shift() as unknown as BrowserWindow);
+		const openRegionWindow = vi.fn(
+			(_bounds: unknown, _focusOnReady?: boolean) => overlays.shift() as unknown as BrowserWindow,
+		);
 		const service = new ScreenshotService({ openWindow: vi.fn(), openRegionWindow });
 
 		const result = service.captureRegion(undefined, first.origin as unknown as WebContents);

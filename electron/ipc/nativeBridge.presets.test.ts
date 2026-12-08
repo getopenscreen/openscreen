@@ -12,9 +12,22 @@ const electron = vi.hoisted(() => ({
 	showItemInFolder: vi.fn(),
 	openPath: vi.fn(async () => ""),
 }));
+vi.hoisted(() => {
+	// windows.ts reads the Windows build number at import; a neutral pre-22H2
+	// value keeps the import-time constant identical to the Linux CI runner.
+	Object.defineProperty(process, "getSystemVersion", {
+		value: () => "10.0.19045",
+		configurable: true,
+	});
+});
 vi.mock("electron", () => ({
-	app: { getAppPath: () => "", isPackaged: false },
-	ipcMain: { handle: electron.handle, removeHandler: vi.fn() },
+	app: {
+		getAppPath: () => "",
+		isPackaged: false,
+		once: vi.fn(),
+		getPath: vi.fn(() => "/tmp/openscreen-test"),
+	},
+	ipcMain: { on: vi.fn(), handle: electron.handle, removeHandler: vi.fn() },
 	shell: { showItemInFolder: electron.showItemInFolder, openPath: electron.openPath },
 }));
 // The bridge builds these at registration; none of them is under test here.

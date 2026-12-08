@@ -118,6 +118,9 @@
     // ERR_MODULE_NOT_FOUND (the installer of 2.5.0-rc.1 shipped without them). The closure
     // is listed explicitly: tesseract.js requires its worker deps by real paths, which do
     // not see into the asar once the worker itself is unpacked.
+    // Same for koffi: kept external for its native binding, and its .node binaries cannot
+    // load from inside the archive (the snipping-tool OCR bridge died in rc.3 without it).
+    "node_modules/koffi/**",
     "node_modules/tesseract.js/**",
     "node_modules/tesseract.js-core/**",
     "node_modules/@tesseract.js-data/eng/**",
@@ -142,6 +145,7 @@
   // by Node's worker machinery, which cannot read archived files. Everything the worker
   // requires at runtime must therefore exist as real files beside it, not in the archive.
   "asarUnpack": [
+    "node_modules/koffi/**",
     "node_modules/tesseract.js/**",
     "node_modules/tesseract.js-core/**",
     "node_modules/bmp-js/**",
@@ -208,6 +212,18 @@
     {
       "from": "public/fonts",
       "to": "fonts"
+    },
+    // Tesseract language models: the engine reads them from resourcesPath/tesseract-data
+    // with plain fs (tesseractOcrEngine.ts resolveLanguageDirectory), so a copy inside the
+    // asar resolves to ENOENT and every OCR prewarm fails — the installer of 2.5.0-rc.3
+    // shipped without them while 1.7.4 had them.
+    {
+      "from": "node_modules/@tesseract.js-data/vie/4.0.0_best_int/vie.traineddata.gz",
+      "to": "tesseract-data/vie.traineddata.gz"
+    },
+    {
+      "from": "node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz",
+      "to": "tesseract-data/eng.traineddata.gz"
     }
   ],
 

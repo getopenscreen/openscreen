@@ -11,7 +11,7 @@ describe("rafCoalesce", () => {
 			return frames.length;
 		});
 		vi.stubGlobal("cancelAnimationFrame", (handle: number) => {
-			frames[handle - 1] = () => {};
+			frames[handle - 1] = () => undefined;
 		});
 	});
 

@@ -20,6 +20,7 @@ import {
 	type CursorCapabilities,
 	type CursorRecordingData,
 	type CursorTelemetryPoint,
+	type EditorPreferences,
 	NATIVE_BRIDGE_CHANNEL,
 	type NativeBridgeError,
 	type NativeBridgeErrorCode,
@@ -29,6 +30,11 @@ import {
 	type ProjectContext,
 	type ProjectFileResult,
 	type ProjectPathResult,
+	type ScreenshotFormat,
+	type ScreenshotImage,
+	type ScreenshotOcrResult,
+	type ScreenshotRegion,
+	type ScreenshotSaveResult,
 	type StylePreset,
 	type StylePresetAppearance,
 	type StylePresetDeleteResult,
@@ -435,6 +441,97 @@ export const nativeBridgeClient = {
 				domain: "presets",
 				action: "reveal",
 				payload: { id },
+			}),
+	},
+	screenshot: {
+		captureRegion: (sourceId?: string) =>
+			requireNativeBridgeData<ScreenshotImage | null>({
+				domain: "screenshot",
+				action: "captureRegion",
+				payload: { sourceId },
+			}),
+		getRegionSelection: () =>
+			requireNativeBridgeData<ScreenshotImage | null>({
+				domain: "screenshot",
+				action: "getRegionSelection",
+			}),
+		completeRegionSelection: (region: ScreenshotRegion | null) =>
+			requireNativeBridgeData<void>({
+				domain: "screenshot",
+				action: "completeRegionSelection",
+				payload: { region },
+			}),
+		openWindow: () => requireNativeBridgeData<void>({ domain: "screenshot", action: "openWindow" }),
+		capture: (sourceId: string) =>
+			requireNativeBridgeData<ScreenshotImage>({
+				domain: "screenshot",
+				action: "capture",
+				payload: { sourceId },
+			}),
+		openImage: () =>
+			requireNativeBridgeData<ScreenshotImage | null>({
+				domain: "screenshot",
+				action: "openImage",
+			}),
+		saveImage: (dataUrl: string, format: ScreenshotFormat, quality?: number) =>
+			requireNativeBridgeData<ScreenshotSaveResult>({
+				domain: "screenshot",
+				action: "saveImage",
+				payload: { dataUrl, format, quality },
+			}),
+		printImage: (dataUrl: string) =>
+			requireNativeBridgeData<void>({
+				domain: "screenshot",
+				action: "printImage",
+				payload: { dataUrl },
+			}),
+		openFolder: () =>
+			requireNativeBridgeData<boolean>({
+				domain: "screenshot",
+				action: "openFolder",
+			}),
+		pickDirectory: () =>
+			requireNativeBridgeData<string | null>({
+				domain: "screenshot",
+				action: "pickDirectory",
+			}),
+		pickImages: () =>
+			requireNativeBridgeData<ScreenshotImage[] | null>({
+				domain: "screenshot",
+				action: "pickImages",
+			}),
+		saveImageBytes: (base64: string, format: string) =>
+			requireNativeBridgeData<ScreenshotSaveResult>({
+				domain: "screenshot",
+				action: "saveImageBytes",
+				payload: { base64, format },
+			}),
+		copyImage: (dataUrl: string) =>
+			requireNativeBridgeData<void>({
+				domain: "screenshot",
+				action: "copyImage",
+				payload: { dataUrl },
+			}),
+		pasteImage: () =>
+			requireNativeBridgeData<string | null>({
+				domain: "screenshot",
+				action: "pasteImage",
+			}),
+		recognizeText: (dataUrl: string) =>
+			requireNativeBridgeData<ScreenshotOcrResult>({
+				domain: "screenshot",
+				action: "recognizeText",
+				payload: { dataUrl },
+			}),
+	},
+	editorPreferences: {
+		get: () =>
+			requireNativeBridgeData<EditorPreferences>({ domain: "editorPreferences", action: "get" }),
+		set: (patch: Partial<EditorPreferences>) =>
+			requireNativeBridgeData<EditorPreferences>({
+				domain: "editorPreferences",
+				action: "set",
+				payload: { patch },
 			}),
 	},
 };

@@ -1,0 +1,94 @@
+/* The host-window controls that sit at the left of the editor's toolbar. */
+.holder {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100dvh;
+	color: var(--muted);
+	background: var(--bg);
+}
+
+.back,
+.tool,
+.save {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: 8px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	padding: 6px 10px;
+	color: var(--fg);
+	background: transparent;
+	font: inherit;
+	font-size: var(--fs-app-sm);
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.back:hover,
+.tool:hover,
+.save:hover {
+	background: var(--surface-2);
+}
+
+.back:focus-visible,
+.tool:focus-visible,
+.save:focus-visible,
+.format:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+.back:disabled,
+.tool:disabled,
+.save:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.active,
+.active:hover {
+	color: var(--accent);
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.format {
+	flex: none;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	padding: 6px;
+	color: var(--fg);
+	background: var(--surface);
+	font: inherit;
+	font-size: var(--fs-app-sm);
+}
+
+.save {
+	border-color: var(--accent);
+	background: var(--accent);
+	color: var(--accent-on);
+}
+
+.save:hover {
+	background: color-mix(in srgb, var(--accent) 85%, white);
+}
+
+/* Keeps the overlay over the image and out of the stage's way. */
+.ocrFrame {
+	position: absolute;
+	z-index: 2;
+	overflow: hidden;
+	pointer-events: none;
+}
+
+.danger {
+	border-color: var(--danger);
+	color: var(--danger);
+}
+
+.danger:hover {
+	background: color-mix(in srgb, var(--danger) 15%, transparent);
+}

@@ -28,6 +28,10 @@ const CliExportRunner = lazy(() => import("./cli/CliExportRunner"));
 const CliRecordRunner = lazy(() => import("./cli/CliRecordRunner"));
 const CliSourcesRunner = lazy(() => import("./cli/CliSourcesRunner"));
 const CliCaptionsRunner = lazy(() => import("./cli/CliCaptionsRunner"));
+const ScreenshotWorkspace = lazy(() => import("./components/screenshot/ScreenshotWorkspace"));
+const ScreenshotRegionOverlay = lazy(
+	() => import("./components/screenshot/ScreenshotRegionOverlay"),
+);
 const ShortcutsConfigDialog = lazy(() =>
 	import("./components/video-editor/ShortcutsConfigDialog").then((module) => ({
 		default: module.ShortcutsConfigDialog,
@@ -61,7 +65,7 @@ export default function App() {
 
 		// HUD is a fixed-size BrowserWindow; pin the document shell and hide overflow
 		// so the renderer can't introduce scrollbars (see issue #305).
-		if (type === "hud-overlay" || type === "camera-preview") {
+		if (type === "hud-overlay" || type === "camera-preview" || type === "screenshot-region") {
 			document.documentElement.style.height = "100%";
 			document.documentElement.style.overflow = "hidden";
 			document.body.style.height = "100%";
@@ -116,6 +120,18 @@ export default function App() {
 				return (
 					<Suspense fallback={null}>
 						<CliCaptionsRunner />
+					</Suspense>
+				);
+			case "screenshot":
+				return (
+					<Suspense fallback={null}>
+						<ScreenshotWorkspace />
+					</Suspense>
+				);
+			case "screenshot-region":
+				return (
+					<Suspense fallback={<div className="h-screen bg-[#111315]" />}>
+						<ScreenshotRegionOverlay />
 					</Suspense>
 				);
 			case "editor":

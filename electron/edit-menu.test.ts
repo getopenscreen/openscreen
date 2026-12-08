@@ -16,18 +16,22 @@
 import { describe, expect, it, vi } from "vitest";
 import {
 	buildEditMenuSubmenu,
+	type EditorClipboardChannel,
 	type EditorUndoRedoChannel,
+	routeEditorClipboard,
 	routeEditorUndoRedo,
 	type UndoRedoWindow,
 } from "./edit-menu";
 
 function build() {
 	const dispatch = vi.fn<(channel: EditorUndoRedoChannel) => void>();
+	const dispatchClipboard = vi.fn<(channel: EditorClipboardChannel) => void>();
 	const items = buildEditMenuSubmenu({
 		label: (_key, fallback) => fallback,
 		dispatch,
+		dispatchClipboard,
 	});
-	return { items, dispatch };
+	return { items, dispatch, dispatchClipboard };
 }
 
 describe("buildEditMenuSubmenu", () => {
@@ -73,19 +77,101 @@ describe("buildEditMenuSubmenu", () => {
 		expect(dispatch).toHaveBeenCalledWith("menu-redo");
 	});
 
-	it("leaves the clipboard items as roles", () => {
-		// They act on the focused text selection, which is exactly what the roles do --
-		// and nothing in the editor shadows them.
-		const { items } = build();
-		expect(items.map((i) => i.role).filter(Boolean)).toEqual(["cut", "copy", "paste", "selectAll"]);
+	it("owns the clipboard accelerators itself, the way it owns Cmd+Z", () => {
+		// The image editor now has a document meaning for these keys (the chosen
+		// regions' pixels), and on macOS a role's key equivalent would swallow the
+		// key before the renderer ever saw it. No item is a role any more.
+		const { items, dispatch, dispatchClipboard } = build();
+		const expected = [
+			["Cut", "CmdOrCtrl+X", "menu-cut"],
+			["Copy", "CmdOrCtrl+C", "menu-copy"],
+			["Paste", "CmdOrCtrl+V", "menu-paste"],
+			["Select All", "CmdOrCtrl+A", "menu-select-all"],
+		] as const;
+		for (const [label, accelerator, channel] of expected) {
+			const item = items.find((i) => i.label === label);
+			expect(item?.accelerator).toBe(accelerator);
+			expect(item?.role).toBeUndefined();
+			item?.click?.(undefined as never, undefined as never, undefined as never);
+			expect(dispatchClipboard).toHaveBeenCalledWith(channel);
+		}
+		// The undo dispatch never saw a clipboard channel.
+		expect(dispatch).not.toHaveBeenCalled();
+	});
+});
+
+function clipboardWindow() {
+	const webContents = {
+		send: vi.fn<(channel: EditorUndoRedoChannel | EditorClipboardChannel) => void>(),
+		undo: vi.fn(),
+		redo: vi.fn(),
+		cut: vi.fn(),
+		copy: vi.fn(),
+		paste: vi.fn(),
+		selectAll: vi.fn(),
+	};
+	const isDestroyed = vi.fn(() => false);
+	return {
+		window: { isDestroyed, webContents } satisfies UndoRedoWindow,
+		webContents,
+		isDestroyed,
+	};
+}
+
+describe("routeEditorClipboard", () => {
+	it("hands the editor window the request over IPC", () => {
+		// The editor renderer owns the document's clipboard: the chosen regions'
+		// pixels. `webContents.copy()` could only ever see a text selection.
+		const target = clipboardWindow();
+
+		routeEditorClipboard("menu-cut", target.window, () => true);
+		routeEditorClipboard("menu-copy", target.window, () => true);
+
+		expect(target.webContents.send.mock.calls).toEqual([["menu-cut"], ["menu-copy"]]);
+		expect(target.webContents.cut).not.toHaveBeenCalled();
+		expect(target.webContents.copy).not.toHaveBeenCalled();
+	});
+
+	it("falls back to the WebContents calls the roles ran, elsewhere", () => {
+		// Dropping the roles took their WebContents calls away from every window, so
+		// the launch and notes windows get them back here.
+		const target = clipboardWindow();
+
+		routeEditorClipboard("menu-cut", target.window, () => false);
+		routeEditorClipboard("menu-copy", target.window, () => false);
+		routeEditorClipboard("menu-paste", target.window, () => false);
+		routeEditorClipboard("menu-select-all", target.window, () => false);
+
+		expect(target.webContents.cut).toHaveBeenCalledOnce();
+		expect(target.webContents.copy).toHaveBeenCalledOnce();
+		expect(target.webContents.paste).toHaveBeenCalledOnce();
+		expect(target.webContents.selectAll).toHaveBeenCalledOnce();
+		expect(target.webContents.send).not.toHaveBeenCalled();
+	});
+
+	it("does nothing when there is no window, or it has been destroyed", () => {
+		const isEditor = vi.fn(() => true);
+		expect(() => routeEditorClipboard("menu-copy", null, isEditor)).not.toThrow();
+
+		const target = clipboardWindow();
+		target.isDestroyed.mockReturnValue(true);
+		routeEditorClipboard("menu-copy", target.window, isEditor);
+
+		expect(target.webContents.send).not.toHaveBeenCalled();
+		expect(target.webContents.copy).not.toHaveBeenCalled();
+		expect(isEditor).not.toHaveBeenCalled();
 	});
 });
 
 function editorWindow() {
 	const webContents = {
-		send: vi.fn<(channel: EditorUndoRedoChannel) => void>(),
+		send: vi.fn<(channel: EditorUndoRedoChannel | EditorClipboardChannel) => void>(),
 		undo: vi.fn(),
 		redo: vi.fn(),
+		cut: vi.fn(),
+		copy: vi.fn(),
+		paste: vi.fn(),
+		selectAll: vi.fn(),
 	};
 	const isDestroyed = vi.fn(() => false);
 	return {

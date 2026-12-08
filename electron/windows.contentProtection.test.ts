@@ -7,6 +7,7 @@ const electron = vi.hoisted(() => {
 		setAutoHideMenuBar = vi.fn();
 		setVisibleOnAllWorkspaces = vi.fn();
 		setAlwaysOnTop = vi.fn();
+		getNativeWindowHandle = () => Buffer.from([8, 0, 0, 0, 0, 0, 0, 0]);
 		once = vi.fn();
 		on = vi.fn();
 		loadURL = vi.fn();
@@ -16,9 +17,9 @@ const electron = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
-	app: {},
+	app: { once: vi.fn() },
 	BrowserWindow: electron.FakeWindow,
-	ipcMain: { on: vi.fn() },
+	ipcMain: { on: vi.fn(), handle: vi.fn() },
 	screen: {
 		getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
 		on: vi.fn(),

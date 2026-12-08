@@ -16,7 +16,12 @@ if (!windowType) {
 		clearStaleSourceCache().catch(() => undefined);
 	}, 5_000);
 }
+// The screenshot editor keeps the app's dark chrome: its menus, toolbar and
+// canvas read the design tokens, which only switch to dark on the root element.
 const showNotes = new URLSearchParams(window.location.search).get("showNotes") === "true";
+if (windowType === "screenshot" || windowType === "screenshot-region") {
+	document.documentElement.dataset.theme = "dark";
+}
 if (
 	showNotes ||
 	windowType === "hud-overlay" ||

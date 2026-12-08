@@ -1,4 +1,17 @@
 import { contextBridge, ipcRenderer, sharedTexture, webUtils } from "electron";
+import type {
+	AddGuideMarkerInput,
+	CaptureGuidePointerMarkerResult,
+	DiscardGuideSessionInput,
+	ExportGuideInput,
+	FinalizeGuideEventsInput,
+	GenerateGuideDraftInput,
+	GuideMarkerCapturedPayload,
+	RunGuideOcrInput,
+	SaveGuideAiSettingsInput,
+	SaveGuideInput,
+	WriteGuideSnapshotInput,
+} from "../src/guide/contracts";
 import type { NativeLinuxRecordingRequest } from "../src/lib/nativeLinuxRecording";
 import type {
 	NativeMacPresenterOverlayEvent,
@@ -40,6 +53,24 @@ const assetBaseUrl = assetBaseUrlArg ? assetBaseUrlArg.slice(ASSET_BASE_URL_ARG_
 // so a synchronous read here saves the renderer's every-call IPC round-trip.
 const PLATFORM = process.platform;
 
+/**
+ * One Edit-menu clipboard channel. A request that arrives while the caret is in
+ * a text field goes back to main for the WebContents call — the field's text
+ * keeps the key — and only a press outside one reaches the editor's own handler.
+ */
+function listenMenuClipboard(channel: string, callback: () => void): () => void {
+	const listener = () => {
+		const active = document.activeElement;
+		const typing = Boolean(
+			active?.matches("input, textarea, select, [contenteditable='true'], [contenteditable='']"),
+		);
+		if (typing) ipcRenderer.send("menu-clipboard-native", channel);
+		else callback();
+	};
+	ipcRenderer.on(channel, listener);
+	return () => ipcRenderer.removeListener(channel, listener);
+}
+
 // Preview frames the main process hands over as shared GPU textures (see
 // `compositorViewService`). Electron gives up on a send after 1 s without a receiver, so it is
 // registered here, at load, and forwards to whichever listener the page has set.
@@ -57,7 +88,115 @@ sharedTexture?.setSharedTextureReceiver(async ({ importedSharedTexture }, meta) 
 	}
 });
 
+let pendingScreenshotRegionShortcuts = 0;
+const screenshotRegionShortcutListeners = new Set<() => void>();
+ipcRenderer.on("screenshot:capture-region-shortcut", () => {
+	if (screenshotRegionShortcutListeners.size === 0) {
+		pendingScreenshotRegionShortcuts = 1;
+		return;
+	}
+	for (const listener of screenshotRegionShortcutListeners) listener();
+});
+
+let hasScreenshotRegionSelectionStarted = false;
+const screenshotRegionSelectionStartListeners = new Set<() => void>();
+ipcRenderer.on("screenshot:region-selection-start", () => {
+	hasScreenshotRegionSelectionStarted = true;
+	if (screenshotRegionSelectionStartListeners.size === 0) {
+		return;
+	}
+	for (const listener of screenshotRegionSelectionStartListeners) listener();
+});
+
 contextBridge.exposeInMainWorld("electronAPI", {
+	guide: {
+		startSession: (recordingId: string | number) => {
+			return ipcRenderer.invoke("guide:start-session", recordingId);
+		},
+		readSession: (recordingId: string | number) => {
+			return ipcRenderer.invoke("guide:read-session", recordingId);
+		},
+		addMarker: (input: AddGuideMarkerInput) => {
+			return ipcRenderer.invoke("guide:add-marker", input);
+		},
+		capturePointerMarker: () => {
+			return ipcRenderer.invoke("guide:capture-pointer-marker") as Promise<
+				import("../src/guide/contracts").GuideIpcResult<CaptureGuidePointerMarkerResult>
+			>;
+		},
+		onMarkerCaptured: (callback: (payload: GuideMarkerCapturedPayload) => void) => {
+			const listener = (_event: Electron.IpcRendererEvent, payload: GuideMarkerCapturedPayload) => {
+				callback(payload);
+			};
+			ipcRenderer.on("guide:marker-captured", listener);
+			return () => ipcRenderer.removeListener("guide:marker-captured", listener);
+		},
+		finalizeEvents: (input: FinalizeGuideEventsInput) => {
+			return ipcRenderer.invoke("guide:finalize-events", input);
+		},
+		writeSnapshot: (input: WriteGuideSnapshotInput) => {
+			return ipcRenderer.invoke("guide:write-snapshot", input);
+		},
+		runOcr: (input: RunGuideOcrInput) => {
+			return ipcRenderer.invoke("guide:run-ocr", input);
+		},
+		generateDraft: (input: GenerateGuideDraftInput) => {
+			return ipcRenderer.invoke("guide:generate-draft", input);
+		},
+		getAiSettings: () => {
+			return ipcRenderer.invoke("guide:get-ai-settings");
+		},
+		saveAiSettings: (input: SaveGuideAiSettingsInput) => {
+			return ipcRenderer.invoke("guide:save-ai-settings", input);
+		},
+		saveGuide: (input: SaveGuideInput) => {
+			return ipcRenderer.invoke("guide:save-guide", input);
+		},
+		exportMarkdown: (input: ExportGuideInput) => {
+			return ipcRenderer.invoke("guide:export-markdown", input);
+		},
+		exportHtml: (input: ExportGuideInput) => {
+			return ipcRenderer.invoke("guide:export-html", input);
+		},
+		discardSession: (input: DiscardGuideSessionInput) => {
+			return ipcRenderer.invoke("guide:discard-session", input);
+		},
+	},
+
+	cancelPendingExit: () => {
+		ipcRenderer.send("cancel-pending-exit");
+	},
+
+	triggerScreenshotRegionShortcut: () => {
+		ipcRenderer.send("screenshot:trigger-region-shortcut");
+	},
+
+	onScreenshotRegionShortcut: (callback: () => void) => {
+		screenshotRegionShortcutListeners.add(callback);
+		if (pendingScreenshotRegionShortcuts > 0) {
+			pendingScreenshotRegionShortcuts = 0;
+			queueMicrotask(callback);
+		}
+		return () => screenshotRegionShortcutListeners.delete(callback);
+	},
+
+	// The region overlay mounts in prewarm mode (the window loads before the
+	// capture owns its frozen pixels) and stays on this event to start loading
+	// its image; without it the overlay hangs on "Preparing the screen…" until
+	// the selection times out.
+	onScreenshotRegionSelectionStart: (callback: () => void) => {
+		screenshotRegionSelectionStartListeners.add(callback);
+		if (hasScreenshotRegionSelectionStarted) {
+			// Keep the start latched for React StrictMode/HMR re-subscriptions. Each
+			// region renderer is single-use, so replaying only refreshes active data.
+			queueMicrotask(callback);
+		}
+		return () => screenshotRegionSelectionStartListeners.delete(callback);
+	},
+
+	setRecordingUiExclusion: (active: boolean) => {
+		return ipcRenderer.invoke("set-recording-ui-exclusion", active);
+	},
 	assetBaseUrl,
 
 	// The renderer's navigator.clipboard.writeText is denied by Electron's
@@ -509,6 +648,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
 		ipcRenderer.on("menu-redo", listener);
 		return () => ipcRenderer.removeListener("menu-redo", listener);
 	},
+	// The Edit menu's Cut/Copy/Paste/Select All, with the same macOS caveat as
+	// Undo/Redo above. While the caret is in a text field, the key keeps its text
+	// meaning: the request is forwarded back to main for the WebContents call the
+	// menu role this replaced used to make, and the editor never sees it.
+	onMenuCut: (callback: () => void) => listenMenuClipboard("menu-cut", callback),
+	onMenuCopy: (callback: () => void) => listenMenuClipboard("menu-copy", callback),
+	onMenuPaste: (callback: () => void) => listenMenuClipboard("menu-paste", callback),
+	onMenuSelectAll: (callback: () => void) => listenMenuClipboard("menu-select-all", callback),
 	quitApp: () => {
 		ipcRenderer.send("app-quit");
 	},

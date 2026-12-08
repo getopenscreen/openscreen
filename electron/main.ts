@@ -4,6 +4,7 @@ import {
 	app,
 	BrowserWindow,
 	clipboard,
+	globalShortcut,
 	ipcMain,
 	Menu,
 	nativeImage,
@@ -41,7 +42,13 @@ import { parseCliArgs } from "./cli/args";
 import { runCli } from "./cli/cliMain";
 import { disableHttpCacheForDevServer } from "./dev-http-cache";
 import { mainLogFile } from "./diagnostics/main-log-file";
-import { buildEditMenuSubmenu, type EditorUndoRedoChannel, routeEditorUndoRedo } from "./edit-menu";
+import {
+	buildEditMenuSubmenu,
+	type EditorClipboardChannel,
+	type EditorUndoRedoChannel,
+	routeEditorClipboard,
+	routeEditorUndoRedo,
+} from "./edit-menu";
 import {
 	isGlobalShortcutAvailable,
 	loadAndRegisterGlobalShortcut,
@@ -88,8 +95,10 @@ import {
 	createEditorWindow,
 	createHudOverlayWindow,
 	createNotesWindow,
+	createScreenshotWindow,
 	createSourceSelectorWindow,
 	getCameraPreviewWindow,
+	prewarmScreenshotWindow,
 } from "./windows";
 import { isWindowsUpdatePending } from "./windows-update";
 
@@ -132,6 +141,23 @@ if (hasSingleInstanceLock) {
 if (process.platform === "darwin") {
 	app.commandLine.appendSwitch("disable-features", "MacCatapLoopbackAudioForScreenShare");
 }
+
+// Prefer the Windows Graphics Capture backend for screen recording. The
+// default stack is DXGI duplication with a GDI BitBlt fallback, and neither
+// honors WDA_EXCLUDEFROMCAPTURE when duplication fails (hybrid-GPU laptops
+// often fail it), so OpenScreen's own overlays land in the recorded video.
+// WGC — the same backend Snipping Tool uses — respects the exclusion flags.
+if (process.platform === "win32") {
+	app.commandLine.appendSwitch("enable-features", "AllowWgcScreenCapturer");
+}
+
+const SCREENSHOT_REGION_SHORTCUT = "CommandOrControl+R";
+const SCREENSHOT_REGION_SHORTCUT_RETRY_MS = 30_000;
+let screenshotRegionShortcutRegistered = false;
+let screenshotRegionShortcutRetry: ReturnType<typeof setInterval> | null = null;
+let screenshotRegionShortcutInitialized = false;
+let screenshotRegionShortcutWarned = false;
+let lastScreenshotRegionShortcutAt = 0;
 
 // Keep the session default while allowing explicit Xwayland launches.
 if (process.platform === "linux") {
@@ -238,8 +264,134 @@ if (cliCommand) {
 	app.quit();
 }
 
+function sendScreenshotRegionShortcut(window: BrowserWindow) {
+	if (window.isDestroyed() || window.webContents.isDestroyed()) return;
+	window.webContents.send("screenshot:capture-region-shortcut");
+}
+
+function triggerScreenshotRegionShortcut() {
+	const triggeredAt = Date.now();
+	if (triggeredAt - lastScreenshotRegionShortcutAt < 350) return;
+	lastScreenshotRegionShortcutAt = triggeredAt;
+	const screenshotWindow = createScreenshotWindow({ showOnReady: false });
+	const dispatch = () => {
+		if (screenshotWindow.isDestroyed() || screenshotWindow.webContents.isDestroyed()) return;
+		sendScreenshotRegionShortcut(screenshotWindow);
+	};
+
+	if (screenshotWindow.webContents.isLoadingMainFrame()) {
+		screenshotWindow.webContents.once("did-finish-load", dispatch);
+	} else {
+		dispatch();
+	}
+}
+
+// The HUD's screenshot button runs the very same flow the global Ctrl+R runs.
+ipcMain.on("screenshot:trigger-region-shortcut", () => {
+	triggerScreenshotRegionShortcut();
+});
+
+function stopScreenshotRegionShortcutRegistration() {
+	if (screenshotRegionShortcutRetry) clearInterval(screenshotRegionShortcutRetry);
+	screenshotRegionShortcutRetry = null;
+	if (screenshotRegionShortcutRegistered) {
+		globalShortcut.unregister(SCREENSHOT_REGION_SHORTCUT);
+		screenshotRegionShortcutRegistered = false;
+	}
+}
+
+function attemptScreenshotRegionShortcutRegistration() {
+	if (!screenshotRegionShortcutInitialized || screenshotRegionShortcutRegistered) {
+		return;
+	}
+	try {
+		screenshotRegionShortcutRegistered = globalShortcut.register(
+			SCREENSHOT_REGION_SHORTCUT,
+			triggerScreenshotRegionShortcut,
+		);
+	} catch (error) {
+		console.warn(`[screenshot] failed to register ${SCREENSHOT_REGION_SHORTCUT}`, error);
+	}
+	if (screenshotRegionShortcutRegistered) {
+		if (screenshotRegionShortcutRetry) clearInterval(screenshotRegionShortcutRetry);
+		screenshotRegionShortcutRetry = null;
+		return;
+	}
+	if (!screenshotRegionShortcutWarned) {
+		screenshotRegionShortcutWarned = true;
+		console.warn(
+			`[screenshot] ${SCREENSHOT_REGION_SHORTCUT} is currently used by another application; retrying`,
+		);
+	}
+	if (!screenshotRegionShortcutRetry) {
+		screenshotRegionShortcutRetry = setInterval(
+			attemptScreenshotRegionShortcutRegistration,
+			SCREENSHOT_REGION_SHORTCUT_RETRY_MS,
+		);
+		screenshotRegionShortcutRetry.unref?.();
+	}
+}
+
+function registerScreenshotRegionShortcut() {
+	// Keep Ctrl+R working inside OpenScreen even when another application owns
+	// the system-wide registration. The global binding is retried below so it
+	// becomes available automatically after that application releases it.
+	app.on("web-contents-created", (_event, contents) => {
+		contents.on("before-input-event", (event, input) => {
+			const primaryModifier = process.platform === "darwin" ? input.meta : input.control;
+			const extraPlatformModifier = process.platform === "darwin" ? input.control : input.meta;
+			if (
+				input.type !== "keyDown" ||
+				input.isAutoRepeat ||
+				!primaryModifier ||
+				extraPlatformModifier ||
+				input.alt ||
+				input.shift ||
+				input.key.toLowerCase() !== "r"
+			) {
+				return;
+			}
+			event.preventDefault();
+			triggerScreenshotRegionShortcut();
+		});
+	});
+
+	screenshotRegionShortcutInitialized = true;
+	attemptScreenshotRegionShortcutRegistration();
+	app.once("will-quit", () => {
+		screenshotRegionShortcutInitialized = false;
+		stopScreenshotRegionShortcutRegistration();
+	});
+}
+
+function suppressTrayIcon(): () => void {
+	if (!tray || tray.isDestroyed()) {
+		return () => undefined;
+	}
+	tray.destroy();
+	tray = null;
+	let restored = false;
+	return () => {
+		if (restored || tray) {
+			return;
+		}
+		restored = true;
+		try {
+			createTray();
+			updateTrayMenu(isRecording);
+		} catch (error) {
+			console.error("Failed to restore the tray icon after a screenshot:", error);
+		}
+	};
+}
+
+/** Windows that answer the File menu's project actions: the video editor and the screenshot editor. */
 function isEditorWindow(window: BrowserWindow) {
-	return window.webContents.getURL().includes("windowType=editor");
+	const url = window.webContents.getURL();
+	if (url.includes("windowType=editor")) return true;
+	// The region overlay is "screenshot-region", which must not be mistaken for the editor.
+	const type = new URL(url).searchParams.get("windowType");
+	return type === "screenshot";
 }
 
 function sendEditorMenuAction(
@@ -269,6 +421,16 @@ function sendEditorMenuAction(
 function sendEditorUndoRedo(channel: EditorUndoRedoChannel) {
 	const targetWindow = BrowserWindow.getFocusedWindow() ?? mainWindow;
 	routeEditorUndoRedo(channel, targetWindow, () => !!targetWindow && isEditorWindow(targetWindow));
+}
+
+/**
+ * The same routing for the Edit menu's Cut/Copy/Paste/Select All, which the
+ * image editor owns at the document level: `routeEditorClipboard`, in
+ * `edit-menu.ts`.
+ */
+function sendEditorClipboard(channel: EditorClipboardChannel) {
+	const targetWindow = BrowserWindow.getFocusedWindow() ?? mainWindow;
+	routeEditorClipboard(channel, targetWindow, () => !!targetWindow && isEditorWindow(targetWindow));
 }
 
 function setupApplicationMenu() {
@@ -372,10 +534,12 @@ function setupApplicationMenu() {
 		},
 		{
 			label: mainT("common", "actions.edit") || "Edit",
-			// Built in `edit-menu.ts` — read its header for why Undo/Redo are not roles.
+			// Built in `edit-menu.ts` — read its header for why Undo/Redo — and now
+			// Cut/Copy/Paste/Select All — are not roles.
 			submenu: buildEditMenuSubmenu({
 				label: (key, fallback) => mainT("common", key) || fallback,
 				dispatch: sendEditorUndoRedo,
+				dispatchClipboard: sendEditorClipboard,
 			}),
 		},
 		{
@@ -1534,6 +1698,8 @@ appReady?.then(async () => {
 	// its settings lazily on first use.
 	usagePingEnabled = loadUsagePingState(app.getPath("userData")).enabled;
 	createTray();
+	registerScreenshotRegionShortcut();
+	prewarmScreenshotWindow();
 	updateTrayMenu();
 	startBackgroundUpdateTimer();
 	runUsagePing();
@@ -1578,6 +1744,7 @@ appReady?.then(async () => {
 		},
 		switchToHudWrapper,
 		() => editorHasUnsavedChanges,
+		suppressTrayIcon,
 	);
 
 	// Native STT (whisper.cpp + forced alignment) — single instance per app.

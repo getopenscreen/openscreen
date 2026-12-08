@@ -128,7 +128,7 @@ describe("project recordings", () => {
 			recordingsDir,
 		]);
 
-		const trashItem = vi.fn(async (_filePath: string) => {});
+		const trashItem = vi.fn(async (_filePath: string) => undefined);
 		await removeRecordingSets(owned, "trash", trashItem);
 		expect(trashItem.mock.calls.map(([p]) => p).sort()).toEqual([video, cursor].sort());
 		await expect(fs.access(video)).resolves.toBeUndefined();

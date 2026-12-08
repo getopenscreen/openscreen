@@ -1384,6 +1384,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				throw new Error(result.error ?? "Native Windows capture failed.");
 			}
 
+			// Hide OpenScreen's own windows (launch/editor/HUD) from the capture
+			// while this recording is live — Snipping-Tool-style behaviour.
+			void window.electronAPI?.setRecordingUiExclusion?.(true);
+
 			// The take goes on without the camera rather than failing, so this is the
 			// only moment the user can learn about it while it is still cheap to stop
 			// and retry. Left unsaid, the camera's absence was discovered in the
@@ -2044,6 +2048,8 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					// getDisplayMedia + setDisplayMediaRequestHandler (main.ts) supplies the
 					// pre-selected source. Editable cursor mode excludes the system cursor so
 					// the editor can render a replacement; system mode bakes it into the video.
+					// Hide OpenScreen's own windows from the capture while recording.
+					void window.electronAPI?.setRecordingUiExclusion?.(true);
 					return navigator.mediaDevices.getDisplayMedia({
 						video: {
 							cursor: cursorCaptureMode === "editable-overlay" ? "never" : "always",

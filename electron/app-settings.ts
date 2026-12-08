@@ -7,6 +7,7 @@ import {
 	webcamQualityFrom,
 } from "../src/hooks/webcamCaptureTarget";
 import type { CursorCaptureMode } from "../src/lib/recordingSession";
+import type { EditorPreferences } from "../src/native/contracts";
 import { renameSyncWithFallback } from "./atomic-rename";
 
 export interface RecordingPreferences {
@@ -66,10 +67,18 @@ export const DEFAULT_STAR_PROMPT: StarPromptPreferences = {
 	dismissed: false,
 };
 
+export const DEFAULT_EDITOR_PREFERENCES: EditorPreferences = {
+	wheelMode: "zoom",
+	workspaceEnabled: false,
+	workspaceName: "Workspace",
+	defaultDir: null,
+};
+
 export interface AppSettingsSnapshot {
 	recording: RecordingPreferences;
 	lastSource: RecordingSourceDescriptor | null;
 	starPrompt: StarPromptPreferences;
+	editor: EditorPreferences;
 }
 
 type RawSettings = Record<string, unknown>;
@@ -162,6 +171,62 @@ function parseStarPrompt(value: unknown): StarPromptPreferences {
 	};
 }
 
+function parseEditor(raw: RawSettings): EditorPreferences {
+	const value = raw.editor;
+	const candidate =
+		value !== null && typeof value === "object" && !Array.isArray(value)
+			? (value as Record<string, unknown>)
+			: {};
+	return {
+		wheelMode:
+			candidate.wheelMode === "scroll" || candidate.wheelMode === "zoom"
+				? candidate.wheelMode
+				: DEFAULT_EDITOR_PREFERENCES.wheelMode,
+		workspaceEnabled:
+			typeof candidate.workspaceEnabled === "boolean"
+				? candidate.workspaceEnabled
+				: DEFAULT_EDITOR_PREFERENCES.workspaceEnabled,
+		workspaceName:
+			typeof candidate.workspaceName === "string"
+				? candidate.workspaceName
+				: DEFAULT_EDITOR_PREFERENCES.workspaceName,
+		defaultDir:
+			typeof candidate.defaultDir === "string"
+				? candidate.defaultDir
+				: DEFAULT_EDITOR_PREFERENCES.defaultDir,
+	};
+}
+
+function validateEditorPatch(patch: Partial<EditorPreferences>): void {
+	for (const [key, value] of Object.entries(patch)) {
+		if (key === "wheelMode") {
+			if (value !== undefined && value !== "zoom" && value !== "scroll") {
+				throw new TypeError('wheelMode must be "zoom" or "scroll"');
+			}
+			continue;
+		}
+		if (key === "workspaceEnabled") {
+			if (value !== undefined && typeof value !== "boolean") {
+				throw new TypeError("workspaceEnabled must be a boolean");
+			}
+			continue;
+		}
+		if (key === "workspaceName") {
+			if (value !== undefined && typeof value !== "string") {
+				throw new TypeError("workspaceName must be a string");
+			}
+			continue;
+		}
+		if (key === "defaultDir") {
+			if (value !== undefined && value !== null && typeof value !== "string") {
+				throw new TypeError("defaultDir must be a string or null");
+			}
+			continue;
+		}
+		throw new TypeError(`unknown editor preference: ${key}`);
+	}
+}
+
 function validateRecordingPatch(patch: Partial<RecordingPreferences>): void {
 	const allowed = new Set(Object.keys(DEFAULT_RECORDING_PREFERENCES));
 	for (const [key, value] of Object.entries(patch)) {
@@ -198,7 +263,23 @@ export class AppSettingsStore {
 			recording: parseRecording(raw),
 			lastSource: parseSource(raw.lastSource),
 			starPrompt: parseStarPrompt(raw.starPrompt),
+			editor: parseEditor(raw),
 		};
+	}
+
+	/** The image editor's preferences, such as what the mouse wheel does over the image. */
+	getEditorPreferences(): EditorPreferences {
+		return this.getSnapshot().editor;
+	}
+
+	setEditorPreferences(patch: Partial<EditorPreferences>): EditorPreferences {
+		validateEditorPatch(patch);
+		const raw = readRaw(this.userData);
+		const next = Object.fromEntries(
+			Object.entries(patch).filter(([, value]) => value !== undefined),
+		) as Partial<EditorPreferences>;
+		atomicWrite(this.userData, { ...raw, editor: { ...parseEditor(raw), ...next } });
+		return this.getEditorPreferences();
 	}
 
 	setRecordingPreferences(patch: Partial<RecordingPreferences>): AppSettingsSnapshot {

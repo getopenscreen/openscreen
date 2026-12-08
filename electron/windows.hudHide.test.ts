@@ -6,6 +6,7 @@ const electron = vi.hoisted(() => {
 		setContentProtection = vi.fn();
 		setVisibleOnAllWorkspaces = vi.fn();
 		setAlwaysOnTop = vi.fn();
+		getNativeWindowHandle = () => Buffer.from([8, 0, 0, 0, 0, 0, 0, 0]);
 		isAlwaysOnTop = () => true;
 		hide = vi.fn();
 		minimize = vi.fn();
@@ -22,10 +23,11 @@ const electron = vi.hoisted(() => {
 });
 
 vi.mock("electron", () => ({
-	app: {},
+	app: { once: vi.fn() },
 	BrowserWindow: electron.FakeWindow,
 	ipcMain: {
 		on: (channel: string, handler: () => void) => electron.handlers.set(channel, handler),
+		handle: vi.fn(),
 	},
 	screen: {
 		getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }),

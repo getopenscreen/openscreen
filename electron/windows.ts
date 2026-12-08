@@ -1,6 +1,7 @@
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { app, BrowserWindow, ipcMain, screen } from "electron";
+import { app, BrowserWindow, ipcMain, type Rectangle, screen } from "electron";
 import { cameraPreviewBounds, resizedCameraPreviewBounds } from "../src/lib/cameraPreview";
 import {
 	fitEditorRect,
@@ -35,6 +36,24 @@ const APP_ROOT = path.join(__dirname, "..");
 const VITE_DEV_SERVER_URL = process.env["VITE_DEV_SERVER_URL"];
 const RENDERER_DIST = path.join(APP_ROOT, "dist");
 const HEADLESS = process.env["HEADLESS"] === "true";
+
+let screenshotWindow: BrowserWindow | null = null;
+let keepScreenshotWindowWarm = false;
+let screenshotPrewarmRetryMs = 250;
+
+app.once("will-quit", () => {
+	keepScreenshotWindowWarm = false;
+});
+
+function scheduleScreenshotPrewarm() {
+	if (!keepScreenshotWindowWarm) return;
+	const timer = setTimeout(() => {
+		if (keepScreenshotWindowWarm && !screenshotWindow) {
+			createScreenshotWindow({ showOnReady: false });
+		}
+	}, screenshotPrewarmRetryMs);
+	timer.unref?.();
+}
 
 // The HUD and Notes windows are excluded from every screen/window capture (WGC on Windows uses
 // the same SetWindowDisplayAffinity this sets), so the recording controls never end up baked into
@@ -141,7 +160,144 @@ function applyContentProtection(win: BrowserWindow, label: string, { clickThroug
 		);
 		return;
 	}
+	// On Windows, prefer the OS call over Electron's setContentProtection: the
+	// internal build verified that SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
+	// gives the same capture exclusion while keeping transparent-window
+	// compositing intact (setContentProtection rendered the HUD as an opaque
+	// gray panel on Windows 11 24H2+/26300). Electron's own path already sets
+	// WDA_EXCLUDEFROMCAPTURE on 22H2+, but reasserting it here costs nothing and
+	// covers builds where Electron picks WDA_MONITOR.
+	if (process.platform === "win32" && applyCaptureExclusion(win)) {
+		captureExclusionWindows.add(win);
+		startCaptureExclusionWatchdog(win);
+		return;
+	}
 	win.setContentProtection(true);
+}
+
+type SetWindowDisplayAffinityFn = (hwnd: bigint, affinity: number) => boolean;
+type GetWindowDisplayAffinityFn = (hwnd: bigint, outBuffer: Buffer) => boolean;
+
+/** WDA_EXCLUDEFROMCAPTURE: hidden from capture, on-screen pixels unchanged. */
+const WDA_EXCLUDE_FROM_CAPTURE = 0x00000011;
+
+let windowAffinityFns:
+	| { set: SetWindowDisplayAffinityFn; get: GetWindowDisplayAffinityFn }
+	| null
+	| undefined;
+
+function loadWindowAffinityFns(): {
+	set: SetWindowDisplayAffinityFn;
+	get: GetWindowDisplayAffinityFn;
+} | null {
+	if (windowAffinityFns !== undefined) return windowAffinityFns;
+	try {
+		// Lazy require: koffi ships no ESM entry and is only needed on Windows.
+		const require_ = createRequire(import.meta.url);
+		const koffi = require_("koffi") as {
+			load(path: string): {
+				func(name: string, ret: string, args: string[]): (...args: never[]) => unknown;
+			};
+		};
+		const user32 = koffi.load("user32.dll");
+		const fns = {
+			set: user32.func("SetWindowDisplayAffinity", "bool", [
+				"uintptr_t",
+				"uint32",
+			]) as SetWindowDisplayAffinityFn,
+			get: user32.func("GetWindowDisplayAffinity", "bool", [
+				"uintptr_t",
+				"void *",
+			]) as GetWindowDisplayAffinityFn,
+		};
+		windowAffinityFns = fns;
+		return fns;
+	} catch (error) {
+		console.warn("Window affinity APIs unavailable via koffi:", error);
+		windowAffinityFns = null;
+		return null;
+	}
+}
+
+/** Overlay windows that opted into capture exclusion. */
+const captureExclusionWindows = new WeakSet<BrowserWindow>();
+
+function applyCaptureExclusion(win: BrowserWindow): boolean {
+	const fns = loadWindowAffinityFns();
+	if (!fns) return false;
+	// getNativeWindowHandle() returns a Buffer CONTAINING the HWND value, not a
+	// pointer to it — read the value out or the API receives a garbage handle.
+	const hwndBig = win.getNativeWindowHandle().readBigUInt64LE(0);
+	return fns.set(hwndBig, WDA_EXCLUDE_FROM_CAPTURE);
+}
+
+/**
+ * The renderer and Electron internals reset display affinity as they resize,
+ * re-show and re-style overlay windows (verified: WDA_EXCLUDEFROMCAPTURE read
+ * 0x11 right after apply and 0x0 seconds later). Assert it on the window
+ * lifecycle events and on a short watchdog so overlays are never captured for
+ * more than a watchdog tick.
+ */
+function startCaptureExclusionWatchdog(win: BrowserWindow) {
+	if (process.platform !== "win32") return;
+	const reassert = () => {
+		if (win.isDestroyed()) return;
+		const fns = loadWindowAffinityFns();
+		if (!fns) return;
+		const hwndBig = win.getNativeWindowHandle().readBigUInt64LE(0);
+		const out = Buffer.alloc(4);
+		if (!fns.get(hwndBig, out) || out.readUInt32LE(0) !== WDA_EXCLUDE_FROM_CAPTURE) {
+			applyCaptureExclusion(win);
+		}
+	};
+	win.on("show", reassert);
+	win.on("restore", reassert);
+	win.on("resize", reassert);
+	win.on("move", reassert);
+	const timer = setInterval(() => {
+		if (win.isDestroyed()) {
+			clearInterval(timer);
+			return;
+		}
+		reassert();
+	}, 2_000);
+	// Never keep the app alive just for the watchdog.
+	timer.unref?.();
+}
+
+/**
+ * setIgnoreMouseEvents toggles WS_EX_LAYERED/WS_EX_TRANSPARENT on Windows,
+ * which silently clears the window's display affinity. Re-apply the exclusion
+ * for every window that opted in.
+ */
+function setOverlayIgnoreMouseEvents(win: BrowserWindow, ignore: boolean, forward = false) {
+	win.setIgnoreMouseEvents(ignore, { forward });
+	if (process.platform === "win32" && captureExclusionWindows.has(win)) {
+		applyCaptureExclusion(win);
+	}
+}
+
+/**
+ * While a recording is live, OpenScreen's own regular windows (the launch
+ * window and the editor) would otherwise appear in the captured video.
+ * Applies WDA_EXCLUDEFROMCAPTURE to every app window that does not already
+ * have an exclusion (the overlays keep their own, stronger handling).
+ */
+export function setRecordingUiExclusion(active: boolean) {
+	if (process.platform !== "win32") return;
+	const fns = loadWindowAffinityFns();
+	if (!fns) return;
+	for (const win of BrowserWindow.getAllWindows()) {
+		if (win.isDestroyed()) continue;
+		const hwndBig = win.getNativeWindowHandle().readBigUInt64LE(0);
+		const out = Buffer.alloc(4);
+		const hasExclusion = fns.get(hwndBig, out) && out.readUInt32LE(0) !== 0;
+		if (active && !hasExclusion) {
+			captureExclusionWindows.add(win);
+			applyCaptureExclusion(win);
+			startCaptureExclusionWatchdog(win);
+		}
+	}
 }
 
 // Asset base URL for renderer (wallpapers, etc.). Packaged: extraResources copies
@@ -332,6 +488,11 @@ function pollHudCursor() {
 	win.webContents.send("hud-overlay-cursor", x, y);
 }
 
+ipcMain.handle("set-recording-ui-exclusion", (_event, active: boolean) => {
+	setRecordingUiExclusion(Boolean(active));
+	return { success: true };
+});
+
 ipcMain.on("hud-overlay-ignore-mouse-events", (_event, ignore: boolean) => {
 	if (!hudOverlayWindow || hudOverlayWindow.isDestroyed()) {
 		return;
@@ -339,7 +500,7 @@ ipcMain.on("hud-overlay-ignore-mouse-events", (_event, ignore: boolean) => {
 
 	// No `forward`: the poll above replaces it, and leaving it on would keep the app
 	// depending on a hook it cannot check for a transition it no longer needs.
-	hudOverlayWindow.setIgnoreMouseEvents(ignore);
+	setOverlayIgnoreMouseEvents(hudOverlayWindow, ignore);
 	// The pointer crossing the bar is the one thing that follows every popover and dialog
 	// closing, whatever took the HUD's topmost bit with it (see keepOnTop.ts).
 	reassertAlwaysOnTop(hudOverlayWindow);
@@ -751,6 +912,161 @@ export function createEditorWindow(query: Record<string, string> = {}): BrowserW
 	return win;
 }
 
+/** Keep image edits in a separate window so an open video project stays intact. */
+export function createScreenshotWindow(options: { showOnReady?: boolean } = {}): BrowserWindow {
+	const showOnReady = options.showOnReady ?? true;
+	if (
+		screenshotWindow &&
+		(screenshotWindow.isDestroyed() || screenshotWindow.webContents.isDestroyed())
+	) {
+		const unusableWindow = screenshotWindow;
+		screenshotWindow = null;
+		if (!unusableWindow.isDestroyed()) unusableWindow.destroy();
+	}
+	if (screenshotWindow && !screenshotWindow.isDestroyed()) {
+		const existingWindow = screenshotWindow;
+		if (!HEADLESS && showOnReady) {
+			const showWindow = () => {
+				if (existingWindow.isDestroyed()) return;
+				if (existingWindow.isMinimized()) existingWindow.restore();
+				existingWindow.show();
+				existingWindow.focus();
+			};
+			if (existingWindow.webContents.isLoadingMainFrame()) {
+				existingWindow.webContents.once("did-finish-load", showWindow);
+			} else {
+				showWindow();
+			}
+		}
+		return existingWindow;
+	}
+	const win = new BrowserWindow({
+		width: 1280,
+		height: 860,
+		minWidth: 900,
+		minHeight: 620,
+		title: "OpenScreen — Screenshot",
+		backgroundColor: "#09090b",
+		show: false,
+		webPreferences: {
+			preload: path.join(__dirname, "preload.mjs"),
+			additionalArguments: [ASSET_BASE_URL_ARG],
+			nodeIntegration: false,
+			contextIsolation: true,
+			sandbox: true,
+			webSecurity: true,
+			backgroundThrottling: false,
+		},
+	});
+	screenshotWindow = win;
+	win.once("ready-to-show", () => {
+		if (!HEADLESS && showOnReady && !win.isDestroyed()) win.show();
+	});
+	win.on("closed", () => {
+		if (screenshotWindow === win) {
+			screenshotWindow = null;
+			scheduleScreenshotPrewarm();
+		}
+	});
+	win.webContents.once("did-finish-load", () => {
+		screenshotPrewarmRetryMs = 250;
+	});
+	const recoverFailedRenderer = () => {
+		if (screenshotWindow !== win || win.isDestroyed()) return;
+		screenshotPrewarmRetryMs = Math.min(screenshotPrewarmRetryMs * 2, 30_000);
+		win.destroy();
+	};
+	win.webContents.on("render-process-gone", recoverFailedRenderer);
+	win.webContents.on("did-fail-load", (_event, errorCode, _description, _url, isMainFrame) => {
+		if (isMainFrame && errorCode !== -3) recoverFailedRenderer();
+	});
+	win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+	win.webContents.on("will-navigate", (event) => event.preventDefault());
+	const prewarmQuery = showOnReady ? "" : "&prewarm=1";
+	const loaded = VITE_DEV_SERVER_URL
+		? win.loadURL(`${VITE_DEV_SERVER_URL}?windowType=screenshot${prewarmQuery}`)
+		: win.loadFile(path.join(RENDERER_DIST, "index.html"), {
+				query: { windowType: "screenshot", ...(showOnReady ? {} : { prewarm: "1" }) },
+			});
+	void loaded.catch(recoverFailedRenderer);
+	return win;
+}
+
+/** Load the screenshot controller ahead of the first Ctrl+R without exposing a window. */
+export function prewarmScreenshotWindow(): BrowserWindow | null {
+	if (HEADLESS) return null;
+	keepScreenshotWindowWarm = true;
+	return createScreenshotWindow({ showOnReady: false });
+}
+
+/** A display-sized frozen screen for selecting a region, including the taskbar area. */
+export function createScreenshotRegionWindow(
+	bounds: Rectangle,
+	_focusOnReady = true,
+): BrowserWindow {
+	const win = new BrowserWindow({
+		...bounds,
+		frame: false,
+		thickFrame: false,
+		resizable: false,
+		movable: false,
+		minimizable: false,
+		maximizable: false,
+		fullscreenable: false,
+		autoHideMenuBar: true,
+		alwaysOnTop: true,
+		skipTaskbar: true,
+		hasShadow: false,
+		backgroundColor: "#000000",
+		show: false,
+		webPreferences: {
+			preload: path.join(__dirname, "preload.mjs"),
+			additionalArguments: [ASSET_BASE_URL_ARG],
+			nodeIntegration: false,
+			contextIsolation: true,
+			sandbox: true,
+			webSecurity: true,
+			backgroundThrottling: false,
+		},
+	});
+	win.setMenu(null);
+	win.setBounds(bounds, false);
+	win.setAlwaysOnTop(true, "screen-saver");
+	applyContentProtection(win, "Screenshot Region");
+	followAcrossSpaces(win);
+	win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+	win.webContents.on("will-navigate", (event) => event.preventDefault());
+	const loaded = VITE_DEV_SERVER_URL
+		? win.loadURL(VITE_DEV_SERVER_URL + "?windowType=screenshot-region&prewarm=1")
+		: win.loadFile(path.join(RENDERER_DIST, "index.html"), {
+				query: { windowType: "screenshot-region", prewarm: "1" },
+			});
+	void loaded.catch(() => {
+		if (!win.isDestroyed()) win.destroy();
+	});
+	return win;
+}
+
+/** Authorize a prepared region renderer, then reveal it on its display. */
+export function activateScreenshotRegionWindow(win: BrowserWindow, focus = true) {
+	const activate = () => {
+		if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+		win.webContents.send("screenshot:region-selection-start");
+		if (HEADLESS) return;
+		if (focus) {
+			win.show();
+			win.focus();
+		} else {
+			win.showInactive();
+		}
+	};
+	if (win.webContents.isLoadingMainFrame()) {
+		win.webContents.once("did-finish-load", activate);
+	} else {
+		activate();
+	}
+}
+
 /**
  * Floating source-selector window for picking a screen or window to record.
  * Frameless, transparent, and follows the user across macOS Spaces.
@@ -835,7 +1151,9 @@ export function createCountdownOverlayWindow(): BrowserWindow {
 		},
 	});
 
-	win.setIgnoreMouseEvents(true);
+	setOverlayIgnoreMouseEvents(win, true);
+	// The countdown sits over the screen exactly as recording starts.
+	applyContentProtection(win, "Countdown");
 
 	followAcrossSpaces(win);
 	keepAlwaysOnTop(win);

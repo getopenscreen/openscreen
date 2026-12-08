@@ -24,7 +24,7 @@ vi.mock("@/contexts/ShortcutsContext", async () => {
 vi.mock("@/contexts/I18nContext", () => ({
 	useI18n: () => ({
 		locale: "en",
-		setLocale: () => {},
+		setLocale: () => undefined,
 	}),
 	useScopedT: (scope: string) => (key: string) => `${scope}.${key}`,
 }));
@@ -61,16 +61,16 @@ describe("NewEditorShell chatOpen behavior with useChatPromptBus", () => {
 	beforeEach(() => {
 		useChatPromptBus.setState({ pending: null });
 		(window as unknown as { electronAPI?: unknown }).electronAPI = {
-			onAiEditionChatEvent: () => () => {},
-			setTitleBarOverlay: () => {},
-			setHasUnsavedChanges: () => {},
-			onRequestCloseConfirm: () => () => {},
-			onRequestSaveBeforeClose: () => () => {},
-			sendCloseConfirmResponse: () => {},
+			onAiEditionChatEvent: () => () => undefined,
+			setTitleBarOverlay: () => undefined,
+			setHasUnsavedChanges: () => undefined,
+			onRequestCloseConfirm: () => () => undefined,
+			onRequestSaveBeforeClose: () => () => undefined,
+			sendCloseConfirmResponse: () => undefined,
 			findRecordingCamera: () => Promise.resolve(null),
 			preparePreviewAudioTrack: () => Promise.resolve(null),
 		};
-		Element.prototype.scrollTo = () => {};
+		Element.prototype.scrollTo = () => undefined;
 		(globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver = class {
 			observe() {
 				// noop

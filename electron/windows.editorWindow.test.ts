@@ -133,9 +133,10 @@ vi.mock("electron", () => ({
 	app: {
 		getPath: () => electron.state.userData,
 		commandLine: { getSwitchValue: () => electron.state.ozonePlatform },
+		once: vi.fn(),
 	},
 	BrowserWindow: electron.FakeWindow,
-	ipcMain: { on: vi.fn() },
+	ipcMain: { on: vi.fn(), handle: vi.fn() },
 	screen: {
 		getDisplayMatching: () => ({ workArea: electron.state.workArea }),
 		getPrimaryDisplay: () => ({ workArea: electron.state.workArea }),

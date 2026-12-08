@@ -90,7 +90,7 @@ const WARM: StylePreset = {
 	appearance: { ...factoryStylePresetAppearance(), padding: 42, wallpaper: "#aa5500" },
 };
 
-const noop = () => {};
+const noop = () => undefined;
 
 function renderPane() {
 	localStorage.setItem(LOCALE_STORAGE_KEY, "en");

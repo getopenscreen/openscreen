@@ -10,7 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 // the public topbar instead. The translator echoes keys; assertions read better
 // against keys than against prose that drifts with copy edits.
 vi.mock("@/contexts/I18nContext", () => ({
-	useI18n: () => ({ locale: "en", setLocale: () => {} }),
+	useI18n: () => ({ locale: "en", setLocale: () => undefined }),
 	useScopedT: () => (key: string) => key,
 }));
 
@@ -38,7 +38,7 @@ vi.mock("@/hooks/useTheme", () => ({
 import styles from "./EditorShellV4.module.css";
 import { EditorTopBar } from "./EditorTopBar";
 
-const noop = () => {};
+const noop = () => undefined;
 
 function renderTopBar(
 	projectTitle: string | null,

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
 	test: {
@@ -14,6 +14,9 @@ export default defineConfig({
 		// redundant but harmless.)
 		environment: "node",
 		include: ["{src,electron,scripts,.github}/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+		// Browser tests need a real canvas and run under `vitest.browser.config.ts`;
+		// under Node they only fail on `document is not defined`.
+		exclude: [...configDefaults.exclude, "src/**/*.browser.test.{ts,tsx}"],
 		// Vitest's 5s default is too tight here and produces red runs that mean nothing.
 		// Measured: with the machine loaded, 11 tests fail and 9 of them are purely
 		// "Test timed out in 5000ms" — ordinary component tests that pass in 200ms on an

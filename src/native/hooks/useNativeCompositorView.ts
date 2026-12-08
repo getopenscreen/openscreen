@@ -125,6 +125,11 @@ export function useNativeCompositorView(
 	// cleanup still destroys the old view after a source change.
 	const viewIdRef = useRef<number | null>(null);
 	viewIdRef.current = view?.id ?? null;
+	// Sources are read once per view creation (see UseNativeCompositorViewOptions). The
+	// ref keeps the effect's dependency list on the primitives (`screenPath`), not on the
+	// per-render `opts` object identity callers pass inline.
+	const sourcesRef = useRef(opts.sources);
+	sourcesRef.current = opts.sources;
 
 	useEffect(() => {
 		if (!enabled) {
@@ -374,7 +379,7 @@ export function useNativeCompositorView(
 		setBufferSize(initialRect.width, initialRect.height);
 
 		safelyCall("createView", async () => {
-			const result = await createCompositorView(initialRect, opts.sources);
+			const result = await createCompositorView(initialRect, sourcesRef.current);
 			if (disposed) {
 				// The element unmounted before the response came back; clean up.
 				safelyCall("destroyView (late)", () => destroyCompositorView(result.id));

@@ -1,0 +1,5 @@
+/* The area the image is shown in. Its inset is set by the stage, which measures it. */
+.viewport {
+	position: absolute;
+	overflow: hidden;
+}

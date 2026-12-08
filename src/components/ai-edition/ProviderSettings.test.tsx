@@ -47,7 +47,7 @@ vi.mock("@/native/client", () => ({
 
 import { ProviderSettingsDialog } from "./ProviderSettings";
 
-const noop = () => {};
+const noop = () => undefined;
 
 /** The top bar as NewEditorShell builds it: the menu row's action is the context's opener, and
  *  nothing else in `actions` matters here. */

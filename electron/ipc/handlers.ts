@@ -2053,6 +2053,7 @@ export function registerIpcHandlers(
 	_switchToHud?: () => void,
 	/** The editor holds changes it has not saved (main.ts): an MCP take would close it. */
 	editorHasUnsavedChanges?: () => boolean,
+	suppressTrayIcon?: () => () => void,
 ) {
 	/** The HUD is recording a take, the user's or an MCP client's. Set by `setAppRecording` only. */
 	let appRecording = false;
@@ -2098,6 +2099,18 @@ export function registerIpcHandlers(
 			throw new TypeError("clipboard:write-text expects a string");
 		}
 		clipboard.writeText(text);
+	});
+
+	// The Edit menu's Cut/Copy/Paste/Select All forward to the focused window's
+	// renderer (`routeEditorClipboard`, in `edit-menu.ts`); while the caret is in
+	// a text field, the preload forwards back here so the WebContents call the
+	// menu role used to make still happens on the field's own selection.
+	ipcMain.on("menu-clipboard-native", (event, channel: unknown) => {
+		const contents = event.sender;
+		if (channel === "menu-cut") contents.cut();
+		else if (channel === "menu-copy") contents.copy();
+		else if (channel === "menu-paste") contents.paste();
+		else if (channel === "menu-select-all") contents.selectAll();
 	});
 
 	/** The sources the pickers list, in their order: the in-app MCP server's startRecording
@@ -5594,6 +5607,7 @@ export function registerIpcHandlers(
 	});
 
 	registerNativeBridgeHandlers({
+		suppressTrayIcon,
 		getPlatform: () => process.platform,
 		getCurrentProjectPath: () => currentProjectPath,
 		getCurrentVideoPath: () => currentVideoPath,

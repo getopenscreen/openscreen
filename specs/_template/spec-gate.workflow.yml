@@ -1,0 +1,13 @@
+# Mẫu — chép vào .gitea/workflows/spec-gate.yml sau khi xác nhận runner có Python.
+name: Spec gate
+on:
+  pull_request:
+jobs:
+  spec-gate:
+    runs-on: [windows, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Cong spec-driven
+        run: python .ins/spec_gate.py --strict --branch "${{ github.head_ref }}" --diff-base "origin/${{ github.base_ref }}"

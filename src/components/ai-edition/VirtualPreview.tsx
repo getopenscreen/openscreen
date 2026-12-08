@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	type CropRegion,
 	DEFAULT_CROP_REGION,
@@ -564,6 +564,20 @@ export function VirtualPreview({
 	// The seek that arrived while another was still running (see applySourceTime).
 	const pendingScrubTargetRef = useRef<number | null>(null);
 	const pendingSeekRef = useRef<{ sourceTimeSec: number; play: boolean } | null>(null);
+	// Whether the element is playing, as its own `play`/`pause` events last said: what the
+	// shell's transport shows. A `src` swap pauses the element WITHOUT a `pause` event (the
+	// media load algorithm), so this still holds the intent from before it after `paused`
+	// has lost it (see the source swap effect below).
+	const playingRef = useRef(false);
+	// The source the <video> was last committed with, to tell a re-pointed asset from a new one.
+	const mountedSourceRef = useRef<VideoSource | null>(null);
+	// Where playback ends on an element a load has already paused in silence, `pause()` is a
+	// no-op and fires nothing, so `playingRef` and the shell's transport would keep showing
+	// playback over a stopped picture. Send them the event the load swallowed.
+	const announceSilentPause = useCallback(() => {
+		const video = videoRef.current;
+		if (video?.paused && playingRef.current) video.dispatchEvent(new Event("pause"));
+	}, []);
 	// Play intent of the scheduled reload (see reloadActiveSource). Read when its
 	// timer fires, so a pause or stop during the backoff can clear it.
 	const retryPlayRef = useRef(false);
@@ -572,11 +586,12 @@ export function VirtualPreview({
 		cancelPendingPlaybackRef.current = () => {
 			if (pendingSeekRef.current) pendingSeekRef.current.play = false;
 			retryPlayRef.current = false;
+			announceSilentPause();
 		};
 		return () => {
 			cancelPendingPlaybackRef.current = null;
 		};
-	}, [cancelPendingPlaybackRef]);
+	}, [announceSilentPause, cancelPendingPlaybackRef]);
 	// When each AUTOMATIC reload happened. The budget is "reloads inside
 	// RELOAD_WINDOW_MS", so it expires by itself: a dead file burns it in
 	// seconds, while the occasional transient across a long editing session
@@ -1637,6 +1652,33 @@ export function VirtualPreview({
 	);
 
 	/**
+	 * Queue, for `onLoadedMetadata`, where the playhead sits on the MOUNTED source
+	 * and whether to play from there: the resume for a load that keeps the element.
+	 * Everything is read through refs, so it always sees current state.
+	 */
+	const queueResumeOnMountedSource = useCallback((play: boolean) => {
+		const position = locateVirtualPosition(clipsRef.current, virtualTimeSecRef.current);
+		// `locateVirtualPosition` answers for whatever clip the playhead
+		// is on, which after a boundary advance can belong to a DIFFERENT
+		// asset — its source time would be a meaningless offset into the
+		// file we are about to reload. The mounted source is read from the
+		// same two mirrors the rAF tick uses, rather than kept in a third.
+		const clipIsOnThisSource =
+			position?.clip.assetId === videoSourcesRef.current[sourceIndexRef.current]?.id;
+		if (position && clipIsOnThisSource) {
+			// The rAF resumes against this; leaving it stale would resolve
+			// the next tick against the clip we were on before the load.
+			activeClipIdRef.current = position.clip.id;
+		}
+		const resumeSec =
+			position && clipIsOnThisSource ? position.sourceTimeSec : lastGoodSourceTimeRef.current;
+		pendingSeekRef.current = {
+			sourceTimeSec: Number.isFinite(resumeSec) ? resumeSec : 0,
+			play,
+		};
+	}, []);
+
+	/**
 	 * Re-run the media load algorithm on the mounted element after a delay, and
 	 * queue the position to come back to. Everything is read through refs, so the
 	 * callback is stable and the scheduled work always sees current state.
@@ -1658,27 +1700,7 @@ export function VirtualPreview({
 				// during the backoff, and the position they left the playhead on is
 				// the one that has to come back. An asset switch queued in the
 				// meantime is newer intent still, so it wins outright.
-				if (!pendingSeekRef.current) {
-					const position = locateVirtualPosition(clipsRef.current, virtualTimeSecRef.current);
-					// `locateVirtualPosition` answers for whatever clip the playhead
-					// is on, which after a boundary advance can belong to a DIFFERENT
-					// asset — its source time would be a meaningless offset into the
-					// file we are about to reload. The mounted source is read from the
-					// same two mirrors the rAF tick uses, rather than kept in a third.
-					const clipIsOnThisSource =
-						position?.clip.assetId === videoSourcesRef.current[sourceIndexRef.current]?.id;
-					if (position && clipIsOnThisSource) {
-						// The rAF resumes against this; leaving it stale would resolve
-						// the next tick against the clip we were on before the failure.
-						activeClipIdRef.current = position.clip.id;
-					}
-					const resumeSec =
-						position && clipIsOnThisSource ? position.sourceTimeSec : lastGoodSourceTimeRef.current;
-					pendingSeekRef.current = {
-						sourceTimeSec: Number.isFinite(resumeSec) ? resumeSec : 0,
-						play: retryPlayRef.current,
-					};
-				}
+				if (!pendingSeekRef.current) queueResumeOnMountedSource(retryPlayRef.current);
 				// The restore itself rides the cross-asset path `onLoadedMetadata`
 				// already implements — one resume path in this component, not two.
 				//
@@ -1689,7 +1711,7 @@ export function VirtualPreview({
 				video.load();
 			}, delayMs);
 		},
-		[updateLoadState],
+		[queueResumeOnMountedSource, updateLoadState],
 	);
 
 	/** The element is loaded again, so the reload is over and any failure the
@@ -1729,6 +1751,27 @@ export function VirtualPreview({
 			}
 		};
 	}, [activeSourceKey, activeSource?.src]);
+
+	// The same asset re-pointed at another file: its voice treatment going in, or the original
+	// coming back. The element is keyed on the asset, so React keeps it and swaps its `src`,
+	// which reloads it: back to 0, and paused without a `pause` event, so the transport still
+	// shows playback. Queue the playhead's place and that playing intent for `onLoadedMetadata`,
+	// the resume a reload rides, which `cancelPendingPlaybackRef` cancels like any other.
+	// A layout effect, so it is queued before the new file can answer.
+	useLayoutEffect(() => {
+		const previous = mountedSourceRef.current;
+		mountedSourceRef.current = activeSource;
+		if (!activeSource) return;
+		if (previous?.id !== activeSource.id) {
+			// A new element, which has not played: the shell reads `paused` off it afresh too.
+			playingRef.current = false;
+			return;
+		}
+		if (previous.src === activeSource.src) return;
+		updateLoadState("loading");
+		// A reload already queued for this element holds newer intent than the swap.
+		if (!pendingSeekRef.current) queueResumeOnMountedSource(playingRef.current);
+	}, [activeSource, queueResumeOnMountedSource, updateLoadState]);
 
 	// The caller's Retry button. Same path as an automatic reload so the two
 	// cannot drift, but with a fresh budget and no delay: the user clicked
@@ -1915,10 +1958,17 @@ export function VirtualPreview({
 								// An 'error' doesn't itself fire 'pause', so make sure the shell's
 								// transport state (single source of truth, see NewEditorShell's
 								// own play/pause/ended listener) actually learns playback stopped.
+								// On an element a load already paused in silence that is a no-op, so
+								// it gets the event the load swallowed.
+								announceSilentPause();
 								el.pause();
 								onVideoError?.(activeSource.id, detail);
 							}}
+							onPause={() => {
+								playingRef.current = false;
+							}}
 							onPlay={() => {
+								playingRef.current = true;
 								// The edited timeline can end before the underlying file. A
 								// plain play() would hit that same boundary and pause again.
 								// Resolve the rewind here so cross-asset restarts also carry

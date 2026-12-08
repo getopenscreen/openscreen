@@ -98,8 +98,10 @@ ipcRenderer.on("screenshot:capture-region-shortcut", () => {
 	for (const listener of screenshotRegionShortcutListeners) listener();
 });
 
+let hasScreenshotRegionSelectionStarted = false;
 const screenshotRegionSelectionStartListeners = new Set<() => void>();
 ipcRenderer.on("screenshot:region-selection-start", () => {
+	hasScreenshotRegionSelectionStarted = true;
 	if (screenshotRegionSelectionStartListeners.size === 0) {
 		return;
 	}
@@ -172,6 +174,20 @@ contextBridge.exposeInMainWorld("electronAPI", {
 			queueMicrotask(callback);
 		}
 		return () => screenshotRegionShortcutListeners.delete(callback);
+	},
+
+	// The region overlay mounts in prewarm mode (the window loads before the
+	// capture owns its frozen pixels) and stays on this event to start loading
+	// its image; without it the overlay hangs on "Preparing the screen…" until
+	// the selection times out.
+	onScreenshotRegionSelectionStart: (callback: () => void) => {
+		screenshotRegionSelectionStartListeners.add(callback);
+		if (hasScreenshotRegionSelectionStarted) {
+			// Keep the start latched for React StrictMode/HMR re-subscriptions. Each
+			// region renderer is single-use, so replaying only refreshes active data.
+			queueMicrotask(callback);
+		}
+		return () => screenshotRegionSelectionStartListeners.delete(callback);
 	},
 
 	setRecordingUiExclusion: (active: boolean) => {

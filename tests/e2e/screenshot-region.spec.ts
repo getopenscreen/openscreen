@@ -88,7 +88,21 @@ async function withRegionSession(run: (session: RegionSession) => Promise<void>)
 			predicate: (page) => new URL(page.url()).searchParams.get("windowType") === "screenshot",
 			timeout: 15_000,
 		});
-		await launch.getByTestId("launch-screenshot-button").click();
+		// The screenshot window is created on demand through the same bridge the UI
+		// uses; the launch surface no longer carries a dedicated screenshot button.
+		await launch.evaluate(async () => {
+			const bridge = (
+				window as {
+					electronAPI?: { invokeNativeBridge?: (request: unknown) => Promise<unknown> };
+				}
+			).electronAPI;
+			if (!bridge?.invokeNativeBridge) throw new Error("The native bridge is unavailable.");
+			await bridge.invokeNativeBridge({
+				domain: "screenshot",
+				action: "openWindow",
+				requestId: "e2e-open-screenshot",
+			});
+		});
 		const workspace = await screenshotOpened;
 		// Electron resolves beforeunload itself; do not auto-dismiss a stale CDP dialog.
 		workspace.on("dialog", (dialog) => {
@@ -229,21 +243,29 @@ test("region drag and reverse drag export the exact selected pixels", async () =
 			await expect(overlay.getByTestId("screenshot-region-selection")).toBeVisible();
 			if (!reverse) {
 				fs.mkdirSync(path.join(ROOT, ".codex-run"), { recursive: true });
-				await overlay.screenshot({
-					path: path.join(ROOT, ".codex-run/screenshot-region-preview.png"),
-				});
+				// Best effort only: CDP captureScreenshot can hang on this fullscreen
+				// always-on-top window while the drag holds pointer capture, which must
+				// not fail the real assertions below.
+				try {
+					await overlay.screenshot({
+						path: path.join(ROOT, ".codex-run/screenshot-region-preview.png"),
+						timeout: 10_000,
+					});
+				} catch {
+					// The preview artifact is optional; the pixel assertions are not.
+				}
 			}
 			const closed = overlay.waitForEvent("close");
 			await overlay.mouse.up();
 			await closed;
-			await expect(session.workspace.getByTestId("screenshot-canvas")).toBeVisible();
+			await expect(session.workspace.getByTestId("editor-canvas")).toBeVisible();
 			await expect.poll(() => workspaceVisible(session)).toBe(true);
 
 			const filePath = path.join(session.directory, reverse ? "reverse.png" : "forward.png");
 			await session.app.evaluate(({ dialog }, destination) => {
 				dialog.showSaveDialog = async () => ({ canceled: false, filePath: destination });
 			}, filePath);
-			await session.workspace.getByTestId("screenshot-save").click();
+			await session.workspace.getByRole("button", { name: "Save" }).click();
 			await expect.poll(() => fs.existsSync(filePath)).toBe(true);
 			const crop = {
 				x: Math.floor((left / bounds.width) * IMAGE_WIDTH),
@@ -267,7 +289,7 @@ test("region drag and reverse drag export the exact selected pixels", async () =
 				{ filePath, dataUrl: session.fixtureDataUrl, crop },
 			);
 			expect(result).toEqual({ width: crop.width, height: crop.height, pixelsMatch: true });
-			await expect(session.workspace.getByTestId("screenshot-save")).toBeEnabled();
+			await expect(session.workspace.getByRole("button", { name: "Save" })).toBeEnabled();
 			await session.workspace.getByRole("button", { name: /New capture|Chụp mới/i }).click();
 			await expect(session.workspace.getByTestId("screenshot-workspace")).toBeVisible();
 		}
@@ -291,7 +313,7 @@ test("tiny selections do not capture and Escape restores the workspace for anoth
 		await overlay.mouse.move(center.x + 1, center.y + 1);
 		await overlay.mouse.up();
 		await expect(overlay.getByTestId("screenshot-region-selection")).toHaveCount(0);
-		await expect(session.workspace.getByTestId("screenshot-canvas")).toHaveCount(0);
+		await expect(session.workspace.getByTestId("editor-canvas")).toHaveCount(0);
 		const closed = overlay.waitForEvent("close");
 		await overlay.keyboard.press("Escape").catch((error: unknown) => {
 			if (!/Target page, context or browser has been closed/.test(String(error))) throw error;

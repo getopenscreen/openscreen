@@ -91,9 +91,9 @@ async function releaseAuthHeader() {
 		const pass = /^password=(.*)$/m.exec(out)?.[1];
 		if (user && pass) {
 			console.log("  (authenticating release download with git credentials)");
-			const basic = Buffer.from(
-				`${decodeURIComponent(user)}:${decodeURIComponent(pass)}`,
-			).toString("base64");
+			const basic = Buffer.from(`${decodeURIComponent(user)}:${decodeURIComponent(pass)}`).toString(
+				"base64",
+			);
 			return { authorization: `Basic ${basic}` };
 		}
 	} catch {

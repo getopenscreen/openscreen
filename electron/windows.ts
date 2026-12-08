@@ -1033,8 +1033,7 @@ export function createScreenshotRegionWindow(
 	win.setBounds(bounds, false);
 	win.setAlwaysOnTop(true, "screen-saver");
 	applyContentProtection(win, "Screenshot Region");
-	if (process.platform === "darwin")
-		win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+	followAcrossSpaces(win);
 	win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 	win.webContents.on("will-navigate", (event) => event.preventDefault());
 	const loaded = VITE_DEV_SERVER_URL

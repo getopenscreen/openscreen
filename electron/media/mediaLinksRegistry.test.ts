@@ -111,7 +111,77 @@ describe("mediaLinksRegistry", () => {
 			await writeFileOfSize(smallPath, 10);
 			const fp = await computeFingerprint(smallPath);
 			expect(fp.sizeBytes).toBe(10);
-			expect(fp.headSampleBase64).toBe(fp.tailSampleBase64);
+			expect(fp.headSha256).toBe(fp.tailSha256);
+		});
+	});
+
+	describe("registry written with the raw samples", () => {
+		const registryFile = () => path.join(tempDir, "media-links.registry.v2.json");
+		const legacyFile = () => path.join(tempDir, "media-links.registry.json");
+
+		/** The shape earlier versions wrote: the sampled bytes themselves, as base64. */
+		async function writeLegacyRegistry(videoPath: string): Promise<void> {
+			const bytes = await fs.readFile(videoPath);
+			const sample = 64 * 1024;
+			await fs.writeFile(
+				legacyFile(),
+				JSON.stringify({
+					version: 1,
+					entries: [
+						{
+							lastKnownPath: videoPath,
+							fingerprint: {
+								sizeBytes: bytes.length,
+								headSampleBase64: bytes.subarray(0, sample).toString("base64"),
+								tailSampleBase64: bytes.subarray(-sample).toString("base64"),
+							},
+							webcamVideoPath: `${videoPath}.webcam`,
+							updatedAt: "2026-01-01T00:00:00.000Z",
+						},
+					],
+				}),
+			);
+		}
+
+		it("still finds the recording, and leaves that file as it was", async () => {
+			const legacyPath = path.join(tempDir, "legacy.mp4");
+			const newPath = path.join(tempDir, "new.mp4");
+			// Bigger than one sample and different at each end.
+			await fs.writeFile(legacyPath, "h".repeat(70_000) + "t".repeat(70_000));
+			await writeFileOfSize(newPath, 2_000, "n");
+			await writeLegacyRegistry(legacyPath);
+			const untouched = await fs.readFile(legacyFile(), "utf-8");
+
+			const before = await findMediaLinksByFingerprint(tempDir, legacyPath);
+			expect(before?.webcamVideoPath).toBe(`${legacyPath}.webcam`);
+
+			await registerMediaLinks(tempDir, newPath, { webcamVideoPath: `${newPath}.webcam` });
+
+			const raw = await fs.readFile(registryFile(), "utf-8");
+			expect(raw).not.toContain("SampleBase64");
+			expect(raw.length).toBeLessThan(2_000);
+			expect(await fs.readFile(legacyFile(), "utf-8")).toBe(untouched);
+			const after = await findMediaLinksByFingerprint(tempDir, legacyPath);
+			expect(after?.webcamVideoPath).toBe(`${legacyPath}.webcam`);
+		});
+
+		it("picks up what an earlier version recorded after going back to it", async () => {
+			const newPath = path.join(tempDir, "new.mp4");
+			const oldPath = path.join(tempDir, "made-after-going-back.mp4");
+			await writeFileOfSize(newPath, 2_000, "n");
+			await writeFileOfSize(oldPath, 3_000, "o");
+			await registerMediaLinks(tempDir, newPath, { webcamVideoPath: `${newPath}.webcam` });
+			await writeLegacyRegistry(oldPath);
+			// Written later than the current file, whatever the clock's resolution.
+			const later = new Date(Date.now() + 60_000);
+			await fs.utimes(legacyFile(), later, later);
+
+			expect((await findMediaLinksByFingerprint(tempDir, oldPath))?.webcamVideoPath).toBe(
+				`${oldPath}.webcam`,
+			);
+			expect((await findMediaLinksByFingerprint(tempDir, newPath))?.webcamVideoPath).toBe(
+				`${newPath}.webcam`,
+			);
 		});
 	});
 
@@ -217,7 +287,7 @@ describe("mediaLinksRegistry", () => {
 			const videoPath = path.join(tempDir, "no-links.webm");
 			await writeFileOfSize(videoPath, 500);
 			await registerMediaLinks(tempDir, videoPath, {});
-			const registryFile = path.join(tempDir, "media-links.registry.json");
+			const registryFile = path.join(tempDir, "media-links.registry.v2.json");
 			await expect(fs.stat(registryFile)).rejects.toMatchObject({ code: "ENOENT" });
 		});
 
@@ -239,7 +309,7 @@ describe("mediaLinksRegistry", () => {
 				),
 			);
 
-			const registryFile = path.join(tempDir, "media-links.registry.json");
+			const registryFile = path.join(tempDir, "media-links.registry.v2.json");
 			const raw = await fs.readFile(registryFile, "utf-8");
 			const parsed = JSON.parse(raw);
 			expect(parsed.entries).toHaveLength(paths.length);
@@ -337,7 +407,7 @@ describe("mediaLinksRegistry", () => {
 		it("whenRegistryIdle waits for a refresh the lookup did not await", async () => {
 			const { original, moved } = await registerThenMove();
 			const recorded = async () =>
-				JSON.parse(await fs.readFile(path.join(tempDir, "media-links.registry.json"), "utf-8"))
+				JSON.parse(await fs.readFile(path.join(tempDir, "media-links.registry.v2.json"), "utf-8"))
 					.entries[0].lastKnownPath;
 
 			expect(await recorded()).toBe(original);

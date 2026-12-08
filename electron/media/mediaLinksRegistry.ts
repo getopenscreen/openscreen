@@ -15,8 +15,11 @@
 // can be an hour of 4K footage, and re-reading gigabytes on every asset-add
 // would make importing feel broken. Size + a head/tail byte sample is enough
 // to survive move/rename/copy, which is the only scenario this needs to
-// solve (not detecting a re-encoded duplicate).
+// solve (not detecting a re-encoded duplicate). Only the hash of each sample is
+// stored: the samples are compared for equality and nothing else, and keeping
+// their bytes cost about 175 KB of JSON per recording, re-read on every lookup.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { CursorCaptureMode } from "../../src/lib/recordingSession";
@@ -27,13 +30,17 @@ import { renameWithRetry } from "../atomic-rename";
 // dependency on Electron and can be unit-tested with a plain temp directory —
 // same rationale as DocumentService's constructor-injected `projectsRoot`.
 
-const REGISTRY_FILE_NAME = "media-links.registry.json";
+const REGISTRY_FILE_NAME = "media-links.registry.v2.json";
+// Where earlier versions keep the raw samples. Read, never written: an app that
+// cannot parse the hashes would drop those entries on its next write, so going
+// back a version must find its own file as it left it.
+const LEGACY_REGISTRY_FILE_NAME = "media-links.registry.json";
 const SAMPLE_BYTES = 64 * 1024;
 
 export interface MediaFingerprint {
 	sizeBytes: number;
-	headSampleBase64: string;
-	tailSampleBase64: string;
+	headSha256: string;
+	tailSha256: string;
 }
 
 export interface MediaLinkEntry {
@@ -47,11 +54,11 @@ export interface MediaLinkEntry {
 }
 
 interface MediaLinksRegistryFile {
-	version: 1;
+	version: 2;
 	entries: MediaLinkEntry[];
 }
 
-const EMPTY_REGISTRY: MediaLinksRegistryFile = { version: 1, entries: [] };
+const EMPTY_REGISTRY: MediaLinksRegistryFile = { version: 2, entries: [] };
 
 function registryPath(baseDir: string): string {
 	return path.join(baseDir, REGISTRY_FILE_NAME);
@@ -62,6 +69,10 @@ async function readSample(handle: fs.FileHandle, size: number, position: number)
 	if (size === 0) return buf;
 	await handle.read(buf, 0, size, position);
 	return buf;
+}
+
+function sha256(sample: Buffer): string {
+	return createHash("sha256").update(sample).digest("hex");
 }
 
 /**
@@ -79,8 +90,8 @@ export async function computeFingerprint(filePath: string): Promise<MediaFingerp
 		const tail = await readSample(handle, tailSize, Math.max(0, stat.size - tailSize));
 		return {
 			sizeBytes: stat.size,
-			headSampleBase64: head.toString("base64"),
-			tailSampleBase64: tail.toString("base64"),
+			headSha256: sha256(head),
+			tailSha256: sha256(tail),
 		};
 	} finally {
 		await handle.close();
@@ -89,32 +100,35 @@ export async function computeFingerprint(filePath: string): Promise<MediaFingerp
 
 export function fingerprintsMatch(a: MediaFingerprint, b: MediaFingerprint): boolean {
 	return (
-		a.sizeBytes === b.sizeBytes &&
-		a.headSampleBase64 === b.headSampleBase64 &&
-		a.tailSampleBase64 === b.tailSampleBase64
+		a.sizeBytes === b.sizeBytes && a.headSha256 === b.headSha256 && a.tailSha256 === b.tailSha256
 	);
+}
+
+/**
+ * Entries of the legacy file carry the samples themselves as base64. Hashing
+ * those gives the same value as hashing the file, so they keep matching.
+ */
+function storedSampleHash(hash: unknown, legacyBase64: unknown): string | null {
+	if (typeof hash === "string") return hash;
+	if (typeof legacyBase64 === "string") return sha256(Buffer.from(legacyBase64, "base64"));
+	return null;
 }
 
 function normalizeEntry(candidate: unknown): MediaLinkEntry | null {
 	if (!candidate || typeof candidate !== "object") return null;
 	const raw = candidate as Partial<MediaLinkEntry>;
-	const fp = raw.fingerprint;
-	if (
-		typeof raw.lastKnownPath !== "string" ||
-		!fp ||
-		typeof fp.sizeBytes !== "number" ||
-		typeof fp.headSampleBase64 !== "string" ||
-		typeof fp.tailSampleBase64 !== "string"
-	) {
+	const fp = raw.fingerprint as
+		| (Partial<MediaFingerprint> & { headSampleBase64?: unknown; tailSampleBase64?: unknown })
+		| undefined;
+	if (typeof raw.lastKnownPath !== "string" || !fp || typeof fp.sizeBytes !== "number") {
 		return null;
 	}
+	const headSha256 = storedSampleHash(fp.headSha256, fp.headSampleBase64);
+	const tailSha256 = storedSampleHash(fp.tailSha256, fp.tailSampleBase64);
+	if (headSha256 === null || tailSha256 === null) return null;
 	return {
 		lastKnownPath: raw.lastKnownPath,
-		fingerprint: {
-			sizeBytes: fp.sizeBytes,
-			headSampleBase64: fp.headSampleBase64,
-			tailSampleBase64: fp.tailSampleBase64,
-		},
+		fingerprint: { sizeBytes: fp.sizeBytes, headSha256, tailSha256 },
 		...(typeof raw.webcamVideoPath === "string" ? { webcamVideoPath: raw.webcamVideoPath } : {}),
 		...(typeof raw.webcamOffsetMs === "number" ? { webcamOffsetMs: raw.webcamOffsetMs } : {}),
 		...(typeof raw.cursorTelemetryPath === "string"
@@ -127,23 +141,51 @@ function normalizeEntry(candidate: unknown): MediaLinkEntry | null {
 	};
 }
 
-async function readRegistry(baseDir: string): Promise<MediaLinksRegistryFile> {
+/** The entries of one registry file, or null when it is missing or unreadable. */
+async function readEntries(filePath: string): Promise<MediaLinkEntry[] | null> {
 	try {
-		const raw = await fs.readFile(registryPath(baseDir), "utf-8");
-		const parsed = JSON.parse(raw);
-		const entries = Array.isArray(parsed?.entries)
+		const parsed = JSON.parse(await fs.readFile(filePath, "utf-8"));
+		return Array.isArray(parsed?.entries)
 			? parsed.entries
 					.map((e: unknown) => normalizeEntry(e))
 					.filter((e: MediaLinkEntry | null): e is MediaLinkEntry => e !== null)
 			: [];
-		return { version: 1, entries };
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-			return { ...EMPTY_REGISTRY };
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+			console.warn("[media-links] failed to read registry:", error);
 		}
-		console.warn("[media-links] failed to read registry, starting fresh:", error);
-		return { ...EMPTY_REGISTRY };
+		return null;
 	}
+}
+
+async function modifiedAt(filePath: string): Promise<number | null> {
+	try {
+		return (await fs.stat(filePath)).mtimeMs;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The current file, plus whatever only the legacy one knows. The legacy file is
+ * opened just when it is the newer of the two: before the first write here, or
+ * after an earlier version of the app ran again. Otherwise it costs one stat.
+ */
+async function readRegistry(baseDir: string): Promise<MediaLinksRegistryFile> {
+	const target = registryPath(baseDir);
+	const legacy = path.join(baseDir, LEGACY_REGISTRY_FILE_NAME);
+	const current = await readEntries(target);
+	const legacyTime = await modifiedAt(legacy);
+	const legacyIsNewer =
+		legacyTime !== null && (current === null || legacyTime > ((await modifiedAt(target)) ?? 0));
+	if (!legacyIsNewer) {
+		return current ? { version: 2, entries: current } : { ...EMPTY_REGISTRY };
+	}
+	const entries = current ?? [];
+	const added = ((await readEntries(legacy)) ?? []).filter(
+		(old) => !entries.some((e) => fingerprintsMatch(e.fingerprint, old.fingerprint)),
+	);
+	return { version: 2, entries: [...entries, ...added] };
 }
 
 async function writeRegistry(baseDir: string, file: MediaLinksRegistryFile): Promise<void> {
@@ -252,7 +294,7 @@ export async function registerMediaLinks(
 			existingIndex >= 0
 				? file.entries.map((e, i) => (i === existingIndex ? { ...e, ...entry } : e))
 				: [...file.entries, entry];
-		return { version: 1, entries };
+		return { version: 2, entries };
 	});
 }
 
@@ -265,7 +307,7 @@ export async function forgetMediaLinks(
 	const deleted = deletedPaths.map((p) => path.resolve(p));
 	const isDeleted = (p: string) => deleted.some((d) => path.relative(d, path.resolve(p)) === "");
 	await updateRegistry(baseDir, (file) => ({
-		version: 1,
+		version: 2,
 		entries: file.entries.filter((e) => !isDeleted(e.lastKnownPath)),
 	}));
 }
@@ -361,7 +403,7 @@ export async function findMediaLinksByFingerprint(
 	// happen is not worth interrupting anyone over — but it is worth a line.
 	if (match.lastKnownPath !== videoPath) {
 		void updateRegistry(baseDir, (file) => ({
-			version: 1,
+			version: 2,
 			entries: file.entries.map((e) =>
 				fingerprintsMatch(e.fingerprint, fingerprint) ? { ...e, lastKnownPath: videoPath } : e,
 			),

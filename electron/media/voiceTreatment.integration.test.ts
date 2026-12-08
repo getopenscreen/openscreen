@@ -78,17 +78,31 @@ it.runIf(Boolean(profile && recording && ffmpeg))(
 	120_000,
 );
 
+/** Where the first sound starts, in seconds: the first 10 ms whose level passes a tenth of the loudest. */
+function onsetSec(pcm: Buffer): number {
+	const window = 960; // 10 ms of 48 kHz mono s16
+	const energies: number[] = [];
+	for (let start = 0; start + window <= pcm.length; start += window) {
+		let energy = 0;
+		for (let i = start; i < start + window; i += 2) energy += pcm.readInt16LE(i) ** 2;
+		energies.push(energy);
+	}
+	const loudest = Math.max(...energies);
+	return energies.findIndex((energy) => energy > loudest / 100) / 100;
+}
+
 it.runIf(Boolean(profile && ffmpeg)).each([
 	{ extension: ".mkv", muxer: "matroska" },
 	{ extension: ".m4v", muxer: "mp4" },
 ])(
-	"preserves the picture and an audio timestamp gap in $extension previews and applied media",
+	"keeps the picture and the audio timing, across a timestamp gap or none, in $extension previews and applied media",
 	async ({ extension, muxer }) => {
 		if (!profile || !ffmpeg) throw new Error("Missing test environment");
 		const output = await mkdtemp(path.join(profile, "voice-gapped-"));
-		const source = path.join(output, `gapped${extension}`);
 		const signal = new AbortController().signal;
-		try {
+		// A 4 s take: its picture, a 440 Hz tone shaped by `audioFilter`, and every output.
+		const treat = async (name: string, audioFilter: string) => {
+			const source = path.join(output, `${name}${extension}`);
 			execFileSync(ffmpeg, [
 				"-v",
 				"error",
@@ -101,7 +115,7 @@ it.runIf(Boolean(profile && ffmpeg)).each([
 				"-i",
 				"sine=f=440:r=48000:d=4",
 				"-af",
-				"aselect='lt(t,1)+gte(t,3)'",
+				audioFilter,
 				"-c:v",
 				"mpeg4",
 				"-c:a",
@@ -110,44 +124,79 @@ it.runIf(Boolean(profile && ffmpeg)).each([
 				muxer,
 				source,
 			]);
-			const request = { id: "gap", sourcePath: source, mode: "fast", video: true } as const;
+			const request = { id: name, sourcePath: source, mode: "fast", video: true } as const;
 			const preview = await processVoiceTreatment({ ...request, preview: true }, output, signal);
 			expect(preview.originalPreviewPath).toBeDefined();
 			if (!preview.originalPreviewPath) throw new Error("Missing original preview");
-			const dry = await readVoiceWav(preview.originalPreviewPath);
-			const between = (start: number, end: number) => dry.subarray(start * 96_000, end * 96_000);
+			const applied = await processVoiceTreatment({ ...request, preview: false }, output, signal);
+			expect(path.extname(applied.path)).toBe(extension);
+			return {
+				source,
+				appliedPath: applied.path,
+				original: await readVoiceWav(preview.originalPreviewPath),
+				treated: await readVoiceWav(preview.path),
+				applied: execFileSync(ffmpeg, [
+					"-v",
+					"error",
+					"-i",
+					applied.path,
+					"-map",
+					"0:a:0",
+					"-f",
+					"s16le",
+					"-",
+				]),
+			};
+		};
+		// AAC encodes whole 1024-sample frames, so allow one frame of trailing padding.
+		const sameLength = (pcm: Buffer, reference: Buffer) =>
+			expect(Math.abs(pcm.length - reference.length)).toBeLessThanOrEqual(
+				extension === ".m4v" ? 2048 : 960,
+			);
+		try {
+			// Sound 0-1 s and 3-4 s, and no audio packets in between.
+			const gapped = await treat("gapped", "aselect='lt(t,1)+gte(t,3)'");
+			const between = (start: number, end: number) =>
+				gapped.original.subarray(start * 96_000, end * 96_000);
 			expect(between(0.2, 0.8).some((sample) => sample !== 0)).toBe(true);
 			expect(between(1.2, 2.8).every((sample) => sample === 0)).toBe(true);
 			expect(between(3.2, 3.8).some((sample) => sample !== 0)).toBe(true);
-
-			const applied = await processVoiceTreatment({ ...request, preview: false }, output, signal);
-			expect(path.extname(applied.path)).toBe(extension);
 			const videoHash = (file: string) =>
 				execFileSync(
 					ffmpeg,
 					["-v", "error", "-i", file, "-map", "0:v:0", "-c:v", "copy", "-f", "hash", "-"],
 					{ encoding: "utf8" },
 				);
-			expect(videoHash(applied.path)).toBe(videoHash(source));
-			const pcm = execFileSync(ffmpeg, [
-				"-v",
-				"error",
-				"-i",
-				applied.path,
-				"-map",
-				"0:a:0",
-				"-f",
-				"s16le",
-				"-",
-			]);
-			// AAC encodes whole 1024-sample frames, so allow one frame of trailing padding.
-			expect(Math.abs(pcm.length - dry.length)).toBeLessThanOrEqual(
-				extension === ".m4v" ? 2048 : 960,
+			expect(videoHash(gapped.appliedPath)).toBe(videoHash(gapped.source));
+			sameLength(gapped.treated, gapped.original);
+			sameLength(gapped.applied, gapped.original);
+
+			// The same gap, with the tone only after it. The denoiser keeps the first sound after
+			// silence and suppresses a tone it has already heard, so this is the sound that can
+			// be timed on its output: it must still start at 3 s, not at 1 s, where it lands if
+			// the gap is closed up.
+			const afterGap = await treat(
+				"after-gap",
+				"volume='gte(t,3)':eval=frame,aselect='lt(t,1)+gte(t,3)'",
 			);
+			for (const pcm of [afterGap.original, afterGap.treated, afterGap.applied]) {
+				expect(onsetSec(pcm)).toBeCloseTo(3, 1);
+			}
+			sameLength(afterGap.treated, afterGap.original);
+			sameLength(afterGap.applied, afterGap.original);
+
+			// A continuous track, with nothing for the gap filling to insert: a burst at 2 s stays there.
+			const continuous = await treat("continuous", "volume='between(t,2,2.5)':eval=frame");
+			for (const pcm of [continuous.original, continuous.treated, continuous.applied]) {
+				expect(onsetSec(pcm)).toBeCloseTo(2, 1);
+			}
+			sameLength(continuous.treated, continuous.original);
+			sameLength(continuous.applied, continuous.original);
 		} finally {
 			await rm(output, { recursive: true, force: true });
 		}
 	},
+	60_000,
 );
 
 it.runIf(Boolean(profile && recording && ffmpeg))(

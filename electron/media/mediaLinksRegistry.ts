@@ -167,6 +167,20 @@ async function modifiedAt(filePath: string): Promise<number | null> {
 }
 
 /**
+ * One recording known to both files. The current entry wins, completed with the
+ * links only the legacy one has. An earlier version may have followed the video
+ * to a new place, and it does not touch `updatedAt` when it does, so the disk
+ * decides: its path is taken when the current one is gone and it is there.
+ */
+async function mergeEntry(current: MediaLinkEntry, old: MediaLinkEntry): Promise<MediaLinkEntry> {
+	const moved =
+		current.lastKnownPath !== old.lastKnownPath &&
+		(await modifiedAt(current.lastKnownPath)) === null &&
+		(await modifiedAt(old.lastKnownPath)) !== null;
+	return { ...old, ...current, lastKnownPath: (moved ? old : current).lastKnownPath };
+}
+
+/**
  * The current file, plus whatever only the legacy one knows. The legacy file is
  * opened just when it is the newer of the two: before the first write here, or
  * after an earlier version of the app ran again. Otherwise it costs one stat.
@@ -181,11 +195,13 @@ async function readRegistry(baseDir: string): Promise<MediaLinksRegistryFile> {
 	if (!legacyIsNewer) {
 		return current ? { version: 2, entries: current } : { ...EMPTY_REGISTRY };
 	}
-	const entries = current ?? [];
-	const added = ((await readEntries(legacy)) ?? []).filter(
-		(old) => !entries.some((e) => fingerprintsMatch(e.fingerprint, old.fingerprint)),
-	);
-	return { version: 2, entries: [...entries, ...added] };
+	const entries = [...(current ?? [])];
+	for (const old of (await readEntries(legacy)) ?? []) {
+		const index = entries.findIndex((e) => fingerprintsMatch(e.fingerprint, old.fingerprint));
+		if (index < 0) entries.push(old);
+		else entries[index] = await mergeEntry(entries[index], old);
+	}
+	return { version: 2, entries };
 }
 
 async function writeRegistry(baseDir: string, file: MediaLinksRegistryFile): Promise<void> {

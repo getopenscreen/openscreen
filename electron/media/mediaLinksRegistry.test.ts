@@ -120,7 +120,10 @@ describe("mediaLinksRegistry", () => {
 		const legacyFile = () => path.join(tempDir, "media-links.registry.json");
 
 		/** The shape earlier versions wrote: the sampled bytes themselves, as base64. */
-		async function writeLegacyRegistry(videoPath: string): Promise<void> {
+		async function writeLegacyRegistry(
+			videoPath: string,
+			extra: Record<string, string> = {},
+		): Promise<void> {
 			const bytes = await fs.readFile(videoPath);
 			const sample = 64 * 1024;
 			await fs.writeFile(
@@ -137,6 +140,7 @@ describe("mediaLinksRegistry", () => {
 							},
 							webcamVideoPath: `${videoPath}.webcam`,
 							updatedAt: "2026-01-01T00:00:00.000Z",
+							...extra,
 						},
 					],
 				}),
@@ -165,6 +169,42 @@ describe("mediaLinksRegistry", () => {
 			expect(after?.webcamVideoPath).toBe(`${legacyPath}.webcam`);
 		});
 
+		/** Gives the legacy file a later date than the current one, whatever the clock's resolution. */
+		async function touchLegacy(): Promise<void> {
+			const later = new Date(Date.now() + 60_000);
+			await fs.utimes(legacyFile(), later, later);
+		}
+
+		it("follows a video an earlier version saw moved, and keeps both sets of links", async () => {
+			const from = path.join(tempDir, "from.mp4");
+			const to = path.join(tempDir, "to.mp4");
+			await writeFileOfSize(from, 2_000, "m");
+			await registerMediaLinks(tempDir, from, { webcamVideoPath: "current.webcam" });
+			await fs.rename(from, to);
+			await writeLegacyRegistry(to, { cursorTelemetryPath: "old.cursor.json" });
+			await touchLegacy();
+
+			await expect(findRelocatedMediaByStoredPath(tempDir, to, 2_000)).resolves.toEqual({
+				screenVideoPath: to,
+				webcamVideoPath: "current.webcam",
+				cursorTelemetryPath: "old.cursor.json",
+			});
+		});
+
+		it("keeps its own path while that file is still there", async () => {
+			const mine = path.join(tempDir, "mine.mp4");
+			const copy = path.join(tempDir, "copy.mp4");
+			await writeFileOfSize(mine, 2_000, "c");
+			await fs.copyFile(mine, copy);
+			await registerMediaLinks(tempDir, mine, { webcamVideoPath: "current.webcam" });
+			await writeLegacyRegistry(copy);
+			await touchLegacy();
+
+			await expect(findRelocatedMediaByStoredPath(tempDir, mine, 2_000)).resolves.toMatchObject({
+				screenVideoPath: mine,
+			});
+		});
+
 		it("picks up what an earlier version recorded after going back to it", async () => {
 			const newPath = path.join(tempDir, "new.mp4");
 			const oldPath = path.join(tempDir, "made-after-going-back.mp4");
@@ -172,9 +212,7 @@ describe("mediaLinksRegistry", () => {
 			await writeFileOfSize(oldPath, 3_000, "o");
 			await registerMediaLinks(tempDir, newPath, { webcamVideoPath: `${newPath}.webcam` });
 			await writeLegacyRegistry(oldPath);
-			// Written later than the current file, whatever the clock's resolution.
-			const later = new Date(Date.now() + 60_000);
-			await fs.utimes(legacyFile(), later, later);
+			await touchLegacy();
 
 			expect((await findMediaLinksByFingerprint(tempDir, oldPath))?.webcamVideoPath).toBe(
 				`${oldPath}.webcam`,

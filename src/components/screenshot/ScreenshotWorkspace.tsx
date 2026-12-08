@@ -324,7 +324,7 @@ export default function ScreenshotWorkspace() {
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [tabs.length, activeTab, workspaces.length, activeWorkspace]);
+	}, [tabs, activeTab, workspaces, activeWorkspace]);
 
 	const acquireImage = useCallback(
 		async (operation: () => Promise<ScreenshotImage | null>) => {
@@ -342,7 +342,7 @@ export default function ScreenshotWorkspace() {
 				setBusy(false);
 			}
 		},
-		[t],
+		[openImages, t],
 	);
 
 	useEffect(() => {
@@ -385,7 +385,7 @@ export default function ScreenshotWorkspace() {
 			removeDiscard?.();
 			removeBlocked?.();
 		};
-	}, [acquireImage, captureFromRegion, t]);
+	}, [captureFromRegion, t]);
 
 	if (tabs.length > 0) {
 		return (

@@ -22,7 +22,7 @@ vi.mock("./streamingAudioPeaks", () => ({
 
 vi.mock("@/lib/exporter/localSourceFile", () => ({
 	materializeLocalSourceFile: async (_url: string, name: string) => ({ name }),
-	releaseLocalSourceFile: () => {},
+	releaseLocalSourceFile: () => undefined,
 }));
 
 vi.mock("@/lib/exporter/streamingDecoder", () => ({

@@ -324,7 +324,7 @@ export default function ScreenshotWorkspace() {
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [tabs, activeTab, workspaces, activeWorkspace]);
+	}, [tabs, activeTab, workspaces, activeWorkspace, setActiveTab]);
 
 	const acquireImage = useCallback(
 		async (operation: () => Promise<ScreenshotImage | null>) => {

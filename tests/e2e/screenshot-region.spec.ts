@@ -156,7 +156,9 @@ async function openRegion(session: RegionSession, selectSource = true, viaShortc
 				window.webContents.getURL().includes("windowType=screenshot"),
 			);
 			if (!screenshot) throw new Error("Screenshot workspace is unavailable.");
-			const modifiers = [platform === "darwin" ? "meta" : "control"] as unknown as Electron.KeyboardInputEvent["modifiers"];
+			const modifiers = [
+				platform === "darwin" ? "meta" : "control",
+			] as unknown as Electron.KeyboardInputEvent["modifiers"];
 			screenshot.webContents.sendInputEvent({ type: "keyDown", keyCode: "R", modifiers });
 			screenshot.webContents.sendInputEvent({ type: "keyUp", keyCode: "R", modifiers });
 		}, process.platform);

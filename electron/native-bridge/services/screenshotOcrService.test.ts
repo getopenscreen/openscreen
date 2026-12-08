@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
 import type { NativeImage } from "electron";
+import { describe, expect, it, vi } from "vitest";
 import { ScreenshotError } from "./screenshotImage";
 import { ScreenshotOcrService } from "./screenshotOcrService";
 

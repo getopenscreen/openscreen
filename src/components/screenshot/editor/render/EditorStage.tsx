@@ -915,7 +915,7 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 							borderDash={[5 / zoom, 4 / zoom]}
 							padding={5 / zoom}
 							anchorSize={10 / zoom}
-							anchorCornerRadius={2 / zoom}
+							anchorCornerRadius={5 / zoom}
 							anchorFill="#ffffff"
 							anchorStroke={HANDLE_COLOR}
 							anchorStrokeWidth={2 / zoom}
@@ -952,11 +952,15 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 										name="edit-handle"
 										x={curveHandles(shown).control.x}
 										y={curveHandles(shown).control.y}
-										radius={8 / zoom}
+										radius={7 / zoom}
 										fill={HANDLE_COLOR}
 										stroke="#ffffff"
 										strokeWidth={2 / zoom}
 										hitStrokeWidth={16 / zoom}
+										shadowColor="#0f172a"
+										shadowOpacity={0.3}
+										shadowBlur={8 / zoom}
+										shadowOffset={{ x: 0, y: 1 / zoom }}
 										draggable
 										onPointerDown={(event) => {
 											event.cancelBubble = true;
@@ -985,11 +989,15 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 										name="edit-handle"
 										x={handles[handle].x}
 										y={handles[handle].y}
-										radius={8 / zoom}
+										radius={7 / zoom}
 										fill="#ffffff"
 										stroke={HANDLE_COLOR}
 										strokeWidth={2 / zoom}
 										hitStrokeWidth={16 / zoom}
+										shadowColor="#0f172a"
+										shadowOpacity={0.3}
+										shadowBlur={8 / zoom}
+										shadowOffset={{ x: 0, y: 1 / zoom }}
 										draggable
 										onPointerDown={(event) => {
 											event.cancelBubble = true;

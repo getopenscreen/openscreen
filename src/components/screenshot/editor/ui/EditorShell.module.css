@@ -39,11 +39,17 @@
 	font-size: var(--fs-app-sm);
 }
 
-/* The tool options stay on one line and scroll sideways rather than wrap. */
+/* The tool options stay on one line and scroll sideways rather than wrap. The
+   height is fixed: an idle bar shows a hint only while a selected object shows
+   fields, and letting the content set the height — worse, a horizontal
+   scrollbar on the widest field sets — would resize the stage under the
+   pointer on every selection. */
 .optionBar {
 	flex-wrap: nowrap;
 	overflow-x: auto;
 	white-space: nowrap;
+	height: 42px;
+	scrollbar-width: none;
 }
 
 /* Controls that belong together, set off from the next group by a rule. */

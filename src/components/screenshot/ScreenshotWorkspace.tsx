@@ -154,8 +154,21 @@ export default function ScreenshotWorkspace() {
 			const opened: EditorTab[] = [];
 			for (const image of picked) {
 				try {
-					const session = await EditorSession.open(image.dataUrl, image.name);
-					opened.push({ image, session });
+					// Captures all carry the source's name ("Entire screen"), so a second
+					// one would be indistinguishable in the tab bar. Stamp the duplicates
+					// with their capture time instead of counting invisible tabs.
+					const clashes = workspaces
+						.flatMap((group) => group.tabs)
+						.filter((tab) => tab.image.name === image.name).length;
+					const name =
+						clashes > 0
+							? `${image.name} ${new Date().toLocaleTimeString([], {
+									hour: "2-digit",
+									minute: "2-digit",
+								})}`
+							: image.name;
+					const session = await EditorSession.open(image.dataUrl, name);
+					opened.push({ image: { ...image, name }, session });
 				} catch {
 					// A picture that will not decode is skipped, like the single-tab flow did.
 				}
@@ -173,7 +186,7 @@ export default function ScreenshotWorkspace() {
 				return next;
 			});
 		},
-		[activeWorkspace],
+		[activeWorkspace, workspaces],
 	);
 
 	/** Closes one tab; the last one leaving returns to the picker. */
@@ -389,7 +402,7 @@ export default function ScreenshotWorkspace() {
 
 	if (tabs.length > 0) {
 		return (
-			<main className="flex h-screen flex-col bg-[#101214] text-zinc-100">
+			<main className="flex h-screen flex-col bg-[#101214] text-zinc-100" data-theme="dark">
 				{prefs.enabled && workspaces.length > 0 && (
 					<div
 						role="toolbar"
@@ -871,6 +884,7 @@ export default function ScreenshotWorkspace() {
 	return (
 		<main
 			className="flex h-screen flex-col bg-[#101214] text-zinc-100"
+			data-theme="dark"
 			data-testid="screenshot-workspace"
 		>
 			<header className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 px-7 py-5">

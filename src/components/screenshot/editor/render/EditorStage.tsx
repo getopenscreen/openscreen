@@ -837,7 +837,15 @@ export const EditorStage = forwardRef<EditorStageHandle, EditorStageProps>(funct
 						clipWidth={width}
 						clipHeight={height}
 					>
-						<CanvasImage image={bitmap} width={width} height={height} />
+						<CanvasImage
+							image={bitmap}
+							width={width}
+							height={height}
+							shadowColor="#000000"
+							shadowBlur={28 / zoom}
+							shadowOffset={{ x: 0, y: 10 / zoom }}
+							shadowOpacity={0.45}
+						/>
 						{objects.map((object) => {
 							const current =
 								handlePreview && handlePreview.id === object.id ? handlePreview : object;

@@ -117,6 +117,8 @@ const LIMITER_MAKEUP_TOLERANCE_LU: f64 = 0.1;
 const TRUE_PEAK_OVERSAMPLING: usize = 4;
 /// Samples on each side of an interpolated point that its windowed sinc reads.
 const TRUE_PEAK_HALF_TAPS: usize = 6;
+/// Bound the interpolation scratch space for recordings of any length.
+const TRUE_PEAK_BLOCK_SAMPLES: usize = 16_384;
 
 /// One windowed-sinc kernel per point between two samples, at 1/4, 2/4 and 3/4 of the way.
 /// Tap `j` weighs sample `n − (TRUE_PEAK_HALF_TAPS − 1) + j` for a point after sample `n`.
@@ -148,19 +150,31 @@ fn true_peak_envelope(pcm: &[Vec<f32>]) -> Vec<f32> {
     let len = pcm.first().map(Vec::len).unwrap_or(0);
     let kernels = true_peak_kernels();
     let mut envelope = vec![0.0f32; len];
-    // Silence on both sides, so the edges read zeros instead of a shorter kernel.
-    let mut padded = vec![0.0f32; len + 2 * TRUE_PEAK_HALF_TAPS];
+    let half = TRUE_PEAK_HALF_TAPS;
+    let mut padded = vec![0.0f32; len.min(TRUE_PEAK_BLOCK_SAMPLES) + 2 * half];
     for channel in pcm {
-        padded[TRUE_PEAK_HALF_TAPS..TRUE_PEAK_HALF_TAPS + len].copy_from_slice(&channel[..len]);
         let mut before = 0.0f32;
-        for (index, peak) in envelope.iter_mut().enumerate() {
-            let window = &padded[index + 1..index + 1 + 2 * TRUE_PEAK_HALF_TAPS];
-            let after = kernels.iter().fold(0.0f32, |highest, kernel| {
-                let point: f32 = kernel.iter().zip(window).map(|(k, x)| k * x).sum();
-                highest.max(point.abs())
-            });
-            *peak = peak.max(channel[index].abs()).max(before).max(after);
-            before = after;
+        for (block, peaks) in envelope.chunks_mut(TRUE_PEAK_BLOCK_SAMPLES).enumerate() {
+            let start = block * TRUE_PEAK_BLOCK_SAMPLES;
+            let end = start + peaks.len();
+            // Read neighbouring samples at block boundaries. Only the ends of the recording
+            // are padded with silence, as with a single interpolation window for the file.
+            let source = &channel[start.saturating_sub(half)..(end + half).min(len)];
+            let left = half.saturating_sub(start);
+            let right = left + source.len();
+            padded[..left].fill(0.0);
+            padded[left..right].copy_from_slice(source);
+            padded[right..peaks.len() + 2 * half].fill(0.0);
+
+            for (index, peak) in peaks.iter_mut().enumerate() {
+                let window = &padded[index + 1..index + 1 + 2 * half];
+                let after = kernels.iter().fold(0.0f32, |highest, kernel| {
+                    let point: f32 = kernel.iter().zip(window).map(|(k, x)| k * x).sum();
+                    highest.max(point.abs())
+                });
+                *peak = peak.max(channel[start + index].abs()).max(before).max(after);
+                before = after;
+            }
         }
     }
     envelope
@@ -296,6 +310,7 @@ fn limit_peaks(pcm: &mut PlanarPcm) {
     }
     let makeup = loudness_makeup(pcm, &envelope);
     apply_limiter(pcm, &envelope, makeup);
+    drop(envelope);
     // The envelope was read before the gain, and the gain moves across the dozen samples an
     // interpolated point is made of, so a sharp transient can come out a few thousandths of a
     // decibel over. One more pass on what was written catches it; its own gain is all but
@@ -3059,6 +3074,27 @@ mod tests {
         let pcm = sine(1.0);
         let result = finish_audio(pcm.clone(), SceneAudio { gain_db: 0.0 });
         assert_eq!(result, pcm, "the limiter must be transparent below its ceiling");
+    }
+
+    #[test]
+    fn true_peak_windows_keep_the_same_samples_across_block_boundaries() {
+        let len = 2 * TRUE_PEAK_BLOCK_SAMPLES + 24;
+        let pcm: PlanarPcm = [7, 11]
+            .into_iter()
+            .map(|step| (0..len).map(|i| ((i * step) % 31) as f32 / 15.0 - 1.0).collect())
+            .collect();
+        let envelope = true_peak_envelope(&pcm);
+        let margin = 2 * TRUE_PEAK_HALF_TAPS;
+        for boundary in [TRUE_PEAK_BLOCK_SAMPLES, 2 * TRUE_PEAK_BLOCK_SAMPLES] {
+            let start = boundary - margin;
+            let end = boundary + margin;
+            let excerpt: PlanarPcm = pcm.iter().map(|channel| channel[start..end].to_vec()).collect();
+            let reference = true_peak_envelope(&excerpt);
+            assert_eq!(
+                &envelope[boundary - 2..boundary + 2],
+                &reference[margin - 2..margin + 2],
+            );
+        }
     }
 
     #[test]

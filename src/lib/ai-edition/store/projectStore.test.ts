@@ -294,6 +294,34 @@ describe("useProjectStore", () => {
 		expect(past).toHaveLength(0);
 	});
 
+	it("keeps an edit started while the merged project is saving", async () => {
+		const destination = documentSchema.parse(sampleDoc);
+		useProjectStore.setState({
+			projectId: destination.project.id,
+			document: destination,
+			status: "ready",
+		});
+		const renamed = documentSchema.parse({
+			...destination,
+			project: { ...destination.project, title: "Renamed while importing" },
+		});
+		const finish: Array<(result: unknown) => void> = [];
+		bridgeMocks.save.mockImplementation(() => new Promise((resolve) => finish.push(resolve)));
+		bridgeMocks.delete.mockResolvedValue({ success: true });
+
+		const importPending = useProjectStore.getState().importProject(simpleImportSource());
+		await vi.waitFor(() => expect(finish).toHaveLength(1));
+		const editPending = useProjectStore.getState().saveDocument(renamed, { history: true });
+		expect(finish).toHaveLength(2);
+		finish[0]({ success: true, document: bridgeMocks.save.mock.calls[0][0] });
+		await expect(importPending).rejects.toThrow("changed during import");
+		expect(bridgeMocks.delete).toHaveBeenCalledWith(expect.stringMatching(/^proj_/), "keep");
+		finish[1]({ success: true, document: renamed });
+		expect(await editPending).toBe(true);
+		expect(useProjectStore.getState().document?.project.title).toBe("Renamed while importing");
+		expect(past).toHaveLength(1);
+	});
+
 	it("loadProject handles a failed bridge response by setting error status", async () => {
 		bridgeMocks.get.mockResolvedValue({ success: false, error: "not found" });
 

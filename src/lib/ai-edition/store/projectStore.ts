@@ -12,6 +12,7 @@ import { probeAudioDuration, probeVideoDimensions, probeVideoDuration } from "..
 import { clearHistory, currentWriteEpoch, pushHistory } from "./undoStack";
 
 let documentSavesInFlight = 0;
+let documentSaveGeneration = 0;
 const documentSavesIdle: Array<() => void> = [];
 // Successful saves advance the public revision too. Only a newer live edit
 // supersedes a pending save; ordinary overlapping saves must still commit in order.
@@ -28,6 +29,7 @@ export type DocumentSavesWait = "idle" | "timeout";
 export const DOCUMENT_SAVES_WAIT_TIMEOUT_MS = 10_000;
 
 function beginDocumentSave() {
+	documentSaveGeneration += 1;
 	documentSavesInFlight += 1;
 }
 
@@ -359,8 +361,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		if ((await waitForDocumentSaves()) === "timeout") {
 			throw new Error("A project save is still running");
 		}
+		const saveGeneration = documentSaveGeneration;
 		if (
 			navigationGeneration !== generation ||
+			documentSavesInFlight !== 0 ||
 			get().projectId !== originalId ||
 			get().document !== original
 		) {
@@ -403,6 +407,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			if (parsed.project.id !== newId) throw new Error("The merged project ID changed");
 			if (
 				navigationGeneration !== generation ||
+				documentSaveGeneration !== saveGeneration ||
+				documentSavesInFlight !== 0 ||
 				get().projectId !== originalId ||
 				get().document !== original
 			) {

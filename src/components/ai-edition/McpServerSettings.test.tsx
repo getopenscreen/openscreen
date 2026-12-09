@@ -50,6 +50,12 @@ describe("McpServerSettings", () => {
 	});
 	afterEach(cleanup);
 
+	it("labels the port input so it has an accessible name", async () => {
+		bridge.mcpGetStatus.mockResolvedValue(status(true));
+		renderSection();
+		expect(await screen.findByRole("spinbutton")).toHaveAccessibleName(/port/i);
+	});
+
 	it("shows the server as off, with no token or commands", async () => {
 		bridge.mcpGetStatus.mockResolvedValue(status(false));
 		renderSection();

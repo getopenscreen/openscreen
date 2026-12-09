@@ -568,11 +568,18 @@ function rederiveAnchoredRegion<
  *  source extent at all (what `migrateProjectDataToAxcutDocument` produces — the
  *  migration is pure, so it cannot probe the file for a duration), or it still sits at
  *  the pre-probe placeholder length. Both mean "waiting for the real duration". */
-export function clipAwaitsProbedDuration(clip: AxcutClip, assetId: string): boolean {
+export function clipAwaitsProbedDuration(
+	clip: AxcutClip,
+	assetId: string,
+	assetDurationSec?: number,
+): boolean {
 	if (clip.assetId !== assetId || clip.sourceStartSec !== 0) return false;
 	const end = clip.sourceEndSec ?? 0;
 	if (end <= clip.sourceStartSec) return true; // no extent at all (v2 migration)
-	return Math.abs(end - PLACEHOLDER_DURATION_SEC) < 0.01; // still the placeholder
+	return (
+		Math.abs(end - PLACEHOLDER_DURATION_SEC) < 0.01 &&
+		(!assetDurationSec || assetDurationSec === PLACEHOLDER_DURATION_SEC)
+	); // still the placeholder, without a distinct measured duration
 }
 
 /**
@@ -603,7 +610,8 @@ export function applyProbedDuration(
 ): AxcutDocument {
 	if (!Number.isFinite(durationSec) || durationSec <= 0) return document;
 	const clips = document.timeline.clips;
-	if (!clips.some((clip) => clipAwaitsProbedDuration(clip, assetId))) {
+	const assetDurationSec = document.assets.find((asset) => asset.id === assetId)?.durationSec;
+	if (!clips.some((clip) => clipAwaitsProbedDuration(clip, assetId, assetDurationSec))) {
 		// A user may trim the placeholder before metadata arrives. Preserve that edit,
 		// but replace the asset's fallback so later timeline operations use real bounds.
 		const asset = document.assets.find((item) => item.id === assetId);
@@ -626,7 +634,7 @@ export function applyProbedDuration(
 			timelineStartSec: clip.timelineStartSec + shiftSec,
 			timelineEndSec: clip.timelineEndSec + shiftSec,
 		};
-		if (!clipAwaitsProbedDuration(clip, assetId)) return shifted;
+		if (!clipAwaitsProbedDuration(clip, assetId, assetDurationSec)) return shifted;
 		const previousLength = clip.timelineEndSec - clip.timelineStartSec;
 		shiftSec += durationSec - previousLength;
 		return {

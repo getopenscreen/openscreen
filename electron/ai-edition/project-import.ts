@@ -128,7 +128,9 @@ export async function readEditableProjectForImport(
 	for (const asset of assets) {
 		if (
 			asset.kind === "audio" ||
-			!resolved.timeline.clips.some((clip) => clipAwaitsProbedDuration(clip, asset.id))
+			!resolved.timeline.clips.some((clip) =>
+				clipAwaitsProbedDuration(clip, asset.id, asset.durationSec),
+			)
 		)
 			continue;
 		const duration =

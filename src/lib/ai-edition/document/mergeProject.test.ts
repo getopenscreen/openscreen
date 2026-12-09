@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readEditableProjectForImport } from "../../../../electron/ai-edition/project-import";
 import {
 	type AxcutDocument,
@@ -373,5 +373,43 @@ describe("editable project import", () => {
 		expect(merged.timeline.clips.at(-1)?.timelineStartSec).toBe(9);
 		expect(merged.timeline.clips.at(-1)?.timelineEndSec).toBe(13);
 		expect(merged.zoomRanges.at(-1)?.startMs).toBe(10000);
+	});
+
+	it("preserves a measured clip trimmed to the placeholder length", async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-import-"));
+		tempDirs.push(dir);
+		const video = path.join(dir, "measured.mp4");
+		await fs.writeFile(video, "synthetic measured recording");
+		const base = createEmptyDocument({ projectId: "measured", title: "Measured" });
+		const source = documentSchema.parse({
+			...base,
+			assets: [
+				{ id: "asset", kind: "video", label: "measured", originalPath: video, durationSec: 120 },
+			],
+			timeline: {
+				...base.timeline,
+				clips: [
+					{
+						id: "clip",
+						assetId: "asset",
+						sourceStartSec: 0,
+						sourceEndSec: 60,
+						timelineStartSec: 0,
+						timelineEndSec: 60,
+						wordRefs: [],
+						origin: "user",
+					},
+				],
+			},
+		});
+		const sourceFile = path.join(dir, "measured.openscreen");
+		await fs.writeFile(sourceFile, JSON.stringify(source));
+		const probe = vi.fn(async () => 120);
+		const loaded = await readEditableProjectForImport(sourceFile, dir, () => true, {
+			probeVideoDuration: probe,
+		});
+		expect(probe).not.toHaveBeenCalled();
+		expect(loaded.timeline.clips[0].sourceEndSec).toBe(60);
+		expect(loaded.timeline.clips[0].timelineEndSec).toBe(60);
 	});
 });

@@ -32,12 +32,16 @@ for (const mode of [
 		t.after(() => rm(dir, { recursive: true, force: true }));
 		const server = createServer((request, response) => {
 			const second = request.url === "/b";
+			const delayedDestinationPaint = second && mode === "stop";
 			setTimeout(
 				() => {
 					response.setHeader("Content-Type", "text/html");
 					response.end(
-						`<body style="background:${second ? "blue" : "red"}">
-						<script>onmousedown = () => document.body.style.background = "#00ff00"</script>`,
+						`<body style="background:${second && !delayedDestinationPaint ? "blue" : "red"}">
+						<script>
+							onmousedown = () => document.body.style.background = "#00ff00";
+							${delayedDestinationPaint ? 'setTimeout(() => { document.body.style.background = "blue"; }, 350)' : ""}
+						</script>`,
 					);
 				},
 				second ? (mode === "navigation-click" ? 30 : 800) : 0,
@@ -49,14 +53,19 @@ for (const mode of [
 		await writeFile(
 			storyboard,
 			`
+import { execFileSync } from "node:child_process";
+
 export const url = "http://127.0.0.1:${server.address().port}/a";
 export const viewport = { width: 160, height: 90 };
 const mode = ${JSON.stringify(mode)};
 let navigate = false;
 let injected = false;
 let openFailed = false;
+let waitingForDestination = false;
 let signalInjection;
 const injection = new Promise((resolve) => { signalInjection = resolve; });
+let signalDestinationScreenshot;
+const destinationScreenshot = new Promise((resolve) => { signalDestinationScreenshot = resolve; });
 export function prepare(page) {
 	if (mode === "ordinary" || mode === "navigation") return;
 	const context = page.context();
@@ -85,7 +94,18 @@ export function prepare(page) {
 				}
 				return new Promise(() => {});
 			}
-			return send(method, params);
+			const response = await send(method, params);
+			if (waitingForDestination && method === "Page.captureScreenshot") {
+				const pixel = execFileSync(process.env.FFMPEG ?? "ffmpeg", [
+					"-v", "error", "-f", "image2pipe", "-i", "pipe:0",
+					"-vf", "scale=1:1,format=rgb24", "-frames:v", "1", "-f", "rawvideo", "-",
+				], { input: Buffer.from(response.data, "base64") });
+				if (pixel[2] > 200 && pixel[0] < 30) {
+					waitingForDestination = false;
+					signalDestinationScreenshot();
+				}
+			}
+			return response;
 		};
 		return session;
 	};
@@ -98,8 +118,12 @@ export async function run(s) {
 	if (mode === "unanswered") await s.wait(700);
 	if (mode === "navigation-click") await s.click();
 	if (mode === "stop") {
-		await s.wait(250);
+		// DOMContentLoaded can precede the first screenshot of the destination.
+		// Stall only after a blue frame, then let the storyboard stop with a request pending.
+		waitingForDestination = true;
+		await destinationScreenshot;
 		navigate = true;
+		await injection;
 	}
 }
 `,

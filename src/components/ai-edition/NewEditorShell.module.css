@@ -894,6 +894,130 @@
 	margin: 8px var(--sp-4);
 }
 .paneRow .label { font: 500 var(--fs-app) var(--font-body); color: var(--fg-2); }
+.voiceTreatment {
+	margin: 0 var(--sp-4) var(--sp-2);
+	display: grid;
+	gap: var(--sp-2);
+}
+.voiceTreatment .paneRow { margin-inline: 0; margin-bottom: 0; }
+.voiceTreatmentOptions { display: grid; gap: var(--sp-2); }
+.voiceTreatmentActions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--sp-2);
+}
+.voiceTreatmentActions > button { width: auto; margin: 0; flex: 1 1 auto; }
+.voiceTreatmentActions > p { margin: 0; }
+.voiceTreatmentEstimate,
+.voiceTreatmentStatus {
+	margin: 0;
+	color: var(--muted);
+	font: 500 var(--fs-app) var(--font-body);
+}
+.voiceTreatmentStatus {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: var(--sp-2);
+}
+.voiceTreatmentStatus > p { margin: 0; }
+.voiceTreatmentProgress {
+	height: 4px;
+	overflow: hidden;
+	border-radius: 999px;
+	background: var(--surface-3);
+}
+.voiceTreatmentProgress > div {
+	height: 100%;
+	border-radius: inherit;
+	background: var(--accent);
+	transition: width 200ms linear;
+}
+.voiceTreatmentProgress[data-indeterminate] > div {
+	width: 30%;
+	animation: voiceProgress 1.4s ease-in-out infinite alternate;
+}
+@keyframes voiceProgress { to { transform: translateX(233%); } }
+@media (prefers-reduced-motion: reduce) {
+	.voiceTreatmentProgress > div { animation: none; transition: none; }
+}
+.voiceTreatmentPlayer {
+	display: grid;
+	gap: var(--sp-2);
+	min-width: 0;
+	padding: var(--sp-2);
+	border: 1px solid var(--border);
+	border-radius: var(--r-md);
+	background: var(--surface-1);
+}
+.voicePreviewLabel {
+	color: var(--fg-2);
+	font: 600 var(--fs-app) var(--font-body);
+}
+.voicePreviewSides {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 2px;
+	padding: 3px;
+	background: var(--surface-2);
+	border-radius: 9px;
+}
+.voicePreviewSides > button {
+	min-width: 0;
+	min-height: 30px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--muted);
+	font: 500 var(--fs-app) var(--font-body);
+	cursor: pointer;
+}
+.voicePreviewSides > button[aria-pressed="true"] {
+	background: var(--surface-3);
+	box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+	color: var(--fg-emphasis);
+	font-weight: 600;
+}
+.voicePreviewTransport { display: flex; align-items: center; gap: var(--sp-2); }
+.voicePreviewPlay {
+	display: grid;
+	place-items: center;
+	flex-shrink: 0;
+	width: 34px;
+	height: 34px;
+	border: 0;
+	border-radius: 8px;
+	background: var(--surface-2);
+	color: var(--fg-2);
+	cursor: pointer;
+}
+.voicePreviewPlay:hover:not(:disabled) { background: var(--surface-3); }
+.voicePreviewPlay:disabled { opacity: 0.5; cursor: default; }
+.voicePreviewSeek {
+	flex: 1;
+	min-width: 0;
+	margin: 0;
+	accent-color: var(--accent);
+	cursor: pointer;
+}
+.voicePreviewSeek::-webkit-slider-runnable-track {
+	height: 5px;
+	border-radius: 999px;
+	background: linear-gradient(to right, var(--accent) 0 var(--voice-seek), var(--surface-3) var(--voice-seek) 100%);
+}
+.voicePreviewSeek::-webkit-slider-thumb { margin-top: -5px; }
+.voicePreviewTime {
+	flex-shrink: 0;
+	font: 500 12px var(--font-body);
+	font-variant-numeric: tabular-nums;
+	color: var(--muted);
+}
+.voiceTreatmentError {
+	margin: 0;
+	color: var(--danger);
+	font: 500 var(--fs-app) var(--font-body);
+}
 .paneRow .info {
 	display: block;
 	margin-top: 2px;

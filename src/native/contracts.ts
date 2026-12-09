@@ -198,6 +198,8 @@ export interface CompositorSharedFrameReceipt extends CompositorSharedFrameMeta 
 /** Un clip de la timeline pour l'export multiclip natif (fichiers screen+webcam + trim). */
 export interface CompositorClipInput {
 	screenPath: string;
+	/** Recording that owns the cursor sidecar when screenPath is a derivative. */
+	cursorSourcePath?: string;
 	webcamPath: string;
 	sourceStartSec: number;
 	sourceEndSec: number;
@@ -745,7 +747,13 @@ export type NativeBridgeRequest =
 	| {
 			domain: "aiEdition";
 			action: "document.addAsset";
-			payload: { projectId: string; path: string; label?: string; kind?: "video" | "audio" };
+			payload: {
+				projectId: string;
+				path: string;
+				label?: string;
+				kind?: "video" | "audio";
+				hasSystemAudio?: boolean;
+			};
 			requestId?: string;
 	  }
 	| {

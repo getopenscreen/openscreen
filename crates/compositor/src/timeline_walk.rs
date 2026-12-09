@@ -19,7 +19,7 @@ use crate::cursor::CursorTrack;
 use crate::d3d::Gpu;
 use crate::ffi::AVFrame;
 use crate::frame_geometry::webcam_is_real;
-use crate::live::cursor_key;
+use crate::live::{cursor_key, cursor_source_for_clip};
 use crate::pipeline::{ClipSource, Decoder};
 use crate::regions::{speed_segments_for_window, SpeedSegment};
 use crate::scene::Scene;
@@ -574,7 +574,10 @@ unsafe fn walk_timeline(
             // (`Scene::cursor_breaks`, as in preview): one track for every chain of the file
             // unless two of them overlap, so one clip's start never resets the cursor inside
             // another clip on the same file.
-            let raw_key = cursor_key(&clip.screen, turned);
+            // A treated clip decodes its treated file but keeps the original recording's
+            // telemetry, which sits only beside the original.
+            let cursor_source = cursor_source_for_clip(scene.as_ref(), clip_index, &clip.screen);
+            let raw_key = cursor_key(cursor_source, turned);
             let breaks: Vec<f32> = scene
                 .as_ref()
                 .and_then(|s| s.cursor_breaks(clip_index))
@@ -583,7 +586,7 @@ unsafe fn walk_timeline(
             let key = breaks.iter().fold(raw_key.clone(), |key, at| format!("{key}#{}", at.to_bits()));
             if cursor_tracks.get(&raw_key).is_none_or(|(built, _)| *built != key) {
                 if !raw_cursor_tracks.contains_key(&raw_key) {
-                    let path = format!("{}.cursor.json", clip.screen);
+                    let path = format!("{cursor_source}.cursor.json");
                     let raw = CursorTrack::load(&path, 0.0, 24.0 * 3600.0)
                         .ok()
                         .map(|raw| if turned { raw.turned() } else { raw });

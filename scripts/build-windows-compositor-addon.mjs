@@ -56,7 +56,8 @@ async function runInVsEnv(command) {
 		);
 	}
 
-	const cargoExe = path.join(process.env.USERPROFILE ?? "", ".cargo", "bin", "cargo.exe");
+	const cargoExe =
+		process.env.CARGO || path.join(process.env.USERPROFILE ?? "", ".cargo", "bin", "cargo.exe");
 	if (!fs.existsSync(cargoExe)) {
 		throw new Error(`cargo not found at ${cargoExe}. Install Rust (rustup) first.`);
 	}
@@ -101,7 +102,10 @@ if (pinMatch) {
 	}
 }
 
-const cargoExeQuoted = `"%USERPROFILE%\\.cargo\\bin\\cargo.exe"`;
+const cargoExeQuoted =
+	'"' +
+	(process.env.CARGO || path.join(process.env.USERPROFILE ?? "", ".cargo", "bin", "cargo.exe")) +
+	'"';
 await runInVsEnv(`${cargoExeQuoted} build -p compositor-view-napi --release`);
 
 const builtDll = path.join(CRATES_DIR, "target", "release", "compositor_view.dll");

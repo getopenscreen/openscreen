@@ -24,6 +24,16 @@ describe("relinkProjectMedia", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("opens the original when a project's derived treatment moved or was removed", async () => {
+		const originalPath = path.join(tempDir, "take.mp4");
+		await fs.writeFile(originalPath, "capture");
+		const voiceTreatment = { path: path.join(tempDir, "missing-treated.mp4"), mode: "quality" };
+		const project = { assets: [{ originalPath, voiceTreatment }] };
+		const relocated = (await relinkProjectMedia(project, tempDir)) as typeof project;
+		expect(relocated.assets[0]).toEqual({ originalPath, voiceTreatment: undefined });
+		expect(project.assets[0].voiceTreatment).toBe(voiceTreatment);
+	});
+
 	it("relinks stale screen and webcam paths without mutating the loaded project", async () => {
 		const currentScreenPath = path.join(tempDir, "recording-42.mp4");
 		const currentWebcamPath = path.join(tempDir, "recording-42-webcam.mp4");

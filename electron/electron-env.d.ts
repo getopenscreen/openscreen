@@ -424,6 +424,20 @@ interface Window {
 			message?: string;
 			error?: string;
 		}>;
+		availableVoiceTreatments: () => Promise<
+			import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentMode[]
+		>;
+		runVoiceTreatment: (
+			request: import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentRequest,
+		) => Promise<import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentResult>;
+		onVoiceTreatmentProgress: (
+			callback: (
+				progress: import("../src/lib/ai-edition/voiceTreatment").VoiceTreatmentProgress,
+			) => void,
+		) => () => void;
+		releaseVoiceTreatment: (id: string, adopted: boolean) => Promise<void>;
+		cancelVoiceTreatment: (id: string) => Promise<void>;
+		discardVoicePreview: (scope: string) => Promise<void>;
 		preparePreviewAudioTrack: (filePath: string) => Promise<{
 			success: boolean;
 			path?: string | null;

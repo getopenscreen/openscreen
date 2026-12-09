@@ -147,6 +147,13 @@ describe("applyPreviewAudioSettings", () => {
 		expect(graph.voice.gain.value).toBe(1);
 	});
 
+	it("applies monitoring gain to the whole playback mix while preserving voice gain", () => {
+		const graph = fakeGraph();
+		applyPreviewAudioSettings(graph, [], -3, 4, 9);
+		expect(graph.gain.gain.value).toBeCloseTo(10 ** (6 / 20), 5);
+		expect(graph.voice.gain.value).toBeCloseTo(10 ** (4 / 20), 5);
+	});
+
 	it("folds the loudness gain into the element-volume fallback, still capped at unity", () => {
 		const element = { volume: Number.NaN } as HTMLAudioElement;
 		applyPreviewAudioSettings(null, [element], -12.0412, 6.0206);

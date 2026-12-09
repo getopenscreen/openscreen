@@ -1464,3 +1464,127 @@ describe("VirtualPreview replay", () => {
 		expect(reportedTimes(onTimeChange).at(-1)).toBe(16);
 	});
 });
+
+// Installing a voice treatment, or restoring the original, re-points the asset on screen at
+// another file. React keeps the element, which is keyed on the asset, and the browser reloads
+// it: back to 0, and paused without a `pause` event, so the transport still shows playback.
+describe("VirtualPreview re-pointed at another file of the same asset", () => {
+	const ORIGINAL = "file:///tmp/a1.mp4";
+	const TREATED = "file:///tmp/a1.voice-treated.mkv";
+	const clips = [clip("one", "a1", 0, 10, 0)];
+
+	function mountPlayingAt(src: string, sourceTimeSec: number) {
+		const cancelRef = { current: null as (() => void) | null };
+		let seekTarget: { timeSec: number; requestId: number } | null = null;
+		const tree = (next: string) => (
+			<VirtualPreview
+				videoSources={[{ id: "a1", src: next, label: "a1" }]}
+				clips={clips}
+				cancelPendingPlaybackRef={cancelRef}
+				seekTarget={seekTarget}
+			/>
+		);
+		const view = render(tree(src));
+		const element = view.container.querySelector("video") as HTMLVideoElement;
+		const video = driveVideo(element);
+		act(() => fireEvent.loadedMetadata(element));
+		act(() => {
+			element.play();
+			fireEvent.play(element);
+		});
+		video.seekTo(sourceTimeSec);
+		tick();
+		return {
+			cancelRef,
+			element,
+			video,
+			swapTo(next: string) {
+				// The media load algorithm, run as React sets the new `src`: before any effect.
+				video.pause();
+				video.seekTo(0);
+				act(() => view.rerender(tree(next)));
+				expect(view.container.querySelector("video")).toBe(element);
+				expect(element.getAttribute("src")).toBe(next);
+			},
+			/** Move the playhead from the timeline, as the shell's seek requests do. */
+			seek(timeSec: number) {
+				seekTarget = { timeSec, requestId: (seekTarget?.requestId ?? 0) + 1 };
+				act(() => view.rerender(tree(element.getAttribute("src") ?? src)));
+			},
+		};
+	}
+
+	it.each([
+		["the treatment goes in", ORIGINAL, TREATED],
+		["the original comes back", TREATED, ORIGINAL],
+	])("keeps playing from the same place when %s", (_, from, to) => {
+		const { element, video, swapTo } = mountPlayingAt(from, 4);
+
+		swapTo(to);
+		// Nothing steers the element before the new file has metadata to seek in.
+		tick();
+		expect(video.currentTime).toBe(0);
+		act(() => fireEvent.loadedMetadata(element));
+
+		expect(video.currentTime).toBe(4);
+		expect(element.play).toHaveBeenCalledTimes(2);
+		expect(element.paused).toBe(false);
+	});
+
+	it("stays paused at the same place when it was paused", () => {
+		const { element, video, swapTo } = mountPlayingAt(ORIGINAL, 4);
+		act(() => {
+			element.pause();
+			fireEvent.pause(element);
+		});
+
+		swapTo(TREATED);
+		act(() => fireEvent.loadedMetadata(element));
+
+		expect(video.currentTime).toBe(4);
+		expect(element.play).toHaveBeenCalledTimes(1);
+		expect(element.paused).toBe(true);
+	});
+
+	it("does not resume playback stopped before the new file answers, then or at the next swap", () => {
+		const { cancelRef, element, video, swapTo } = mountPlayingAt(ORIGINAL, 4);
+		// What the shell's transport listens to.
+		const pauses = vi.fn();
+		element.addEventListener("pause", pauses);
+
+		swapTo(TREATED);
+		act(() => cancelRef.current?.());
+		// The load paused the element without a `pause` event; the transport hears one now.
+		expect(pauses).toHaveBeenCalledTimes(1);
+		act(() => fireEvent.loadedMetadata(element));
+
+		expect(video.currentTime).toBe(4);
+		expect(element.play).toHaveBeenCalledTimes(1);
+		expect(element.paused).toBe(true);
+
+		swapTo(ORIGINAL);
+		act(() => fireEvent.loadedMetadata(element));
+		expect(element.play).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not go back to a scrub that was waiting on a seek the new file cut short", () => {
+		const { element, video, swapTo, seek } = mountPlayingAt(ORIGINAL, 4);
+		let seeking = false;
+		Object.defineProperty(element, "seeking", { configurable: true, get: () => seeking });
+		seek(2);
+		expect(video.currentTime).toBe(2);
+		// The demuxer is still on that seek when the playhead moves on: the scrub waits for it.
+		seeking = true;
+		seek(5);
+		expect(video.currentTime).toBe(2);
+
+		// The load ends that seek with no `seeked`, and the playhead moves again before it answers.
+		swapTo(TREATED);
+		seeking = false;
+		seek(6);
+		act(() => fireEvent.loadedMetadata(element));
+		expect(video.currentTime).toBe(6);
+		act(() => fireEvent.seeked(element));
+		expect(video.currentTime).toBe(6);
+	});
+});

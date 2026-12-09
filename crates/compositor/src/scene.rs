@@ -11,6 +11,7 @@ use serde::Deserialize;
 #[serde(rename_all = "camelCase")]
 pub struct SceneClip {
     pub screen_path: String,
+    pub cursor_source_path: Option<String>,
     pub webcam_path: String,
     pub source_start_sec: f64,
     pub source_end_sec: f64,
@@ -19,6 +20,12 @@ pub struct SceneClip {
     /// Une source sans piste audio décodable garde sa durée via du silence natif.
     #[serde(default)]
     pub has_audio: bool,
+}
+
+impl SceneClip {
+    pub fn cursor_source(&self) -> &str {
+        self.cursor_source_path.as_deref().unwrap_or(&self.screen_path)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]

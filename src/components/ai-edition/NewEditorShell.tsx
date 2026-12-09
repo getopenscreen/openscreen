@@ -28,7 +28,12 @@ import type {
 } from "@/lib/ai-edition/schema";
 import { withPastedShaderEffect } from "@/lib/ai-edition/shaderEffects";
 import { useMcpDocumentHost } from "@/lib/ai-edition/store/mcpDocumentHost";
-import { saveWithDeadline, useProjectStore } from "@/lib/ai-edition/store/projectStore";
+import {
+	DOCUMENT_SAVES_WAIT_TIMEOUT_MS,
+	saveWithDeadline,
+	useProjectStore,
+} from "@/lib/ai-edition/store/projectStore";
+import { applySettingsPatch } from "@/lib/ai-edition/store/settingsPatch";
 import {
 	useAssetTranscriptions,
 	useAutoTranscription,
@@ -38,7 +43,10 @@ import {
 import { useUndoRedoShortcuts } from "@/lib/ai-edition/store/undo";
 import { future as redoStack, past as undoStack } from "@/lib/ai-edition/store/undoStack";
 import { useChatPromptBus } from "@/lib/ai-edition/store/useChatPromptBus";
-import { useSequentialTimelineOps } from "@/lib/ai-edition/store/useSequentialTimelineOps";
+import {
+	type SequentialTimelineOps,
+	useSequentialTimelineOps,
+} from "@/lib/ai-edition/store/useSequentialTimelineOps";
 import { useTimeline } from "@/lib/ai-edition/store/useTimeline";
 import { isGeneratedAssetId } from "@/lib/ai-edition/timeline/clip-parts";
 import { mergeCloseCuts } from "@/lib/ai-edition/timeline/cut-breath";
@@ -54,6 +62,7 @@ import {
 	totalVirtualDuration,
 } from "@/lib/ai-edition/timeline/virtual-preview";
 import { firstTimelineBusyView } from "@/lib/ai-edition/transcription/status";
+import { type CommitVoiceTreatment, voicePlaybackPath } from "@/lib/ai-edition/voiceTreatment";
 import { matchesShortcut } from "@/lib/shortcuts";
 import { nativeBridgeClient } from "@/native";
 import type { AiEditionProjectSummary, AiEditionRecordingsDisposal } from "@/native/contracts";
@@ -137,6 +146,66 @@ export const MAX_TIMELINE_HEIGHT_PX = 560;
 /** The Effects lane's height (`.tlLane`: 24px and a 5px margin), added while the project has an
  *  effect: the lane only shows then (`V4Timeline`). */
 export const EFFECT_LANE_EXPANSION_PX = 29;
+
+async function runVoiceTreatmentWrite(
+	...args: Parameters<CommitVoiceTreatment>
+): ReturnType<CommitVoiceTreatment> {
+	const [projectId, expected, treatment, resetAudio] = args;
+	const { document, projectId: currentId, saveDocument } = useProjectStore.getState();
+	const asset = document?.assets.find((item) => item.id === expected.id);
+	if (
+		!document ||
+		!asset ||
+		currentId !== projectId ||
+		asset.originalPath !== expected.originalPath ||
+		asset.voiceTreatment?.path !== expected.voiceTreatment?.path
+	)
+		return false;
+	const next = {
+		...document,
+		assets: document.assets.map((item) =>
+			item.id === asset.id ? { ...item, voiceTreatment: treatment } : item,
+		),
+	};
+	const abandon = new AbortController();
+	const saved = await saveWithDeadline(
+		saveDocument(
+			resetAudio ? applySettingsPatch(next, { audioGainDb: 0, recordingMuted: false }) : next,
+			{ history: true, protectLiveEdits: true, signal: abandon.signal },
+		),
+	);
+	// This runs on the shared timeline queue, so a save that never answers would hold every
+	// later edit. Past the deadline the write is abandoned instead: the edits behind it run
+	// on the document without the treatment, and a late answer installs nothing over them.
+	if (saved === "timeout") abandon.abort();
+	// A write without an acknowledgement may already have reached disk.
+	return saved === true ? true : "uncertain";
+}
+
+export function queueVoiceTreatmentWrite(
+	enqueue: SequentialTimelineOps["enqueue"],
+	...args: Parameters<CommitVoiceTreatment>
+): ReturnType<CommitVoiceTreatment> {
+	return new Promise((resolve, reject) => {
+		let started = false;
+		let expired = false;
+		// Bounds the wait behind other edits. Once the write starts, its own deadline answers,
+		// so the panel hears "saved" only when the store holds the treatment.
+		const deadline = setTimeout(() => {
+			if (started) return;
+			expired = true;
+			resolve(false);
+		}, DOCUMENT_SAVES_WAIT_TIMEOUT_MS);
+		void enqueue(async () => {
+			// The caller may already have discarded the unused derivative.
+			if (expired) return;
+			started = true;
+			resolve(await runVoiceTreatmentWrite(...args));
+		})
+			.catch(reject)
+			.finally(() => clearTimeout(deadline));
+	});
+}
 
 /**
  * What one `loadedmetadata` event does, from the front of the write queue.
@@ -366,6 +435,10 @@ export function NewEditorShell() {
 		fallbackDocument: document,
 		saveDocument,
 	});
+	const commitVoiceTreatment = useCallback<CommitVoiceTreatment>(
+		(...args) => queueVoiceTreatmentWrite(enqueueTimelineWrite, ...args),
+		[enqueueTimelineWrite],
+	);
 
 	const promptUnsaved = useCallback(
 		(action: "close" | "new" | "open" | "record"): Promise<UnsavedChoice> => {
@@ -535,18 +608,20 @@ export function NewEditorShell() {
 		// path. A file the save has not written yet simply fails to load, and the player
 		// reports it the way it reports any unreadable source: the edit stands, the picture
 		// catches up on the next save.
-		return document.assets.map((asset) => ({
-			id: asset.id,
-			filePath: /^(https?|blob|data):/.test(asset.originalPath) ? undefined : asset.originalPath,
+		return document.assets.map((asset) => {
+			const path = voicePlaybackPath(asset);
+			const local = !/^(https?|blob|data):/.test(path);
 			// Real Electron assets are filesystem paths and go through toFileUrl.
 			// In the browser preview an asset can already point at an http(s)/
 			// blob/data URL served by Vite; toFileUrl would mangle those into a
 			// broken file:// URL, so pass web URLs through untouched.
-			src: /^(https?|blob|data):/.test(asset.originalPath)
-				? asset.originalPath
-				: toFileUrl(asset.originalPath),
-			label: asset.label,
-		}));
+			return {
+				id: asset.id,
+				filePath: local ? path : undefined,
+				src: local ? toFileUrl(path) : path,
+				label: asset.label,
+			};
+		});
 	}, [document]);
 
 	const handleLoadedMetadata = useCallback(
@@ -688,7 +763,10 @@ export function NewEditorShell() {
 		// Resume the microphone and picture together from the voiceover bar.
 		if (voiceoverPausedRef.current) return;
 		if (!videoElement) return;
-		if (videoElement.paused) {
+		// What the transport shows, not `paused` alone: a load (the voice treatment swapping in)
+		// pauses the element without a `pause` event on its way back to playing, and the button
+		// still reads Pause over it. Clicked there, it is a Pause.
+		if (videoElement.paused && !useProjectStore.getState().playing) {
 			const playhead = useProjectStore.getState().currentTimeSec;
 			const duration = totalVirtualDuration(clipsForEndedRef.current);
 			const endPos = locateVirtualPosition(clipsForEndedRef.current, duration);
@@ -718,6 +796,9 @@ export function NewEditorShell() {
 				// swallow: rejection just means playback never started
 			});
 		} else {
+			// The resume such a load has queued goes too, or the new file would start the
+			// picture again once it answers.
+			cancelPendingPlaybackRef.current?.();
 			videoElement.pause();
 		}
 	}, [videoElement, handleSeek]);
@@ -1854,6 +1935,7 @@ export function NewEditorShell() {
 								/>
 							</div>
 							<FloatingInspector
+								commitVoiceTreatment={commitVoiceTreatment}
 								facet={facet}
 								open={inspectorOpen}
 								tl={tl}

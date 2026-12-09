@@ -315,6 +315,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	const [webcamQuality, setWebcamQuality] = useState<WebcamQualityId>(DEFAULT_WEBCAM_QUALITY);
 	const [webcamDeviceName, setWebcamDeviceName] = useState<string | undefined>(undefined);
 	const [systemAudioEnabled, setSystemAudioEnabled] = useState(false);
+	const captureIncludesSystemAudio = useRef(false);
 	const [webcamEnabled, setWebcamEnabledState] = useState(false);
 	const [cursorCaptureMode, setCursorCaptureMode] = useState<CursorCaptureMode>("editable-overlay");
 	const [softwareEncoderFallbackNoticeVisible, setSoftwareEncoderFallbackNoticeVisible] =
@@ -758,7 +759,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					storeSucceeded = true;
 
 					if (result.session) {
-						await window.electronAPI.setCurrentRecordingSession(result.session);
+						await window.electronAPI.setCurrentRecordingSession(
+							captureIncludesSystemAudio.current
+								? { ...result.session, hasSystemAudio: true }
+								: result.session,
+						);
 					} else if (result.path) {
 						await window.electronAPI.setCurrentVideoPath(result.path);
 					}
@@ -849,7 +854,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				toast.error(tRef.current("recording.cameraCaptureUnavailable"));
 			}
 			if (result.session) {
-				await window.electronAPI.setCurrentRecordingSession(result.session);
+				await window.electronAPI.setCurrentRecordingSession(
+					captureIncludesSystemAudio.current
+						? { ...result.session, hasSystemAudio: true }
+						: result.session,
+				);
 			} else if (result.path) {
 				await window.electronAPI.setCurrentVideoPath(result.path);
 			}
@@ -962,7 +971,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 				clearNativeRecordingState();
 				if (result.session) {
-					await window.electronAPI.setCurrentRecordingSession(result.session);
+					await window.electronAPI.setCurrentRecordingSession(
+						captureIncludesSystemAudio.current
+							? { ...result.session, hasSystemAudio: true }
+							: result.session,
+					);
 				} else if (result.path) {
 					await window.electronAPI.setCurrentVideoPath(result.path);
 				}
@@ -1088,7 +1101,11 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 				clearNativeRecordingState();
 				if (result.session) {
-					await window.electronAPI.setCurrentRecordingSession(result.session);
+					await window.electronAPI.setCurrentRecordingSession(
+						captureIncludesSystemAudio.current
+							? { ...result.session, hasSystemAudio: true }
+							: result.session,
+					);
 				} else if (result.path) {
 					await window.electronAPI.setCurrentVideoPath(result.path);
 				}
@@ -1983,6 +2000,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 					throw new Error(storage.error);
 				}
 			}
+			captureIncludesSystemAudio.current = systemAudioEnabled;
 			// Resolved once, for whichever path records the take (#995).
 			const recordMicrophone = await shouldRecordMicrophone(microphoneEnabled);
 			if (microphoneEnabled && !recordMicrophone) {

@@ -5059,6 +5059,11 @@ export function registerIpcHandlers(
 			}
 			const filePath = result.filePaths[0];
 			const trustedDirs = [...getAllowedReadDirs(), path.dirname(path.resolve(filePath))];
+			for (const dir of [...trustedDirs]) {
+				const realDir = await fs.realpath(dir).catch(() => null);
+				if (realDir) trustedDirs.push(realDir);
+			}
+			const pickedMedia = new Set<string>();
 			// The editor's own project files carry the same media grants as a normal
 			// project open; external project files stay confined to approved folders.
 			const ownProject = isPathWithinDir(filePath, path.join(app.getPath("userData"), "projects"));
@@ -5067,11 +5072,27 @@ export function registerIpcHandlers(
 				DEFAULT_RECORDINGS_DIR,
 				(mediaPath) =>
 					ownProject ||
+					pickedMedia.has(path.resolve(mediaPath)) ||
 					isPathAllowed(mediaPath) ||
 					trustedDirs.some((dir) => isPathWithinDir(mediaPath, dir)),
+				{
+					locateMedia: async (declaredPath, kind) => {
+						const located = await showOpenDialogOver(BrowserWindow.fromWebContents(event.sender), {
+							title: `Locate ${kind}: ${path.basename(declaredPath)}`,
+							defaultPath: path.dirname(path.resolve(filePath)),
+							properties: ["openFile"],
+						});
+						if (located.canceled || !located.filePaths[0]) return null;
+						const selected = path.resolve(located.filePaths[0]);
+						pickedMedia.add(selected);
+						const realPath = await fs.realpath(selected).catch(() => null);
+						if (realPath) pickedMedia.add(realPath);
+						return selected;
+					},
+				},
 			);
 			// Approval happens only after every required source file has passed validation.
-			approveDocumentMedia(project, ownProject ? undefined : trustedDirs);
+			approveDocumentMedia(project);
 			return { success: true, path: filePath, project };
 		} catch (error) {
 			return { success: false, message: error instanceof Error ? error.message : String(error) };

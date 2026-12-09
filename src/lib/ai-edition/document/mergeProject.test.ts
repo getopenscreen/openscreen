@@ -269,8 +269,11 @@ describe("editable project import", () => {
 		const sourceFile = path.join(dir, "source.openscreen");
 		await fs.writeFile(sourceFile, JSON.stringify(source));
 		const originalBytes = await fs.readFile(sourceFile, "utf8");
-		const loaded = await readEditableProjectForImport(sourceFile, dir, (candidate) =>
-			candidate.startsWith(dir),
+		const realDir = await fs.realpath(dir);
+		const loaded = await readEditableProjectForImport(
+			sourceFile,
+			dir,
+			(candidate) => candidate.startsWith(dir) || candidate.startsWith(realDir),
 		);
 		const destination = editedProject("destination", first);
 		const destinationFile = path.join(dir, "destination.openscreen");
@@ -286,7 +289,54 @@ describe("editable project import", () => {
 		expect(await fs.readFile(destinationFile, "utf8")).toBe(destinationBytes);
 		await fs.rm(second);
 		await expect(readEditableProjectForImport(sourceFile, dir, () => true)).rejects.toThrow(
-			/Missing or unsupported media/,
+			/Missing or unapproved media/,
 		);
+	});
+
+	it("does not substitute a same-named file for a forbidden declared recording", async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-import-"));
+		tempDirs.push(dir);
+		const sibling = path.join(dir, "recording.mp4");
+		await fs.writeFile(sibling, "different synthetic recording");
+		const base = createEmptyDocument({ projectId: "source", title: "source" });
+		const source = documentSchema.parse({
+			...base,
+			assets: [
+				{
+					id: "asset",
+					kind: "video",
+					label: "recording",
+					originalPath: "/forbidden/recording.mp4",
+				},
+			],
+			timeline: {
+				...base.timeline,
+				clips: [
+					{
+						id: "clip",
+						assetId: "asset",
+						sourceStartSec: 0,
+						sourceEndSec: 2,
+						timelineStartSec: 0,
+						timelineEndSec: 2,
+						wordRefs: [],
+						origin: "user",
+					},
+				],
+			},
+		});
+		const sourceFile = path.join(dir, "source.openscreen");
+		await fs.writeFile(sourceFile, JSON.stringify(source));
+		const realDir = await fs.realpath(dir);
+		const policy = (candidate: string) =>
+			candidate.startsWith(dir) || candidate.startsWith(realDir);
+
+		await expect(readEditableProjectForImport(sourceFile, dir, policy)).rejects.toThrow(
+			/Missing or unapproved media: recording.mp4/,
+		);
+		const located = await readEditableProjectForImport(sourceFile, dir, policy, {
+			locateMedia: async () => sibling,
+		});
+		expect(located.assets[0].originalPath).toBe(sibling);
 	});
 });

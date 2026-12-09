@@ -1,0 +1,15 @@
+# Mac M1 legacy-picker smoke test
+
+macOS 27.0.1 (26A434), arm64. Continuation of worker-20261209215209-ecc1, which verified the in-app legacy picker, selected OpenScreen QA Legacy, and reached the recording countdown. That run reported a macOS missing microphone usage description termination. This run completed SSH lease and package inspection. It skipped desktop access, microphone-off retry, Studio playback and MP4 export. No media artifact.
+
+## Lease and session
+
+Normal CLI acquisition succeeded. SSH user rusuban (503) could read the lease. The file was initially 0644, then 0600 after renewal. The daemon renews with mktemp and atomic rename, which explains the observed mode change. A reader running as a different UID can lose access on renewal even if it could traverse the workspace. The m1 search ACLs on the home and workspace do not grant file read access. This explains a possible intermittent EACCES; the previous failing reader UID was not verified. The current console was m1 and the enrolled QA socket was absent. The driver requires a rusuban console and existing privacy grants. Sign into the authorized dedicated rusuban session and verify its LaunchAgent/socket and normal privacy grants. If the error recurs there, check the driver's effective UID and lease owner/mode across renewal. No permission changes were made.
+
+## Package
+
+Installed /Applications/Openscreen.app, arm64, short and bundle version 2.4.0-rc.1, bundle ID com.etiennelescot.openscreen, Developer ID team M4LK7C6S84, signed timestamp 2026-11-23 14:10:08 as displayed by codesign. app.asar SHA-256 cbcdf96abaa640a7a01a2c6b35311f1aa0f830e4bb42104908c2544194575b9e. GitHub release tag points to e88b6956df922a58dcccc5427560c42313d9f242; installed package was not matched byte-for-byte to the release, so its source SHA remains unverified.
+
+The installed app's NSMicrophoneUsageDescription matches mac.extendInfo in electron-builder.json5 at both the tag and inspected head 357ccfaabc57d652aae5098ac70c0f22fa0861c6. Nested Electron helper plists lack the key. The standalone openscreen-screencapturekit-helper has the audio-input entitlement and no Mach-O __info_plist section. The authorized SSH account could not read system diagnostic reports. Obtain the crashing executable path and TCC attribution before modifying packaging. If the native helper is responsible, embed an Info.plist with NSMicrophoneUsageDescription in that executable at link time before signing, and verify it in the packaged binary and with a microphone-on recording in the authorized QA session. If TCC points to a different helper, fix that helper's bundle metadata.
+
+GitHub searches for NSMicrophoneUsageDescription, microphone plist, microphone crash on macOS and TCC found no confirmed match. Closed #709 addresses silent microphone tracks and documents that the main app already had the key. Closed #1021 reports a recording crash on Apple Silicon without diagnostic details. A new packaging bug issue is warranted once the crash report identifies the executable and confirms this is separate; no issue or PR was opened.

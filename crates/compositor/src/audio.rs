@@ -180,6 +180,19 @@ fn true_peak_envelope(pcm: &[Vec<f32>]) -> Vec<f32> {
     envelope
 }
 
+/// Bound the interpolated points by the largest absolute sample times the kernel's L1 norm.
+/// If even that bound clears the ceiling, the limiter can skip building the full envelope.
+fn true_peak_is_bounded_below_ceiling(pcm: &[Vec<f32>]) -> bool {
+    let kernel_bound = true_peak_kernels()
+        .iter()
+        .map(|kernel| kernel.iter().map(|tap| f64::from(tap.abs())).sum::<f64>())
+        .fold(1.0, f64::max);
+    // Include the rounding of the f32 products and their sum in the bound.
+    let rounding_margin = 1.0 + f64::from(f32::EPSILON) * (4 * TRUE_PEAK_HALF_TAPS) as f64;
+    let sample_bound = f64::from(LIMITER_CEILING) / (kernel_bound * rounding_margin);
+    pcm.iter().flatten().all(|sample| f64::from(sample.abs()) <= sample_bound)
+}
+
 /// Gain that brings a true peak of `peak` under the ceiling, 1 when it already is.
 fn gain_to_ceiling(peak: f32) -> f32 {
     if peak > LIMITER_CEILING {
@@ -304,6 +317,9 @@ fn loudness_makeup(pcm: &[Vec<f32>], envelope: &[f32]) -> f32 {
 /// preview does not run, so it should move the level the preview plays at as little as it
 /// can. How far that goes is `LIMITER_MAX_MAKEUP_DB`'s story.
 fn limit_peaks(pcm: &mut PlanarPcm) {
+    if true_peak_is_bounded_below_ceiling(pcm) {
+        return;
+    }
     let envelope = true_peak_envelope(pcm);
     if envelope.iter().all(|&peak| peak <= LIMITER_CEILING) {
         return;
@@ -3095,6 +3111,16 @@ mod tests {
                 &reference[margin - 2..margin + 2],
             );
         }
+    }
+
+    #[test]
+    fn the_sample_bound_never_skips_an_intersample_peak() {
+        let quiet = vec![vec![0.1; 64], vec![-0.1; 64]];
+        assert!(true_peak_is_bounded_below_ceiling(&quiet));
+
+        let near_ceiling = vec![vec![LIMITER_CEILING * 0.99; 64]];
+        assert!(!true_peak_is_bounded_below_ceiling(&near_ceiling));
+        assert!(true_peak_envelope(&near_ceiling).iter().any(|&peak| peak > LIMITER_CEILING));
     }
 
     #[test]

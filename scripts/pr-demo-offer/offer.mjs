@@ -2,9 +2,27 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const pullRequestUrl = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/;
-const ghPrCreate =
-	/^\s*(?:&\s*)?(?:gh(?:\.exe)?|["'][^"'\r\n]*[\\/]gh(?:\.exe)?["'])\s+pr\s+create(?:\s|$)/i;
+const workingDirectoryPrefix = /^\s*cd[ \t]+(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s"'&|;]+)[ \t]*&&/i;
+const prCreatePrefix =
+	/^\s*(?:&[ \t]*)?(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'&|;<>]+))[ \t]+pr[ \t]+create(?=\s|$)/i;
+const ghExecutable = /(?:^|[\\/])gh(?:\.exe)?$/i;
+const shellTokens =
+	/"(?:[\\`][\s\S]|[^"\\`])*"|'(?:''|[^'])*'|&&|\|\||[|;&\r\n]|[ \t]+--dry-run(?=\s|=|$)/g;
 const githubCreateTool = /^mcp__.+(?:create_pull_request|createPullRequest)$/;
+
+function isPrCreateCommand(command) {
+	if (typeof command !== "string") return false;
+	const candidate = command.replace(workingDirectoryPrefix, "");
+	const match = prCreatePrefix.exec(candidate);
+	if (!match || !ghExecutable.test(match[1] ?? match[2] ?? match[3])) return false;
+
+	// An independent command or fallback can report an existing PR after creation failed.
+	for (const [token] of candidate.slice(match[0].length).matchAll(shellTokens)) {
+		if (token === "&&" || token.startsWith('"') || token.startsWith("'")) continue;
+		return false;
+	}
+	return true;
+}
 
 function shellPullRequest(response) {
 	const output = typeof response === "string" ? response : (response?.stdout ?? response?.output);
@@ -50,7 +68,7 @@ export function offerFor(event) {
 	if (event?.hook_event_name !== "PostToolUse") return undefined;
 	const { tool_name: tool, tool_input: input, tool_response: response } = event;
 	let url;
-	if ((tool === "Bash" || tool === "PowerShell") && ghPrCreate.test(input?.command ?? "")) {
+	if ((tool === "Bash" || tool === "PowerShell") && isPrCreateCommand(input?.command)) {
 		url = shellPullRequest(response);
 	} else if (githubCreateTool.test(tool ?? "")) {
 		url = mcpPullRequest(response);

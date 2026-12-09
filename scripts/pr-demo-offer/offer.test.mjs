@@ -78,3 +78,26 @@ test("a successful MCP PR result offers a demo in both response formats", () => 
 test("ignores an event sent before tool completion", () => {
 	assert.equal(offerFor({ ...shellEvent, hook_event_name: "PreToolUse" }), undefined);
 });
+
+test("recognizes a directory prefix, absolute executable paths and success chains", () => {
+	for (const command of [
+		'cd "/work/project folder" && /usr/bin/gh pr create --draft',
+		"cd C:/work/project && C:/Tools/GitHub/gh.exe pr create --draft",
+		"gh pr create --draft && echo done",
+		'gh pr create --title "Tabs || spaces" --body "Review notes; append examples"',
+	]) {
+		assert.match(offerFor({ ...shellEvent, tool_input: { command } }).systemMessage, /#42/);
+	}
+});
+
+test("rejects dry runs and independent commands that can provide a different PR URL", () => {
+	for (const command of [
+		"gh pr create --draft || gh pr view --json url --jq .url",
+		"cd /work/project && gh pr create --draft || gh pr view --json url --jq .url",
+		"gh pr create --draft; gh pr view --json url --jq .url",
+		"gh pr create --dry-run",
+		'cd /work/project && echo "gh pr create --draft"',
+	]) {
+		assert.equal(offerFor({ ...shellEvent, tool_input: { command } }), undefined);
+	}
+});

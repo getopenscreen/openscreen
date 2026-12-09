@@ -77,8 +77,10 @@ silent wait.
 An item the agents own comes back after one day at most (`revisitAt`). With no work in progress,
 delegate it to a worker or hand it to a named third party. When CI or an end-to-end machine is
 unavailable, record the blocker, keep the fix with the agents and set a retry date. Use another
-ready machine with the applicable platform and capabilities when available. Ask for the specific
-human action only when needed to unblock an operation, such as a required desktop lease.
+ready machine with the applicable platform and capabilities when available. For unattended QA,
+use only test sessions that are ready and authorized. If a personal desktop would need consent,
+leave that session unavailable for unattended QA and record the blocker in the journal. Keep the
+desktop lease's consent check when the owner specifically requests a test on that desktop.
 
 ## Priority
 

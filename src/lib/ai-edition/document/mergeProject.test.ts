@@ -339,4 +339,39 @@ describe("editable project import", () => {
 		});
 		expect(located.assets[0].originalPath).toBe(sibling);
 	});
+
+	it("probes a legacy recording before offsetting its clip and edits", async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-import-"));
+		tempDirs.push(dir);
+		const video = path.join(dir, "legacy.mp4");
+		await fs.writeFile(video, "synthetic legacy recording");
+		const legacyFile = path.join(dir, "legacy.openscreen");
+		await fs.writeFile(
+			legacyFile,
+			JSON.stringify({
+				version: 2,
+				media: { screenVideoPath: video },
+				editor: {
+					zoomRegions: [
+						{
+							id: "legacy_zoom",
+							startMs: 1000,
+							endMs: 2000,
+							depth: 2,
+							focus: { cx: 0.5, cy: 0.5 },
+						},
+					],
+				},
+			}),
+		);
+		const source = await readEditableProjectForImport(legacyFile, dir, () => true, {
+			probeVideoDuration: async () => 4,
+		});
+		expect(source.timeline.clips[0].timelineEndSec).toBe(4);
+		expect(source.assets[0].durationSec).toBe(4);
+		const merged = mergeProject(editedProject("destination", path.join(dir, "first.mp4")), source);
+		expect(merged.timeline.clips.at(-1)?.timelineStartSec).toBe(9);
+		expect(merged.timeline.clips.at(-1)?.timelineEndSec).toBe(13);
+		expect(merged.zoomRanges.at(-1)?.startMs).toBe(10000);
+	});
 });

@@ -5089,6 +5089,14 @@ export function registerIpcHandlers(
 						if (realPath) pickedMedia.add(realPath);
 						return selected;
 					},
+					probeVideoDuration: async (mediaPath) => {
+						const opened = await openVideoInHiddenWindow(mediaPath);
+						try {
+							return opened.durationSec;
+						} finally {
+							opened.close();
+						}
+					},
 				},
 			);
 			// Approval happens only after every required source file has passed validation.

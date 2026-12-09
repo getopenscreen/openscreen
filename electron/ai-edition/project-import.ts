@@ -3,7 +3,12 @@ import path from "node:path";
 import type { EditorProjectData } from "../../src/components/video-editor/projectPersistence";
 import { migrateProjectDataToAxcutDocument } from "../../src/lib/ai-edition/document/migrate";
 import {
+	applyProbedDuration,
+	clipAwaitsProbedDuration,
+} from "../../src/lib/ai-edition/document/timeline";
+import {
 	type AxcutDocument,
+	documentSchema,
 	isAxcutDocumentFile,
 	parseDocumentFile,
 } from "../../src/lib/ai-edition/schema";
@@ -35,6 +40,7 @@ const imageExtensions = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
 interface ImportMediaOptions {
 	locateMedia?: (declaredPath: string, kind: "video" | "audio" | "image") => Promise<string | null>;
+	probeVideoDuration?: (filePath: string) => Promise<number | null>;
 }
 
 /** Read a source project without touching its file or the editor's current-project context. */
@@ -118,5 +124,21 @@ export async function readEditableProjectForImport(
 				: {}),
 		});
 	}
-	return { ...document, assets, shaderEffects };
+	let resolved = documentSchema.parse({ ...document, assets, shaderEffects });
+	for (const asset of assets) {
+		if (
+			asset.kind === "audio" ||
+			!resolved.timeline.clips.some((clip) => clipAwaitsProbedDuration(clip, asset.id))
+		)
+			continue;
+		const duration =
+			asset.durationSec && asset.durationSec > 0
+				? asset.durationSec
+				: await options.probeVideoDuration?.(asset.originalPath);
+		if (!duration || !Number.isFinite(duration) || duration <= 0) {
+			throw new Error(`Could not determine video duration: ${path.basename(asset.originalPath)}`);
+		}
+		resolved = documentSchema.parse(applyProbedDuration(resolved, asset.id, duration));
+	}
+	return resolved;
 }

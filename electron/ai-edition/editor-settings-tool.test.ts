@@ -271,6 +271,16 @@ describe("getCurrentDocument's settings", () => {
 		expect(inactive["cursor.model3d"]).toMatch(/hidden/);
 	});
 
+	it.each([
+		"touch",
+		"default",
+	])("reports blur and bounce inactive for a hidden %s cursor", (theme) => {
+		const hidden = set(fixture(), { cursor: { show: false, theme } }).document as AxcutDocument;
+		const inactive = read(hidden, "ready").settingsContext.inactive;
+		expect(inactive["cursor.motionBlur"]).toMatch(/hidden/);
+		expect(inactive["cursor.clickBounce"]).toMatch(/hidden/);
+	});
+
 	it("reports the arrow, 3D, motion blur and bounce options inactive under the touch theme", () => {
 		const touch = set(fixture({ camera: true }), { cursor: { theme: "touch" } })
 			.document as AxcutDocument;

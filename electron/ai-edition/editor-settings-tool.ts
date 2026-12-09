@@ -316,6 +316,8 @@ export function inactiveSettings(
 			"clickImpact",
 			"clickSound",
 			"touchTrail",
+			"motionBlur",
+			"clickBounce",
 		]) {
 			out[`cursor.${key}`] = why;
 		}

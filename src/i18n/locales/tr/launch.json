@@ -7,20 +7,20 @@
 		"larger": "Önizlemeyi büyüt"
 	},
 	"tooltips": {
-		"hideHUD": "Kontrol panelini gizle",
-		"hideHUDTip": "Araç çubuğunu gizle. Bildirim alanındaki simgeden yeniden gösterebilirsiniz.",
-		"closeApp": "Uygulamayı kapat",
-		"restartRecording": "Bu kaydı sil ve yenisini başlat",
-		"cancelRecording": "Durdur ve bu kaydı sil",
+		"hideHUD": "Kayıt çubuğunu gizle",
+		"hideHUDTip": "Kayıt çubuğunu gizle. Menü çubuğundaki ya da bildirim alanındaki simgeden yeniden açabilirsiniz.",
+		"closeApp": "OpenScreen'den çık",
+		"restartRecording": "Bu kaydı sil ve yeniden başla",
+		"cancelRecording": "Bu kaydı durdur ve sil",
 		"pauseRecording": "Kaydı duraklat",
 		"resumeRecording": "Kayda devam et",
-		"useVerticalTray": "Dikey araç çubuğunu kullan",
-		"useHorizontalTray": "Yatay araç çubuğunu kullan",
+		"useVerticalTray": "Dikey çubuğa geç",
+		"useHorizontalTray": "Yatay çubuğa geç",
 		"changeSource": "Başka bir ekran veya pencere seç",
-		"systemAudio": "Sistem sesi: bilgisayarın çaldığı sesi kaydeder",
+		"systemAudio": "Sistem sesi: bilgisayarınızda çalan sesi kaydeder",
 		"microphone": "Mikrofon: sesinizi kaydeder",
-		"camera": "Kamera: sizi düzenleyicide taşıyabileceğiniz ayrı bir katman olarak kaydeder",
-		"openStudio": "Stüdyoyu aç: kayıtlarınızın düzenleyicisi",
+		"camera": "Kamera: görüntünüzü, düzenleyicide taşıyabileceğiniz ayrı bir katmana kaydeder",
+		"openStudio": "Stüdyo'yu aç: kayıtlarınızı düzenlediğiniz yer",
 		"openNotes": "Notları aç: kayıt sırasında okuyacağınız metin",
 		"openNotesPlaceholder": "Notlarınızı buraya yazın...",
 		"notesToolbar": {
@@ -36,11 +36,11 @@
 			"speed": "Kaydırma hızı",
 			"decreaseSpeed": "Kaydırma hızını azalt",
 			"increaseSpeed": "Kaydırma hızını artır",
-			"fontSize": "Yazı tipi boyutu",
-			"decreaseFontSize": "Yazı tipi boyutunu küçült",
-			"increaseFontSize": "Yazı tipi boyutunu büyüt",
-			"mirror": "Yatay aynala",
-			"mirrorTip": "Metni aynalar, böylece aynada okunabilir"
+			"fontSize": "Yazı boyutu",
+			"decreaseFontSize": "Yazıyı küçült",
+			"increaseFontSize": "Yazıyı büyüt",
+			"mirror": "Yatay çevir",
+			"mirrorTip": "Metni aynada düz okunacak şekilde yatay çevir"
 		}
 	},
 	"audio": {
@@ -61,8 +61,8 @@
 	},
 	"cursor": {
 		"name": "Düzenlenebilir imleç",
-		"editableTip": "Düzenlenebilir imleç: ayrı kaydedilir; düzenleyicide stilini değiştirebilir, otomatik yakınlaştırma kullanabilirsiniz",
-		"systemTip": "Sistem imleci: gerçek imleciniz, videoya kaydedilir. Stil değişikliği ve otomatik yakınlaştırma yok."
+		"editableTip": "Düzenlenebilir imleç: ayrı kaydedilir; düzenleyicide görünümünü değiştirebilir ve otomatik yakınlaştırma kullanabilirsiniz",
+		"systemTip": "Sistem imleci: gerçek imleciniz videoya işlenir. Görünümü değiştirilemez, otomatik yakınlaştırma yapılamaz."
 	},
 	"sourceSelector": {
 		"loading": "Kaynaklar yükleniyor...",
@@ -74,10 +74,10 @@
 		"defaultSourceName": "Ekran"
 	},
 	"recording": {
-		"selectSource": "Lütfen kayıt için bir kaynak seçin",
-		"systemPicker": "Sisteminiz neyi paylaşacağınızı soracak",
+		"selectSource": "Kaydedilecek bir ekran veya pencere seçin",
+		"systemPicker": "Neyi paylaşacağınızı sistem soracak",
 		"start": "Kaydı başlat",
-		"stop": "Kaydı durdur ve kaydet",
+		"stop": "Kaydı durdur ve dosyaya kaydet",
 		"saving": "Kaydediliyor..."
 	},
 	"language": "Dil",

@@ -20,6 +20,8 @@ for (const mode of [
 	"reject",
 	"unanswered",
 	"navigation-click",
+	"history-start",
+	"history-click",
 	"initial-open",
 	"replacement-open",
 	"detach",
@@ -33,6 +35,7 @@ for (const mode of [
 		const server = createServer((request, response) => {
 			const second = request.url === "/b";
 			const delayedDestinationPaint = second && mode === "stop";
+			const updatesUrl = second ? mode === "history-click" : mode === "history-start";
 			setTimeout(
 				() => {
 					response.setHeader("Content-Type", "text/html");
@@ -41,6 +44,7 @@ for (const mode of [
 						<script>
 							onmousedown = () => document.body.style.background = "#00ff00";
 							${delayedDestinationPaint ? 'setTimeout(() => { document.body.style.background = "blue"; }, 350)' : ""}
+							${updatesUrl ? 'let step = 0; setInterval(() => history.replaceState(null, "", "?step=" + ++step), 10);' : ""}
 						</script>`,
 					);
 				},
@@ -67,7 +71,7 @@ const injection = new Promise((resolve) => { signalInjection = resolve; });
 let signalDestinationScreenshot;
 const destinationScreenshot = new Promise((resolve) => { signalDestinationScreenshot = resolve; });
 export function prepare(page) {
-	if (mode === "ordinary" || mode === "navigation") return;
+	if (mode === "ordinary" || mode === "navigation" || mode.startsWith("history-")) return;
 	const context = page.context();
 	const open = context.newCDPSession.bind(context);
 	context.newCDPSession = async (...args) => {
@@ -111,12 +115,12 @@ export function prepare(page) {
 	};
 }
 export async function run(s) {
-	if (mode === "ordinary") return;
+	if (mode === "ordinary" || mode === "history-start") return;
 	navigate = mode !== "stop";
 	if (mode === "navigation-click") await injection;
 	await s.page.goto(new URL("/b", url).href, { waitUntil: "domcontentloaded" });
 	if (mode === "unanswered") await s.wait(700);
-	if (mode === "navigation-click") await s.click();
+	if (mode === "navigation-click" || mode === "history-click") await s.click();
 	if (mode === "stop") {
 		// DOMContentLoaded can precede the first screenshot of the destination.
 		// Stall only after a blue frame, then let the storyboard stop with a request pending.
@@ -152,7 +156,8 @@ export async function run(s) {
 			assert.match(stderr, /Screenshot session cleanup:.*Injected detach failure/);
 		if (mode === "detach-timeout") assert.match(stderr, /Screenshot session cleanup:.*timed out/);
 		const { clicksAtSec, seconds } = JSON.parse(stdout);
-		assert.equal(clicksAtSec.length, mode === "navigation-click" ? 1 : 0);
+		const clicks = mode === "navigation-click" || mode === "history-click";
+		assert.equal(clicksAtSec.length, clicks ? 1 : 0);
 		assert.ok(seconds >= 0.8 || mode === "stop");
 		const pointer = JSON.parse(await readFile(`${video}.pointer.json`, "utf8"));
 		assert.ok(pointer.events.length > 0);
@@ -170,7 +175,7 @@ export async function run(s) {
 		assert.ok(frames.length >= 6);
 		assert.ok(frames[0] > 200 && frames[2] < 30, "first frame is red");
 		const lastFrame = frames.subarray(-3);
-		if (mode === "navigation-click") {
+		if (clicks) {
 			let blue = -1;
 			let green = -1;
 			for (let i = 0; i < frames.length; i += 3) {
@@ -182,7 +187,7 @@ export async function run(s) {
 			assert.ok(Math.abs((green * 1000) / 30 - click.at) < 200, "click matches its response");
 			return;
 		}
-		if (mode === "ordinary") {
+		if (mode === "ordinary" || mode === "history-start") {
 			assert.ok(lastFrame[0] > 200 && lastFrame[2] < 30, "last frame is red");
 		} else {
 			assert.ok(

@@ -680,12 +680,14 @@ export function applyProbedDuration(
  * `knownSec` came off the OLD video, so applying it to the new project is simply a wrong
  * number. `saveDocument`'s epoch check cannot catch that — the write is issued after the
  * switch rather than across it.
+ * `measured` distinguishes finite metadata from the temporary 60-second fallback.
  */
 export function documentAfterProbedDuration(
 	doc: AxcutDocument | null,
 	assetId: string,
 	knownSec: number,
 	originatingProjectId: string | undefined,
+	measured = true,
 ): AxcutDocument | null {
 	if (!doc || doc.assets.length === 0) return null;
 	if (doc.project.id !== originatingProjectId) return null;
@@ -702,25 +704,23 @@ export function documentAfterProbedDuration(
 		// another's id. Not a lost seed: the primary's own event does its own seeding.
 		if (!primaryAssetId || primaryAssetId !== assetId) return null;
 		const seedDurationSec =
-			primaryAsset.durationSec && primaryAsset.durationSec > 0
+			!measured && primaryAsset.durationSec && primaryAsset.durationSec > 0
 				? primaryAsset.durationSec
 				: knownSec;
 		const docWithDuration: AxcutDocument = {
 			...doc,
 			project: { ...doc.project, primaryAssetId },
-			// Only a length that was never measured, which is `applyProbedDuration`'s rule
-			// above widened to cover a stored 0 — the seed exists to give `replaceTimeline` a
-			// duration to clamp against, and a 0 defeats that exactly as a missing one does.
+			// Give `replaceTimeline` a nonzero duration to clamp against. A finite
+			// measurement replaces a prior fallback; an unmeasured fallback does not
+			// overwrite a duration the asset already carries.
 			//
 			// An empty timeline is NOT proof the asset is unmeasured: the user can delete
 			// their only clip. And `knownSec` is the 60 s fallback whenever a MediaRecorder
 			// WebM reports a non-finite duration, so writing it unconditionally traded a real
-			// 26.517 for 60 under `history: false`, with no undo to get it back. Left alone,
-			// the recorded length is what the clip below is clamped against, which is the
-			// right number either way.
+			// 26.517 for 60 under `history: false`, with no undo to get it back.
 			assets: doc.assets.map((a) =>
-				a.id === primaryAssetId && !(a.durationSec && a.durationSec > 0)
-					? { ...a, durationSec: knownSec }
+				a.id === primaryAssetId && (measured || !(a.durationSec && a.durationSec > 0))
+					? { ...a, durationSec: seedDurationSec }
 					: a,
 			),
 		};

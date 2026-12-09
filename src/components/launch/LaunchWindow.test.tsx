@@ -2572,8 +2572,8 @@ describe("LaunchWindow toasts", () => {
 	});
 
 	afterEach(async () => {
-		const text = screen.queryByText(DISK_SPACE);
 		try {
+			const text = screen.queryByText(DISK_SPACE);
 			if (text) {
 				act(() => {
 					toast.dismiss();

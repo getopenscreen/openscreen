@@ -29,11 +29,17 @@ exact head commit, machine, steps, result and skipped checks. Test platform pari
 macOS and Linux for shared behavior. An unavailable machine or inconclusive result holds the
 merge while the agents retry or resolve the blocker.
 
-When a Linux desktop check can run on isolated X11, start a worker with
-`rusuban worker start <name> <item> <mission.md> --desktop-qa vivobook`. Rusuban reserves the
-dedicated session and gives that worker its computer-use tools. Record the X11 software scope.
-Keep Wayland, hardware capture and GPU checks pending until a compatible authorized session
-is available.
+For each compatible and enrolled desktop, start a worker with
+`rusuban worker start <name> <item> <mission.md> --desktop-qa <machine>`. Use `vivobook` for
+isolated Linux X11, `mac` for the native macOS QA console, and `windows-qa` for the Windows guest.
+Rusuban holds the machine lease and supplies its scoped computer-use tools. If a driver or
+session is unavailable, keep the affected test pending and retry when the session is healthy.
+
+For OpenScreen capture tests on macOS, use `OPENSCREEN_MAC_SOURCE_PICKER=legacy` with the
+approved app build when the scenario can use OpenScreen's source selector. Record the route
+used. Scenarios that specifically exercise the Apple picker need their own evidence. Report
+the Vivo software X11 and Windows virtual display scope. Keep Wayland, physical capture and
+hardware GPU checks pending until a compatible authorized session is available.
 
 The locks file adds what the server checks alone:
 

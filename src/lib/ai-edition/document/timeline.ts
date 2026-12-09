@@ -697,10 +697,14 @@ export function documentAfterProbedDuration(
 			doc.assets.find((asset) => asset.id === doc.project.primaryAssetId) ?? doc.assets[0];
 		const primaryAssetId = primaryAsset.id;
 		// Only the asset that actually fired. `replaceTimeline` pins every clip it
-		// builds to the primary asset, and the seed sizes that clip from `knownSec` —
+		// builds to the primary asset, and the seed sizes that clip from this asset's duration —
 		// so seeding on an event from any OTHER asset writes one video's length under
 		// another's id. Not a lost seed: the primary's own event does its own seeding.
 		if (!primaryAssetId || primaryAssetId !== assetId) return null;
+		const seedDurationSec =
+			primaryAsset.durationSec && primaryAsset.durationSec > 0
+				? primaryAsset.durationSec
+				: knownSec;
 		const docWithDuration: AxcutDocument = {
 			...doc,
 			project: { ...doc.project, primaryAssetId },
@@ -722,7 +726,7 @@ export function documentAfterProbedDuration(
 		};
 		return replaceTimeline(
 			docWithDuration,
-			[{ startSec: 0, endSec: knownSec }],
+			[{ startSec: 0, endSec: seedDurationSec }],
 			"Auto-created full-duration clip",
 		);
 	}

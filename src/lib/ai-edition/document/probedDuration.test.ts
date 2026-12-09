@@ -141,6 +141,18 @@ describe("documentAfterProbedDuration", () => {
 		expect(next?.timeline.clips[0].timelineEndSec).toBeCloseTo(26.517, 3);
 	});
 
+	it("seeds the full measured length when the fallback is shorter", () => {
+		const doc = emptyTimeline("asset_1", ["asset_1"]);
+		const measured: AxcutDocument = {
+			...doc,
+			assets: doc.assets.map((asset) => ({ ...asset, durationSec: 120 })),
+		};
+		const seeded = documentAfterProbedDuration(measured, "asset_1", 60, PROJECT);
+		expect(seeded?.timeline.clips[0].sourceEndSec).toBe(120);
+		expect(seeded?.timeline.clips[0].timelineEndSec).toBe(120);
+		expect(documentAfterProbedDuration(seeded ?? null, "asset_1", 120, PROJECT)).toBeNull();
+	});
+
 	it("writes nothing without a document or without assets", () => {
 		expect(documentAfterProbedDuration(null, "asset_1", 30, PROJECT)).toBeNull();
 		expect(

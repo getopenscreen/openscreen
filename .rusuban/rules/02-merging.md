@@ -14,12 +14,20 @@ only when it is one of these:
 It never merges alone when it is:
 
 - a feature;
-- a change of UI or UX;
+- a new UI or UX behavior or an intentional redesign;
 - an architecture choice;
 - an impact on pixels, rendering or performance that a proof has not ruled out.
 
-**A bug** is behavior that contradicts what is expected or documented: a crash, a desync, a wrong
-export. A new setting, an interface text, a default value or a new visible behavior is a feature.
+**A bug** is behavior that contradicts what is established or documented: a crash, a desync, a wrong
+export, or a broken control. Treat a new setting, a new default or a deliberate change in what
+the app offers as a feature, even when the change is entirely in the backend.
+
+## Bug fixes need end-to-end evidence
+
+Use computer-use against the real Electron app on each platform affected by the bug. Record the
+exact head commit, machine, steps, result and skipped checks. Test platform parity on Windows,
+macOS and Linux for shared behavior. An unavailable machine or inconclusive result holds the
+merge while the agents retry or resolve the blocker.
 
 The locks file adds what the server checks alone:
 

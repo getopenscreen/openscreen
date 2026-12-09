@@ -102,6 +102,8 @@ if (sb.prepare) await sb.prepare(page);
 // A screenshot loop keeps the device pixels at `scale`; a screencast would give CSS pixels.
 const screenshotTimeoutMs = 450;
 const detachTimeoutMs = 100;
+// Let screenshot retries finish, while still bounding a wait across continuous navigations.
+const visibleFrameTimeoutMs = 7000;
 const maxConsecutiveFailures = 3;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stop = new AbortController();
@@ -125,31 +127,64 @@ async function withDeadline(operation, request, timeoutMs = screenshotTimeoutMs)
 	}
 }
 
-async function openSession() {
+const frames = [];
+let activeSession;
+let documentLoaderId;
+let navigation = 0;
+let destinationFrameAt;
+let nextFrame;
+
+function trackDocument(loaderId) {
+	if (documentLoaderId !== undefined && documentLoaderId !== loaderId) {
+		navigation += 1;
+		destinationFrameAt = undefined;
+	}
+	documentLoaderId = loaderId;
+}
+
+async function retireSession(session) {
+	if (activeSession === session) activeSession = undefined;
+	try {
+		await withDeadline("Detaching screenshot session", session.detach(), detachTimeoutMs);
+	} catch (error) {
+		if (!stop.signal.aborted) console.error(`Screenshot session cleanup: ${error.message}`);
+	}
+}
+
+async function openSession(timeoutMs) {
 	let abandoned = false;
+	let openedSession;
 	const request = ctx.newCDPSession(page).then(async (session) => {
 		// If creation completes after its deadline, release the unused session.
-		if (abandoned) await session.detach();
+		if (abandoned) {
+			await retireSession(session);
+			return session;
+		}
+		openedSession = session;
+		activeSession = session;
+		let observedNavigation = false;
+		// Playwright also emits framenavigated for history and fragment updates.
+		// CDP frameNavigated tracks document loads separately from those URL changes.
+		session.on("Page.frameNavigated", ({ frame }) => {
+			if (activeSession !== session || frame.parentId) return;
+			observedNavigation = true;
+			trackDocument(frame.loaderId);
+		});
+		await session.send("Page.enable");
+		const { frameTree } = await session.send("Page.getFrameTree");
+		// Reconcile any navigation that happened while the prior session was unavailable.
+		if (activeSession === session && !observedNavigation) trackDocument(frameTree.frame.loaderId);
 		return session;
 	});
 	try {
-		return await withDeadline("Opening screenshot session", request);
+		return await withDeadline("Opening screenshot session", request, timeoutMs);
 	} catch (error) {
 		abandoned = true;
+		if (openedSession) await retireSession(openedSession);
 		throw error;
 	}
 }
 
-const frames = [];
-let navigation = 0;
-let destinationFrameAt;
-let nextFrame;
-page.on("framenavigated", (frame) => {
-	if (frame === page.mainFrame()) {
-		navigation += 1;
-		destinationFrameAt = undefined;
-	}
-});
 let captureError;
 const capture = (async () => {
 	let cdp;
@@ -159,7 +194,9 @@ const capture = (async () => {
 		let data;
 		let screenshotNavigation;
 		try {
-			cdp ??= await openSession();
+			// Give a slow renderer more time after a failed attempt.
+			const timeoutMs = screenshotTimeoutMs * 2 ** failures;
+			cdp ??= await openSession(timeoutMs);
 			if (stop.signal.aborted) break;
 			screenshotNavigation = navigation;
 			t = Date.now();
@@ -171,8 +208,7 @@ const capture = (async () => {
 					optimizeForSpeed: true,
 					clip: { x: 0, y: 0, width: vp.width, height: vp.height, scale },
 				}),
-				// Give a slow renderer more time after a failed attempt.
-				screenshotTimeoutMs * 2 ** failures,
+				timeoutMs,
 			));
 		} catch (error) {
 			if (stop.signal.aborted) break;
@@ -181,12 +217,7 @@ const capture = (async () => {
 			console.error(`Retrying screenshot after: ${error.message}`);
 			// Retire the failed session even if Chrome does not acknowledge the detach.
 			if (cdp) {
-				try {
-					await withDeadline("Detaching screenshot session", cdp.detach(), detachTimeoutMs);
-				} catch (detachError) {
-					if (!stop.signal.aborted)
-						console.error(`Screenshot session cleanup: ${detachError.message}`);
-				}
+				await retireSession(cdp);
 				cdp = undefined;
 			}
 			continue;
@@ -221,7 +252,7 @@ async function waitForVisibleFrame() {
 		});
 		nextFrame = { promise, signal };
 	}
-	await nextFrame.promise;
+	await withDeadline("Waiting for a visible frame", nextFrame.promise, visibleFrameTimeoutMs);
 	if (captureError) throw captureError;
 	stop.signal.throwIfAborted();
 }

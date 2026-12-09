@@ -29,6 +29,12 @@ exact head commit, machine, steps, result and skipped checks. Test platform pari
 macOS and Linux for shared behavior. An unavailable machine or inconclusive result holds the
 merge while the agents retry or resolve the blocker.
 
+When a Linux desktop check can run on isolated X11, start a worker with
+`rusuban worker start <name> <item> <mission.md> --desktop-qa vivobook`. Rusuban reserves the
+dedicated session and gives that worker its computer-use tools. Record the X11 software scope.
+Keep Wayland, hardware capture and GPU checks pending until a compatible authorized session
+is available.
+
 The locks file adds what the server checks alone:
 
 - the supply-chain paths (CI, scripts, dependencies, packaging) never merge alone;

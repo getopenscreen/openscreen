@@ -16,7 +16,8 @@ The agents act alone on everything that is not a product or architecture decisio
 - A feature, issue or PR.
 - A new UI or UX behavior or an intentional redesign: visible English text, style, layout, a default value, a setting.
 - An architecture choice: a new module, a new dependency, a new IPC or API surface, a data format.
-- A demonstrated rendering or performance trade-off that needs a product decision.
+- A rendering change whose expected output needs a new product decision, or a demonstrated
+  performance trade-off. The agents can verify a correction against established behavior.
 - A refusal: declining a PR, closing a feature request, or answering a product question.
 
 ## Issues
@@ -81,6 +82,8 @@ ready machine with the applicable platform and capabilities when available. For 
 use only test sessions that are ready and authorized. If a personal desktop would need consent,
 leave that session unavailable for unattended QA and record the blocker in the journal. Keep the
 desktop lease's consent check when the owner specifically requests a test on that desktop.
+When no retry can supply the needed session, record the missing platform, the action required
+and the affected PRs in the project status. Keep the work pending with the agents.
 
 ## Priority
 

@@ -40,11 +40,17 @@ Preview and export share one source of truth for rendering: what you see is what
 
 A change to capture, preview, compositor, export or rendering needs a proof of no impact:
 
-- a pixel-identical export of the reference project;
+- a pixel-identical export of an unaffected reference project;
 - export time and preview frame rate within ±5 % of the base, measured in the real app, heavy case
   included;
 - a preview and an export of the same instant, compared at the preview's size: they show the same
   effects, with the same composition and the same timing. They need not match pixel for pixel.
+
+When correcting a rendering bug changes the expected pixels, the proof worker reproduces the
+bug on base and checks the affected output against the established behavior at the PR head.
+Use a reference project that does not exercise the defect for the pixel-identity check. The
+judge verifies the expected difference and the two comparisons before marking the PR autonomous.
+When the correct appearance or timing calls for a new product decision, ask the owner.
 
 A bug fix or maintenance change under an evidence path that cannot reach the picture or its timing
 (stop, salvage, error handling, logging, warnings, process lifetime) needs no proof: the judge says why

@@ -5,6 +5,7 @@ import { toastText } from "@/i18n/toastText";
 import { nativeBridgeClient } from "@/native/client";
 import { placeAudioTrackInDocument } from "../document/audioTracks";
 import { createId } from "../document/ids";
+import { mergeProject } from "../document/mergeProject";
 import { type Interval, replaceTimeline as replaceTimelineOp } from "../document/timeline";
 import { type AxcutAsset, type AxcutDocument, createAudioTrack, documentSchema } from "../schema";
 import { probeAudioDuration, probeVideoDimensions, probeVideoDuration } from "../timeline/duration";
@@ -162,6 +163,8 @@ export interface ProjectState {
 
 	loadProject: (projectId: string) => Promise<void>;
 	createProject: (title: string) => Promise<AxcutDocument>;
+	/** Save an editable merge as a new project, preserving both source files and one undo step. */
+	importProject: (source: AxcutDocument) => Promise<AxcutDocument>;
 	refresh: () => Promise<void>;
 	addAsset: (path: string, label?: string) => Promise<AxcutAsset | null>;
 	/**
@@ -338,6 +341,72 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				status: "error",
 				error: error instanceof Error ? error.message : String(error),
 			});
+			throw error;
+		}
+	},
+
+	async importProject(source) {
+		const original = get().document;
+		const originalId = get().projectId;
+		if (!original || !originalId) throw new Error("No project is open");
+		if ((await waitForDocumentSaves()) === "timeout") {
+			throw new Error("A project save is still running");
+		}
+		if (get().projectId !== originalId || get().document !== original) {
+			throw new Error("The open project changed during import");
+		}
+
+		// The destination document is a snapshot in a NEW project. Undo restores that
+		// snapshot in the new file; it must never write over the original project.
+		const merged = mergeProject(original, source);
+		const newId = createId("proj");
+		const now = new Date().toISOString();
+		const base: AxcutDocument = {
+			...original,
+			project: {
+				...original.project,
+				id: newId,
+				title: `${original.project.title} + ${source.project.title}`,
+				createdAt: now,
+				updatedAt: now,
+			},
+		};
+		const next: AxcutDocument = { ...merged, project: base.project };
+		try {
+			const result = await nativeBridgeClient.aiEdition.save(next);
+			// The native save may have written the file before returning an error from
+			// a derived-file step. Clean up the new id on every failed result.
+			if (!result.success || !result.document) {
+				throw new Error(result.error ?? "Failed to create merged project");
+			}
+			const parsed = parseDocument(result.document);
+			if (parsed.project.id !== newId) throw new Error("The merged project ID changed");
+			if (get().projectId !== originalId || get().document !== original) {
+				throw new Error("The open project changed during import");
+			}
+			clearHistory();
+			set({
+				projectId: newId,
+				document: parsed,
+				revision: get().revision + 1,
+				status: "ready",
+				error: null,
+				dirty: false,
+				lastSavedAt: new Date(),
+				selectedAudioTrackId: null,
+				playing: false,
+			});
+			recordHistory(base, parsed, { history: true });
+			return parsed;
+		} catch (error) {
+			try {
+				const cleanup = await nativeBridgeClient.aiEdition.delete(newId, "keep");
+				if (!cleanup.success) throw new Error(cleanup.error ?? "Cleanup failed");
+			} catch (cleanupError) {
+				throw new Error(
+					`Import failed (${String(error)}) and the new project could not be removed: ${String(cleanupError)}`,
+				);
+			}
 			throw error;
 		}
 	},

@@ -161,6 +161,7 @@ function createShimElectronAPI() {
 		onRequestCloseConfirm: () => () => undefined,
 		onRequestSaveBeforeClose: () => () => undefined,
 		loadProjectFileFromPath: () => Promise.resolve({ success: false, canceled: true }),
+		readProjectForImport: () => Promise.resolve({ success: false, canceled: true }),
 		getPathForFile: () => "",
 		// Browser mode has no main process to ask, and no installer that could update it. A
 		// version still has to come back or the HUD's About block never renders at all.

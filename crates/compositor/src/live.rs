@@ -987,6 +987,16 @@ impl SmoothedCursors {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, track)| track.clone())
     }
 
+    fn set_installed(&mut self, key: SmoothedCursorKey) {
+        let replaced_obsolete = self.installed.as_ref().is_some_and(|previous| {
+            previous != &key && !self.is_wanted(previous)
+        });
+        self.installed = Some(key);
+        if replaced_obsolete {
+            self.prune();
+        }
+    }
+
     /// Keeps what the scene needs and the track on screen, nothing else.
     fn prune(&mut self) {
         let entries = std::mem::take(&mut self.entries);
@@ -1055,7 +1065,7 @@ impl SmoothedCursors {
         let key = SmoothedCursorKey { track: track.to_string(), smoothing, breaks: breaks.to_vec() };
         self.awaited = None;
         if let Some(found) = self.find(&key) {
-            self.installed = Some(key);
+            self.set_installed(key);
             return found;
         }
         if self.is_wanted(&key) {
@@ -1073,8 +1083,9 @@ impl SmoothedCursors {
                     self.entries.iter().find(|(k, _)| same(k) && self.installed.as_ref() == Some(k))
                 });
             if let Some((k, found)) = stand_in {
+                let installed = k.clone();
                 let found = found.clone();
-                self.installed = Some(k.clone());
+                self.set_installed(installed);
                 self.awaited = Some(key);
                 return found;
             }
@@ -2825,6 +2836,25 @@ mod tests {
         for t in [0.0f32, 0.5, 1.0, 1.4] {
             assert_eq!(shown.at(t), after.at(t), "the stand-in at {t}");
         }
+        assert_eq!(cache.entries.len(), 1, "the old track is let go once replaced");
+    }
+
+    #[test]
+    fn an_edit_discards_the_old_track_when_its_replacement_is_already_built() {
+        let raw = moving_cursor();
+        let mut cache = SmoothedCursors::default();
+        let before = [0.0, 2.0];
+        let after = [0.0, 3.0];
+        let window = (0.0, 1.5);
+        cache.smoothed(&raw, "a", 0.5, &before, window);
+        cache.prebuild(&raw, "a", 0.5, &[after.to_vec()]);
+        // Force a cache hit on the replacement instead of waiting for an upgrade.
+        let built = wait_built(&mut cache, &after);
+        assert!(cache.find(&key(&before)).is_some());
+
+        let shown = cache.smoothed(&raw, "a", 0.5, &after, window);
+        assert!(shown.shares_samples_with(&built));
+        assert!(cache.upgrade().is_none());
         assert_eq!(cache.entries.len(), 1, "the old track is let go once replaced");
     }
 

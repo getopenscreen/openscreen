@@ -129,11 +129,11 @@ Home Manager 使用者可以搭配相同的 `programs.openscreen.enable = true;`
 
 ### Wayland 上的滑鼠點擊 {#mouse-clicks-on-wayland}
 
-Wayland 沒有提供輸入事件的 portal，因此 OpenScreen 改為直接從核心的 evdev 介面（`/dev/input/event*`）讀取左鍵按下的事件。這些裝置節點預設僅限 `root:input` 存取，所以只有在你的使用者擁有它們的讀取權限時，錄影才能分辨點擊與一般的游標移動。
+Wayland 沒有提供輸入事件的 portal，因此 OpenScreen 改為直接從核心的 evdev 介面（`/dev/input/event*`）讀取左鍵按下與放開的事件。這些裝置節點預設僅限 `root:input` 存取，所以只有在你的使用者擁有它們的讀取權限時，錄影才能分辨點擊與一般的游標移動。
 
 沒有這項權限也不會出問題：錄影的運作與先前完全相同，每個游標取樣都只會被記錄為移動。
 
-讀取範圍刻意限縮：點擊擷取只使用滑鼠左鍵按下的事件（`BTN_LEFT`），其他事件一律忽略，因此絕不會記錄鍵盤輸入。即使在已有權限的環境中，若要完全關閉這個讀取功能，請在啟動 OpenScreen 的環境中設定 `OPENSCREEN_DISABLE_CLICK_CAPTURE=1`。
+讀取範圍刻意限縮：點擊擷取只使用滑鼠左鍵按下與放開的事件（`BTN_LEFT`），其他事件一律忽略，因此絕不會記錄鍵盤輸入。即使在已有權限的環境中，若要完全關閉這個讀取功能，請在啟動 OpenScreen 的環境中設定 `OPENSCREEN_DISABLE_CLICK_CAPTURE=1`。
 
 #### 建議：udev 規則（最小權限） {#recommended-udev-rule-least-privilege}
 

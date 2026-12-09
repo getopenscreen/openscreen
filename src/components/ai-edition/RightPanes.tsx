@@ -121,6 +121,7 @@ import {
 	DEFAULT_CURSOR_SPRITES,
 	DEFAULT_CURSOR_THEME_ID,
 	resolveCursorSprites,
+	TOUCH_CURSOR_THEME_ID,
 	themePickerPreviewAssets,
 } from "@/lib/cursor/cursorThemes";
 import { gradientSeedColor, oneColorGradient } from "@/lib/gradientBuilder";
@@ -3710,7 +3711,10 @@ export function CursorPane() {
 		() =>
 			[null, ...CURSOR_THEMES].map((theme) => ({
 				id: theme?.id ?? DEFAULT_CURSOR_THEME_ID,
-				name: theme?.name ?? ts("cursor.themeDefault"),
+				name:
+					theme?.id === TOUCH_CURSOR_THEME_ID
+						? ts("cursor.themeTouch")
+						: (theme?.name ?? ts("cursor.themeDefault")),
 				previewUrl: safeAssetUrl(
 					themePickerPreviewAssets(theme).arrow || DEFAULT_CURSOR_SPRITES.arrow.assetPath,
 				),
@@ -3727,6 +3731,7 @@ export function CursorPane() {
 	const clickSound = useClickSound();
 	// Each kind the video shows, pictured by the first of its states it shows.
 	const recordedKinds = CURSOR_KIND_IDS.flatMap((kind) => {
+		if (settings.cursorTheme === TOUCH_CURSOR_THEME_ID) return [];
 		const type = CURSOR_KINDS[kind].find((state) => recordedTypes?.has(state));
 		return type ? [{ kind, type }] : [];
 	});
@@ -3811,21 +3816,34 @@ export function CursorPane() {
 			{/* A hidden cursor has nothing to model or redraw, so these rows are not offered then. */}
 			{settings.cursorShow ? (
 				<>
-					<div className={`${styles.paneRow} ${styles.paneRowTight}`}>
-						<span className={styles.label}>{ts("cursor.model3d")}</span>
-						<Toggle
-							ariaLabel={ts("cursor.model3d")}
-							tooltip={ts("cursor.model3dTip")}
-							checked={settings.cursor.model3d}
-							disabled={!hasDocument}
-							onChange={(v) => {
-								void set({ cursor: { model3d: v } });
-								if (isNativeCompositorActive()) {
-									setNativeParam("cursorModel3d", v);
-								}
-							}}
-						/>
-					</div>
+					{/* Touch is always a flat disk: its trail takes the 3D row's place. */}
+					{settings.cursorTheme === TOUCH_CURSOR_THEME_ID ? (
+						<div className={`${styles.paneRow} ${styles.paneRowTight}`}>
+							<span className={styles.label}>{ts("cursor.touchTrail")}</span>
+							<Toggle
+								ariaLabel={ts("cursor.touchTrail")}
+								checked={settings.cursor.touchTrail}
+								disabled={!hasDocument}
+								onChange={(v) => void set({ cursor: { touchTrail: v } })}
+							/>
+						</div>
+					) : (
+						<div className={`${styles.paneRow} ${styles.paneRowTight}`}>
+							<span className={styles.label}>{ts("cursor.model3d")}</span>
+							<Toggle
+								ariaLabel={ts("cursor.model3d")}
+								tooltip={ts("cursor.model3dTip")}
+								checked={settings.cursor.model3d}
+								disabled={!hasDocument}
+								onChange={(v) => {
+									void set({ cursor: { model3d: v } });
+									if (isNativeCompositorActive()) {
+										setNativeParam("cursorModel3d", v);
+									}
+								}}
+							/>
+						</div>
+					)}
 					{recordedKinds.length > 0 ? (
 						<>
 							<div className={styles.sectionLabel}>{ts("cursor.types")}</div>
@@ -3926,33 +3944,38 @@ export function CursorPane() {
 					}}
 					onCommit={() => void commit()}
 				/>
-				<SliderCell
-					label={ts("cursor.motionBlur")}
-					value={settings.cursor.motionBlur * 100}
-					min={0}
-					max={100}
-					defaultValue={DEFAULT_EDITOR_SETTINGS.cursor.motionBlur * 100}
-					suffix="%"
-					disabled={!hasDocument}
-					onChange={(v) => {
-						setLive({ cursor: { motionBlur: v / 100 } });
-						if (isNativeCompositorActive()) {
-							setNativeParam("cursorMotionBlur", v / 100);
-						}
-					}}
-					onCommit={() => void commit()}
-				/>
+				{/* Touch neither blurs nor bounces its disk (frame_geometry.rs), so both are hidden. */}
+				{settings.cursorTheme !== TOUCH_CURSOR_THEME_ID ? (
+					<SliderCell
+						label={ts("cursor.motionBlur")}
+						value={settings.cursor.motionBlur * 100}
+						min={0}
+						max={100}
+						defaultValue={DEFAULT_EDITOR_SETTINGS.cursor.motionBlur * 100}
+						suffix="%"
+						disabled={!hasDocument}
+						onChange={(v) => {
+							setLive({ cursor: { motionBlur: v / 100 } });
+							if (isNativeCompositorActive()) {
+								setNativeParam("cursorMotionBlur", v / 100);
+							}
+						}}
+						onCommit={() => void commit()}
+					/>
+				) : null}
 			</div>
-			{namedLevelRow(
-				ts("cursor.clickBounce"),
-				CLICK_BOUNCE_LEVELS.map((level) => ({ value: level.value, label: ts(level.labelKey) })),
-				settings.cursor.clickBounce,
-				!hasDocument,
-				(clickBounce) => {
-					void set({ cursor: { clickBounce } });
-					if (isNativeCompositorActive()) setNativeParam("cursorClickBounce", clickBounce);
-				},
-			)}
+			{settings.cursorTheme !== TOUCH_CURSOR_THEME_ID
+				? namedLevelRow(
+						ts("cursor.clickBounce"),
+						CLICK_BOUNCE_LEVELS.map((level) => ({ value: level.value, label: ts(level.labelKey) })),
+						settings.cursor.clickBounce,
+						!hasDocument,
+						(clickBounce) => {
+							void set({ cursor: { clickBounce } });
+							if (isNativeCompositorActive()) setNativeParam("cursorClickBounce", clickBounce);
+						},
+					)
+				: null}
 			{/* What the screen does on the click the bounce animates, so right under it. A hidden
 			    cursor has nothing to click with, so the row is not offered then. */}
 			{settings.cursorShow ? (

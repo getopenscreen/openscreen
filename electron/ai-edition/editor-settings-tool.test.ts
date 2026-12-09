@@ -270,6 +270,30 @@ describe("getCurrentDocument's settings", () => {
 		expect(inactive.webcamReactiveZoom).toMatch(/picture-in-picture/);
 		expect(inactive["cursor.model3d"]).toMatch(/hidden/);
 	});
+
+	it.each([
+		"touch",
+		"default",
+	])("reports blur and bounce inactive for a hidden %s cursor", (theme) => {
+		const hidden = set(fixture(), { cursor: { show: false, theme } }).document as AxcutDocument;
+		const inactive = read(hidden, "ready").settingsContext.inactive;
+		expect(inactive["cursor.motionBlur"]).toMatch(/hidden/);
+		expect(inactive["cursor.clickBounce"]).toMatch(/hidden/);
+	});
+
+	it("reports the arrow, 3D, motion blur and bounce options inactive under the touch theme", () => {
+		const touch = set(fixture({ camera: true }), { cursor: { theme: "touch" } })
+			.document as AxcutDocument;
+		const inactive = read(touch, "ready").settingsContext.inactive;
+		expect(inactive["cursor.asArrow"]).toMatch(/touch/);
+		expect(inactive["cursor.model3d"]).toMatch(/touch/);
+		expect(inactive["cursor.motionBlur"]).toMatch(/touch/);
+		expect(inactive["cursor.clickBounce"]).toMatch(/touch/);
+		expect(inactive["cursor.touchTrail"]).toBeUndefined();
+		const arrow = read(fixture({ camera: true }), "ready").settingsContext.inactive;
+		expect(arrow["cursor.motionBlur"]).toBeUndefined();
+		expect(arrow["cursor.clickBounce"]).toBeUndefined();
+	});
 });
 
 describe("style presets", () => {

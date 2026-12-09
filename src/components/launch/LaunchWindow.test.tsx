@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeBridgeClient } from "@/native";
 import type { NativePlatform } from "@/native/contracts";
 import { TooltipProvider } from "../ui/tooltip";
@@ -276,6 +276,7 @@ function stubElectronAPI(getSelectedSource: Window["electronAPI"]["getSelectedSo
 		...window.electronAPI,
 		getSelectedSource,
 		openSourceSelector: vi.fn(async () => ({ opened: true })),
+		clearTakeTarget: vi.fn(async () => ({ success: true })),
 		getLastPickedSource: vi.fn(async () => lastPickedSourceName),
 		// Follows the platform under test. Pinned to "darwin" before, which was
 		// invisible while only `nativeBridgeClient` was consulted for it — and
@@ -397,6 +398,15 @@ function resetLaunchMocks() {
 	updateCheckMock.mockResolvedValue(undefined);
 	stubElectronAPI(vi.fn(async () => null));
 }
+
+// Sonner schedules a dismissed toast's removal on a 1s timer whose cleanup it never ties
+// to unmount, so the last toast test in this file can leave one that fires after the
+// jsdom environment is gone — vitest counts that `window is not defined` as an unhandled
+// error and fails the whole run. Dismiss here and let that timer run while it is alive.
+afterAll(async () => {
+	toast.dismiss();
+	await new Promise((resolve) => setTimeout(resolve, 1100));
+});
 
 describe("LaunchWindow record button", () => {
 	beforeEach(() => {
@@ -856,6 +866,7 @@ describe("LaunchWindow record button", () => {
 			);
 		});
 		expect(recorderState.value.toggleRecording).not.toHaveBeenCalled();
+		expect(window.electronAPI.clearTakeTarget).toHaveBeenCalledTimes(1);
 	});
 
 	it("clears record-after-selection intent when opening the source picker fails", async () => {
@@ -883,6 +894,22 @@ describe("LaunchWindow record button", () => {
 				"aria-label",
 				"Start recording",
 			);
+		});
+		expect(recorderState.value.toggleRecording).not.toHaveBeenCalled();
+		expect(window.electronAPI.clearTakeTarget).toHaveBeenCalledTimes(1);
+	});
+
+	it("retires the armed take target when the source picker refuses to open", async () => {
+		window.electronAPI.openSourceSelector = vi.fn(async () => ({
+			opened: false,
+			reason: "screen-access-required",
+		})) as unknown as Window["electronAPI"]["openSourceSelector"];
+
+		renderLaunchWindow();
+		fireEvent.click(await screen.findByTestId("launch-record-button"));
+
+		await waitFor(() => {
+			expect(window.electronAPI.clearTakeTarget).toHaveBeenCalledTimes(1);
 		});
 		expect(recorderState.value.toggleRecording).not.toHaveBeenCalled();
 	});
@@ -1220,6 +1247,7 @@ describe("LaunchWindow record button", () => {
 		await waitFor(() => {
 			expect(recorderState.value.toggleRecording).toHaveBeenCalledTimes(1);
 		});
+		expect(window.electronAPI.clearTakeTarget).not.toHaveBeenCalled();
 	});
 
 	it("does not name a source while recording on Linux", async () => {

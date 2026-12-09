@@ -84,6 +84,9 @@ test("recognizes a directory prefix, absolute executable paths and success chain
 		'cd "/work/project folder" && /usr/bin/gh pr create --draft',
 		"cd C:/work/project && C:/Tools/GitHub/gh.exe pr create --draft",
 		"gh pr create --draft && echo done",
+		"gh pr create --draft 2>&1",
+		"gh pr create --draft\n",
+		"gh pr create --draft\r\n",
 		'gh pr create --title "Tabs || spaces" --body "Review notes; append examples"',
 	]) {
 		assert.match(offerFor({ ...shellEvent, tool_input: { command } }).systemMessage, /#42/);
@@ -95,6 +98,8 @@ test("rejects dry runs and independent commands that can provide a different PR 
 		"gh pr create --draft || gh pr view --json url --jq .url",
 		"cd /work/project && gh pr create --draft || gh pr view --json url --jq .url",
 		"gh pr create --draft; gh pr view --json url --jq .url",
+		"gh pr create --draft\n gh pr view --json url --jq .url",
+		"gh pr create --draft 2>&1 || gh pr view --json url --jq .url",
 		"gh pr create --dry-run",
 		'cd /work/project && echo "gh pr create --draft"',
 	]) {

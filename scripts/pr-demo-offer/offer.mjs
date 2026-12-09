@@ -7,19 +7,18 @@ const prCreatePrefix =
 	/^\s*(?:&[ \t]*)?(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'&|;<>]+))[ \t]+pr[ \t]+create(?=\s|$)/i;
 const ghExecutable = /(?:^|[\\/])gh(?:\.exe)?$/i;
 const shellTokens =
-	/"(?:[\\`][\s\S]|[^"\\`])*"|'(?:''|[^'])*'|&&|\|\||[|;&\r\n]|[ \t]+--dry-run(?=\s|=|$)/g;
+	/"(?:[\\`][\s\S]|[^"\\`])*"|'(?:''|[^'])*'|&&|[<>]&(?:\d+|-)|(?<reject>\|\||[|;&\r\n]|[ \t]+--dry-run(?=\s|=|$))/g;
 const githubCreateTool = /^mcp__.+(?:create_pull_request|createPullRequest)$/;
 
 function isPrCreateCommand(command) {
 	if (typeof command !== "string") return false;
-	const candidate = command.replace(workingDirectoryPrefix, "");
+	const candidate = command.trimEnd().replace(workingDirectoryPrefix, "");
 	const match = prCreatePrefix.exec(candidate);
 	if (!match || !ghExecutable.test(match[1] ?? match[2] ?? match[3])) return false;
 
 	// An independent command or fallback can report an existing PR after creation failed.
-	for (const [token] of candidate.slice(match[0].length).matchAll(shellTokens)) {
-		if (token === "&&" || token.startsWith('"') || token.startsWith("'")) continue;
-		return false;
+	for (const token of candidate.slice(match[0].length).matchAll(shellTokens)) {
+		if (token.groups?.reject) return false;
 	}
 	return true;
 }

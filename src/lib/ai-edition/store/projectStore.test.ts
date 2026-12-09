@@ -85,6 +85,31 @@ const sampleDoc = {
 	legacyEditor: null,
 };
 
+function simpleImportSource() {
+	const base = createEmptyDocument({ projectId: "proj_source", title: "Source" });
+	return documentSchema.parse({
+		...base,
+		assets: [
+			{ id: "asset_source", kind: "video", label: "synthetic", originalPath: "/tmp/synthetic.mp4" },
+		],
+		timeline: {
+			...base.timeline,
+			clips: [
+				{
+					id: "clip_source",
+					assetId: "asset_source",
+					sourceStartSec: 0,
+					sourceEndSec: 2,
+					timelineStartSec: 0,
+					timelineEndSec: 2,
+					origin: "user",
+					wordRefs: [],
+				},
+			],
+		},
+	});
+}
+
 describe("useProjectStore", () => {
 	beforeEach(() => {
 		useProjectStore.getState().clear();
@@ -215,6 +240,57 @@ describe("useProjectStore", () => {
 		expect(bridgeMocks.delete).toHaveBeenCalledWith(expect.stringMatching(/^proj_/), "keep");
 		expect(useProjectStore.getState().projectId).toBe(destination.project.id);
 		expect(useProjectStore.getState().document).toBe(destination);
+		expect(past).toHaveLength(0);
+	});
+
+	it("keeps the merged primary asset when the destination has no media", async () => {
+		const destination = documentSchema.parse(sampleDoc);
+		useProjectStore.setState({
+			projectId: destination.project.id,
+			document: destination,
+			status: "ready",
+		});
+		bridgeMocks.save.mockImplementation(async (document: unknown) => ({ success: true, document }));
+		const merged = await useProjectStore.getState().importProject(simpleImportSource());
+		expect(merged.project.primaryAssetId).toBe(merged.assets[0].id);
+		expect(merged.project.primaryAssetId).not.toBeUndefined();
+	});
+
+	it("lets a later project load win over a pending import", async () => {
+		const destination = documentSchema.parse(sampleDoc);
+		const selected = documentSchema.parse({
+			...destination,
+			project: { ...destination.project, id: "proj_selected", title: "Selected" },
+		});
+		useProjectStore.setState({
+			projectId: destination.project.id,
+			document: destination,
+			status: "ready",
+		});
+		let finishSave: (result: unknown) => void = () => undefined;
+		let finishLoad: (result: unknown) => void = () => undefined;
+		bridgeMocks.save.mockReturnValue(
+			new Promise((resolve) => {
+				finishSave = resolve;
+			}),
+		);
+		bridgeMocks.get.mockReturnValue(
+			new Promise((resolve) => {
+				finishLoad = resolve;
+			}),
+		);
+		bridgeMocks.delete.mockResolvedValue({ success: true });
+
+		const importPending = useProjectStore.getState().importProject(simpleImportSource());
+		await vi.waitFor(() => expect(bridgeMocks.save).toHaveBeenCalledOnce());
+		const loadPending = useProjectStore.getState().loadProject("proj_selected");
+		finishSave({ success: true, document: bridgeMocks.save.mock.calls[0][0] });
+		await expect(importPending).rejects.toThrow("changed during import");
+		expect(bridgeMocks.delete).toHaveBeenCalledWith(expect.stringMatching(/^proj_/), "keep");
+		finishLoad({ success: true, document: selected });
+		await loadPending;
+		expect(useProjectStore.getState().projectId).toBe("proj_selected");
+		expect(useProjectStore.getState().document?.project.title).toBe("Selected");
 		expect(past).toHaveLength(0);
 	});
 

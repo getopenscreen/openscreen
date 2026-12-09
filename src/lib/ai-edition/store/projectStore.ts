@@ -18,6 +18,8 @@ const documentSavesIdle: Array<() => void> = [];
 let liveEditRevision = 0;
 // Native removals not returned yet: the store still holds the asset they are deleting.
 let assetRemovalsInFlight = 0;
+// A project switch must defeat an import even while its native load is pending.
+let navigationGeneration = 0;
 
 /** Outcome of `waitForDocumentSaves`: saves drained, or the wait gave up. */
 export type DocumentSavesWait = "idle" | "timeout";
@@ -291,6 +293,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	lastSavedAt: null,
 
 	async loadProject(projectId) {
+		navigationGeneration += 1;
 		set({ status: "loading", error: null });
 		try {
 			const result = await nativeBridgeClient.aiEdition.get(projectId);
@@ -318,6 +321,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	},
 
 	async createProject(title) {
+		navigationGeneration += 1;
 		set({ status: "loading", error: null });
 		try {
 			const result = await nativeBridgeClient.aiEdition.create(title);
@@ -348,11 +352,18 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	async importProject(source) {
 		const original = get().document;
 		const originalId = get().projectId;
-		if (!original || !originalId) throw new Error("No project is open");
+		const generation = navigationGeneration;
+		if (!original || !originalId || get().status !== "ready") {
+			throw new Error("No ready project is open");
+		}
 		if ((await waitForDocumentSaves()) === "timeout") {
 			throw new Error("A project save is still running");
 		}
-		if (get().projectId !== originalId || get().document !== original) {
+		if (
+			navigationGeneration !== generation ||
+			get().projectId !== originalId ||
+			get().document !== original
+		) {
 			throw new Error("The open project changed during import");
 		}
 
@@ -371,7 +382,16 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				updatedAt: now,
 			},
 		};
-		const next: AxcutDocument = { ...merged, project: base.project };
+		const next: AxcutDocument = {
+			...merged,
+			project: {
+				...merged.project,
+				id: newId,
+				title: base.project.title,
+				createdAt: now,
+				updatedAt: now,
+			},
+		};
 		try {
 			const result = await nativeBridgeClient.aiEdition.save(next);
 			// The native save may have written the file before returning an error from
@@ -381,7 +401,11 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			}
 			const parsed = parseDocument(result.document);
 			if (parsed.project.id !== newId) throw new Error("The merged project ID changed");
-			if (get().projectId !== originalId || get().document !== original) {
+			if (
+				navigationGeneration !== generation ||
+				get().projectId !== originalId ||
+				get().document !== original
+			) {
 				throw new Error("The open project changed during import");
 			}
 			clearHistory();
@@ -781,6 +805,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	},
 
 	clear() {
+		navigationGeneration += 1;
 		// The epoch bump inside `clearHistory` is the load-bearing half, not the stack
 		// drop. `clear()`'s one production caller deletes the project that is open
 		// (`NewEditorShell`), and a background save issued a moment earlier -- a

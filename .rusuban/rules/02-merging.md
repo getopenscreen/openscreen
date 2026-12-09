@@ -51,6 +51,10 @@ A bug fix or maintenance change under an evidence path that cannot reach the pic
 in `pr.why`, and the PR merges alone once its other gates are green. A change to how frames are
 captured, encoded, composited or exported still needs its proof.
 
+The transcription engine has a separate evidence check in the locks file for before-and-after
+transcription in Studio. If a PR also changes how captions are rendered or exported, require the
+rendering proof too.
+
 The locks file names the zones. Elsewhere, set `pr.evidence.needed: true` yourself when the change can
 reach the picture or its timing. A worker other than the judge makes the proof and records it.
 

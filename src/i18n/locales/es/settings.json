@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Silenciar la grabación durante esta narración",
 		"defaultLabel": "Pista de audio",
 		"importFailed": "No se pudo añadir el audio",
 		"fadeOut": "Desvanecido",

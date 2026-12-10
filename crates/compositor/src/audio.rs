@@ -654,7 +654,11 @@ impl Drop for AudioTrackDecoder {
 /// le système — et le micro disparaissait de l'export (issue #108). La PR #109 avait corrigé ce
 /// défaut dans l'exporteur navigateur ; l'app n'emprunte plus ce chemin, d'où la même correction
 /// ici, dans le chemin natif.
-pub fn decode_clip_audio(path: &str, source_start_sec: f64, source_end_sec: f64) -> Result<Option<PlanarPcm>> {
+pub fn decode_clip_audio(
+    path: &str,
+    source_start_sec: f64,
+    source_end_sec: f64,
+) -> Result<Option<PlanarPcm>> {
     Ok(decode_audio_window(path, source_start_sec, source_end_sec)?.map(|(pcm, _)| pcm))
 }
 
@@ -665,13 +669,14 @@ fn decode_audio_window(
     source_start_sec: f64,
     source_end_sec: f64,
 ) -> Result<Option<(PlanarPcm, bool)>> {
-    unsafe { decode_clip_audio_inner(path, source_start_sec, source_end_sec) }
+    unsafe { decode_clip_audio_inner(path, source_start_sec, source_end_sec, true) }
 }
 
 unsafe fn decode_clip_audio_inner(
     path: &str,
     source_start_sec: f64,
     source_end_sec: f64,
+    pad_tail: bool,
 ) -> Result<Option<(PlanarPcm, bool)>> {
     let mut fmt: *mut AVFormatContext = ptr::null_mut();
     let cpath = CString::new(path)?;
@@ -840,6 +845,24 @@ unsafe fn decode_clip_audio_inner(
         .iter()
         .map(|track| (track.origin_sec.unwrap_or(source_start_sec), &track.decoded))
         .collect();
+    let target_samples = if pad_tail {
+        target_samples
+    } else {
+        // Use the last decoded sample in the window, including any leading alignment.
+        // Silent samples are valid replacement audio, but decoder padding is not.
+        aligned.iter().fold(0, |end, (origin, decoded)| {
+            let start =
+                ((*origin - source_start_sec) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round() as i64;
+            let length = decoded.first().map_or(0, Vec::len);
+            if length == 0 || start >= target_samples as i64 {
+                return end;
+            }
+            end.max((start + length as i64).clamp(0, target_samples as i64) as usize)
+        })
+    };
+    if !pad_tail && target_samples == 0 {
+        return Ok(None);
+    }
     Ok(Some((
         mix_aligned_tracks(&aligned, source_start_sec, target_samples),
         more,
@@ -1837,8 +1860,27 @@ pub fn mix_external_tracks(mut programme: PlanarPcm, tracks: &[SceneAudioTrack])
     let (voice, music): (Vec<&SceneAudioTrack>, Vec<&SceneAudioTrack>) = tracks
         .iter()
         .partition(|track| track.kind == SceneAudioTrackKind::Voiceover);
+    // Clear successful replacement windows before adding any voice, so overlapping
+    // replacements and ordinary narration can never erase one another.
+    let mut replacements = Vec::new();
+    for track in voice.iter().copied().filter(|track| track.mute_recording) {
+        if let Some(decoded) = decode_external_track(programme[0].len(), track) {
+            mute_recording_window(&mut programme, decoded.offset, decoded.pcm[0].len());
+            replacements.push(decoded);
+        }
+    }
+    let mut replacements = replacements.into_iter().peekable();
     for track in voice {
-        overlay_external_track(&mut programme, track, &[]);
+        if track.mute_recording {
+            if replacements
+                .peek()
+                .is_some_and(|entry| std::ptr::eq(entry.track, track))
+            {
+                replacements.next().unwrap().overlay(&mut programme, &[]);
+            }
+        } else {
+            overlay_external_track(&mut programme, track, &[]);
+        }
     }
     if !music.is_empty() {
         let duck = duck_curve(&programme);
@@ -1849,21 +1891,44 @@ pub fn mix_external_tracks(mut programme: PlanarPcm, tracks: &[SceneAudioTrack])
     programme
 }
 
-/// One entry of `mix_external_tracks`: decode its window, level it, sum it in under `duck`.
+fn mute_recording_window(programme: &mut PlanarPcm, start: usize, length: usize) {
+    for channel in programme {
+        let end = start.saturating_add(length).min(channel.len());
+        if start < end {
+            channel[start..end].fill(0.0);
+        }
+    }
+}
+
+struct DecodedExternalTrack<'a> {
+    track: &'a SceneAudioTrack,
+    pcm: PlanarPcm,
+    offset: usize,
+    full_len: usize,
+}
+
 fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, duck: &[f32]) {
-    let programme_len = programme.first().map(Vec::len).unwrap_or(0);
+    if let Some(decoded) = decode_external_track(programme.first().map_or(0, Vec::len), track) {
+        decoded.overlay(programme, duck);
+    }
+}
+
+fn decode_external_track(
+    programme_len: usize,
+    track: &SceneAudioTrack,
+) -> Option<DecodedExternalTrack<'_>> {
     let offset = (track.start_sec.max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64).round() as usize;
     // A track that starts at or past the programme end contributes nothing —
     // skip it before decoding anything.
     if offset >= programme_len {
-        return;
+        return None;
     }
     let trim_start = track.trim_start_sec.max(0.0);
     let Some(trim_end_full) = track.trim_end_sec else {
         // Without a concrete end there is no safe window to decode (see the doc
         // comment); the renderer always resolves one, so this only guards a
         // hand-written scene.
-        return;
+        return None;
     };
     // Cap the decode window at the room left in the programme. Everything past
     // `offset` that overflows is discarded by `overlay_track_pcm` anyway, so
@@ -1877,31 +1942,43 @@ fn overlay_external_track(programme: &mut PlanarPcm, track: &SceneAudioTrack, du
     let full_len =
         ((trim_end_full - trim_start).max(0.0) * AUDIO_OUTPUT_SAMPLE_RATE as f64) as usize;
     if trim_end <= trim_start {
-        return;
+        return None;
     }
-    let decoded = match decode_clip_audio(&track.path, trim_start, trim_end) {
-        Ok(Some(pcm)) => pcm,
-        _ => return,
-    };
-    // The app's own range is -60..+12 dB (the inspector slider); clamping at
-    // -12 here floored every quiet bed at a tenth of the attenuation asked for.
-    // A voiceover is voice, levelled like the recording (see `loudness_gain_db`); its
-    // own gain then trims from there, exactly as the preview applies it.
-    let normalisation = match track.kind {
-        SceneAudioTrackKind::Voiceover => loudness_gain_db(&track.path),
-        SceneAudioTrackKind::Music => 0.0,
-    };
-    let gain = 10.0f32.powf((track.gain_db.clamp(-60.0, 12.0) + normalisation) / 20.0);
-    overlay_track_pcm(
-        programme,
-        &decoded,
+    let (pcm, _) = unsafe {
+        decode_clip_audio_inner(&track.path, trim_start, trim_end, !track.mute_recording)
+    }
+    .ok()??;
+    Some(DecodedExternalTrack {
+        track,
+        pcm,
         offset,
-        gain,
-        track.fade_in_sec.max(0.0),
-        track.fade_out_sec.max(0.0),
         full_len,
-        duck,
-    );
+    })
+}
+
+impl DecodedExternalTrack<'_> {
+    fn overlay(self, programme: &mut PlanarPcm, duck: &[f32]) {
+        let track = self.track;
+        // The app's own range is -60..+12 dB (the inspector slider); clamping at
+        // -12 here floored every quiet bed at a tenth of the attenuation asked for.
+        // A voiceover is voice, levelled like the recording (see `loudness_gain_db`); its
+        // own gain then trims from there, exactly as the preview applies it.
+        let normalisation = match track.kind {
+            SceneAudioTrackKind::Voiceover => loudness_gain_db(&track.path),
+            SceneAudioTrackKind::Music => 0.0,
+        };
+        let gain = 10.0f32.powf((track.gain_db.clamp(-60.0, 12.0) + normalisation) / 20.0);
+        overlay_track_pcm(
+            programme,
+            &self.pcm,
+            self.offset,
+            gain,
+            track.fade_in_sec.max(0.0),
+            track.fade_out_sec.max(0.0),
+            self.full_len,
+            duck,
+        );
+    }
 }
 
 /// How much of a hit file gets decoded. The bundled samples are a few hundred milliseconds;
@@ -2562,6 +2639,48 @@ mod tests {
     }
 
     #[test]
+    fn missing_replacement_voiceover_keeps_the_recording() {
+        let programme = planar(&[0.4; 16]);
+        let track = SceneAudioTrack {
+            path: "missing-replacement.wav".into(),
+            start_sec: 0.0,
+            trim_end_sec: Some(1.0),
+            kind: SceneAudioTrackKind::Voiceover,
+            mute_recording: true,
+            ..SceneAudioTrack::default()
+        };
+        assert_eq!(mix_external_tracks(programme.clone(), &[track]), programme);
+    }
+
+    #[test]
+    fn short_and_corrupt_replacements_mute_only_decoded_audio() {
+        let stem = std::env::temp_dir().join(format!("openscreen-replacement-{}", std::process::id()));
+        let short = stem.with_extension("short.wav");
+        let corrupt = stem.with_extension("corrupt.wav");
+        // Valid silent samples are still a replacement.
+        write_wav(&short, &planar(&[0.0; 48]));
+        std::fs::write(&corrupt, b"corrupt audio").unwrap();
+        let replacement = |path: &std::path::Path, start_sec| SceneAudioTrack {
+            path: path.to_string_lossy().into_owned(),
+            start_sec,
+            trim_end_sec: Some(0.003),
+            kind: SceneAudioTrackKind::Voiceover,
+            mute_recording: true,
+            ..SceneAudioTrack::default()
+        };
+        let mixed = mix_external_tracks(
+            planar(&[0.4; 240]),
+            &[replacement(&short, 0.0), replacement(&corrupt, 0.002)],
+        );
+        std::fs::remove_file(short).unwrap();
+        std::fs::remove_file(corrupt).unwrap();
+        for channel in mixed {
+            assert_eq!(channel[..48], [0.0; 48]);
+            assert_eq!(channel[48..], [0.4; 192]);
+        }
+    }
+
+    #[test]
     fn mix_external_tracks_skips_empty_windows() {
         let programme = planar(&[0.4, 0.4]);
         let tracks = vec![SceneAudioTrack {
@@ -2576,6 +2695,16 @@ mod tests {
         // untouched even though the path does not exist.
         let out = mix_external_tracks(programme, &tracks);
         assert_eq!(out[0], vec![0.4, 0.4]);
+    }
+
+    #[test]
+    fn replacement_voiceovers_mute_only_the_union_of_their_playback_windows() {
+        let mut programme = planar(&[1.0; 7]);
+        mute_recording_window(&mut programme, 2, 2);
+        mute_recording_window(&mut programme, 3, 2);
+        for channel in programme {
+            assert_eq!(channel, [1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
+        }
     }
 
     #[test]

@@ -269,6 +269,7 @@
 		"medium": "1080p"
 	},
 	"audioTrack": {
+		"muteRecording": "Aufnahmeton während des Voiceovers stummschalten",
 		"defaultLabel": "Audiospur",
 		"importFailed": "Audio konnte nicht hinzugefügt werden",
 		"fadeOut": "Ausblenden",

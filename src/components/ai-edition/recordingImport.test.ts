@@ -12,6 +12,7 @@ import { undo } from "@/lib/ai-edition/store/undo";
 import { clearHistory, past } from "@/lib/ai-edition/store/undoStack";
 import { probeVideoDuration } from "@/lib/ai-edition/timeline/duration";
 import { normalizeRecordingSession } from "@/lib/recordingSession";
+import { runLoadedMetadataWrite } from "./NewEditorShell";
 import {
 	applyPendingFreshRecordingAutoZooms,
 	consumeFreshRecordingAutoZoomPending,
@@ -290,6 +291,29 @@ describe("what the recording import leaves on the undo stack", () => {
 			{ assetId: "asset_1", sourceEndSec: 125.25, timelineEndSec: 125.25 },
 		]);
 		expect(past).toHaveLength(0);
+	});
+
+	it.each([
+		{ metadata: Infinity, expected: 125.25 },
+		{ metadata: 124.5, expected: 124.5 },
+	])("seeds $expected seconds when metadata reports $metadata during cleanup", async ({
+		metadata,
+		expected,
+	}) => {
+		const api = stubElectronApi(SCREEN_PATH, "system", undefined, 125_250);
+		api.setCurrentRecordingSession.mockImplementationOnce(async () => {
+			await runLoadedMetadataWrite(metadata, "asset_1", PROJECT_ID);
+			return { success: true };
+		});
+
+		await importPendingRecording();
+
+		const imported = useProjectStore.getState().document;
+		expect(imported?.assets[0].durationSec).toBe(expected);
+		expect(imported?.timeline.clips).toMatchObject([
+			{ assetId: "asset_1", sourceEndSec: expected, timelineEndSec: expected },
+		]);
+		expect(undo()).toBe(false);
 	});
 
 	it("seeds an unknown take immediately and corrects it when metadata arrives", async () => {

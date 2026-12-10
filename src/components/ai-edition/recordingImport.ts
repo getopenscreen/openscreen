@@ -55,7 +55,24 @@ let freshRecordingAutoZoomSaveChain: Promise<void> = Promise.resolve();
 
 // Kept only for the HUD hand-off, never for ordinary media imports or reopened
 // projects. Metadata may arrive after importPendingRecording has returned.
-let pendingCompletion: { session: RecordingSession; projectId: string | null } | null = null;
+let pendingCompletion: {
+	session: RecordingSession;
+	projectId: string | null;
+	seeding: boolean;
+} | null = null;
+
+export function isSeedingNativeRecording(document: AxcutDocument | null, assetId: string): boolean {
+	const pending = pendingCompletion;
+	return (
+		pending?.seeding === true &&
+		pending.session.screenDurationMs !== undefined &&
+		document !== null &&
+		document.project.id === pending.projectId &&
+		document.assets.some(
+			(asset) => asset.id === assetId && asset.originalPath === pending.session.screenVideoPath,
+		)
+	);
+}
 
 async function reportReadyRecording(): Promise<void> {
 	const pending = pendingCompletion;
@@ -379,7 +396,7 @@ export async function importPendingRecording(
 	const screenPath = result.success ? result.session?.screenVideoPath : undefined;
 	if (!screenPath) return false;
 	const pending: typeof pendingCompletion = result.session
-		? { session: result.session, projectId: null }
+		? { session: result.session, projectId: null, seeding: true }
 		: null;
 	pendingCompletion = pending;
 	try {
@@ -443,6 +460,7 @@ export async function importPendingRecording(
 			});
 			await saveDocument(seeded, { history: false, protectLiveEdits: true });
 		}
+		if (pending) pending.seeding = false;
 		const latest = useProjectStore.getState().document;
 		if (latest) {
 			await maybeSaveFreshRecordingAutoZooms(latest);

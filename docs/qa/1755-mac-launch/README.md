@@ -1,0 +1,9 @@
+﻿# OpenScreen #1755 macOS launch capability check
+
+The leased Mac reported macOS 27.0.1 on arm64. SSH authenticated as rusuban and the interactive console belonged to the enrolled m1 account. The scoped desktop driver reported capture, input and Accessibility access and listed OpenScreen windows. The window list provides titles and window IDs. It did not establish the running builds or profiles.
+
+The [prior handoff](https://github.com/getopenscreen/openscreen/blob/qa/1755-mac-exact-8a63/docs/qa/1755-mac-exact/README.md) records archive hashes and Developer ID verification for base ce663c121ca41be546782f9b4299b10aeffe775d and head 3dfa080063724bb2630dc23462438ae98fd70019. The scoped tool inventory offers one launch operation, which starts the installed signed app with the legacy source picker and takes no arguments. Window activation and Finder can select a window or bundle, but provide neither a disposable Electron profile nor a verified process identity. The prior SSH launcher check referred exact builds to the coordinator-managed console route. No such operation was exposed in this lease.
+
+Project status needs an authorized console launch operation that selects either preverified signed bundle, creates a fresh disposable Electron user-data directory, and returns the PID, executable path, profile and output directory for each Studio window. The Mac also needs writable cut and control fixture copies and the heavy workload fixture.
+
+Fresh base drift and head correction, frame-75 preview/export parity at timeline 2.400 s, unaffected export pixel identity, and matched normal and heavy real-app measurements were skipped. The earlier preview used a different source frame. No physical capture or GPU performance check ran during this lease. Overall proof is pending. Windows previously stalled before Studio and Linux X11 previously showed a black desktop with 22 MiB free. Neither was retested here.

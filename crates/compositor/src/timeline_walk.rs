@@ -377,6 +377,15 @@ unsafe fn seek_clip_start(
         }
         return Ok(accepted);
     }
+    seek_before_gap(decoder, target, hole_reach_sec)
+}
+
+/// Recover a preceding frame after an indexed seek lands beyond an interior gap.
+pub(crate) unsafe fn seek_before_gap(
+    decoder: &mut Decoder,
+    target: f64,
+    hole_reach_sec: f64,
+) -> Result<bool> {
     // `hi`: a seek there lands past the cut. `lo`: a seek there lands at or before it.
     let mut hi = target;
     let mut back = CLIP_START_TAIL_TOLERANCE_SEC;

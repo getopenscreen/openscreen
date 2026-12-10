@@ -183,6 +183,33 @@ fn a_cut_inside_a_camera_hole_holds_the_last_camera_frame() {
     assert_eq!(red_pixels(2), 0, "frame 2 adopts the white camera frame");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn preview_seek_inside_a_camera_gap_holds_the_preceding_frame() {
+    let (Some(camera), Some(screen)) = (
+        std::env::var_os("OPENSCREEN_STILL_GAP_SOURCE"),
+        std::env::var_os("OPENSCREEN_THREE_UPDATES_SOURCE"),
+    ) else {
+        eprintln!("skipped: use the still-gap and three-updates fixtures");
+        return;
+    };
+    let camera = camera.to_string_lossy().replace('\\', "/");
+    let screen = screen.to_string_lossy().replace('\\', "/");
+    let gpu = Gpu::create_auto(false).expect("device");
+    let comp = Compositor::new_sized(&gpu, 640, 360).expect("compositor");
+    let cfg = Cfg::c8();
+    unsafe {
+        let mut player = openscreen_compositor::live::Player::open(&screen, &camera, &gpu)
+            .expect("preview player");
+        assert!(player.webcam_decoder_is_real());
+        for (target, expected) in [(5.0, 119.0 / 60.0), (8.0, 8.0), (5.17, 119.0 / 60.0)] {
+            assert!(player.present_frame(&comp, &cfg, target).expect("preview seek"));
+            let camera = player.webcam_time_sec();
+            assert!((camera - expected).abs() < 1e-5, "seek to {target}: camera at {camera}");
+        }
+    }
+}
+
 #[test]
 fn a_cut_after_a_truncated_camera_is_rejected() {
     let (Some(camera), Some(screen)) = (

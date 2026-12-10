@@ -5458,6 +5458,7 @@ export function registerIpcHandlers(
 			const listed = await listRecordingDirectory(targetDir, {
 				allowedExtensions: ALLOWED_IMPORT_VIDEO_EXTENSIONS,
 				registryBaseDirs: getAllowedReadDirs(),
+				allowedTargetDirs: allowedDirs,
 			});
 			if (listed.success) {
 				for (const item of listed.items) {

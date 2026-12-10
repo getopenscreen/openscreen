@@ -9,7 +9,11 @@ export interface ProjectStoreSnapshot {
 export interface RecordingIngestDeps {
 	getProjectState: () => ProjectStoreSnapshot;
 	addAsset: (path: string, label?: string) => Promise<AxcutAsset | null>;
-	onAddToTimeline: (assetId: string) => Promise<void>;
+	/**
+	 * Append the resolved asset to the timeline. May return `false` when the
+	 * insertion did not commit (e.g. save failed or was superseded).
+	 */
+	onAddToTimeline: (assetId: string) => Promise<boolean | undefined> | Promise<void>;
 }
 
 export type EnsureAssetResult =
@@ -22,14 +26,39 @@ export type AddRecordingResult =
 	| { status: "no_project" }
 	| { status: "aborted" };
 
+function identityKeysFor(projectId: string, filePath: string, normalizedPath?: string): string[] {
+	const rawKey = `${projectId}::${normalizePathKey(filePath)}`;
+	if (!normalizedPath) return [rawKey];
+	const canonicalKey = `${projectId}::${normalizePathKey(normalizedPath)}`;
+	return canonicalKey === rawKey ? [rawKey] : [rawKey, canonicalKey];
+}
+
 /**
  * Coordinates importing directory recordings into the active project and
  * appending them to the timeline without duplicate assets, race-condition
- * double imports, or cross-project writes.
+ * double imports, concurrent document clobbering, or cross-project writes.
  */
 export function createRecordingIngestCoordinator() {
 	const inFlightImports = new Map<string, Promise<EnsureAssetResult>>();
 	const inFlightTimelineAdds = new Set<string>();
+	const inFlightTimelineAssetIds = new Set<string>();
+	const projectImportChain = new Map<string, Promise<unknown>>();
+
+	function serializeProjectImport<T>(projectId: string, task: () => Promise<T>): Promise<T> {
+		const previous = projectImportChain.get(projectId) ?? Promise.resolve();
+		const next = previous.then(task);
+		const settled = next.then(
+			() => undefined,
+			() => undefined,
+		);
+		projectImportChain.set(projectId, settled);
+		void settled.finally(() => {
+			if (projectImportChain.get(projectId) === settled) {
+				projectImportChain.delete(projectId);
+			}
+		});
+		return next;
+	}
 
 	async function ensureImported(
 		filePath: string,
@@ -47,33 +76,52 @@ export function createRecordingIngestCoordinator() {
 			return { status: "ready", asset: existing, imported: false };
 		}
 
-		const dedupeKey = `${originatingProjectId}::${normalizePathKey(options?.normalizedPath ?? filePath)}`;
-		const pending = inFlightImports.get(dedupeKey);
-		if (pending) {
-			return pending;
+		const keys = identityKeysFor(originatingProjectId, filePath, options?.normalizedPath);
+		for (const key of keys) {
+			const pending = inFlightImports.get(key);
+			if (pending) return pending;
 		}
 
-		const job: Promise<EnsureAssetResult> = (async () => {
-			const label = options?.label?.trim() || basename(filePath);
-			const added = await deps.addAsset(filePath, label);
-			const latest = deps.getProjectState();
-			if (
-				!added ||
-				latest.projectId !== originatingProjectId ||
-				!latest.document ||
-				!latest.document.assets.some((asset) => asset.id === added.id)
-			) {
-				return { status: "aborted" };
-			}
-			return { status: "ready", asset: added, imported: true };
-		})();
+		const job: Promise<EnsureAssetResult> = serializeProjectImport(
+			originatingProjectId,
+			async () => {
+				const beforeImport = deps.getProjectState();
+				if (beforeImport.projectId !== originatingProjectId || !beforeImport.document) {
+					return { status: "aborted" };
+				}
+				const alreadyThere = findAssetByPath(
+					beforeImport.document,
+					filePath,
+					options?.normalizedPath,
+				);
+				if (alreadyThere) {
+					return { status: "ready", asset: alreadyThere, imported: false };
+				}
+				const label = options?.label?.trim() || basename(filePath);
+				const added = await deps.addAsset(filePath, label);
+				const latest = deps.getProjectState();
+				if (
+					!added ||
+					latest.projectId !== originatingProjectId ||
+					!latest.document ||
+					!latest.document.assets.some((asset) => asset.id === added.id)
+				) {
+					return { status: "aborted" };
+				}
+				return { status: "ready", asset: added, imported: true };
+			},
+		);
 
-		inFlightImports.set(dedupeKey, job);
+		for (const key of keys) {
+			inFlightImports.set(key, job);
+		}
 		try {
 			return await job;
 		} finally {
-			if (inFlightImports.get(dedupeKey) === job) {
-				inFlightImports.delete(dedupeKey);
+			for (const key of keys) {
+				if (inFlightImports.get(key) === job) {
+					inFlightImports.delete(key);
+				}
 			}
 		}
 	}
@@ -89,18 +137,21 @@ export function createRecordingIngestCoordinator() {
 			return { status: "no_project" };
 		}
 
-		const pathKey = `${originatingProjectId}::${normalizePathKey(options?.normalizedPath ?? filePath)}`;
+		const keys = identityKeysFor(originatingProjectId, filePath, options?.normalizedPath);
 		// Prevent duplicate timeline submissions while the same recording is still being imported/added.
-		if (inFlightTimelineAdds.has(pathKey)) {
+		if (keys.some((key) => inFlightTimelineAdds.has(key))) {
 			return { status: "aborted" };
 		}
 
-		inFlightTimelineAdds.add(pathKey);
+		for (const key of keys) inFlightTimelineAdds.add(key);
+		let pendingAssetKey: string | null = null;
 		try {
 			const ensured = await ensureImported(filePath, deps, options);
 			if (ensured.status !== "ready") {
 				return ensured;
 			}
+			pendingAssetKey = `${originatingProjectId}::${ensured.asset.id}`;
+			inFlightTimelineAssetIds.add(pendingAssetKey);
 			const latest = deps.getProjectState();
 			if (
 				latest.projectId !== originatingProjectId ||
@@ -109,10 +160,14 @@ export function createRecordingIngestCoordinator() {
 			) {
 				return { status: "aborted" };
 			}
-			await deps.onAddToTimeline(ensured.asset.id);
+			const inserted = await deps.onAddToTimeline(ensured.asset.id);
+			if (inserted === false) {
+				return { status: "aborted" };
+			}
 			return { status: "added", asset: ensured.asset, imported: ensured.imported };
 		} finally {
-			inFlightTimelineAdds.delete(pathKey);
+			for (const key of keys) inFlightTimelineAdds.delete(key);
+			if (pendingAssetKey) inFlightTimelineAssetIds.delete(pendingAssetKey);
 		}
 	}
 
@@ -121,8 +176,20 @@ export function createRecordingIngestCoordinator() {
 		addPathToTimeline,
 		isPendingPath(projectId: string | null, filePath: string, normalizedPath?: string): boolean {
 			if (!projectId) return false;
-			const key = `${projectId}::${normalizePathKey(normalizedPath ?? filePath)}`;
-			return inFlightImports.has(key) || inFlightTimelineAdds.has(key);
+			return identityKeysFor(projectId, filePath, normalizedPath).some(
+				(key) => inFlightImports.has(key) || inFlightTimelineAdds.has(key),
+			);
+		},
+		isPendingAsset(projectId: string | null, assetId: string, originalPath?: string): boolean {
+			if (!projectId) return false;
+			if (inFlightTimelineAssetIds.has(`${projectId}::${assetId}`)) return true;
+			if (
+				originalPath &&
+				inFlightTimelineAdds.has(`${projectId}::${normalizePathKey(originalPath)}`)
+			) {
+				return true;
+			}
+			return false;
 		},
 	};
 }

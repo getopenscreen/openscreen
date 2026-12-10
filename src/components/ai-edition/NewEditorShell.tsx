@@ -618,30 +618,58 @@ export function NewEditorShell() {
 	// The append index is read INSIDE the chain for the same reason the doc is: off the
 	// closure, `clips.length` stays frozen at the last render, so the second add lands
 	// before the first instead of after it.
-	const handleDropAsset = useCallback(
-		(assetId: string) =>
-			enqueueTimelineWrite(() => {
+	const recordingIngest = useMemo(() => createRecordingIngestCoordinator(), []);
+
+	const appendAssetToTimeline = useCallback(
+		(assetId: string): Promise<boolean> =>
+			enqueueTimelineWrite(async () => {
 				const doc = useProjectStore.getState().document;
+				if (!doc) return false;
 				// An audio asset has no video, so it must never become a clip (issue
 				// #350) — it goes on the audio lane as a track. Adding it "to the
 				// timeline" reuses its existing track if it already has one (importing
 				// already placed one) so the same file can't stack up duplicate lanes.
-				if (doc?.assets.find((a) => a.id === assetId)?.kind === "audio") {
-					if (doc.audioTracks.some((t) => t.assetId === assetId)) return Promise.resolve();
-					return tl.addAudioTrack(assetId).then(() => undefined);
+				if (doc.assets.find((a) => a.id === assetId)?.kind === "audio") {
+					if (doc.audioTracks.some((t) => t.assetId === assetId)) return true;
+					const trackId = await tl.addAudioTrack(assetId);
+					return Boolean(trackId);
 				}
-				const at = doc?.timeline.clips.length ?? 0;
-				return tl.insertClipAt(assetId, at);
+				const beforeCount = doc.timeline.clips.length;
+				await tl.insertClipAt(assetId, beforeCount);
+				const afterCount = useProjectStore.getState().document?.timeline.clips.length ?? 0;
+				return afterCount > beforeCount;
 			}).catch((error) => {
 				toast.error(te("mediaStage.couldNotAddAsset"), {
 					description: error instanceof Error ? error.message : String(error),
 				});
+				if (error && typeof error === "object") {
+					(error as { timelineErrorToasted?: boolean }).timelineErrorToasted = true;
+				}
 				throw error;
 			}),
 		[tl, te, enqueueTimelineWrite],
 	);
 
-	const recordingIngest = useMemo(() => createRecordingIngestCoordinator(), []);
+	// External drop entry (timeline drop zone / already-imported card click): block
+	// overlapping drops for an asset whose initial recording addition is still pending.
+	const handleDropAsset = useCallback(
+		(assetId: string): Promise<boolean> => {
+			const state = useProjectStore.getState();
+			const asset = state.document?.assets.find((a) => a.id === assetId);
+			if (recordingIngest.isPendingAsset(state.projectId, assetId, asset?.originalPath)) {
+				return Promise.resolve(false);
+			}
+			return appendAssetToTimeline(assetId);
+		},
+		[recordingIngest, appendAssetToTimeline],
+	);
+
+	// Serialize recording imports on the shared document write queue so two concurrent
+	// imports or an import + timeline write cannot clobber each other's saved document.
+	const serializedAddAsset = useCallback(
+		(filePath: string, label?: string) => enqueueTimelineWrite(() => addAsset(filePath, label)),
+		[enqueueTimelineWrite, addAsset],
+	);
 
 	const handleImportRecordingPath = useCallback(
 		(filePath: string, options?: { normalizedPath?: string; label?: string }) =>
@@ -652,11 +680,11 @@ export function NewEditorShell() {
 						const state = useProjectStore.getState();
 						return { projectId: state.projectId, document: state.document };
 					},
-					addAsset,
+					addAsset: serializedAddAsset,
 				},
 				options,
 			),
-		[recordingIngest, addAsset],
+		[recordingIngest, serializedAddAsset],
 	);
 
 	const handleAddRecordingPath = useCallback(
@@ -668,12 +696,12 @@ export function NewEditorShell() {
 						const state = useProjectStore.getState();
 						return { projectId: state.projectId, document: state.document };
 					},
-					addAsset,
-					onAddToTimeline: handleDropAsset,
+					addAsset: serializedAddAsset,
+					onAddToTimeline: appendAssetToTimeline,
 				},
 				options,
 			),
-		[recordingIngest, addAsset, handleDropAsset],
+		[recordingIngest, serializedAddAsset, appendAssetToTimeline],
 	);
 
 	const handleDropRecordingPath = useCallback(
@@ -687,9 +715,11 @@ export function NewEditorShell() {
 					toast.success(copy.addedToTimeline(result.asset.label || filePath));
 				}
 			} catch (error) {
-				toast.error(copy.couldNotAdd, {
-					description: error instanceof Error ? error.message : String(error),
-				});
+				if (!(error && typeof error === "object" && "timelineErrorToasted" in error)) {
+					toast.error(copy.couldNotAdd, {
+						description: error instanceof Error ? error.message : String(error),
+					});
+				}
 			}
 		},
 		[handleAddRecordingPath, locale],

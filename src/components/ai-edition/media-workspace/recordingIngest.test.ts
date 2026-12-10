@@ -95,7 +95,7 @@ describe("createRecordingIngestCoordinator", () => {
 		const pA = coordinator.addPathToTimeline("/rec/take1.mp4", deps);
 		const pB = coordinator.addPathToTimeline("/rec/take1.mp4", deps);
 
-		expect(addAsset).toHaveBeenCalledTimes(1);
+		await vi.waitFor(() => expect(addAsset).toHaveBeenCalledTimes(1));
 
 		const created = assetSchema.parse({
 			id: "asset-new",
@@ -132,6 +132,8 @@ describe("createRecordingIngestCoordinator", () => {
 			addAsset,
 			onAddToTimeline,
 		});
+
+		await vi.waitFor(() => expect(addAsset).toHaveBeenCalledTimes(1));
 
 		// User switches to project p2 while import for p1 is still in flight.
 		state = { projectId: "p2", document: makeDoc("p2") };
@@ -195,6 +197,106 @@ describe("createRecordingIngestCoordinator", () => {
 		expect(onAddToTimeline).not.toHaveBeenCalled();
 		expect(coordinator.isPendingPath("p1", "/rec/missing.mp4")).toBe(false);
 	});
+
+	it("serializes imports of two different recordings for the same project", async () => {
+		let state: ProjectStoreSnapshot = {
+			projectId: "p1",
+			document: makeDoc("p1"),
+		};
+		const order: string[] = [];
+		let releaseFirst!: () => void;
+		const addAsset = vi.fn(async (filePath: string) => {
+			order.push(`start:${filePath}`);
+			if (filePath.endsWith("a.mp4")) {
+				await new Promise<void>((resolve) => {
+					releaseFirst = resolve;
+				});
+			}
+			const created = assetSchema.parse({
+				id: `asset-${order.length}`,
+				label: filePath,
+				originalPath: filePath,
+			});
+			state = {
+				projectId: "p1",
+				document: makeDoc("p1", [...(state.document?.assets ?? []), created]),
+			};
+			order.push(`end:${filePath}`);
+			return created;
+		});
+		const coordinator = createRecordingIngestCoordinator();
+		const deps = { getProjectState: () => state, addAsset };
+
+		const pA = coordinator.ensureImported("/rec/a.mp4", deps);
+		const pB = coordinator.ensureImported("/rec/b.mp4", deps);
+		await vi.waitFor(() => expect(order).toEqual(["start:/rec/a.mp4"]));
+		releaseFirst();
+		await Promise.all([pA, pB]);
+
+		expect(order).toEqual([
+			"start:/rec/a.mp4",
+			"end:/rec/a.mp4",
+			"start:/rec/b.mp4",
+			"end:/rec/b.mp4",
+		]);
+	});
+
+	it("returns aborted when timeline insertion returns false instead of falsely reporting added", async () => {
+		const existing = assetSchema.parse({
+			id: "asset-existing",
+			label: "Take",
+			originalPath: "/rec/demo.mp4",
+		});
+		const state: ProjectStoreSnapshot = {
+			projectId: "p1",
+			document: makeDoc("p1", [existing]),
+		};
+		const coordinator = createRecordingIngestCoordinator();
+
+		const result = await coordinator.addPathToTimeline("/rec/demo.mp4", {
+			getProjectState: () => state,
+			addAsset: vi.fn(),
+			onAddToTimeline: vi.fn(async () => false),
+		});
+
+		expect(result).toEqual({ status: "aborted" });
+	});
+
+	it("deduplicates symlink path and canonical path as the same recording", async () => {
+		let state: ProjectStoreSnapshot = {
+			projectId: "p1",
+			document: makeDoc("p1"),
+		};
+		let resolveImport!: (asset: AxcutAsset) => void;
+		const addAsset = vi.fn(
+			() =>
+				new Promise<AxcutAsset>((resolve) => {
+					resolveImport = resolve;
+				}),
+		);
+		const onAddToTimeline = vi.fn(async () => true);
+		const coordinator = createRecordingIngestCoordinator();
+		const deps = { getProjectState: () => state, addAsset, onAddToTimeline };
+
+		const fromCard = coordinator.addPathToTimeline("/links/take.mp4", deps, {
+			normalizedPath: "/real/take.mp4",
+		});
+		const fromDrop = coordinator.addPathToTimeline("/links/take.mp4", deps);
+		await vi.waitFor(() => expect(addAsset).toHaveBeenCalledTimes(1));
+
+		const created = assetSchema.parse({
+			id: "asset-sym",
+			label: "take.mp4",
+			originalPath: "/links/take.mp4",
+		});
+		state = { projectId: "p1", document: makeDoc("p1", [created]) };
+		resolveImport(created);
+
+		const [r1, r2] = await Promise.all([fromCard, fromDrop]);
+		expect(r1).toEqual({ status: "added", asset: created, imported: true });
+		expect(r2).toEqual({ status: "aborted" });
+		expect(onAddToTimeline).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe("mediaWorkspaceTypes helpers", () => {
@@ -250,8 +352,9 @@ describe("mediaWorkspaceTypes helpers", () => {
 		expect(updated?.assets[0].originalPath).toBe("/rec/a.mp4");
 	});
 
-	it("normalizes and matches Windows and POSIX paths accurately", () => {
+	it("normalizes Windows paths while keeping distinct POSIX backslash filenames distinct", () => {
 		expect(normalizePathKey("C:\\Users\\Demo\\Take.MP4")).toBe("c:/users/demo/take.mp4");
+		expect(normalizePathKey("/rec/Scene\\A.mp4")).not.toBe(normalizePathKey("/rec/scene\\a.mp4"));
 		const asset = assetSchema.parse({
 			id: "a1",
 			label: "Take",

@@ -16,7 +16,7 @@ import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { useAssetTranscriptions } from "@/lib/ai-edition/store/transcriptionStore";
 import { isStillAsset } from "@/lib/ai-edition/timeline/clip-parts";
 import { MediaCard } from "./MediaCard";
-import { MediaDetailPanel } from "./MediaDetailPanel";
+import { MediaDetailPanel, type PendingVocabularySave } from "./MediaDetailPanel";
 import styles from "./MediaWorkspace.module.css";
 import { getMediaWorkspaceCopy } from "./mediaWorkspaceCopy";
 import {
@@ -32,14 +32,13 @@ import {
 	type MediaWorkspaceItem,
 	normalizePathKey,
 	withAssetLabel,
-	withoutUnreferencedAsset,
 } from "./mediaWorkspaceTypes";
 import type { AddRecordingResult, EnsureAssetResult } from "./recordingIngest";
 
 type FolderLoadError = "not_allowed" | "not_found" | "not_directory" | "unreadable";
 
 export interface MediaWorkspaceProps {
-	onAddToTimeline: (assetId: string) => Promise<void>;
+	onAddToTimeline: (assetId: string) => Promise<boolean | undefined> | Promise<void>;
 	onAddRecordingPath: (
 		filePath: string,
 		options?: { normalizedPath?: string; label?: string },
@@ -63,6 +62,7 @@ export function MediaWorkspace({
 	const document = useProjectStore((state) => state.document);
 	const addAsset = useProjectStore((state) => state.addAsset);
 	const saveDocument = useProjectStore((state) => state.saveDocument);
+	const removeUnreferencedAsset = useProjectStore((state) => state.removeUnreferencedAsset);
 	const transcriptions = useAssetTranscriptions();
 
 	const [scope, setScope] = useState<MediaScope>(() => (projectId ? "project" : "folder"));
@@ -87,6 +87,7 @@ export function MediaWorkspace({
 	const [renaming, setRenaming] = useState(false);
 
 	const loadSeqRef = useRef(0);
+	const vocabularySaveRef = useRef<PendingVocabularySave | undefined>(undefined);
 
 	// Sync default scope when a project opens/closes unless the user already chose a tab manually.
 	useEffect(() => {
@@ -342,8 +343,10 @@ export function MediaWorkspace({
 		setKeyBusy(item.key, true);
 		try {
 			if (item.asset) {
-				await onAddToTimeline(item.asset.id);
-				toast.success(copy.addedToTimeline(item.displayName));
+				const inserted = await onAddToTimeline(item.asset.id);
+				if (inserted !== false) {
+					toast.success(copy.addedToTimeline(item.displayName));
+				}
 				return;
 			}
 			const result = await onAddRecordingPath(item.path, {
@@ -356,9 +359,13 @@ export function MediaWorkspace({
 				toast.success(copy.addedToTimeline(item.displayName));
 			}
 		} catch (error) {
-			toast.error(copy.couldNotAdd, {
-				description: error instanceof Error ? error.message : String(error),
-			});
+			// `onAddToTimeline` (shell's handleDropAsset) owns timeline insertion error
+			// toasts; only surface import-stage errors that occur before insertion.
+			if (!(error && typeof error === "object" && "timelineErrorToasted" in error)) {
+				toast.error(copy.couldNotAdd, {
+					description: error instanceof Error ? error.message : String(error),
+				});
+			}
 		} finally {
 			setKeyBusy(item.key, false);
 		}
@@ -396,20 +403,14 @@ export function MediaWorkspace({
 			toast.error(copy.removeInTimelineBlocked);
 			return;
 		}
-		const originatingProjectId = useProjectStore.getState().projectId;
-		const latest = useProjectStore.getState().document;
-		if (!originatingProjectId || !latest || latest.project.id !== originatingProjectId) {
-			return;
-		}
-		const next = withoutUnreferencedAsset(latest, item.asset.id);
-		if (!next) {
-			toast.error(copy.removeInTimelineBlocked);
-			return;
-		}
 		setKeyBusy(item.key, true);
 		try {
-			const ok = await saveDocument(next, { history: true });
-			if (!ok) {
+			const outcome = await removeUnreferencedAsset(item.asset.id);
+			if (outcome === "referenced") {
+				toast.error(copy.removeInTimelineBlocked);
+				return;
+			}
+			if (outcome !== "removed") {
 				toast.error(copy.removeFailed);
 				return;
 			}
@@ -687,6 +688,7 @@ export function MediaWorkspace({
 							copy={copy}
 							busy={Boolean(busyKeys[selectedItem.key])}
 							hasProject={Boolean(projectId)}
+							vocabularySaveRef={vocabularySaveRef}
 							onClose={() => setDetailOpen(false)}
 							onAddToTimeline={(clicked) => void handleAddItemToTimeline(clicked)}
 							onImportOnly={(clicked) => void handleImportItemOnly(clicked)}

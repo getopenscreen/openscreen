@@ -1,5 +1,5 @@
 import { Download, Pencil, Plus, RotateCw, X } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { type MutableRefObject, useMemo, useRef, useState } from "react";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { VOCABULARY_MAX_CHARS, withVocabulary } from "@/lib/ai-edition/document/transcript";
@@ -28,11 +28,17 @@ import styles from "./MediaWorkspace.module.css";
 import type { MediaWorkspaceCopy } from "./mediaWorkspaceCopy";
 import type { MediaWorkspaceItem } from "./mediaWorkspaceTypes";
 
+export interface PendingVocabularySave {
+	projectId: string;
+	promise: Promise<boolean>;
+}
+
 export function MediaDetailPanel({
 	item,
 	copy,
 	busy,
 	hasProject,
+	vocabularySaveRef,
 	onClose,
 	onAddToTimeline,
 	onImportOnly,
@@ -42,6 +48,7 @@ export function MediaDetailPanel({
 	copy: MediaWorkspaceCopy;
 	busy: boolean;
 	hasProject: boolean;
+	vocabularySaveRef?: MutableRefObject<PendingVocabularySave | undefined>;
 	onClose: () => void;
 	onAddToTimeline: (item: MediaWorkspaceItem) => void;
 	onImportOnly: (item: MediaWorkspaceItem) => void;
@@ -54,7 +61,8 @@ export function MediaDetailPanel({
 	const transcriptions = useAssetTranscriptions();
 	const requestTranscription = useTranscriptionStore((state) => state.request);
 	const transcriptionLabel = useTranscriptionLabel();
-	const vocabularySave = useRef<Promise<boolean>>(undefined);
+	const fallbackVocabularySave = useRef<PendingVocabularySave | undefined>(undefined);
+	const sharedVocabularySave = vocabularySaveRef ?? fallbackVocabularySave;
 	const [lang, setLang] = useState<TranscriptLanguageCode>("auto");
 
 	const regenLanguageOptions = useMemo(
@@ -80,7 +88,10 @@ export function MediaDetailPanel({
 		const latest = useProjectStore.getState().document;
 		const next = latest && withVocabulary(latest, nextValue);
 		if (next) {
-			vocabularySave.current = saveDocument(next, { history: true });
+			sharedVocabularySave.current = {
+				projectId: next.project.id,
+				promise: saveDocument(next, { history: true }),
+			};
 		}
 	}
 
@@ -210,9 +221,12 @@ export function MediaDetailPanel({
 					</label>
 
 					<div>
-						<span className={styles.fieldLabel}>{t("mediaStage.regenerateAs")}</span>
+						<label className={styles.fieldLabel} htmlFor="media-workspace-regen-lang">
+							{t("mediaStage.regenerateAs")}
+						</label>
 						<div className={styles.regenRow}>
 							<select
+								id="media-workspace-regen-lang"
 								className={styles.regenSelect}
 								value={lang}
 								onChange={(event) => setLang(event.target.value as TranscriptLanguageCode)}
@@ -237,9 +251,11 @@ export function MediaDetailPanel({
 										selectedBusy
 											? undefined
 											: async () => {
-													const saving = vocabularySave.current;
-													vocabularySave.current = undefined;
-													if ((await saving) === false) return;
+													const pending = sharedVocabularySave.current;
+													if (pending && pending.projectId === document?.project.id) {
+														sharedVocabularySave.current = undefined;
+														if ((await pending.promise) === false) return;
+													}
 													void requestTranscription(asset.id, lang);
 												}
 									}

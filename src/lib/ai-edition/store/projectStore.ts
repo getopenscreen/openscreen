@@ -197,6 +197,12 @@ export interface ProjectState {
 	setSelectedAudioTrackId: (id: string | null) => void;
 	removeAsset: (assetId: string) => Promise<void>;
 	/**
+	 * Remove an unreferenced project asset (recording or still) with undo history
+	 * while holding `assetRemovalsInFlight` so a concurrent background duration probe
+	 * cannot write the removed asset back onto disk.
+	 */
+	removeUnreferencedAsset: (assetId: string) => Promise<"removed" | "referenced" | "failed">;
+	/**
 	 * Write the document to disk. Resolves `true` when it took effect, `false` when it
 	 * did not.
 	 *
@@ -609,6 +615,31 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			dirty: false,
 			lastSavedAt: new Date(),
 		});
+	},
+
+	async removeUnreferencedAsset(assetId) {
+		const { projectId, document } = get();
+		if (!projectId || !document || document.project.id !== projectId) return "failed";
+		if (!document.assets.some((asset) => asset.id === assetId)) return "failed";
+		const referencedByClip = document.timeline.clips.some((clip) => clip.assetId === assetId);
+		const referencedByAudio = document.audioTracks.some((track) => track.assetId === assetId);
+		if (referencedByClip || referencedByAudio) return "referenced";
+
+		const next: AxcutDocument = {
+			...document,
+			assets: document.assets.filter((asset) => asset.id !== assetId),
+			transcripts: (document.transcripts ?? []).filter(
+				(transcript) => transcript.assetId !== assetId,
+			),
+		};
+
+		assetRemovalsInFlight += 1;
+		try {
+			const ok = await get().saveDocument(next, { history: true });
+			return ok ? "removed" : "failed";
+		} finally {
+			assetRemovalsInFlight -= 1;
+		}
 	},
 
 	async saveDocument(document, opts) {

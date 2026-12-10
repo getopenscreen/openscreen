@@ -127,6 +127,7 @@ describe("recordingLibrary", () => {
 		const otherDir = await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-rec-other-"));
 		try {
 			expect(await isDirectoryApproved(tmpDir, [tmpDir])).toBe(true);
+			expect(await isDirectoryApproved(`${tmpDir} `, [tmpDir])).toBe(false);
 			expect(await isDirectoryApproved(otherDir, [tmpDir])).toBe(false);
 			expect(await isDirectoryApproved("", [tmpDir])).toBe(false);
 			expect(normalizeComparePath("C:\\Videos\\Clip.MP4", "win32")).toBe(
@@ -135,5 +136,53 @@ describe("recordingLibrary", () => {
 		} finally {
 			await fs.rm(otherDir, { recursive: true, force: true });
 		}
+	});
+
+	it("rejects symlinks that escape allowed directories or point to non-video files", async () => {
+		const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-rec-outside-"));
+		try {
+			const secretTxt = path.join(outsideDir, "secret.txt");
+			const outsideMp4 = path.join(outsideDir, "outside.mp4");
+			const localSecret = path.join(tmpDir, "notes.txt");
+			const validMp4 = path.join(tmpDir, "real-take.mp4");
+			await fs.writeFile(secretTxt, "top-secret");
+			await fs.writeFile(outsideMp4, "outside-video");
+			await fs.writeFile(localSecret, "local-notes");
+			await fs.writeFile(validMp4, "real-video");
+
+			await fs.symlink(secretTxt, path.join(tmpDir, "leak.mp4"));
+			await fs.symlink(outsideMp4, path.join(tmpDir, "escape.mp4"));
+			await fs.symlink(localSecret, path.join(tmpDir, "disguised.mp4"));
+
+			const result = await listRecordingDirectory(tmpDir, {
+				allowedExtensions: ALLOWED_VIDEO_EXTENSIONS,
+				allowedTargetDirs: [tmpDir],
+			});
+			expect(result.success).toBe(true);
+			if (!result.success) return;
+			expect(result.items.map((item) => item.fileName)).toEqual(["real-take.mp4"]);
+		} finally {
+			await fs.rm(outsideDir, { recursive: true, force: true });
+		}
+	});
+
+	it("does not exclude an unrelated local video by webcam basename from an orphaned manifest", async () => {
+		const localTake = path.join(tmpDir, "camera-take.webm");
+		await fs.writeFile(localTake, "unrelated-video");
+		await fs.writeFile(
+			path.join(tmpDir, "orphan.session.json"),
+			JSON.stringify({
+				screenVideoPath: "/nonexistent/archive/orphan.webm",
+				webcamVideoPath: "/nonexistent/archive/camera-take.webm",
+				createdAt: 1_700_000_000_000,
+			}),
+		);
+
+		const result = await listRecordingDirectory(tmpDir, {
+			allowedExtensions: ALLOWED_VIDEO_EXTENSIONS,
+		});
+		expect(result.success).toBe(true);
+		if (!result.success) return;
+		expect(result.items.map((item) => item.fileName)).toEqual(["camera-take.webm"]);
 	});
 });

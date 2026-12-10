@@ -12,15 +12,17 @@ const PROBE_TIMEOUT_MS = 6000;
 const THUMB_MAX_WIDTH = 360;
 
 const previewCache = new Map<string, MediaPreviewMetadata>();
-const inFlightProbes = new Map<string, Promise<MediaPreviewMetadata>>();
 
 interface QueueJob {
 	cacheKey: string;
 	filePath: string;
-	resolve: (value: MediaPreviewMetadata) => void;
+	subscribers: number;
+	started: boolean;
+	listeners: Set<(value: MediaPreviewMetadata) => void>;
 }
 
 const queue: QueueJob[] = [];
+const jobsByKey = new Map<string, QueueJob>();
 let activeCount = 0;
 
 function makeCacheKey(filePath: string, mtimeMs: number | null, sizeBytes: number | undefined) {
@@ -28,6 +30,8 @@ function makeCacheKey(filePath: string, mtimeMs: number | null, sizeBytes: numbe
 }
 
 function setCached(cacheKey: string, value: MediaPreviewMetadata) {
+	// Never cache a completely failed/empty probe so transient read errors can retry.
+	if (value.thumbnailUrl === null && value.durationSec === null) return;
 	if (previewCache.has(cacheKey)) {
 		previewCache.delete(cacheKey);
 	}
@@ -153,23 +157,69 @@ function drainQueue() {
 	while (activeCount < MAX_CONCURRENT_PROBES && queue.length > 0) {
 		const job = queue.shift();
 		if (!job) break;
+		if (job.subscribers <= 0) {
+			jobsByKey.delete(job.cacheKey);
+			continue;
+		}
+		job.started = true;
 		activeCount += 1;
 		void probeVideoPreview(job.filePath)
 			.then((result) => {
 				setCached(job.cacheKey, result);
-				job.resolve(result);
+				for (const listener of job.listeners) listener(result);
 			})
 			.catch(() => {
 				const empty: MediaPreviewMetadata = { thumbnailUrl: null, durationSec: null };
-				setCached(job.cacheKey, empty);
-				job.resolve(empty);
+				for (const listener of job.listeners) listener(empty);
 			})
 			.finally(() => {
-				inFlightProbes.delete(job.cacheKey);
+				jobsByKey.delete(job.cacheKey);
 				activeCount -= 1;
 				drainQueue();
 			});
 	}
+}
+
+export function subscribeMediaPreview(
+	filePath: string,
+	mtimeMs: number | null,
+	sizeBytes: number | undefined,
+	onResult: (value: MediaPreviewMetadata) => void,
+): () => void {
+	const cacheKey = makeCacheKey(filePath, mtimeMs, sizeBytes);
+	const cached = previewCache.get(cacheKey);
+	if (cached) {
+		onResult(cached);
+		return () => undefined;
+	}
+
+	let job = jobsByKey.get(cacheKey);
+	if (!job) {
+		job = {
+			cacheKey,
+			filePath,
+			subscribers: 0,
+			started: false,
+			listeners: new Set(),
+		};
+		jobsByKey.set(cacheKey, job);
+		queue.push(job);
+	}
+	job.subscribers += 1;
+	job.listeners.add(onResult);
+	drainQueue();
+
+	return () => {
+		if (!job) return;
+		job.listeners.delete(onResult);
+		job.subscribers = Math.max(0, job.subscribers - 1);
+		// Drop queued work that has not started yet once its last subscriber leaves.
+		if (!job.started && job.subscribers === 0) {
+			const idx = queue.indexOf(job);
+			if (idx >= 0) queue.splice(idx, 1);
+			jobsByKey.delete(cacheKey);
+		}
+	};
 }
 
 export function loadMediaPreview(
@@ -177,19 +227,14 @@ export function loadMediaPreview(
 	mtimeMs: number | null,
 	sizeBytes: number | undefined,
 ): Promise<MediaPreviewMetadata> {
-	const cacheKey = makeCacheKey(filePath, mtimeMs, sizeBytes);
-	const cached = previewCache.get(cacheKey);
+	const cached = getCachedMediaPreview(filePath, mtimeMs, sizeBytes);
 	if (cached) return Promise.resolve(cached);
-
-	const pending = inFlightProbes.get(cacheKey);
-	if (pending) return pending;
-
-	const promise = new Promise<MediaPreviewMetadata>((resolve) => {
-		queue.push({ cacheKey, filePath, resolve });
-		drainQueue();
+	return new Promise<MediaPreviewMetadata>((resolve) => {
+		const unsubscribe = subscribeMediaPreview(filePath, mtimeMs, sizeBytes, (result) => {
+			unsubscribe();
+			resolve(result);
+		});
 	});
-	inFlightProbes.set(cacheKey, promise);
-	return promise;
 }
 
 export function getCachedMediaPreview(
@@ -220,11 +265,12 @@ export function useMediaPreview(
 	useEffect(() => {
 		if (!visible || preview !== null) return;
 		let active = true;
-		void loadMediaPreview(filePath, mtimeMs, sizeBytes).then((result) => {
+		const unsubscribe = subscribeMediaPreview(filePath, mtimeMs, sizeBytes, (result) => {
 			if (active) setPreview(result);
 		});
 		return () => {
 			active = false;
+			unsubscribe();
 		};
 	}, [filePath, mtimeMs, sizeBytes, visible, preview]);
 

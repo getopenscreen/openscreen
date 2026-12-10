@@ -667,8 +667,8 @@ export function V4Timeline({
 	/** Incremented whenever an in-flight scrub must be discarded. */
 	seekEpochRef?: RefObject<number>;
 	variant?: "edit" | "media";
-	onDropAsset?: (assetId: string) => Promise<void>;
-	onDropRecordingPath?: (filePath: string) => Promise<void>;
+	onDropAsset?: (assetId: string) => Promise<unknown>;
+	onDropRecordingPath?: (filePath: string) => Promise<unknown>;
 	videoSources?: VideoSource[];
 	playing: boolean;
 	onTogglePlay: () => void;

@@ -77,10 +77,9 @@ export async function isDirectoryApproved(
 	approvedDirs: Iterable<string>,
 	platform: NodeJS.Platform = process.platform,
 ): Promise<boolean> {
-	const trimmed = requestedDir.trim();
-	if (!trimmed) return false;
-	const target = await canonicalizeComparePath(trimmed, platform);
-	const targetResolved = normalizeComparePath(trimmed, platform);
+	if (!requestedDir.trim()) return false;
+	const target = await canonicalizeComparePath(requestedDir, platform);
+	const targetResolved = normalizeComparePath(requestedDir, platform);
 	for (const candidate of approvedDirs) {
 		if (!candidate) continue;
 		const approvedResolved = normalizeComparePath(candidate, platform);
@@ -89,6 +88,16 @@ export async function isDirectoryApproved(
 		if (approvedCanonical === target) return true;
 	}
 	return false;
+}
+
+function isWithinCanonicalDir(
+	targetPath: string,
+	baseDir: string,
+	platform: NodeJS.Platform,
+): boolean {
+	const sep = platform === "win32" ? "\\" : "/";
+	const normalizedBase = baseDir.endsWith(sep) ? baseDir.slice(0, -1) : baseDir;
+	return targetPath === normalizedBase || targetPath.startsWith(`${normalizedBase}${sep}`);
 }
 
 function isWebcamCompanionName(fileName: string): boolean {
@@ -170,6 +179,8 @@ function classifyFsError(error: unknown): {
 export interface ListRecordingDirectoryOptions {
 	allowedExtensions: ReadonlySet<string>;
 	registryBaseDirs?: readonly string[];
+	/** Canonical containment roots permitted for symlink targets (defaults to the listed dir). */
+	allowedTargetDirs?: readonly string[];
 	platform?: NodeJS.Platform;
 }
 
@@ -235,6 +246,11 @@ export async function listRecordingDirectory(
 		[resolvedDir, ...(options.registryBaseDirs ?? [])],
 		platform,
 	);
+	const videoCandidateNames = new Set(
+		videoCandidates.map((candidate) =>
+			platform === "win32" ? candidate.fileName.toLowerCase() : candidate.fileName,
+		),
+	);
 	const excludedWebcamNames = new Set<string>();
 	const sessionByScreenPath = new Map<string, SessionRecord>();
 	const sessionByManifestStem = new Map<string, SessionRecord>();
@@ -252,12 +268,22 @@ export async function listRecordingDirectory(
 		if (record.webcamPathNorm) {
 			excludedWebcamPaths.add(record.webcamPathNorm);
 		}
-		if (record.webcamBaseName) {
+		// Only apply basename fallback for relocated companion webcams when the
+		// session's own screen recording is also present beside the manifest here.
+		const screenNameKey =
+			platform === "win32" ? record.screenBaseName.toLowerCase() : record.screenBaseName;
+		if (record.webcamBaseName && videoCandidateNames.has(screenNameKey)) {
 			excludedWebcamNames.add(
 				platform === "win32" ? record.webcamBaseName.toLowerCase() : record.webcamBaseName,
 			);
 		}
 	}
+
+	const canonicalAllowedBases = await Promise.all(
+		[resolvedDir, ...(options.allowedTargetDirs ?? [])].map((dir) =>
+			canonicalizeComparePath(dir, platform),
+		),
+	);
 
 	const items: RecordingLibraryItem[] = [];
 	for (const candidate of videoCandidates) {
@@ -266,16 +292,28 @@ export async function listRecordingDirectory(
 		if (excludedWebcamNames.has(nameKey)) continue;
 
 		let stat: Awaited<ReturnType<typeof fs.stat>>;
+		let realTargetPath: string;
 		try {
-			stat = await fs.stat(candidate.fullPath);
+			realTargetPath = await fs.realpath(candidate.fullPath);
+			stat = await fs.stat(realTargetPath);
 		} catch {
-			// File disappeared or became unreadable mid-scan.
+			// File disappeared, broken symlink, or became unreadable mid-scan.
 			continue;
 		}
 		if (!stat.isFile()) continue;
 
+		// Reject symlinks whose real target does not have an allowed video extension
+		// or escapes the browsed directory / approved read locations.
+		const targetExt = path.extname(realTargetPath).toLowerCase();
+		if (!options.allowedExtensions.has(targetExt)) continue;
+
 		const resolvedPath = path.resolve(candidate.fullPath);
-		const normalizedPath = await canonicalizeComparePath(resolvedPath, platform);
+		const normalizedPath = platform === "win32" ? realTargetPath.toLowerCase() : realTargetPath;
+		if (
+			!canonicalAllowedBases.some((base) => isWithinCanonicalDir(normalizedPath, base, platform))
+		) {
+			continue;
+		}
 		const resolvedKey = normalizeComparePath(resolvedPath, platform);
 		if (excludedWebcamPaths.has(normalizedPath) || excludedWebcamPaths.has(resolvedKey)) {
 			continue;

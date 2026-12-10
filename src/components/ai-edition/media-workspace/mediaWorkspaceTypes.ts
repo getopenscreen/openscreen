@@ -58,17 +58,22 @@ export function basename(filePath: string): string {
 
 /**
  * Normalize a file path for renderer-side matching between directory scans and
- * `AxcutAsset.originalPath`. Case-insensitive on Windows paths (drive letter or backslashes).
+ * `AxcutAsset.originalPath`. Windows drive/UNC paths fold separators and case;
+ * POSIX paths keep literal backslashes and case sensitivity intact.
  */
 export function normalizePathKey(filePath: string): string {
 	const trimmed = filePath.trim();
 	const withoutFilePrefix = trimmed.startsWith("file://")
 		? trimmed.slice("file://".length)
 		: trimmed;
-	const unified = withoutFilePrefix.replace(/\\/g, "/").replace(/\/+/g, "/");
-	const stripped = unified.length > 1 ? unified.replace(/\/$/, "") : unified;
-	const looksWindows = /^[a-zA-Z]:\//.test(stripped) || trimmed.includes("\\");
-	return looksWindows ? stripped.toLowerCase() : stripped;
+	const isWindows = /^[a-zA-Z]:[\\/]/.test(withoutFilePrefix) || /^\\\\/.test(withoutFilePrefix);
+	if (isWindows) {
+		const unified = withoutFilePrefix.replace(/\\/g, "/").replace(/\/+/g, "/");
+		const stripped = unified.length > 1 ? unified.replace(/\/$/, "") : unified;
+		return stripped.toLowerCase();
+	}
+	const collapsed = withoutFilePrefix.replace(/\/+/g, "/");
+	return collapsed.length > 1 ? collapsed.replace(/\/$/, "") : collapsed;
 }
 
 export function formatDateKey(timestampMs: number): string {

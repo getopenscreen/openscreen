@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, ipcMain, Menu, screen } from "electron";
 import { cameraPreviewBounds, resizedCameraPreviewBounds } from "../src/lib/cameraPreview";
+import { trackWaylandCountdownRenderer } from "./countdownOverlay";
 import {
 	fitEditorRect,
 	loadEditorWindowState,
@@ -934,6 +935,9 @@ export function createCountdownOverlayWindow(): BrowserWindow {
 
 	followAcrossSpaces(win);
 	keepAlwaysOnTop(win);
+	if (usesWaylandBackend(process.platform, app.commandLine, process.env)) {
+		trackWaylandCountdownRenderer(win);
+	}
 
 	if (VITE_DEV_SERVER_URL) {
 		win.loadURL(VITE_DEV_SERVER_URL + "?windowType=countdown-overlay");

@@ -12,11 +12,9 @@
 // is created after that and made the call above, so the policy was reversed the moment the
 // first window opened. The source selector and the countdown overlay did the same.
 //
-// The cost of skipping the transform: an app that stays regular cannot float its windows
-// over ANOTHER app's full-screen Space (AppKit reserves that for accessory apps since
-// 10.14). The HUD still follows across ordinary Spaces, which is what these calls were
-// added for (e7d82e147). The HUD is excluded from capture anyway, and a take can still be
-// stopped from the tray.
+// Skipping the transform has one catch: an ordinary window of a regular app cannot float
+// over ANOTHER app's full-screen Space. A panel (NSPanel) can, with the app still regular,
+// so the floating windows are also created with `overlayWindowOptions()`. Both are needed.
 
 /** The slice of `BrowserWindow` this needs, so the rule can be tested without Electron. */
 export type SpacesFollowingWindow = {
@@ -37,4 +35,14 @@ export function followAcrossSpaces(
 		visibleOnFullScreen: true,
 		skipTransformProcessType: true,
 	});
+}
+
+/**
+ * Constructor options for a window that floats above other apps, full-screen ones included.
+ * `type` only exists at construction time, so it cannot live in `followAcrossSpaces`.
+ */
+export function overlayWindowOptions(platform: NodeJS.Platform = process.platform): {
+	type?: "panel";
+} {
+	return platform === "darwin" ? { type: "panel" } : {};
 }

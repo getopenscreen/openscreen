@@ -1,0 +1,9 @@
+﻿# Windows Studio preflight for PR #1737
+
+The live draft head was `c43d9ea991d5b4cb8bc3f4e2f21965ec3b38989b`. Its GitHub base was `7949d409335c207508ea3abea48cd03183f4a9b3`.
+
+The leased windows-qa Windows 11 Enterprise LTSC evaluation guest exposed a 1024 × 768 desktop signed in as Rusuban desktop QA. The approved desktop tool captured the full guest, dismissed Start with Escape, launched OpenScreen QA from its enrolled shortcut, captured the capture fixture and Electron HUD, and opened Studio by clicking its HUD button. The resulting screenshot showed Studio in Edit with no project. Window-specific capture instructed us to use the full guest screenshot. GPU, audio hardware and capture capabilities were unverified. Screenshots were observed in the tool results.
+
+The enrolled app's build provenance was unverified, so this was an input and screenshot control only. The exact head has a [successful Build Electron App run](https://github.com/getopenscreen/openscreen/actions/runs/48433516148) with a 179,799,420-byte Windows x64 artifact (ID 16347932457). No matching Build Electron App run was found for the exact base in the Actions results checked. Repeated SSH probes timed out during banner exchange on the configured Windows QA endpoint, preventing staging, build verification and measurement in the leased worktree.
+
+Neither exact revision was exercised. Long/heavy exports, peak memory, decoded audio and segment timing, unaffected pixel identity, same-instant preview/export parity, and real-app export time, frame rate, frame time, seek latency, CPU/GPU and dropped frames remain pending. No A/B figures or export artifacts were produced. Linux needs [authorized disk-backed staging](https://github.com/getopenscreen/openscreen/blob/qa-1737-retry-7a18/docs/qa-1737-retry.md). macOS remains pending.

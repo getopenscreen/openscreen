@@ -2967,10 +2967,10 @@ export function registerIpcHandlers(
 						hudWindow.webContents.send("stop-recording-from-tray");
 					}
 				};
-				// The portal may lack EMBEDDED and get METADATA instead (#1357): the
-				// pointer is then not in the pixels, so the editor has to draw it.
+				// Persist what the portal negotiated. The editor must only draw an
+				// editable cursor when the original pointer is absent from the capture.
 				linuxNativeCaptureCursorMode =
-					session.cursorMode === "metadata" ? "editable-overlay" : cursorCaptureMode;
+					session.cursorMode === "metadata" ? "editable-overlay" : "system";
 
 				// The portal's answer, not an in-app selection — on Wayland there
 				// is none to have. This used to read `selectedSource || { name:

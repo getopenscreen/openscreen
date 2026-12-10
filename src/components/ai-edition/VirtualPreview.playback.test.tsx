@@ -497,6 +497,7 @@ describe("VirtualPreview imported audio track boost", () => {
 		if (!videoEl) throw new Error("no <video>");
 		driveVideo(videoEl as HTMLVideoElement);
 		act(() => fireEvent.loadedMetadata(videoEl));
+		act(() => fireEvent.play(videoEl));
 		const audioEl = container.querySelector<HTMLAudioElement>(
 			'[data-testid="preview-audio-track-trk"]',
 		);
@@ -522,9 +523,12 @@ describe("VirtualPreview imported audio track boost", () => {
 		);
 		const videoEl = container.querySelector("video");
 		if (!videoEl) throw new Error("no <video>");
-		driveVideo(videoEl as HTMLVideoElement);
+		driveVideo(videoEl);
+		Object.defineProperty(videoEl, "audioTracks", { value: { length: 1 } });
 		act(() => fireEvent.loadedMetadata(videoEl));
 
+		expect(createdShapers).toHaveLength(0);
+		act(() => fireEvent.play(videoEl));
 		const ceiling = createdShapers.at(-1);
 		expect(ceiling?.curve).toBeInstanceOf(Float32Array);
 		const speakers = ceiling?.connect.mock.calls[0]?.[0];
@@ -532,6 +536,23 @@ describe("VirtualPreview imported audio track boost", () => {
 		for (const gain of createdGains) {
 			expect(gain.connect).not.toHaveBeenCalledWith(speakers);
 		}
+	});
+
+	it("does not open the output device when playing a confirmed silent source", () => {
+		const { container } = render(
+			<VirtualPreview
+				videoSources={[{ id: "a1", src: "file:///tmp/a1.mp4", label: "a1" }]}
+				clips={[clip("c1", "a1", 0, 10, 0)]}
+				onTimeChange={vi.fn()}
+			/>,
+		);
+		const video = container.querySelector("video");
+		if (!video) throw new Error("no <video>");
+		driveVideo(video);
+		Object.defineProperty(video, "audioTracks", { value: { length: 0 } });
+		act(() => fireEvent.loadedMetadata(video));
+		act(() => fireEvent.play(video));
+		expect(createdShapers).toHaveLength(0);
 	});
 });
 

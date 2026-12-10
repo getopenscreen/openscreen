@@ -70,7 +70,7 @@ buildNpmPackage {
       );
     };
 
-  npmDepsHash = "sha256-L6RPEDQYgKA170MYUETAP7GyGVsKkw6638p7RhtA0W0=";
+  npmDepsHash = "sha256-E1ytJckmxmq6RPgGIlzACkcnNdI8zjMYqYKrjzTKpI8=";
 
   env.ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
 

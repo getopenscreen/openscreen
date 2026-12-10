@@ -1,0 +1,21 @@
+# OpenScreen #1728 vivobook recovery
+
+Evidence is pending. The live PR head and the existing QA branch both pointed to `e417c09a93285c5120c4ae0f268016b58f9439f7`. The current main was `ee3a17f951db21c7b219cc8a5cb50a02a1c53f74`. Their merge base was `357ccfaabc57d652aae5098ac70c0f22fa0861c6`. The two intervening main commits touch compositor code, including the timeline walk.
+
+## Linux build and session
+
+- Vivobook SSH and this run's lease were confirmed. The enrolled Linux x86-64 X11 desktop at display :191 returned a 1280 × 720 root screenshot and reported coordinate input available. Window introspection was unavailable. OpenScreen never launched, so visibility and control of the actual app are unverified.
+- The previous exact-head checkout had no built Electron app or native addon. Both current candidates required a new Nix package and compositor derivation. The exact-head build failed before Cargo compiled the addon. Copying the 21,185,696-byte FFmpeg libavcodec library to the Nix sandbox returned ENOSPC. The root volume went from 525,131,776 bytes free at the initial probe to 266,936,320 bytes after the source and build retries. Inodes were available.
+- Comparable packages in the Nix store occupy 410,583,040 bytes for the app and 45,629,440 bytes for its addon. Budget about 912,424,960 bytes for both app/addon pairs, or 645,488,640 bytes beyond the last measured free space, before build scratch, new shared dependencies or test media. This is a package-size estimate. The full build peak and exact required capacity could not be measured because the first build stopped before compilation.
+- The QA account cannot redirect the Nix daemon build directory. The daemon explicitly ignored the restricted setting. The two RAM-backed filesystems had 1,231,429,632 and 1,599,971,328 bytes free, respectively, and do not provide additional space for the daemon build as configured. No previous worker or personal files were changed. The exact-head Linux CI build succeeded and retained a small diagnostics artifact. It did not retain an app package.
+- The only enrolled Linux QA machine listed for this run is vivobook. A Linux retry needs space on that machine or prebuilt exact Linux binaries from an authorized builder with sufficient space. The authorized Windows QA machine is a separate platform candidate. Its desktop readiness was not tested. The macOS machine was listed as leased. Both platforms still need proof. Wayland, hardware GPU and capture were outside this isolated software X11 session.
+
+## Proof and review
+
+No current-head Electron comparison ran. The held frame at a gap cut, decoder drain, truncated track, ordinary cuts, unaffected export pixel identity, same-instant composition and timing, and controlled heavy-case export and preview within 5% all remain pending. The heavy case still needs export time, preview frame rate and frame time, seek latency, CPU/GPU and drops.
+
+The earlier WSL Electron proof at `33e4d0a` versus `7949d40` reported matching ordinary-cut pixels, including 1.010 s at 60 fps, successful gap recovery, rejection of truncated camera tracks on both builds, and matching unaffected synthetic exports. It also found the camera overlay larger in export on both builds and did not establish a controlled heavy preview comparison. CodeRabbit accepted its ordinary-cut comparison and left the rendering and performance request open. This recovery produced no new results to address the thread. [Earlier proof](https://github.com/getopenscreen/openscreen/pull/1728#issuecomment-7493203422) · [Open thread](https://github.com/getopenscreen/openscreen/pull/1728#discussion_r4810718432)
+
+The CodeRabbit check was skipped at 23:31 UTC on December 9. The first manual retry was posted at 23:40:35 UTC. No later review or skip response to that retry was visible during this run. The earliest second request would be 00:40:35 UTC on December 10 if the first retry was skipped. [First retry](https://github.com/getopenscreen/openscreen/pull/1728#issuecomment-7569562945)
+
+Give the P0 fix precedence over the open shared-file PRs #1543, #1652, #1704, #1711, #1717, #1720, #1736 and #1737. Recheck their diffs on the resulting base before testing them.

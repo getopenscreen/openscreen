@@ -136,6 +136,8 @@ beforeEach(async () => {
 	};
 	store = (await import("@/lib/ai-edition/store/projectStore")).useProjectStore;
 	store.setState({ projectId: "P", document: null });
+	const { useChatPromptBus } = await import("@/lib/ai-edition/store/useChatPromptBus");
+	useChatPromptBus.getState().consume();
 });
 afterEach(cleanup);
 async function panel() {
@@ -439,6 +441,32 @@ describe("chat usage and asynchronous identity", () => {
 		await waitFor(() => expect(view.getByRole("textbox")).toHaveValue("Restored A"));
 		await send(view);
 		await view.findByText("Next answer");
+	});
+	it("holds queued auto-enhance prompts until rewind finishes", async () => {
+		const { useChatPromptBus } = await import("@/lib/ai-edition/store/useChatPromptBus");
+		const save = deferred<"applied">();
+		mocks.applyRewindDocument.mockReturnValue(save.promise);
+		mocks.rewind.mockResolvedValue({
+			success: true,
+			messages: [],
+			prompt: "Restored A",
+			document: {},
+		});
+		mocks.run.mockResolvedValue({
+			success: true,
+			assistantMessage: message("auto", "Auto answer"),
+		});
+		const view = await rewindPanel();
+		await confirmRewind(view);
+		await waitFor(() => expect(mocks.applyRewindDocument).toHaveBeenCalled());
+
+		act(() => useChatPromptBus.getState().submit("Auto enhance turn"));
+		expect(useChatPromptBus.getState().pending).toBe("Auto enhance turn");
+		expect(mocks.run).not.toHaveBeenCalled();
+
+		await act(async () => save.resolve("applied"));
+		await waitFor(() => expect(useChatPromptBus.getState().pending).toBeNull());
+		await view.findByText("Auto answer");
 	});
 	it("does not start a model turn after first-session creation finishes in a different project", async () => {
 		const creating = deferred<AiEditionChatSessionSummary>();

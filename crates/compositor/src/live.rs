@@ -59,12 +59,11 @@ fn webcam_seek_time(screen_source_time_sec: f64, webcam_offset_sec: f64) -> f64 
 
 unsafe fn seek_webcam(decoder: &mut Decoder, target: f64) -> Result<*mut crate::ffi::AVFrame> {
     let frame = decoder.seek_to_or_last(target)?;
-    #[cfg(target_os = "linux")]
     if !frame.is_null()
         && decoder.cur_time_sec() - target > crate::timeline_walk::CLIP_START_TAIL_TOLERANCE_SEC + 1e-6
     {
-        // MP4 indexes can seek to the resumed keyframe by DTS even when its PTS is
-        // still seconds ahead. Recover the held frame using the export look-behind.
+        // A sparse camera seek can land on the resumed frame past the cut.
+        // Recover the held frame using the same look-behind as export.
         crate::timeline_walk::seek_before_gap(decoder, target, f64::INFINITY)?;
         return Ok(decoder.cur_frame());
     }

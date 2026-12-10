@@ -2692,9 +2692,7 @@ export function registerIpcHandlers(
 	ipcMain.handle("countdown-overlay-show", async (_, value: number, runId: number) => {
 		countdownOverlayShows += 1;
 		const overlayWindow = getCountdownOverlayWindow?.() ?? createCountdownOverlayWindow();
-		if (overlayWindow.isDestroyed()) {
-			return;
-		}
+		if (overlayWindow.isDestroyed()) return false;
 
 		const wayland = usesWaylandBackend(process.platform, app.commandLine, process.env);
 		if (wayland) {
@@ -2703,10 +2701,9 @@ export function registerIpcHandlers(
 			const request = { runId };
 			pendingCountdownShow = request;
 			const ready = await waitForWaylandCountdownRenderer(overlayWindow);
-			if (pendingCountdownShow !== request) return;
+			if (pendingCountdownShow !== request) return false;
 			pendingCountdownShow = null;
-			if (!ready || overlayWindow.isDestroyed()) return;
-			if (!overlayWindow.isVisible()) overlayWindow.show();
+			if (!ready) return false;
 		} else if (overlayWindow.webContents.isLoading()) {
 			// Wait for the first frame before showing, else Chromium flashes a black rectangle.
 			await new Promise<void>((resolve) => {
@@ -2714,11 +2711,14 @@ export function registerIpcHandlers(
 			});
 		}
 
-		if (!wayland && !overlayWindow.isVisible()) {
-			overlayWindow.showInactive();
+		if (overlayWindow.isDestroyed()) return false;
+		if (!overlayWindow.isVisible()) {
+			if (wayland) overlayWindow.show();
+			else overlayWindow.showInactive();
 		}
 
 		overlayWindow.webContents.send("countdown-overlay-value", value, runId);
+		return true;
 	});
 
 	ipcMain.handle("countdown-overlay-set-value", (_, value: number, runId: number) => {

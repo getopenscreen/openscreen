@@ -1244,11 +1244,10 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 
 	const safeShowCountdownOverlay = async (value: number, runId: number) => {
 		try {
-			await window.electronAPI.showCountdownOverlay(value, runId);
-			return true;
+			return await window.electronAPI.showCountdownOverlay(value, runId);
 		} catch (error) {
 			console.warn("Failed to show countdown overlay:", error);
-			return false;
+			return null;
 		}
 	};
 
@@ -1908,10 +1907,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		let overlayHiddenBeforeStart = false;
 		try {
 			const values = [3, 2, 1];
-			const overlayShown = await safeShowCountdownOverlay(values[0], runId);
+			let overlayShown = await safeShowCountdownOverlay(values[0], runId);
+			if (countdownRunId.current !== runId) return;
 
-			if (countdownRunId.current !== runId) {
-				return;
+			if (overlayShown === false) {
+				// The hidden renderer may have subscribed just after the first show timed out.
+				overlayShown = await safeShowCountdownOverlay(values[0], runId);
+				if (countdownRunId.current !== runId || overlayShown !== true) return;
 			}
 
 			for (const value of values) {

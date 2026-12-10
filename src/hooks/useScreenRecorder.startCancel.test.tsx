@@ -172,6 +172,33 @@ describe("a dismissed source picker cancels the start (rc.3 Linux pass)", () => 
 	});
 });
 
+describe("countdown overlay unavailable", () => {
+	it("retries the first digit before sending the rest and starting capture", async () => {
+		stubElectronAPI("linux");
+		api.showCountdownOverlay.mockResolvedValueOnce(false);
+
+		const view = await pressRecord();
+
+		expect(api.showCountdownOverlay.mock.calls.map(([value]) => value)).toEqual([3, 3]);
+		expect(api.setCountdownOverlayValue.mock.calls.map(([value]) => value)).toEqual([2, 1]);
+		expect(api.startNativeLinuxRecording).toHaveBeenCalledOnce();
+		expect(view.result.current.recording).toBe(true);
+	});
+
+	it("cancels the prepared portal session when neither attempt can show the countdown", async () => {
+		stubElectronAPI("linux");
+		api.showCountdownOverlay.mockResolvedValue(false);
+
+		const view = await pressRecord();
+
+		expect(api.showCountdownOverlay).toHaveBeenCalledTimes(2);
+		expect(api.setCountdownOverlayValue).not.toHaveBeenCalled();
+		expect(api.startNativeLinuxRecording).not.toHaveBeenCalled();
+		expect(api.cancelNativeLinuxPrepare).toHaveBeenCalledOnce();
+		expect(view.result.current.recording).toBe(false);
+	});
+});
+
 describe("a failed native start never leaves the webcam recording", () => {
 	it("stops and deletes the webcam recording when the Linux start fails", async () => {
 		stubElectronAPI("linux");

@@ -29,6 +29,9 @@ exact head commit, machine, steps, result and skipped checks. Test platform pari
 macOS and Linux for shared behavior. An unavailable machine or inconclusive result holds the
 merge while the agents retry or resolve the blocker.
 
+Use each route for unattended QA once its leased driver has passed a real OpenScreen interaction.
+Keep its checks pending until that smoke test passes.
+
 For each compatible and enrolled desktop, start a worker with
 `rusuban worker start <name> <item> <mission.md> --desktop-qa <machine>`. Use `vivobook` for
 isolated Linux X11, `mac` for the native macOS QA console, and `windows-qa` for the Windows guest.

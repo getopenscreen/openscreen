@@ -276,8 +276,12 @@ describe("what the recording import leaves on the undo stack", () => {
 
 	it("seeds a full native take without waiting for browser metadata", async () => {
 		stubElectronApi(SCREEN_PATH, "system", undefined, 125_250);
-
-		await importPendingRecording();
+		await vi.mocked(probeVideoDuration).withImplementation(
+			() => new Promise<number | null>(() => {}),
+			async () => {
+				await importPendingRecording();
+			},
+		);
 
 		expect(probeVideoDuration).not.toHaveBeenCalled();
 		const imported = useProjectStore.getState().document;

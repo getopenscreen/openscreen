@@ -4,6 +4,7 @@ const electron = vi.hoisted(() => {
 	class FakeWindow {
 		webContents = {
 			on: vi.fn(),
+			once: vi.fn<(event: string, handler: () => void) => void>(),
 			send: vi.fn(),
 			ipc: { handle: vi.fn(), on: vi.fn() },
 			setWindowOpenHandler: vi.fn(),
@@ -14,7 +15,8 @@ const electron = vi.hoisted(() => {
 		isAlwaysOnTop = () => true;
 		hide = vi.fn();
 		minimize = vi.fn();
-		once = vi.fn();
+		show = vi.fn();
+		once = vi.fn<(event: string, handler: () => void) => void>();
 		on = vi.fn();
 		loadURL = vi.fn();
 		loadFile = vi.fn();
@@ -46,8 +48,9 @@ afterEach(() => {
 	Reflect.deleteProperty(process, "getSystemVersion");
 });
 
-/** Opens a HUD on `platform` (windows.ts decides at import) and presses "Hide recording bar". */
-async function hideHudOn(platform: NodeJS.Platform, wayland = false) {
+/** Opens a HUD on `platform` (windows.ts decides at import). */
+async function createHudOn(platform: NodeJS.Platform, wayland = false) {
+	vi.stubEnv("HEADLESS", undefined);
 	vi.stubEnv("XDG_SESSION_TYPE", wayland ? "wayland" : "x11");
 	vi.stubEnv("WAYLAND_DISPLAY", undefined);
 	Object.defineProperty(process, "platform", { value: platform, configurable: true });
@@ -58,21 +61,43 @@ async function hideHudOn(platform: NodeJS.Platform, wayland = false) {
 	vi.resetModules();
 	electron.handlers.clear();
 	const { createHudOverlayWindow } = await import("./windows");
-	const win = createHudOverlayWindow() as unknown as InstanceType<typeof electron.FakeWindow>;
-	electron.handlers.get("hud-overlay-hide")?.();
-	return win;
+	return createHudOverlayWindow() as unknown as InstanceType<typeof electron.FakeWindow>;
 }
 
 describe("Hide recording bar", () => {
 	it.each(["x11", "wayland"])("hides rather than minimizes on Linux %s", async (backend) => {
-		const win = await hideHudOn("linux", backend === "wayland");
+		const win = await createHudOn("linux", backend === "wayland");
+		electron.handlers.get("hud-overlay-hide")?.();
 		expect(win.hide).toHaveBeenCalledOnce();
 		expect(win.minimize).not.toHaveBeenCalled();
 	});
 
 	it.each(["win32", "darwin"] as const)("still minimizes the HUD on %s", async (platform) => {
-		const win = await hideHudOn(platform);
+		const win = await createHudOn(platform);
+		electron.handlers.get("hud-overlay-hide")?.();
 		expect(win.minimize).toHaveBeenCalledOnce();
 		expect(win.hide).not.toHaveBeenCalled();
+	});
+});
+
+describe("Initial HUD visibility", () => {
+	it("shows after the Wayland page loads even without a first paint event", async () => {
+		const win = await createHudOn("linux", true);
+		const loadHandler = win.webContents.once.mock.calls.find(
+			([event]) => event === "did-finish-load",
+		)?.[1];
+		expect(win.once).not.toHaveBeenCalledWith("ready-to-show", expect.any(Function));
+		expect(win.show).not.toHaveBeenCalled();
+		loadHandler?.();
+		expect(win.show).toHaveBeenCalledOnce();
+	});
+
+	it("waits for the first paint on X11", async () => {
+		const win = await createHudOn("linux");
+		const paintHandler = win.once.mock.calls.find(([event]) => event === "ready-to-show")?.[1];
+		expect(win.webContents.once).not.toHaveBeenCalledWith("did-finish-load", expect.any(Function));
+		expect(win.show).not.toHaveBeenCalled();
+		paintHandler?.();
+		expect(win.show).toHaveBeenCalledOnce();
 	});
 });

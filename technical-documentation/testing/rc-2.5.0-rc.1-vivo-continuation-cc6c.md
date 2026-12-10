@@ -1,0 +1,14 @@
+# OpenScreen v2.5.0-rc.1 Vivo X11 continuation
+
+Partial, 2026-12-10, worker-20261210093359-cc6c. Checklist reference: https://github.com/getopenscreen/openscreen/pull/1753
+
+Ran the retained official Linux x86-64 AppImage from CI build 48435999993, commit ebc029412d70660b243d508c120524b56a1ee88d. The launched file matched the prior SHA-256, 3b6d0974c9812eb776c5743c5d026c2a765950eb861917557405682f82a3c189. Used the private leased 1280×720 Xvfb/X11 desktop, a fresh profile and a scratch copy of the prior two-clip project referencing the same synthetic media. The compositor reported llvmpipe and CPU fallback. Screenshot, click, scroll and keyboard worked on the running app. Window enumeration was unavailable because wmctrl was missing. Previous results at Q:/RusubanQA/proofs/openscreen-v2.5.0-rc.1-vivo-linux/continuation-6a26/README.md remain intact.
+
+| Check | Result |
+| --- | --- |
+| Open prior project | Ctrl+O, Browse files, select scratch copy. Both clips appeared at 25.2 s total with the prior annotation, speed, trim and zoom lanes populated. Edit Clip showed the second synthetic recording and its original 0.0–5.4 s range. |
+| Drag input | Blocked. Tried reordering the second clip, dragging the ruler and moving both Edit Clip in/out grips. The drag endpoint explicitly returned ok=false and “ydotool executable was not found in PATH”. Media drop shares the blocked endpoint. No application verdict for those paths. |
+| Multi-clip MP4 | Export > MP4 > Source > 24. Chose a path in the worker folder. The app reported success. FFprobe showed H.264 724×446 at 24 fps, 557 frames over 23.208333 s, and AAC at 23.208000 s. Full ffmpeg -v error -xerror decode passed. SHA-256 5e728b97c489a3f6423a5209b2397a53b3cb35fa505d15ecf17e8a0efbca94c4. |
+| Multi-clip GIF | Export > GIF > Original > 20 FPS > Loop off. The app reported success. FFprobe showed 724×446, 20 fps nominal, 379 frames over 23.2 s. Full ffmpeg -v error -xerror decode passed. SHA-256 80dbdeb84ea6fd2d0c833e54303908bdacc0a0482f271476c53183c753443676. GIF code-width boundaries and loop metadata were not independently checked. |
+
+Still pending in this continuation: Media drop, reorder, in/out and ruler drag, loop playback, fullscreen, timeline zoom/pan/navigator scaling, source anchoring and boundary splitting, migration, captions on this edit, locale persistence, provider configuration, remaining inspector checks, other export configurations and GIF code-width coverage. Removable-drive and low-disk refusal were outside the scoped ext4 exercise. Wayland, physical displays, hardware GPU, microphones and cameras, Windows and macOS were outside the leased X11 session. No provider credentials or external sends were used. This is a partial continuation of the retained checklist and evidence registration on the merged PR was already rejected.

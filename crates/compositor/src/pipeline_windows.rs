@@ -972,8 +972,6 @@ impl Decoder {
     /// perf multiclip — un seul seek par frontière de clip, décodage séquentiel ensuite,
     /// donc le débit par frame ne change pas. Renvoie la frame (ou null à EOF).
     pub(crate) unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut AVFrame> {
-        // Tout seek invalide un éventuel peek en attente — cf. pipeline_macos::Decoder::seek_to.
-        self.has_peek = false;
         let tb_sec = self.tb_sec();
 
         // Chemin rapide. Le seek complet ci-dessous jette TOUT l'état du décodeur et repart
@@ -1021,6 +1019,7 @@ impl Decoder {
         averr(av_seek_frame(self.fmt, self.vidx, target, AVSEEK_FLAG_BACKWARD), "seek_to")?;
         avcodec_flush_buffers(self.dctx);
         // L'état vient d'être jeté : plus aucune frame courante exploitable.
+        self.has_peek = false;
         self.cur_pts = None;
         self.sent_eof = false;
         loop {

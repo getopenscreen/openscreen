@@ -1157,21 +1157,20 @@ fn run_multi_inner(
                             }
                         }
                         let idx = comp.compose_into_dmabuf(&staging[slot])?;
-                        if let Some((prev, prev_idx, pts)) = pending.take() {
+                        // Track the new copy before encoding can return an error.
+                        if let Some((prev, prev_idx, pts)) =
+                            pending.replace((slot, idx, encoded_pts))
+                        {
                             comp.wait_submission(prev_idx);
                             let (bpr_y, bpr_uv, off_uv, _) = comp.nv12_geometry();
-                            // Sur erreur, attendre aussi la copie dans le slot courant
-                            // avant que staging libere la memoire Vulkan.
                             let f = RetainedFrame(
-                                enc.send_dmabuf(staging[prev].fd, bpr_y, bpr_uv, off_uv, pts)
-                                    .inspect_err(|_| comp.wait_submission(idx.clone()))?,
+                                enc.send_dmabuf(staging[prev].fd, bpr_y, bpr_uv, off_uv, pts)?,
                             );
                             mux.drain(enc.ctx())?;
                             // Remplace le precedent : il a ete relache plus haut
                             // si son slot revenait, sinon il l'est par ce drain.
                             *in_flight = Some((prev, f));
                         }
-                        *pending = Some((slot, idx, encoded_pts));
                         encoded_pts += 1;
                         *next = (slot + 1) % staging.len();
                         progress(n + 1);
@@ -1212,8 +1211,17 @@ fn run_multi_inner(
                 clip_frame_counts[clip_index] = frames_in_clip;
                 Ok(())
             },
-        )?
+        )
     };
+    let frames = frames.inspect_err(|_| {
+        // A timeline error can leave a GPU copy using the DMA-BUF staging memory.
+        // Wait for it before the sink drops the staging buffers.
+        if let Sink::Hardware { pending, .. } = &mut sink {
+            if let Some((_, submission, _)) = pending.take() {
+                comp.wait_submission(submission);
+            }
+        }
+    })?;
 
     // Le chemin materiel n'a ni ring ni file : il ne reste qu'a vider l'encodeur.
     {

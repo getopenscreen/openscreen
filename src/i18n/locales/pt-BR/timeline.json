@@ -99,6 +99,8 @@
 		"addedWord": "Palavra adicionada: \"{{word}}\" — sem áudio por trás"
 	},
 	"audio": {
+		"mutePreview": "Silenciar a prévia durante a gravação",
+		"defaultMicrophone": "Microfone padrão do sistema",
 		"addVoiceover": "Adicionar narração",
 		"addVoiceoverHint": "Grave uma narração sobre o seu vídeo",
 		"subtitle": "Coloque uma camada de narração ou de música de fundo na linha do tempo",

@@ -105,7 +105,104 @@ function renderDialog(over: Partial<Parameters<typeof AddAudioLayerDialog>[0]> =
 	return { ...view, props };
 }
 
+function stubMicrophones(
+	inputs: Array<{ deviceId: string; label: string }>,
+	preferences: { micDeviceId?: string; micDeviceName?: string } = {},
+) {
+	const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] }));
+	Object.defineProperty(navigator, "mediaDevices", {
+		configurable: true,
+		value: Object.assign(new EventTarget(), {
+			getUserMedia,
+			enumerateDevices: vi.fn(async () =>
+				inputs.map((input) => ({ ...input, kind: "audioinput", groupId: input.deviceId })),
+			),
+		}),
+	});
+	const setRecordingPrefs = vi.fn(async () => undefined);
+	Object.defineProperty(window, "electronAPI", {
+		configurable: true,
+		value: { ...window.electronAPI, getRecordingPrefs: async () => preferences, setRecordingPrefs },
+	});
+	return { getUserMedia, setRecordingPrefs };
+}
+
 describe("AddAudioLayerDialog", () => {
+	it("starts with the preview muted and lets the user keep it audible", async () => {
+		const { props } = renderDialog();
+		const toggle = screen.getByRole("button", { name: "audio.mutePreview" });
+		expect(toggle).toHaveAttribute("aria-pressed", "true");
+		fireEvent.click(toggle);
+		expect(toggle).toHaveAttribute("aria-pressed", "false");
+		fireEvent.click(screen.getByText("audio.record"));
+		await vi.waitFor(() => expect(props.onRecordingStart).toHaveBeenCalledWith(false));
+	});
+
+	it("records with the explicitly selected input and remembers the selection", async () => {
+		const { getUserMedia, setRecordingPrefs } = stubMicrophones([
+			{ deviceId: "usb", label: "USB microphone" },
+		]);
+		renderDialog();
+		await screen.findByText("USB microphone");
+		fireEvent.change(screen.getByRole("combobox"), { target: { value: "usb" } });
+		expect(setRecordingPrefs).toHaveBeenCalledWith({
+			micDeviceId: "usb",
+			micDeviceName: "USB microphone",
+		});
+		fireEvent.click(screen.getByText("audio.record"));
+		await vi.waitFor(() =>
+			expect(getUserMedia).toHaveBeenCalledWith({
+				audio: { echoCancellation: true, noiseSuppression: true, deviceId: { exact: "usb" } },
+			}),
+		);
+	});
+
+	it.each([
+		{ savedId: "old-id", selectedId: "usb", constraint: { exact: "usb" } },
+		{ savedId: "builtin", selectedId: "builtin", constraint: { exact: "builtin" } },
+		{ savedId: "default", selectedId: "default", constraint: undefined },
+	])("resolves saved input $savedId to $selectedId", async ({
+		savedId,
+		selectedId,
+		constraint,
+	}) => {
+		const { getUserMedia } = stubMicrophones(
+			[
+				{ deviceId: "builtin", label: "Built-in microphone" },
+				{ deviceId: "usb", label: "USB microphone" },
+			],
+			{ micDeviceId: savedId, micDeviceName: "USB microphone" },
+		);
+		renderDialog();
+		await screen.findByText("USB microphone");
+		await vi.waitFor(() => expect(screen.getByRole("combobox")).toHaveValue(selectedId));
+		fireEvent.click(screen.getByText("audio.record"));
+		await vi.waitFor(() =>
+			expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({
+				audio: {
+					echoCancellation: true,
+					noiseSuppression: true,
+					...(constraint ? { deviceId: constraint } : {}),
+				},
+			}),
+		);
+	});
+
+	it("requires a selection when a stale microphone name matches multiple inputs", async () => {
+		const { getUserMedia } = stubMicrophones(
+			[
+				{ deviceId: "usb-a", label: "USB microphone" },
+				{ deviceId: "usb-b", label: "USB microphone" },
+			],
+			{ micDeviceId: "old-id", micDeviceName: "USB microphone" },
+		);
+		renderDialog();
+		expect(await screen.findAllByText("USB microphone")).toHaveLength(2);
+		await vi.waitFor(() => expect(screen.getByRole("combobox")).toHaveValue("old-id"));
+		expect(screen.getByText("audio.record")).toBeDisabled();
+		expect(getUserMedia).not.toHaveBeenCalled();
+	});
+
 	it("tells the shell when a take starts, so it can capture the playhead", async () => {
 		// The shell reads the playhead HERE, not when the take ends: recording
 		// plays the video, so by the end the live playhead has advanced by the
@@ -113,6 +210,7 @@ describe("AddAudioLayerDialog", () => {
 		const { props } = renderDialog();
 		fireEvent.click(screen.getByText("audio.record"));
 		await vi.waitFor(() => expect(props.onRecordingStart).toHaveBeenCalledTimes(1));
+		expect(props.onRecordingStart).toHaveBeenCalledWith(true);
 	});
 
 	it("waits for preview playback before starting the recorder", async () => {
@@ -283,7 +381,8 @@ describe("voiceover pause and resume", () => {
 		expect(FakeRecorder.instances[0].state).toBe("paused");
 		expect(props.onRecordingPause).toHaveBeenCalledOnce();
 		tick(13000);
-		expect(screen.getByText("audio.paused 3.0s")).toBeInTheDocument();
+		expect(screen.getByRole("status")).toHaveTextContent("audio.paused");
+		expect(screen.getByText("3.0s")).toBeInTheDocument();
 		expect(FakeRecorder.instances[0].stopped).toBe(false);
 		await act(async () => {
 			fireEvent.click(screen.getByRole("button", { name: "audio.resume" }));

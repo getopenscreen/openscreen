@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { toFileUrl } from "@/components/video-editor/projectPersistence";
 import { useEditorDialogActions } from "@/contexts/EditorDialogsContext";
@@ -1132,38 +1133,41 @@ export function NewEditorShell() {
 		setVoiceoverFlow({ maxDurationSec: Math.max(0.5, total - playhead) });
 	}, []);
 
-	// Silences the timeline's own audio tracks for the duration of a take — see
-	// where it is passed to the preview.
-	const [voiceoverRecording, setVoiceoverRecording] = useState(false);
+	const [voiceoverCapture, setVoiceoverCapture] = useState<{ mutePreview: boolean } | null>(null);
+	const voiceoverRecording = voiceoverCapture !== null;
 
 	/** Anchor a new take at the playhead and start preview playback at normal speed. */
-	const handleVoiceoverRecordingStart = useCallback(async () => {
-		voiceoverSessionRef.current++;
-		voiceoverActiveRef.current = true;
-		voiceoverPausedRef.current = false;
-		// Re-capture: the user may have scrubbed between opening the dialog and
-		// hitting Record, and playback starts from wherever the playhead is now.
-		const doc = useProjectStore.getState().document;
-		const playhead = useProjectStore.getState().currentTimeSec;
-		voiceoverStartSecRef.current = playhead;
-		if (doc) {
-			const total = doc.timeline.clips.reduce((max, c) => Math.max(max, c.timelineEndSec), 0);
-			setVoiceoverFlow({ maxDurationSec: Math.max(0.5, total - playhead) });
-		}
-		setVoiceoverRecording(true);
-		if (!videoElement) throw new Error("The preview is not ready.");
-		videoElement.playbackRate = 1;
-		if (videoElement.paused) await videoElement.play();
-	}, [videoElement]);
+	const handleVoiceoverRecordingStart = useCallback(
+		async (mutePreview: boolean) => {
+			if (!videoElement) throw new Error("The preview is not ready.");
+			voiceoverSessionRef.current++;
+			voiceoverActiveRef.current = true;
+			voiceoverPausedRef.current = false;
+			// Re-capture: the user may have scrubbed between opening the dialog and
+			// hitting Record, and playback starts from wherever the playhead is now.
+			const doc = useProjectStore.getState().document;
+			const playhead = useProjectStore.getState().currentTimeSec;
+			voiceoverStartSecRef.current = playhead;
+			if (doc) {
+				const total = doc.timeline.clips.reduce((max, c) => Math.max(max, c.timelineEndSec), 0);
+				setVoiceoverFlow({ maxDurationSec: Math.max(0.5, total - playhead) });
+			}
+			// Commit the monitor level before play() can start sending sound to the speakers.
+			flushSync(() => setVoiceoverCapture({ mutePreview }));
+			videoElement.playbackRate = 1;
+			if (videoElement.paused) await videoElement.play();
+		},
+		[videoElement],
+	);
 
 	/** End the take, invalidate pending playback and restore timeline audio. */
 	const handleVoiceoverRecordingStop = useCallback(() => {
 		voiceoverSessionRef.current++;
 		voiceoverActiveRef.current = false;
 		voiceoverPausedRef.current = false;
-		setVoiceoverRecording(false);
 		cancelPendingPlaybackRef.current?.();
 		videoElement?.pause();
+		setVoiceoverCapture(null);
 	}, [videoElement]);
 
 	/** Freeze the picture and invalidate queued scrubs without ending the take. */
@@ -1822,12 +1826,9 @@ export function NewEditorShell() {
 									// Imported audio tracks (issue #350). `videoSources` already
 									// resolves a URL for every asset (audio included), so it doubles as
 									// the audio source list; VirtualPreview looks each track up by assetId.
-									// Nothing already on the timeline plays while a take is being
-									// recorded. On speakers it bleeds straight into the microphone
-									// and lands in the new take; even on headphones, narrating over
-									// an earlier voiceover is not what the button offers. The video
-									// itself keeps playing — that is what the user is narrating to.
+									// Keep earlier overdubs out of the recording monitor.
 									audioTracks={voiceoverRecording ? NO_AUDIO_TRACKS : tl.audioTracks}
+									mutePreviewAudio={voiceoverCapture?.mutePreview}
 									audioSources={videoSources}
 									clips={clips}
 									zoomRegions={tl.zoomRegions}

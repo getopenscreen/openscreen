@@ -45,9 +45,11 @@ vi.mock("./Preview", async () => {
 	return {
 		Preview: ({
 			playUneditedTimeline,
+			mutePreviewAudio,
 			onVideoElement,
 		}: {
 			playUneditedTimeline?: boolean;
+			mutePreviewAudio?: boolean;
 			onVideoElement: (element: HTMLVideoElement | null) => void;
 		}) => {
 			useEffect(() => {
@@ -61,6 +63,7 @@ vi.mock("./Preview", async () => {
 			return createElement("div", {
 				"data-testid": "preview-recording-mode",
 				"data-unedited": String(playUneditedTimeline ?? false),
+				"data-muted": String(mutePreviewAudio ?? false),
 			});
 		},
 	};
@@ -98,7 +101,7 @@ vi.mock("./v4/AddAudioLayerDialog", () => ({
 		open: boolean;
 		onClose: () => void;
 		onComplete: (assetId: string, durationSec: number) => void;
-		onRecordingStart: () => void | Promise<void>;
+		onRecordingStart: (mutePreview: boolean) => void | Promise<void>;
 		onRecordingStop: () => void;
 		onRecordingPause: () => void;
 		onRecordingResume: () => void | Promise<void>;
@@ -107,7 +110,11 @@ vi.mock("./v4/AddAudioLayerDialog", () => ({
 			? createElement(
 					"div",
 					null,
-					createElement("button", { type: "button", onClick: onRecordingStart }, "start-recording"),
+					createElement(
+						"button",
+						{ type: "button", onClick: () => void onRecordingStart(true) },
+						"start-recording",
+					),
 					createElement("button", { type: "button", onClick: onRecordingStop }, "stop-recording"),
 					createElement("button", { type: "button", onClick: onClose }, "close-voiceover"),
 					createElement("button", { type: "button", onClick: onRecordingPause }, "pause-recording"),
@@ -246,9 +253,15 @@ describe("NewEditorShell voiceover placement", () => {
 
 		expect(mocks.nativePlaybackSync.mock.lastCall?.[2]).toHaveLength(2);
 		fireEvent.click(screen.getByRole("button", { name: "open-voiceover" }));
+		let muteAtPlaybackStart: string | null = null;
+		mocks.previewPlay.mockImplementationOnce(async () => {
+			muteAtPlaybackStart = screen.getByTestId("preview-recording-mode").getAttribute("data-muted");
+		});
 		fireEvent.click(screen.getByRole("button", { name: "start-recording" }));
 
+		expect(muteAtPlaybackStart).toBe("true");
 		expect(screen.getByTestId("preview-recording-mode")).toHaveAttribute("data-unedited", "true");
+		expect(screen.getByTestId("preview-recording-mode")).toHaveAttribute("data-muted", "true");
 		expect(mocks.previewPlay).toHaveBeenCalledOnce();
 		expect(mocks.nativePlaybackSync).toHaveBeenLastCalledWith(false, 2, rawClips, rawClips);
 
@@ -256,6 +269,7 @@ describe("NewEditorShell voiceover placement", () => {
 			useProjectStore.setState({ currentTimeSec: 4 });
 		});
 		fireEvent.click(screen.getByRole("button", { name: "stop-recording" }));
+		expect(screen.getByTestId("preview-recording-mode")).toHaveAttribute("data-muted", "false");
 		expect(mocks.nativePlaybackSync.mock.lastCall?.[2]).toHaveLength(2);
 		fireEvent.click(screen.getByRole("button", { name: "complete-recording" }));
 

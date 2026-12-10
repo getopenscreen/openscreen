@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	type CropRegion,
 	DEFAULT_CROP_REGION,
@@ -455,6 +455,33 @@ function findNextClipByTimelineOrder(
 		.sort((a, b) => a.timelineStartSec - b.timelineStartSec)[0];
 }
 
+function ImportedPreviewAudio({
+	trackId,
+	src,
+	muted,
+	onElement,
+}: {
+	trackId: string;
+	src: string;
+	muted: boolean;
+	onElement: (trackId: string, element: HTMLAudioElement | null) => void;
+}) {
+	const ref = useCallback(
+		(element: HTMLAudioElement | null) => onElement(trackId, element),
+		[onElement, trackId],
+	);
+	return (
+		<audio
+			ref={ref}
+			src={src}
+			muted={muted}
+			preload="metadata"
+			aria-hidden="true"
+			data-testid={`preview-audio-track-${trackId}`}
+		/>
+	);
+}
+
 interface VirtualPreviewProps {
 	videoSources: VideoSource[];
 	/** Imported audio tracks to mix over the video (issue #350), and the file URLs
@@ -468,6 +495,7 @@ interface VirtualPreviewProps {
 	trimRanges?: AxcutTrimRange[];
 	/** Play the raw timeline continuously while capturing a voiceover. */
 	playUneditedTimeline?: boolean;
+	mutePreviewAudio?: boolean;
 	seekTarget?: {
 		timeSec: number;
 		isSource?: boolean;
@@ -520,6 +548,7 @@ export function VirtualPreview({
 	speedRegions = [],
 	trimRanges = [],
 	playUneditedTimeline = false,
+	mutePreviewAudio = false,
 	seekTarget,
 	onTimeChange,
 	onLoadedMetadata,
@@ -570,10 +599,11 @@ export function VirtualPreview({
 	const [supplementalAudioEl, setSupplementalAudioEl] = useState<HTMLAudioElement | null>(null);
 	const [supplementalAudioSrc, setSupplementalAudioSrc] = useState<string | null>(null);
 	const [audioProbeComplete, setAudioProbeComplete] = useState(false);
-	const audioGainDbRef = useRef(settings.audioGainDb);
-	useEffect(() => {
-		audioGainDbRef.current = settings.audioGainDb;
-	}, [settings.audioGainDb]);
+	const audioGainDb = mutePreviewAudio ? Number.NEGATIVE_INFINITY : settings.audioGainDb;
+	const audioGainDbRef = useRef(audioGainDb);
+	useLayoutEffect(() => {
+		audioGainDbRef.current = audioGainDb;
+	}, [audioGainDb]);
 	const audioContextRef = useRef<AudioContext | null>(null);
 	const audioContextCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const audioSourceNodesRef = useRef(new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>());
@@ -878,14 +908,14 @@ export function VirtualPreview({
 		};
 	}, []);
 
-	useEffect(() => {
+	useLayoutEffect(() => {
 		applyPreviewAudioSettings(
 			audioGraphRef.current,
 			[primaryAudioRef.current, supplementalAudioRef.current],
-			settings.audioGainDb,
+			audioGainDb,
 			voiceGainDb,
 		);
-	}, [settings.audioGainDb, voiceGainDb]);
+	}, [audioGainDb, voiceGainDb]);
 
 	// A new element plays straight to the output until the graph takes it over, which waits
 	// on the audio probe: give it the current levels first, so a muted recording stays silent.
@@ -1001,8 +1031,15 @@ export function VirtualPreview({
 	});
 	const audioTrackElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
 	const registerAudioTrackEl = useCallback((trackId: string, element: HTMLAudioElement | null) => {
-		if (element) audioTrackElsRef.current.set(trackId, element);
-		else audioTrackElsRef.current.delete(trackId);
+		const elements = audioTrackElsRef.current;
+		if (element) {
+			elements.set(trackId, element);
+			return;
+		}
+		// Removing a playing media element from the DOM does not stop its audio.
+		const detached = elements.get(trackId);
+		if (detached && !detached.paused) detached.pause();
+		elements.delete(trackId);
 	}, []);
 	// Same reasoning as `clipsRef` above, for the one thing the rAF calls rather than reads:
 	// `seekToVirtualTime` is a `useCallback` whose deps include `clips`, so it takes a new
@@ -2012,13 +2049,12 @@ export function VirtualPreview({
 							const src = audioSources.find((s) => s.id === track.assetId)?.src;
 							if (!src) return null;
 							return (
-								<audio
+								<ImportedPreviewAudio
 									key={`audio-track:${track.id}`}
-									ref={(element) => registerAudioTrackEl(track.id, element)}
+									trackId={track.id}
 									src={src}
-									preload="metadata"
-									aria-hidden="true"
-									data-testid={`preview-audio-track-${track.id}`}
+									muted={mutePreviewAudio}
+									onElement={registerAudioTrackEl}
 								/>
 							);
 						})}

@@ -99,6 +99,8 @@
 		"addedWord": "추가한 단어: \"{{word}}\" — 뒤에 오디오가 없습니다"
 	},
 	"audio": {
+		"mutePreview": "녹음 중 미리보기 음소거",
+		"defaultMicrophone": "시스템 기본 마이크",
 		"addVoiceover": "내레이션 추가",
 		"addVoiceoverHint": "영상 위에 내레이션을 녹음",
 		"subtitle": "타임라인에 내레이션 또는 배경 음악 레이어를 배치합니다",

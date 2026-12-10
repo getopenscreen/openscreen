@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 9,
+  "project": {
+    "id": "proj_16517875-b356-4958-ac14-0feff0d28fd6",
+    "title": "Recording 12/10/2026, 10:14:47 AM",
+    "createdAt": "2026-12-10T09:14:47.043Z",
+    "updatedAt": "2026-12-10T09:14:47.377Z"
+  },
+  "assets": [
+    {
+      "id": "asset_2ddc53eb-0233-46b5-ba78-543d6ca76f0d",
+      "kind": "video",
+      "label": "recording-1796894082433.mp4",
+      "originalPath": "/dev/shm/rusuban-vivo-rc.1763.dMwyGa/profiles/worker-20261210085545-0c6e/user-data/recordings/recording-1796894082433.mp4",
+      "durationSec": 4.133,
+      "sizeBytes": 86945,
+      "video": {
+        "codec": "unknown",
+        "width": 740,
+        "height": 400,
+        "fps": 0
+      },
+      "transcriptionFailure": {
+        "kind": "no-audio",
+        "message": "No decodable audio in /dev/shm/rusuban-vivo-rc.1763.dMwyGa/profiles/worker-20261210085545-0c6e/user-data/recordings/recording-1796894082433.mp4: [out#0/f32le @ 0x63f7b72cf080] Output file does not contain any stream\nError opening output file -.\nError opening output files: Invalid argument",
+        "at": "2026-12-10T09:14:47.275Z"
+      },
+      "cameraTrack": null
+    }
+  ],
+  "transcript": null,
+  "transcripts": [],
+  "timeline": {
+    "clips": [
+      {
+        "id": "clip_b070ec0b-4fa9-41aa-80a9-bdb22572c6a3",
+        "assetId": "asset_2ddc53eb-0233-46b5-ba78-543d6ca76f0d",
+        "sourceStartSec": 0,
+        "sourceEndSec": 4.133,
+        "timelineStartSec": 0,
+        "timelineEndSec": 4.133,
+        "wordRefs": [],
+        "origin": "system",
+        "reason": "Auto-imported recording"
+      }
+    ],
+    "gaps": [],
+    "trimRanges": [],
+    "muteRanges": [],
+    "speedRanges": [],
+    "captionRanges": []
+  },
+  "annotations": [],
+  "zoomRanges": [],
+  "shaderEffectRanges": [],
+  "audioTracks": [],
+  "legacyEditor": null
+}

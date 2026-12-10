@@ -1,0 +1,1 @@
+13.64% of one logical CPU over 4.032s

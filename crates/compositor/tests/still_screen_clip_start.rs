@@ -183,7 +183,6 @@ fn a_cut_inside_a_camera_hole_holds_the_last_camera_frame() {
     assert_eq!(red_pixels(2), 0, "frame 2 adopts the white camera frame");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn preview_seek_inside_a_camera_gap_holds_the_preceding_frame() {
     let (Some(camera), Some(screen)) = (

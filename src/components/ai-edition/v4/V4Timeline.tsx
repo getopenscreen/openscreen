@@ -112,6 +112,7 @@ const AI_ENHANCE_PROMPT =
 type TimelineApi = ReturnType<typeof useTimeline>;
 
 const ASSET_MIME = "application/x-axcut-asset";
+const RECORDING_PATH_MIME = "application/x-axcut-recording-path";
 
 type ToolId = "cut" | "comment" | "speed";
 
@@ -651,6 +652,7 @@ export function V4Timeline({
 	seekEpochRef,
 	variant = "edit",
 	onDropAsset,
+	onDropRecordingPath,
 	videoSources = [],
 	playing,
 	onTogglePlay,
@@ -666,6 +668,7 @@ export function V4Timeline({
 	seekEpochRef?: RefObject<number>;
 	variant?: "edit" | "media";
 	onDropAsset?: (assetId: string) => Promise<void>;
+	onDropRecordingPath?: (filePath: string) => Promise<void>;
 	videoSources?: VideoSource[];
 	playing: boolean;
 	onTogglePlay: () => void;
@@ -2593,7 +2596,14 @@ export function V4Timeline({
 								e.preventDefault();
 								setDragOver(false);
 								const id = e.dataTransfer.getData(ASSET_MIME);
-								if (id && onDropAsset) void onDropAsset(id).catch(() => undefined);
+								if (id && onDropAsset) {
+									void onDropAsset(id).catch(() => undefined);
+									return;
+								}
+								const recordingPath = e.dataTransfer.getData(RECORDING_PATH_MIME);
+								if (recordingPath && onDropRecordingPath) {
+									void onDropRecordingPath(recordingPath).catch(() => undefined);
+								}
 							}}
 						>
 							{clips.map((c, i) => {

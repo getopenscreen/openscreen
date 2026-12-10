@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { toFileUrl } from "@/components/video-editor/projectPersistence";
 import { useEditorDialogActions } from "@/contexts/EditorDialogsContext";
-import { useScopedT } from "@/contexts/I18nContext";
+import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { useShortcuts } from "@/contexts/ShortcutsContext";
 import {
 	AUDIO_ROW_EXPANSION_PX,
@@ -72,13 +72,15 @@ import {
 	UnsavedChangesModal,
 	type UnsavedChoice,
 } from "./Modals";
+import { MediaWorkspace } from "./media-workspace/MediaWorkspace";
+import { getMediaWorkspaceCopy } from "./media-workspace/mediaWorkspaceCopy";
+import { createRecordingIngestCoordinator } from "./media-workspace/recordingIngest";
 import { Preview } from "./Preview";
 import { importPendingRecording, maybeSaveFreshRecordingAutoZooms } from "./recordingImport";
 import { AddAudioLayerDialog } from "./v4/AddAudioLayerDialog";
 import v4 from "./v4/EditorShellV4.module.css";
 import { type EditorMode, EditorTopBar } from "./v4/EditorTopBar";
 import { type Facet, FloatingInspector } from "./v4/FloatingInspector";
-import { MediaStage } from "./v4/MediaStage";
 import { RecStage } from "./v4/RecStage";
 import { V4Timeline } from "./v4/V4Timeline";
 
@@ -206,11 +208,13 @@ export async function runLoadedMetadataWrite(
 
 export function NewEditorShell() {
 	const te = useScopedT("editor");
+	const { locale } = useI18n();
 	useMcpDocumentHost();
 	const document = useProjectStore((s) => s.document);
 	const projectId = useProjectStore((s) => s.projectId);
 	const dirty = useProjectStore((s) => s.dirty);
 	const createProject = useProjectStore((s) => s.createProject);
+	const addAsset = useProjectStore((s) => s.addAsset);
 	const setCurrentTime = useProjectStore((s) => s.setCurrentTime);
 	const setSourceDuration = useProjectStore((s) => s.setSourceDuration);
 	const loadProject = useProjectStore((s) => s.loadProject);
@@ -635,6 +639,60 @@ export function NewEditorShell() {
 				throw error;
 			}),
 		[tl, te, enqueueTimelineWrite],
+	);
+
+	const recordingIngest = useMemo(() => createRecordingIngestCoordinator(), []);
+
+	const handleImportRecordingPath = useCallback(
+		(filePath: string, options?: { normalizedPath?: string; label?: string }) =>
+			recordingIngest.ensureImported(
+				filePath,
+				{
+					getProjectState: () => {
+						const state = useProjectStore.getState();
+						return { projectId: state.projectId, document: state.document };
+					},
+					addAsset,
+				},
+				options,
+			),
+		[recordingIngest, addAsset],
+	);
+
+	const handleAddRecordingPath = useCallback(
+		(filePath: string, options?: { normalizedPath?: string; label?: string }) =>
+			recordingIngest.addPathToTimeline(
+				filePath,
+				{
+					getProjectState: () => {
+						const state = useProjectStore.getState();
+						return { projectId: state.projectId, document: state.document };
+					},
+					addAsset,
+					onAddToTimeline: handleDropAsset,
+				},
+				options,
+			),
+		[recordingIngest, addAsset, handleDropAsset],
+	);
+
+	const handleDropRecordingPath = useCallback(
+		async (filePath: string) => {
+			const copy = getMediaWorkspaceCopy(locale);
+			try {
+				const result = await handleAddRecordingPath(filePath);
+				if (result.status === "no_project") {
+					toast.error(copy.openProjectFirst);
+				} else if (result.status === "added") {
+					toast.success(copy.addedToTimeline(result.asset.label || filePath));
+				}
+			} catch (error) {
+				toast.error(copy.couldNotAdd, {
+					description: error instanceof Error ? error.message : String(error),
+				});
+			}
+		},
+		[handleAddRecordingPath, locale],
 	);
 
 	// Ref so the 'ended' listener below always sees the latest clips without tearing
@@ -1868,7 +1926,11 @@ export function NewEditorShell() {
 							/>
 						</>
 					) : mode === "media" ? (
-						<MediaStage onAddToTimeline={handleDropAsset} />
+						<MediaWorkspace
+							onAddToTimeline={handleDropAsset}
+							onAddRecordingPath={handleAddRecordingPath}
+							onImportRecordingPath={handleImportRecordingPath}
+						/>
 					) : (
 						<RecStage
 							onStartRecording={() => void handleNewRecording()}
@@ -1906,6 +1968,7 @@ export function NewEditorShell() {
 						seekEpochRef={voiceoverSeekEpochRef}
 						variant={mode === "media" ? "media" : "edit"}
 						onDropAsset={handleDropAsset}
+						onDropRecordingPath={handleDropRecordingPath}
 						videoSources={videoSources}
 						playing={playing}
 						onTogglePlay={togglePlay}

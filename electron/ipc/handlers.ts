@@ -3442,6 +3442,17 @@ export function registerIpcHandlers(
 					? request.recordingId
 					: Date.now();
 			const outputPath = path.join(RECORDINGS_DIR, `${RECORDING_FILE_PREFIX}${recordingId}.mp4`);
+			// The native writer replaces its destination. A reused ID must never replace a take.
+			const outputExists = await fs.lstat(outputPath).then(
+				() => true,
+				(error: NodeJS.ErrnoException) => {
+					if (error.code !== "ENOENT") throw error;
+					return false;
+				},
+			);
+			if (outputExists) {
+				return { success: false, error: "The recording output already exists." };
+			}
 			const cursorCaptureMode =
 				normalizeCursorCaptureMode(request.cursor?.mode) ?? "editable-overlay";
 			// A source from Apple's picker records through the session that holds the pick,
@@ -3552,7 +3563,6 @@ export function registerIpcHandlers(
 			nativeMacPauseRanges = [];
 			nativeMacIsPaused = false;
 			nativeMacStopInFlight = false;
-			nativeRecordingWarning = null;
 			nativeMacPresenterOverlay = { active: false, cameraInterrupted: false };
 			// Before the cursor session samples. A legacy window otherwise normalises
 			// its opening samples against the display, and a picker window would keep
@@ -4000,6 +4010,7 @@ export function registerIpcHandlers(
 		}
 
 		nativeMacStopInFlight = true;
+		let retrySalvage = false;
 		try {
 			completeNativeMacCursorPauseRange();
 			// Listen before sending, so a helper that stops at once cannot slip past.
@@ -4054,7 +4065,8 @@ export function registerIpcHandlers(
 				const salvageTarget = nativeMacSalvageTarget(stopResult, preferredPath);
 				const salvage = salvageTarget ? await salvageNativeMacCapture(salvageTarget) : null;
 				if (!salvage || !salvage.ok) {
-					pendingCursorRecordingData = null;
+					retrySalvage = salvage?.retryable === true;
+					if (!retrySalvage) pendingCursorRecordingData = null;
 					console.error("Failed to stop native macOS recording:", {
 						reason: stopResult.reason,
 						message: stopResult.message,
@@ -4140,16 +4152,19 @@ export function registerIpcHandlers(
 			return { success: false, error: error instanceof Error ? error.message : String(error) };
 		} finally {
 			nativeMacStopInFlight = false;
-			nativeMacCaptureProcess = null;
-			nativeMacCaptureTargetPath = null;
-			nativeMacCaptureRecordingId = null;
-			nativeMacCursorOffsetMs = 0;
-			nativeMacCursorCaptureMode = "editable-overlay";
-			nativeMacCursorRecordingStartMs = 0;
-			nativeMacPauseStartedAtMs = null;
-			nativeMacPauseRanges = [];
-			nativeMacIsPaused = false;
-			activeMacCaptureBounds = null;
+			// Keep the exited helper and its take metadata for the next stop attempt.
+			if (!retrySalvage) {
+				nativeMacCaptureProcess = null;
+				nativeMacCaptureTargetPath = null;
+				nativeMacCaptureRecordingId = null;
+				nativeMacCursorOffsetMs = 0;
+				nativeMacCursorCaptureMode = "editable-overlay";
+				nativeMacCursorRecordingStartMs = 0;
+				nativeMacPauseStartedAtMs = null;
+				nativeMacPauseRanges = [];
+				nativeMacIsPaused = false;
+				activeMacCaptureBounds = null;
+			}
 			const source = selectedSource || { name: "Screen" };
 			setAppRecording(false, source.name);
 		}

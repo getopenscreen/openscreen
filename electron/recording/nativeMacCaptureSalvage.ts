@@ -54,7 +54,7 @@ export type NativeMacCaptureInspection =
 			durationSec: number;
 			fragments: number;
 	  }
-	| { ok: false; reason: string; fileBytes: number; validBytes: number };
+	| { ok: false; reason: string; fileBytes: number; validBytes: number; retryable?: boolean };
 
 export type NativeMacSalvageResult =
 	| {
@@ -65,7 +65,7 @@ export type NativeMacSalvageResult =
 			/** Bytes cut off a torn tail before the file could be opened; 0 when none. */
 			truncatedBytes: number;
 	  }
-	| { ok: false; reason: string };
+	| { ok: false; reason: string; retryable?: boolean };
 
 function boxType(buffer: Buffer, offset: number) {
 	return buffer.toString("latin1", offset, offset + 4);
@@ -434,6 +434,7 @@ export async function inspectNativeMacCapture(
 			reason: error instanceof Error ? error.message : String(error),
 			fileBytes,
 			validBytes: 0,
+			retryable: (error as NodeJS.ErrnoException).code !== "ENOENT",
 		};
 	} finally {
 		await handle?.close().catch(() => undefined);
@@ -450,7 +451,7 @@ export async function inspectNativeMacCapture(
 export async function salvageNativeMacCapture(filePath: string): Promise<NativeMacSalvageResult> {
 	const first = await inspectNativeMacCapture(filePath);
 	if (!first.ok) {
-		return { ok: false, reason: first.reason };
+		return { ok: false, reason: first.reason, retryable: first.retryable };
 	}
 	if (first.validBytes === first.fileBytes) {
 		return {
@@ -467,12 +468,13 @@ export async function salvageNativeMacCapture(filePath: string): Promise<NativeM
 	} catch (error) {
 		return {
 			ok: false,
+			retryable: (error as NodeJS.ErrnoException).code !== "ENOENT",
 			reason: `could not cut off the torn end: ${error instanceof Error ? error.message : String(error)}`,
 		};
 	}
 	const second = await inspectNativeMacCapture(filePath);
 	if (!second.ok) {
-		return { ok: false, reason: second.reason };
+		return { ok: false, reason: second.reason, retryable: second.retryable };
 	}
 	if (second.validBytes !== second.fileBytes) {
 		return { ok: false, reason: "the file is still torn after cutting off its end" };

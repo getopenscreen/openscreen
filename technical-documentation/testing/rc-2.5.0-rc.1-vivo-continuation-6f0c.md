@@ -1,0 +1,11 @@
+# OpenScreen v2.5.0-rc.1 Vivo X11 follow-up
+
+Partial, 2026-12-10, worker-20261210095155-6f0c. [Routing reference #1753](https://github.com/getopenscreen/openscreen/pull/1753).
+
+Tested the retained official Linux x86-64 AppImage from [CI build 48435999993](https://github.com/getopenscreen/openscreen/actions/runs/48435999993), commit ebc029412d70660b243d508c120524b56a1ee88d, SHA-256 3b6d0974c9812eb776c5743c5d026c2a765950eb861917557405682f82a3c189. Vivo's dedicated Xvfb session used X11 at 1280×720 and llvmpipe/CPU fallback. SSH, screenshots, clicks and keystrokes worked. Window enumeration was unavailable because wmctrl was missing. The filesystem reached zero available space during extraction, so the AppImage was launched through FUSE from the worker directory.
+
+The [previous Vivo report](https://github.com/getopenscreen/openscreen/blob/98a0e106/technical-documentation/testing/rc-2.5.0-rc.1-vivo-continuation-cc6c.md) retains the two-clip reopen and MP4/GIF export passes. Rechecked both retained files on Vivo using full ffmpeg error-checked decode and verified their SHA-256 against that report. A GIF block walk found 379 image blocks, no application extension blocks and a valid trailer, confirming the Loop off export omitted the animation loop extension. GIF code-width boundaries and Loop on remain pending.
+
+The scoped drag call returned ok=false because ydotool was absent. The driver also reported no trusted ydotool socket and denied uinput access. Click and keyboard input used X11 XTEST, and the scoped tools offered no working alternative drag route. Media drop, reorder, in/out edits and ruler dragging remain pending.
+
+The scratch project appeared in the fresh profile's project list, but selection did not load it in Studio in this session. The native picker was partially off-screen and stayed open after attempts to activate the file. The cause was unresolved. Loop playback, fullscreen, timeline zoom/pan/navigator scaling, source anchoring and boundary splitting, migration, captions on this edit, locale persistence, provider configuration, remaining inspector checks and other export configurations remain pending. Removable-drive and controlled low-disk refusal checks, Wayland, physical displays, hardware GPU, microphones and cameras, Windows and macOS were outside this pass.

@@ -1,0 +1,7 @@
+# macOS legacy Launch Services QA
+
+The dedicated M1 session ran macOS 27.0.1 (26A434) with a 1920 × 1080 desktop. The leased driver confirmed capture and input access. The signed installed bundle at /Applications/Openscreen.app reported 2.4.0-rc.1 and signing team M4LK7C6S84. Its app.asar SHA-256 was cbcdf96abaa640a7a01a2c6b35311f1aa0f830e4bb42104908c2544194575b9e. Its source commit could not be established.
+
+After checking that PID 62820 was idle in Studio following a completed export, I quit it from the application menu. I opened the installed app from Finder's Applications folder. Launch Services started PID 88091. OpenScreen's source picker opened, and I selected the staged OpenScreen QA Legacy window with microphone on, system audio off, and webcam off. Studio displayed the fixture and played from 0.0 to 8.0 seconds. A pre-existing Electron Screen Recording prompt remained visible. No new consent prompt appeared during either launch or the capture, and I changed no grants. The operator supplied the GUI launch environment value of legacy. The SSH account lacked access to query GUI domain 501 independently.
+
+The MP4 save panel could not enter the leased worktree from GUI account m1. I canceled the save, so frame decoding, AAC, and export timing remain unverified. After quitting the first test process, I repeated the Finder launch on PID 88490 and selected the same fixture without operator action. I then quit it while idle, confirmed the pilot PID 39514 stayed running, and released the lease.

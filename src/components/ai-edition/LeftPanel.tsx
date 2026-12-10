@@ -908,17 +908,25 @@ export function ChatStripPanel() {
 	// ponytail: one producer today, so the toast copy is assumed to be its own.
 	// A second producer needs the bus to carry its confirmation string.
 	const pendingPrompt = useChatPromptBus((s) => s.pending);
+	const pendingProjectId = useChatPromptBus((s) => s.pendingProjectId);
 	const consumePrompt = useChatPromptBus((s) => s.consume);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: send() is intentionally not a dep (recreated each render); consume() clears `pending` so this fires once per queued prompt.
 	useEffect(() => {
+		if (!pendingPrompt || !projectId) return;
+		// Discard a queued prompt rather than firing it against a newly opened project.
+		if (pendingProjectId !== null && pendingProjectId !== projectId) {
+			consumePrompt();
+			return;
+		}
 		// A prompt can mount the panel before its provider snapshot has arrived, or while
 		// a rewind save is flushing. Keep the queued prompt intact until both settle.
-		if (!pendingPrompt || !projectId || busy || llmSnapshotLoading || rewinding) return;
+		if (busy || llmSnapshotLoading || rewinding) return;
 		consumePrompt();
 		if (canChat) toast.success(tTimeline("toolbar.aiEnhanceRequested"));
 		void send(pendingPrompt);
 	}, [
 		pendingPrompt,
+		pendingProjectId,
 		projectId,
 		busy,
 		consumePrompt,

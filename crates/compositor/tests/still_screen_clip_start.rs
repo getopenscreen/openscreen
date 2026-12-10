@@ -169,18 +169,26 @@ fn a_cut_inside_a_camera_hole_holds_the_last_camera_frame() {
     .expect("a clip starting in a camera hole must export");
     assert_eq!(frames.len(), 3);
     // The camera is the only red thing on screen, wherever the layout puts it.
-    let red_pixels = |i: usize| {
-        frames[i]
-            .rgba
-            .chunks_exact(4)
+    let red_pixels = |rgba: &[u8]| {
+        rgba.chunks_exact(4)
             .filter(|px| px[0] > 200 && px[1] < 60 && px[2] < 60)
             .count()
     };
     for i in [0, 1] {
-        assert!(red_pixels(i) > 500, "frame {i} holds the red camera frame: {} px", red_pixels(i));
+        let red = red_pixels(&frames[i].rgba);
+        assert!(red > 500, "frame {i} holds the red camera frame: {red} px");
     }
     // At 8 s the first resumed frame replaces the held frame.
-    assert_eq!(red_pixels(2), 0, "frame 2 adopts the white camera frame");
+    assert_eq!(red_pixels(&frames[2].rgba), 0, "frame 2 adopts the white camera frame");
+
+    let near_resume = [with_camera(7.8, 9.0)];
+    let frames = unsafe { render_frames(&near_resume, &gpu, &comp, &Cfg::c8(), FPS, &[0]) }
+        .expect("a cut near the end of the gap must export");
+    assert_eq!(frames.len(), 1);
+    assert!(
+        red_pixels(&frames[0].rgba) > 500,
+        "a cut 200 ms before the camera resumes must hold red"
+    );
 }
 
 #[test]
@@ -201,10 +209,19 @@ fn preview_seek_inside_a_camera_gap_holds_the_preceding_frame() {
         let mut player = openscreen_compositor::live::Player::open(&screen, &camera, &gpu)
             .expect("preview player");
         assert!(player.webcam_decoder_is_real());
-        for (target, expected) in [(5.0, 119.0 / 60.0), (8.0, 8.0), (5.17, 119.0 / 60.0)] {
+        for (target, expected) in [
+            (5.0, 119.0 / 60.0),
+            (7.8, 119.0 / 60.0),
+            (8.0, 8.0),
+            (7.8, 119.0 / 60.0),
+            (5.17, 119.0 / 60.0),
+        ] {
             assert!(player.present_frame(&comp, &cfg, target).expect("preview seek"));
             let camera = player.webcam_time_sec();
             assert!((camera - expected).abs() < 1e-5, "seek to {target}: camera at {camera}");
+            let screen = player.screen_time_sec();
+            let expected_screen = if target < 8.0 { 1.0 } else { 8.0 };
+            assert!((screen - expected_screen).abs() < 1e-5, "seek to {target}: screen at {screen}");
         }
         // Seeking to the held frame again must preserve the first frame after the gap.
         assert!(player.present_frame(&comp, &cfg, 119.0 / 60.0).expect("seek to held frame"));

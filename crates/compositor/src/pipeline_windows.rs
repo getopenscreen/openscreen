@@ -983,7 +983,7 @@ impl Decoder {
         // repartir d'une image clé.
         //
         // Le critère d'arrêt du déroulement est la MÊME expression que celui du seek complet
-        // (cf. `decode_forward_to`), donc les deux chemins rendent la même frame : c'est une
+        // (cf. `decode_seek_forward`), donc les deux chemins rendent la même frame : c'est une
         // optimisation, pas un changement de comportement.
         if tb_sec > 0.0 {
             if let Some(pts) = self.cur_pts {
@@ -992,18 +992,18 @@ impl Decoder {
                 // 1) La frame courante EST celle demandée : rien à décoder du tout.
                 //    `cur_frame()`, pas `self.frame` : en backend CPU la frame exploitable
                 //    est la texture NV12 déjà présentée, pas la frame système du décodeur.
-                if (cur - seconds).abs() < frame_dur * 0.5 {
+                if cur <= seconds && seconds - cur < frame_dur * 0.5 {
                     return Ok(self.cur_frame());
                 }
                 // 2) La cible est DEVANT et à portée : dérouler depuis ici. Au-delà du seuil,
                 //    repartir d'une image clé redevient moins cher — un seek coûte en moyenne
                 //    un demi-GOP, soit ~0,5 s sur nos captures.
                 if cur < seconds && seconds - cur <= SEEK_FORWARD_MAX_SEC {
-                    let f = self.decode_forward_to(seconds, tb_sec)?;
+                    let f = crate::timeline_walk::decode_seek_forward(self, seconds, tb_sec)?;
                     if !f.is_null() {
                         return Ok(f);
                     }
-                    // `decode_forward_to` a atteint l'EOF avant la cible — typiquement un
+                    // `decode_seek_forward` a atteint l'EOF avant la cible — typiquement un
                     // décodeur réactivé depuis le pool (`live::swap_clip_pooled`), laissé en fin
                     // de flux (`sent_eof`), qui ne peut plus avancer. On NE rend PAS `null` : ça
                     // forçait l'appelant à tout ROUVRIR (~190 ms mesurés), le pire à-coup ressenti
@@ -1015,6 +1015,10 @@ impl Decoder {
             }
         }
 
+        crate::timeline_walk::seek_indexed(self, seconds, tb_sec)
+    }
+
+    pub(crate) unsafe fn seek_keyframe(&mut self, seconds: f64, tb_sec: f64) -> Result<*mut AVFrame> {
         let target = if tb_sec > 0.0 { (seconds / tb_sec) as i64 } else { 0 };
         averr(av_seek_frame(self.fmt, self.vidx, target, AVSEEK_FLAG_BACKWARD), "seek_to")?;
         avcodec_flush_buffers(self.dctx);
@@ -1022,20 +1026,7 @@ impl Decoder {
         self.has_peek = false;
         self.cur_pts = None;
         self.sent_eof = false;
-        loop {
-            let f = self.next()?;
-            if f.is_null() {
-                return Ok(ptr::null_mut());
-            }
-            let pts = (*f).best_effort_timestamp;
-            // pas de pts fiable ou pas de time_base → on prend la 1re frame après la keyframe.
-            if pts == i64::MIN || tb_sec <= 0.0 {
-                return Ok(f);
-            }
-            if (pts as f64) * tb_sec >= seconds - tb_sec * 0.5 {
-                return Ok(f);
-            }
-        }
+        self.next()
     }
 
     /// `seek_to`, mais une cible au-delà de la dernière image se pose sur cette dernière image au
@@ -1054,25 +1045,6 @@ impl Decoder {
         match self.cur_pts.take() {
             Some(last) => self.seek_to(last as f64 * self.tb_sec()),
             None => Ok(frame),
-        }
-    }
-
-    /// Déroule le décodeur en avant jusqu'à la première frame à `seconds` ou après, SANS
-    /// jeter son état. Critère d'arrêt identique à celui du seek complet — c'est ce qui
-    /// garantit que les deux chemins rendent exactement la même frame.
-    unsafe fn decode_forward_to(&mut self, seconds: f64, tb_sec: f64) -> Result<*mut AVFrame> {
-        loop {
-            let f = self.next()?;
-            if f.is_null() {
-                return Ok(ptr::null_mut());
-            }
-            let pts = (*f).best_effort_timestamp;
-            if pts == i64::MIN {
-                return Ok(f);
-            }
-            if (pts as f64) * tb_sec >= seconds - tb_sec * 0.5 {
-                return Ok(f);
-            }
         }
     }
 

@@ -447,6 +447,8 @@ export function ChatStripPanel() {
 	const [messages, setMessages] = useState<ChatDisplayMessage[]>([]);
 	const [input, setInput] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [rewinding, setRewinding] = useState(false);
+	const rewindInFlight = useRef(false);
 	const [stopping, setStopping] = useState(false);
 	const [liveText, setLiveText] = useState("");
 	const [liveUsage, setLiveUsage] = useState<AgentTurnUsage>();
@@ -504,7 +506,7 @@ export function ChatStripPanel() {
 	const [connectedProviders, setConnectedProviders] = useState<string[] | null>(null);
 	// unknown ≠ none; see chatAvailability.ts.
 	const canChat = canSendChat(llmConfig, connectedProviders);
-	const sendDisabled = busy || !input.trim() || !canChat;
+	const sendDisabled = busy || rewinding || !input.trim() || !canChat;
 	const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
 	const modelButtonRef = useRef<HTMLButtonElement | null>(null);
 	const [modelPopoverRect, setModelPopoverRect] = useState<{
@@ -706,7 +708,7 @@ export function ChatStripPanel() {
 
 	const send = async (overrideText?: string) => {
 		const text = overrideText ?? input;
-		if (!projectId || !text.trim() || busy || runRef.current) return;
+		if (!projectId || !text.trim() || busy || runRef.current || rewindInFlight.current) return;
 		// ponytail: nothing to talk to. Bounce to the settings modal instead of
 		// firing a doomed request. The composer is disabled in this state too,
 		// but Auto-enhance calls send() directly and Enter can slip through.
@@ -926,7 +928,9 @@ export function ChatStripPanel() {
 	} | null>(null);
 	const confirmRewind = useCallback(
 		async (messageId: string) => {
-			if (!projectId || !activeSessionId) return;
+			if (!projectId || !activeSessionId || rewindInFlight.current) return;
+			rewindInFlight.current = true;
+			setRewinding(true);
 			const version = viewVersionRef.current;
 			const isCurrent = () =>
 				viewRef.current.projectId === projectId &&
@@ -938,6 +942,16 @@ export function ChatStripPanel() {
 					activeSessionId,
 					messageId,
 				);
+				// History belongs to the project, even if a different conversation is selected now.
+				if (result.success && viewRef.current.projectId === projectId) {
+					sessionListRequestRef.current += 1;
+					const messageCount = result.messages.length;
+					setSessions((previous) =>
+						previous.map((session) =>
+							session.id === activeSessionId ? { ...session, messageCount } : session,
+						),
+					);
+				}
 				if (!isCurrent()) return;
 				if (!result.success) {
 					toast.error(result.error ?? t("chat.rewindFailed"));
@@ -968,12 +982,6 @@ export function ChatStripPanel() {
 						stopped: m.stopped,
 					})),
 				);
-				const messageCount = result.messages.length;
-				setSessions((previous) =>
-					previous.map((session) =>
-						session.id === activeSessionId ? { ...session, messageCount } : session,
-					),
-				);
 				setInput(result.prompt);
 				toast.success(t("chat.rewoundSuccess"));
 			} catch (err) {
@@ -981,6 +989,8 @@ export function ChatStripPanel() {
 					description: err instanceof Error ? err.message : String(err),
 				});
 			} finally {
+				rewindInFlight.current = false;
+				setRewinding(false);
 				setRewindFor(null);
 			}
 		},

@@ -911,13 +911,22 @@ export function ChatStripPanel() {
 	const consumePrompt = useChatPromptBus((s) => s.consume);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: send() is intentionally not a dep (recreated each render); consume() clears `pending` so this fires once per queued prompt.
 	useEffect(() => {
-		// A prompt can mount the panel before its provider snapshot has arrived. Wait for
-		// that read to settle so unknown config cannot start a doomed turn before setup.
-		if (!pendingPrompt || !projectId || busy || llmSnapshotLoading) return;
+		// A prompt can mount the panel before its provider snapshot has arrived, or while
+		// a rewind save is flushing. Keep the queued prompt intact until both settle.
+		if (!pendingPrompt || !projectId || busy || llmSnapshotLoading || rewinding) return;
 		consumePrompt();
 		if (canChat) toast.success(tTimeline("toolbar.aiEnhanceRequested"));
 		void send(pendingPrompt);
-	}, [pendingPrompt, projectId, busy, consumePrompt, canChat, llmSnapshotLoading, tTimeline]);
+	}, [
+		pendingPrompt,
+		projectId,
+		busy,
+		consumePrompt,
+		canChat,
+		llmSnapshotLoading,
+		rewinding,
+		tTimeline,
+	]);
 
 	// ponytail: per-user-message rewind. Pops a confirmation popover, then
 	// asks the main process to roll the session + document back to the

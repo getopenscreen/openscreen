@@ -39,7 +39,13 @@ vi.mock("@/native/client", () => ({
 	},
 }));
 vi.mock("./Modals", () => ({
-	ChatHistoryModal: ({ onSelect }: { onSelect: (id: string) => void }) => (
+	ChatHistoryModal: ({
+		onSelect,
+		sessions,
+	}: {
+		onSelect: (id: string) => void;
+		sessions: AiEditionChatSessionSummary[];
+	}) => (
 		<>
 			<button type="button" onClick={() => onSelect("A")}>
 				Select A
@@ -47,6 +53,11 @@ vi.mock("./Modals", () => ({
 			<button type="button" onClick={() => onSelect("B")}>
 				Select B
 			</button>
+			{sessions.map(({ id, messageCount }) => (
+				<output key={id} aria-label={`${id} history count`}>
+					{messageCount}
+				</output>
+			))}
 		</>
 	),
 }));
@@ -339,6 +350,31 @@ describe("chat usage and asynchronous identity", () => {
 			fireEvent.click(await view.findByRole("button", { name: "chat.rewindConfirm" }));
 			await waitFor(() => expect(mocks.rewind).toHaveBeenCalledWith("P", "A", "native-user"));
 		}
+	});
+	it("updates only the rewound conversation's history count", async () => {
+		const user = {
+			...message("user", "Rewind this request"),
+			role: "user" as const,
+			checkpointId: "user",
+		};
+		mocks.list.mockResolvedValue([{ ...summary("A"), messageCount: 2 }, summary("B")]);
+		mocks.select.mockImplementation((_pid: string, id: string) =>
+			Promise.resolve(id === "A" ? session(id, [user, message("reply", "Answer A")]) : session(id)),
+		);
+		mocks.rewind.mockResolvedValue({ success: true, messages: [], prompt: user.content });
+
+		const view = await panel();
+		await view.findByText("Answer A");
+		expect(view.getByLabelText("A history count")).toHaveTextContent(/^2$/);
+		fireEvent.click(view.getByRole("button", { name: "chat.rewindToMessage" }));
+		const confirm = await view.findByRole("button", { name: "chat.rewindConfirm" });
+		await act(async () => {
+			fireEvent.click(confirm);
+		});
+		await waitFor(() => expect(view.getByRole("textbox")).toHaveValue(user.content));
+
+		expect(view.getByLabelText("A history count")).toHaveTextContent(/^0$/);
+		expect(view.getByLabelText("B history count")).toHaveTextContent(/^1$/);
 	});
 	it("does not start a model turn after first-session creation finishes in a different project", async () => {
 		const creating = deferred<AiEditionChatSessionSummary>();

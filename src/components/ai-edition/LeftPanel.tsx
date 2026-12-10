@@ -968,6 +968,12 @@ export function ChatStripPanel() {
 						stopped: m.stopped,
 					})),
 				);
+				const messageCount = result.messages.length;
+				setSessions((previous) =>
+					previous.map((session) =>
+						session.id === activeSessionId ? { ...session, messageCount } : session,
+					),
+				);
 				setInput(result.prompt);
 				toast.success(t("chat.rewoundSuccess"));
 			} catch (err) {

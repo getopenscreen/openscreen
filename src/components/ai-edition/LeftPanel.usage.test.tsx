@@ -460,13 +460,49 @@ describe("chat usage and asynchronous identity", () => {
 		await confirmRewind(view);
 		await waitFor(() => expect(mocks.applyRewindDocument).toHaveBeenCalled());
 
-		act(() => useChatPromptBus.getState().submit("Auto enhance turn"));
+		act(() => useChatPromptBus.getState().submit("Auto enhance turn", "P"));
 		expect(useChatPromptBus.getState().pending).toBe("Auto enhance turn");
+		expect(useChatPromptBus.getState().pendingProjectId).toBe("P");
 		expect(mocks.run).not.toHaveBeenCalled();
 
 		await act(async () => save.resolve("applied"));
 		await waitFor(() => expect(useChatPromptBus.getState().pending).toBeNull());
+		expect(useChatPromptBus.getState().pendingProjectId).toBeNull();
 		await view.findByText("Auto answer");
+	});
+	it("drops queued auto-enhance prompts when switching projects during rewind", async () => {
+		const { useChatPromptBus } = await import("@/lib/ai-edition/store/useChatPromptBus");
+		const save = deferred<"applied">();
+		mocks.applyRewindDocument.mockReturnValue(save.promise);
+		mocks.rewind.mockResolvedValue({
+			success: true,
+			messages: [],
+			prompt: "Restored A",
+			document: {},
+		});
+		const view = await rewindPanel();
+		await confirmRewind(view);
+		await waitFor(() => expect(mocks.applyRewindDocument).toHaveBeenCalled());
+
+		act(() => useChatPromptBus.getState().submit("Auto enhance turn", "P"));
+		expect(useChatPromptBus.getState().pending).toBe("Auto enhance turn");
+		expect(useChatPromptBus.getState().pendingProjectId).toBe("P");
+
+		mocks.list.mockImplementation((pid: string) =>
+			Promise.resolve([
+				pid === "Q" ? { ...summary("B"), projectId: "Q", messageCount: 1 } : summary("A"),
+			]),
+		);
+		mocks.select.mockImplementation((_pid: string, id: string) =>
+			Promise.resolve(session(id, id === "B" ? [message("b1", "History B")] : [])),
+		);
+		await act(async () => store.setState({ projectId: "Q" }));
+		await view.findByText("History B");
+		expect(useChatPromptBus.getState().pending).toBeNull();
+		expect(useChatPromptBus.getState().pendingProjectId).toBeNull();
+
+		await act(async () => save.resolve("applied"));
+		expect(mocks.run).not.toHaveBeenCalled();
 	});
 	it("does not start a model turn after first-session creation finishes in a different project", async () => {
 		const creating = deferred<AiEditionChatSessionSummary>();
@@ -500,7 +536,9 @@ describe("chat usage and asynchronous identity", () => {
 		const running = deferred<AiEditionChatResult>();
 		let completed = false;
 		mocks.list.mockImplementation((pid: string) =>
-			Promise.resolve([summary(pid === "Q" ? "B" : "A")]),
+			Promise.resolve([
+				pid === "Q" ? { ...summary("B"), projectId: "Q", messageCount: 1 } : summary("A"),
+			]),
 		);
 		mocks.select.mockImplementation((_pid: string, id: string) =>
 			Promise.resolve(

@@ -1770,7 +1770,9 @@ export function V4Timeline({
 	// bounces the prompt), and only the consumer knows which happened.
 	const runAiEnhance = useCallback(() => {
 		setAutoEnhanceOpen(false);
-		useChatPromptBus.getState().submit(AI_ENHANCE_PROMPT);
+		useChatPromptBus
+			.getState()
+			.submit(AI_ENHANCE_PROMPT, useProjectStore.getState().document?.project.id ?? null);
 	}, []);
 
 	// Any region under the pill: a click selects the one it lands on, not always the first.

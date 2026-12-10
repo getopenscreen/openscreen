@@ -1444,29 +1444,35 @@ impl ExportCodec {
     ///   ponytail: donc descente GPU→CPU puis remontée CPU→GPU sur Intel, une frame à la fois.
     ///   Le zéro-copie y demanderait un device QSV dérivé du nôtre et `AV_PIX_FMT_QSV` ; à
     ///   faire quand on aura une machine Intel pour le mesurer, pas avant.
-    /// - `libopenh264` / `libkvazaar` — dernier recours 100 % logiciel. **Pas** libx264/libx265 :
-    ///   le ffmpeg vendorisé est le build LGPL, `--disable-libx264 --disable-libx265`. Ces deux
-    ///   là y sont, et sont les seuls encodeurs logiciels H264/H265 dont on dispose.
-    fn candidates(&self) -> &'static [EncoderCandidate] {
+    /// - `libopenh264` / `libkvazaar` — les encodeurs logiciels du build LGPL, prioritaires
+    ///   avec WARP et en dernier recours sur le chemin matériel.
+    fn candidates(&self, software_frames: bool) -> [EncoderCandidate; 5] {
         const D3D11: AVPixelFormat::Type = AVPixelFormat::AV_PIX_FMT_D3D11;
         const NV12: AVPixelFormat::Type = AVPixelFormat::AV_PIX_FMT_NV12;
         const YUV420P: AVPixelFormat::Type = AVPixelFormat::AV_PIX_FMT_YUV420P;
-        match self {
-            ExportCodec::H264 => &[
+        let mut candidates = match self {
+            ExportCodec::H264 => [
                 ("h264_amf", D3D11),
                 ("h264_nvenc", D3D11),
                 ("h264_qsv", NV12),
                 ("h264_mf", NV12),
                 ("libopenh264", YUV420P),
             ],
-            ExportCodec::H265 => &[
+            ExportCodec::H265 => [
                 ("hevc_amf", D3D11),
                 ("hevc_nvenc", D3D11),
                 ("hevc_qsv", NV12),
                 ("hevc_mf", NV12),
                 ("libkvazaar", YUV420P),
             ],
+        };
+        // Un encodeur qui reçoit ses images en RAM peut quand même ouvrir un pilote vidéo.
+        // En VM, il peut s'initialiser puis perdre le périphérique. Sur WARP, choisir d'abord
+        // l'encodeur dont le traitement se fait entièrement en logiciel.
+        if software_frames {
+            candidates.rotate_right(1);
         }
+        candidates
     }
 }
 
@@ -1516,7 +1522,7 @@ impl VideoEncoder {
     ) -> Result<VideoEncoder> {
         let forced = std::env::var("OPENSCREEN_EXPORT_ENCODER").ok();
         let mut refused: Vec<String> = Vec::new();
-        for &candidate in codec.candidates() {
+        for candidate in codec.candidates(hw_frames.is_null()) {
             let (name, pix_fmt) = candidate;
             if forced.as_deref().is_some_and(|forced| forced != name) {
                 continue;
@@ -2145,7 +2151,7 @@ mod tests {
     #[test]
     fn les_candidats_vont_du_zero_copie_a_la_memoire_systeme() {
         for codec in [ExportCodec::H264, ExportCodec::H265] {
-            let candidates = codec.candidates();
+            let candidates = codec.candidates(false);
             let last_d3d11 = candidates
                 .iter()
                 .rposition(|&(_, fmt)| fmt == AVPixelFormat::AV_PIX_FMT_D3D11)
@@ -2163,14 +2169,18 @@ mod tests {
     /// libx264/libx265 sont GPL et absents du build LGPL vendorisé : les nommer ferait un
     /// filet de sécurité qui n'existe pas.
     #[test]
-    fn le_dernier_recours_est_un_encodeur_logiciel_present_dans_le_build_lgpl() {
-        let fallbacks: Vec<&str> = [ExportCodec::H264, ExportCodec::H265]
-            .iter()
-            .map(|codec| codec.candidates().last().expect("liste non vide").0)
-            .collect();
-        assert_eq!(fallbacks, ["libopenh264", "libkvazaar"]);
-        for codec in [ExportCodec::H264, ExportCodec::H265] {
-            for &(name, _) in codec.candidates() {
+    fn warp_priorise_les_encodeurs_logiciels_du_build_lgpl() {
+        for (codec, fallback) in [
+            (ExportCodec::H264, "libopenh264"),
+            (ExportCodec::H265, "libkvazaar"),
+        ] {
+            let hardware = codec.candidates(false);
+            let software = codec.candidates(true);
+            let (last, earlier) = hardware.split_last().expect("liste non vide");
+            assert_eq!(last.0, fallback);
+            assert_eq!(&software[0], last);
+            assert_eq!(&software[1..], earlier);
+            for (name, _) in hardware {
                 assert!(!matches!(name, "libx264" | "libx265"), "{name} absent du build LGPL");
             }
         }

@@ -26,7 +26,7 @@ import {
 } from "./hudWindowBounds";
 import { getMainLocaleNames } from "./i18n";
 import { keepAlwaysOnTop, reassertAlwaysOnTop } from "./keepOnTop";
-import { followAcrossSpaces } from "./macSpaces";
+import { followAcrossSpaces, overlayWindowOptions } from "./macSpaces";
 import { markSheetless } from "./messageBox";
 import { shrinkOncePlaced, topEdgeOpeningHeight } from "./notesPlacement";
 import { usesWaylandBackend } from "./wayland";
@@ -530,6 +530,7 @@ export function createHudOverlayWindow(): BrowserWindow {
 	const y = Math.floor(workArea.y + workArea.height - windowHeight - 5);
 
 	const win = new BrowserWindow({
+		...overlayWindowOptions(),
 		width: windowWidth,
 		height: windowHeight,
 		// Min/max are intentionally loose: the renderer resizes to fit content via
@@ -855,6 +856,7 @@ export function createSourceSelectorWindow(): BrowserWindow {
 	const { width, height } = screen.getPrimaryDisplay().workAreaSize;
 
 	const win = new BrowserWindow({
+		...overlayWindowOptions(),
 		width: 680,
 		height: 580,
 		minHeight: 420,
@@ -905,6 +907,7 @@ export function createCountdownOverlayWindow(): BrowserWindow {
 	const overlayHeight = 260;
 
 	const win = new BrowserWindow({
+		...overlayWindowOptions(),
 		width: overlayWidth,
 		height: overlayHeight,
 		minWidth: overlayWidth,
@@ -1011,6 +1014,7 @@ export function createCameraPreviewWindow(): BrowserWindow {
 		return cameraPreviewBounds(workArea, bar);
 	};
 	const win = new BrowserWindow({
+		...overlayWindowOptions(),
 		...initialBounds(),
 		title: "OpenScreen - Camera Preview",
 		hasShadow: false,

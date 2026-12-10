@@ -163,7 +163,11 @@ export interface ProjectState {
 	loadProject: (projectId: string) => Promise<void>;
 	createProject: (title: string) => Promise<AxcutDocument>;
 	refresh: () => Promise<void>;
-	addAsset: (path: string, label?: string) => Promise<AxcutAsset | null>;
+	addAsset: (
+		path: string,
+		label?: string,
+		options?: { skipDurationProbe?: boolean },
+	) => Promise<AxcutAsset | null>;
 	/**
 	 * Import an external audio file (voiceover / BGM / SFX) as a `kind: "audio"`
 	 * asset — issue #350. Unlike {@link addAsset} it never looks for a camera
@@ -348,7 +352,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		await get().loadProject(projectId);
 	},
 
-	async addAsset(path, label) {
+	async addAsset(path, label, options) {
 		const { projectId } = get();
 		if (!projectId) throw new Error("No project loaded");
 		// Everything below awaits: the native add, a camera lookup, a dimension probe and a
@@ -472,7 +476,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			...(adoptedUnsaved ? {} : { dirty: false, lastSavedAt: new Date() }),
 		});
 		if (!addedAsset) return null;
-		if (addedAsset.durationSec != null)
+		if (addedAsset.durationSec != null || options?.skipDurationProbe)
 			return document.assets.find((a) => a.id === addedAsset.id) ?? addedAsset;
 
 		const durationSec = await probeVideoDuration(toFileUrl(addedAsset.originalPath)).catch(

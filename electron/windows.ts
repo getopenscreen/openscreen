@@ -498,6 +498,16 @@ ipcMain.on("hud-overlay-content", (_event, content: unknown) => {
 	if (hudOverlayWindow) reassertAlwaysOnTop(hudOverlayWindow);
 });
 
+function showInitialWindow(win: BrowserWindow, wayland: boolean, show: () => void) {
+	// A hidden Wayland window can wait for a compositor frame that only arrives
+	// after it is shown. See electron/electron#48859.
+	if (wayland) {
+		win.webContents.once("did-finish-load", show);
+	} else {
+		win.once("ready-to-show", show);
+	}
+}
+
 /**
  * Frameless transparent HUD overlay, always-on-top, centred at the bottom of the
  * primary display. Follows the user across macOS Spaces so it isn't lost on switch.
@@ -543,7 +553,7 @@ export function createHudOverlayWindow(): BrowserWindow {
 		alwaysOnTop: true,
 		skipTaskbar: true,
 		hasShadow: false,
-		show: false, // shown via ready-to-show to avoid black rectangle flash
+		show: false, // show after the initial paint or page load
 		webPreferences: {
 			preload: path.join(__dirname, "preload.mjs"),
 			additionalArguments: [ASSET_BASE_URL_ARG],
@@ -570,9 +580,7 @@ export function createHudOverlayWindow(): BrowserWindow {
 	followAcrossSpaces(win);
 	keepAlwaysOnTop(win);
 
-	// Show only once painted to avoid the black rectangle flash when a transparent
-	// window is shown before its first paint.
-	win.once("ready-to-show", () => {
+	showInitialWindow(win, wayland, () => {
 		applyContentProtection(win, "HUD", { clickThrough: true });
 		if (!HEADLESS) win.show();
 	});
@@ -730,7 +738,7 @@ export function createEditorWindow(query: Record<string, string> = {}): BrowserW
 		skipTaskbar: false,
 		title: "OpenScreen",
 		backgroundColor: "#09090b",
-		show: false, // shown via ready-to-show to avoid white flash on first load
+		show: false, // show after the initial paint or page load
 		webPreferences: {
 			preload: path.join(__dirname, "preload.mjs"),
 			additionalArguments: [ASSET_BASE_URL_ARG],
@@ -805,8 +813,7 @@ export function createEditorWindow(query: Record<string, string> = {}): BrowserW
 		win.setAutoHideMenuBar(true);
 	}
 
-	// Show only once painted to avoid a white flash on cold Vite start.
-	win.once("ready-to-show", () => {
+	showInitialWindow(win, wayland, () => {
 		if (!HEADLESS) win.show();
 	});
 

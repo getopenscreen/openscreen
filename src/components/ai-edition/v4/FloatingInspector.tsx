@@ -45,7 +45,7 @@ import {
 	ZOOM_DEPTH_SCALES,
 	type ZoomDepth,
 } from "@/components/video-editor/types";
-import { useScopedT } from "@/contexts/I18nContext";
+import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { setTextPlate, type TextPlate, textPlateOf } from "@/lib/ai-edition/annotations/background";
 import {
 	convertAnnotationKind,
@@ -75,6 +75,8 @@ import { zoomLevelFor } from "@/lib/ai-edition/timeline/zoom-scale";
 import { clampToBound } from "@/lib/projectDefaults";
 import { checkShaderEffectCode } from "@/native/compositorViewClient";
 import { annotationFootageRect, zoomScaleLimit } from "@/native/sceneDescription";
+import { AiEditHandoffPane } from "../ai-edit-handoff/AiEditHandoffPane";
+import { getHandoffCopy } from "../ai-edit-handoff/handoffCopy";
 import { ColorField } from "../ColorField";
 import shell from "../NewEditorShell.module.css";
 import {
@@ -103,9 +105,11 @@ type TimelineApi = ReturnType<typeof useTimeline>;
 // They were never a separate concern from the transcript — they RENDER it — and two
 // tabs meant two entry points to transcription, one of which ("transcribe video",
 // on the caption tab) was the only one many users ever found. See issue #560.
-export type Facet = "effects" | "layout" | "audio" | "cursor" | "transcript";
+export type Facet = "effects" | "layout" | "audio" | "cursor" | "transcript" | "ai";
 
-const FACETS: Array<{ id: Facet; labelKey: string; icon: typeof SlidersHorizontal }> = [
+type CoreFacet = Exclude<Facet, "ai">;
+
+const FACETS: Array<{ id: CoreFacet; labelKey: string; icon: typeof SlidersHorizontal }> = [
 	// Background is a SECTION of this facet now, not a facet of its own — see
 	// VideoEffectsPane for why the split had nowhere to sit.
 	{ id: "effects", labelKey: "effects.title", icon: SlidersHorizontal },
@@ -153,6 +157,7 @@ export function FloatingInspector({
 }: FloatingInspectorProps) {
 	const ts = useScopedT("settings");
 	const te = useScopedT("editor");
+	const handoffCopy = getHandoffCopy(useI18n().locale);
 	// A take with no cursor data (recorded with the system cursor, or imported) has nothing for
 	// the cursor settings to act on, so that facet is not offered: never shown while the answer is
 	// unknown, and a choice of it that lost its footing falls back to the first facet.
@@ -160,20 +165,35 @@ export function FloatingInspector({
 	const facets = hasCursor ? FACETS : FACETS.filter(({ id }) => id !== "cursor");
 	// Literal keys, one call each, so `npm run i18n:check` resolves them (a key held in FACETS
 	// would not be checked).
-	const railTips: Record<Facet, string> = {
+	const railTips: Record<CoreFacet, string> = {
 		effects: ts("facets.tips.effects"),
 		layout: ts("facets.tips.layout"),
 		audio: ts("facets.tips.audio"),
 		cursor: ts("facets.tips.cursor"),
 		transcript: ts("facets.tips.transcript"),
 	};
-	const facet = facets.some(({ id }) => id === chosenFacet) ? chosenFacet : facets[0].id;
+	const facet: Facet =
+		chosenFacet === "ai" || facets.some(({ id }) => id === chosenFacet)
+			? chosenFacet
+			: facets[0].id;
 	const [clipPickerOpen, setClipPickerOpen] = useState(false);
 	const selection = tl.selection;
 	// An imported audio track is selected (issue #350) — like a region selection it
 	// takes over the inspector body with its own pane (see AudioTrackPane).
 	const audioTrackSelected = Boolean(tl.selectedAudioTrackId);
 	const effectiveOpen = open || selection !== null || audioTrackSelected;
+
+	const selectFacet = (id: Facet) => {
+		// Switching facets while an element is selected should show
+		// the facet, not leave the selection pane on top of it.
+		if (selection || audioTrackSelected) tl.clearSelection();
+		if (facet === id && open) {
+			onToggleOpen();
+		} else {
+			onFacetChange(id);
+		}
+	};
+
 	return (
 		<div className={styles.inspectorWrap}>
 			{effectiveOpen ? (
@@ -196,23 +216,14 @@ export function FloatingInspector({
 							type="button"
 							aria-label={ts(labelKey)}
 							aria-pressed={!selection && !audioTrackSelected && open && facet === id}
-							onClick={() => {
-								// Switching facets while an element is selected should show
-								// the facet, not leave the selection pane on top of it.
-								if (selection || audioTrackSelected) tl.clearSelection();
-								if (facet === id && open) {
-									onToggleOpen();
-								} else {
-									onFacetChange(id);
-								}
-							}}
+							onClick={() => selectFacet(id)}
 						>
 							<Icon size={17} />
 						</button>
 					</Tooltip>
 				))}
 				{/* A portal, like the timeline's menus: drawn inside the stage, the list was clipped by
-				    the stage's edge, and the rows past it sat under the timeline, out of reach. */}
+			    the stage's edge, and the rows past it sat under the timeline, out of reach. */}
 				<Popover open={clipPickerOpen && clips.length > 1} onOpenChange={setClipPickerOpen}>
 					<Tooltip content={te("inspector.editClipTip")} {...RAIL_TOOLTIP}>
 						<PopoverTrigger asChild>
@@ -310,6 +321,16 @@ export function FloatingInspector({
 						</div>
 					</PopoverContent>
 				</Popover>
+				<Tooltip content={handoffCopy.tooltip} {...RAIL_TOOLTIP}>
+					<button
+						type="button"
+						aria-label={handoffCopy.title}
+						aria-pressed={!selection && !audioTrackSelected && open && facet === "ai"}
+						onClick={() => selectFacet("ai")}
+					>
+						<Sparkles size={17} />
+					</button>
+				</Tooltip>
 			</div>
 		</div>
 	);
@@ -1633,6 +1654,7 @@ function FacetBody({
 		</Tooltip>
 	);
 
+	if (facet === "ai") return <AiEditHandoffPane onClose={onCollapse} />;
 	if (facet === "layout") return wrap(collapse, <LayoutPane />);
 	if (facet === "audio") return wrap(collapse, <AudioPane />);
 	if (facet === "cursor") return wrap(collapse, <CursorPane />);

@@ -572,6 +572,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
 			isDefault: boolean;
 		}>;
 	},
+	getAiEditHandoffProjectPath: (projectId: string) =>
+		ipcRenderer.invoke("ai-edit-handoff:project-path", projectId) as Promise<string>,
+	chooseAiEditDeliveryFolder: () =>
+		ipcRenderer.invoke("ai-edit-handoff:choose-delivery-folder") as Promise<string | null>,
 	chooseRecordingsDir: () => {
 		return ipcRenderer.invoke("choose-recordings-dir") as Promise<
 			{ success: true; path: string } | { success: false; canceled?: boolean; message?: string }

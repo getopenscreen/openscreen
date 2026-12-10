@@ -504,6 +504,8 @@ interface Window {
 		 *  cannot be reached or its disk is nearly full. */
 		checkRecordingStorage: () => Promise<{ success: true } | { success: false; error: string }>;
 		getRecordingsDir: () => Promise<{ path: string; isDefault: boolean }>;
+		getAiEditHandoffProjectPath?: (projectId: string) => Promise<string>;
+		chooseAiEditDeliveryFolder?: () => Promise<string | null>;
 		/** Opens the native folder picker; the main process never takes a path from the renderer. */
 		chooseRecordingsDir: () => Promise<
 			{ success: true; path: string } | { success: false; canceled?: boolean; message?: string }

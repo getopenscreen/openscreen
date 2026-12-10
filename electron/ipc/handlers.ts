@@ -5416,6 +5416,15 @@ export function registerIpcHandlers(
 		approveDocumentMedia,
 		() => stylePresets.newProjectAppearance(),
 	);
+	ipcMain.handle("ai-edit-handoff:project-path", (_event, projectId: string) =>
+		aiEditionDocuments.filePathFor(projectId),
+	);
+	ipcMain.handle("ai-edit-handoff:choose-delivery-folder", async (event) => {
+		const result = await showOpenDialogOver(BrowserWindow.fromWebContents(event.sender), {
+			properties: ["openDirectory", "createDirectory"],
+		});
+		return result.canceled ? null : (result.filePaths[0] ?? null);
+	});
 
 	// LlmConfigStore is single-instance for a duller reason — its constructor does
 	// two sync readFileSync plus a safeStorage decrypt, and it was running on every

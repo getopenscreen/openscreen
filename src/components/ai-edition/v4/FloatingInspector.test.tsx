@@ -17,6 +17,7 @@ import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { nativeBridgeClient } from "@/native";
 
 vi.mock("@/contexts/I18nContext", () => ({
+	useI18n: () => ({ locale: "en" }),
 	useScopedT: (scope: string) => (key: string) => `${scope}.${key}`,
 }));
 
@@ -108,8 +109,7 @@ describe("FloatingInspector", () => {
 		expect(svg?.classList.contains("lucide-camera")).toBe(true);
 	});
 
-	// The rail is icon-only. The name is the pane's title (which is also its heading), and the tip
-	// says what the pane holds: a second key, because the title cannot carry the list.
+	// The name is the pane's title, and the tip describes what the pane holds.
 	describe("rail tooltips", () => {
 		beforeEach(() => {
 			vi.stubGlobal("ResizeObserver", StubResizeObserver);
@@ -153,6 +153,7 @@ describe("FloatingInspector", () => {
 				["settings.audio.title", "settings.facets.tips.audio"],
 				["settings.facets.transcript", "settings.facets.tips.transcript"],
 				["editor.editClipDialog.title", "editor.inspector.editClipTip"],
+				["AI Editing", "Prepare an OpenScreen MCP editing task"],
 			];
 			for (const [name, tip] of names) {
 				const opened = await tooltipOf(name);
@@ -262,6 +263,33 @@ describe("FloatingInspector", () => {
 			expect(onEditClip).toHaveBeenCalledWith(threeClips[0]);
 			expect(screen.queryByRole("menu")).toBeNull();
 		});
+	});
+
+	it("renders AI Editing inside the same facet rail with Sparkles icon and mutual exclusion", () => {
+		const onFacetChange = vi.fn();
+		const onToggleOpen = vi.fn();
+		render(
+			<FloatingInspector
+				{...defaultProps}
+				facet="ai"
+				open={true}
+				onFacetChange={onFacetChange}
+				onToggleOpen={onToggleOpen}
+			/>,
+		);
+		const layoutBtn = screen.getByRole("button", { name: "settings.layout.title" });
+		const aiBtn = screen.getByRole("button", { name: "AI Editing" });
+		expect(aiBtn.parentElement).toBe(layoutBtn.parentElement);
+		expect(aiBtn.querySelector("svg")?.classList.contains("lucide-sparkles")).toBe(true);
+		expect(aiBtn).toHaveAttribute("aria-pressed", "true");
+		expect(layoutBtn).toHaveAttribute("aria-pressed", "false");
+		expect(screen.getByRole("region", { name: "AI Editing" })).toBeInTheDocument();
+
+		fireEvent.click(aiBtn);
+		expect(onToggleOpen).toHaveBeenCalledTimes(1);
+
+		fireEvent.click(layoutBtn);
+		expect(onFacetChange).toHaveBeenCalledWith("layout");
 	});
 
 	it("renders collapse button with editor.inspector.collapseInspector and collapses inspector when clicked", () => {

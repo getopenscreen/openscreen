@@ -3,7 +3,7 @@
 # nixpkgs' default has no H.264 encoder this project can use, which the app
 # reports precisely:
 #
-#   aucun encodeur video utilisable : libopenh264: absent de ce build ffmpeg
+#   no usable video encoder: libopenh264: missing from this ffmpeg build
 #
 # withOpenh264 defaults to withFullDeps, so only ffmpeg-full carries it, while
 # withX264 is on by default and is GPL. Both halves of the override matter.

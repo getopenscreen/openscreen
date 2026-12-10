@@ -97,8 +97,8 @@ pub fn create_backend(backend: Backend) -> Result<Gpu> {
     match backend {
         Backend::Hardware => create_metal_device(),
         Backend::Cpu => Err(anyhow!(
-            "Backend::Cpu n'existe pas sur macOS : Metal n'a pas de rastériseur logiciel \
-             et chaque Mac supporté a un GPU"
+            "Backend::Cpu is unavailable on macOS because Metal has no software rasterizer \
+             and every supported Mac has a GPU"
         )),
     }
 }

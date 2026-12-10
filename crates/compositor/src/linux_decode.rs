@@ -423,8 +423,8 @@ impl SwDecoder {
             let rewound = av_seek_frame(self.fmt, -1, 0, seek_flags);
             if rewound < 0 {
                 bail!(
-                    "av_seek_frame(ts={target_ts:.0} µs) a échoué: {r}, et le rembobinage \
-                     aussi: {rewound}"
+                    "av_seek_frame(ts={target_ts:.0} µs) failed with {r}, and rewinding \
+                     failed with {rewound}"
                 );
             }
         }

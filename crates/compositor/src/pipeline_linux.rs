@@ -711,7 +711,7 @@ impl EncodeWorker {
         }
         match self.empty_rx.recv() {
             Ok(FreeFrame(f)) => Ok(f),
-            Err(_) => Err(self.fatal_error("le thread d'encodage s'est arrete")),
+            Err(_) => Err(self.fatal_error("the encoding thread stopped")),
         }
     }
 
@@ -719,7 +719,7 @@ impl EncodeWorker {
         match self.full_tx.as_ref() {
             Some(tx) => tx
                 .send(EncJob { frame, pts })
-                .map_err(|_| self.fatal_error("le thread d'encodage s'est arrete")),
+                .map_err(|_| self.fatal_error("the encoding thread stopped")),
             None => Err(anyhow::anyhow!("submit after finish")),
         }
     }
@@ -745,7 +745,7 @@ impl EncodeWorker {
             Ok(r) => r,
             // Un panic du worker ne passe pas par `fatal` : le relayer en erreur
             // plutot que de le repropager sur le thread de marche.
-            Err(_) => Err(self.fatal_error("le thread d'encodage a panique")),
+            Err(_) => Err(self.fatal_error("the encoding thread panicked")),
         }
     }
 }

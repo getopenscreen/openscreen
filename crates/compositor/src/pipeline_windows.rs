@@ -1525,7 +1525,7 @@ impl VideoEncoder {
             // les écarter ici plutôt que de leur passer un `hw_frames_ctx` nul, dont l'échec
             // remonterait comme un refus de driver et masquerait la vraie raison.
             if hw_frames.is_null() && pix_fmt == AVPixelFormat::AV_PIX_FMT_D3D11 {
-                refused.push(format!("{name}: pas de pool D3D11 (backend CPU)"));
+                refused.push(format!("{name}: no D3D11 pool (CPU backend)"));
                 continue;
             }
             let encoder = match Self::try_open(candidate, w, h, fps, bit_rate, hw_frames) {
@@ -1682,7 +1682,7 @@ unsafe fn alloc_sw_frame(pix_fmt: AVPixelFormat::Type, w: i32, h: i32) -> Result
     (*frame).format = pix_fmt;
     (*frame).width = w;
     (*frame).height = h;
-    if let Err(error) = averr(av_frame_get_buffer(frame, 0), "av_frame_get_buffer (tampon encodeur)")
+    if let Err(error) = averr(av_frame_get_buffer(frame, 0), "av_frame_get_buffer (encoder buffer)")
     {
         av_frame_free(&mut (frame as *mut _));
         return Err(error);

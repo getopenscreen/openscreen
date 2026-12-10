@@ -458,7 +458,11 @@ export async function importPendingRecording(
 				origin: "system",
 				reason: "Auto-imported recording",
 			});
-			await saveDocument(seeded, { history: false, protectLiveEdits: true });
+			const saved = await saveDocument(seeded, { history: false, protectLiveEdits: true });
+			// A save superseded by an edit or project switch also returns false.
+			if (!saved && useProjectStore.getState().document === doc) {
+				throw new Error("Failed to save the recording timeline");
+			}
 		}
 		if (pending) pending.seeding = false;
 		const latest = useProjectStore.getState().document;

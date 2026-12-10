@@ -236,7 +236,7 @@ impl CursorTrack {
 
     /// Charge la fenêtre [offset_ms, offset_ms + dur_s*1000] et la ramène à t=0.
     pub fn load(path: &str, offset_ms: f64, dur_s: f64) -> Result<CursorTrack> {
-        let txt = std::fs::read_to_string(path).with_context(|| format!("lecture {path}"))?;
+        let txt = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
         let v: serde_json::Value = serde_json::from_str(&txt)?;
         let arr = v["samples"].as_array().context("samples[]")?;
         let mut samples = Vec::new();

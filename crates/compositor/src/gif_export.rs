@@ -344,7 +344,7 @@ fn export_gif_inner(
 ) -> Result<GifStats> {
 	control.check()?;
 	if clips.is_empty() {
-		bail!("export_gif: aucun clip à exporter");
+		bail!("export_gif: no clip to export");
 	}
 	// The caller builds the compositor at the output size (same contract as
 	// `run_composited_multi` / `ExportParams`), so these must agree with what

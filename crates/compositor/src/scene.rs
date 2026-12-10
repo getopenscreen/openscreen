@@ -1395,7 +1395,7 @@ mod tests {
                 r##"{{"clips":[],"layout":{{"preset":"picture-in-picture","webcamSize":1,"webcamShape":"rectangle","webcamMirror":false,"webcamPosition":null,"webcamReactiveZoom":false}},"effects":{{"padding":0,"blur":false,"shadow":0,"roundnessFrac":0,"motionBlur":0}},"background":{{"kind":"color","color":"#000000"}},"zoomRegions":[],"cursor":{{"show":false,"size":1,"smoothing":0,"motionBlur":0,"clickBounce":0,"clipToBounds":false,"theme":"default"}},"cropByClip":[],"output":{{"width":1920,"height":1080,"fps":null}},"webcamEffect":{}}}"##,
                 effect
             );
-            Scene::from_json(&json).expect("parse avec webcamEffect").webcam_effect.expect("présent")
+            Scene::from_json(&json).expect("parse avec webcamEffect").webcam_effect.expect("present")
         };
 
         assert_eq!(scene_with(r#"{"mode":"none"}"#).shader_code(), 0.0);

@@ -126,16 +126,16 @@ async fn create_async(want: Backend) -> Result<Gpu> {
         })
         .await
         .context(match want {
-            Backend::Hardware => "aucun adaptateur graphique compatible",
-            Backend::Cpu => "aucun rasteriseur logiciel Vulkan (lavapipe) sur cet hote",
+            Backend::Hardware => "no compatible graphics adapter",
+            Backend::Cpu => "no Vulkan software rasterizer (lavapipe) on this host",
         })?;
     let info = adapter.get_info();
     let got = classify(&info);
     // `force_fallback_adapter` garantit le sens `Cpu` ; rien ne garantit l'autre.
     if want == Backend::Hardware && got == Backend::Cpu {
         bail!(
-            "backend materiel demande, mais le seul adaptateur Vulkan disponible est le \
-             rasteriseur logiciel « {} » -- aucun pilote GPU utilisable sur cet hote",
+            "hardware rendering was requested, but the only available Vulkan adapter is the \
+             software rasterizer '{}' and this host has no usable GPU driver",
             info.name
         );
     }
@@ -155,7 +155,7 @@ async fn create_async(want: Backend) -> Result<Gpu> {
             let (d, q) = adapter
                 .request_device(&desc, None)
                 .await
-                .context("request_device a echoue")?;
+                .context("request_device failed")?;
             (d, q, false)
         }
     };
@@ -243,7 +243,7 @@ impl Gpu {
         // `OPENSCREEN_EXPORT_ENCODER` cote pipeline).
         if let Some(want) = forced_backend() {
             return create_backend(want).with_context(|| {
-                format!("{FORCE_VAR}={} inutilisable sur cet hote", want.as_str())
+                format!("{FORCE_VAR}={} unusable on this host", want.as_str())
             });
         }
         let hw_err = match create_backend(Backend::Hardware) {
@@ -254,7 +254,7 @@ impl Gpu {
         create_backend(Backend::Cpu).map_err(|cpu_err| {
             // Le diagnostic MATERIEL en tete : c'est lui qui est actionnable
             // ("installez Mesa"), pas "lavapipe indisponible" qui ne dit rien.
-            anyhow!("{hw_err:#} (le repli logiciel a echoue aussi : {cpu_err:#})")
+            anyhow!("{hw_err:#} (the software fallback failed too: {cpu_err:#})")
         })
     }
 
@@ -306,10 +306,10 @@ impl Gpu {
 pub fn diagnose(err: &anyhow::Error) -> String {
     if !any_adapter_exists() {
         return format!(
-            "aucun pilote Vulkan sur cet hote ({err:#}). Installez Mesa : \
-             `mesa-vulkan-drivers` (Debian/Ubuntu, Fedora) ou `vulkan-swrast` (Arch) \
-             donne le rendu logiciel ; le pilote de votre carte (`vulkan-radeon`, \
-             `vulkan-intel`, pilote NVIDIA) donne le rendu accelere."
+            "No Vulkan driver on this host ({err:#}). For software rendering, install Mesa \
+             (`mesa-vulkan-drivers` on Debian, Ubuntu and Fedora or `vulkan-swrast` on Arch). \
+             For hardware acceleration, install the driver for your GPU (`vulkan-radeon`, \
+             `vulkan-intel` or the NVIDIA driver)."
         );
     }
     format!("{err:#}")

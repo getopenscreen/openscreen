@@ -123,8 +123,8 @@ jobs:
       # A GitHub runner has no GPU and no software rasteriser, and the app says
       # so itself when it gets there:
       #
-      #   aucun pilote Vulkan sur cet hote ... le repli logiciel a echoue aussi
-      #   (aucun rasteriseur logiciel Vulkan (lavapipe))
+      #   No Vulkan driver on this host ... the software fallback failed too
+      #   (no Vulkan software rasterizer (lavapipe) on this host)
       #
       # apt was the obvious source and was the wrong one: installing
       # mesa-vulkan-drivers on this image left exactly one ICD behind,

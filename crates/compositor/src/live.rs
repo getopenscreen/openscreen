@@ -2985,13 +2985,13 @@ mod tests {
         let before = [0.0, 2.0];
         let after = [0.0, 3.0];
         let window = (0.0, 1.5);
-        cache.smoothed(&raw, "a", 0.5, &before, window);
+        cache.smoothed(&raw, "a", 0.5, &before, window, true);
         cache.prebuild(&raw, "a", 0.5, &[after.to_vec()]);
         // Force a cache hit on the replacement instead of waiting for an upgrade.
         let built = wait_built(&mut cache, &after);
         assert!(cache.find(&key(&before)).is_some());
 
-        let shown = cache.smoothed(&raw, "a", 0.5, &after, window);
+        let shown = cache.smoothed(&raw, "a", 0.5, &after, window, true);
         assert!(shown.shares_samples_with(&built));
         assert!(cache.upgrade().is_none());
         assert_eq!(cache.entries.len(), 1, "the old track is let go once replaced");

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { followAcrossSpaces } from "./macSpaces";
+import { followAcrossSpaces, overlayWindowOptions } from "./macSpaces";
 
 const electronDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -48,5 +48,16 @@ describe("followAcrossSpaces", () => {
 		};
 		walk(electronDir);
 		expect(offenders).toEqual([]);
+	});
+});
+
+describe("overlayWindowOptions", () => {
+	it("makes a panel on macOS, so it can float over another app's full-screen Space", () => {
+		expect(overlayWindowOptions("darwin")).toEqual({ type: "panel" });
+	});
+
+	it("changes nothing elsewhere", () => {
+		expect(overlayWindowOptions("win32")).toEqual({});
+		expect(overlayWindowOptions("linux")).toEqual({});
 	});
 });

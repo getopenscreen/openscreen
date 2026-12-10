@@ -1,0 +1,14 @@
+﻿# macOS microphone follow-up for #1761
+
+Dedicated Mac mini M1, macOS 27.0.1 (26A434), 1920 × 1080 enrolled m1 console. DesktopQA confirmed capture, input and Accessibility. SSH used the separate rusuban account. See the [previous Finder QA report](https://github.com/getopenscreen/openscreen/blob/d0355881/mac-1761-finder-qa.md).
+
+The installed arm64 2.4.0-rc.1 bundle passed strict deep signature verification. Its main executable UUID is 4C4C44BB-5555-3144-A1A3-D002518B92EF. The release tag points to e88b6956df922a58dcccc5427560c42313d9f242. The bundle identifies as com.etiennelescot.openscreen and its main Info.plist contains the microphone usage description.
+
+1. Resumed the prior Finder-launched RC session, which SSH observed as PID 15303 under launchd. Quit the overlapping HUD through its close control after it reported “No microphone found.” Returned to the RC Studio project from the preceding take.
+2. Inspected the running OBS SpeakerLoop fixture. OBS Audio settings showed BlackHole 2ch as its monitoring device, and macOS showed BlackHole 2ch as its default input. In Studio Record mode, used the preselected synthetic OpenScreen QA Legacy window with microphone set to Default – BlackHole, system audio off and camera off. Started the take, let it run and stopped through the HUD. Studio reopened and resolved the source preview. No crash occurred.
+3. Exported at 1686 × 1080 and 60 fps to Downloads and copied the file through Finder for inspection. FFmpeg decoded it to completion. Both H.264 (301 frames, 5.016667 s) and AAC (237 frames, 5.016000 s) started at zero. AAC mean and peak were both −91.0 dBFS. SHA-256: af7a3771f0c09fbe47d9e3444aa8eaac3eb32be00f69a25be9c85715c732fadd.
+4. The macOS Sound input meter showed no level from BlackHole with the OBS loop playing. A generated 880 Hz WAV was opened in Quick Look, but the system output remained Mac mini Speakers and delivery to BlackHole was unverified. No microphone or screen recording consent prompts were accepted or denied.
+
+Problem Reporter again showed RC PID 13401, DesktopQA PID 13123 as parent and responsible process, thread 15 on com.apple.root.default-qos, and TCC Code 0 with SIGABRT and the microphone usage-description message. SSH could not access the unified log store or the console account’s DiagnosticReports. The crash image UUID and foreground-versus-responsible-process TCC attribution remain unresolved.
+
+Main was 85da807c4480f4f24148d54d40e5653cfdad67e8. Exact-head CI run 48441811150 published no app artifact. Diagnostic run 48441811277 published helper archives. The staged 2.5.0-rc.1 belongs to a different commit and was excluded. Signed main comparison, known positive microphone signal, physical microphone, audiovisual sync and other macOS versions remain pending. No app defect was isolated.

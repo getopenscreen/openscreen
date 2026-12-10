@@ -366,17 +366,39 @@ describe("LayoutPane picture-in-picture camera", () => {
 		expect(stored()).toMatchObject({ webcamAnchor: "top-left" });
 	});
 
-	it("changes the camera shadow independently of composition shadow", () => {
+	it("picks a camera shadow preset independently of composition shadow", () => {
 		renderLayout(seedProject(true));
 		const shadow = screen.getByRole("group", { name: "Shadow" });
-		expect(within(shadow).getByRole("button", { name: "Medium" })).toHaveAttribute(
+		expect(within(shadow).getAllByRole("button")).toHaveLength(6);
+		// Soft is the shadow every project had before the presets.
+		expect(within(shadow).getByRole("button", { name: "Soft" })).toHaveAttribute(
 			"aria-pressed",
 			"true",
 		);
 		fireEvent.click(within(shadow).getByRole("button", { name: "None" }));
-		expect(stored()).toMatchObject({ webcamShadowIntensity: 0 });
-		fireEvent.click(within(shadow).getByRole("button", { name: "Strong" }));
-		expect(stored()).toMatchObject({ webcamShadowIntensity: 0.9 });
+		expect(stored()).toMatchObject({ webcamShadowPreset: "none", webcamShadowOpacity: 0 });
+		fireEvent.click(within(shadow).getByRole("button", { name: "Floating" }));
+		expect(stored()).toMatchObject({
+			webcamShadowPreset: "floating",
+			webcamShadowOffsetX: 0,
+			webcamShadowOffsetY: 40,
+			webcamShadowBlur: 88,
+			webcamShadowSpread: -14,
+			webcamShadowOpacity: 0.38,
+			webcamShadowColor: "#0b1220",
+		});
+		expect(stored().shadowIntensity).toBeUndefined();
+		// Presets only: nothing to tune them with.
+		expect(screen.queryByRole("button", { name: /Customize/ })).toBeNull();
+	});
+
+	it("presses no preset for a shadow saved before the presets that none of them matches", () => {
+		const doc = seedProject(true);
+		renderLayout({ ...doc, legacyEditor: { ...doc.legacyEditor, webcamShadowIntensity: 0.9 } });
+		const shadow = screen.getByRole("group", { name: "Shadow" });
+		for (const button of within(shadow).getAllByRole("button")) {
+			expect(button).toHaveAttribute("aria-pressed", "false");
+		}
 	});
 
 	// A cutout camera has no bubble to cast a shadow, so the setting is hidden, not disabled.

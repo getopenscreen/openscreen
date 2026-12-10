@@ -10,6 +10,7 @@ import { type AxcutDocument, createEmptyDocument } from "@/lib/ai-edition/schema
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { undo } from "@/lib/ai-edition/store/undo";
 import { clearHistory, past } from "@/lib/ai-edition/store/undoStack";
+import { probeVideoDuration } from "@/lib/ai-edition/timeline/duration";
 import { normalizeRecordingSession } from "@/lib/recordingSession";
 import {
 	applyPendingFreshRecordingAutoZooms,
@@ -273,11 +274,12 @@ describe("what the recording import leaves on the undo stack", () => {
 		expect(undo()).toBe(false);
 	});
 
-	it("seeds a full native take when the browser cannot determine its duration", async () => {
+	it("seeds a full native take without waiting for browser metadata", async () => {
 		stubElectronApi(SCREEN_PATH, "system", undefined, 125_250);
 
 		await importPendingRecording();
 
+		expect(probeVideoDuration).not.toHaveBeenCalled();
 		const imported = useProjectStore.getState().document;
 		expect(imported?.assets[0].durationSec).toBe(125.25);
 		expect(imported?.timeline.clips).toMatchObject([
@@ -289,6 +291,7 @@ describe("what the recording import leaves on the undo stack", () => {
 	it("seeds an unknown take immediately and corrects it when metadata arrives", async () => {
 		await importPendingRecording();
 
+		expect(probeVideoDuration).toHaveBeenCalledTimes(1);
 		const loaded = useProjectStore.getState().document as AxcutDocument;
 		expect(loaded.assets[0].durationSec).toBeUndefined();
 		expect(loaded.timeline.clips).toMatchObject([

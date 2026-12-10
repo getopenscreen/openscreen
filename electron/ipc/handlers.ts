@@ -151,6 +151,7 @@ import {
 import {
 	describeSalvagedTake,
 	formatDuration,
+	inspectNativeMacCapture,
 	nativeMacSalvageTarget,
 	salvageNativeMacCapture,
 } from "../recording/nativeMacCaptureSalvage";
@@ -4053,8 +4054,12 @@ export function registerIpcHandlers(
 			let screenVideoPath: string;
 			let warning: string | undefined;
 			let recovered = false;
+			let screenDurationMs: number | undefined;
 			if (stopResult.ok) {
 				screenVideoPath = stopResult.screenVideoPath;
+				// Measure the finalized video before Studio seeds its first clip.
+				const inspection = await inspectNativeMacCapture(screenVideoPath);
+				if (inspection.ok) screenDurationMs = inspection.durationSec * 1000;
 				warning = stopResult.warning;
 				if (warning) {
 					console.warn(
@@ -4087,6 +4092,7 @@ export function registerIpcHandlers(
 					return { success: false, error: stopResult.message, retryable, released };
 				}
 				screenVideoPath = salvage.screenVideoPath;
+				screenDurationMs = salvage.durationSec * 1000;
 				warning = describeSalvagedTake(stopResult.message, salvage.durationSec);
 				recovered = true;
 				console.warn("[native-sck] recovered the part of the take written before its stop failed", {
@@ -4133,6 +4139,7 @@ export function registerIpcHandlers(
 				screenVideoPath,
 				createdAt: recordingId,
 				cursorCaptureMode,
+				...(isValidDurationMs(screenDurationMs) ? { screenDurationMs } : {}),
 			};
 			setCurrentRecordingSessionState(session);
 			currentProjectPath = null;

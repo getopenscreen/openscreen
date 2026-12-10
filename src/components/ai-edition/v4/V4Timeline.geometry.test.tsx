@@ -823,6 +823,20 @@ describe("V4Timeline create-from-toolbar", () => {
 });
 
 describe("V4Timeline clip row", () => {
+	it.each([
+		{ type: "application/x-axcut-asset", accepted: true },
+		{ type: "Files", accepted: false },
+	])("only accepts internal asset drags on an occupied clip ($type)", ({ type, accepted }) => {
+		const { clipEls } = renderTimeline();
+		const enter = Object.assign(new Event("dragenter", { bubbles: true, cancelable: true }), {
+			dataTransfer: { types: [type] },
+		});
+
+		fireEvent(clipEls[0], enter);
+
+		expect(enter.defaultPrevented).toBe(accepted);
+	});
+
 	// Three clips = two junctions. As a flex row with `gap: 6px`, each junction
 	// added 6px while every clip shrank proportionally to pay for it, so a clip's
 	// left edge missed its true start: measured in a browser on this very fixture,

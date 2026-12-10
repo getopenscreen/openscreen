@@ -2583,6 +2583,10 @@ export function V4Timeline({
 						<div
 							ref={clipsRef}
 							className={`${styles.tlClips}${dragOver ? ` ${styles.tlClipsDrag}` : ""}`}
+							onDragEnter={(e) => {
+								// Accept the initial asset drag entry so Electron on X11 can complete the drop.
+								if (e.dataTransfer.types.includes(ASSET_MIME)) e.preventDefault();
+							}}
 							onDragOver={(e) => {
 								e.preventDefault();
 								e.dataTransfer.dropEffect = "copy";

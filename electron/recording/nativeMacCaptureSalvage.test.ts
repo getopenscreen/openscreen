@@ -2,13 +2,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	describeSalvagedTake,
 	inspectNativeMacCapture,
 	nativeMacSalvageTarget,
 	salvageNativeMacCapture,
 } from "./nativeMacCaptureSalvage";
+import { finishExitedNativeMacCaptureBeforeStart } from "./nativeMacCaptureStop";
 
 /**
  * The fixtures are real takes from the macOS helper (Mac mini M1, macOS 26.5) with
@@ -138,6 +139,31 @@ describe("inspectNativeMacCapture on real helper output", () => {
 });
 
 describe("salvageNativeMacCapture", () => {
+	it("blocks a new capture on a read failure and can salvage the same file on retry", async () => {
+		const file = await take("helper-killed-29s", KILLED_29S.lastMoof + 300);
+		const exit = { code: null, signal: "SIGKILL" } as const;
+		const finish = async () => {
+			const result = await salvageNativeMacCapture(file);
+			if (result.ok) return { success: true };
+			expect(result.retryable).toBe(true);
+			return { success: false, error: result.reason };
+		};
+		const open = vi.spyOn(fs, "open").mockRejectedValueOnce(new Error("temporary read failure"));
+		try {
+			await expect(finishExitedNativeMacCaptureBeforeStart(exit, false, finish)).resolves.toEqual({
+				success: false,
+				error: "temporary read failure",
+			});
+			expect(await sizeOf(file)).toBe(KILLED_29S.lastMoof + 300);
+			await expect(finishExitedNativeMacCaptureBeforeStart(exit, false, finish)).resolves.toEqual({
+				success: true,
+			});
+			expect(await sizeOf(file)).toBe(KILLED_29S.lastMoof);
+		} finally {
+			open.mockRestore();
+		}
+	});
+
 	it("leaves a readable take exactly as it is", async () => {
 		const file = await take("writer-died-4s");
 		const before = await sizeOf(file);

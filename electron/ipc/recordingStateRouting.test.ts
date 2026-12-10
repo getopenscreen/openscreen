@@ -45,6 +45,19 @@ describe("recording state routing", () => {
 		expect(handlerBody(`stop-native-${platform}-recording`)).toContain("setAppRecording(false");
 	});
 
+	it("allows a new macOS take after an abandoned helper closes and finalizes its output first", () => {
+		const start = handlerBody("start-native-mac-recording");
+		expect(start).toMatch(
+			/nativeMacStartInFlight \|\|\s*nativeMacStopInFlight \|\|\s*\(previous && !nativeMacCaptureExits\.has\(previous\)\)/,
+		);
+		const lock = start.indexOf("nativeMacStartInFlight = true");
+		const finalize = start.indexOf("await stopNativeMacRecording(false)");
+		expect(lock).toBeGreaterThan(-1);
+		expect(finalize).toBeGreaterThan(lock);
+		expect(finalize).toBeLessThan(start.indexOf("nativeMacCaptureTargetPath = outputPath"));
+		expect(start).toMatch(/finally\s*\{\s*nativeMacStartInFlight = false/);
+	});
+
 	it("a take's outcome is accepted from the main window only, before anything else", () => {
 		const body = handlerBody("recording-outcome");
 		const guard = body.indexOf(

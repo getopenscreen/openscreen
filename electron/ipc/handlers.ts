@@ -3405,13 +3405,27 @@ export function registerIpcHandlers(
 		},
 	);
 
+	let nativeMacStartInFlight = false;
 	ipcMain.handle("start-native-mac-recording", async (_, request: NativeMacRecordingRequest) => {
+		if (process.platform !== "darwin") {
+			return { success: false, error: "Native macOS capture requires macOS." };
+		}
+		const previous = nativeMacCaptureProcess;
+		if (
+			nativeMacStartInFlight ||
+			nativeMacStopInFlight ||
+			(previous && !nativeMacCaptureExits.has(previous))
+		) {
+			return { success: false, error: "Native macOS capture is already running." };
+		}
+
+		nativeMacStartInFlight = true;
 		try {
-			if (process.platform !== "darwin") {
-				return { success: false, error: "Native macOS capture requires macOS." };
-			}
-			if (nativeMacCaptureProcess) {
-				return { success: false, error: "Native macOS capture is already running." };
+			// A helper can exit after the renderer that owns the take has gone away.
+			// Finish the previous take through the normal stop and salvage path before
+			// replacing its state, even if its renderer never requested a stop.
+			if (previous) {
+				await stopNativeMacRecording(false);
 			}
 
 			const helperPath = await findNativeMacCaptureHelperPath();
@@ -3659,6 +3673,8 @@ export function registerIpcHandlers(
 			}
 			await stopCursorRecording();
 			return { success: false, error: error instanceof Error ? error.message : String(error) };
+		} finally {
+			nativeMacStartInFlight = false;
 		}
 	});
 
@@ -3962,7 +3978,11 @@ export function registerIpcHandlers(
 		}
 	});
 
-	ipcMain.handle("stop-native-mac-recording", async (_, discard?: boolean) => {
+	ipcMain.handle("stop-native-mac-recording", (_, discard?: boolean) =>
+		stopNativeMacRecording(discard),
+	);
+
+	async function stopNativeMacRecording(discard?: boolean) {
 		if (process.platform !== "darwin") {
 			return { success: false, error: "Native macOS capture requires macOS." };
 		}
@@ -3974,6 +3994,10 @@ export function registerIpcHandlers(
 
 		if (!proc) {
 			return { success: false, error: "Native macOS capture is not running." };
+		}
+
+		if (nativeMacStopInFlight) {
+			return { success: false, error: "Native macOS capture is already stopping." };
 		}
 
 		nativeMacStopInFlight = true;
@@ -4130,7 +4154,7 @@ export function registerIpcHandlers(
 			const source = selectedSource || { name: "Screen" };
 			setAppRecording(false, source.name);
 		}
-	});
+	}
 
 	// On-disk write streams for in-progress recordings, keyed by output file name.
 	// Chunks append as they arrive so the renderer never buffers the full video (#616).

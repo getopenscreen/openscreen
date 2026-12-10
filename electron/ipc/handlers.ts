@@ -3421,7 +3421,7 @@ export function registerIpcHandlers(
 				const result = await finishExitedNativeMacCaptureBeforeStart(
 					nativeMacCaptureExits.get(previous) ?? null,
 					nativeMacStopInFlight,
-					() => stopNativeMacRecording(),
+					stopNativeMacRecording,
 				);
 				if (!result.success) {
 					return result;
@@ -3989,10 +3989,16 @@ export function registerIpcHandlers(
 	});
 
 	ipcMain.handle("stop-native-mac-recording", (_, discard?: boolean) =>
-		stopNativeMacRecording(discard),
+		stopNativeMacRecording({ discard }),
 	);
 
-	async function stopNativeMacRecording(discard = false) {
+	async function stopNativeMacRecording({
+		discard = false,
+		releaseAfterRetry = false,
+	}: {
+		discard?: boolean;
+		releaseAfterRetry?: boolean;
+	} = {}) {
 		if (process.platform !== "darwin") {
 			return { success: false, error: "Native macOS capture requires macOS." };
 		}
@@ -4065,16 +4071,19 @@ export function registerIpcHandlers(
 				const salvageTarget = nativeMacSalvageTarget(stopResult, preferredPath);
 				const salvage = salvageTarget ? await salvageNativeMacCapture(salvageTarget) : null;
 				if (!salvage || !salvage.ok) {
-					retrySalvage = salvage?.retryable === true;
+					const retryable = salvage?.retryable === true;
+					retrySalvage = retryable && !releaseAfterRetry;
+					const released = retryable && releaseAfterRetry;
 					if (!retrySalvage) pendingCursorRecordingData = null;
 					console.error("Failed to stop native macOS recording:", {
 						reason: stopResult.reason,
 						message: stopResult.message,
 						helperExited: stopResult.exited,
 						salvage: salvage ? salvage.reason : "not attempted: the helper had not exited",
+						...(released ? { preservedPath: salvageTarget } : {}),
 						output: (nativeMacCaptureOutputs.get(proc) ?? "").trim(),
 					});
-					return { success: false, error: stopResult.message };
+					return { success: false, error: stopResult.message, retryable, released };
 				}
 				screenVideoPath = salvage.screenVideoPath;
 				warning = describeSalvagedTake(stopResult.message, salvage.durationSec);
@@ -4152,7 +4161,7 @@ export function registerIpcHandlers(
 			return { success: false, error: error instanceof Error ? error.message : String(error) };
 		} finally {
 			nativeMacStopInFlight = false;
-			// Keep the exited helper and its take metadata for the next stop attempt.
+			// A normal stop can keep the take for one retry when the user next starts a recording.
 			if (!retrySalvage) {
 				nativeMacCaptureProcess = null;
 				nativeMacCaptureTargetPath = null;

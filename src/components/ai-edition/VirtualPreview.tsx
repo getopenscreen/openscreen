@@ -570,7 +570,7 @@ export function VirtualPreview({
 	const [supplementalAudioEl, setSupplementalAudioEl] = useState<HTMLAudioElement | null>(null);
 	const [supplementalAudioSrc, setSupplementalAudioSrc] = useState<string | null>(null);
 	const [audioProbeComplete, setAudioProbeComplete] = useState(false);
-	const [hasPlayed, setHasPlayed] = useState(false);
+	const [audioStartAttempt, requestAudioStart] = useState(0);
 	const audioGainDbRef = useRef(settings.audioGainDb);
 	useEffect(() => {
 		audioGainDbRef.current = settings.audioGainDb;
@@ -746,9 +746,11 @@ export function VirtualPreview({
 	useEffect(() => {
 		// Opening an AudioContext can synchronously wait for the output device. Keep project
 		// loading independent of audio output, and skip it entirely for silent playback.
-		if (!hasPlayed || !primaryAudioEl || !audioProbeComplete) return;
+		if (!primaryAudioEl || !audioProbeComplete) return;
 		if (supplementalAudioSrc && !supplementalAudioEl) return;
 		const video = videoRef.current as (HTMLVideoElement & MediaTrackLists) | null;
+		// A prior silent play does not authorize opening the device while a new source is paused.
+		if (!audioContextRef.current && (!audioStartAttempt || !video || video.paused)) return;
 		if (
 			video &&
 			video.readyState >= HTMLMediaElement.HAVE_METADATA &&
@@ -864,7 +866,7 @@ export function VirtualPreview({
 		audioProbeComplete,
 		mountedAudioTrackKey,
 		clickSoundEnabled,
-		hasPlayed,
+		audioStartAttempt,
 	]);
 
 	// Keep one AudioContext for the component. Closing and recreating it on an effect rerun
@@ -1935,7 +1937,7 @@ export function VirtualPreview({
 								onVideoError?.(activeSource.id, detail);
 							}}
 							onPlay={() => {
-								setHasPlayed(true);
+								if (!audioContextRef.current) requestAudioStart((attempt) => attempt + 1);
 								// The edited timeline can end before the underlying file. A
 								// plain play() would hit that same boundary and pause again.
 								// Resolve the rewind here so cross-asset restarts also carry

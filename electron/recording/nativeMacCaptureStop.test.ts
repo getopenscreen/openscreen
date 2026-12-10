@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	finishExitedNativeMacCaptureBeforeStart,
 	type NativeMacCaptureExit,
 	nativeMacDiscardTargets,
 	readNativeMacHelperEvents,
@@ -383,5 +384,46 @@ describe("nativeMacDiscardTargets", () => {
 				null,
 			),
 		).toEqual([]);
+	});
+});
+
+describe("finishExitedNativeMacCaptureBeforeStart", () => {
+	const exit: NativeMacCaptureExit = { code: 1, signal: null };
+
+	it.each([
+		{ exit: null, stopInFlight: false },
+		{ exit, stopInFlight: true },
+	])("keeps the existing take when the helper may still be saving", async (state) => {
+		const finish = vi.fn(async () => ({ success: true }));
+		await expect(
+			finishExitedNativeMacCaptureBeforeStart(state.exit, state.stopInFlight, finish),
+		).resolves.toEqual({ success: false, error: "Native macOS capture is already running." });
+		expect(finish).not.toHaveBeenCalled();
+	});
+
+	it("finishes preserving the closed take before admitting another", async () => {
+		let preserved = false;
+		const finish = vi.fn(async () => {
+			await Promise.resolve();
+			preserved = true;
+			return { success: true };
+		});
+
+		const admission = finishExitedNativeMacCaptureBeforeStart(exit, false, finish);
+		expect(preserved).toBe(false);
+		await expect(admission).resolves.toEqual({ success: true });
+		expect(preserved).toBe(true);
+		expect(finish).toHaveBeenCalledOnce();
+	});
+
+	it("reports when the previous take could not be preserved", async () => {
+		const finish = vi.fn(async () => ({
+			success: false,
+			error: "The previous recording could not be salvaged.",
+		}));
+		await expect(finishExitedNativeMacCaptureBeforeStart(exit, false, finish)).resolves.toEqual({
+			success: false,
+			error: "The previous recording could not be salvaged.",
+		});
 	});
 });

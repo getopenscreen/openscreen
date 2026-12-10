@@ -17,6 +17,8 @@ export type CursorCaptureMode = "editable-overlay" | "system";
 
 export interface RecordingSession extends ProjectMedia {
 	createdAt: number;
+	/** Exact length reported by a native screen recorder when available. */
+	screenDurationMs?: number;
 }
 
 export interface RecordedVideoAssetInput {
@@ -97,6 +99,11 @@ export function normalizeRecordingSession(candidate: unknown): RecordingSession 
 			typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt)
 				? raw.createdAt
 				: Date.now(),
+		...(typeof raw.screenDurationMs === "number" &&
+		Number.isFinite(raw.screenDurationMs) &&
+		raw.screenDurationMs > 0
+			? { screenDurationMs: raw.screenDurationMs }
+			: {}),
 	};
 }
 

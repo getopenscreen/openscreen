@@ -16,7 +16,11 @@
 
 import type { CursorTelemetryPoint } from "@/components/video-editor/types";
 import { createId } from "@/lib/ai-edition/document/ids";
-import { clipAwaitsProbedDuration } from "@/lib/ai-edition/document/timeline";
+import {
+	clipAwaitsProbedDuration,
+	insertAssetClip,
+	PLACEHOLDER_DURATION_SEC,
+} from "@/lib/ai-edition/document/timeline";
 import type { AxcutDocument } from "@/lib/ai-edition/schema";
 import {
 	DOCUMENT_SAVES_WAIT_TIMEOUT_MS,
@@ -387,7 +391,7 @@ export async function importPendingRecording(
 			.getState()
 			.createProject(`Recording ${new Date().toLocaleString()}`);
 		if (pending) pending.projectId = created.project.id;
-		await useProjectStore.getState().addAsset(screenPath, label);
+		const imported = await useProjectStore.getState().addAsset(screenPath, label);
 		// Mark before the video element can fire `loadedmetadata`. The asset path is
 		// already on the document; waiting until the 60s seed finished let the first
 		// metadata pass consume nothing and the second never arrive.
@@ -405,23 +409,33 @@ export async function importPendingRecording(
 		// recording to the next editor window.
 		await api.setCurrentRecordingSession(null);
 
-		// ponytail: MediaRecorder WebMs ship with duration = NaN until
-		// fix-webm-duration patches the EBML header; until that flows through the
-		// asset, drop a default 60s clip into the timeline so the editor isn't stuck
-		// on "No clips yet" the moment the user lands in the project. Real duration
-		// overwrites this when handleLoadedMetadata fires with a finite value.
-		const doc = useProjectStore.getState().document;
-		if (doc && doc.timeline.clips.length === 0 && doc.assets.length > 0) {
-			// `history: false`. Nothing here is an edit: the user finished a recording and the
-			// editor built them a project around it, unattended, on mount. Recording it left a
-			// brand-new project sitting at `past.length === 1` before the user had touched
-			// anything, so their FIRST Ctrl+Z restored the state before the seed -- an empty
-			// timeline -- and the persist that follows an undo wrote that empty timeline to disk.
-			await useProjectStore
-				.getState()
-				.replaceTimeline([{ startSec: 0, endSec: 60 }], "Auto-imported recording", {
-					history: false,
-				});
+		const { document: doc, saveDocument } = useProjectStore.getState();
+		const asset = doc?.assets.find((item) => item.id === imported?.id);
+		if (doc?.project.id === created.project.id && asset && doc.timeline.clips.length === 0) {
+			const screenDurationMs = result.session?.screenDurationMs;
+			const nativeDurationSec =
+				screenDurationMs === undefined ? undefined : screenDurationMs / 1000;
+			const durationSec = asset.durationSec || nativeDurationSec;
+			const withDuration =
+				durationSec === undefined || asset.durationSec === durationSec
+					? doc
+					: {
+							...doc,
+							assets: doc.assets.map((item) =>
+								item.id === asset.id ? { ...item, durationSec } : item,
+							),
+						};
+			// Insert a provisional clip even if the browser did not report a duration.
+			// Later metadata can size it without turning the automatic import into an undo step.
+			const seeded = insertAssetClip(withDuration, 0, {
+				id: createId("clip"),
+				assetId: asset.id,
+				sourceStartSec: 0,
+				sourceEndSec: durationSec ?? PLACEHOLDER_DURATION_SEC,
+				origin: "system",
+				reason: "Auto-imported recording",
+			});
+			await saveDocument(seeded, { history: false, protectLiveEdits: true });
 		}
 		const latest = useProjectStore.getState().document;
 		if (latest) {

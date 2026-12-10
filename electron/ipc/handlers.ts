@@ -3077,6 +3077,7 @@ export function registerIpcHandlers(
 				screenVideoPath: result.path,
 				createdAt: recordingId,
 				cursorCaptureMode,
+				...(isValidDurationMs(result.durationMs) ? { screenDurationMs: result.durationMs } : {}),
 			};
 			setCurrentRecordingSessionState(session_);
 			currentProjectPath = null;
@@ -4210,10 +4211,15 @@ export function registerIpcHandlers(
 				const webcamOffsetMs = Number.isFinite(payload.webcamOffsetMs)
 					? payload.webcamOffsetMs
 					: undefined;
+				const screenDurationMs =
+					currentRecordingSession?.screenVideoPath === screenVideoPath
+						? currentRecordingSession.screenDurationMs
+						: undefined;
 				const session: RecordingSession = {
 					screenVideoPath,
 					webcamVideoPath,
 					createdAt,
+					...(screenDurationMs !== undefined ? { screenDurationMs } : {}),
 					...(webcamOffsetMs !== undefined ? { webcamOffsetMs } : {}),
 					...(cursorCaptureMode ? { cursorCaptureMode } : {}),
 				};

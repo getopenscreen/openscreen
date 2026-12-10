@@ -28,7 +28,7 @@ The exact production JS bundle stage passed `source-sha.txt` and `sha256sum -c a
 | Same settings, second serial pair | 24.90 s | 25.35 s |
 | Preview canvas FPS, four samples | 17.01, 19.13, 19.54, 19.83 | 17.56, 20.63, 19.61, 20.25 |
 | Mean preview canvas FPS | 18.88 | 19.51 |
-| Mean time between paints across samples | 53.16 ms | 51.49 ms |
+| Mean time between paints across samples | 53.16 ms | 51.45 ms |
 | Seek from 6.000 s to 3.002 s, first canvas paint | 157.5 ms | 163.4 ms |
 | CPU, Electron process tree, one 4 s playback sample | 13.64% of one logical CPU | 13.88% of one logical CPU |
 

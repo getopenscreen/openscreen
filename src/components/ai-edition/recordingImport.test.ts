@@ -275,10 +275,15 @@ describe("what the recording import leaves on the undo stack", () => {
 		expect(undo()).toBe(false);
 	});
 
-	it("seeds a full native take without waiting for browser metadata", async () => {
-		stubElectronApi(SCREEN_PATH, "system", undefined, 125_250);
+	it.each([
+		8.226667, 125.25,
+	])("seeds a %s-second native take without browser metadata", async (seconds) => {
+		stubElectronApi(SCREEN_PATH, "system", undefined, seconds * 1000);
 		await vi.mocked(probeVideoDuration).withImplementation(
-			() => new Promise<number | null>(() => {}),
+			() =>
+				new Promise<number | null>(() => {
+					// Simulate a browser probe that never settles.
+				}),
 			async () => {
 				await importPendingRecording();
 			},
@@ -286,9 +291,9 @@ describe("what the recording import leaves on the undo stack", () => {
 
 		expect(probeVideoDuration).not.toHaveBeenCalled();
 		const imported = useProjectStore.getState().document;
-		expect(imported?.assets[0].durationSec).toBe(125.25);
+		expect(imported?.assets[0].durationSec).toBeCloseTo(seconds, 6);
 		expect(imported?.timeline.clips).toMatchObject([
-			{ assetId: "asset_1", sourceEndSec: 125.25, timelineEndSec: 125.25 },
+			{ assetId: "asset_1", sourceEndSec: seconds, timelineEndSec: seconds },
 		]);
 		expect(past).toHaveLength(0);
 	});

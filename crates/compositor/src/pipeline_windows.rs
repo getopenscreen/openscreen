@@ -1983,39 +1983,43 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     enum HardwarePrerequisite {
         Available,
-        Unsupported,
+        Unsupported(windows::core::HRESULT),
     }
 
-    const DXGI_ERROR_UNSUPPORTED_CODE: i32 = 0x887A_0004u32 as i32;
+    const DXGI_ERROR_UNSUPPORTED: windows::core::HRESULT =
+        windows::core::HRESULT(0x887A_0004u32 as i32);
 
     fn classify_hardware_prerequisite(
         result: windows::core::Result<()>,
+        unsupported: windows::core::HRESULT,
     ) -> windows::core::Result<HardwarePrerequisite> {
         match result {
             Ok(()) => Ok(HardwarePrerequisite::Available),
-            Err(error) if error.code().0 == DXGI_ERROR_UNSUPPORTED_CODE => {
-                Ok(HardwarePrerequisite::Unsupported)
+            Err(error) if error.code() == unsupported => {
+                Ok(HardwarePrerequisite::Unsupported(unsupported))
             }
             Err(error) => Err(error),
         }
     }
 
-    fn raw_hardware_prerequisite() -> windows::core::Result<()> {
-        use windows::Win32::Foundation::{E_UNEXPECTED, HMODULE};
+    fn raw_hardware_prerequisite() -> windows::core::Result<HardwarePrerequisite> {
+        use windows::core::Interface;
+        use windows::Win32::Foundation::{E_NOINTERFACE, E_UNEXPECTED, HMODULE};
         use windows::Win32::Graphics::Direct3D::{
             D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
             D3D_FEATURE_LEVEL_11_1,
         };
         use windows::Win32::Graphics::Direct3D11::{
-            D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+            D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11VideoContext,
+            ID3D11VideoDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            D3D11_SDK_VERSION,
         };
 
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
         let mut got = D3D_FEATURE_LEVEL::default();
-        unsafe {
+        let created = unsafe {
             D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
@@ -2026,19 +2030,31 @@ mod tests {
                 Some(&mut device),
                 Some(&mut got),
                 Some(&mut context),
-            )?;
+            )
+        };
+        let prerequisite = classify_hardware_prerequisite(created, DXGI_ERROR_UNSUPPORTED)?;
+        if prerequisite != HardwarePrerequisite::Available {
+            return Ok(prerequisite);
         }
-        if device.is_none() || context.is_none() || got.0 < D3D_FEATURE_LEVEL_11_0.0 {
+        let (Some(device), Some(context)) = (device, context) else {
+            return Err(windows::core::Error::from(E_UNEXPECTED));
+        };
+        if got.0 < D3D_FEATURE_LEVEL_11_0.0 {
             return Err(windows::core::Error::from(E_UNEXPECTED));
         }
-        Ok(())
+        let video_interfaces = device
+            .cast::<ID3D11VideoDevice>()
+            .and_then(|_| context.cast::<ID3D11VideoContext>())
+            .map(|_| ());
+        classify_hardware_prerequisite(video_interfaces, E_NOINTERFACE)
     }
 
     fn strict_hardware_gpu(test_name: &str) -> Option<Gpu> {
-        match classify_hardware_prerequisite(raw_hardware_prerequisite()) {
-            Ok(HardwarePrerequisite::Unsupported) => {
+        match raw_hardware_prerequisite() {
+            Ok(HardwarePrerequisite::Unsupported(code)) => {
                 println!(
-                    "NOT_EXECUTED:{test_name}:raw D3D11 preflight returned DXGI_ERROR_UNSUPPORTED (0x887A0004)"
+                    "NOT_EXECUTED:{test_name}:raw D3D11 preflight returned unsupported HRESULT {:#010X}",
+                    code.0 as u32
                 );
                 None
             }
@@ -2096,24 +2112,28 @@ mod tests {
 
     #[test]
     fn hardware_prerequisite_classification() {
-        use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, E_UNEXPECTED};
+        use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_UNEXPECTED};
 
         assert_eq!(
-            classify_hardware_prerequisite(Ok(())).expect("success classification"),
+            classify_hardware_prerequisite(Ok(()), DXGI_ERROR_UNSUPPORTED)
+                .expect("success classification"),
             HardwarePrerequisite::Available
         );
-        let unsupported =
-            windows::core::Error::from(windows::core::HRESULT(DXGI_ERROR_UNSUPPORTED_CODE));
-        assert_eq!(
-            classify_hardware_prerequisite(Err(unsupported))
-                .expect("DXGI_ERROR_UNSUPPORTED classification"),
-            HardwarePrerequisite::Unsupported
-        );
-        for hresult in [E_INVALIDARG, E_OUTOFMEMORY, E_UNEXPECTED] {
-            let error = windows::core::Error::from(hresult);
-            let returned = classify_hardware_prerequisite(Err(error))
-                .expect_err("ordinary failures must remain failures");
-            assert_eq!(returned.code(), hresult);
+        for (unsupported, other) in [
+            (DXGI_ERROR_UNSUPPORTED, E_NOINTERFACE),
+            (E_NOINTERFACE, DXGI_ERROR_UNSUPPORTED),
+        ] {
+            assert_eq!(
+                classify_hardware_prerequisite(Err(unsupported.into()), unsupported)
+                    .expect("unsupported prerequisite classification"),
+                HardwarePrerequisite::Unsupported(unsupported)
+            );
+            for hresult in [E_INVALIDARG, E_OUTOFMEMORY, E_UNEXPECTED, other] {
+                let returned =
+                    classify_hardware_prerequisite(Err(hresult.into()), unsupported)
+                        .expect_err("unexpected failures must remain failures");
+                assert_eq!(returned.code(), hresult);
+            }
         }
     }
 

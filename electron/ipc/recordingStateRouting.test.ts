@@ -45,6 +45,22 @@ describe("recording state routing", () => {
 		expect(handlerBody(`stop-native-${platform}-recording`)).toContain("setAppRecording(false");
 	});
 
+	it("keeps the previous macOS capture registered for a salvage retry", () => {
+		const stop = handlerBody("stop-native-mac-recording");
+		expect(stop).toContain("retrySalvage = salvage?.retryable === true");
+		const cleanup = stop.slice(stop.indexOf("} finally {"));
+		const guard = cleanup.indexOf("if (!retrySalvage) {");
+		expect(guard).toBeGreaterThan(cleanup.indexOf("nativeMacStopInFlight = false"));
+		const reset = cleanup.slice(guard, cleanup.indexOf("}", guard));
+		expect(reset).toContain("nativeMacCaptureProcess = null");
+		expect(reset).toContain("nativeMacCaptureTargetPath = null");
+		const start = handlerBody("start-native-mac-recording");
+		expect(start.indexOf("finishExitedNativeMacCaptureBeforeStart(")).toBeLessThan(
+			start.indexOf("fs.lstat(outputPath)"),
+		);
+		expect(start).not.toContain("nativeRecordingWarning = null");
+	});
+
 	it("a take's outcome is accepted from the main window only, before anything else", () => {
 		const body = handlerBody("recording-outcome");
 		const guard = body.indexOf(

@@ -399,9 +399,6 @@ impl Decoder {
     /// rapide compris : mêmes seuils, même critère d'arrêt (`decode_forward_to`), pour
     /// que les deux moteurs rendent la même frame au même coût relatif.
     pub unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut crate::ffi::AVFrame> {
-        // Tout seek invalide un éventuel peek en attente : il portait sur "la frame après
-        // l'ancienne position courante", qui n'a plus de sens une fois qu'on a sauté ailleurs.
-        self.has_peek = false;
         let tb_sec = self.tb_sec();
 
         if tb_sec > 0.0 {
@@ -435,6 +432,7 @@ impl Decoder {
         )?;
         crate::ffi::avcodec_flush_buffers(self.dctx);
         // L'état vient d'être jeté : plus aucune frame courante exploitable.
+        self.has_peek = false;
         self.cur_pts = None;
         self.sent_eof = false;
         loop {

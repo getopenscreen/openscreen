@@ -236,21 +236,24 @@ describe("LinuxNativeCaptureSession", () => {
 		expect(JSON.parse((args as string[])[0])).toMatchObject({ source });
 	});
 
-	it("reports the cursor mode the helper fell back to (#1357)", async () => {
+	it.each([
+		["embedded", "metadata"],
+		["metadata", "embedded"],
+	] as const)("reports the negotiated cursor mode from %s to %s", async (requested, negotiated) => {
 		const session = new LinuxNativeCaptureSession({
 			outputPath: "/tmp/recording.mp4",
-			cursorMode: "embedded",
+			cursorMode: requested,
 			fps: 30,
 			audio: { system: { enabled: false }, microphone: { enabled: false, gain: 1 } },
 			maxCursorSamples: 100,
 		});
 		const started = session.start();
 		await Promise.resolve();
-		expect(session.cursorMode).toBe("embedded");
-		helper.emitEvent({ event: "ready", timestampMs: 1_000, cursorMode: "metadata" });
+		expect(session.cursorMode).toBe(requested);
+		helper.emitEvent({ event: "ready", timestampMs: 1_000, cursorMode: negotiated });
 		await started;
 
-		expect(session.cursorMode).toBe("metadata");
+		expect(session.cursorMode).toBe(negotiated);
 	});
 
 	it("keeps the requested cursor mode when the helper does not report one", async () => {

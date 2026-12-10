@@ -18,3 +18,25 @@ CI run https://github.com/getopenscreen/openscreen/actions/runs/48435999993 repo
 | Remaining applicable checklist | Skipped in this slice. Timeline pan and zoom, clip operations, trim/speed/annotations and anchored modifiers, imported audio/voiceover, transcript/captions, AI/chat and MCP, compositor parity/performance, export progress/audio, settings/shortcuts/themes/i18n, update, effects, cursor sound, shell/dialogs, recordings management, window bounds and full persistence. Windows and Linux platform rows do not apply to this lease. |
 
 Expected exports under /Users/Shared/RusubanQAArtifacts/m1-exports/ were not produced. Raw desktop observations are in this worker run's tool transcript. The candidate profile retains the takes, but SSH could neither list nor copy them. No raw file paths or hashes were independently recovered. The export path parent is root-owned with mode 0711, and its child is m1-owned with a read-only ACL for rusuban. The Save panel behavior must be resolved and retested before attributing the export error to the encoder.
+
+## Continuation
+
+Partial with a reproduced failure. Same candidate process (PID 9945), profile, release head and M1 console as above. The enrolled desktop driver reported capture and input allowed and Accessibility trusted. SSH used the separate `rusuban` account. The unrelated Problem Reporter dialog identified OpenScreen 2.4.0-rc.1 and was excluded from candidate results.
+
+| Check | Result |
+| --- | --- |
+| Sequential native takes | Failed. With a saved 5 s take open, choose Studio → Record, keep the same QA Legacy window and leave system audio, mic, camera and editable cursor off. Click Start recording. The HUD returned idle with “Native macOS capture is already running.” No ScreenCaptureKit helper appeared in the SSH process listing after the failure. Tracked in [#1765](https://github.com/getopenscreen/openscreen/issues/1765). |
+| Initial magenta preview | Did not recur on reopening the retained take. At 0:00 the source initially took a moment to appear, then displayed the QA window. Decoded center pixels of the recovered 5 s raw file at 0, 0.5 and 3.1 s were not magenta. A fresh BlackHole take was blocked by the repeat-capture failure, so the prior transient preview observations remain unconfirmed in this continuation. |
+| Raw media and microphone | Copied the synthetic recordings through Finder to the leased worktree and inspected them with ffprobe and FFmpeg. `recording-1796863042128.mp4` is 24.803333 s, 640×392 H.264 with no audio stream. `recording-1796863360190.mp4` is 5.015 s, 640×392 H.264 with stereo AAC. Its decoded audio peak was −91 dBFS with volumedetect, so the tone or phrase was not verified. The tone helper’s separate microphone prompt remained pending. |
+| Save As and persistence | File → Save Project As showed “Project saved” on the retained take. No destination picker appeared. No authorized launcher for the exact staged profile was available through the desktop driver, so clean relaunch, reopen and orphan cleanup were skipped. |
+| MP4 and GIF | Exported via the native Save panel directly to the test account’s Downloads. In Finder, selected each file and copied it to the leased worktree. Both decoded to completion with FFmpeg. The required shared output location remained unused. |
+| Apple picker and permissions | Legacy bypass and separate tone-helper microphone prompts remained visible and unanswered. The enrolled launcher is legacy-only. Apple picker selection and permission grant/denial transitions remain pending. No physical microphone or webcam, Retina, mixed-scale, or older macOS coverage. |
+
+| Artifact | Verified media | SHA-256 |
+| --- | --- | --- |
+| `openscreen-rc1-mac-qa-mp4.mp4` | 5.016667 s, H.264 1686×1080 at 60 fps, stereo AAC | `4fd4eabebfef5c0730106eb9431bf16691a69dd7268852f8e230eec9ec747667` |
+| `openscreen-rc1-mac-qa-gif-long.gif` | 5.07 s, GIF 500×332 at 15 fps | `367f679dc63ea8b2d48a20bef13642c67d9bc48ce56861ff6c28233d4225ae06` |
+| `recording-1796863042128.mp4` | Raw audio-off take | `d198602262877a4a3bf57268907b8c848d9b744c49caa897020c50267172983c` |
+| `recording-1796863360190.mp4` | Raw five-second take with near-silent AAC | `7bab8e145f68e0e453fd6c87b6f497a4dad6c0403aeeBE8aba886946238fdfce` |
+
+The export originals remained in the test account’s Downloads and the raw originals in its candidate profile. The leased copies were temporary. The Mac lease was released. The release checklist remains partial.

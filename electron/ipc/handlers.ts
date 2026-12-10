@@ -3978,6 +3978,10 @@ export function registerIpcHandlers(
 		}
 	});
 
+	ipcMain.handle("stop-native-mac-recording", (_, discard?: boolean) =>
+		stopNativeMacRecording(discard),
+	);
+
 	async function stopNativeMacRecording(discard = false) {
 		if (process.platform !== "darwin") {
 			return { success: false, error: "Native macOS capture requires macOS." };
@@ -4150,9 +4154,6 @@ export function registerIpcHandlers(
 			setAppRecording(false, source.name);
 		}
 	}
-	ipcMain.handle("stop-native-mac-recording", (_, discard?: boolean) =>
-		stopNativeMacRecording(discard),
-	);
 
 	// On-disk write streams for in-progress recordings, keyed by output file name.
 	// Chunks append as they arrive so the renderer never buffers the full video (#616).

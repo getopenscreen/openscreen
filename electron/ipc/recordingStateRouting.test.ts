@@ -64,6 +64,17 @@ describe("recording state routing", () => {
 		expect(start).not.toContain("nativeRecordingWarning = null");
 	});
 
+	it("hands off the measured video duration from a completed or recovered macOS capture", () => {
+		const stop = handlerBody("stop-native-mac-recording");
+		expect(stop).toContain("await inspectNativeMacCapture(screenVideoPath)");
+		expect(stop).toContain("durationMs = inspection.durationSec * 1000");
+		expect(stop).toContain("durationMs = salvage.durationSec * 1000");
+		const session = stop.slice(stop.indexOf("const session: RecordingSession"));
+		expect(session.split("setCurrentRecordingSessionState(session)")[0]).toContain(
+			"{ screenDurationMs: durationMs }",
+		);
+	});
+
 	it("a take's outcome is accepted from the main window only, before anything else", () => {
 		const body = handlerBody("recording-outcome");
 		const guard = body.indexOf(

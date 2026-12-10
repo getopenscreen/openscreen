@@ -139,28 +139,52 @@ describe("inspectNativeMacCapture on real helper output", () => {
 });
 
 describe("salvageNativeMacCapture", () => {
-	it("blocks a new capture on a read failure and can salvage the same file on retry", async () => {
+	it("keeps a take on a read failure and salvages the same file on retry", async () => {
 		const file = await take("helper-killed-29s", KILLED_29S.lastMoof + 300);
 		const exit = { code: null, signal: "SIGKILL" } as const;
 		const finish = async () => {
 			const result = await salvageNativeMacCapture(file);
 			if (result.ok) return { success: true };
 			expect(result.retryable).toBe(true);
-			return { success: false, error: result.reason };
+			expect(await sizeOf(file)).toBe(KILLED_29S.lastMoof + 300);
+			return { success: false, error: result.reason, retryable: result.retryable };
 		};
 		const open = vi.spyOn(fs, "open").mockRejectedValueOnce(new Error("temporary read failure"));
 		try {
-			await expect(finishExitedNativeMacCaptureBeforeStart(exit, false, finish)).resolves.toEqual({
-				success: false,
-				error: "temporary read failure",
-			});
-			expect(await sizeOf(file)).toBe(KILLED_29S.lastMoof + 300);
 			await expect(finishExitedNativeMacCaptureBeforeStart(exit, false, finish)).resolves.toEqual({
 				success: true,
 			});
 			expect(await sizeOf(file)).toBe(KILLED_29S.lastMoof);
 		} finally {
 			open.mockRestore();
+		}
+	});
+
+	it("admits another capture after a retained take remains on a read-only volume", async () => {
+		const file = await take("helper-killed-29s", KILLED_29S.lastMoof + 300);
+		const before = await fs.readFile(file);
+		const exit = { code: null, signal: "SIGKILL" } as const;
+		const truncate = vi
+			.spyOn(fs, "truncate")
+			.mockRejectedValue(Object.assign(new Error("read-only volume"), { code: "EROFS" }));
+		const finish = async ({ releaseAfterRetry }: { releaseAfterRetry: boolean }) => {
+			const result = await salvageNativeMacCapture(file);
+			if (result.ok) return { success: true };
+			return {
+				success: false,
+				error: result.reason,
+				retryable: result.retryable,
+				released: result.retryable && releaseAfterRetry,
+			};
+		};
+		try {
+			await expect(finishExitedNativeMacCaptureBeforeStart(exit, false, finish)).resolves.toEqual({
+				success: true,
+			});
+			expect(truncate).toHaveBeenCalledTimes(2);
+			expect((await fs.readFile(file)).equals(before)).toBe(true);
+		} finally {
+			truncate.mockRestore();
 		}
 	});
 

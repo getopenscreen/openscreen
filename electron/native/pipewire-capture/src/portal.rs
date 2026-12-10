@@ -87,6 +87,22 @@ impl CursorMode {
         }
         self
     }
+
+    /// A video take can keep recording with the system cursor if the portal
+    /// cannot supply an editable one. Cursor-only clients and probes still
+    /// require the metadata they asked for.
+    pub fn resolve_for_recording(self, offered: &[CursorMode]) -> Result<CursorMode, PortalError> {
+        if offered == [Self::Hidden] && self != Self::Hidden {
+            return Err(PortalError::RecordingCursorUnsupported);
+        }
+        if self == Self::Metadata
+            && !offered.contains(&Self::Metadata)
+            && offered.contains(&Self::Embedded)
+        {
+            return Ok(Self::Embedded);
+        }
+        Ok(self.resolve(offered))
+    }
 }
 
 /// Which kind of source the compositor actually handed over.
@@ -136,11 +152,11 @@ pub struct PortalStream {
 
 #[derive(Debug)]
 pub enum PortalError {
-    /// The compositor's portal does not offer METADATA cursor mode. Nothing
-    /// this helper does can work without it, and falling back to EMBEDDED would
-    /// bake the cursor into the pixels, which is the opposite of what the
-    /// editor needs.
+    /// The compositor's portal does not offer METADATA cursor mode and the
+    /// request cannot use an EMBEDDED cursor instead.
     CursorMetadataUnsupported,
+    /// The portal has neither cursor mode used for normal video recording.
+    RecordingCursorUnsupported,
     /// The user dismissed the picker, or the portal refused.
     Cancelled,
     /// Nothing answers on the ScreenCast interface: no portal on this session.
@@ -152,6 +168,7 @@ impl PortalError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::CursorMetadataUnsupported => "cursor-metadata-unsupported",
+            Self::RecordingCursorUnsupported => "recording-cursor-mode-unsupported",
             Self::Cancelled => "portal-cancelled",
             Self::Unavailable(_) | Self::Failed(_) => "portal-failed",
         }
@@ -162,6 +179,10 @@ impl PortalError {
             Self::CursorMetadataUnsupported => {
                 "The ScreenCast portal does not advertise METADATA cursor mode, so real cursor \
                  positions cannot be obtained on this session."
+                    .to_owned()
+            }
+            Self::RecordingCursorUnsupported => {
+                "The ScreenCast portal offers neither an editable cursor nor a system cursor."
                     .to_owned()
             }
             Self::Cancelled => "The screen capture request was cancelled.".to_owned(),
@@ -479,6 +500,33 @@ mod tests {
     fn an_offered_mode_is_kept() {
         assert_eq!(Embedded.resolve(&[Metadata, Embedded]), Embedded);
         assert_eq!(Metadata.resolve(&[Metadata]), Metadata);
+    }
+
+    #[test]
+    fn video_falls_back_to_embedded_only_if_the_portal_offers_it() {
+        assert_eq!(
+            Metadata.resolve_for_recording(&[Hidden, Embedded]).unwrap(),
+            Embedded
+        );
+        assert_eq!(
+            Metadata
+                .resolve_for_recording(&[Embedded, Metadata])
+                .unwrap(),
+            Metadata
+        );
+        assert_eq!(
+            Embedded.resolve_for_recording(&[Metadata]).unwrap(),
+            Metadata
+        );
+    }
+
+    #[test]
+    fn a_hidden_only_portal_rejects_both_recording_modes() {
+        for mode in [Metadata, Embedded] {
+            let error = mode.resolve_for_recording(&[Hidden]).unwrap_err();
+            assert_eq!(error.code(), "recording-cursor-mode-unsupported");
+        }
+        assert_eq!(Hidden.resolve_for_recording(&[Hidden]).unwrap(), Hidden);
     }
 
     #[test]

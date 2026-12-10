@@ -265,31 +265,54 @@ describe("FloatingInspector", () => {
 		});
 	});
 
-	it("renders AI Editing inside the same facet rail with Sparkles icon and mutual exclusion", () => {
+	it("keeps AI Editing visibility separate from the active core facet and restores it on close", () => {
 		const onFacetChange = vi.fn();
 		const onToggleOpen = vi.fn();
 		render(
 			<FloatingInspector
 				{...defaultProps}
-				facet="ai"
+				facet="layout"
 				open={true}
 				onFacetChange={onFacetChange}
 				onToggleOpen={onToggleOpen}
 			/>,
 		);
 		const layoutBtn = screen.getByRole("button", { name: "settings.layout.title" });
+		const audioBtn = screen.getByRole("button", { name: "settings.audio.title" });
 		const aiBtn = screen.getByRole("button", { name: "AI Editing" });
 		expect(aiBtn.parentElement).toBe(layoutBtn.parentElement);
 		expect(aiBtn.querySelector("svg")?.classList.contains("lucide-sparkles")).toBe(true);
+		expect(layoutBtn).toHaveAttribute("aria-pressed", "true");
+		expect(aiBtn).toHaveAttribute("aria-pressed", "false");
+
+		// Opening AI preserves the core facet without replacing it in parent state.
+		fireEvent.click(aiBtn);
+		expect(onFacetChange).not.toHaveBeenCalled();
+		expect(onToggleOpen).not.toHaveBeenCalled();
 		expect(aiBtn).toHaveAttribute("aria-pressed", "true");
 		expect(layoutBtn).toHaveAttribute("aria-pressed", "false");
 		expect(screen.getByRole("region", { name: "AI Editing" })).toBeInTheDocument();
 
+		// Closing AI restores the previous layout pane cleanly.
 		fireEvent.click(aiBtn);
-		expect(onToggleOpen).toHaveBeenCalledTimes(1);
+		expect(onToggleOpen).not.toHaveBeenCalled();
+		expect(aiBtn).toHaveAttribute("aria-pressed", "false");
+		expect(layoutBtn).toHaveAttribute("aria-pressed", "true");
+		expect(screen.queryByRole("region", { name: "AI Editing" })).toBeNull();
 
+		// Clicking the active core facet while AI is open restores it instead of collapsing.
+		fireEvent.click(aiBtn);
+		expect(screen.getByRole("region", { name: "AI Editing" })).toBeInTheDocument();
 		fireEvent.click(layoutBtn);
-		expect(onFacetChange).toHaveBeenCalledWith("layout");
+		expect(onToggleOpen).not.toHaveBeenCalled();
+		expect(layoutBtn).toHaveAttribute("aria-pressed", "true");
+		expect(screen.queryByRole("region", { name: "AI Editing" })).toBeNull();
+
+		// Switching to another core facet while AI is open closes AI and notifies parent.
+		fireEvent.click(aiBtn);
+		fireEvent.click(audioBtn);
+		expect(onFacetChange).toHaveBeenCalledWith("audio");
+		expect(screen.queryByRole("region", { name: "AI Editing" })).toBeNull();
 	});
 
 	it("renders collapse button with editor.inspector.collapseInspector and collapses inspector when clicked", () => {

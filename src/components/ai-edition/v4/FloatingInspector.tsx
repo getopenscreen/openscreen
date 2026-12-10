@@ -105,11 +105,9 @@ type TimelineApi = ReturnType<typeof useTimeline>;
 // They were never a separate concern from the transcript — they RENDER it — and two
 // tabs meant two entry points to transcription, one of which ("transcribe video",
 // on the caption tab) was the only one many users ever found. See issue #560.
-export type Facet = "effects" | "layout" | "audio" | "cursor" | "transcript" | "ai";
+export type Facet = "effects" | "layout" | "audio" | "cursor" | "transcript";
 
-type CoreFacet = Exclude<Facet, "ai">;
-
-const FACETS: Array<{ id: CoreFacet; labelKey: string; icon: typeof SlidersHorizontal }> = [
+const FACETS: Array<{ id: Facet; labelKey: string; icon: typeof SlidersHorizontal }> = [
 	// Background is a SECTION of this facet now, not a facet of its own — see
 	// VideoEffectsPane for why the split had nowhere to sit.
 	{ id: "effects", labelKey: "effects.title", icon: SlidersHorizontal },
@@ -165,33 +163,47 @@ export function FloatingInspector({
 	const facets = hasCursor ? FACETS : FACETS.filter(({ id }) => id !== "cursor");
 	// Literal keys, one call each, so `npm run i18n:check` resolves them (a key held in FACETS
 	// would not be checked).
-	const railTips: Record<CoreFacet, string> = {
+	const railTips: Record<Facet, string> = {
 		effects: ts("facets.tips.effects"),
 		layout: ts("facets.tips.layout"),
 		audio: ts("facets.tips.audio"),
 		cursor: ts("facets.tips.cursor"),
 		transcript: ts("facets.tips.transcript"),
 	};
-	const facet: Facet =
-		chosenFacet === "ai" || facets.some(({ id }) => id === chosenFacet)
-			? chosenFacet
-			: facets[0].id;
+	const facet: Facet = facets.some(({ id }) => id === chosenFacet) ? chosenFacet : facets[0].id;
 	const [clipPickerOpen, setClipPickerOpen] = useState(false);
+	const [aiOpen, setAiOpen] = useState(false);
 	const selection = tl.selection;
 	// An imported audio track is selected (issue #350) — like a region selection it
 	// takes over the inspector body with its own pane (see AudioTrackPane).
 	const audioTrackSelected = Boolean(tl.selectedAudioTrackId);
-	const effectiveOpen = open || selection !== null || audioTrackSelected;
+	const effectiveOpen = open || aiOpen || selection !== null || audioTrackSelected;
+
+	// Timeline selection changes should take precedence over the AI handoff pane.
+	useEffect(() => {
+		if (selection || audioTrackSelected) {
+			setAiOpen(false);
+		}
+	}, [selection, audioTrackSelected]);
 
 	const selectFacet = (id: Facet) => {
+		const wasAiOpen = aiOpen;
+		if (wasAiOpen) setAiOpen(false);
 		// Switching facets while an element is selected should show
 		// the facet, not leave the selection pane on top of it.
 		if (selection || audioTrackSelected) tl.clearSelection();
 		if (facet === id && open) {
-			onToggleOpen();
+			// Clicking the already-active core facet while AI was covering it restores
+			// that facet rather than collapsing the inspector.
+			if (!wasAiOpen) onToggleOpen();
 		} else {
 			onFacetChange(id);
 		}
+	};
+
+	const toggleAi = () => {
+		if (selection || audioTrackSelected) tl.clearSelection();
+		setAiOpen((prev) => !prev);
 	};
 
 	return (
@@ -202,6 +214,8 @@ export function FloatingInspector({
 						<SelectionPane tl={tl} onClose={() => tl.clearSelection()} />
 					) : audioTrackSelected ? (
 						<AudioTrackPane tl={tl} onClose={() => tl.clearSelection()} />
+					) : aiOpen ? (
+						<AiEditHandoffPane onClose={() => setAiOpen(false)} />
 					) : (
 						<FacetBody facet={facet} onCollapse={onToggleOpen} transcriptProps={transcriptProps} />
 					)}
@@ -215,7 +229,7 @@ export function FloatingInspector({
 						<button
 							type="button"
 							aria-label={ts(labelKey)}
-							aria-pressed={!selection && !audioTrackSelected && open && facet === id}
+							aria-pressed={!aiOpen && !selection && !audioTrackSelected && open && facet === id}
 							onClick={() => selectFacet(id)}
 						>
 							<Icon size={17} />
@@ -233,6 +247,7 @@ export function FloatingInspector({
 								aria-haspopup={clips.length > 1 ? "menu" : undefined}
 								aria-expanded={clips.length > 1 ? clipPickerOpen : undefined}
 								onClick={(event) => {
+									setAiOpen(false);
 									if (selection) tl.clearSelection();
 									if (clips.length > 1) return;
 									// One clip or none: no menu to open (Radix skips a prevented click).
@@ -325,8 +340,8 @@ export function FloatingInspector({
 					<button
 						type="button"
 						aria-label={handoffCopy.title}
-						aria-pressed={!selection && !audioTrackSelected && open && facet === "ai"}
-						onClick={() => selectFacet("ai")}
+						aria-pressed={aiOpen && !selection && !audioTrackSelected}
+						onClick={toggleAi}
 					>
 						<Sparkles size={17} />
 					</button>
@@ -1654,7 +1669,6 @@ function FacetBody({
 		</Tooltip>
 	);
 
-	if (facet === "ai") return <AiEditHandoffPane onClose={onCollapse} />;
 	if (facet === "layout") return wrap(collapse, <LayoutPane />);
 	if (facet === "audio") return wrap(collapse, <AudioPane />);
 	if (facet === "cursor") return wrap(collapse, <CursorPane />);

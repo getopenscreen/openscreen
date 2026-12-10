@@ -3,7 +3,7 @@
 //! et `ID3D10Multithread::SetMultithreadProtected(TRUE)` — parce que le décodeur
 //! ffmpeg et notre boucle de rendu toucheront le device depuis des threads distincts.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::sync::OnceLock;
 use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
@@ -13,7 +13,8 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11VideoContext,
+    ID3D11VideoDevice,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG, D3D11_CREATE_DEVICE_FLAG,
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
 };
@@ -204,6 +205,13 @@ impl Gpu {
 
         if got.0 < D3D_FEATURE_LEVEL_11_0.0 {
             bail!("feature level obtenu {:?} < 11_0", got);
+        }
+
+        // VIDEO_SUPPORT peut être accepté sans les interfaces nécessaires à D3D11VA.
+        // FFmpeg les vérifie lors de l'ouverture du décodeur, après le choix du backend.
+        if backend == Backend::Hardware {
+            device.cast::<ID3D11VideoDevice>().context("D3D11 video device unavailable")?;
+            context.cast::<ID3D11VideoContext>().context("D3D11 video context unavailable")?;
         }
 
         // §2 : multithread-protected. Le décodeur ffmpeg soumet depuis son thread,

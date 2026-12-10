@@ -1443,29 +1443,35 @@ impl ExportCodec {
     ///   ponytail: donc descente GPU→CPU puis remontée CPU→GPU sur Intel, une frame à la fois.
     ///   Le zéro-copie y demanderait un device QSV dérivé du nôtre et `AV_PIX_FMT_QSV` ; à
     ///   faire quand on aura une machine Intel pour le mesurer, pas avant.
-    /// - `libopenh264` / `libkvazaar` — dernier recours 100 % logiciel. **Pas** libx264/libx265 :
-    ///   le ffmpeg vendorisé est le build LGPL, `--disable-libx264 --disable-libx265`. Ces deux
-    ///   là y sont, et sont les seuls encodeurs logiciels H264/H265 dont on dispose.
-    fn candidates(&self) -> &'static [EncoderCandidate] {
+    /// - `libopenh264` / `libkvazaar` — les encodeurs logiciels du build LGPL, prioritaires
+    ///   avec WARP et en dernier recours sur le chemin matériel.
+    fn candidates(&self, software_frames: bool) -> [EncoderCandidate; 5] {
         const D3D11: AVPixelFormat::Type = AVPixelFormat::AV_PIX_FMT_D3D11;
         const NV12: AVPixelFormat::Type = AVPixelFormat::AV_PIX_FMT_NV12;
         const YUV420P: AVPixelFormat::Type = AVPixelFormat::AV_PIX_FMT_YUV420P;
-        match self {
-            ExportCodec::H264 => &[
+        let mut candidates = match self {
+            ExportCodec::H264 => [
                 ("h264_amf", D3D11),
                 ("h264_nvenc", D3D11),
                 ("h264_qsv", NV12),
                 ("h264_mf", NV12),
                 ("libopenh264", YUV420P),
             ],
-            ExportCodec::H265 => &[
+            ExportCodec::H265 => [
                 ("hevc_amf", D3D11),
                 ("hevc_nvenc", D3D11),
                 ("hevc_qsv", NV12),
                 ("hevc_mf", NV12),
                 ("libkvazaar", YUV420P),
             ],
+        };
+        // Un encodeur qui reçoit ses images en RAM peut quand même ouvrir un pilote vidéo.
+        // En VM, il peut s'initialiser puis perdre le périphérique. Sur WARP, choisir d'abord
+        // l'encodeur dont le traitement se fait entièrement en logiciel.
+        if software_frames {
+            candidates.rotate_right(1);
         }
+        candidates
     }
 }
 
@@ -1515,7 +1521,7 @@ impl VideoEncoder {
     ) -> Result<VideoEncoder> {
         let forced = std::env::var("OPENSCREEN_EXPORT_ENCODER").ok();
         let mut refused: Vec<String> = Vec::new();
-        for &candidate in codec.candidates() {
+        for candidate in codec.candidates(hw_frames.is_null()) {
             let (name, pix_fmt) = candidate;
             if forced.as_deref().is_some_and(|forced| forced != name) {
                 continue;
@@ -1982,39 +1988,43 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     enum HardwarePrerequisite {
         Available,
-        Unsupported,
+        Unsupported(windows::core::HRESULT),
     }
 
-    const DXGI_ERROR_UNSUPPORTED_CODE: i32 = 0x887A_0004u32 as i32;
+    const DXGI_ERROR_UNSUPPORTED: windows::core::HRESULT =
+        windows::core::HRESULT(0x887A_0004u32 as i32);
 
     fn classify_hardware_prerequisite(
         result: windows::core::Result<()>,
+        unsupported: windows::core::HRESULT,
     ) -> windows::core::Result<HardwarePrerequisite> {
         match result {
             Ok(()) => Ok(HardwarePrerequisite::Available),
-            Err(error) if error.code().0 == DXGI_ERROR_UNSUPPORTED_CODE => {
-                Ok(HardwarePrerequisite::Unsupported)
+            Err(error) if error.code() == unsupported => {
+                Ok(HardwarePrerequisite::Unsupported(unsupported))
             }
             Err(error) => Err(error),
         }
     }
 
-    fn raw_hardware_prerequisite() -> windows::core::Result<()> {
-        use windows::Win32::Foundation::{E_UNEXPECTED, HMODULE};
+    fn raw_hardware_prerequisite() -> windows::core::Result<HardwarePrerequisite> {
+        use windows::core::Interface;
+        use windows::Win32::Foundation::{E_NOINTERFACE, E_UNEXPECTED, HMODULE};
         use windows::Win32::Graphics::Direct3D::{
             D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
             D3D_FEATURE_LEVEL_11_1,
         };
         use windows::Win32::Graphics::Direct3D11::{
-            D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+            D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11VideoContext,
+            ID3D11VideoDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            D3D11_SDK_VERSION,
         };
 
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
         let mut got = D3D_FEATURE_LEVEL::default();
-        unsafe {
+        let created = unsafe {
             D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
@@ -2025,19 +2035,31 @@ mod tests {
                 Some(&mut device),
                 Some(&mut got),
                 Some(&mut context),
-            )?;
+            )
+        };
+        let prerequisite = classify_hardware_prerequisite(created, DXGI_ERROR_UNSUPPORTED)?;
+        if prerequisite != HardwarePrerequisite::Available {
+            return Ok(prerequisite);
         }
-        if device.is_none() || context.is_none() || got.0 < D3D_FEATURE_LEVEL_11_0.0 {
+        let (Some(device), Some(context)) = (device, context) else {
+            return Err(windows::core::Error::from(E_UNEXPECTED));
+        };
+        if got.0 < D3D_FEATURE_LEVEL_11_0.0 {
             return Err(windows::core::Error::from(E_UNEXPECTED));
         }
-        Ok(())
+        let video_interfaces = device
+            .cast::<ID3D11VideoDevice>()
+            .and_then(|_| context.cast::<ID3D11VideoContext>())
+            .map(|_| ());
+        classify_hardware_prerequisite(video_interfaces, E_NOINTERFACE)
     }
 
     fn strict_hardware_gpu(test_name: &str) -> Option<Gpu> {
-        match classify_hardware_prerequisite(raw_hardware_prerequisite()) {
-            Ok(HardwarePrerequisite::Unsupported) => {
+        match raw_hardware_prerequisite() {
+            Ok(HardwarePrerequisite::Unsupported(code)) => {
                 println!(
-                    "NOT_EXECUTED:{test_name}:raw D3D11 preflight returned DXGI_ERROR_UNSUPPORTED (0x887A0004)"
+                    "NOT_EXECUTED:{test_name}:raw D3D11 preflight returned unsupported HRESULT {:#010X}",
+                    code.0 as u32
                 );
                 None
             }
@@ -2095,24 +2117,28 @@ mod tests {
 
     #[test]
     fn hardware_prerequisite_classification() {
-        use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, E_UNEXPECTED};
+        use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_UNEXPECTED};
 
         assert_eq!(
-            classify_hardware_prerequisite(Ok(())).expect("success classification"),
+            classify_hardware_prerequisite(Ok(()), DXGI_ERROR_UNSUPPORTED)
+                .expect("success classification"),
             HardwarePrerequisite::Available
         );
-        let unsupported =
-            windows::core::Error::from(windows::core::HRESULT(DXGI_ERROR_UNSUPPORTED_CODE));
-        assert_eq!(
-            classify_hardware_prerequisite(Err(unsupported))
-                .expect("DXGI_ERROR_UNSUPPORTED classification"),
-            HardwarePrerequisite::Unsupported
-        );
-        for hresult in [E_INVALIDARG, E_OUTOFMEMORY, E_UNEXPECTED] {
-            let error = windows::core::Error::from(hresult);
-            let returned = classify_hardware_prerequisite(Err(error))
-                .expect_err("ordinary failures must remain failures");
-            assert_eq!(returned.code(), hresult);
+        for (unsupported, other) in [
+            (DXGI_ERROR_UNSUPPORTED, E_NOINTERFACE),
+            (E_NOINTERFACE, DXGI_ERROR_UNSUPPORTED),
+        ] {
+            assert_eq!(
+                classify_hardware_prerequisite(Err(unsupported.into()), unsupported)
+                    .expect("unsupported prerequisite classification"),
+                HardwarePrerequisite::Unsupported(unsupported)
+            );
+            for hresult in [E_INVALIDARG, E_OUTOFMEMORY, E_UNEXPECTED, other] {
+                let returned =
+                    classify_hardware_prerequisite(Err(hresult.into()), unsupported)
+                        .expect_err("unexpected failures must remain failures");
+                assert_eq!(returned.code(), hresult);
+            }
         }
     }
 
@@ -2124,7 +2150,7 @@ mod tests {
     #[test]
     fn les_candidats_vont_du_zero_copie_a_la_memoire_systeme() {
         for codec in [ExportCodec::H264, ExportCodec::H265] {
-            let candidates = codec.candidates();
+            let candidates = codec.candidates(false);
             let last_d3d11 = candidates
                 .iter()
                 .rposition(|&(_, fmt)| fmt == AVPixelFormat::AV_PIX_FMT_D3D11)
@@ -2142,14 +2168,18 @@ mod tests {
     /// libx264/libx265 sont GPL et absents du build LGPL vendorisé : les nommer ferait un
     /// filet de sécurité qui n'existe pas.
     #[test]
-    fn le_dernier_recours_est_un_encodeur_logiciel_present_dans_le_build_lgpl() {
-        let fallbacks: Vec<&str> = [ExportCodec::H264, ExportCodec::H265]
-            .iter()
-            .map(|codec| codec.candidates().last().expect("liste non vide").0)
-            .collect();
-        assert_eq!(fallbacks, ["libopenh264", "libkvazaar"]);
-        for codec in [ExportCodec::H264, ExportCodec::H265] {
-            for &(name, _) in codec.candidates() {
+    fn warp_priorise_les_encodeurs_logiciels_du_build_lgpl() {
+        for (codec, fallback) in [
+            (ExportCodec::H264, "libopenh264"),
+            (ExportCodec::H265, "libkvazaar"),
+        ] {
+            let hardware = codec.candidates(false);
+            let software = codec.candidates(true);
+            let (last, earlier) = hardware.split_last().expect("liste non vide");
+            assert_eq!(last.0, fallback);
+            assert_eq!(&software[0], last);
+            assert_eq!(&software[1..], earlier);
+            for (name, _) in hardware {
                 assert!(!matches!(name, "libx264" | "libx265"), "{name} absent du build LGPL");
             }
         }

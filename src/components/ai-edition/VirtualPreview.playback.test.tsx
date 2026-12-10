@@ -2,7 +2,8 @@
 import "@testing-library/jest-dom";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AxcutClip, AxcutTrimRange } from "@/lib/ai-edition/schema";
+import { type AxcutClip, type AxcutTrimRange, createEmptyDocument } from "@/lib/ai-edition/schema";
+import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import type { SpeedRegion } from "@/lib/ai-edition/timeline/speed";
 import { type VideoSource, VirtualPreview } from "./VirtualPreview";
 
@@ -25,6 +26,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	useProjectStore.getState().clear();
 	vi.unstubAllGlobals();
 });
 
@@ -540,7 +542,20 @@ describe("VirtualPreview imported audio track boost", () => {
 		}
 	});
 
-	it("does not open the output device when playing a confirmed silent source", () => {
+	it.each([
+		{ cursorShow: true, cursorClickSound: false, expectedGraphs: 0 },
+		{ cursorShow: false, cursorClickSound: true, expectedGraphs: 0 },
+		{ cursorShow: true, cursorClickSound: true, expectedGraphs: 1 },
+	])("opens the output device for silent playback only when clicks can play ($cursorShow, $cursorClickSound)", ({
+		cursorShow,
+		cursorClickSound,
+		expectedGraphs,
+	}) => {
+		const document = createEmptyDocument({ projectId: "p", title: "t" });
+		useProjectStore.setState({
+			projectId: "p",
+			document: { ...document, legacyEditor: { cursorShow, cursorClickSound } },
+		});
 		const { container } = render(
 			<VirtualPreview
 				videoSources={[{ id: "a1", src: "file:///tmp/a1.mp4", label: "a1" }]}
@@ -555,7 +570,7 @@ describe("VirtualPreview imported audio track boost", () => {
 		act(() => fireEvent.loadedMetadata(video));
 		playback.play();
 		act(() => fireEvent.play(video));
-		expect(createdShapers).toHaveLength(0);
+		expect(createdShapers).toHaveLength(expectedGraphs);
 	});
 
 	it("waits for playback again when a silent source is replaced by a paused audio source", () => {

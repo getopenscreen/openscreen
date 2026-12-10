@@ -206,6 +206,11 @@ fn preview_seek_inside_a_camera_gap_holds_the_preceding_frame() {
             let camera = player.webcam_time_sec();
             assert!((camera - expected).abs() < 1e-5, "seek to {target}: camera at {camera}");
         }
+        // Seeking to the held frame again must preserve the first frame after the gap.
+        assert!(player.present_frame(&comp, &cfg, 119.0 / 60.0).expect("seek to held frame"));
+        assert!(player.hold_at(&comp, &cfg, 8.0).expect("resume at the first camera update"));
+        let camera = player.webcam_time_sec();
+        assert!((camera - 8.0).abs() < 1e-5, "resume at 8s: camera at {camera}");
     }
 }
 

@@ -17,6 +17,7 @@ use crate::compositor::Compositor;
 use crate::config::Cfg;
 use crate::cursor::CursorTrack;
 use crate::d3d::Gpu;
+#[cfg(any(windows, target_os = "macos"))]
 use crate::ffi::AVFrame;
 use crate::frame_geometry::webcam_is_real;
 use crate::live::cursor_key;
@@ -300,6 +301,61 @@ unsafe fn catch_up(dec: &mut Decoder, target: f64, clip_start: f64) -> Result<()
 /// and so is a camera across a hole it comes back from (see `seek_clip_start`).
 pub(crate) const CLIP_START_TAIL_TOLERANCE_SEC: f64 = 0.5;
 
+/// The demuxer can index a keyframe by DTS even when its PTS is after the seek target.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) unsafe fn seek_indexed(
+    decoder: &mut Decoder,
+    target: f64,
+    timebase: f64,
+) -> Result<*mut AVFrame> {
+    let mut back: f64 = 0.0;
+    loop {
+        let from = (target - back).max(0.0);
+        let first = decoder.seek_keyframe(from, timebase)?;
+        if first.is_null() || timebase <= 0.0 || (*first).best_effort_timestamp == i64::MIN {
+            return Ok(first);
+        }
+        let current = decoder.cur_time_sec();
+        if current < target - timebase * 0.5 {
+            return decode_seek_forward(decoder, target, timebase);
+        }
+        if current <= target || from == 0.0 {
+            return Ok(first);
+        }
+        back = (back * 2.0).max(CLIP_START_TAIL_TOLERANCE_SEC);
+    }
+}
+
+/// Decode toward an indexed seek target, preserving the next frame when the target falls
+/// between two sparse updates. Ordinary seeks still select the first frame at the target.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) unsafe fn decode_seek_forward(
+    decoder: &mut Decoder,
+    target: f64,
+    timebase: f64,
+) -> Result<*mut AVFrame> {
+    loop {
+        let next = decoder.peek_next_time_sec()?;
+        let current = decoder.cur_time_sec();
+        match next {
+            NextFrameTime::At(next)
+                if current <= target && target < next
+                    && next - current > CLIP_START_TAIL_TOLERANCE_SEC =>
+            {
+                return Ok(decoder.cur_frame());
+            }
+            NextFrameTime::Eof => return Ok(std::ptr::null_mut()),
+            _ => {}
+        }
+        let frame = decoder.commit_peek()?;
+        if frame.is_null()
+            || !matches!(next, NextFrameTime::At(pts) if pts < target - timebase * 0.5)
+        {
+            return Ok(frame);
+        }
+    }
+}
+
 /// Whether the frame a clip-start seek landed on (`current`) can stand in at
 /// `target`, or `None` when only the first frame can tell. `hold_tail_sec` is how
 /// far past the last frame the hold may reach.
@@ -339,20 +395,8 @@ unsafe fn lands_by(decoder: &mut Decoder, from: f64, target: f64) -> Result<bool
 /// writes no frame at all while the screen does not change, so on macOS that
 /// stretch can last minutes. Look behind for the last frame before the cut and
 /// hold it, as playback and the rest of the walk do (`advance_decoder_to`),
-/// without showing the future update early.
-///
-/// Two reaches, because a stream can be short of the cut in two ways:
-///
-///  - `hold_tail_sec`: the stream has no frame after the cut, and its last one is
-///    held this far past its own time. Without bound for a screen whose container
-///    covers the clip start, the tail margin for a camera, where more than that is
-///    a truncated recording.
-///  - `hole_reach_sec`: the stream has frames after the cut, so the cut is inside
-///    a hole, and the look-behind reaches this far for the frame before it.
-///    Without bound for that same screen and for a camera: a camera drops frames
-///    for seconds under load and then resumes, and a clip that starts before such
-///    a hole already holds across it (`advance_decoder_to`), as the preview does.
-///
+/// without showing the future update early. `hold_tail_sec` limits the hold at EOF.
+/// `hole_reach_sec` bounds the look-behind when a later frame confirms an interior gap.
 /// A stream that only starts after the cut keeps the first-frame hold.
 unsafe fn seek_clip_start(
     decoder: &mut Decoder,
@@ -366,9 +410,8 @@ unsafe fn seek_clip_start(
     }
     let current = decoder.cur_time_sec();
     if let Some(accepted) = accepts_clip_start(current, target, hold_tail_sec) {
-        #[cfg(target_os = "linux")]
         if !accepted && target - current <= hole_reach_sec + 1e-6 {
-            // Linux already holds the preceding frame. A timestamped frame
+            // The decoder already holds the preceding frame. A timestamped frame
             // after the cut confirms an interior gap in the stream.
             return Ok(matches!(
                 decoder.peek_next_time_sec()?,

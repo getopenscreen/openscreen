@@ -57,19 +57,6 @@ fn webcam_seek_time(screen_source_time_sec: f64, webcam_offset_sec: f64) -> f64 
     (screen_source_time_sec - webcam_offset_sec).max(0.0)
 }
 
-unsafe fn seek_webcam(decoder: &mut Decoder, target: f64) -> Result<*mut crate::ffi::AVFrame> {
-    let frame = decoder.seek_to_or_last(target)?;
-    if !frame.is_null()
-        && decoder.cur_time_sec() - target > crate::timeline_walk::CLIP_START_TAIL_TOLERANCE_SEC + 1e-6
-    {
-        // A sparse camera seek can land on the resumed frame past the cut.
-        // Recover the held frame using the same look-behind as export.
-        crate::timeline_walk::seek_before_gap(decoder, target, f64::INFINITY)?;
-        return Ok(decoder.cur_frame());
-    }
-    Ok(frame)
-}
-
 /// The playback accumulator that puts the clock at `t` on a frame just positioned there. The
 /// clock is the frame's pts plus `acc`, and a held frame's pts can be seconds before `t`.
 fn anchor_acc(t: f64, pts: f64) -> f64 {
@@ -183,7 +170,7 @@ unsafe fn open_and_seek_clip(
     // La caméra aussi tient sa dernière image au-delà de sa fin. L'ancien repli `seek_to(0.0)`
     // y montrait sa PREMIÈRE image (#990).
     if webcam_decoder_is_real {
-        seek_webcam(&mut wdec, webcam_seek_time(source_time_sec, webcam_offset_sec))?;
+        wdec.seek_to_or_last(webcam_seek_time(source_time_sec, webcam_offset_sec))?;
     }
     if sf.is_null() {
         anyhow::bail!("clip préchargé vide au temps source {source_time_sec:.3}s (screen=\"{screen_path}\")");
@@ -230,7 +217,7 @@ unsafe fn seek_pair(
         return Ok(true);
     }
     // Au-delà de sa fin, la caméra tient sa dernière image, pas la première (#990).
-    let wf = seek_webcam(wdec, webcam_seek_time(source_time_sec, webcam_offset_sec))?;
+    let wf = wdec.seek_to_or_last(webcam_seek_time(source_time_sec, webcam_offset_sec))?;
     if wf.is_null() {
         return Ok(false);
     }
@@ -745,7 +732,8 @@ impl Player {
         // La caméra aussi, au-delà de sa dernière image comprise : sans frame webcam, la frame
         // ne serait pas composée. Sans caméra, la frame écran tient sa place.
         let wf = if self.webcam_decoder_is_real {
-            seek_webcam(&mut self.wdec, webcam_seek_time(target_sec, self.webcam_offset_sec))?
+            self.wdec
+                .seek_to_or_last(webcam_seek_time(target_sec, self.webcam_offset_sec))?
         } else {
             sf
         };

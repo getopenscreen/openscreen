@@ -136,10 +136,15 @@ impl Decoder {
         Ok(self.cur)
     }
 
-    /// Contrat de `pipeline_windows::Decoder::seek_to_or_last`, que `seek_to` remplit déjà ici :
-    /// au-delà de la fin, `pump_to_target` tient la dernière image décodée.
+    /// Beyond EOF the software decoder already holds the last frame. An indexed
+    /// seek can also land on a resumed keyframe whose DTS precedes the target.
     pub unsafe fn seek_to_or_last(&mut self, seconds: f64) -> Result<*mut AVFrame> {
-        self.seek_to(seconds)
+        let frame = self.seek_to(seconds)?;
+        if !frame.is_null() && self.cur_time_sec() - seconds > 0.5 / self.fps + 1e-6 {
+            crate::timeline_walk::seek_before_gap(self, seconds, f64::INFINITY)?;
+            return Ok(self.cur_frame());
+        }
+        Ok(frame)
     }
 
     /// Decode la frame SEQUENTIELLE suivante — pompage `next_frame`, PAS de seek.

@@ -742,7 +742,7 @@ export function VirtualPreview({
 	// the existing IPC helper extracts track 2 (normally the microphone) so both are audible
 	// instead of Chromium silently choosing one. Imported tracks (issue #350) join the same
 	// graph through a per-track gain node so their boost survives the preview too.
-	const clickSoundEnabled = settings.cursor.clickSound;
+	const clickSoundEnabled = settings.cursorShow && settings.cursor.clickSound;
 	useEffect(() => {
 		// Opening an AudioContext can synchronously wait for the output device. Keep project
 		// loading independent of audio output, and skip it entirely for silent playback.

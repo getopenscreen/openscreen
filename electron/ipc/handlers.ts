@@ -77,7 +77,7 @@ import { writeFileReplacing } from "../atomic-rename";
 import { bringToFront } from "../bringToFront";
 import { CameraPreviewController } from "../cameraPreview";
 import { createRunnerHost } from "../cli/runnerHost";
-import { hideCountdownOverlay } from "../countdownOverlay";
+import { hideCountdownOverlay, waitForWaylandCountdownRenderer } from "../countdownOverlay";
 import { isDiagnosticModeEnabled, mainLogFile } from "../diagnostics/main-log-file";
 import { createZip } from "../diagnostics/zip";
 import { mainT } from "../i18n";
@@ -2688,6 +2688,7 @@ export function registerIpcHandlers(
 	// Counts the countdowns that showed the overlay, so a Linux hide still waiting on its cleared
 	// frame can tell that a newer countdown has taken the overlay over (`countdownOverlay.ts`).
 	let countdownOverlayShows = 0;
+	let pendingCountdownShow: { runId: number } | null = null;
 	ipcMain.handle("countdown-overlay-show", async (_, value: number, runId: number) => {
 		countdownOverlayShows += 1;
 		const overlayWindow = getCountdownOverlayWindow?.() ?? createCountdownOverlayWindow();
@@ -2695,15 +2696,25 @@ export function registerIpcHandlers(
 			return;
 		}
 
-		// Wait for the first frame before showing, else Chromium flashes a black
-		// rectangle because it hasn't rendered any pixels yet.
-		if (overlayWindow.webContents.isLoading()) {
+		const wayland = usesWaylandBackend(process.platform, app.commandLine, process.env);
+		if (wayland) {
+			// Waiting for a hidden Wayland window to paint can block the countdown indefinitely.
+			// The renderer subscribes before acknowledging readiness, so it receives the first digit.
+			const request = { runId };
+			pendingCountdownShow = request;
+			const ready = await waitForWaylandCountdownRenderer(overlayWindow);
+			if (pendingCountdownShow !== request) return;
+			pendingCountdownShow = null;
+			if (!ready || overlayWindow.isDestroyed()) return;
+			if (!overlayWindow.isVisible()) overlayWindow.show();
+		} else if (overlayWindow.webContents.isLoading()) {
+			// Wait for the first frame before showing, else Chromium flashes a black rectangle.
 			await new Promise<void>((resolve) => {
 				overlayWindow.once("ready-to-show", resolve);
 			});
 		}
 
-		if (!overlayWindow.isVisible()) {
+		if (!wayland && !overlayWindow.isVisible()) {
 			overlayWindow.showInactive();
 		}
 
@@ -2722,6 +2733,7 @@ export function registerIpcHandlers(
 	// Resolves once the overlay is hidden, and the renderer starts the take only then: on Linux
 	// that is after a frame without the digit has been painted, so the capture cannot record it.
 	ipcMain.handle("countdown-overlay-hide", async (_, runId: number) => {
+		if (pendingCountdownShow?.runId === runId) pendingCountdownShow = null;
 		const overlayWindow = getCountdownOverlayWindow?.();
 		if (!overlayWindow || overlayWindow.isDestroyed()) {
 			return;

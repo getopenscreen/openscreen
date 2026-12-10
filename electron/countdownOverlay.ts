@@ -1,3 +1,5 @@
+import type { BrowserWindow } from "electron";
+
 // Hiding the countdown overlay before a take starts.
 //
 // On Linux nothing keeps the overlay out of a capture: `setContentProtection` does nothing
@@ -15,6 +17,44 @@
 
 /** Sent by the overlay's renderer once a frame without the digit has been painted. */
 export const COUNTDOWN_OVERLAY_CLEARED_CHANNEL = "countdown-overlay-cleared";
+
+const COUNTDOWN_OVERLAY_READY_CHANNEL = "countdown-overlay-ready";
+const waylandRendererReady = new WeakMap<BrowserWindow, Promise<boolean>>();
+
+/** Register before loading the hidden window. Preload signals after React subscribes to values. */
+export function trackWaylandCountdownRenderer(overlay: BrowserWindow) {
+	const receiver = overlay.webContents.ipc;
+	waylandRendererReady.set(
+		overlay,
+		new Promise((resolve) => {
+			const finish = (ready: boolean) => {
+				receiver.removeListener(COUNTDOWN_OVERLAY_READY_CHANNEL, onReady);
+				overlay.removeListener("closed", onClosed);
+				resolve(ready);
+			};
+			const onReady = () => finish(true);
+			const onClosed = () => finish(false);
+			receiver.once(COUNTDOWN_OVERLAY_READY_CHANNEL, onReady);
+			overlay.once("closed", onClosed);
+		}),
+	);
+}
+
+export async function waitForWaylandCountdownRenderer(overlay: BrowserWindow): Promise<boolean> {
+	const ready = waylandRendererReady.get(overlay);
+	if (!ready) return false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			ready,
+			new Promise<false>((resolve) => {
+				timer = setTimeout(() => resolve(false), 3000);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 /**
  * How long to wait for that report before hiding anyway. A cleared frame normally takes a few

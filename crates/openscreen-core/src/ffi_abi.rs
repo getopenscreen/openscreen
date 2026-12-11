@@ -12,8 +12,13 @@ use std::path::PathBuf;
 use std::ptr;
 use std::slice;
 
+use crate::ai::PROVIDER_DEFINITIONS;
 use crate::document::{parse_document_file, AxcutDocument};
 use crate::scene::{build_scene_description, SceneOutput};
+use crate::secrets::{
+    migrate_electron_safestorage, InMemorySecretStore, NativeSafeStorageDecryptor,
+    SafeStorageHandoffPayload,
+};
 use crate::store::ProjectStore;
 use crate::stt::model_manifest_json;
 use crate::timeline::{resolve_native_position, resolve_playback_segments};
@@ -487,5 +492,80 @@ pub unsafe extern "C" fn os_stt_model_manifest_json(out_json: *mut OsOwnedStr) -
             OsStatus::ok()
         }
         Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Return the static multi-provider LLM registry metadata JSON.
+///
+/// # Safety
+/// `out_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_ai_providers_json(out_json: *mut OsOwnedStr) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    match serde_json::to_string_pretty(PROVIDER_DEFINITIONS) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Inspect and optionally dry-run migrate legacy Electron `safeStorage` files (`user_data_dir`)
+/// or an optional handoff JSON payload, returning a [`MigrationReport`] JSON.
+///
+/// # Safety
+/// - `user_data_ptr` must be valid for `user_data_len` UTF-8 bytes.
+/// - `handoff_ptr` may be null if `handoff_len == 0`.
+/// - `out_report_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_migrate_safestorage_json(
+    user_data_ptr: *const c_char,
+    user_data_len: usize,
+    handoff_ptr: *const c_char,
+    handoff_len: usize,
+    dry_run: bool,
+    out_report_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_report_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_report_json");
+    }
+    let Some(dir) = (unsafe { slice_to_utf8(user_data_ptr, user_data_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 user_data_dir");
+    };
+    let handoff: Option<SafeStorageHandoffPayload> = if !handoff_ptr.is_null() && handoff_len > 0 {
+        let Some(h_str) = (unsafe { slice_to_utf8(handoff_ptr, handoff_len) }) else {
+            return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 handoff JSON");
+        };
+        match serde_json::from_str(h_str) {
+            Ok(parsed) => Some(parsed),
+            Err(err) => {
+                return OsStatus::err(
+                    OsStatusCode::ValidationError,
+                    format!("invalid handoff JSON: {err}"),
+                )
+            }
+        }
+    } else {
+        None
+    };
+
+    let vault = InMemorySecretStore::new();
+    match migrate_electron_safestorage(
+        &PathBuf::from(dir),
+        handoff.as_ref(),
+        &NativeSafeStorageDecryptor,
+        &vault,
+        dry_run,
+    )
+    .and_then(|rep| Ok(serde_json::to_string_pretty(&rep)?))
+    {
+        Ok(json) => {
+            unsafe { *out_report_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
     }
 }

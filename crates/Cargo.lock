@@ -987,6 +987,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "openscreen-core",
+ "openscreen-eval",
  "openscreen-mcp",
  "serde",
  "serde_json",
@@ -1023,6 +1024,17 @@ name = "openscreen-core"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "openscreen-eval"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "openscreen-core",
+ "openscreen-mcp",
  "serde",
  "serde_json",
 ]

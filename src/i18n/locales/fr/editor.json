@@ -545,6 +545,11 @@
 		"heygenAspectRatioLabel": "Format",
 		"heygenRefreshAvatars": "Actualiser les avatars",
 		"heygenAvatarPlaceholder": "ID d’avatar",
-		"saveFailed": "Impossible d’enregistrer les paramètres audio"
+		"saveFailed": "Impossible d’enregistrer les paramètres audio",
+		"downloadModel": "Télécharger le modèle",
+		"downloadingModel": "Téléchargement…",
+		"removeModel": "Supprimer le modèle",
+		"modelDownloaded": "Modèle TTS local téléchargé",
+		"modelRemoved": "Modèle TTS local supprimé"
 	}
 }

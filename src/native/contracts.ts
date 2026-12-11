@@ -206,6 +206,8 @@ export interface CompositorSharedFrameReceipt extends CompositorSharedFrameMeta 
 /** Un clip de la timeline pour l'export multiclip natif (fichiers screen+webcam + trim). */
 export interface CompositorClipInput {
 	screenPath: string;
+	/** Recording that owns the cursor sidecar when screenPath is a derivative. */
+	cursorSourcePath?: string;
 	webcamPath: string;
 	sourceStartSec: number;
 	sourceEndSec: number;
@@ -465,6 +467,27 @@ export interface AiEditionAudioVoicesResult {
 
 export interface AiEditionHeygenAvatarsResult {
 	avatars: AiEditionHeygenAvatarOption[];
+	error?: string;
+}
+
+export interface AiEditionLocalTtsCatalogEntry {
+	providerId: LocalTtsProviderId;
+	modelId: string;
+	label: string;
+	languages: string[];
+	sizeMb: number;
+	installed: boolean;
+	modelDir: string;
+	voices: AiEditionVoiceOption[];
+}
+
+export interface AiEditionLocalTtsModelsResult {
+	models: AiEditionLocalTtsCatalogEntry[];
+}
+
+export interface AiEditionLocalTtsModelMutationResult {
+	success: boolean;
+	snapshot?: AiEditionAudioSnapshot;
 	error?: string;
 }
 
@@ -844,7 +867,13 @@ export type NativeBridgeRequest =
 	| {
 			domain: "aiEdition";
 			action: "document.addAsset";
-			payload: { projectId: string; path: string; label?: string; kind?: "video" | "audio" };
+			payload: {
+				projectId: string;
+				path: string;
+				label?: string;
+				kind?: "video" | "audio";
+				hasSystemAudio?: boolean;
+			};
 			requestId?: string;
 	  }
 	| {
@@ -929,6 +958,24 @@ export type NativeBridgeRequest =
 			domain: "aiEdition";
 			action: "audio.listHeygenAvatars";
 			payload?: EmptyPayload;
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.listLocalTtsModels";
+			payload?: EmptyPayload;
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.downloadLocalTtsModel";
+			payload: { providerId: LocalTtsProviderId; modelId?: string };
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.removeLocalTtsModel";
+			payload: { providerId: LocalTtsProviderId; modelId?: string };
 			requestId?: string;
 	  }
 	| {

@@ -4,7 +4,7 @@
 // `elevenlabs`, `heygen`) through `nativeBridgeClient.aiEdition`. Raw API keys
 // are never returned by snapshots.
 
-import { AlertCircle, Check, Loader2, RefreshCw, Unplug } from "lucide-react";
+import { AlertCircle, Check, Download, Loader2, RefreshCw, Trash2, Unplug } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { useScopedT } from "@/contexts/I18nContext";
@@ -65,6 +65,7 @@ export function VoiceProviderSettings({
 	const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({});
 	const [testingProvider, setTestingProvider] = useState<AudioProviderId | null>(null);
 	const [testResult, setTestResult] = useState<AiEditionAudioConnectionTestResult | null>(null);
+	const [localModelBusy, setLocalModelBusy] = useState(false);
 
 	const [voices, setVoices] = useState<AiEditionVoiceOption[]>([]);
 	const [voicesLoading, setVoicesLoading] = useState(false);
@@ -249,6 +250,51 @@ export function VoiceProviderSettings({
 		}
 	};
 
+	const handleDownloadLocalModel = async () => {
+		if (!isLocalTtsProviderId(activeConfig.ttsProvider)) return;
+		const downloader = nativeBridgeClient.aiEdition.audioDownloadLocalTtsModel;
+		if (!downloader) return;
+		setLocalModelBusy(true);
+		try {
+			const res = await downloader(activeConfig.ttsProvider, activeConfig.ttsModel);
+			if (!res.success || !res.snapshot) {
+				toast.error(te("voiceSettings.saveFailed"), { description: res.error });
+				return;
+			}
+			setSnapshot(res.snapshot);
+			toast.success(te("voiceSettings.modelDownloaded"));
+			void refreshVoices(activeConfig.ttsProvider, activeConfig.ttsModel);
+		} catch (err) {
+			toast.error(te("voiceSettings.saveFailed"), {
+				description: err instanceof Error ? err.message : String(err),
+			});
+		} finally {
+			setLocalModelBusy(false);
+		}
+	};
+
+	const handleRemoveLocalModel = async () => {
+		if (!isLocalTtsProviderId(activeConfig.ttsProvider)) return;
+		const remover = nativeBridgeClient.aiEdition.audioRemoveLocalTtsModel;
+		if (!remover) return;
+		setLocalModelBusy(true);
+		try {
+			const res = await remover(activeConfig.ttsProvider, activeConfig.ttsModel);
+			if (!res.success || !res.snapshot) {
+				toast.error(te("voiceSettings.saveFailed"), { description: res.error });
+				return;
+			}
+			setSnapshot(res.snapshot);
+			toast.success(te("voiceSettings.modelRemoved"));
+		} catch (err) {
+			toast.error(te("voiceSettings.saveFailed"), {
+				description: err instanceof Error ? err.message : String(err),
+			});
+		} finally {
+			setLocalModelBusy(false);
+		}
+	};
+
 	const currentTtsDef = getAudioProviderDefinition(activeConfig.ttsProvider);
 	const ttsModels = currentTtsDef?.models ?? [];
 	const currentLocalStatus = isLocalTtsProviderId(activeConfig.ttsProvider)
@@ -383,15 +429,54 @@ export function VoiceProviderSettings({
 						))}
 					</select>
 					{currentLocalStatus ? (
-						<p className={styles.hint} data-testid="local-tts-model-status">
-							{currentLocalStatus.installed
-								? te("voiceSettings.localModelStatusInstalled", {
-										size: currentLocalStatus.sizeMb,
-									})
-								: te("voiceSettings.localModelStatusDownload", {
-										size: currentLocalStatus.sizeMb,
-									})}
-						</p>
+						<div
+							style={{
+								display: "flex",
+								alignItems: "center",
+								justifyContent: "space-between",
+								gap: 8,
+								marginTop: 4,
+							}}
+						>
+							<p className={styles.hint} style={{ margin: 0 }} data-testid="local-tts-model-status">
+								{currentLocalStatus.installed
+									? te("voiceSettings.localModelStatusInstalled", {
+											size: currentLocalStatus.sizeMb,
+										})
+									: te("voiceSettings.localModelStatusDownload", {
+											size: currentLocalStatus.sizeMb,
+										})}
+							</p>
+							{currentLocalStatus.installed ? (
+								<button
+									type="button"
+									data-testid="remove-local-tts-model-btn"
+									className={`${styles.btn} ${styles.btnSecondary}`}
+									disabled={busy || localModelBusy}
+									onClick={() => void handleRemoveLocalModel()}
+								>
+									<Trash2 size={12} />
+									{te("voiceSettings.removeModel")}
+								</button>
+							) : (
+								<button
+									type="button"
+									data-testid="download-local-tts-model-btn"
+									className={`${styles.btn} ${styles.btnSecondary}`}
+									disabled={busy || localModelBusy}
+									onClick={() => void handleDownloadLocalModel()}
+								>
+									{localModelBusy ? (
+										<Loader2 size={12} className="animate-spin" />
+									) : (
+										<Download size={12} />
+									)}
+									{localModelBusy
+										? te("voiceSettings.downloadingModel")
+										: te("voiceSettings.downloadModel")}
+								</button>
+							)}
+						</div>
 					) : null}
 				</div>
 

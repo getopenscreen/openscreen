@@ -22,6 +22,7 @@ import type { AxcutDocument } from "@/lib/ai-edition/schema";
 import { getEditorSettings } from "@/lib/ai-edition/store/editorSettings";
 import { assetCameraSource } from "@/lib/ai-edition/timeline/camera";
 import { resolveClipSourceEndSec } from "@/lib/ai-edition/timeline/clipDuration";
+import { voicePlaybackPath } from "@/lib/ai-edition/voiceTreatment";
 import {
 	type ExportFormat,
 	type ExportProgress,
@@ -133,7 +134,7 @@ function buildNativeClipList(document: AxcutDocument): CompositorClipInput[] {
 		// native side degrades cleanly on a stream-less file.
 		return [
 			{
-				screenPath: asset.originalPath,
+				screenPath: voicePlaybackPath(asset),
 				webcamPath: camera.path,
 				sourceStartSec: clip.sourceStartSec,
 				sourceEndSec,

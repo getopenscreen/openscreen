@@ -640,6 +640,7 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 									request.payload.path,
 									request.payload.label,
 									request.payload.kind,
+									request.payload.hasSystemAudio === true,
 								),
 							);
 						case "document.removeAsset":
@@ -717,6 +718,27 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 							return createSuccessResponse(
 								requestId,
 								await aiEditionService.audioListHeygenAvatars(),
+							);
+						case "audio.listLocalTtsModels":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioListLocalTtsModels(),
+							);
+						case "audio.downloadLocalTtsModel":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioDownloadLocalTtsModel(
+									request.payload.providerId,
+									request.payload.modelId,
+								),
+							);
+						case "audio.removeLocalTtsModel":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioRemoveLocalTtsModel(
+									request.payload.providerId,
+									request.payload.modelId,
+								),
 							);
 						case "mcp.getStatus":
 							return createSuccessResponse(requestId, await aiEditionService.mcpGetStatus());

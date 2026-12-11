@@ -635,7 +635,13 @@ function createShimBridgeClient() {
 			listRecordings: () => Promise.resolve({ success: true, recordings: [], unreadable: 0 }),
 			deleteRecordings: (_ids: string[], _disposal: "trash" | "permanent") =>
 				Promise.resolve({ success: true }),
-			addAsset: (projectId: string, path: string, label?: string, kind?: "video" | "audio") => {
+			addAsset: (
+				projectId: string,
+				path: string,
+				label?: string,
+				kind?: "video" | "audio",
+				hasSystemAudio?: boolean,
+			) => {
 				const doc = documentsByProject[projectId];
 				if (!doc) return Promise.resolve({ assetId: "", document: null });
 				const assetId = `asset_${Math.random().toString(36).slice(2, 10)}`;
@@ -645,6 +651,7 @@ function createShimBridgeClient() {
 					kind: assetKind,
 					label: label || path.split(/[\\/]/).pop() || "Recording",
 					originalPath: path,
+					...(hasSystemAudio ? { hasSystemAudio } : {}),
 				};
 				// Mirror the main-process rule: an audio import never claims the empty
 				// primary slot (see document-service.addAsset).
@@ -785,6 +792,31 @@ function createShimBridgeClient() {
 						? [{ avatarId: "demo_avatar", name: "Demo Avatar" }]
 						: [],
 					...(credentialsByProvider.has("heygen") ? {} : { error: "Not connected" }),
+				}),
+			audioListLocalTtsModels: () =>
+				Promise.resolve({
+					models: [...KOKORO_LOCAL_MODELS, ...PIPER_LOCAL_MODELS].map((spec) => ({
+						providerId: KOKORO_LOCAL_MODELS.includes(spec)
+							? ("kokoro" as const)
+							: ("piper" as const),
+						modelId: spec.id,
+						label: spec.label,
+						languages: [...spec.languages],
+						sizeMb: spec.sizeMb,
+						installed: false,
+						modelDir: "",
+						voices: spec.voices.map((v) => ({ ...v, source: "local" as const })),
+					})),
+				}),
+			audioDownloadLocalTtsModel: () =>
+				Promise.resolve({
+					success: false,
+					error: "Local model download requires the desktop app.",
+				}),
+			audioRemoveLocalTtsModel: () =>
+				Promise.resolve({
+					success: true,
+					snapshot: buildAudioSnapshot(),
 				}),
 			chatRun: (projectId: string, sessionId: string, message?: string) => {
 				const sessions = getSessions(projectId);

@@ -2,6 +2,11 @@
   lib,
   stdenv,
   buildNpmPackage,
+  autoPatchelfHook,
+  fetchurl,
+  runCommand,
+  unzip,
+  zlib,
   nodejs_22,
   electron,
   ffmpeg-headless,
@@ -39,6 +44,22 @@ let
       ]
     )
   );
+  voiceArch = if stdenv.hostPlatform.isAarch64 then "arm64" else "x64";
+  voiceTarget = "linux-${voiceArch}";
+  voiceCatalog = lib.importJSON ../scripts/voice-treatment-runtimes.json;
+  voiceRelease = voiceCatalog.targets.${voiceTarget};
+  voiceFiles = (lib.attrValues voiceRelease) ++ voiceCatalog.notices ++ [ voiceCatalog.onnxruntimeNotices ];
+  # Stage precisely the same pinned artifacts as the desktop release jobs. The
+  # Nix build sandbox cannot download them itself.
+  voiceArchives = runCommand "openscreen-voice-archives" { } (''
+    mkdir -p "$out"
+  '' + lib.concatMapStringsSep "\n" (asset:
+    let
+      file = fetchurl { inherit (asset) url sha256; };
+      name = asset.name or (builtins.baseNameOf asset.url);
+    in "ln -s ${file} \"$out/${name}\""
+  ) voiceFiles);
+
 in
 buildNpmPackage {
   nodejs = nodejs_22;
@@ -73,6 +94,10 @@ buildNpmPackage {
   npmDepsHash = "sha256-jf4niXIhU+Y2A5KMzSt5wQo4qwW98+0GKF3e4H8hEZo=";
 
   env.ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
+  env.OPENSCREEN_VOICE_TREATMENT_ARCHIVES = toString voiceArchives;
+  # Leave unrelated optional npm binaries alone and patch just the voice payload.
+  dontAutoPatchelf = true;
+  buildInputs = [ stdenv.cc.cc.lib zlib ];
 
   # electron-builder is not needed — we wrap system electron directly
   npmFlags = [ "--ignore-scripts" ];
@@ -83,6 +108,7 @@ buildNpmPackage {
   buildPhase = ''
     runHook preBuild
     npx vite build
+    node scripts/fetch-voice-treatment.mjs ${voiceTarget}
     runHook postBuild
   '';
 
@@ -103,6 +129,12 @@ buildNpmPackage {
     # Strip devDependencies (electron, vitest, biome, playwright, etc.)
     npm prune --omit=dev --no-save
     cp -r node_modules "$out/lib/openscreen/"
+
+    voiceDir="$out/lib/openscreen/electron/native/bin/${voiceTarget}/voice-treatment"
+    mkdir -p "$voiceDir"
+    cp -r "electron/native/bin/${voiceTarget}/voice-treatment/." "$voiceDir/"
+    addAutoPatchelfSearchPath "$voiceDir"
+    autoPatchelf "$voiceDir"
 
     # Asset resolution: run as `electron <dir>`, the app resolves the renderer's
     # assets (wallpapers, cursors, fonts) at <appPath>/public/ (ASSET_BASE_DIR in
@@ -156,6 +188,8 @@ buildNpmPackage {
   '';
 
   nativeBuildInputs = [
+    autoPatchelfHook
+    unzip
     makeWrapper
     copyDesktopItems
   ];

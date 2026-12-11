@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
 	type CropRegion,
 	DEFAULT_CROP_REGION,
@@ -20,6 +20,7 @@ import {
 	projectRawTimelineSecToPlayback,
 	resolvePlaybackSegments,
 } from "@/lib/ai-edition/document/timeline";
+import { PREVIEW_AUDIO_HEADROOM, previewCeilingCurve } from "@/lib/ai-edition/previewAudioLevel";
 import type {
 	AxcutAudioTrack,
 	AxcutClip,
@@ -27,6 +28,7 @@ import type {
 	AxcutZoomRegion,
 } from "@/lib/ai-edition/schema";
 import { audioGainScalar } from "@/lib/ai-edition/store/editorSettings";
+import { usePlaybackVolume } from "@/lib/ai-edition/store/playbackVolume";
 import { useEditorSettings } from "@/lib/ai-edition/store/useEditorSettings";
 import { removedHeadSec, removedRawSpans } from "@/lib/ai-edition/timeline/programme-time";
 import { findActiveSpeedRegion, type SpeedRegion } from "@/lib/ai-edition/timeline/speed";
@@ -365,49 +367,18 @@ export interface PreviewAudioGraph {
 }
 
 /** The export limiter's ceiling, `LIMITER_CEILING` in audio.rs: −1.5 dBFS. */
-export const PREVIEW_AUDIO_CEILING = 0.841_395_1;
-/** Loudest mix the ceiling stage reads, as a multiple of full scale: +24 dB, a full-scale file
- *  under the largest loudness boost and the largest output trim. Louder lands on the curve's
- *  flat end, which the curve has reached long before. */
-export const PREVIEW_AUDIO_HEADROOM = 16;
-
-/**
- * The curve of the WaveShaperNode in front of the preview's speakers. Without it, the loudness
- * boost (up to +12 dB) and the output trim push a loud take's peaks past full scale, and the
- * audio device clips them: the preview saturates where the export, whose limiter holds them
- * at −1.5 dBFS, does not (measured on a real take: a −7.1 dBFS peak raised 8.9 dB, 92 samples
- * over).
- *
- * It is the identity up to the export's ceiling, then a tanh knee that leaves the identity
- * with the same slope and rises towards full scale without reaching it. A curve, not a
- * limiter, because a curve has no state (see `applyPreviewAudioSettings`): everything under
- * the ceiling plays exactly as the export writes it, and only the peaks the export limits
- * are shaped, here by their own level rather than by a gain riding over 5 ms. A WaveShaper
- * reads its input on [−1, 1], so `headroom` divides the mix by `PREVIEW_AUDIO_HEADROOM` on
- * the way in and the curve's values are real levels. The point count is odd so that silence
- * is a point of its own.
- */
-export function previewCeilingCurve(points = 8193): Float32Array<ArrayBuffer> {
-	const knee = PREVIEW_AUDIO_CEILING;
-	const curve = new Float32Array(points);
-	for (let index = 0; index < points; index += 1) {
-		const level = ((index / (points - 1)) * 2 - 1) * PREVIEW_AUDIO_HEADROOM;
-		const magnitude = Math.abs(level);
-		curve[index] =
-			Math.sign(level) *
-			(magnitude <= knee
-				? magnitude
-				: knee + (1 - knee) * Math.tanh((magnitude - knee) / (1 - knee)));
-	}
-	return curve;
-}
+export {
+	PREVIEW_AUDIO_CEILING,
+	PREVIEW_AUDIO_HEADROOM,
+	previewCeilingCurve,
+} from "@/lib/ai-edition/previewAudioLevel";
 
 /**
  * The preview's gains are static, and that is deliberate: each is the same
- * `10 ** (dB / 20)` scalar the export applies natively, so what the editor plays is what
- * the export writes.
+ * `10 ** (dB / 20)` scalar the export applies natively, so the editor uses the same levels as the export at unity monitoring gain.
  *
  * - `gainDb` is the output trim, `finish_audio`'s gain.
+ * - `playbackVolumeDb` adjusts the listener's local monitoring gain.
  * - `voiceGainDb` is the loudness normalisation of the recording being played. The
  *   compositor measures it over the whole file and applies it to every clip cut from that
  *   file at export (`loudness_gain_db`); the preview asks for the same number.
@@ -423,8 +394,9 @@ export function applyPreviewAudioSettings(
 	elements: Array<HTMLAudioElement | null>,
 	gainDb: number,
 	voiceGainDb = 0,
+	playbackVolumeDb = 0,
 ): void {
-	const outputGain = audioGainScalar(gainDb);
+	const outputGain = audioGainScalar(gainDb + playbackVolumeDb);
 	const voiceGain = audioGainScalar(voiceGainDb);
 	if (!graph) {
 		for (const element of elements) {
@@ -571,6 +543,9 @@ export function VirtualPreview({
 	const [supplementalAudioSrc, setSupplementalAudioSrc] = useState<string | null>(null);
 	const [audioProbeComplete, setAudioProbeComplete] = useState(false);
 	const [audioStartAttempt, requestAudioStart] = useState(0);
+	const playbackVolumeDb = usePlaybackVolume((s) => s.gainDb);
+	const playbackVolumeDbRef = useRef(playbackVolumeDb);
+	playbackVolumeDbRef.current = playbackVolumeDb;
 	const audioGainDbRef = useRef(settings.audioGainDb);
 	useEffect(() => {
 		audioGainDbRef.current = settings.audioGainDb;
@@ -590,6 +565,20 @@ export function VirtualPreview({
 	// The seek that arrived while another was still running (see applySourceTime).
 	const pendingScrubTargetRef = useRef<number | null>(null);
 	const pendingSeekRef = useRef<{ sourceTimeSec: number; play: boolean } | null>(null);
+	// Whether the element is playing, as its own `play`/`pause` events last said: what the
+	// shell's transport shows. A `src` swap pauses the element WITHOUT a `pause` event (the
+	// media load algorithm), so this still holds the intent from before it after `paused`
+	// has lost it (see the source swap effect below).
+	const playingRef = useRef(false);
+	// The source the <video> was last committed with, to tell a re-pointed asset from a new one.
+	const mountedSourceRef = useRef<VideoSource | null>(null);
+	// Where playback ends on an element a load has already paused in silence, `pause()` is a
+	// no-op and fires nothing, so `playingRef` and the shell's transport would keep showing
+	// playback over a stopped picture. Send them the event the load swallowed.
+	const announceSilentPause = useCallback(() => {
+		const video = videoRef.current;
+		if (video?.paused && playingRef.current) video.dispatchEvent(new Event("pause"));
+	}, []);
 	// Play intent of the scheduled reload (see reloadActiveSource). Read when its
 	// timer fires, so a pause or stop during the backoff can clear it.
 	const retryPlayRef = useRef(false);
@@ -598,11 +587,12 @@ export function VirtualPreview({
 		cancelPendingPlaybackRef.current = () => {
 			if (pendingSeekRef.current) pendingSeekRef.current.play = false;
 			retryPlayRef.current = false;
+			announceSilentPause();
 		};
 		return () => {
 			cancelPendingPlaybackRef.current = null;
 		};
-	}, [cancelPendingPlaybackRef]);
+	}, [announceSilentPause, cancelPendingPlaybackRef]);
 	// When each AUTOMATIC reload happened. The budget is "reloads inside
 	// RELOAD_WINDOW_MS", so it expires by itself: a dead file burns it in
 	// seconds, while the occasional transient across a long editing session
@@ -794,7 +784,13 @@ export function VirtualPreview({
 		if (!graph) {
 			// WebAudio can be unavailable in unit tests or under a denied audio policy. No source
 			// node was created, so `volume` still reaches the output — capped at 0 dB.
-			applyPreviewAudioSettings(null, elements, audioGainDbRef.current, voiceGainDbRef.current);
+			applyPreviewAudioSettings(
+				null,
+				elements,
+				audioGainDbRef.current,
+				voiceGainDbRef.current,
+				playbackVolumeDbRef.current,
+			);
 			return;
 		}
 
@@ -847,7 +843,13 @@ export function VirtualPreview({
 			}
 		}
 		audioGraphRef.current = graph;
-		applyPreviewAudioSettings(graph, elements, audioGainDbRef.current, voiceGainDbRef.current);
+		applyPreviewAudioSettings(
+			graph,
+			elements,
+			audioGainDbRef.current,
+			voiceGainDbRef.current,
+			playbackVolumeDbRef.current,
+		);
 		return () => {
 			audioGraphRef.current = null;
 			for (const source of connectedSources) source.disconnect();
@@ -902,18 +904,31 @@ export function VirtualPreview({
 			[primaryAudioRef.current, supplementalAudioRef.current],
 			settings.audioGainDb,
 			voiceGainDb,
+			playbackVolumeDb,
 		);
-	}, [settings.audioGainDb, voiceGainDb]);
+	}, [settings.audioGainDb, voiceGainDb, playbackVolumeDb]);
 
 	// A new element plays straight to the output until the graph takes it over, which waits
 	// on the audio probe: give it the current levels first, so a muted recording stays silent.
 	const setPrimaryAudioElement = useCallback((element: HTMLAudioElement | null) => {
-		applyPreviewAudioSettings(null, [element], audioGainDbRef.current, voiceGainDbRef.current);
+		applyPreviewAudioSettings(
+			null,
+			[element],
+			audioGainDbRef.current,
+			voiceGainDbRef.current,
+			playbackVolumeDbRef.current,
+		);
 		primaryAudioRef.current = element;
 		setPrimaryAudioEl(element);
 	}, []);
 	const setSupplementalAudioElement = useCallback((element: HTMLAudioElement | null) => {
-		applyPreviewAudioSettings(null, [element], audioGainDbRef.current, voiceGainDbRef.current);
+		applyPreviewAudioSettings(
+			null,
+			[element],
+			audioGainDbRef.current,
+			voiceGainDbRef.current,
+			playbackVolumeDbRef.current,
+		);
 		supplementalAudioRef.current = element;
 		setSupplementalAudioEl(element);
 	}, []);
@@ -1089,7 +1104,7 @@ export function VirtualPreview({
 			// rides a per-track gain node (which CAN boost past 0 dB, and the output node
 			// applies the global gain on top, matching the export); the `.volume` path is
 			// the fallback for when the graph is unavailable — there a boost caps at 0 dB.
-			const globalGain = audioGainScalar(audioGainDbRef.current);
+			const globalGain = audioGainScalar(audioGainDbRef.current + playbackVolumeDbRef.current);
 			// Speed-aware: under a 2x region the raw playhead races, and a projection
 			// blind to speed raced the audio's target position with it — the track
 			// was never given a faster `playbackRate`, but seeking it twice as fast
@@ -1655,6 +1670,33 @@ export function VirtualPreview({
 	);
 
 	/**
+	 * Queue, for `onLoadedMetadata`, where the playhead sits on the MOUNTED source
+	 * and whether to play from there: the resume for a load that keeps the element.
+	 * Everything is read through refs, so it always sees current state.
+	 */
+	const queueResumeOnMountedSource = useCallback((play: boolean) => {
+		const position = locateVirtualPosition(clipsRef.current, virtualTimeSecRef.current);
+		// `locateVirtualPosition` answers for whatever clip the playhead
+		// is on, which after a boundary advance can belong to a DIFFERENT
+		// asset — its source time would be a meaningless offset into the
+		// file we are about to reload. The mounted source is read from the
+		// same two mirrors the rAF tick uses, rather than kept in a third.
+		const clipIsOnThisSource =
+			position?.clip.assetId === videoSourcesRef.current[sourceIndexRef.current]?.id;
+		if (position && clipIsOnThisSource) {
+			// The rAF resumes against this; leaving it stale would resolve
+			// the next tick against the clip we were on before the load.
+			activeClipIdRef.current = position.clip.id;
+		}
+		const resumeSec =
+			position && clipIsOnThisSource ? position.sourceTimeSec : lastGoodSourceTimeRef.current;
+		pendingSeekRef.current = {
+			sourceTimeSec: Number.isFinite(resumeSec) ? resumeSec : 0,
+			play,
+		};
+	}, []);
+
+	/**
 	 * Re-run the media load algorithm on the mounted element after a delay, and
 	 * queue the position to come back to. Everything is read through refs, so the
 	 * callback is stable and the scheduled work always sees current state.
@@ -1676,27 +1718,7 @@ export function VirtualPreview({
 				// during the backoff, and the position they left the playhead on is
 				// the one that has to come back. An asset switch queued in the
 				// meantime is newer intent still, so it wins outright.
-				if (!pendingSeekRef.current) {
-					const position = locateVirtualPosition(clipsRef.current, virtualTimeSecRef.current);
-					// `locateVirtualPosition` answers for whatever clip the playhead
-					// is on, which after a boundary advance can belong to a DIFFERENT
-					// asset — its source time would be a meaningless offset into the
-					// file we are about to reload. The mounted source is read from the
-					// same two mirrors the rAF tick uses, rather than kept in a third.
-					const clipIsOnThisSource =
-						position?.clip.assetId === videoSourcesRef.current[sourceIndexRef.current]?.id;
-					if (position && clipIsOnThisSource) {
-						// The rAF resumes against this; leaving it stale would resolve
-						// the next tick against the clip we were on before the failure.
-						activeClipIdRef.current = position.clip.id;
-					}
-					const resumeSec =
-						position && clipIsOnThisSource ? position.sourceTimeSec : lastGoodSourceTimeRef.current;
-					pendingSeekRef.current = {
-						sourceTimeSec: Number.isFinite(resumeSec) ? resumeSec : 0,
-						play: retryPlayRef.current,
-					};
-				}
+				if (!pendingSeekRef.current) queueResumeOnMountedSource(retryPlayRef.current);
 				// The restore itself rides the cross-asset path `onLoadedMetadata`
 				// already implements — one resume path in this component, not two.
 				//
@@ -1707,7 +1729,7 @@ export function VirtualPreview({
 				video.load();
 			}, delayMs);
 		},
-		[updateLoadState],
+		[queueResumeOnMountedSource, updateLoadState],
 	);
 
 	/** The element is loaded again, so the reload is over and any failure the
@@ -1747,6 +1769,27 @@ export function VirtualPreview({
 			}
 		};
 	}, [activeSourceKey, activeSource?.src]);
+
+	// The same asset re-pointed at another file: its voice treatment going in, or the original
+	// coming back. The element is keyed on the asset, so React keeps it and swaps its `src`,
+	// which reloads it: back to 0, and paused without a `pause` event, so the transport still
+	// shows playback. Queue the playhead's place and that playing intent for `onLoadedMetadata`,
+	// the resume a reload rides, which `cancelPendingPlaybackRef` cancels like any other.
+	// A layout effect, so it is queued before the new file can answer.
+	useLayoutEffect(() => {
+		const previous = mountedSourceRef.current;
+		mountedSourceRef.current = activeSource;
+		if (!activeSource) return;
+		if (previous?.id !== activeSource.id) {
+			// A new element, which has not played: the shell reads `paused` off it afresh too.
+			playingRef.current = false;
+			return;
+		}
+		if (previous.src === activeSource.src) return;
+		updateLoadState("loading");
+		// A reload already queued for this element holds newer intent than the swap.
+		if (!pendingSeekRef.current) queueResumeOnMountedSource(playingRef.current);
+	}, [activeSource, queueResumeOnMountedSource, updateLoadState]);
 
 	// The caller's Retry button. Same path as an automatic reload so the two
 	// cannot drift, but with a fresh budget and no delay: the user clicked
@@ -1843,6 +1886,11 @@ export function VirtualPreview({
 								if (pendingSeekRef.current) {
 									const { sourceTimeSec, play } = pendingSeekRef.current;
 									pendingSeekRef.current = null;
+									// The load ended any seek the element had running, without a
+									// `seeked`, so a scrub queued behind that seek is older than this
+									// resume (later seeks re-aim the resume instead). Drop it, or the
+									// `seeked` this write brings would carry the playhead back to it.
+									pendingScrubTargetRef.current = null;
 									e.currentTarget.currentTime = sourceTimeSec;
 									if (play) {
 										// See the other video.play() catch above: a rejection means
@@ -1933,10 +1981,17 @@ export function VirtualPreview({
 								// An 'error' doesn't itself fire 'pause', so make sure the shell's
 								// transport state (single source of truth, see NewEditorShell's
 								// own play/pause/ended listener) actually learns playback stopped.
+								// On an element a load already paused in silence that is a no-op, so
+								// it gets the event the load swallowed.
+								announceSilentPause();
 								el.pause();
 								onVideoError?.(activeSource.id, detail);
 							}}
+							onPause={() => {
+								playingRef.current = false;
+							}}
 							onPlay={() => {
+								playingRef.current = true;
 								if (!audioContextRef.current) requestAudioStart((attempt) => attempt + 1);
 								// The edited timeline can end before the underlying file. A
 								// plain play() would hit that same boundary and pause again.

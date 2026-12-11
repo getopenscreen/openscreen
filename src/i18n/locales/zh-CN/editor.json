@@ -545,6 +545,11 @@
 		"heygenAspectRatioLabel": "Aspect ratio",
 		"heygenRefreshAvatars": "Refresh avatars",
 		"heygenAvatarPlaceholder": "Avatar ID",
-		"saveFailed": "Could not save audio settings"
+		"saveFailed": "Could not save audio settings",
+		"downloadModel": "Download model",
+		"downloadingModel": "Downloading model…",
+		"removeModel": "Remove model",
+		"modelDownloaded": "Local TTS model downloaded",
+		"modelRemoved": "Local TTS model removed"
 	}
 }

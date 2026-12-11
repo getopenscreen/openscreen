@@ -1,6 +1,7 @@
 import type {
 	AudioProviderId,
 	CloudAudioProviderId,
+	LocalTtsProviderId,
 } from "../../electron/ai-edition/audio-provider-registry";
 import {
 	type AiEditionAssetResult,
@@ -23,6 +24,8 @@ import {
 	type AiEditionLlmDisconnectResult,
 	type AiEditionLlmProviderModelsResult,
 	type AiEditionLlmSnapshot,
+	type AiEditionLocalTtsModelMutationResult,
+	type AiEditionLocalTtsModelsResult,
 	type AiEditionMcpStatus,
 	type AiEditionProjectRecordingsResult,
 	type AiEditionProjectSummary,
@@ -247,11 +250,17 @@ export const nativeBridgeClient = {
 				action: "recordings.delete",
 				payload: { ids, disposal, openDocument },
 			}),
-		addAsset: (projectId: string, path: string, label?: string, kind?: "video" | "audio") =>
+		addAsset: (
+			projectId: string,
+			path: string,
+			label?: string,
+			kind?: "video" | "audio",
+			hasSystemAudio?: boolean,
+		) =>
 			requireNativeBridgeData<AiEditionAssetResult>({
 				domain: "aiEdition",
 				action: "document.addAsset",
-				payload: { projectId, path, label, kind },
+				payload: { projectId, path, label, kind, ...(hasSystemAudio ? { hasSystemAudio } : {}) },
 			}),
 		removeAsset: (projectId: string, assetId: string) =>
 			requireNativeBridgeData<AiEditionAssetResult>({
@@ -333,6 +342,23 @@ export const nativeBridgeClient = {
 			requireNativeBridgeData<AiEditionHeygenAvatarsResult>({
 				domain: "aiEdition",
 				action: "audio.listHeygenAvatars",
+			}),
+		audioListLocalTtsModels: () =>
+			requireNativeBridgeData<AiEditionLocalTtsModelsResult>({
+				domain: "aiEdition",
+				action: "audio.listLocalTtsModels",
+			}),
+		audioDownloadLocalTtsModel: (providerId: LocalTtsProviderId, modelId?: string) =>
+			requireNativeBridgeData<AiEditionLocalTtsModelMutationResult>({
+				domain: "aiEdition",
+				action: "audio.downloadLocalTtsModel",
+				payload: { providerId, modelId },
+			}),
+		audioRemoveLocalTtsModel: (providerId: LocalTtsProviderId, modelId?: string) =>
+			requireNativeBridgeData<AiEditionLocalTtsModelMutationResult>({
+				domain: "aiEdition",
+				action: "audio.removeLocalTtsModel",
+				payload: { providerId, modelId },
 			}),
 		mcpGetStatus: () =>
 			requireNativeBridgeData<AiEditionMcpStatus>({

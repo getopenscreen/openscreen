@@ -29,9 +29,13 @@ export type RecordingsDisposal = "keep" | "trash" | "permanent";
 
 function documentMediaPaths(doc: AxcutDocument): string[] {
 	return doc.assets.flatMap((asset) =>
-		[asset.originalPath, asset.proxyPath, asset.waveformPath, asset.cameraTrack?.sourcePath].filter(
-			(p): p is string => typeof p === "string" && p.length > 0,
-		),
+		[
+			asset.originalPath,
+			asset.proxyPath,
+			asset.waveformPath,
+			asset.cameraTrack?.sourcePath,
+			asset.voiceTreatment?.path,
+		].filter((p): p is string => typeof p === "string" && p.length > 0),
 	);
 }
 
@@ -73,7 +77,21 @@ async function managedDirs(recordingsDirs: readonly string[]): Promise<ManagedDi
 async function recordingKey(filePath: string, managed: ManagedDirs): Promise<string | null> {
 	const real = await managed.realDir(path.dirname(path.resolve(filePath)));
 	const managedDir = managed.dirs.find((candidate) => sameDir(candidate.real, real));
-	if (!managedDir) return null;
+	if (!managedDir) {
+		const voiceFolder = path.dirname(real);
+		const name = path.basename(filePath);
+		const voiceRoot = managed.dirs.find((candidate) =>
+			sameDir(path.join(candidate.real, "voice-treatment"), voiceFolder),
+		);
+		if (
+			voiceRoot &&
+			/^take-[a-zA-Z0-9]+$/.test(path.basename(real)) &&
+			/^treated\.(wav|mp4|mov|webm|mkv)$/i.test(name)
+		) {
+			return path.join(real, "treated");
+		}
+		return null;
+	}
 	const stem = RECORDING_STEM.exec(path.basename(filePath))?.[0];
 	return stem ? path.join(managedDir.real, stem) : null;
 }
@@ -86,6 +104,33 @@ async function documentRecordingKeys(
 	for (const mediaPath of documentMediaPaths(doc)) {
 		const key = await recordingKey(mediaPath, managed);
 		if (key) keys.add(key);
+	}
+	return keys;
+}
+
+// Keep earlier applied takes for undo/redo and for copied projects. The owner
+// marker lets the explicit project deletion flow find them even after a new
+// effect replaces the one currently referenced by the document.
+async function findOwnedVoiceKeys(
+	projectId: string | undefined,
+	managed: ManagedDirs,
+): Promise<string[]> {
+	const keys: string[] = [];
+	for (const { real } of managed.dirs) {
+		const root = path.join(real, "voice-treatment");
+		if (!sameDir(root, await managed.realDir(root))) continue;
+		const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+		for (const entry of entries) {
+			if (!entry.isDirectory() || !/^take-[a-zA-Z0-9]+$/.test(entry.name)) continue;
+			const directory = path.join(root, entry.name);
+			const marker = await fs
+				.readFile(path.join(directory, "voice-project.json"), "utf8")
+				.then((value) => JSON.parse(value) as { projectId?: string })
+				.catch(() => null);
+			if (typeof marker?.projectId === "string" && (!projectId || marker.projectId === projectId)) {
+				keys.push(path.join(directory, "treated"));
+			}
+		}
 	}
 	return keys;
 }
@@ -111,7 +156,13 @@ async function collectRecordingSet(
 	let recordedAt = Number.POSITIVE_INFINITY;
 	for (const name of names) {
 		// `recording-12` must not pick up `recording-123`.
-		if (name !== stem && !name.startsWith(`${stem}.`) && !name.startsWith(`${stem}-`)) continue;
+		if (
+			!(stem === "treated" && name === "voice-project.json") &&
+			name !== stem &&
+			!name.startsWith(`${stem}.`) &&
+			!name.startsWith(`${stem}-`)
+		)
+			continue;
 		const filePath = path.join(dir, name);
 		try {
 			const stat = await fs.stat(filePath);
@@ -122,6 +173,12 @@ async function collectRecordingSet(
 		} catch {
 			// Gone between the listing and the stat: nothing left to delete.
 		}
+	}
+	if (
+		stem === "treated" &&
+		!files.some((file) => /^treated\.(wav|mp4|mov|webm|mkv)$/i.test(path.basename(file)))
+	) {
+		return null;
 	}
 	return files.length > 0 ? { dir, stem, files, sizeBytes, recordedAt } : null;
 }
@@ -141,6 +198,7 @@ export async function findProjectRecordings(
 
 	const managed = await managedDirs(recordingsDirs);
 	const keys = await documentRecordingKeys(target, managed);
+	for (const key of await findOwnedVoiceKeys(projectId, managed)) keys.add(key);
 	if (keys.size > 0 && projects.unreadable.length > 0) {
 		return { owned: [], keptFor: [], unreadable: projects.unreadable.length };
 	}
@@ -209,6 +267,7 @@ async function openKeys(
 ): Promise<Set<string>> {
 	if (!openDocument) return new Set();
 	const keys = await documentRecordingKeys(openDocument, managed);
+	for (const key of await findOwnedVoiceKeys(openDocument.project.id, managed)) keys.add(key);
 	const saved = documents.find((doc) => doc.project.id === openDocument.project.id);
 	if (saved) {
 		for (const key of await documentRecordingKeys(saved, managed)) keys.add(key);
@@ -263,6 +322,16 @@ export async function listRecordings(
 			takes.push({ ...set, id, usedBy: usedBy.get(key) ?? [], inOpenProject: locked.has(key) });
 		}
 	}
+	for (const key of await findOwnedVoiceKeys(undefined, managed)) {
+		const set = await readRecordingSet(key);
+		if (set)
+			takes.push({
+				...set,
+				id: key,
+				usedBy: usedBy.get(key) ?? [],
+				inOpenProject: locked.has(key),
+			});
+	}
 	takes.sort((a, b) => b.recordedAt - a.recordedAt);
 	return { takes, unreadable: projects.unreadable.length };
 }
@@ -279,10 +348,19 @@ export async function resolveRecordingIds(
 ): Promise<RecordingSet[]> {
 	const managed = await managedDirs(recordingsDirs);
 	const sets: RecordingSet[] = [];
+	const voiceKeys = ids.some((id) => path.basename(id) === "treated")
+		? await findOwnedVoiceKeys(undefined, managed)
+		: [];
 	for (const id of ids) {
 		const stem = path.basename(id);
-		if (RECORDING_STEM.exec(stem)?.[0] !== stem) throw new Error(`Not a recording: ${id}`);
-		const key = await recordingKey(id, managed);
+		let key: string | null;
+		if (stem === "treated") {
+			const real = path.join(await managed.realDir(path.dirname(id)), stem);
+			key = voiceKeys.find((candidate) => sameDir(candidate, real)) ?? null;
+		} else {
+			if (RECORDING_STEM.exec(stem)?.[0] !== stem) throw new Error(`Not a recording: ${id}`);
+			key = await recordingKey(id, managed);
+		}
 		if (key === null) throw new Error(`Not a recording: ${id}`);
 		if (locked.has(key)) throw new Error(`Used by the open project: ${id}`);
 		const set = await readRecordingSet(configuredPath(key, managed));

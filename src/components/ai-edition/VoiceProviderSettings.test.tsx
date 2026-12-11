@@ -46,6 +46,8 @@ const mockAudio = vi.hoisted(() => ({
 	audioTestConnection: vi.fn(),
 	audioListVoices: vi.fn(),
 	audioListHeygenAvatars: vi.fn(),
+	audioDownloadLocalTtsModel: vi.fn(),
+	audioRemoveLocalTtsModel: vi.fn(),
 }));
 
 vi.mock("@/native/client", () => ({
@@ -58,6 +60,8 @@ vi.mock("@/native/client", () => ({
 			audioTestConnection: mockAudio.audioTestConnection,
 			audioListVoices: mockAudio.audioListVoices,
 			audioListHeygenAvatars: mockAudio.audioListHeygenAvatars,
+			audioDownloadLocalTtsModel: mockAudio.audioDownloadLocalTtsModel,
+			audioRemoveLocalTtsModel: mockAudio.audioRemoveLocalTtsModel,
 		},
 	},
 }));
@@ -135,6 +139,28 @@ beforeEach(() => {
 		providerId: "google",
 		detail: "Gemini Voices API reachable",
 	});
+	mockAudio.audioDownloadLocalTtsModel.mockImplementation((providerId, modelId) => {
+		mockAudio.snapshot = {
+			...mockAudio.snapshot,
+			localModels: mockAudio.snapshot.localModels.map((model) =>
+				model.providerId === providerId && (!modelId || model.modelId === modelId)
+					? { ...model, installed: true, modelDir: `/models/tts/${providerId}/${model.modelId}` }
+					: model,
+			),
+		};
+		return Promise.resolve({ success: true, snapshot: mockAudio.snapshot });
+	});
+	mockAudio.audioRemoveLocalTtsModel.mockImplementation((providerId, modelId) => {
+		mockAudio.snapshot = {
+			...mockAudio.snapshot,
+			localModels: mockAudio.snapshot.localModels.map((model) =>
+				model.providerId === providerId && (!modelId || model.modelId === modelId)
+					? { ...model, installed: false }
+					: model,
+			),
+		};
+		return Promise.resolve({ success: true, snapshot: mockAudio.snapshot });
+	});
 });
 
 afterEach(() => {
@@ -195,6 +221,34 @@ describe("VoiceProviderSettings", () => {
 				ttsProvider: "piper",
 				ttsModel: "vits-piper-en_US-lessac-medium",
 			});
+		});
+	});
+
+	it("downloads and removes the active local sherpa-onnx TTS model", async () => {
+		render(
+			<I18nProvider>
+				<VoiceProviderSettings open />
+			</I18nProvider>,
+		);
+
+		const downloadBtn = await screen.findByTestId("download-local-tts-model-btn");
+		fireEvent.click(downloadBtn);
+
+		await waitFor(() => {
+			expect(mockAudio.audioDownloadLocalTtsModel).toHaveBeenCalledWith(
+				"kokoro",
+				"kokoro-multi-lang-v1_0",
+			);
+			expect(screen.getByTestId("remove-local-tts-model-btn")).toBeInTheDocument();
+		});
+
+		fireEvent.click(screen.getByTestId("remove-local-tts-model-btn"));
+		await waitFor(() => {
+			expect(mockAudio.audioRemoveLocalTtsModel).toHaveBeenCalledWith(
+				"kokoro",
+				"kokoro-multi-lang-v1_0",
+			);
+			expect(screen.getByTestId("download-local-tts-model-btn")).toBeInTheDocument();
 		});
 	});
 });

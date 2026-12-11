@@ -120,6 +120,13 @@ export interface DocumentWriteOptions {
 	 * commit reapplies a live drag (zoom level + focus), so they keep that ordering. */
 	protectLiveEdits?: boolean;
 	/**
+	 * Aborted by a caller that stopped waiting for this write (`saveWithDeadline` gave up) and
+	 * let later edits run. The bytes may still land after those edits: installing them then would
+	 * put the older document back over the newer one, so the store keeps what it holds. Disk may
+	 * differ from it from the abort on, so the project is marked dirty then, until its next save.
+	 */
+	signal?: AbortSignal;
+	/**
 	 * The document Ctrl+Z should return to, when it is NOT the one the store holds
 	 * at the moment of the write.
 	 *
@@ -166,7 +173,7 @@ export interface ProjectState {
 	addAsset: (
 		path: string,
 		label?: string,
-		options?: { skipDurationProbe?: boolean },
+		options?: { skipDurationProbe?: boolean; hasSystemAudio?: boolean },
 	) => Promise<AxcutAsset | null>;
 	/**
 	 * Import an external audio file (voiceover / BGM / SFX) as a `kind: "audio"`
@@ -363,7 +370,9 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 		// superseded the write while it was in flight.
 		const epoch = currentWriteEpoch();
 		const superseded = () => get().projectId !== projectId || currentWriteEpoch() !== epoch;
-		const result = await nativeBridgeClient.aiEdition.addAsset(projectId, path, label);
+		const result = options?.hasSystemAudio
+			? await nativeBridgeClient.aiEdition.addAsset(projectId, path, label, "video", true)
+			: await nativeBridgeClient.aiEdition.addAsset(projectId, path, label);
 		if (superseded()) return null;
 		let document = parseDocument(result.document);
 		const addedAsset =
@@ -617,6 +626,29 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
 	async saveDocument(document, opts) {
 		beginDocumentSave();
+		// Read BEFORE the await: they name the project, and the state of it, this write is
+		// building on, and the await is where either can change underneath it.
+		const projectId = get().projectId;
+		const epoch = currentWriteEpoch();
+		// An abandoned write installs nothing whenever it answers, so nothing that waits for the
+		// store to settle (`waitForDocumentSaves`) has to wait for it, even if it never answers.
+		let released = false;
+		const release = () => {
+			if (released) return;
+			released = true;
+			endDocumentSave();
+		};
+		// Its bytes may land later, or never: from here on, disk may differ from the store. Marked
+		// unsaved now, not when a late answer arrives, because that answer may never come, and a
+		// clean project would then close or switch without asking. Not when the user has left the
+		// project, or undone past this write: what is open then is not what it was writing.
+		const abandon = () => {
+			if (get().projectId === projectId && currentWriteEpoch() === epoch) set({ dirty: true });
+			release();
+		};
+		opts.signal?.addEventListener("abort", abandon, { once: true });
+		// A signal that aborted before the call fires no event at all.
+		if (opts.signal?.aborted) abandon();
 		try {
 			// Read BEFORE the await, while `get().document` is still the pre-edit one.
 			// This is where undo history actually comes from: the editor writes through
@@ -625,9 +657,6 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 			// of live/optimistic paths. Recording only in `setDocument` left `past` empty
 			// for everything the user does, so Ctrl+Z was a no-op (#433).
 			const base = historyBaseFor(opts, get().document);
-			// Read alongside it, and for the same reason: both describe the world this write
-			// is building on, and the await is where that world can change underneath it.
-			const epoch = currentWriteEpoch();
 			const liveRevision = liveEditRevision;
 			try {
 				const result = await nativeBridgeClient.aiEdition.save(document);
@@ -650,6 +679,13 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 					(opts.protectLiveEdits && liveEditRevision !== liveRevision)
 				)
 					return false;
+				// Later edits ran once this write was abandoned, so installing it now would put the
+				// older document back over them. `abandon` marked the project unsaved; marked again
+				// here because a later write may have cleared that before these bytes answered.
+				if (opts.signal?.aborted) {
+					set({ dirty: true });
+					return false;
+				}
 				const parsed = parseDocument(result.document);
 				set({
 					document: parsed,
@@ -670,9 +706,12 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				// Logged as well as toasted: a toast is gone in five seconds, and "my edit
 				// disappeared" gets reported much later than that.
 				console.error("[project] failed to save document:", error);
-				toast.error(toastText("editor", "project.failedToSave"), {
-					description: error instanceof Error ? error.message : String(error),
-				});
+				// Its caller already reported the write as unconfirmed, and a failed write left the
+				// document the user has now untouched.
+				if (!opts.signal?.aborted)
+					toast.error(toastText("editor", "project.failedToSave"), {
+						description: error instanceof Error ? error.message : String(error),
+					});
 				// `dirty` is deliberately left alone. It is the only input to the
 				// `beforeunload` guard and to `setHasUnsavedChanges`, so clearing it here
 				// would let the window close without a prompt on the one path where there is
@@ -680,7 +719,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				return false;
 			}
 		} finally {
-			endDocumentSave();
+			opts.signal?.removeEventListener("abort", abandon);
+			release();
 		}
 	},
 

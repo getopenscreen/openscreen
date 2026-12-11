@@ -22,6 +22,8 @@ import type {
 	AiEditionLlmConfig,
 	AiEditionLlmDisconnectResult,
 	AiEditionLlmSnapshot,
+	AiEditionLocalTtsModelMutationResult,
+	AiEditionLocalTtsModelsResult,
 	AiEditionMcpStatus,
 	AiEditionProjectRecordingsResult,
 	AiEditionProjectSummary,
@@ -37,6 +39,7 @@ import {
 	getAudioProviderDefinition,
 	isCloudAudioProviderId,
 	isLocalTtsProviderId,
+	type LocalTtsProviderId,
 } from "../../ai-edition/audio-provider-registry";
 import {
 	type CaptionTranslateSegment,
@@ -75,6 +78,11 @@ import {
 } from "../../ai-edition/tts-providers";
 import type { McpController } from "../../mcp/mcp-controller";
 import { forgetMediaLinks } from "../../media/mediaLinksRegistry";
+import {
+	ensureLocalTtsModel,
+	listLocalTtsModels,
+	removeLocalTtsModel,
+} from "../../media/ttsModelManager";
 
 async function fileExists(filePath: string): Promise<boolean> {
 	return fs.access(filePath).then(
@@ -395,8 +403,14 @@ export class AiEditionService {
 		path: string,
 		label?: string,
 		kind?: "video" | "audio",
+		hasSystemAudio?: boolean,
 	): Promise<AiEditionAssetResult> {
-		const document = await this.options.documents.addAsset(projectId, { path, label, kind });
+		const document = await this.options.documents.addAsset(projectId, {
+			path,
+			label,
+			kind,
+			...(hasSystemAudio ? { hasSystemAudio } : {}),
+		});
 		// The just-added asset is always the last one; primaryAssetId is only a
 		// fallback for the video case and would point at the wrong asset for an
 		// audio import (which never claims primary), so prefer the tail.
@@ -673,6 +687,55 @@ export class AiEditionService {
 		} catch (error) {
 			return {
 				avatars: [],
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioListLocalTtsModels(): Promise<AiEditionLocalTtsModelsResult> {
+		const dataDir = this.options.userDataPath?.() ?? "";
+		return { models: listLocalTtsModels(dataDir) };
+	}
+
+	async audioDownloadLocalTtsModel(
+		providerId: LocalTtsProviderId,
+		modelId?: string,
+	): Promise<AiEditionLocalTtsModelMutationResult> {
+		if (!isLocalTtsProviderId(providerId)) {
+			return { success: false, error: `Unknown local TTS provider ${providerId}` };
+		}
+		const dataDir = this.options.userDataPath?.();
+		if (!dataDir) {
+			return { success: false, error: "User data directory is unavailable." };
+		}
+		try {
+			await ensureLocalTtsModel({ userDataPath: dataDir, providerId, modelId });
+			return { success: true, snapshot: await this.audioGetSnapshot() };
+		} catch (error) {
+			return {
+				success: false,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioRemoveLocalTtsModel(
+		providerId: LocalTtsProviderId,
+		modelId?: string,
+	): Promise<AiEditionLocalTtsModelMutationResult> {
+		if (!isLocalTtsProviderId(providerId)) {
+			return { success: false, error: `Unknown local TTS provider ${providerId}` };
+		}
+		const dataDir = this.options.userDataPath?.();
+		if (!dataDir) {
+			return { success: false, error: "User data directory is unavailable." };
+		}
+		try {
+			await removeLocalTtsModel(dataDir, providerId, modelId);
+			return { success: true, snapshot: await this.audioGetSnapshot() };
+		} catch (error) {
+			return {
+				success: false,
 				error: error instanceof Error ? error.message : String(error),
 			};
 		}

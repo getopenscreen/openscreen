@@ -19,6 +19,7 @@ export interface RecordingSession extends ProjectMedia {
 	createdAt: number;
 	/** Exact length reported by a native screen recorder when available. */
 	screenDurationMs?: number;
+	hasSystemAudio?: boolean;
 }
 
 export interface RecordedVideoAssetInput {
@@ -95,6 +96,7 @@ export function normalizeRecordingSession(candidate: unknown): RecordingSession 
 
 	return {
 		...media,
+		...(typeof raw.hasSystemAudio === "boolean" ? { hasSystemAudio: raw.hasSystemAudio } : {}),
 		createdAt:
 			typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt)
 				? raw.createdAt

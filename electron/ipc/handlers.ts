@@ -57,6 +57,7 @@ import {
 } from "../../src/native/contracts";
 import { PRODUCT_NAME } from "../about";
 import { AudioConfigStore } from "../ai-edition/audio-config-store";
+import { getAudioProviderDefinition } from "../ai-edition/audio-provider-registry";
 import {
 	compactSessionNow,
 	configureChatPersistence,
@@ -73,6 +74,7 @@ import type { CursorTelemetryReader } from "../ai-edition/deep-agent/service";
 import { DocumentService } from "../ai-edition/document-service";
 import { LlmConfigStore } from "../ai-edition/llm-config-store";
 import { StylePresetService } from "../ai-edition/style-preset-service";
+import { isolateAudioWithElevenLabs } from "../ai-edition/tts-providers";
 import { AppSettingsStore } from "../app-settings";
 import { writeFileReplacing } from "../atomic-rename";
 import { bringToFront } from "../bringToFront";
@@ -115,6 +117,7 @@ import {
 	isImagePath,
 	probeImageSize,
 } from "../media/stillClip";
+import { registerVoiceTreatment } from "../media/voiceTreatmentIpc";
 import { showOpenDialogOver, showSaveDialogOver } from "../messageBox";
 import {
 	isPortalCancelled,
@@ -548,6 +551,10 @@ function approveDocumentMedia(document: AxcutDocument, trustedDirs?: string[]): 
 	for (const asset of document.assets ?? []) {
 		const media = normalizeVideoSourcePath(asset.originalPath);
 		if (media && hasAllowedImportMediaExtension(media) && trusted(media)) approveFilePath(media);
+		const treated = normalizeVideoSourcePath(asset.voiceTreatment?.path);
+		if (treated && hasAllowedImportMediaExtension(treated) && trusted(treated)) {
+			approveFilePath(treated);
+		}
 		const camera = normalizeVideoSourcePath(asset.cameraTrack?.sourcePath);
 		if (camera && hasAllowedImportMediaExtension(camera) && trusted(camera)) {
 			approveFilePath(camera);
@@ -5028,6 +5035,32 @@ export function registerIpcHandlers(
 				error: String(error),
 			};
 		}
+	});
+
+	registerVoiceTreatment({
+		approveFilePath,
+		readableApprovedPath,
+		outputRoot: () => path.join(RECORDINGS_DIR, "voice-treatment"),
+		measurePreviewGain: (source) => loudnessService.loudnessGainDb(source),
+		hasElevenLabsKey: () => {
+			const def = getAudioProviderDefinition("elevenlabs");
+			return getAiEditionLlmConfig().hasCredential("elevenlabs", [...(def?.envKeys ?? [])]);
+		},
+		isolateWithElevenLabs: async (audioBuffer, signal) => {
+			const def = getAudioProviderDefinition("elevenlabs");
+			const apiKey = getAiEditionLlmConfig().getApiKey("elevenlabs", [...(def?.envKeys ?? [])]);
+			if (!apiKey) {
+				throw new Error("ElevenLabs API key is not configured.");
+			}
+			const result = await isolateAudioWithElevenLabs({
+				apiKey,
+				audioBuffer,
+				fileName: "voice.wav",
+				mimeType: "audio/wav",
+				signal,
+			});
+			return result.audioBuffer;
+		},
 	});
 
 	ipcMain.handle(

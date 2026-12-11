@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/contexts/I18nContext";
 import { LOCALE_STORAGE_KEY } from "@/i18n/config";
-import type { AxcutAudioTrack } from "@/lib/ai-edition/schema";
+import { trackGroupId } from "@/lib/ai-edition/document/audioTracks";
+import { type AxcutAudioTrack, createAudioTrack } from "@/lib/ai-edition/schema";
 import type { useTimeline } from "@/lib/ai-edition/store/useTimeline";
 import { AudioTrackPane } from "./RightPanes";
 
@@ -200,6 +201,58 @@ describe("AudioTrackPane reset button", () => {
 			muted: false,
 			loop: false,
 		});
+	});
+
+	it("makes Apply the primary action for a selected narration track", async () => {
+		const track = {
+			...createAudioTrack({ assetId: "narration", durationSec: 90, kind: "voiceover" }),
+			label: "Narration",
+		};
+		const runVoiceTreatment = vi.fn().mockResolvedValue({
+			success: true,
+			path: "/treated.wav",
+			originalPreviewPath: "/original.wav",
+		});
+		const commit = vi.fn().mockResolvedValue(true);
+		vi.stubGlobal("electronAPI", {
+			availableVoiceTreatments: async () => ["fast", "quality"],
+			runVoiceTreatment,
+			discardVoicePreview: async () => undefined,
+		});
+		try {
+			render(
+				<I18nProvider>
+					<AudioTrackPane
+						tl={
+							{
+								selectedAudioTrackId: trackGroupId(track),
+								audioTracks: [track],
+								assets: [{ id: "narration", kind: "audio", originalPath: "/narration.wav" }],
+							} as unknown as TimelineApi
+						}
+						commitVoiceTreatment={commit}
+					/>
+				</I18nProvider>,
+			);
+			const toggle = screen.getByRole("button", { name: "Noise reduction" });
+			await waitFor(() => expect(toggle).toBeEnabled());
+			fireEvent.click(toggle);
+			await waitFor(() => expect(screen.getByRole("button", { name: /^Apply/ })).toBeEnabled());
+			const apply = screen.getByRole("button", { name: /^Apply/ });
+			expect(apply.className).toMatch(/btnPrimary/);
+			expect(runVoiceTreatment).toHaveBeenCalledOnce();
+			expect(runVoiceTreatment).toHaveBeenCalledWith(
+				expect.objectContaining({ sourcePath: "/narration.wav", video: false, preview: true }),
+			);
+			fireEvent.click(apply);
+			await waitFor(() =>
+				expect(runVoiceTreatment).toHaveBeenCalledWith(
+					expect.objectContaining({ sourcePath: "/narration.wav", video: false, preview: false }),
+				),
+			);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("resets all track parameters under French locale", () => {

@@ -28,7 +28,7 @@ use std::path::Path;
 use std::ptr;
 
 use crate::audio::{
-    assemble_concatenated_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
+    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
     mix_external_tracks,
     AacEncoder, PlanarPcm,
 };
@@ -126,14 +126,25 @@ impl Decoder {
 
     /// Decode la frame a `seconds` (seek), la presente en carrier, la retourne.
     pub unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut AVFrame> {
-        let idx = (seconds.max(0.0) * self.fps).round() as u32;
-        self.decode_present(idx)
+        let seconds = seconds.max(0.0);
+        let idx = (seconds * self.fps).round() as u32;
+        let raw = self.sw.decode_at(idx)?;
+        let carrier = self.frames.present(raw);
+        SwDecoder::free_frame(raw);
+        self.cur = carrier?;
+        self.next_idx = idx.saturating_add(1);
+        Ok(self.cur)
     }
 
-    /// Contrat de `pipeline_windows::Decoder::seek_to_or_last`, que `seek_to` remplit déjà ici :
-    /// au-delà de la fin, `pump_to_target` tient la dernière image décodée.
+    /// Beyond EOF the software decoder already holds the last frame. An indexed
+    /// seek can also land on a resumed keyframe whose DTS precedes the target.
     pub unsafe fn seek_to_or_last(&mut self, seconds: f64) -> Result<*mut AVFrame> {
-        self.seek_to(seconds)
+        let frame = self.seek_to(seconds)?;
+        if !frame.is_null() && self.cur_time_sec() - seconds > 0.5 / self.fps + 1e-6 {
+            crate::timeline_walk::seek_before_gap(self, seconds, f64::INFINITY)?;
+            return Ok(self.cur_frame());
+        }
+        Ok(frame)
     }
 
     /// Decode la frame SEQUENTIELLE suivante — pompage `next_frame`, PAS de seek.
@@ -148,15 +159,6 @@ impl Decoder {
         let carrier = self.frames.present(raw)?;
         self.cur = carrier;
         self.next_idx = self.next_idx.saturating_add(1);
-        Ok(carrier)
-    }
-
-    unsafe fn decode_present(&mut self, idx: u32) -> Result<*mut AVFrame> {
-        let raw = self.sw.decode_at(idx)?;
-        let carrier = self.frames.present(raw)?;
-        SwDecoder::free_frame(raw);
-        self.cur = carrier;
-        self.next_idx = idx + 1;
         Ok(carrier)
     }
 
@@ -247,7 +249,7 @@ impl VideoEncoder {
             }
             match unsafe { Self::try_open(name, w, h, fps, bit_rate) } {
                 Ok(enc) => {
-                    eprintln!("[pipeline] encodeur video : {name} (software YUV420P)");
+                    eprintln!("[pipeline] video encoder: {name} (software YUV420P)");
                     return Ok(enc);
                 }
                 Err(e) => refused.push(format!("{name}: {e}")),
@@ -699,7 +701,7 @@ impl EncodeWorker {
     /// Garde une frame empruntee sans avoir ete remplie, pour le tour suivant.
     fn give_back(&self, frame: *mut AVFrame) {
         let prev = self.spare.replace(frame);
-        debug_assert!(prev.is_null(), "give_back deux fois sans take_free");
+        debug_assert!(prev.is_null(), "give_back twice without take_free");
     }
 
     /// Emprunte une frame libre au pool. C'est ICI que la marche attend quand
@@ -711,7 +713,7 @@ impl EncodeWorker {
         }
         match self.empty_rx.recv() {
             Ok(FreeFrame(f)) => Ok(f),
-            Err(_) => Err(self.fatal_error("le thread d'encodage s'est arrete")),
+            Err(_) => Err(self.fatal_error("the encoding thread stopped")),
         }
     }
 
@@ -745,7 +747,7 @@ impl EncodeWorker {
             Ok(r) => r,
             // Un panic du worker ne passe pas par `fatal` : le relayer en erreur
             // plutot que de le repropager sur le thread de marche.
-            Err(_) => Err(self.fatal_error("le thread d'encodage a panique")),
+            Err(_) => Err(self.fatal_error("the encoding thread panicked")),
         }
     }
 }
@@ -848,7 +850,7 @@ impl Sink {
     fn worker(&mut self) -> &mut EncodeWorker {
         match self {
             Sink::Software(w) => w,
-            Sink::Hardware { .. } => unreachable!("worker() sur le chemin materiel"),
+            Sink::Hardware { .. } => unreachable!("worker() on the hardware path"),
         }
     }
 }
@@ -985,8 +987,8 @@ fn run_multi_inner(
         (None, None) => bail!("aucun encodeur video disponible"),
     };
     eprintln!(
-        "[pipeline] encodeur video : {}",
-        if hw.is_some() { "h264_vaapi (materiel, dmabuf)" } else { "software" }
+        "[pipeline] video encoder: {}",
+        if hw.is_some() { "h264_vaapi (hardware, dmabuf)" } else { "software" }
     );
 
     let mut screen_decs: HashMap<String, Decoder> = HashMap::new();
@@ -1261,7 +1263,7 @@ fn run_multi_inner(
         mux.aac.encode(
             &finish_audio(
                 mix_click_hits(
-                    mix_external_tracks(assemble_concatenated_pcm(&clip_pcm, &plan), &audio_tracks),
+                    mix_external_tracks(assemble_owned_pcm(clip_pcm, &plan), &audio_tracks),
                     &click_sound,
                 ),
                 audio_settings,
@@ -1606,7 +1608,7 @@ impl VaapiEncoder {
             av_frame_free(&mut s);
             av_frame_free(&mut d);
             averr(mapped, "av_hwframe_map(DRM -> VAAPI)")?;
-            unreachable!("averr rend une erreur pour mapped < 0");
+            unreachable!("averr returns an error for mapped < 0");
         }
         // `src` a fini son role : `av_hwframe_map` a copie ce qu'il fallait dans
         // `dst`, et le descripteur DRM meurt avec lui.
@@ -1654,7 +1656,7 @@ impl VaapiEncoder {
                 av_frame_free(&mut f);
             }
             averr(got, "scale_vaapi")?;
-            unreachable!("averr rend une erreur pour got < 0");
+            unreachable!("averr returns an error for got < 0");
         }
         // LA SORTIE GARDE LE MAPPING EN VIE. Le VPP lit le dmabuf du slot de
         // facon asynchrone ; liberer `dst` maintenant demonterait la surface

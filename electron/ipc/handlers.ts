@@ -78,7 +78,7 @@ import { writeFileReplacing } from "../atomic-rename";
 import { bringToFront } from "../bringToFront";
 import { CameraPreviewController } from "../cameraPreview";
 import { createRunnerHost } from "../cli/runnerHost";
-import { hideCountdownOverlay } from "../countdownOverlay";
+import { hideCountdownOverlay, waitForWaylandCountdownRenderer } from "../countdownOverlay";
 import { isDiagnosticModeEnabled, mainLogFile } from "../diagnostics/main-log-file";
 import { createZip } from "../diagnostics/zip";
 import { mainT } from "../i18n";
@@ -152,10 +152,12 @@ import {
 import {
 	describeSalvagedTake,
 	formatDuration,
+	inspectNativeMacCapture,
 	nativeMacSalvageTarget,
 	salvageNativeMacCapture,
 } from "../recording/nativeMacCaptureSalvage";
 import {
+	finishExitedNativeMacCaptureBeforeStart,
 	type NativeMacCaptureExit,
 	nativeMacDiscardTargets,
 	sendNativeMacStopCommand,
@@ -940,6 +942,7 @@ let nativeRecordingWarning: { screenVideoPath: string; message: string } | null 
 let nativeMacPresenterOverlay = { active: false, cameraInterrupted: false };
 /** True while stop-native-mac-recording runs: the take is ending on purpose. */
 let nativeMacStopInFlight = false;
+let nativeMacStartInFlight = false;
 // Global frame the macOS cursor is normalised against (see getSelectedSourceBounds).
 // Seeded from the source frame before the first sample, then replaced by the
 // helper's `recording-started.captureBounds` for a window take.
@@ -2686,26 +2689,37 @@ export function registerIpcHandlers(
 	// Counts the countdowns that showed the overlay, so a Linux hide still waiting on its cleared
 	// frame can tell that a newer countdown has taken the overlay over (`countdownOverlay.ts`).
 	let countdownOverlayShows = 0;
+	let pendingCountdownShow: { runId: number } | null = null;
 	ipcMain.handle("countdown-overlay-show", async (_, value: number, runId: number) => {
 		countdownOverlayShows += 1;
 		const overlayWindow = getCountdownOverlayWindow?.() ?? createCountdownOverlayWindow();
-		if (overlayWindow.isDestroyed()) {
-			return;
-		}
+		if (overlayWindow.isDestroyed()) return false;
 
-		// Wait for the first frame before showing, else Chromium flashes a black
-		// rectangle because it hasn't rendered any pixels yet.
-		if (overlayWindow.webContents.isLoading()) {
+		const wayland = usesWaylandBackend(process.platform, app.commandLine, process.env);
+		if (wayland) {
+			// Waiting for a hidden Wayland window to paint can block the countdown indefinitely.
+			// The renderer subscribes before acknowledging readiness, so it receives the first digit.
+			const request = { runId };
+			pendingCountdownShow = request;
+			const ready = await waitForWaylandCountdownRenderer(overlayWindow);
+			if (pendingCountdownShow !== request) return false;
+			pendingCountdownShow = null;
+			if (!ready) return false;
+		} else if (overlayWindow.webContents.isLoading()) {
+			// Wait for the first frame before showing, else Chromium flashes a black rectangle.
 			await new Promise<void>((resolve) => {
 				overlayWindow.once("ready-to-show", resolve);
 			});
 		}
 
+		if (overlayWindow.isDestroyed()) return false;
 		if (!overlayWindow.isVisible()) {
-			overlayWindow.showInactive();
+			if (wayland) overlayWindow.show();
+			else overlayWindow.showInactive();
 		}
 
 		overlayWindow.webContents.send("countdown-overlay-value", value, runId);
+		return true;
 	});
 
 	ipcMain.handle("countdown-overlay-set-value", (_, value: number, runId: number) => {
@@ -2720,6 +2734,7 @@ export function registerIpcHandlers(
 	// Resolves once the overlay is hidden, and the renderer starts the take only then: on Linux
 	// that is after a frame without the digit has been painted, so the capture cannot record it.
 	ipcMain.handle("countdown-overlay-hide", async (_, runId: number) => {
+		if (pendingCountdownShow?.runId === runId) pendingCountdownShow = null;
 		const overlayWindow = getCountdownOverlayWindow?.();
 		if (!overlayWindow || overlayWindow.isDestroyed()) {
 			return;
@@ -2968,10 +2983,10 @@ export function registerIpcHandlers(
 						hudWindow.webContents.send("stop-recording-from-tray");
 					}
 				};
-				// The portal may lack EMBEDDED and get METADATA instead (#1357): the
-				// pointer is then not in the pixels, so the editor has to draw it.
+				// Persist what the portal negotiated. The editor must only draw an
+				// editable cursor when the original pointer is absent from the capture.
 				linuxNativeCaptureCursorMode =
-					session.cursorMode === "metadata" ? "editable-overlay" : cursorCaptureMode;
+					session.cursorMode === "metadata" ? "editable-overlay" : "system";
 
 				// The portal's answer, not an in-app selection — on Wayland there
 				// is none to have. This used to read `selectedSource || { name:
@@ -3078,6 +3093,7 @@ export function registerIpcHandlers(
 				screenVideoPath: result.path,
 				createdAt: recordingId,
 				cursorCaptureMode,
+				...(isValidDurationMs(result.durationMs) ? { screenDurationMs: result.durationMs } : {}),
 			};
 			setCurrentRecordingSessionState(session_);
 			currentProjectPath = null;
@@ -3407,12 +3423,24 @@ export function registerIpcHandlers(
 	);
 
 	ipcMain.handle("start-native-mac-recording", async (_, request: NativeMacRecordingRequest) => {
+		if (process.platform !== "darwin") {
+			return { success: false, error: "Native macOS capture requires macOS." };
+		}
+		if (nativeMacStartInFlight) {
+			return { success: false, error: "Native macOS capture is already running." };
+		}
+		nativeMacStartInFlight = true;
 		try {
-			if (process.platform !== "darwin") {
-				return { success: false, error: "Native macOS capture requires macOS." };
-			}
-			if (nativeMacCaptureProcess) {
-				return { success: false, error: "Native macOS capture is already running." };
+			const previous = nativeMacCaptureProcess;
+			if (previous) {
+				const result = await finishExitedNativeMacCaptureBeforeStart(
+					nativeMacCaptureExits.get(previous) ?? null,
+					nativeMacStopInFlight,
+					stopNativeMacRecording,
+				);
+				if (!result.success) {
+					return result;
+				}
 			}
 
 			const helperPath = await findNativeMacCaptureHelperPath();
@@ -3429,6 +3457,17 @@ export function registerIpcHandlers(
 					? request.recordingId
 					: Date.now();
 			const outputPath = path.join(RECORDINGS_DIR, `${RECORDING_FILE_PREFIX}${recordingId}.mp4`);
+			// The native writer replaces its destination. A reused ID must never replace a take.
+			const outputExists = await fs.lstat(outputPath).then(
+				() => true,
+				(error: NodeJS.ErrnoException) => {
+					if (error.code !== "ENOENT") throw error;
+					return false;
+				},
+			);
+			if (outputExists) {
+				return { success: false, error: "The recording output already exists." };
+			}
 			const cursorCaptureMode =
 				normalizeCursorCaptureMode(request.cursor?.mode) ?? "editable-overlay";
 			// A source from Apple's picker records through the session that holds the pick,
@@ -3539,7 +3578,6 @@ export function registerIpcHandlers(
 			nativeMacPauseRanges = [];
 			nativeMacIsPaused = false;
 			nativeMacStopInFlight = false;
-			nativeRecordingWarning = null;
 			nativeMacPresenterOverlay = { active: false, cameraInterrupted: false };
 			// Before the cursor session samples. A legacy window otherwise normalises
 			// its opening samples against the display, and a picker window would keep
@@ -3660,6 +3698,8 @@ export function registerIpcHandlers(
 			}
 			await stopCursorRecording();
 			return { success: false, error: error instanceof Error ? error.message : String(error) };
+		} finally {
+			nativeMacStartInFlight = false;
 		}
 	});
 
@@ -3963,9 +4003,22 @@ export function registerIpcHandlers(
 		}
 	});
 
-	ipcMain.handle("stop-native-mac-recording", async (_, discard?: boolean) => {
+	ipcMain.handle("stop-native-mac-recording", (_, discard?: boolean) =>
+		stopNativeMacRecording({ discard }),
+	);
+
+	async function stopNativeMacRecording({
+		discard = false,
+		releaseAfterRetry = false,
+	}: {
+		discard?: boolean;
+		releaseAfterRetry?: boolean;
+	} = {}) {
 		if (process.platform !== "darwin") {
 			return { success: false, error: "Native macOS capture requires macOS." };
+		}
+		if (nativeMacStopInFlight) {
+			return { success: false, error: "Native macOS capture is already stopping." };
 		}
 
 		const proc = nativeMacCaptureProcess;
@@ -3978,6 +4031,7 @@ export function registerIpcHandlers(
 		}
 
 		nativeMacStopInFlight = true;
+		let retrySalvage = false;
 		try {
 			completeNativeMacCursorPauseRange();
 			// Listen before sending, so a helper that stops at once cannot slip past.
@@ -4011,10 +4065,14 @@ export function registerIpcHandlers(
 				return { success: true, discarded: true };
 			}
 			let screenVideoPath: string;
+			let durationMs: number | undefined;
 			let warning: string | undefined;
 			let recovered = false;
 			if (stopResult.ok) {
 				screenVideoPath = stopResult.screenVideoPath;
+				// Seed Studio from the finished video track even when Chromium's metadata probe stalls.
+				const inspection = await inspectNativeMacCapture(screenVideoPath);
+				if (inspection.ok) durationMs = inspection.durationSec * 1000;
 				warning = stopResult.warning;
 				if (warning) {
 					console.warn(
@@ -4032,17 +4090,22 @@ export function registerIpcHandlers(
 				const salvageTarget = nativeMacSalvageTarget(stopResult, preferredPath);
 				const salvage = salvageTarget ? await salvageNativeMacCapture(salvageTarget) : null;
 				if (!salvage || !salvage.ok) {
-					pendingCursorRecordingData = null;
+					const retryable = salvage?.retryable === true;
+					retrySalvage = retryable && !releaseAfterRetry;
+					const released = retryable && releaseAfterRetry;
+					if (!retrySalvage) pendingCursorRecordingData = null;
 					console.error("Failed to stop native macOS recording:", {
 						reason: stopResult.reason,
 						message: stopResult.message,
 						helperExited: stopResult.exited,
 						salvage: salvage ? salvage.reason : "not attempted: the helper had not exited",
+						...(released ? { preservedPath: salvageTarget } : {}),
 						output: (nativeMacCaptureOutputs.get(proc) ?? "").trim(),
 					});
-					return { success: false, error: stopResult.message };
+					return { success: false, error: stopResult.message, retryable, released };
 				}
 				screenVideoPath = salvage.screenVideoPath;
+				durationMs = salvage.durationSec * 1000;
 				warning = describeSalvagedTake(stopResult.message, salvage.durationSec);
 				recovered = true;
 				console.warn("[native-sck] recovered the part of the take written before its stop failed", {
@@ -4089,6 +4152,7 @@ export function registerIpcHandlers(
 				screenVideoPath,
 				createdAt: recordingId,
 				cursorCaptureMode,
+				...(isValidDurationMs(durationMs) ? { screenDurationMs: durationMs } : {}),
 			};
 			setCurrentRecordingSessionState(session);
 			currentProjectPath = null;
@@ -4118,20 +4182,23 @@ export function registerIpcHandlers(
 			return { success: false, error: error instanceof Error ? error.message : String(error) };
 		} finally {
 			nativeMacStopInFlight = false;
-			nativeMacCaptureProcess = null;
-			nativeMacCaptureTargetPath = null;
-			nativeMacCaptureRecordingId = null;
-			nativeMacCursorOffsetMs = 0;
-			nativeMacCursorCaptureMode = "editable-overlay";
-			nativeMacCursorRecordingStartMs = 0;
-			nativeMacPauseStartedAtMs = null;
-			nativeMacPauseRanges = [];
-			nativeMacIsPaused = false;
-			activeMacCaptureBounds = null;
+			// A normal stop can keep the take for one retry when the user next starts a recording.
+			if (!retrySalvage) {
+				nativeMacCaptureProcess = null;
+				nativeMacCaptureTargetPath = null;
+				nativeMacCaptureRecordingId = null;
+				nativeMacCursorOffsetMs = 0;
+				nativeMacCursorCaptureMode = "editable-overlay";
+				nativeMacCursorRecordingStartMs = 0;
+				nativeMacPauseStartedAtMs = null;
+				nativeMacPauseRanges = [];
+				nativeMacIsPaused = false;
+				activeMacCaptureBounds = null;
+			}
 			const source = selectedSource || { name: "Screen" };
 			setAppRecording(false, source.name);
 		}
-	});
+	}
 
 	// On-disk write streams for in-progress recordings, keyed by output file name.
 	// Chunks append as they arrive so the renderer never buffers the full video (#616).
@@ -4211,10 +4278,15 @@ export function registerIpcHandlers(
 				const webcamOffsetMs = Number.isFinite(payload.webcamOffsetMs)
 					? payload.webcamOffsetMs
 					: undefined;
+				const screenDurationMs =
+					currentRecordingSession?.screenVideoPath === screenVideoPath
+						? currentRecordingSession.screenDurationMs
+						: undefined;
 				const session: RecordingSession = {
 					screenVideoPath,
 					webcamVideoPath,
 					createdAt,
+					...(screenDurationMs !== undefined ? { screenDurationMs } : {}),
 					...(webcamOffsetMs !== undefined ? { webcamOffsetMs } : {}),
 					...(cursorCaptureMode ? { cursorCaptureMode } : {}),
 				};

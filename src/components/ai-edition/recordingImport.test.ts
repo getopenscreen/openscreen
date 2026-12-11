@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CursorTelemetryPoint } from "@/components/video-editor/types";
-import { replaceTimeline as replaceTimelineOp } from "@/lib/ai-edition/document/timeline";
+import {
+	documentAfterProbedDuration,
+	PLACEHOLDER_DURATION_SEC,
+	replaceTimeline as replaceTimelineOp,
+} from "@/lib/ai-edition/document/timeline";
 import { type AxcutDocument, createEmptyDocument } from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { undo } from "@/lib/ai-edition/store/undo";
 import { clearHistory, past } from "@/lib/ai-edition/store/undoStack";
+import { probeVideoDuration } from "@/lib/ai-edition/timeline/duration";
+import { normalizeRecordingSession } from "@/lib/recordingSession";
+import { runLoadedMetadataWrite } from "./NewEditorShell";
 import {
 	applyPendingFreshRecordingAutoZooms,
 	consumeFreshRecordingAutoZoomPending,
@@ -28,6 +35,11 @@ vi.mock("@/native/client", () => ({
 		aiEdition: bridge,
 		cursor: { getTelemetry: bridge.getTelemetry },
 	},
+}));
+
+vi.mock("@/lib/ai-edition/timeline/duration", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ai-edition/timeline/duration")>()),
+	probeVideoDuration: vi.fn(async () => null),
 }));
 
 // Typed to the store's own action signatures rather than cast through `any`:
@@ -57,12 +69,14 @@ function stubElectronApi(
 	screenVideoPath: string | null,
 	cursorCaptureMode: "editable-overlay" | "system" = "editable-overlay",
 	warning?: string,
+	screenDurationMs?: number,
 ) {
-	let session: {
-		screenVideoPath: string;
-		createdAt: number;
-		cursorCaptureMode: "editable-overlay" | "system";
-	} | null = screenVideoPath ? { screenVideoPath, createdAt: 0, cursorCaptureMode } : null;
+	let session = normalizeRecordingSession({
+		screenVideoPath,
+		createdAt: 0,
+		cursorCaptureMode,
+		screenDurationMs,
+	});
 	const api = {
 		getCurrentRecordingSession: vi.fn(async () =>
 			session ? { success: true, session, ...(warning ? { warning } : {}) } : { success: false },
@@ -157,25 +171,6 @@ describe("importPendingRecording", () => {
 
 		expect(createProject).toHaveBeenCalledTimes(1);
 		expect(addAsset).toHaveBeenCalledTimes(1);
-	});
-
-	it("seeds a placeholder clip when the imported asset has none", async () => {
-		stubElectronApi("/recordings/recording-1.webm");
-		addAsset.mockImplementationOnce(async () => {
-			useProjectStore.setState({
-				// biome-ignore lint/suspicious/noExplicitAny: only the two fields the seed reads
-				document: { assets: [{ id: "a1" }], timeline: { clips: [] } } as any,
-			});
-			return null;
-		});
-
-		await importPendingRecording();
-
-		expect(replaceTimeline).toHaveBeenCalledWith(
-			[{ startSec: 0, endSec: 60 }],
-			"Auto-imported recording",
-			{ history: false },
-		);
 	});
 });
 
@@ -280,28 +275,89 @@ describe("what the recording import leaves on the undo stack", () => {
 		expect(undo()).toBe(false);
 	});
 
-	it("still has its clip after the first Ctrl+Z", async () => {
+	it.each([
+		8.226667, 125.25,
+	])("seeds a %s-second native take without browser metadata", async (seconds) => {
+		stubElectronApi(SCREEN_PATH, "system", undefined, seconds * 1000);
+		await vi.mocked(probeVideoDuration).withImplementation(
+			() =>
+				new Promise<number | null>(() => {
+					// Simulate a browser probe that never settles.
+				}),
+			async () => {
+				await importPendingRecording();
+			},
+		);
+
+		expect(probeVideoDuration).not.toHaveBeenCalled();
+		const imported = useProjectStore.getState().document;
+		expect(imported?.assets[0].durationSec).toBeCloseTo(seconds, 6);
+		expect(imported?.timeline.clips).toMatchObject([
+			{ assetId: "asset_1", sourceEndSec: seconds, timelineEndSec: seconds },
+		]);
+		expect(past).toHaveLength(0);
+	});
+
+	it.each([
+		{ metadata: Infinity, expected: 125.25 },
+		{ metadata: 124.5, expected: 124.5 },
+	])("seeds $expected seconds when metadata reports $metadata during cleanup", async ({
+		metadata,
+		expected,
+	}) => {
+		const api = stubElectronApi(SCREEN_PATH, "system", undefined, 125_250);
+		api.setCurrentRecordingSession.mockImplementationOnce(async () => {
+			await runLoadedMetadataWrite(metadata, "asset_1", PROJECT_ID);
+			return { success: true };
+		});
+
 		await importPendingRecording();
 
-		// The `<video>` reports its duration and `NewEditorShell.handleLoadedMetadata`
-		// folds it in -- which is when the clip the user sees actually appears, since
-		// `replaceTimeline` sizes clips from `asset.durationSec` and the import has none.
-		// Automatic too, hence `history: false`.
+		const imported = useProjectStore.getState().document;
+		expect(imported?.assets[0].durationSec).toBe(expected);
+		expect(imported?.timeline.clips).toMatchObject([
+			{ assetId: "asset_1", sourceEndSec: expected, timelineEndSec: expected },
+		]);
+		expect(undo()).toBe(false);
+	});
+
+	it("seeds an unknown take immediately and corrects it when metadata arrives", async () => {
+		await importPendingRecording();
+
+		expect(probeVideoDuration).toHaveBeenCalledTimes(1);
 		const loaded = useProjectStore.getState().document as AxcutDocument;
-		const probed: AxcutDocument = {
-			...loaded,
-			assets: loaded.assets.map((a) => ({ ...a, durationSec: 42 })),
-		};
-		await useProjectStore
-			.getState()
-			.saveDocument(replaceTimelineOp(probed, [{ startSec: 0, endSec: 42 }], "Auto-created"), {
-				history: false,
-			});
-		expect(useProjectStore.getState().document?.timeline.clips).toHaveLength(1);
+		expect(loaded.assets[0].durationSec).toBeUndefined();
+		expect(loaded.timeline.clips).toMatchObject([
+			{ assetId: "asset_1", sourceEndSec: PLACEHOLDER_DURATION_SEC },
+		]);
+		const clipId = loaded.timeline.clips[0].id;
+		const probed = documentAfterProbedDuration(loaded, "asset_1", 42, PROJECT_ID);
+		if (!probed) throw new Error("Metadata did not update the recording");
+		await useProjectStore.getState().saveDocument(probed, { history: false });
 
-		undo();
+		expect(undo()).toBe(false);
+		expect(useProjectStore.getState().document?.timeline.clips).toMatchObject([
+			{ id: clipId, sourceEndSec: 42, timelineEndSec: 42 },
+		]);
+	});
 
-		expect(useProjectStore.getState().document?.timeline.clips).toHaveLength(1);
+	it("reports failure when early unknown metadata is followed by a failed seed save", async () => {
+		const api = stubElectronApi(SCREEN_PATH, "system", undefined, 125_250);
+		const reportRecordingOutcome = vi.fn(async () => ({ success: true }));
+		Object.assign(window.electronAPI, { reportRecordingOutcome });
+		api.setCurrentRecordingSession.mockImplementationOnce(async () => {
+			await runLoadedMetadataWrite(Infinity, "asset_1", PROJECT_ID);
+			bridge.save.mockRejectedValueOnce(new Error("disk full"));
+			return { success: true };
+		});
+
+		await expect(importPendingRecording()).rejects.toThrow("Failed to save the recording timeline");
+		expect(reportRecordingOutcome).toHaveBeenCalledExactlyOnceWith({
+			recordingId: 0,
+			status: "failed",
+			message: expect.stringContaining("Failed to save the recording timeline"),
+		});
+		expect(undo()).toBe(false);
 	});
 });
 

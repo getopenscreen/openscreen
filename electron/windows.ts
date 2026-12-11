@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, ipcMain, Menu, screen } from "electron";
 import { cameraPreviewBounds, resizedCameraPreviewBounds } from "../src/lib/cameraPreview";
+import { trackWaylandCountdownRenderer } from "./countdownOverlay";
 import {
 	fitEditorRect,
 	loadEditorWindowState,
@@ -25,7 +26,7 @@ import {
 } from "./hudWindowBounds";
 import { getMainLocaleNames } from "./i18n";
 import { keepAlwaysOnTop, reassertAlwaysOnTop } from "./keepOnTop";
-import { followAcrossSpaces } from "./macSpaces";
+import { followAcrossSpaces, overlayWindowOptions } from "./macSpaces";
 import { markSheetless } from "./messageBox";
 import { shrinkOncePlaced, topEdgeOpeningHeight } from "./notesPlacement";
 import { usesWaylandBackend } from "./wayland";
@@ -498,6 +499,16 @@ ipcMain.on("hud-overlay-content", (_event, content: unknown) => {
 	if (hudOverlayWindow) reassertAlwaysOnTop(hudOverlayWindow);
 });
 
+function showInitialWindow(win: BrowserWindow, wayland: boolean, show: () => void) {
+	// A hidden Wayland window can wait for a compositor frame that only arrives
+	// after it is shown. See electron/electron#48859.
+	if (wayland) {
+		win.webContents.once("did-finish-load", show);
+	} else {
+		win.once("ready-to-show", show);
+	}
+}
+
 /**
  * Frameless transparent HUD overlay, always-on-top, centred at the bottom of the
  * primary display. Follows the user across macOS Spaces so it isn't lost on switch.
@@ -519,6 +530,7 @@ export function createHudOverlayWindow(): BrowserWindow {
 	const y = Math.floor(workArea.y + workArea.height - windowHeight - 5);
 
 	const win = new BrowserWindow({
+		...overlayWindowOptions(),
 		width: windowWidth,
 		height: windowHeight,
 		// Min/max are intentionally loose: the renderer resizes to fit content via
@@ -543,7 +555,7 @@ export function createHudOverlayWindow(): BrowserWindow {
 		alwaysOnTop: true,
 		skipTaskbar: true,
 		hasShadow: false,
-		show: false, // shown via ready-to-show to avoid black rectangle flash
+		show: false, // show after the initial paint or page load
 		webPreferences: {
 			preload: path.join(__dirname, "preload.mjs"),
 			additionalArguments: [ASSET_BASE_URL_ARG],
@@ -570,9 +582,7 @@ export function createHudOverlayWindow(): BrowserWindow {
 	followAcrossSpaces(win);
 	keepAlwaysOnTop(win);
 
-	// Show only once painted to avoid the black rectangle flash when a transparent
-	// window is shown before its first paint.
-	win.once("ready-to-show", () => {
+	showInitialWindow(win, wayland, () => {
 		applyContentProtection(win, "HUD", { clickThrough: true });
 		if (!HEADLESS) win.show();
 	});
@@ -730,7 +740,7 @@ export function createEditorWindow(query: Record<string, string> = {}): BrowserW
 		skipTaskbar: false,
 		title: "OpenScreen",
 		backgroundColor: "#09090b",
-		show: false, // shown via ready-to-show to avoid white flash on first load
+		show: false, // show after the initial paint or page load
 		webPreferences: {
 			preload: path.join(__dirname, "preload.mjs"),
 			additionalArguments: [ASSET_BASE_URL_ARG],
@@ -805,8 +815,7 @@ export function createEditorWindow(query: Record<string, string> = {}): BrowserW
 		win.setAutoHideMenuBar(true);
 	}
 
-	// Show only once painted to avoid a white flash on cold Vite start.
-	win.once("ready-to-show", () => {
+	showInitialWindow(win, wayland, () => {
 		if (!HEADLESS) win.show();
 	});
 
@@ -847,6 +856,7 @@ export function createSourceSelectorWindow(): BrowserWindow {
 	const { width, height } = screen.getPrimaryDisplay().workAreaSize;
 
 	const win = new BrowserWindow({
+		...overlayWindowOptions(),
 		width: 680,
 		height: 580,
 		minHeight: 420,
@@ -897,6 +907,7 @@ export function createCountdownOverlayWindow(): BrowserWindow {
 	const overlayHeight = 260;
 
 	const win = new BrowserWindow({
+		...overlayWindowOptions(),
 		width: overlayWidth,
 		height: overlayHeight,
 		minWidth: overlayWidth,
@@ -927,6 +938,9 @@ export function createCountdownOverlayWindow(): BrowserWindow {
 
 	followAcrossSpaces(win);
 	keepAlwaysOnTop(win);
+	if (usesWaylandBackend(process.platform, app.commandLine, process.env)) {
+		trackWaylandCountdownRenderer(win);
+	}
 
 	if (VITE_DEV_SERVER_URL) {
 		win.loadURL(VITE_DEV_SERVER_URL + "?windowType=countdown-overlay");
@@ -1000,6 +1014,7 @@ export function createCameraPreviewWindow(): BrowserWindow {
 		return cameraPreviewBounds(workArea, bar);
 	};
 	const win = new BrowserWindow({
+		...overlayWindowOptions(),
 		...initialBounds(),
 		title: "OpenScreen - Camera Preview",
 		hasShadow: false,

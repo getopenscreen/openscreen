@@ -1770,7 +1770,9 @@ export function V4Timeline({
 	// bounces the prompt), and only the consumer knows which happened.
 	const runAiEnhance = useCallback(() => {
 		setAutoEnhanceOpen(false);
-		useChatPromptBus.getState().submit(AI_ENHANCE_PROMPT);
+		useChatPromptBus
+			.getState()
+			.submit(AI_ENHANCE_PROMPT, useProjectStore.getState().document?.project.id ?? null);
 	}, []);
 
 	// Any region under the pill: a click selects the one it lands on, not always the first.
@@ -2583,6 +2585,10 @@ export function V4Timeline({
 						<div
 							ref={clipsRef}
 							className={`${styles.tlClips}${dragOver ? ` ${styles.tlClipsDrag}` : ""}`}
+							onDragEnter={(e) => {
+								// Accept the initial asset drag entry so Electron on X11 can complete the drop.
+								if (e.dataTransfer.types.includes(ASSET_MIME)) e.preventDefault();
+							}}
 							onDragOver={(e) => {
 								e.preventDefault();
 								e.dataTransfer.dropEffect = "copy";

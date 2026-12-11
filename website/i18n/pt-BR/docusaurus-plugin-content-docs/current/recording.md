@@ -70,7 +70,7 @@ Apertar gravar dispara uma contagem regressiva 3‑2‑1, exibida em sobreposiç
 
 - **Alternância de layout** — alterna o HUD entre horizontal e vertical, e a escolha é mantida entre sessões.
 - **Configurações de dispositivos** (a engrenagem) — o microfone e a câmera selecionados, sem sair do HUD.
-- **Notas** (exceto no Linux) — abre uma pequena janela de rascunho com texto formatado, útil para um roteiro ou uma lista de deixas enquanto você grava. Ela é salva localmente entre sessões.
+- **Notas** — abre uma pequena janela de rascunho com texto formatado, útil para um roteiro ou uma lista de deixas enquanto você grava. Ela é salva localmente entre sessões. A janela fica por cima quando o ambiente de trabalho permite. No Wayland nativo, as notas podem ficar atrás de outras janelas porque o protocolo padrão não permite que janelas comuns solicitem ficar por cima. Alguns ambientes de trabalho oferecem uma opção própria, como “Manter acima das outras” no KDE. No macOS, as notas não aparecem sobre o espaço de tela cheia de outro aplicativo.
 - **Idioma** — um seletor de idioma (15 idiomas) que só afeta a interface do OpenScreen, não a sua gravação.
 - Controles de janela para ocultar o HUD ou fechar o app.
 

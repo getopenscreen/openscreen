@@ -73,7 +73,11 @@ import {
 	type UnsavedChoice,
 } from "./Modals";
 import { Preview } from "./Preview";
-import { importPendingRecording, maybeSaveFreshRecordingAutoZooms } from "./recordingImport";
+import {
+	importPendingRecording,
+	isSeedingNativeRecording,
+	maybeSaveFreshRecordingAutoZooms,
+} from "./recordingImport";
 import { AddAudioLayerDialog } from "./v4/AddAudioLayerDialog";
 import v4 from "./v4/EditorShellV4.module.css";
 import { type EditorMode, EditorTopBar } from "./v4/EditorTopBar";
@@ -169,6 +173,9 @@ export async function runLoadedMetadataWrite(
 	const finite = Number.isFinite(durationSec) && durationSec > 0;
 	const knownSec = finite ? durationSec : PLACEHOLDER_DURATION_SEC;
 	const state = useProjectStore.getState();
+	// The handoff can publish the asset before it saves the native duration.
+	// Let that seed finish before falling back to an unmeasured length.
+	if (!finite && isSeedingNativeRecording(state.document, assetId)) return;
 	// The placeholder exists so the FIRST clip is not empty, nothing more. Once a
 	// timeline is there, a length nothing measured has nothing to fold in -- and
 	// re-applying it to a clip already sitting at it means a `history: false` write on

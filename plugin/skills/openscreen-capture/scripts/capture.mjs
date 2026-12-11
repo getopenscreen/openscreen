@@ -100,23 +100,162 @@ await page
 if (sb.prepare) await sb.prepare(page);
 
 // A screenshot loop keeps the device pixels at `scale`; a screencast would give CSS pixels.
-const cdp = await ctx.newCDPSession(page);
+const screenshotTimeoutMs = 450;
+const detachTimeoutMs = 100;
+// Let screenshot retries finish, while still bounding a wait across continuous navigations.
+const visibleFrameTimeoutMs = 7000;
+const maxConsecutiveFailures = 3;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const stop = new AbortController();
+
+async function withDeadline(operation, request, timeoutMs = screenshotTimeoutMs) {
+	let timer;
+	let cancel;
+	const deadline = new Promise((_, reject) => {
+		cancel = () => reject(stop.signal.reason);
+		timer = setTimeout(
+			() => reject(new Error(`${operation} timed out after ${timeoutMs} ms`)),
+			timeoutMs,
+		);
+	});
+	stop.signal.addEventListener("abort", cancel, { once: true });
+	try {
+		return await Promise.race([request, deadline]);
+	} finally {
+		clearTimeout(timer);
+		stop.signal.removeEventListener("abort", cancel);
+	}
+}
+
 const frames = [];
-let capturing = true;
-const capture = (async () => {
-	while (capturing) {
-		const t = Date.now();
-		const { data } = await cdp.send("Page.captureScreenshot", {
-			format: "jpeg",
-			quality: 92,
-			optimizeForSpeed: true,
-			clip: { x: 0, y: 0, width: vp.width, height: vp.height, scale },
+let activeSession;
+let documentLoaderId;
+let navigation = 0;
+let destinationFrameAt;
+let nextFrame;
+
+function trackDocument(loaderId) {
+	if (documentLoaderId !== undefined && documentLoaderId !== loaderId) {
+		navigation += 1;
+		destinationFrameAt = undefined;
+	}
+	documentLoaderId = loaderId;
+}
+
+async function retireSession(session) {
+	if (activeSession === session) activeSession = undefined;
+	try {
+		await withDeadline("Detaching screenshot session", session.detach(), detachTimeoutMs);
+	} catch (error) {
+		if (!stop.signal.aborted) console.error(`Screenshot session cleanup: ${error.message}`);
+	}
+}
+
+async function openSession(timeoutMs) {
+	let abandoned = false;
+	let openedSession;
+	const request = ctx.newCDPSession(page).then(async (session) => {
+		// If creation completes after its deadline, release the unused session.
+		if (abandoned) {
+			await retireSession(session);
+			return session;
+		}
+		openedSession = session;
+		activeSession = session;
+		let observedNavigation = false;
+		// Playwright also emits framenavigated for history and fragment updates.
+		// CDP frameNavigated tracks document loads separately from those URL changes.
+		session.on("Page.frameNavigated", ({ frame }) => {
+			if (activeSession !== session || frame.parentId) return;
+			observedNavigation = true;
+			trackDocument(frame.loaderId);
 		});
+		await session.send("Page.enable");
+		const { frameTree } = await session.send("Page.getFrameTree");
+		// Reconcile any navigation that happened while the prior session was unavailable.
+		if (activeSession === session && !observedNavigation) trackDocument(frameTree.frame.loaderId);
+		return session;
+	});
+	try {
+		return await withDeadline("Opening screenshot session", request, timeoutMs);
+	} catch (error) {
+		abandoned = true;
+		if (openedSession) await retireSession(openedSession);
+		throw error;
+	}
+}
+
+let captureError;
+const capture = (async () => {
+	let cdp;
+	let failures = 0;
+	while (!stop.signal.aborted) {
+		let t;
+		let data;
+		let screenshotNavigation;
+		try {
+			// Give a slow renderer more time after a failed attempt.
+			const timeoutMs = screenshotTimeoutMs * 2 ** failures;
+			cdp ??= await openSession(timeoutMs);
+			if (stop.signal.aborted) break;
+			screenshotNavigation = navigation;
+			t = Date.now();
+			({ data } = await withDeadline(
+				"Page.captureScreenshot",
+				cdp.send("Page.captureScreenshot", {
+					format: "jpeg",
+					quality: 92,
+					optimizeForSpeed: true,
+					clip: { x: 0, y: 0, width: vp.width, height: vp.height, scale },
+				}),
+				timeoutMs,
+			));
+		} catch (error) {
+			if (stop.signal.aborted) break;
+			failures += 1;
+			if (page.isClosed() || failures >= maxConsecutiveFailures) throw error;
+			console.error(`Retrying screenshot after: ${error.message}`);
+			// Retire the failed session even if Chrome does not acknowledge the detach.
+			if (cdp) {
+				await retireSession(cdp);
+				cdp = undefined;
+			}
+			continue;
+		}
+		failures = 0;
 		const f = join(framesDir, `${String(frames.length).padStart(5, "0")}.jpg`);
 		writeFileSync(f, Buffer.from(data, "base64"));
 		frames.push({ f, t });
+		if (screenshotNavigation !== navigation) continue;
+		destinationFrameAt ??= t;
+		// The JPEG concat input has 40 ms ticks. Keep a destination frame long enough
+		// to survive resampling before input can replace it.
+		if (nextFrame && (navigation === 0 || t - destinationFrameAt >= 40)) {
+			nextFrame.signal();
+			nextFrame = undefined;
+			// Let waiting input dispatch before submitting another screenshot.
+			await new Promise((resolve) => setImmediate(resolve));
+		}
 	}
-})();
+})()
+	.catch((error) => {
+		captureError = error;
+	})
+	.finally(() => nextFrame?.signal());
+
+async function waitForVisibleFrame() {
+	if (captureError) throw captureError;
+	if (!nextFrame) {
+		let signal;
+		const promise = new Promise((resolve) => {
+			signal = resolve;
+		});
+		nextFrame = { promise, signal };
+	}
+	await withDeadline("Waiting for a visible frame", nextFrame.promise, visibleFrameTimeoutMs);
+	if (captureError) throw captureError;
+	stop.signal.throwIfAborted();
+}
 
 // The pointer log: where each move starts and ends, and each click. OpenScreen glides between them.
 const events = [];
@@ -131,7 +270,6 @@ const log = (click = false) =>
 		y: fraction(pos.y, vp.height),
 		...(click ? { click: true } : {}),
 	});
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ease = (k) => (k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2);
 const s = {
 	page,
@@ -156,6 +294,8 @@ const s = {
 		await s.move(box.x + box.width / 2, box.y + box.height / 2, ms);
 	},
 	click: async () => {
+		// Record the destination before a click can change it while capture is recovering.
+		await waitForVisibleFrame();
 		log(true);
 		await page.mouse.down();
 		await sleep(70);
@@ -172,15 +312,17 @@ const s = {
 };
 
 try {
+	await waitForVisibleFrame();
 	await s.wait(400);
 	log();
 	if (sb.run) await sb.run(s);
 	await s.wait(600);
 } finally {
-	capturing = false;
+	stop.abort();
 	await capture;
 	await browser.close();
 }
+if (captureError) throw captureError;
 if (frames.length < 2) fail("Fewer than two frames were captured.");
 
 // Frames come only as fast as the page renders: hold each until the next, then resample to 30 fps.

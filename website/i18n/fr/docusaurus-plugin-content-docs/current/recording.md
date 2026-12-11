@@ -70,7 +70,7 @@ Lancer l'enregistrement déclenche un compte à rebours 3‑2‑1, affiché en s
 
 - **Bouton de disposition** : fait passer le HUD de l'horizontale à la verticale, et inversement ; ce choix est conservé d'une session à l'autre.
 - **Paramètres des périphériques** (l'engrenage) : le micro et la caméra sélectionnés, sans quitter le HUD.
-- **Notes** (sauf sous Linux) : ouvre une petite fenêtre de texte enrichi qui sert de bloc-notes, pratique pour un script ou un aide-mémoire pendant l'enregistrement. Son contenu est conservé localement d'une session à l'autre.
+- **Notes** : ouvre une petite fenêtre de texte enrichi qui sert de bloc-notes, pratique pour un script ou un aide-mémoire pendant l'enregistrement. Son contenu est conservé localement d'une session à l'autre. Sur le bureau, la fenêtre reste au premier plan lorsque le système le permet. Sous Wayland natif, les notes peuvent passer derrière d’autres fenêtres, car le protocole standard ne permet pas à une fenêtre ordinaire de demander à rester au-dessus des autres. Certains bureaux proposent leur propre réglage, comme « Conserver au-dessus des autres » dans KDE. Sur macOS, les notes ne s’affichent pas par-dessus l’espace plein écran d’une autre application.
 - **Langue** : un sélecteur de langue (15 langues) qui ne concerne que l'interface d'OpenScreen, pas votre enregistrement.
 - Des commandes de fenêtre pour masquer le HUD ou quitter l'application.
 

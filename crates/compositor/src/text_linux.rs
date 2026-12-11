@@ -129,7 +129,7 @@ fn with_embedded_fonts(
     let before: std::collections::HashSet<_> = db.faces().map(|f| f.id).collect();
     for path in files {
         if let Err(e) = db.load_font_file(path) {
-            eprintln!("[text] police non chargee ({e}) : {}", path.display());
+            eprintln!("[text] font not loaded ({e}): {}", path.display());
         }
     }
     let shipped: std::collections::HashSet<String> = db

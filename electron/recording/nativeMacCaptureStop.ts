@@ -338,6 +338,32 @@ export function sendNativeMacStopCommand(proc: ChildProcessWithoutNullStreams): 
 }
 
 /**
+ * A closed helper can still be registered when the HUD missed its interruption event.
+ * Preserve or salvage its take through the normal stop before letting another take start.
+ * If recovery still fails after a retry, the old file stays on disk and the slot is released.
+ */
+export async function finishExitedNativeMacCaptureBeforeStart(
+	exit: NativeMacCaptureExit | null,
+	stopInFlight: boolean,
+	finish: (options: {
+		releaseAfterRetry: boolean;
+	}) => Promise<{ success: boolean; error?: string; retryable?: boolean; released?: boolean }>,
+): Promise<{ success: true } | { success: false; error: string }> {
+	if (!exit || stopInFlight) {
+		return { success: false, error: "Native macOS capture is already running." };
+	}
+	const first = await finish({ releaseAfterRetry: false });
+	const result = first.retryable ? await finish({ releaseAfterRetry: true }) : first;
+	if (!result.success && !result.released) {
+		return {
+			success: false,
+			error: result.error ?? "Could not finish saving the previous native macOS capture.",
+		};
+	}
+	return { success: true };
+}
+
+/**
  * The files a discarded take leaves behind, whatever its stop returned: a take
  * thrown away after its writer died used to stay on disk as an orphan .mp4,
  * because removing it depended on the stop having worked.

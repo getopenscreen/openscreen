@@ -630,13 +630,14 @@ impl CursorTrack {
         }
         let (stiffness, damping, mass) = cursor_spring_config(factor);
         let unbroken = &camera.samples;
-        let mut drawn = Vec::with_capacity(unbroken.len() + breaks.len());
+        let mut drawn = Vec::with_capacity(unbroken.len() + 2 * breaks.len());
         let mut i = 0;
+        let mut outgoing = None;
         for (k, &at) in breaks.iter().enumerate() {
             if at >= end - 1e-6 {
                 break;
             }
-            let first = unbroken.partition_point(|s| s.0 < at - 1e-6).max(i);
+            let first = unbroken.partition_point(|s| s.0 < at && at - s.0 >= 1e-6).max(i);
             drawn.extend_from_slice(&unbroken[i..first]);
             i = first;
             // The break is a sample of its own, the first of its run: a clip rarely starts on the
@@ -648,22 +649,34 @@ impl CursorTrack {
             // or more.
             let (mut x, mut y) = self.at(at).unwrap_or((0.0, 0.0));
             let (mut vx, mut vy) = self.velocity_after(at, end);
+            let (left_x, left_y) =
+                outgoing.take().unwrap_or_else(|| sample_at(unbroken, at).unwrap_or((x, y)));
+            drawn.push((at, left_x, left_y));
             drawn.push((at, x, y));
             if unbroken.get(i).is_some_and(|s| (s.0 - at).abs() < 1e-6) {
                 i += 1;
             }
             let next = breaks.get(k + 1).copied().unwrap_or(f32::INFINITY);
             let visible = self.visible_at(at);
-            while i < unbroken.len() && unbroken[i].0 < next - 1e-6 {
+            while i < unbroken.len() {
                 let (t, ux, uy) = unbroken[i];
                 // A phase that hides the cursor restarts both springs there, at rest on the
                 // pointer: they are one from that sample on.
                 if self.visible_at(t) != visible {
+                    if t >= next {
+                        outgoing = sample_at(&[*drawn.last().unwrap(), (t, ux, uy)], next);
+                    }
                     break;
                 }
                 let (tx, ty) = self.at(t).unwrap_or((0.0, 0.0));
                 (x, vx) = spring_step(x, vx, tx, stiffness, damping, mass, STEP_S);
                 (y, vy) = spring_step(y, vy, ty, stiffness, damping, mass, STEP_S);
+                if t >= next {
+                    // Evaluate the outgoing spring at the cut using its enclosing grid step.
+                    let previous = *drawn.last().unwrap();
+                    outgoing = sample_at(&[previous, (t, x, y)], next);
+                    break;
+                }
                 drawn.push((t, x, y));
                 i += 1;
                 // The unbroken spring's velocity is its last step over the step's length.
@@ -678,14 +691,39 @@ impl CursorTrack {
             }
         }
         drawn.extend_from_slice(&unbroken[i..]);
-        // A cut at or after the last sample keeps the pointer where telemetry left it: the last
-        // sample is the raw one, not a spring still on its way there.
-        if breaks.last().is_some_and(|&b| b >= end - 1e-6) {
-            if let (Some(last), Some(&(_, x, y))) = (drawn.last_mut(), self.samples.last()) {
-                *last = (last.0, x, y);
+        // A cut at or after the last sample keeps the pointer where telemetry left it: from the
+        // cut on, the raw pointer, not a spring still on its way there. Up to the cut, the spring
+        // as it was, so an earlier clip that plays past the telemetry end keeps its own path
+        // whatever later cut the timeline holds: the step happens at the cut, not before it.
+        if let Some(&b) = breaks.iter().find(|&&b| b >= end - 1e-6) {
+            if let (Some((sx, sy)), Some(&(_, x, y))) =
+                (outgoing.or_else(|| sample_at(&drawn, b)), self.samples.last())
+            {
+                drawn.truncate(drawn.partition_point(|s| s.0 < b));
+                drawn.push((b, sx, sy));
+                drawn.push((b, x, y));
             }
         }
         CursorTrack { samples: std::sync::Arc::new(drawn), ..camera }
+    }
+
+    /// Compare the inputs to smoothing, excluding the derived view cache.
+    pub(crate) fn same_telemetry(&self, other: &Self) -> bool {
+        self.samples == other.samples
+            && self.clicks == other.clicks
+            && self.click_points == other.click_points
+            && self.visibility == other.visibility
+            && self.types == other.types
+    }
+
+    /// Approximate allocation for the drawn, camera and follow grids of a variant.
+    pub(crate) fn smoothing_grid_bytes(&self, factor: f32, breaks: usize) -> usize {
+        if self.samples.len() < 2 || factor <= 0.0 {
+            return 0;
+        }
+        let duration = self.samples.last().unwrap().0 - self.samples[0].0;
+        let points = (duration * 240.0).ceil() as usize + 2;
+        (3 * points + 2 * breaks) * std::mem::size_of::<(f32, f32, f32)>()
     }
 
     /// Whether the two tracks share their samples rather than each holding a copy.
@@ -711,7 +749,9 @@ impl CursorTrack {
     /// - Entre 1.5s et 1.8s d'inactivité, il s'estompe linéairement de 1.0 à 0.0 (fade-out 300ms).
     /// - Au-delà de 1.8s, opacité 0.0.
     pub fn opacity_at(&self, t: f32, auto_hide: bool) -> f32 {
-        if !auto_hide || self.samples.is_empty() {
+        // The unbroken spring tracks movement without synthetic cut restarts.
+        let samples = &self.camera_samples;
+        if !auto_hide || samples.is_empty() {
             return 1.0;
         }
 
@@ -724,16 +764,16 @@ impl CursorTrack {
             i => Some(self.clicks[i - 1]),
         };
 
-        let (cx, cy) = match self.at(t) {
+        let (cx, cy) = match sample_at(samples, t) {
             Some(p) => p,
             None => return 1.0,
         };
 
-        let idx = self.samples.partition_point(|s| s.0 <= t);
-        let start_t = self.samples[0].0;
+        let idx = samples.partition_point(|s| s.0 <= t);
+        let start_t = samples[0].0;
 
         let mut arrival_t = if idx > 0 {
-            self.samples[idx - 1].0
+            samples[idx - 1].0
         } else {
             start_t
         };
@@ -741,11 +781,11 @@ impl CursorTrack {
         if idx > 0 {
             let mut i = idx - 1;
             while i > 0 {
-                let prev = self.samples[i - 1];
+                let prev = samples[i - 1];
                 let dx = cx - prev.1;
                 let dy = cy - prev.2;
                 if dx * dx + dy * dy > MOVE_THRESH_SQ {
-                    arrival_t = self.samples[i].0;
+                    arrival_t = samples[i].0;
                     break;
                 }
                 if t - prev.0 > IDLE_TIMEOUT_S + FADE_DURATION_S {
@@ -760,8 +800,8 @@ impl CursorTrack {
         }
 
         if idx > 1 {
-            let s1 = self.samples[idx - 1];
-            let s0 = self.samples[idx - 2];
+            let s1 = samples[idx - 1];
+            let s0 = samples[idx - 2];
             let d_step = (s1.1 - s0.1) * (s1.1 - s0.1) + (s1.2 - s0.2) * (s1.2 - s0.2);
             if d_step > 0.005 * 0.005 && (t - s1.0).abs() < 0.1 {
                 arrival_t = t;
@@ -843,6 +883,44 @@ fn cursor_spring_config(smoothing_factor: f32) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cut_before_visibility_reset_keeps_the_outgoing_spring() {
+        let raw = CursorTrack::new_with_visibility(
+            vec![
+                (0.0, 0.1, 0.0),
+                (0.45, 0.1, 0.0),
+                (0.49, 0.9, 0.0),
+                (0.502, 0.9, 0.0),
+                (1.0, 0.9, 0.0),
+            ],
+            vec![],
+            vec![],
+            vec![(0.502, false)],
+        );
+        let one = raw.smoothed_with_breaks(0.5, &[0.49]);
+        let two = raw.smoothed_with_breaks(0.5, &[0.49, 0.5018]);
+        let (before, _) = one.at(0.5017).unwrap();
+        let (after, _) = two.at(0.5017).unwrap();
+        assert!((before - after).abs() < 1e-6);
+        assert_eq!(two.at(0.5018), raw.at(0.5018));
+    }
+
+    #[test]
+    fn terminal_restart_does_not_wake_an_idle_cursor() {
+        let samples = vec![(0.0, 0.1, 0.0), (0.1, 0.9, 0.0)];
+        let raw = CursorTrack::new(samples.clone(), vec![], vec![]);
+        let cut = raw.smoothed_with_breaks(0.5, &[3.0]);
+        assert_ne!(cut.at(2.99), cut.at(3.0));
+        assert_eq!(cut.opacity_at(3.0, true), 0.0);
+        let clicked = CursorTrack::new(samples, vec![2.9], vec![]);
+        assert_eq!(
+            clicked
+                .smoothed_with_breaks(0.5, &[3.0])
+                .opacity_at(3.0, true),
+            1.0
+        );
+    }
 
     #[test]
     fn turned_track_mirrors_positions_and_keeps_times() {
@@ -1392,6 +1470,15 @@ mod break_tests {
     }
 
     #[test]
+    fn a_cut_just_outside_grid_tolerance_keeps_samples_sorted() {
+        let raw = CursorTrack::new(vec![(0.0, 0.1, 0.5), (1.0, 0.9, 0.5)], vec![], vec![]);
+        let cut = f32::from_bits(0.5_f32.to_bits() + 17);
+        let track = raw.smoothed_with_breaks(0.5, &[cut]);
+        assert!(track.samples.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert_eq!(track.at(cut), raw.at(cut));
+    }
+
+    #[test]
     fn the_clips_of_a_chain_draw_one_path_across_their_split() {
         // A pointer that keeps moving after a cut at 2 s. Both clips of the chain [2, 2.05] and
         // [2.05, 4] are smoothed with the restart at 2, so the path has no step at the split,
@@ -1475,6 +1562,44 @@ mod break_tests {
         for at in [2.0, 2.5] {
             let x = raw.smoothed_with_breaks(0.5, &[at]).at(at).unwrap().0;
             assert!((x - 0.9).abs() < 1e-6, "{x} after a cut at {at}");
+        }
+    }
+
+    #[test]
+    fn a_cut_preserves_the_outgoing_spring_up_to_its_timestamp() {
+        let raw = CursorTrack::new(
+            vec![(0.0, 0.1, 0.5), (1.0, 0.9, 0.5)],
+            vec![],
+            vec![],
+        );
+        let before = raw.smoothed_with_breaks(0.5, &[0.6]);
+        for cut in [0.601, 0.617, 1.0] {
+            let track = raw.smoothed_with_breaks(0.5, &[0.6, cut]);
+            let (x, _) = track.at(cut - 0.0001).unwrap();
+            let (expected, _) = before.at(cut - 0.0001).unwrap();
+            assert!((x - expected).abs() < 1e-6, "outgoing spring before {cut}");
+            assert_eq!(track.at(cut), raw.at(cut));
+        }
+    }
+
+    /// A cut after the telemetry end leaves the earlier clip's spring as it was: a clip that plays
+    /// past the last sample holds the smoothed endpoint until the later cut.
+    #[test]
+    fn a_break_after_the_last_sample_keeps_the_smoothed_endpoint_before_it() {
+        let samples: Vec<_> = (0..=60)
+            .map(|i| {
+                let t = i as f32 / 30.0;
+                (t, if t < 1.9 { 0.1 } else { 0.9 }, 0.5)
+            })
+            .collect();
+        let raw = CursorTrack::new(samples, vec![], vec![(0.0, "arrow".to_string())]);
+        let unbroken = raw.smoothed(0.5);
+        let track = raw.smoothed_with_breaks(0.5, &[2.5]);
+        for t in [1.0, 2.0, 2.25, 2.49] {
+            assert_eq!(track.at(t), unbroken.at(t), "before the cut at {t}");
+        }
+        for t in [2.5, 3.0] {
+            assert!((track.at(t).unwrap().0 - 0.9).abs() < 1e-6, "after the cut at {t}");
         }
     }
 }

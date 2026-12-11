@@ -2,7 +2,8 @@
 import "@testing-library/jest-dom";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AxcutClip, AxcutTrimRange } from "@/lib/ai-edition/schema";
+import { type AxcutClip, type AxcutTrimRange, createEmptyDocument } from "@/lib/ai-edition/schema";
+import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import type { SpeedRegion } from "@/lib/ai-edition/timeline/speed";
 import { type VideoSource, VirtualPreview } from "./VirtualPreview";
 
@@ -25,6 +26,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	useProjectStore.getState().clear();
 	vi.unstubAllGlobals();
 });
 
@@ -495,8 +497,10 @@ describe("VirtualPreview imported audio track boost", () => {
 		);
 		const videoEl = container.querySelector("video");
 		if (!videoEl) throw new Error("no <video>");
-		driveVideo(videoEl as HTMLVideoElement);
+		const playback = driveVideo(videoEl);
 		act(() => fireEvent.loadedMetadata(videoEl));
+		playback.play();
+		act(() => fireEvent.play(videoEl));
 		const audioEl = container.querySelector<HTMLAudioElement>(
 			'[data-testid="preview-audio-track-trk"]',
 		);
@@ -522,9 +526,13 @@ describe("VirtualPreview imported audio track boost", () => {
 		);
 		const videoEl = container.querySelector("video");
 		if (!videoEl) throw new Error("no <video>");
-		driveVideo(videoEl as HTMLVideoElement);
+		const playback = driveVideo(videoEl);
+		Object.defineProperty(videoEl, "audioTracks", { value: { length: 1 } });
 		act(() => fireEvent.loadedMetadata(videoEl));
 
+		expect(createdShapers).toHaveLength(0);
+		playback.play();
+		act(() => fireEvent.play(videoEl));
 		const ceiling = createdShapers.at(-1);
 		expect(ceiling?.curve).toBeInstanceOf(Float32Array);
 		const speakers = ceiling?.connect.mock.calls[0]?.[0];
@@ -532,6 +540,70 @@ describe("VirtualPreview imported audio track boost", () => {
 		for (const gain of createdGains) {
 			expect(gain.connect).not.toHaveBeenCalledWith(speakers);
 		}
+	});
+
+	it.each([
+		{ cursorShow: true, cursorClickSound: false, expectedGraphs: 0 },
+		{ cursorShow: false, cursorClickSound: true, expectedGraphs: 0 },
+		{ cursorShow: true, cursorClickSound: true, expectedGraphs: 1 },
+	])("opens the output device for silent playback only when clicks can play ($cursorShow, $cursorClickSound)", ({
+		cursorShow,
+		cursorClickSound,
+		expectedGraphs,
+	}) => {
+		const document = createEmptyDocument({ projectId: "p", title: "t" });
+		useProjectStore.setState({
+			projectId: "p",
+			document: { ...document, legacyEditor: { cursorShow, cursorClickSound } },
+		});
+		const { container } = render(
+			<VirtualPreview
+				videoSources={[{ id: "a1", src: "file:///tmp/a1.mp4", label: "a1" }]}
+				clips={[clip("c1", "a1", 0, 10, 0)]}
+				onTimeChange={vi.fn()}
+			/>,
+		);
+		const video = container.querySelector("video");
+		if (!video) throw new Error("no <video>");
+		const playback = driveVideo(video);
+		Object.defineProperty(video, "audioTracks", { value: { length: 0 } });
+		act(() => fireEvent.loadedMetadata(video));
+		playback.play();
+		act(() => fireEvent.play(video));
+		expect(createdShapers).toHaveLength(expectedGraphs);
+	});
+
+	it("waits for playback again when a silent source is replaced by a paused audio source", () => {
+		const preview = (id: string) => (
+			<VirtualPreview
+				videoSources={[{ id, src: `file:///tmp/${id}.mp4`, label: id }]}
+				clips={[clip(id, id, 0, 10, 0)]}
+				onTimeChange={vi.fn()}
+			/>
+		);
+		const { container, rerender } = render(preview("silent"));
+		const silent = container.querySelector("video");
+		if (!silent) throw new Error("no silent <video>");
+		const silentPlayback = driveVideo(silent);
+		Object.defineProperty(silent, "audioTracks", { value: { length: 0 } });
+		act(() => fireEvent.loadedMetadata(silent));
+		silentPlayback.play();
+		act(() => fireEvent.play(silent));
+		silentPlayback.pause();
+		act(() => fireEvent.pause(silent));
+		expect(createdShapers).toHaveLength(0);
+
+		rerender(preview("with-audio"));
+		const withAudio = container.querySelector("video");
+		if (!withAudio) throw new Error("no audio-bearing <video>");
+		const audioPlayback = driveVideo(withAudio);
+		Object.defineProperty(withAudio, "audioTracks", { value: { length: 1 } });
+		act(() => fireEvent.loadedMetadata(withAudio));
+		expect(createdShapers).toHaveLength(0);
+
+		audioPlayback.play();
+		act(() => fireEvent.play(withAudio));
+		expect(createdShapers).toHaveLength(1);
 	});
 });
 

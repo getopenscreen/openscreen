@@ -126,8 +126,8 @@ async fn create_async(want: Backend) -> Result<Gpu> {
         })
         .await
         .context(match want {
-            Backend::Hardware => "aucun adaptateur graphique compatible",
-            Backend::Cpu => "aucun rasteriseur logiciel Vulkan (lavapipe) sur cet hote",
+            Backend::Hardware => "no compatible graphics adapter",
+            Backend::Cpu => "no Vulkan software rasterizer (lavapipe) on this host",
         })?;
     let info = adapter.get_info();
     let got = classify(&info);
@@ -163,7 +163,7 @@ async fn create_async(want: Backend) -> Result<Gpu> {
     // tombe sur lavapipe rendait a quelques fps sans que rien -- ni log, ni rapport
     // de bug -- ne permette de l'etablir a distance.
     eprintln!(
-        "[d3d] adaptateur Vulkan : {} ({:?}, {:?}) -> backend {:?}, export dmabuf {}",
+        "[d3d] Vulkan adapter: {} ({:?}, {:?}) -> backend {:?}, dmabuf export {}",
         info.name,
         info.device_type,
         info.backend,
@@ -212,7 +212,7 @@ fn forced_backend() -> Option<Backend> {
     let raw = std::env::var(FORCE_VAR).ok()?;
     let parsed = parse_forced_backend(&raw);
     if parsed.is_none() {
-        eprintln!("[d3d] {FORCE_VAR}={raw} ignore (attendu : hardware|cpu)");
+        eprintln!("[d3d] {FORCE_VAR}={raw} ignored (expected: hardware|cpu)");
     }
     parsed
 }
@@ -288,7 +288,7 @@ impl Gpu {
         static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
         GPU.get_or_init(|| {
             Gpu::create_auto(false)
-                .map_err(|e| eprintln!("pas d'adaptateur Vulkan ({e:#})"))
+                .map_err(|e| eprintln!("no Vulkan adapter ({e:#})"))
                 .ok()
         })
         .as_ref()

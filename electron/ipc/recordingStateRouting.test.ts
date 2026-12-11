@@ -45,6 +45,36 @@ describe("recording state routing", () => {
 		expect(handlerBody(`stop-native-${platform}-recording`)).toContain("setAppRecording(false");
 	});
 
+	it("keeps the previous macOS capture registered for a salvage retry", () => {
+		const stop = handlerBody("stop-native-mac-recording");
+		expect(stop).toContain("const retryable = salvage?.retryable === true");
+		expect(stop).toContain("retrySalvage = retryable && !releaseAfterRetry");
+		expect(stop).toContain("const released = retryable && releaseAfterRetry");
+		const cleanup = stop.slice(stop.indexOf("} finally {"));
+		const guard = cleanup.indexOf("if (!retrySalvage) {");
+		expect(guard).toBeGreaterThan(cleanup.indexOf("nativeMacStopInFlight = false"));
+		const reset = cleanup.slice(guard, cleanup.indexOf("}", guard));
+		expect(reset).toContain("nativeMacCaptureProcess = null");
+		expect(reset).toContain("nativeMacCaptureTargetPath = null");
+		const start = handlerBody("start-native-mac-recording");
+		expect(start).toMatch(/nativeMacStopInFlight,\s+stopNativeMacRecording,/);
+		expect(start.indexOf("finishExitedNativeMacCaptureBeforeStart(")).toBeLessThan(
+			start.indexOf("fs.lstat(outputPath)"),
+		);
+		expect(start).not.toContain("nativeRecordingWarning = null");
+	});
+
+	it("hands off the measured video duration from a completed or recovered macOS capture", () => {
+		const stop = handlerBody("stop-native-mac-recording");
+		expect(stop).toContain("await inspectNativeMacCapture(screenVideoPath)");
+		expect(stop).toContain("durationMs = inspection.durationSec * 1000");
+		expect(stop).toContain("durationMs = salvage.durationSec * 1000");
+		const session = stop.slice(stop.indexOf("const session: RecordingSession"));
+		expect(session.split("setCurrentRecordingSessionState(session)")[0]).toContain(
+			"{ screenDurationMs: durationMs }",
+		);
+	});
+
 	it("a take's outcome is accepted from the main window only, before anything else", () => {
 		const body = handlerBody("recording-outcome");
 		const guard = body.indexOf(

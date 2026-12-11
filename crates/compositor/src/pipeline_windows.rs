@@ -3,7 +3,7 @@
 //! tout le run, deux lectures seulement. Rien dans la boucle ne peut fausser le fps.
 
 use crate::audio::{
-    assemble_concatenated_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
+    assemble_owned_pcm, build_audio_concat_plan, finish_audio, mix_click_hits,
     mix_external_tracks,
     AacEncoder, PlanarPcm,
 };
@@ -972,8 +972,6 @@ impl Decoder {
     /// perf multiclip — un seul seek par frontière de clip, décodage séquentiel ensuite,
     /// donc le débit par frame ne change pas. Renvoie la frame (ou null à EOF).
     pub(crate) unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut AVFrame> {
-        // Tout seek invalide un éventuel peek en attente — cf. pipeline_macos::Decoder::seek_to.
-        self.has_peek = false;
         let tb_sec = self.tb_sec();
 
         // Chemin rapide. Le seek complet ci-dessous jette TOUT l'état du décodeur et repart
@@ -985,7 +983,7 @@ impl Decoder {
         // repartir d'une image clé.
         //
         // Le critère d'arrêt du déroulement est la MÊME expression que celui du seek complet
-        // (cf. `decode_forward_to`), donc les deux chemins rendent la même frame : c'est une
+        // (cf. `decode_seek_forward`), donc les deux chemins rendent la même frame : c'est une
         // optimisation, pas un changement de comportement.
         if tb_sec > 0.0 {
             if let Some(pts) = self.cur_pts {
@@ -994,18 +992,18 @@ impl Decoder {
                 // 1) La frame courante EST celle demandée : rien à décoder du tout.
                 //    `cur_frame()`, pas `self.frame` : en backend CPU la frame exploitable
                 //    est la texture NV12 déjà présentée, pas la frame système du décodeur.
-                if (cur - seconds).abs() < frame_dur * 0.5 {
+                if cur <= seconds && seconds - cur < frame_dur * 0.5 {
                     return Ok(self.cur_frame());
                 }
                 // 2) La cible est DEVANT et à portée : dérouler depuis ici. Au-delà du seuil,
                 //    repartir d'une image clé redevient moins cher — un seek coûte en moyenne
                 //    un demi-GOP, soit ~0,5 s sur nos captures.
                 if cur < seconds && seconds - cur <= SEEK_FORWARD_MAX_SEC {
-                    let f = self.decode_forward_to(seconds, tb_sec)?;
+                    let f = crate::timeline_walk::decode_seek_forward(self, seconds, tb_sec)?;
                     if !f.is_null() {
                         return Ok(f);
                     }
-                    // `decode_forward_to` a atteint l'EOF avant la cible — typiquement un
+                    // `decode_seek_forward` a atteint l'EOF avant la cible — typiquement un
                     // décodeur réactivé depuis le pool (`live::swap_clip_pooled`), laissé en fin
                     // de flux (`sent_eof`), qui ne peut plus avancer. On NE rend PAS `null` : ça
                     // forçait l'appelant à tout ROUVRIR (~190 ms mesurés), le pire à-coup ressenti
@@ -1017,26 +1015,18 @@ impl Decoder {
             }
         }
 
+        crate::timeline_walk::seek_indexed(self, seconds, tb_sec)
+    }
+
+    pub(crate) unsafe fn seek_keyframe(&mut self, seconds: f64, tb_sec: f64) -> Result<*mut AVFrame> {
         let target = if tb_sec > 0.0 { (seconds / tb_sec) as i64 } else { 0 };
         averr(av_seek_frame(self.fmt, self.vidx, target, AVSEEK_FLAG_BACKWARD), "seek_to")?;
         avcodec_flush_buffers(self.dctx);
         // L'état vient d'être jeté : plus aucune frame courante exploitable.
+        self.has_peek = false;
         self.cur_pts = None;
         self.sent_eof = false;
-        loop {
-            let f = self.next()?;
-            if f.is_null() {
-                return Ok(ptr::null_mut());
-            }
-            let pts = (*f).best_effort_timestamp;
-            // pas de pts fiable ou pas de time_base → on prend la 1re frame après la keyframe.
-            if pts == i64::MIN || tb_sec <= 0.0 {
-                return Ok(f);
-            }
-            if (pts as f64) * tb_sec >= seconds - tb_sec * 0.5 {
-                return Ok(f);
-            }
-        }
+        self.next()
     }
 
     /// `seek_to`, mais une cible au-delà de la dernière image se pose sur cette dernière image au
@@ -1055,25 +1045,6 @@ impl Decoder {
         match self.cur_pts.take() {
             Some(last) => self.seek_to(last as f64 * self.tb_sec()),
             None => Ok(frame),
-        }
-    }
-
-    /// Déroule le décodeur en avant jusqu'à la première frame à `seconds` ou après, SANS
-    /// jeter son état. Critère d'arrêt identique à celui du seek complet — c'est ce qui
-    /// garantit que les deux chemins rendent exactement la même frame.
-    unsafe fn decode_forward_to(&mut self, seconds: f64, tb_sec: f64) -> Result<*mut AVFrame> {
-        loop {
-            let f = self.next()?;
-            if f.is_null() {
-                return Ok(ptr::null_mut());
-            }
-            let pts = (*f).best_effort_timestamp;
-            if pts == i64::MIN {
-                return Ok(f);
-            }
-            if (pts as f64) * tb_sec >= seconds - tb_sec * 0.5 {
-                return Ok(f);
-            }
         }
     }
 
@@ -1444,29 +1415,35 @@ impl ExportCodec {
     ///   ponytail: donc descente GPU→CPU puis remontée CPU→GPU sur Intel, une frame à la fois.
     ///   Le zéro-copie y demanderait un device QSV dérivé du nôtre et `AV_PIX_FMT_QSV` ; à
     ///   faire quand on aura une machine Intel pour le mesurer, pas avant.
-    /// - `libopenh264` / `libkvazaar` — dernier recours 100 % logiciel. **Pas** libx264/libx265 :
-    ///   le ffmpeg vendorisé est le build LGPL, `--disable-libx264 --disable-libx265`. Ces deux
-    ///   là y sont, et sont les seuls encodeurs logiciels H264/H265 dont on dispose.
-    fn candidates(&self) -> &'static [EncoderCandidate] {
+    /// - `libopenh264` / `libkvazaar` — les encodeurs logiciels du build LGPL, prioritaires
+    ///   avec WARP et en dernier recours sur le chemin matériel.
+    fn candidates(&self, software_frames: bool) -> [EncoderCandidate; 5] {
         const D3D11: AVPixelFormat::Type = AVPixelFormat::AV_PIX_FMT_D3D11;
         const NV12: AVPixelFormat::Type = AVPixelFormat::AV_PIX_FMT_NV12;
         const YUV420P: AVPixelFormat::Type = AVPixelFormat::AV_PIX_FMT_YUV420P;
-        match self {
-            ExportCodec::H264 => &[
+        let mut candidates = match self {
+            ExportCodec::H264 => [
                 ("h264_amf", D3D11),
                 ("h264_nvenc", D3D11),
                 ("h264_qsv", NV12),
                 ("h264_mf", NV12),
                 ("libopenh264", YUV420P),
             ],
-            ExportCodec::H265 => &[
+            ExportCodec::H265 => [
                 ("hevc_amf", D3D11),
                 ("hevc_nvenc", D3D11),
                 ("hevc_qsv", NV12),
                 ("hevc_mf", NV12),
                 ("libkvazaar", YUV420P),
             ],
+        };
+        // Un encodeur qui reçoit ses images en RAM peut quand même ouvrir un pilote vidéo.
+        // En VM, il peut s'initialiser puis perdre le périphérique. Sur WARP, choisir d'abord
+        // l'encodeur dont le traitement se fait entièrement en logiciel.
+        if software_frames {
+            candidates.rotate_right(1);
         }
+        candidates
     }
 }
 
@@ -1516,7 +1493,7 @@ impl VideoEncoder {
     ) -> Result<VideoEncoder> {
         let forced = std::env::var("OPENSCREEN_EXPORT_ENCODER").ok();
         let mut refused: Vec<String> = Vec::new();
-        for &candidate in codec.candidates() {
+        for candidate in codec.candidates(hw_frames.is_null()) {
             let (name, pix_fmt) = candidate;
             if forced.as_deref().is_some_and(|forced| forced != name) {
                 continue;
@@ -1654,7 +1631,7 @@ impl VideoEncoder {
         h: u32,
         pts: i64,
     ) -> Result<()> {
-        debug_assert!(!self.sw.is_null(), "backend CPU : aucun candidat D3D11 ne doit gagner");
+        debug_assert!(!self.sw.is_null(), "CPU backend: no D3D11 candidate may win");
         averr(av_frame_make_writable(self.sw), "frame_make_writable")?;
         let landing = if self.nv12.is_null() { self.sw } else { self.nv12 };
         comp.read_nv12_scaled(
@@ -1682,7 +1659,7 @@ unsafe fn alloc_sw_frame(pix_fmt: AVPixelFormat::Type, w: i32, h: i32) -> Result
     (*frame).format = pix_fmt;
     (*frame).width = w;
     (*frame).height = h;
-    if let Err(error) = averr(av_frame_get_buffer(frame, 0), "av_frame_get_buffer (tampon encodeur)")
+    if let Err(error) = averr(av_frame_get_buffer(frame, 0), "av_frame_get_buffer (encoder buffer)")
     {
         av_frame_free(&mut (frame as *mut _));
         return Err(error);
@@ -1927,7 +1904,7 @@ unsafe fn run_multi_inner(
     );
     let assembled_audio = finish_audio(
         mix_click_hits(
-            mix_external_tracks(assemble_concatenated_pcm(&clip_pcm, &audio_plan), &audio_tracks),
+            mix_external_tracks(assemble_owned_pcm(clip_pcm, &audio_plan), &audio_tracks),
             &click_sound,
         ),
         audio_settings,
@@ -1983,39 +1960,43 @@ mod tests {
     #[derive(Debug, PartialEq, Eq)]
     enum HardwarePrerequisite {
         Available,
-        Unsupported,
+        Unsupported(windows::core::HRESULT),
     }
 
-    const DXGI_ERROR_UNSUPPORTED_CODE: i32 = 0x887A_0004u32 as i32;
+    const DXGI_ERROR_UNSUPPORTED: windows::core::HRESULT =
+        windows::core::HRESULT(0x887A_0004u32 as i32);
 
     fn classify_hardware_prerequisite(
         result: windows::core::Result<()>,
+        unsupported: windows::core::HRESULT,
     ) -> windows::core::Result<HardwarePrerequisite> {
         match result {
             Ok(()) => Ok(HardwarePrerequisite::Available),
-            Err(error) if error.code().0 == DXGI_ERROR_UNSUPPORTED_CODE => {
-                Ok(HardwarePrerequisite::Unsupported)
+            Err(error) if error.code() == unsupported => {
+                Ok(HardwarePrerequisite::Unsupported(unsupported))
             }
             Err(error) => Err(error),
         }
     }
 
-    fn raw_hardware_prerequisite() -> windows::core::Result<()> {
-        use windows::Win32::Foundation::{E_UNEXPECTED, HMODULE};
+    fn raw_hardware_prerequisite() -> windows::core::Result<HardwarePrerequisite> {
+        use windows::core::Interface;
+        use windows::Win32::Foundation::{E_NOINTERFACE, E_UNEXPECTED, HMODULE};
         use windows::Win32::Graphics::Direct3D::{
             D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0,
             D3D_FEATURE_LEVEL_11_1,
         };
         use windows::Win32::Graphics::Direct3D11::{
-            D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+            D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11VideoContext,
+            ID3D11VideoDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            D3D11_SDK_VERSION,
         };
 
         let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
         let mut got = D3D_FEATURE_LEVEL::default();
-        unsafe {
+        let created = unsafe {
             D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
@@ -2026,19 +2007,31 @@ mod tests {
                 Some(&mut device),
                 Some(&mut got),
                 Some(&mut context),
-            )?;
+            )
+        };
+        let prerequisite = classify_hardware_prerequisite(created, DXGI_ERROR_UNSUPPORTED)?;
+        if prerequisite != HardwarePrerequisite::Available {
+            return Ok(prerequisite);
         }
-        if device.is_none() || context.is_none() || got.0 < D3D_FEATURE_LEVEL_11_0.0 {
+        let (Some(device), Some(context)) = (device, context) else {
+            return Err(windows::core::Error::from(E_UNEXPECTED));
+        };
+        if got.0 < D3D_FEATURE_LEVEL_11_0.0 {
             return Err(windows::core::Error::from(E_UNEXPECTED));
         }
-        Ok(())
+        let video_interfaces = device
+            .cast::<ID3D11VideoDevice>()
+            .and_then(|_| context.cast::<ID3D11VideoContext>())
+            .map(|_| ());
+        classify_hardware_prerequisite(video_interfaces, E_NOINTERFACE)
     }
 
     fn strict_hardware_gpu(test_name: &str) -> Option<Gpu> {
-        match classify_hardware_prerequisite(raw_hardware_prerequisite()) {
-            Ok(HardwarePrerequisite::Unsupported) => {
+        match raw_hardware_prerequisite() {
+            Ok(HardwarePrerequisite::Unsupported(code)) => {
                 println!(
-                    "NOT_EXECUTED:{test_name}:raw D3D11 preflight returned DXGI_ERROR_UNSUPPORTED (0x887A0004)"
+                    "NOT_EXECUTED:{test_name}:raw D3D11 preflight returned unsupported HRESULT {:#010X}",
+                    code.0 as u32
                 );
                 None
             }
@@ -2096,24 +2089,28 @@ mod tests {
 
     #[test]
     fn hardware_prerequisite_classification() {
-        use windows::Win32::Foundation::{E_INVALIDARG, E_OUTOFMEMORY, E_UNEXPECTED};
+        use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_OUTOFMEMORY, E_UNEXPECTED};
 
         assert_eq!(
-            classify_hardware_prerequisite(Ok(())).expect("success classification"),
+            classify_hardware_prerequisite(Ok(()), DXGI_ERROR_UNSUPPORTED)
+                .expect("success classification"),
             HardwarePrerequisite::Available
         );
-        let unsupported =
-            windows::core::Error::from(windows::core::HRESULT(DXGI_ERROR_UNSUPPORTED_CODE));
-        assert_eq!(
-            classify_hardware_prerequisite(Err(unsupported))
-                .expect("DXGI_ERROR_UNSUPPORTED classification"),
-            HardwarePrerequisite::Unsupported
-        );
-        for hresult in [E_INVALIDARG, E_OUTOFMEMORY, E_UNEXPECTED] {
-            let error = windows::core::Error::from(hresult);
-            let returned = classify_hardware_prerequisite(Err(error))
-                .expect_err("ordinary failures must remain failures");
-            assert_eq!(returned.code(), hresult);
+        for (unsupported, other) in [
+            (DXGI_ERROR_UNSUPPORTED, E_NOINTERFACE),
+            (E_NOINTERFACE, DXGI_ERROR_UNSUPPORTED),
+        ] {
+            assert_eq!(
+                classify_hardware_prerequisite(Err(unsupported.into()), unsupported)
+                    .expect("unsupported prerequisite classification"),
+                HardwarePrerequisite::Unsupported(unsupported)
+            );
+            for hresult in [E_INVALIDARG, E_OUTOFMEMORY, E_UNEXPECTED, other] {
+                let returned =
+                    classify_hardware_prerequisite(Err(hresult.into()), unsupported)
+                        .expect_err("unexpected failures must remain failures");
+                assert_eq!(returned.code(), hresult);
+            }
         }
     }
 
@@ -2125,7 +2122,7 @@ mod tests {
     #[test]
     fn les_candidats_vont_du_zero_copie_a_la_memoire_systeme() {
         for codec in [ExportCodec::H264, ExportCodec::H265] {
-            let candidates = codec.candidates();
+            let candidates = codec.candidates(false);
             let last_d3d11 = candidates
                 .iter()
                 .rposition(|&(_, fmt)| fmt == AVPixelFormat::AV_PIX_FMT_D3D11)
@@ -2143,14 +2140,18 @@ mod tests {
     /// libx264/libx265 sont GPL et absents du build LGPL vendorisé : les nommer ferait un
     /// filet de sécurité qui n'existe pas.
     #[test]
-    fn le_dernier_recours_est_un_encodeur_logiciel_present_dans_le_build_lgpl() {
-        let fallbacks: Vec<&str> = [ExportCodec::H264, ExportCodec::H265]
-            .iter()
-            .map(|codec| codec.candidates().last().expect("liste non vide").0)
-            .collect();
-        assert_eq!(fallbacks, ["libopenh264", "libkvazaar"]);
-        for codec in [ExportCodec::H264, ExportCodec::H265] {
-            for &(name, _) in codec.candidates() {
+    fn warp_priorise_les_encodeurs_logiciels_du_build_lgpl() {
+        for (codec, fallback) in [
+            (ExportCodec::H264, "libopenh264"),
+            (ExportCodec::H265, "libkvazaar"),
+        ] {
+            let hardware = codec.candidates(false);
+            let software = codec.candidates(true);
+            let (last, earlier) = hardware.split_last().expect("liste non vide");
+            assert_eq!(last.0, fallback);
+            assert_eq!(&software[0], last);
+            assert_eq!(&software[1..], earlier);
+            for (name, _) in hardware {
                 assert!(!matches!(name, "libx264" | "libx265"), "{name} absent du build LGPL");
             }
         }

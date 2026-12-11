@@ -1401,6 +1401,7 @@ describe("LaunchWindow overlay sizing", () => {
 		await waitFor(() => {
 			expect(lastRequestedHudSize()[1]).toBe(collapsed);
 		});
+		await waitFor(() => expect(text).not.toBeInTheDocument());
 	});
 
 	it("reclaims the overlay once the content drops well below what was granted", async () => {
@@ -2570,12 +2571,19 @@ describe("LaunchWindow toasts", () => {
 		vi.stubGlobal("ResizeObserver", CapturingResizeObserver);
 	});
 
-	afterEach(() => {
-		act(() => {
-			toast.dismiss();
-		});
-		cleanup();
-		vi.unstubAllGlobals();
+	afterEach(async () => {
+		try {
+			const text = screen.queryByText(DISK_SPACE);
+			if (text) {
+				act(() => {
+					toast.dismiss();
+				});
+				await waitFor(() => expect(text).not.toBeInTheDocument());
+			}
+		} finally {
+			cleanup();
+			vi.unstubAllGlobals();
+		}
 	});
 
 	async function showToast() {
@@ -2659,7 +2667,7 @@ describe("LaunchWindow toasts", () => {
 		// A vertical bar, narrower than a toast.
 		await stubBar(48, 480);
 		await flushResizeObservers();
-		const { list } = await showToast();
+		const { item, list } = await showToast();
 		// Sonner writes the front toast's height on its list once it has measured it; jsdom
 		// has no layout, so the measurement is written here.
 		list.style.setProperty("--front-toast-height", "64px");
@@ -2688,6 +2696,8 @@ describe("LaunchWindow toasts", () => {
 				height: 480,
 			});
 		});
+		// Sonner reclaims the height before its exit timer removes the toast.
+		await waitFor(() => expect(item).not.toBeInTheDocument());
 	});
 	it("does not show an informational notice when only the system overlay is active", () => {
 		recorderState.value.recording = true;

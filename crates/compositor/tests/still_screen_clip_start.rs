@@ -31,6 +31,13 @@
 //! OPENSCREEN_THREE_UPDATES_SOURCE=/path/three_updates.mp4 \
 //!   cargo test -p openscreen-compositor --test still_screen_clip_start
 //! ```
+//!
+//! The third test needs both files: `three_updates.mp4` as the screen, and `still_gap.mp4` as a
+//! camera that stops delivering frames for six seconds and then resumes.
+//!
+//! For the truncated-camera test, set `OPENSCREEN_TRUNCATED_CAMERA_SOURCE` to a camera whose
+//! video ends before 4.5 s. Keeping an audio track past 5 s exercises decoder EOF after the
+//! container duration check. A short video-only container exercises the duration check instead.
 
 use openscreen_compositor::compositor::Compositor;
 use openscreen_compositor::config::Cfg;
@@ -130,4 +137,125 @@ fn frame_inspection_keeps_a_due_update_before_a_still_stretch() {
     let at = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
     let (r, g, b) = (f.rgba[at], f.rgba[at + 1], f.rgba[at + 2]);
     assert!(g > 80 && r < 60 && b < 60, "frame 63 shows the green update: {:?}", (r, g, b));
+}
+
+/// A camera drops frames for seconds under load and then resumes. A cut inside such a hole must
+/// export the last camera frame before it, as a clip that starts before the hole already does,
+/// instead of failing with "the camera video has no readable frame at the clip's start".
+#[test]
+fn a_cut_inside_a_camera_hole_holds_the_last_camera_frame() {
+    let (Some(camera), Some(screen)) = (
+        std::env::var_os("OPENSCREEN_STILL_GAP_SOURCE"),
+        std::env::var_os("OPENSCREEN_THREE_UPDATES_SOURCE"),
+    ) else {
+        eprintln!("skipped: set OPENSCREEN_STILL_GAP_SOURCE and OPENSCREEN_THREE_UPDATES_SOURCE");
+        return;
+    };
+    let camera = camera.to_string_lossy().replace('\\', "/");
+    let screen = screen.to_string_lossy().replace('\\', "/");
+    let gpu = Gpu::create_auto(false).expect("device");
+    let comp = Compositor::new_sized(&gpu, 640, 360).expect("compositor");
+    let with_camera = |start: f64, end: f64| ClipSource {
+        webcam: camera.clone(),
+        ..clip(&screen, start, end)
+    };
+    // Clip 2 starts at 5 s: the screen holds green (1 s), the camera holds red (its last frame
+    // is at 1.983 s, the next one at 8 s). Both are white from 8 s.
+    let clips = [with_camera(0.0, 1.0), with_camera(5.0, 9.0)];
+    let start = FPS as u64;
+    let frames = unsafe {
+        render_frames(&clips, &gpu, &comp, &Cfg::c8(), FPS, &[start, start + 60, start + 90])
+    }
+    .expect("a clip starting in a camera hole must export");
+    assert_eq!(frames.len(), 3);
+    // The camera is the only red thing on screen, wherever the layout puts it.
+    let red_pixels = |rgba: &[u8]| {
+        rgba.chunks_exact(4)
+            .filter(|px| px[0] > 200 && px[1] < 60 && px[2] < 60)
+            .count()
+    };
+    for i in [0, 1] {
+        let red = red_pixels(&frames[i].rgba);
+        assert!(red > 500, "frame {i} holds the red camera frame: {red} px");
+    }
+    // At 8 s the first resumed frame replaces the held frame.
+    assert_eq!(red_pixels(&frames[2].rgba), 0, "frame 2 adopts the white camera frame");
+
+    let near_resume = [with_camera(7.8, 9.0)];
+    let frames = unsafe { render_frames(&near_resume, &gpu, &comp, &Cfg::c8(), FPS, &[0]) }
+        .expect("a cut near the end of the gap must export");
+    assert_eq!(frames.len(), 1);
+    assert!(
+        red_pixels(&frames[0].rgba) > 500,
+        "a cut 200 ms before the camera resumes must hold red"
+    );
+}
+
+#[test]
+fn preview_seek_inside_a_camera_gap_holds_the_preceding_frame() {
+    let (Some(camera), Some(screen)) = (
+        std::env::var_os("OPENSCREEN_STILL_GAP_SOURCE"),
+        std::env::var_os("OPENSCREEN_THREE_UPDATES_SOURCE"),
+    ) else {
+        eprintln!("skipped: use the still-gap and three-updates fixtures");
+        return;
+    };
+    let camera = camera.to_string_lossy().replace('\\', "/");
+    let screen = screen.to_string_lossy().replace('\\', "/");
+    let gpu = Gpu::create_auto(false).expect("device");
+    let comp = Compositor::new_sized(&gpu, 640, 360).expect("compositor");
+    let cfg = Cfg::c8();
+    unsafe {
+        let mut player = openscreen_compositor::live::Player::open(&screen, &camera, &gpu)
+            .expect("preview player");
+        assert!(player.webcam_decoder_is_real());
+        for (target, expected) in [
+            (5.0, 119.0 / 60.0),
+            (7.8, 119.0 / 60.0),
+            (8.0, 8.0),
+            (7.8, 119.0 / 60.0),
+            (5.17, 119.0 / 60.0),
+        ] {
+            assert!(player.present_frame(&comp, &cfg, target).expect("preview seek"));
+            let camera = player.webcam_time_sec();
+            assert!((camera - expected).abs() < 1e-5, "seek to {target}: camera at {camera}");
+            let screen = player.screen_time_sec();
+            let expected_screen = if target < 8.0 { 1.0 } else { 8.0 };
+            assert!((screen - expected_screen).abs() < 1e-5, "seek to {target}: screen at {screen}");
+        }
+        // Seeking to the held frame again must preserve the first frame after the gap.
+        assert!(player.present_frame(&comp, &cfg, 119.0 / 60.0).expect("seek to held frame"));
+        assert!(player.hold_at(&comp, &cfg, 8.0).expect("resume at the first camera update"));
+        let camera = player.webcam_time_sec();
+        assert!((camera - 8.0).abs() < 1e-5, "resume at 8s: camera at {camera}");
+    }
+}
+
+#[test]
+fn a_cut_after_a_truncated_camera_is_rejected() {
+    let (Some(camera), Some(screen)) = (
+        std::env::var_os("OPENSCREEN_TRUNCATED_CAMERA_SOURCE"),
+        std::env::var_os("OPENSCREEN_STILL_GAP_SOURCE"),
+    ) else {
+        eprintln!("skipped: use the still-gap fixture and a camera ending before 4.5 s");
+        return;
+    };
+    let camera = camera.to_string_lossy().replace('\\', "/");
+    let screen = screen.to_string_lossy().replace('\\', "/");
+    let gpu = Gpu::create_auto(false).expect("device");
+    let comp = Compositor::new_sized(&gpu, 640, 360).expect("compositor");
+    let clips = [ClipSource {
+        webcam: camera,
+        ..clip(&screen, 5.0, 9.0)
+    }];
+    let result = unsafe { render_frames(&clips, &gpu, &comp, &Cfg::c8(), FPS, &[0]) };
+    let Err(error) = result else {
+        panic!("a truncated camera must be rejected");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("camera video has no readable frame")
+            || message.contains("camera video ends before this clip starts"),
+        "{error:#}"
+    );
 }

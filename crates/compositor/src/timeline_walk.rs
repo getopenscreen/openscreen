@@ -17,6 +17,7 @@ use crate::compositor::Compositor;
 use crate::config::Cfg;
 use crate::cursor::CursorTrack;
 use crate::d3d::Gpu;
+#[cfg(any(windows, target_os = "macos"))]
 use crate::ffi::AVFrame;
 use crate::frame_geometry::webcam_is_real;
 use crate::live::cursor_key;
@@ -24,7 +25,7 @@ use crate::pipeline::{ClipSource, Decoder};
 use crate::regions::{speed_segments_for_window, SpeedSegment};
 use crate::scene::Scene;
 use anyhow::{bail, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// Ce que le décodeur sait de la PROCHAINE frame, sans l'adopter.
 ///
@@ -296,8 +297,64 @@ unsafe fn catch_up(dec: &mut Decoder, target: f64, clip_start: f64) -> Result<()
 /// Normal recordings can have audio up to roughly half a second longer than
 /// video. Hold the last frame of a camera only in that margin: an unbounded
 /// fallback would hide a genuinely truncated camera recording. A screen whose
-/// container covers the clip start is held without bound (see `walk_timeline`).
-const CLIP_START_TAIL_TOLERANCE_SEC: f64 = 0.5;
+/// container covers the clip start is held without bound (see `walk_timeline`),
+/// and so is a camera across a hole it comes back from (see `seek_clip_start`).
+pub(crate) const CLIP_START_TAIL_TOLERANCE_SEC: f64 = 0.5;
+
+/// The demuxer can index a keyframe by DTS even when its PTS is after the seek target.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) unsafe fn seek_indexed(
+    decoder: &mut Decoder,
+    target: f64,
+    timebase: f64,
+) -> Result<*mut AVFrame> {
+    let mut back: f64 = 0.0;
+    loop {
+        let from = (target - back).max(0.0);
+        let first = decoder.seek_keyframe(from, timebase)?;
+        if first.is_null() || timebase <= 0.0 || (*first).best_effort_timestamp == i64::MIN {
+            return Ok(first);
+        }
+        let current = decoder.cur_time_sec();
+        if current < target - timebase * 0.5 {
+            return decode_seek_forward(decoder, target, timebase);
+        }
+        if current <= target || from == 0.0 {
+            return Ok(first);
+        }
+        back = (back * 2.0).max(CLIP_START_TAIL_TOLERANCE_SEC);
+    }
+}
+
+/// Decode toward an indexed seek target, preserving the next frame when the target falls
+/// between two sparse updates. Ordinary seeks still select the first frame at the target.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) unsafe fn decode_seek_forward(
+    decoder: &mut Decoder,
+    target: f64,
+    timebase: f64,
+) -> Result<*mut AVFrame> {
+    loop {
+        let next = decoder.peek_next_time_sec()?;
+        let current = decoder.cur_time_sec();
+        match next {
+            NextFrameTime::At(next)
+                if current <= target && target < next
+                    && next - current > CLIP_START_TAIL_TOLERANCE_SEC =>
+            {
+                return Ok(decoder.cur_frame());
+            }
+            NextFrameTime::Eof => return Ok(std::ptr::null_mut()),
+            _ => {}
+        }
+        let frame = decoder.commit_peek()?;
+        if frame.is_null()
+            || !matches!(next, NextFrameTime::At(pts) if pts < target - timebase * 0.5)
+        {
+            return Ok(frame);
+        }
+    }
+}
 
 /// Whether the frame a clip-start seek landed on (`current`) can stand in at
 /// `target`, or `None` when only the first frame can tell. `hold_tail_sec` is how
@@ -316,15 +373,15 @@ fn accepts_clip_start(current: f64, target: f64, hold_tail_sec: f64) -> Option<b
 }
 
 /// How far before a clip start the next look-behind reaches, or `None` once the
-/// previous window already reached `hold_tail_sec` or the stream start. The
-/// first window is the tail margin; each later one doubles, so a screen held
-/// without bound finds its last update in a few seeks even when the screen
-/// stayed still for minutes.
-fn next_look_behind(back: f64, from: f64, hold_tail_sec: f64) -> Option<f64> {
-    if from <= 0.0 || back >= hold_tail_sec {
+/// previous window already reached `hole_reach_sec` or the stream start. The
+/// first window is the tail margin; each later one doubles, so a stream held
+/// without bound finds its last frame in a few seeks even when it delivered
+/// nothing for minutes.
+fn next_look_behind(back: f64, from: f64, hole_reach_sec: f64) -> Option<f64> {
+    if from <= 0.0 || back >= hole_reach_sec {
         return None;
     }
-    Some((back * 2.0).min(hold_tail_sec))
+    Some((back * 2.0).min(hole_reach_sec))
 }
 
 /// Whether a seek to `from` lands on a frame at or before `target`.
@@ -338,18 +395,40 @@ unsafe fn lands_by(decoder: &mut Decoder, from: f64, target: f64) -> Result<bool
 /// writes no frame at all while the screen does not change, so on macOS that
 /// stretch can last minutes. Look behind for the last frame before the cut and
 /// hold it, as playback and the rest of the walk do (`advance_decoder_to`),
-/// without showing the future update early. The look-behind reaches as far as
-/// `hold_tail_sec`: without bound for a screen whose container covers the clip
-/// start, within the tail margin for a camera, where a larger hole is a missing
-/// recording. A stream that only starts after the cut keeps the first-frame hold.
-unsafe fn seek_clip_start(decoder: &mut Decoder, target: f64, hold_tail_sec: f64) -> Result<bool> {
+/// without showing the future update early. `hold_tail_sec` limits the hold at EOF.
+/// `hole_reach_sec` bounds the look-behind when a later frame confirms an interior gap.
+/// A stream that only starts after the cut keeps the first-frame hold.
+unsafe fn seek_clip_start(
+    decoder: &mut Decoder,
+    target: f64,
+    hold_tail_sec: f64,
+    hole_reach_sec: f64,
+) -> Result<bool> {
     let frame = decoder.seek_to_or_last(target)?;
     if frame.is_null() {
         return Ok(false);
     }
-    if let Some(accepted) = accepts_clip_start(decoder.cur_time_sec(), target, hold_tail_sec) {
+    let current = decoder.cur_time_sec();
+    if let Some(accepted) = accepts_clip_start(current, target, hold_tail_sec) {
+        if !accepted && target - current <= hole_reach_sec + 1e-6 {
+            // The decoder already holds the preceding frame. A timestamped frame
+            // after the cut confirms an interior gap in the stream.
+            return Ok(matches!(
+                decoder.peek_next_time_sec()?,
+                NextFrameTime::At(next) if next > target
+            ));
+        }
         return Ok(accepted);
     }
+    seek_before_gap(decoder, target, hole_reach_sec)
+}
+
+/// Recover a preceding frame after an indexed seek lands beyond an interior gap.
+pub(crate) unsafe fn seek_before_gap(
+    decoder: &mut Decoder,
+    target: f64,
+    hole_reach_sec: f64,
+) -> Result<bool> {
     // `hi`: a seek there lands past the cut. `lo`: a seek there lands at or before it.
     let mut hi = target;
     let mut back = CLIP_START_TAIL_TOLERANCE_SEC;
@@ -372,7 +451,7 @@ unsafe fn seek_clip_start(decoder: &mut Decoder, target: f64, hold_tail_sec: f64
             return advance_decoder_to(decoder, target, 0.0);
         }
         hi = from;
-        match next_look_behind(back, from, hold_tail_sec) {
+        match next_look_behind(back, from, hole_reach_sec) {
             Some(wider) => back = wider,
             None => break,
         }
@@ -408,12 +487,11 @@ unsafe fn walk_timeline(
     // le dessin (`cursor_alpha`), la parallaxe, l'impact du clic et l'orbite en focus auto.
     let cursor_enabled = scene.is_some();
     let cursor_smoothing = scene.as_ref().map(|s| s.cursor.smoothing).unwrap_or(0.0);
-    // One smoothed track per file and turn (`raw_key`), with the key of the breaks it was built
-    // for: as many as base kept, so alternating between files never smooths one twice.
-    let mut cursor_tracks: HashMap<String, (String, CursorTrack)> = HashMap::new();
+    // Keep the two most recently used track variants, keyed by file, turn and break set.
+    let mut cursor_tracks: VecDeque<(String, Vec<f32>, CursorTrack)> = VecDeque::new();
     // `None`: the file has no readable telemetry, so it is not read again for the next clip.
     let mut raw_cursor_tracks: HashMap<String, Option<CursorTrack>> = HashMap::new();
-    let mut cursor_active_path: Option<String> = None;
+    let mut cursor_active_path: Option<(String, Vec<f32>)> = None;
 
     let mut frames: u64 = 0;
     // Temps programme continu où commence le prochain clip : toute la timeline partage une
@@ -548,7 +626,7 @@ unsafe fn walk_timeline(
         } else {
             CLIP_START_TAIL_TOLERANCE_SEC
         };
-        if !seek_clip_start(sdec, clip.source_start_sec, screen_hold_tail)
+        if !seek_clip_start(sdec, clip.source_start_sec, screen_hold_tail, screen_hold_tail)
             .with_context(|| format!("Cannot export clip {}: could not read the screen video.", clip_index + 1))?
         {
             bail!("Cannot export clip {}: the screen video has no readable frame at the clip's start.", clip_index + 1);
@@ -563,8 +641,16 @@ unsafe fn walk_timeline(
         } else {
             format!("Cannot export clip {}: the screen video has no readable frame at the clip's start.", clip_index + 1)
         };
-        let webcam_hold_tail = if has_camera { CLIP_START_TAIL_TOLERANCE_SEC } else { screen_hold_tail };
-        if !seek_clip_start(wdec, webcam_start, webcam_hold_tail).with_context(|| webcam_error.clone())? {
+        // A camera that stops for good is held only in the tail margin; one that resumes
+        // after the cut is held across the hole, however long (see `seek_clip_start`).
+        let (webcam_hold_tail, webcam_hole_reach) = if has_camera {
+            (CLIP_START_TAIL_TOLERANCE_SEC, f64::INFINITY)
+        } else {
+            (screen_hold_tail, screen_hold_tail)
+        };
+        if !seek_clip_start(wdec, webcam_start, webcam_hold_tail, webcam_hole_reach)
+            .with_context(|| webcam_error.clone())?
+        {
             bail!(webcam_error);
         }
 
@@ -580,29 +666,31 @@ unsafe fn walk_timeline(
                 .and_then(|s| s.cursor_breaks(clip_index))
                 .map(|b| b.active_set().to_vec())
                 .unwrap_or_default();
-            let key = breaks.iter().fold(raw_key.clone(), |key, at| format!("{key}#{}", at.to_bits()));
-            if cursor_tracks.get(&raw_key).is_none_or(|(built, _)| *built != key) {
-                if !raw_cursor_tracks.contains_key(&raw_key) {
-                    let path = format!("{}.cursor.json", clip.screen);
-                    let raw = CursorTrack::load(&path, 0.0, 24.0 * 3600.0)
-                        .ok()
-                        .map(|raw| if turned { raw.turned() } else { raw });
-                    raw_cursor_tracks.insert(raw_key.clone(), raw);
-                }
-                if let Some(Some(raw)) = raw_cursor_tracks.get(&raw_key) {
-                    // One smoothed track per file: each spans the whole recording (240 Hz lists,
-                    // about 10 MB each per hour). Footage played twice on one file needs another
-                    // break set; coming back to the first then costs one spring pass, the raw
-                    // telemetry staying cached.
-                    let track = raw.smoothed_with_breaks(cursor_smoothing, &breaks);
-                    cursor_tracks.insert(raw_key.clone(), (key.clone(), track));
-                }
-                // absente/illisible → pas d'entrée : ce clip s'exporte sans curseur (visible,
-                // pas masqué en un curseur fantôme d'un autre clip).
-            }
-            if cursor_active_path.as_deref() != Some(key.as_str()) {
-                if let Some((_, track)) = cursor_tracks.get(&raw_key).filter(|(built, _)| *built == key) {
-                    comp.set_cursor(track.clone());
+            let key = (raw_key.clone(), breaks.clone());
+            if cursor_active_path.as_ref() != Some(&key) {
+                let cached = cursor_tracks.iter().position(|(file, cuts, _)| {
+                    *file == raw_key && *cuts == breaks
+                });
+                let entry = if let Some(index) = cached {
+                    cursor_tracks.remove(index)
+                } else {
+                    let raw = raw_cursor_tracks.entry(raw_key.clone()).or_insert_with(|| {
+                        let path = format!("{}.cursor.json", clip.screen);
+                        CursorTrack::load(&path, 0.0, 24.0 * 3600.0)
+                            .ok()
+                            .map(|raw| if turned { raw.turned() } else { raw })
+                    });
+                    raw.as_ref().map(|raw| {
+                        if cursor_tracks.len() == 2 {
+                            cursor_tracks.pop_back();
+                        }
+                        let track = raw.smoothed_with_breaks(cursor_smoothing, &breaks);
+                        (raw_key, breaks, track)
+                    })
+                };
+                if let Some(entry) = entry {
+                    comp.set_cursor(entry.2.clone());
+                    cursor_tracks.push_front(entry);
                     cursor_active_path = Some(key);
                 } else {
                     comp.clear_cursor();
@@ -615,6 +703,9 @@ unsafe fn walk_timeline(
         let frames_before_clip = frames;
         'clip_frames: for segment in &speed_segments {
             for segment_frame in 0..segment.frame_count {
+                // Drained every frame: the export runs on a thread macOS never drains (#1693).
+                // SAFETY: a local guard dropped at the end of this scope, so pools pop in LIFO order.
+                let _pool = unsafe { crate::autorelease::FramePool::new() };
                 let target_source_time = segment.source_time(segment_frame, out_fps as f64);
                 if let Some(only) = only {
                     if only.last().is_none_or(|&last| frames > last) {
@@ -712,7 +803,7 @@ mod tests {
         assert_eq!(next_look_behind(2_048.0, 0.0, f64::INFINITY), None);
     }
 
-    /// A camera keeps the single tail-margin look-behind: a larger hole is a missing recording.
+    /// A screen whose container stops short of the clip keeps the single tail-margin look-behind.
     #[test]
     fn a_bounded_look_behind_stops_at_the_tail_margin() {
         assert_eq!(

@@ -18,6 +18,11 @@ const mocks = vi.hoisted(() => ({
 	create: vi.fn(),
 	compact: vi.fn(),
 	rewind: vi.fn(),
+	applyRewindDocument: vi.fn(),
+}));
+vi.mock("@/lib/ai-edition/store/agentDocumentApply", async (original) => ({
+	...(await original<typeof import("@/lib/ai-edition/store/agentDocumentApply")>()),
+	applyAgentDocumentIfCurrent: mocks.applyRewindDocument,
 }));
 vi.mock("@/native/client", () => ({
 	nativeBridgeClient: {
@@ -39,7 +44,13 @@ vi.mock("@/native/client", () => ({
 	},
 }));
 vi.mock("./Modals", () => ({
-	ChatHistoryModal: ({ onSelect }: { onSelect: (id: string) => void }) => (
+	ChatHistoryModal: ({
+		onSelect,
+		sessions,
+	}: {
+		onSelect: (id: string) => void;
+		sessions: AiEditionChatSessionSummary[];
+	}) => (
 		<>
 			<button type="button" onClick={() => onSelect("A")}>
 				Select A
@@ -47,6 +58,11 @@ vi.mock("./Modals", () => ({
 			<button type="button" onClick={() => onSelect("B")}>
 				Select B
 			</button>
+			{sessions.map(({ id, messageCount }) => (
+				<output key={id} aria-label={`${id} history count`}>
+					{messageCount}
+				</output>
+			))}
 		</>
 	),
 }));
@@ -120,6 +136,8 @@ beforeEach(async () => {
 	};
 	store = (await import("@/lib/ai-edition/store/projectStore")).useProjectStore;
 	store.setState({ projectId: "P", document: null });
+	const { useChatPromptBus } = await import("@/lib/ai-edition/store/useChatPromptBus");
+	useChatPromptBus.getState().consume();
 });
 afterEach(cleanup);
 async function panel() {
@@ -133,6 +151,27 @@ async function panel() {
 			</EditorDialogsProvider>
 		</TooltipProvider>,
 	);
+}
+async function rewindPanel() {
+	const user: AiEditionChatMessage = {
+		...message("user", "Rewind this request"),
+		role: "user",
+		checkpointId: "user",
+	};
+	mocks.list.mockResolvedValue([{ ...summary("A"), messageCount: 2 }, summary("B")]);
+	mocks.select.mockImplementation((_pid: string, id: string) =>
+		Promise.resolve(id === "A" ? session(id, [user, message("reply", "Answer A")]) : session(id)),
+	);
+	const view = await panel();
+	await view.findByText("Answer A");
+	return view;
+}
+async function confirmRewind(view: ReturnType<typeof render>) {
+	fireEvent.click(view.getByRole("button", { name: "chat.rewindToMessage" }));
+	const confirm = await view.findByRole("button", { name: "chat.rewindConfirm" });
+	await act(async () => {
+		fireEvent.click(confirm);
+	});
 }
 async function send(view: ReturnType<typeof render>) {
 	await waitFor(() => expect(view.getByRole("textbox")).toBeEnabled());
@@ -340,6 +379,131 @@ describe("chat usage and asynchronous identity", () => {
 			await waitFor(() => expect(mocks.rewind).toHaveBeenCalledWith("P", "A", "native-user"));
 		}
 	});
+	it("updates only the rewound conversation's history count", async () => {
+		mocks.rewind.mockResolvedValue({ success: true, messages: [], prompt: "Rewind this request" });
+		const view = await rewindPanel();
+		expect(view.getByLabelText("A history count")).toHaveTextContent(/^2$/);
+		await confirmRewind(view);
+		await waitFor(() => expect(view.getByRole("textbox")).toHaveValue("Rewind this request"));
+
+		expect(view.getByLabelText("A history count")).toHaveTextContent(/^0$/);
+		expect(view.getByLabelText("B history count")).toHaveTextContent(/^1$/);
+	});
+	it("updates history after switching away while the rewind is pending", async () => {
+		const rewind = deferred<{ success: true; messages: AiEditionChatMessage[]; prompt: string }>();
+		mocks.rewind.mockReturnValue(rewind.promise);
+		const view = await rewindPanel();
+		await confirmRewind(view);
+		fireEvent.click(view.getByText("Select B"));
+		await view.findByText("History B");
+		await act(async () => rewind.resolve({ success: true, messages: [], prompt: "Restored A" }));
+
+		expect(view.getByLabelText("A history count")).toHaveTextContent(/^0$/);
+		expect(view.getByLabelText("B history count")).toHaveTextContent(/^1$/);
+		expect(view.getByText("History B")).toBeInTheDocument();
+		expect(view.getByRole("textbox")).not.toHaveValue("Restored A");
+	});
+	it("keeps the active project's history when a rewind finishes in another project", async () => {
+		const rewind = deferred<{ success: true; messages: AiEditionChatMessage[]; prompt: string }>();
+		mocks.rewind.mockReturnValue(rewind.promise);
+		const view = await rewindPanel();
+		await confirmRewind(view);
+
+		mocks.list.mockResolvedValue([{ ...summary("A"), projectId: "Q", messageCount: 3 }]);
+		await act(async () => store.setState({ projectId: "Q" }));
+		await waitFor(() => expect(view.getByLabelText("A history count")).toHaveTextContent(/^3$/));
+		await act(async () => rewind.resolve({ success: true, messages: [], prompt: "Restored A" }));
+
+		expect(view.getByLabelText("A history count")).toHaveTextContent(/^3$/);
+		expect(view.getByRole("textbox")).not.toHaveValue("Restored A");
+	});
+	it("keeps new turns from starting until the rewind document has saved", async () => {
+		const save = deferred<"applied">();
+		mocks.applyRewindDocument.mockReturnValue(save.promise);
+		mocks.rewind.mockResolvedValue({
+			success: true,
+			messages: [],
+			prompt: "Restored A",
+			document: {},
+		});
+		mocks.run.mockResolvedValue({
+			success: true,
+			assistantMessage: message("next", "Next answer"),
+		});
+		const view = await rewindPanel();
+		await confirmRewind(view);
+		await waitFor(() => expect(mocks.applyRewindDocument).toHaveBeenCalled());
+		fireEvent.change(view.getByRole("textbox"), { target: { value: "Next turn" } });
+		fireEvent.keyDown(view.getByRole("textbox"), { key: "Enter" });
+		expect(mocks.run).not.toHaveBeenCalled();
+
+		await act(async () => save.resolve("applied"));
+		await waitFor(() => expect(view.getByRole("textbox")).toHaveValue("Restored A"));
+		await send(view);
+		await view.findByText("Next answer");
+	});
+	it("holds queued auto-enhance prompts until rewind finishes", async () => {
+		const { useChatPromptBus } = await import("@/lib/ai-edition/store/useChatPromptBus");
+		const save = deferred<"applied">();
+		mocks.applyRewindDocument.mockReturnValue(save.promise);
+		mocks.rewind.mockResolvedValue({
+			success: true,
+			messages: [],
+			prompt: "Restored A",
+			document: {},
+		});
+		mocks.run.mockResolvedValue({
+			success: true,
+			assistantMessage: message("auto", "Auto answer"),
+		});
+		const view = await rewindPanel();
+		await confirmRewind(view);
+		await waitFor(() => expect(mocks.applyRewindDocument).toHaveBeenCalled());
+
+		act(() => useChatPromptBus.getState().submit("Auto enhance turn", "P"));
+		expect(useChatPromptBus.getState().pending).toBe("Auto enhance turn");
+		expect(useChatPromptBus.getState().pendingProjectId).toBe("P");
+		expect(mocks.run).not.toHaveBeenCalled();
+
+		await act(async () => save.resolve("applied"));
+		await waitFor(() => expect(useChatPromptBus.getState().pending).toBeNull());
+		expect(useChatPromptBus.getState().pendingProjectId).toBeNull();
+		await view.findByText("Auto answer");
+	});
+	it("drops queued auto-enhance prompts when switching projects during rewind", async () => {
+		const { useChatPromptBus } = await import("@/lib/ai-edition/store/useChatPromptBus");
+		const save = deferred<"applied">();
+		mocks.applyRewindDocument.mockReturnValue(save.promise);
+		mocks.rewind.mockResolvedValue({
+			success: true,
+			messages: [],
+			prompt: "Restored A",
+			document: {},
+		});
+		const view = await rewindPanel();
+		await confirmRewind(view);
+		await waitFor(() => expect(mocks.applyRewindDocument).toHaveBeenCalled());
+
+		act(() => useChatPromptBus.getState().submit("Auto enhance turn", "P"));
+		expect(useChatPromptBus.getState().pending).toBe("Auto enhance turn");
+		expect(useChatPromptBus.getState().pendingProjectId).toBe("P");
+
+		mocks.list.mockImplementation((pid: string) =>
+			Promise.resolve([
+				pid === "Q" ? { ...summary("B"), projectId: "Q", messageCount: 1 } : summary("A"),
+			]),
+		);
+		mocks.select.mockImplementation((_pid: string, id: string) =>
+			Promise.resolve(session(id, id === "B" ? [message("b1", "History B")] : [])),
+		);
+		await act(async () => store.setState({ projectId: "Q" }));
+		await view.findByText("History B");
+		expect(useChatPromptBus.getState().pending).toBeNull();
+		expect(useChatPromptBus.getState().pendingProjectId).toBeNull();
+
+		await act(async () => save.resolve("applied"));
+		expect(mocks.run).not.toHaveBeenCalled();
+	});
 	it("does not start a model turn after first-session creation finishes in a different project", async () => {
 		const creating = deferred<AiEditionChatSessionSummary>();
 		let created = false;
@@ -372,7 +536,9 @@ describe("chat usage and asynchronous identity", () => {
 		const running = deferred<AiEditionChatResult>();
 		let completed = false;
 		mocks.list.mockImplementation((pid: string) =>
-			Promise.resolve([summary(pid === "Q" ? "B" : "A")]),
+			Promise.resolve([
+				pid === "Q" ? { ...summary("B"), projectId: "Q", messageCount: 1 } : summary("A"),
+			]),
 		);
 		mocks.select.mockImplementation((_pid: string, id: string) =>
 			Promise.resolve(

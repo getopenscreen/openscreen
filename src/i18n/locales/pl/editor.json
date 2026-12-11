@@ -137,7 +137,10 @@
 		"entireScreen": "Cały ekran",
 		"cancel": "Anuluj",
 		"startRecording": "Rozpocznij nagrywanie",
+		"addToCurrentProject": "Dodaj do tego projektu",
+		"newProjectRecording": "Nowe nagranie (nowy projekt)",
 		"startRecordingHint": "Otwiera pasek nagrywania i zamyka to okno edytora.",
+		"startRecordingInProjectHint": "Otwiera pasek nagrywania i dodaje ujęcie do {{project}}.",
 		"sourceModal": {
 			"screens": "Ekrany ({{count}})",
 			"windows": "Okna ({{count}})",

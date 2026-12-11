@@ -137,7 +137,10 @@
 		"entireScreen": "Celá obrazovka",
 		"cancel": "Zrušit",
 		"startRecording": "Spustit nahrávání",
+		"addToCurrentProject": "Přidat do tohoto projektu",
+		"newProjectRecording": "Nové nahrávání (nový projekt)",
 		"startRecordingHint": "Otevře widget pro nahrávání a zavře toto okno editoru.",
+		"startRecordingInProjectHint": "Otevře widget pro nahrávání a přidá záběr do projektu {{project}}.",
 		"sourceModal": {
 			"screens": "Obrazovky ({{count}})",
 			"windows": "Okna ({{count}})",

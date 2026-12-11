@@ -137,7 +137,10 @@
 		"entireScreen": "الشاشة بأكملها",
 		"cancel": "إلغاء",
 		"startRecording": "بدء التسجيل",
+		"addToCurrentProject": "إضافة إلى هذا المشروع",
+		"newProjectRecording": "تسجيل جديد (مشروع جديد)",
 		"startRecordingHint": "يفتح أداة التسجيل ويغلق نافذة المحرر هذه.",
+		"startRecordingInProjectHint": "يفتح أداة التسجيل ويضيف اللقطة إلى {{project}}.",
 		"sourceModal": {
 			"screens": "الشاشات ({{count}})",
 			"windows": "النوافذ ({{count}})",

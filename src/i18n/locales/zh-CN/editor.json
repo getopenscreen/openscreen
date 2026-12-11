@@ -137,7 +137,10 @@
 		"entireScreen": "整个屏幕",
 		"cancel": "取消",
 		"startRecording": "开始录制",
+		"addToCurrentProject": "添加到当前项目",
+		"newProjectRecording": "新录制（新项目）",
 		"startRecordingHint": "打开录制小组件并关闭此编辑器窗口。",
+		"startRecordingInProjectHint": "打开录制小组件并将片段添加到 {{project}}。",
 		"sourceModal": {
 			"screens": "屏幕（{{count}}）",
 			"windows": "窗口（{{count}}）",

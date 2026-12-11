@@ -1611,23 +1611,45 @@ export function useTimeline() {
 	// placeholder, and fresh-recording auto-zoom refuses to decorate a clip that is
 	// still waiting for its length. The probe measures the file now and writes that in.
 	const appendTakeClip = useCallback(
-		async (assetId: string, reason: string): Promise<string | null> => {
+		async (
+			assetId: string,
+			reason: string,
+			options?: { durationSec?: number },
+		): Promise<string | null> => {
 			const currentDoc = useProjectStore.getState().document;
 			if (!currentDoc) return null;
 			const asset = currentDoc.assets.find((a) => a.id === assetId);
 			if (!asset) return null;
+			const nativeDurationSec =
+				options?.durationSec !== undefined &&
+				Number.isFinite(options.durationSec) &&
+				options.durationSec > 0
+					? options.durationSec
+					: undefined;
+			const durationSec = asset.durationSec || nativeDurationSec;
+			const docWithDuration =
+				durationSec !== undefined && asset.durationSec !== durationSec
+					? {
+							...currentDoc,
+							assets: currentDoc.assets.map((a) => (a.id === assetId ? { ...a, durationSec } : a)),
+						}
+					: currentDoc;
 			const newClip = {
 				id: createId("clip"),
 				assetId,
 				sourceStartSec: 0,
-				sourceEndSec: asset.durationSec ?? PLACEHOLDER_DURATION_SEC,
+				sourceEndSec: durationSec ?? PLACEHOLDER_DURATION_SEC,
 				origin: "user" as const,
 				reason,
 			};
-			const finalDoc = insertAssetClip(currentDoc, currentDoc.timeline.clips.length, newClip);
+			const finalDoc = insertAssetClip(
+				docWithDuration,
+				docWithDuration.timeline.clips.length,
+				newClip,
+			);
 			if (!(await saveDocument(finalDoc, { history: false }))) return null;
 			setClipSelection(newClip.id);
-			if (asset.durationSec == null) {
+			if (durationSec == null) {
 				void probeAndCorrectClip(assetId, newClip.id, asset.originalPath).catch((err) => {
 					console.warn("[timeline] background duration probe failed to save:", err);
 				});

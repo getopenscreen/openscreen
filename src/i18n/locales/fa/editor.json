@@ -67,7 +67,7 @@
 		"newProjectButton": "وارد کردن ویدیو",
 		"importVideoButton": "وارد کردن ویدیو",
 		"loadProjectButton": "باز کردن پروژه",
-		"supportedFormats": "\u2067قالب‌های پشتیبانی‌شده · MP4, MOV, WebM, MKV, AVI, M4V, WMV\u2069",
+		"supportedFormats": "⁧قالب‌های پشتیبانی‌شده · MP4, MOV, WebM, MKV, AVI, M4V, WMV⁩",
 		"dragDropHint": "یا پروژه‌ای ذخیره‌شده را اینجا رها کنید",
 		"dropOverlay": "فایل پروژه را رها کنید تا باز شود",
 		"dropErrors": {
@@ -137,7 +137,10 @@
 		"entireScreen": "تمام صفحه‌نمایش",
 		"cancel": "لغو",
 		"startRecording": "شروع ضبط",
+		"addToCurrentProject": "افزودن به این پروژه",
+		"newProjectRecording": "ضبط جدید (پروژهٔ جدید)",
 		"startRecordingHint": "نوار ضبط را باز می‌کند و پنجرهٔ ویرایشگر را می‌بندد.",
+		"startRecordingInProjectHint": "نوار ضبط را باز می‌کند و برداشت را به {{project}} می‌افزاید.",
 		"sourceModal": {
 			"screens": "صفحه‌ها ({{count}})",
 			"windows": "پنجره‌ها ({{count}})",

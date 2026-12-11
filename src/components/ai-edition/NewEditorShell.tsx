@@ -384,8 +384,8 @@ export function NewEditorShell() {
 	 * read and the save happen with no other edit between them.
 	 */
 	const appendTakeToProject = useCallback(
-		(assetId: string, reason: string) =>
-			enqueueTimelineWrite(() => tl.appendTakeClip(assetId, reason)),
+		(assetId: string, reason: string, options?: { durationSec?: number }) =>
+			enqueueTimelineWrite(() => tl.appendTakeClip(assetId, reason, options)),
 		[enqueueTimelineWrite, tl.appendTakeClip],
 	);
 
@@ -1080,16 +1080,16 @@ export function NewEditorShell() {
 		(choice: UnsavedChoice) => {
 			if (!unsavedPrompt) return;
 			const prompt = unsavedPrompt;
-			const { action, resolve } = unsavedPrompt;
+			const { resolve } = unsavedPrompt;
 			const settle = (result: UnsavedChoice) => {
 				if (unsavedPromptRef.current === prompt) unsavedPromptRef.current = null;
 				resolve(result);
 			};
 			setUnsavedPrompt(null);
 			// ponytail: resolve the action when the user picks save / discard.
-			// The "continue with action" path is handled below in handleNewRecording /
-			// the open-project branch. We resolve the promise once the work is done
-			// (or cancelled).
+			// The "continue with action" path is handled by the caller awaiting
+			// `promptUnsaved` (requestProjectDialog / handleNewRecording / close) once
+			// this promise settles.
 			void (async () => {
 				if (choice === "cancel") {
 					settle("cancel");
@@ -1106,31 +1106,28 @@ export function NewEditorShell() {
 					}
 				}
 				if (unsavedPromptRef.current !== prompt) return;
-				if (action === "record") {
-					void window.electronAPI
-						?.startNewRecording?.(useProjectStore.getState().projectId ?? undefined)
-						.catch((err) => {
-							console.warn("[editor] failed to start a new recording:", err);
-						});
-				}
 				settle(choice);
 			})();
 		},
 		[saveDocument, unsavedPrompt],
 	);
 
-	const handleNewRecording = useCallback(async () => {
-		const choice = await promptUnsaved("record");
-		if (choice !== "cancel") {
-			// The project on screen is where this take lands. The main process keeps it
-			// beside the recording session and hands it back when the editor reopens.
-			void window.electronAPI
-				?.startNewRecording?.(useProjectStore.getState().projectId ?? undefined)
-				.catch((err) => {
+	const handleNewRecording = useCallback(
+		async (target: "current" | "new" = "current") => {
+			const choice = await promptUnsaved("record");
+			if (choice !== "cancel") {
+				// For "current", the main process keeps the open project id beside the
+				// recording session and hands it back when the editor reopens; for "new",
+				// passing `undefined` clears any armed target so the take opens a new project.
+				const targetProjectId =
+					target === "current" ? (useProjectStore.getState().projectId ?? undefined) : undefined;
+				void window.electronAPI?.startNewRecording?.(targetProjectId).catch((err) => {
 					console.warn("[editor] failed to start a new recording:", err);
 				});
-		}
-	}, [promptUnsaved]);
+			}
+		},
+		[promptUnsaved],
+	);
 
 	const handleExport = useCallback(() => {
 		if (!hasAsset) {
@@ -1928,7 +1925,11 @@ export function NewEditorShell() {
 						<MediaStage onAddToTimeline={handleDropAsset} />
 					) : (
 						<RecStage
-							onStartRecording={() => void handleNewRecording()}
+							currentProjectTitle={project?.title ?? null}
+							onStartRecording={() => void handleNewRecording("current")}
+							onStartNewProjectRecording={
+								hasProject ? () => void handleNewRecording("new") : undefined
+							}
 							onClose={() => setMode("edit")}
 						/>
 					)}

@@ -448,7 +448,11 @@ export type ImportPendingRecordingDeps = {
 	 * place a clip at and none is placed: the take's asset is on the project, unplaced,
 	 * and the warning says so. One caller supplies it — the editor on mount.
 	 */
-	appendTakeClip?: (assetId: string, reason: string) => Promise<string | null>;
+	appendTakeClip?: (
+		assetId: string,
+		reason: string,
+		options?: { durationSec?: number },
+	) => Promise<string | null>;
 	/**
 	 * The project this take was armed for could not be opened, so the take became a
 	 * project of its own.
@@ -591,6 +595,7 @@ export async function importPendingRecording(
 		await api.setCurrentRecordingSession(null);
 
 		let appended = false;
+		const nativeDurationSec = screenDurationMs === undefined ? undefined : screenDurationMs / 1000;
 		if (added && joinsOpenProject) {
 			// A take joins the timeline at the end. With no `appendTakeClip` there is no
 			// correct length to place it at (see the deps doc above), so the take stays an
@@ -598,7 +603,12 @@ export async function importPendingRecording(
 			if (!deps.appendTakeClip) {
 				console.warn("[recording] take added without a clip: no appendTakeClip supplied");
 			} else {
-				const clipId = await deps.appendTakeClip(added.id, `Take ${takeNumber}`);
+				const clipId =
+					nativeDurationSec === undefined
+						? await deps.appendTakeClip(added.id, `Take ${takeNumber}`)
+						: await deps.appendTakeClip(added.id, `Take ${takeNumber}`, {
+								durationSec: nativeDurationSec,
+							});
 				const placed = clipId
 					? store().document?.timeline.clips.find((clip) => clip.id === clipId)
 					: undefined;
@@ -609,8 +619,6 @@ export async function importPendingRecording(
 			const { document: doc, saveDocument } = store();
 			const asset = doc?.assets.find((item) => item.id === added?.id);
 			if (doc?.project.id === store().projectId && asset && doc.timeline.clips.length === 0) {
-				const nativeDurationSec =
-					screenDurationMs === undefined ? undefined : screenDurationMs / 1000;
 				const durationSec = asset.durationSec || nativeDurationSec;
 				const withDuration =
 					durationSec === undefined || asset.durationSec === durationSec

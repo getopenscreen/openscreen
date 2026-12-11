@@ -137,7 +137,10 @@
 		"entireScreen": "Tüm Ekran",
 		"cancel": "İptal",
 		"startRecording": "Kaydı başlat",
+		"addToCurrentProject": "Bu projeye ekle",
+		"newProjectRecording": "Yeni kayıt (yeni proje)",
 		"startRecordingHint": "Kayıt widget'ını açar ve bu düzenleyici penceresini kapatır.",
+		"startRecordingInProjectHint": "Kayıt widget'ını açar ve çekimi {{project}} projesine ekler.",
 		"sourceModal": {
 			"screens": "Ekranlar ({{count}})",
 			"windows": "Pencereler ({{count}})",

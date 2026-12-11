@@ -137,7 +137,10 @@
 		"entireScreen": "Volledig scherm",
 		"cancel": "Annuleren",
 		"startRecording": "Opname starten",
+		"addToCurrentProject": "Toevoegen aan dit project",
+		"newProjectRecording": "Nieuwe opname (nieuw project)",
 		"startRecordingHint": "Opent de opnamebalk en sluit dit editorvenster.",
+		"startRecordingInProjectHint": "Opent de opnamebalk en voegt de opname toe aan {{project}}.",
 		"sourceModal": {
 			"screens": "Schermen ({{count}})",
 			"windows": "Vensters ({{count}})",

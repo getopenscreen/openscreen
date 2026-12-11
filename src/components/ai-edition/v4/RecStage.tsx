@@ -82,11 +82,16 @@ function normalizedRecordingPrefs(prefs: Partial<RecordingPrefsState>): Recordin
  */
 export function RecStage({
 	onStartRecording,
+	onStartNewProjectRecording,
+	currentProjectTitle,
 	onClose,
 }: {
 	onStartRecording: () => void;
+	onStartNewProjectRecording?: () => void;
+	currentProjectTitle?: string | null;
 	onClose?: () => void;
 }) {
+	const hasOpenProject = currentProjectTitle != null && onStartNewProjectRecording != null;
 	const t = useScopedT("editor");
 	const [prefs, setPrefsState] = useState<RecordingPrefsState>(DEFAULT_PREFS);
 	// Bumped by every local change and every pushed snapshot, so the re-read after a
@@ -679,20 +684,52 @@ export function RecStage({
 						{t("rec.cancel")}
 					</button>
 				) : null}
-				<button
-					type="button"
-					className={styles.bigRecBtn}
-					onClick={() => {
-						// The take is decided now: a microphone check still running must not turn it on.
-						micTurningOn.current = false;
-						onStartRecording();
-					}}
-				>
-					<span className={styles.bigRecDot} aria-hidden />
-					{t("rec.startRecording")}
-				</button>
+				{hasOpenProject ? (
+					<>
+						<button
+							type="button"
+							className={styles.recSecondaryBtn}
+							onClick={() => {
+								// The take is decided now: a microphone check still running must not turn it on.
+								micTurningOn.current = false;
+								onStartNewProjectRecording();
+							}}
+						>
+							{t("rec.newProjectRecording")}
+						</button>
+						<button
+							type="button"
+							className={styles.bigRecBtn}
+							onClick={() => {
+								// The take is decided now: a microphone check still running must not turn it on.
+								micTurningOn.current = false;
+								onStartRecording();
+							}}
+						>
+							<span className={styles.bigRecDot} aria-hidden />
+							{t("rec.addToCurrentProject")}
+						</button>
+					</>
+				) : (
+					<button
+						type="button"
+						className={styles.bigRecBtn}
+						onClick={() => {
+							// The take is decided now: a microphone check still running must not turn it on.
+							micTurningOn.current = false;
+							onStartRecording();
+						}}
+					>
+						<span className={styles.bigRecDot} aria-hidden />
+						{t("rec.startRecording")}
+					</button>
+				)}
 			</div>
-			<p className={styles.recActionsHint}>{t("rec.startRecordingHint")}</p>
+			<p className={styles.recActionsHint}>
+				{hasOpenProject
+					? t("rec.startRecordingInProjectHint", { project: currentProjectTitle })
+					: t("rec.startRecordingHint")}
+			</p>
 
 			{sourceModalOpen ? (
 				<SourceModal

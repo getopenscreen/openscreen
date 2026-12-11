@@ -137,7 +137,10 @@
 		"entireScreen": "Toda la pantalla",
 		"cancel": "Cancelar",
 		"startRecording": "Iniciar grabación",
+		"addToCurrentProject": "Añadir a este proyecto",
+		"newProjectRecording": "Nueva grabación (proyecto nuevo)",
 		"startRecordingHint": "Abre el widget de grabación y cierra esta ventana del editor.",
+		"startRecordingInProjectHint": "Abre el widget de grabación y añade la toma a {{project}}.",
 		"sourceModal": {
 			"screens": "Pantallas ({{count}})",
 			"windows": "Ventanas ({{count}})",

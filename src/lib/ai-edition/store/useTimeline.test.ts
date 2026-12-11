@@ -312,6 +312,28 @@ describe("useTimeline.appendTakeClip", () => {
 			expect(corrected).toMatchObject({ sourceEndSec: 5, timelineEndSec: 15 });
 		});
 	});
+
+	it("uses native durationSec directly without starting a browser probe", async () => {
+		const { result } = renderTimeline();
+		expect(past.length).toBe(0);
+
+		let clipId: string | null = null;
+		await act(async () => {
+			clipId = await result.current.appendTakeClip("asset_2", "Take 2", { durationSec: 14.5 });
+		});
+
+		expect(probeVideoDurationMock).not.toHaveBeenCalled();
+		const doc = useProjectStore.getState().document;
+		expect(doc?.assets.find((asset) => asset.id === "asset_2")?.durationSec).toBe(14.5);
+		expect(doc?.timeline.clips.at(-1)).toMatchObject({
+			id: clipId,
+			assetId: "asset_2",
+			sourceEndSec: 14.5,
+			timelineStartSec: 10,
+			timelineEndSec: 24.5,
+		});
+		expect(past.length).toBe(0);
+	});
 });
 
 describe("useTimeline.moveClip / duplicateClip (delegates to document/timeline.ts)", () => {

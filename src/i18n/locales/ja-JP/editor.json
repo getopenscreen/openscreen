@@ -137,7 +137,10 @@
 		"entireScreen": "画面全体",
 		"cancel": "キャンセル",
 		"startRecording": "録画を開始",
+		"addToCurrentProject": "このプロジェクトに追加",
+		"newProjectRecording": "新規録画（新しいプロジェクト）",
 		"startRecordingHint": "録画ウィジェットを開き、このエディターウィンドウを閉じます。",
+		"startRecordingInProjectHint": "録画ウィジェットを開き、{{project}}にテイクを追加します。",
 		"sourceModal": {
 			"screens": "画面 ({{count}})",
 			"windows": "ウィンドウ ({{count}})",

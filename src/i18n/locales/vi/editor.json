@@ -137,7 +137,10 @@
 		"entireScreen": "Toàn màn hình",
 		"cancel": "Hủy",
 		"startRecording": "Bắt đầu ghi hình",
+		"addToCurrentProject": "Thêm vào dự án này",
+		"newProjectRecording": "Ghi hình mới (dự án mới)",
 		"startRecordingHint": "Mở widget ghi hình và đóng cửa sổ trình chỉnh sửa này.",
+		"startRecordingInProjectHint": "Mở widget ghi hình và thêm lần quay vào {{project}}.",
 		"sourceModal": {
 			"screens": "Màn hình ({{count}})",
 			"windows": "Cửa sổ ({{count}})",

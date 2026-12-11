@@ -1084,6 +1084,7 @@
 .recActions {
 	flex-shrink: 0;
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: center;
 	gap: 10px;
@@ -1108,6 +1109,22 @@
 }
 .recCancelBtn:hover {
 	background: var(--surface-2);
+}
+.recSecondaryBtn {
+	height: 52px;
+	padding: 0 20px;
+	border-radius: 16px;
+	border: 1px solid var(--border);
+	background: var(--surface-2);
+	color: var(--fg);
+	font-size: 13.5px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background var(--motion-fast) var(--ease);
+}
+.recSecondaryBtn:hover {
+	background: var(--surface-3, var(--surface-2));
+	border-color: var(--fg-3, var(--border));
 }
 .recMenu {
 	position: absolute;

@@ -137,7 +137,10 @@
 		"entireScreen": "Весь экран",
 		"cancel": "Отмена",
 		"startRecording": "Начать запись",
+		"addToCurrentProject": "Добавить в текущий проект",
+		"newProjectRecording": "Новая запись (новый проект)",
 		"startRecordingHint": "Открывает виджет записи и закрывает это окно редактора.",
+		"startRecordingInProjectHint": "Открывает виджет записи и добавляет дубль в {{project}}.",
 		"sourceModal": {
 			"screens": "Экраны ({{count}})",
 			"windows": "Окна ({{count}})",

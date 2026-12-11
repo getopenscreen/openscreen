@@ -137,7 +137,10 @@
 		"entireScreen": "Entire Screen",
 		"cancel": "Cancel",
 		"startRecording": "Start recording",
+		"addToCurrentProject": "Add to current project",
+		"newProjectRecording": "New recording (new project)",
 		"startRecordingHint": "Opens the recording bar and closes this editor window.",
+		"startRecordingInProjectHint": "Opens the recording bar and adds the take to {{project}}.",
 		"sourceModal": {
 			"screens": "Screens ({{count}})",
 			"windows": "Windows ({{count}})",

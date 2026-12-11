@@ -137,7 +137,10 @@
 		"entireScreen": "전체 화면",
 		"cancel": "취소",
 		"startRecording": "녹화 시작",
+		"addToCurrentProject": "현재 프로젝트에 추가",
+		"newProjectRecording": "새 녹화(새 프로젝트)",
 		"startRecordingHint": "녹화 위젯을 열고 이 편집기 창을 닫습니다.",
+		"startRecordingInProjectHint": "녹화 위젯을 열고 {{project}}에 테이크를 추가합니다.",
 		"sourceModal": {
 			"screens": "화면 ({{count}}개)",
 			"windows": "창 ({{count}}개)",

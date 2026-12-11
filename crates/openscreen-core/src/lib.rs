@@ -1,0 +1,12 @@
+//! Shared native core for OpenScreen.
+//!
+//! Phase 0 establishes the platform-independent domain core:
+//! - [`document`]: `AxcutDocument` v9 SSOT, validation, and forward-only migrations (`v2..v8 -> v9`)
+//! - [`timeline`]: `RAW virtual` <-> `SOURCE` <-> `COMPRESSED` coordinate math (`timelineMap`)
+//! - [`scene`]: `SceneDescription` wire contract aligned 1:1 with `crates/compositor/src/scene.rs`
+//! - [`ffi_abi`]: pure C-ABI (`cbindgen`-ready) opaque handles and zero-copy GPU surface descriptors
+
+pub mod document;
+pub mod ffi_abi;
+pub mod scene;
+pub mod timeline;

@@ -13,17 +13,33 @@ import { objectBody, stripJson5Comments } from "./macos-floor.mjs";
 const LOCALES_DIR = path.resolve("src/i18n/locales");
 const BASE_LOCALE = "en";
 
-function getKeys(obj, prefix = "") {
-	const keys = [];
+// Compare names, not occurrences: a translation can reorder or repeat a value.
+// Keep i18next's formatter and unescaped interpolation syntax out of the name.
+function variables(text) {
+	return new Set(
+		Array.from(text.matchAll(/{{\s*-?\s*([^{}]+?)\s*}}/g), (match) =>
+			match[1].split(",")[0].trim(),
+		),
+	);
+}
+
+// These singular translations express "one" in words. Only allow omitting
+// count here; an unknown variable is still an error.
+const implicitOne = new Set([
+	"ar/settings.effects.fitClipOne",
+	"pl/timeline.toolbar.addedAutoZoom",
+]);
+
+function messages(obj, prefix = "", result = new Map()) {
 	for (const [key, value] of Object.entries(obj)) {
 		const fullKey = prefix ? `${prefix}.${key}` : key;
 		if (value && typeof value === "object" && !Array.isArray(value)) {
-			keys.push(...getKeys(value, fullKey));
+			messages(value, fullKey, result);
 		} else {
-			keys.push(fullKey);
+			result.set(fullKey, value);
 		}
 	}
-	return keys.sort();
+	return result;
 }
 
 let hasErrors = false;
@@ -44,7 +60,7 @@ const compareLocales = fs
 for (const namespace of namespaces) {
 	const basePath = path.join(baseDir, `${namespace}.json`);
 	const baseData = JSON.parse(fs.readFileSync(basePath, "utf-8"));
-	const baseKeys = getKeys(baseData);
+	const reference = messages(baseData);
 
 	for (const locale of compareLocales) {
 		const localePath = path.join(LOCALES_DIR, locale, `${namespace}.json`);
@@ -56,10 +72,34 @@ for (const namespace of namespaces) {
 		}
 
 		const localeData = JSON.parse(fs.readFileSync(localePath, "utf-8"));
-		const localeKeys = getKeys(localeData);
+		const translated = messages(localeData);
 
-		const missing = baseKeys.filter((k) => !localeKeys.includes(k));
-		const extra = localeKeys.filter((k) => !baseKeys.includes(k));
+		const missing = [...reference.keys()].filter((k) => !translated.has(k)).sort();
+		const extra = [...translated.keys()].filter((k) => !reference.has(k)).sort();
+
+		for (const [key, source] of reference) {
+			if (!translated.has(key)) continue;
+			const value = translated.get(key);
+			const location = `${locale}/${namespace}.${key}`;
+			if (typeof source !== "string" || typeof value !== "string") {
+				console.error(`Expected string at ${location} in both en and ${locale}`);
+				hasErrors = true;
+				continue;
+			}
+			const expected = variables(source);
+			const actual = variables(value);
+			const absent = [...expected].filter(
+				(name) => !actual.has(name) && !(name === "count" && implicitOne.has(location)),
+			);
+			const unknown = [...actual].filter((name) => !expected.has(name));
+			if (absent.length || unknown.length) {
+				const details = [];
+				if (absent.length) details.push(`missing ${absent.join(", ")}`);
+				if (unknown.length) details.push(`unexpected ${unknown.join(", ")}`);
+				console.error(`Interpolation mismatch at ${location}: ${details.join("; ")}`);
+				hasErrors = true;
+			}
+		}
 
 		if (missing.length > 0) {
 			console.error(`MISSING in ${locale}/${namespace}.json:`);

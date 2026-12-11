@@ -1,6 +1,6 @@
 //! Headless native OpenScreen CLI replacing hidden Electron `Cli*Runner` windows.
 //!
-//! Subcommands: `info`, `validate`, `migrate`, `scene`, `projects`, `mcp`.
+//! Subcommands: `info`, `validate`, `migrate`, `migrate-keys`, `scene`, `projects`, `mcp`, `eval`.
 
 use std::fs;
 use std::io::Write;
@@ -15,7 +15,14 @@ use openscreen_core::document::{
     migrate_v2_project_to_axcut_document, parse_document_file, validate_document, AxcutDocument,
 };
 use openscreen_core::scene::{build_scene_description, SceneOutput};
+use openscreen_core::secrets::{
+    migrate_electron_safestorage, InMemorySecretStore, NativeSafeStorageDecryptor,
+    SafeStorageHandoffPayload,
+};
 use openscreen_core::store::{now_iso8601, write_file_atomic, ProjectStore};
+use openscreen_eval::{
+    load_cassette, run_all_built_in_scenarios, run_scenario_with_cassette, scenarios,
+};
 use openscreen_mcp::http::McpHttpServer;
 use openscreen_mcp::McpServer;
 
@@ -69,7 +76,7 @@ pub fn default_projects_dir() -> PathBuf {
 pub fn print_help(out: &mut dyn Write) -> Result<()> {
     writeln!(
         out,
-        "openscreen-cli {}\n\nUSAGE:\n  openscreen-cli <COMMAND> [OPTIONS]\n\nCOMMANDS:\n  info <project-file> [--json]\n  validate <project-file> [--json]\n  migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]\n  scene <project-file> [--width <W>] [--height <H>] [--fps <F>] [--out <file>]\n  projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json] [<title>]\n  mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits]",
+        "openscreen-cli {}\n\nUSAGE:\n  openscreen-cli <COMMAND> [OPTIONS]\n\nCOMMANDS:\n  info <project-file> [--json]\n  validate <project-file> [--json]\n  migrate <input-file> [--v2] [--id <id>] [--title <title>] [--out <file>]\n  migrate-keys --user-data <dir> [--handoff <file>] [--dry-run] [--json]\n  scene <project-file> [--width <W>] [--height <H>] [--fps <F>] [--out <file>]\n  projects <list|create|migrate-extensions> [--projects-dir <dir>] [--json] [<title>]\n  mcp [--projects-dir <dir>] [--http <port>] [--token <token>] [--allow-edits]\n  eval [--scenario <id|all>] [--cassette <file>] [--json]",
         env!("CARGO_PKG_VERSION")
     )?;
     Ok(())
@@ -98,9 +105,11 @@ pub fn run_cli(
         "info" => cmd_info(&args[1..], out),
         "validate" => cmd_validate(&args[1..], out),
         "migrate" => cmd_migrate(&args[1..], out),
+        "migrate-keys" => cmd_migrate_keys(&args[1..], out),
         "scene" => cmd_scene(&args[1..], out),
         "projects" => cmd_projects(&args[1..], out),
         "mcp" => cmd_mcp(&args[1..], err_out),
+        "eval" => cmd_eval(&args[1..], out),
         other => bail!("unknown command `{other}`; run `openscreen-cli --help`"),
     }
 }
@@ -522,6 +531,153 @@ fn cmd_mcp(args: &[String], err_out: &mut dyn Write) -> Result<i32> {
     Ok(0)
 }
 
+fn cmd_migrate_keys(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let mut user_data_dir: Option<PathBuf> = None;
+    let mut handoff_path: Option<PathBuf> = None;
+    let mut dry_run = false;
+    let mut json_mode = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--user-data" => {
+                user_data_dir = Some(PathBuf::from(take_flag_value(args, &mut i, "--user-data")?));
+            }
+            "--handoff" => {
+                handoff_path = Some(PathBuf::from(take_flag_value(args, &mut i, "--handoff")?));
+            }
+            "--dry-run" => dry_run = true,
+            "--json" => json_mode = true,
+            other => bail!("unknown flag `{other}` for `migrate-keys`"),
+        }
+        i += 1;
+    }
+
+    let dir = user_data_dir.unwrap_or_else(default_projects_dir);
+    let handoff: Option<SafeStorageHandoffPayload> = match handoff_path {
+        Some(p) => {
+            let raw = fs::read_to_string(&p)
+                .with_context(|| format!("failed to read handoff file {}", p.display()))?;
+            Some(serde_json::from_str(&raw)?)
+        }
+        None => None,
+    };
+
+    let vault = InMemorySecretStore::new();
+    let report = migrate_electron_safestorage(
+        &dir,
+        handoff.as_ref(),
+        &NativeSafeStorageDecryptor,
+        &vault,
+        dry_run,
+    )?;
+
+    if json_mode {
+        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+    } else {
+        writeln!(
+            out,
+            "Migration status: {:?} (dryRun={}, backend={:?}, providers={:?}, mcpToken={})",
+            report.status,
+            report.dry_run,
+            report.vault_backend,
+            report.migrated_providers,
+            report.migrated_mcp_token
+        )?;
+        for w in &report.warnings {
+            writeln!(out, "  warning: {w}")?;
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_eval(args: &[String], out: &mut dyn Write) -> Result<i32> {
+    let mut scenario_id = "all".to_string();
+    let mut cassette_path: Option<PathBuf> = None;
+    let mut json_mode = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--scenario" => scenario_id = take_flag_value(args, &mut i, "--scenario")?,
+            "--cassette" => {
+                cassette_path = Some(PathBuf::from(take_flag_value(args, &mut i, "--cassette")?));
+            }
+            "--json" => json_mode = true,
+            other => bail!("unknown flag `{other}` for `eval`"),
+        }
+        i += 1;
+    }
+
+    if scenario_id == "all" && cassette_path.is_none() {
+        let summary = run_all_built_in_scenarios()?;
+        if json_mode {
+            writeln!(out, "{}", serde_json::to_string_pretty(&summary)?)?;
+        } else {
+            for r in &summary.results {
+                writeln!(
+                    out,
+                    "[{}] {} — beh={:.2} dsl={:.2} gate={:.2} (threshold {:.2})",
+                    if r.passed { "PASS" } else { "FAIL" },
+                    r.scenario_id,
+                    r.behaviour.score,
+                    r.dsl.score,
+                    r.gate_score,
+                    r.gate_threshold
+                )?;
+            }
+            writeln!(
+                out,
+                "Eval summary: {}/{} passed (min gate {:.2})",
+                summary.passed, summary.total, summary.min_gate_score
+            )?;
+        }
+        return Ok(if summary.failed == 0 { 0 } else { 1 });
+    }
+
+    if scenario_id == "mcp-checkpoint-guard" {
+        let res = scenarios::run_mcp_checkpoint_guard_scenario();
+        if json_mode {
+            writeln!(out, "{}", serde_json::to_string_pretty(&res)?)?;
+        } else {
+            writeln!(
+                out,
+                "[{}] {} — beh={:.2} dsl={:.2} gate={:.2}",
+                if res.passed { "PASS" } else { "FAIL" },
+                res.scenario_id,
+                res.behaviour.score,
+                res.dsl.score,
+                res.gate_score
+            )?;
+        }
+        return Ok(if res.passed { 0 } else { 1 });
+    }
+
+    let scn = scenarios::built_in_scenarios()
+        .into_iter()
+        .find(|s| s.id == scenario_id)
+        .ok_or_else(|| anyhow::anyhow!("unknown eval scenario `{scenario_id}`"))?;
+    let cassette = match cassette_path {
+        Some(p) => load_cassette(&p)?,
+        None => (scn.default_cassette)(),
+    };
+    let res = run_scenario_with_cassette(&scn, cassette)?;
+    if json_mode {
+        writeln!(out, "{}", serde_json::to_string_pretty(&res)?)?;
+    } else {
+        writeln!(
+            out,
+            "[{}] {} — beh={:.2} dsl={:.2} gate={:.2}",
+            if res.passed { "PASS" } else { "FAIL" },
+            res.scenario_id,
+            res.behaviour.score,
+            res.dsl.score,
+            res.gate_score
+        )?;
+    }
+    Ok(if res.passed { 0 } else { 1 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,6 +839,45 @@ mod tests {
         let empty = create_empty_document("e1", "Empty", "2026-01-01T00:00:00Z");
         assert!(validate_document(&empty).is_ok());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_eval_and_migrate_keys_commands() {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_cli(&s(&["eval", "--json"]), &mut out, &mut err).unwrap();
+        assert_eq!(code, 0);
+        let summary: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(summary["total"], 4);
+        assert_eq!(summary["failed"], 0);
+
+        let dir = temp_cli_dir("keys");
+        let handoff = dir.join("handoff.json");
+        fs::write(
+            &handoff,
+            r#"{"version":1,"llmCredentials":{"openai":{"kind":"api-key","apiKey":"sk-test-123"}}}"#,
+        )
+        .unwrap();
+        out.clear();
+        let code = run_cli(
+            &s(&[
+                "migrate-keys",
+                "--user-data",
+                &dir.to_string_lossy(),
+                "--handoff",
+                &handoff.to_string_lossy(),
+                "--dry-run",
+                "--json",
+            ]),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let rep: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(rep["status"], "migrated");
+        assert_eq!(rep["migratedProviders"][0], "openai");
         let _ = fs::remove_dir_all(&dir);
     }
 }

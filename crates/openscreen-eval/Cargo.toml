@@ -1,0 +1,13 @@
+[package]
+name = "openscreen-eval"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+description = "Headless pure-Rust AI agent evaluation harness (bi-axis behaviour + DSL) replacing TS workbench"
+
+[dependencies]
+anyhow.workspace = true
+openscreen-core.workspace = true
+openscreen-mcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -6,9 +6,11 @@
 //! - [`scene`]: `SceneDescription` wire contract aligned 1:1 with `crates/compositor/src/scene.rs`
 //! - [`ffi_abi`]: pure C-ABI (`cbindgen`-ready) opaque handles and zero-copy GPU surface descriptors
 
+pub mod ai;
 pub mod document;
 pub mod ffi_abi;
 pub mod scene;
+pub mod secrets;
 pub mod store;
 pub mod stt;
 pub mod timeline;

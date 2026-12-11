@@ -1,0 +1,16 @@
+[package]
+name = "openscreen-core"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+description = "Shared native core for OpenScreen: AxcutDocument v9 SSOT, forward migrations, timeline coordinate math, scene serialization, and C-ABI surface contracts."
+
+[lib]
+name = "openscreen_core"
+path = "src/lib.rs"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true

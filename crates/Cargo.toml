@@ -12,7 +12,14 @@
 
 [workspace]
 resolver = "2"
-members = ["compositor", "compositor-view-napi", "openscreen-core", "poc-d3d"]
+members = [
+    "compositor",
+    "compositor-view-napi",
+    "openscreen-core",
+    "openscreen-mcp",
+    "openscreen-cli",
+    "poc-d3d",
+]
 # `cargo build` (x.bat) ne construit que le POC ; l'addon se build explicitement
 # (`cargo build -p compositor-view-napi`), comme avant le découpage.
 default-members = ["poc-d3d"]
@@ -23,6 +30,8 @@ edition = "2021"
 
 [workspace.dependencies]
 openscreen-compositor = { path = "compositor" }
+openscreen-core = { path = "openscreen-core" }
+openscreen-mcp = { path = "openscreen-mcp" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

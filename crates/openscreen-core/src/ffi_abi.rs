@@ -8,14 +8,17 @@
 //!   `*_destroy` entrypoint.
 
 use std::ffi::{c_char, c_void};
+use std::path::PathBuf;
 use std::ptr;
 use std::slice;
 
 use crate::document::{parse_document_file, AxcutDocument};
 use crate::scene::{build_scene_description, SceneOutput};
+use crate::store::ProjectStore;
+use crate::stt::model_manifest_json;
 use crate::timeline::{resolve_native_position, resolve_playback_segments};
 
-static CORE_VERSION_CSTR: &[u8] = b"0.1.0-phase0\0";
+static CORE_VERSION_CSTR: &[u8] = b"0.2.0-phase1\0";
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,5 +297,195 @@ pub unsafe extern "C" fn os_document_resolve_native_position(
             OsStatus::ok()
         }
         None => OsStatus::err(OsStatusCode::NotFound, "no playable segments in document"),
+    }
+}
+
+/// Opaque `.openscreen` project repository handle for Swift/C consumers.
+pub struct OsStore {
+    store: ProjectStore,
+}
+
+unsafe fn slice_to_utf8<'a>(ptr: *const c_char, len: usize) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    let bytes = unsafe { slice::from_raw_parts(ptr as *const u8, len) };
+    std::str::from_utf8(bytes).ok()
+}
+
+/// Open a persistent [`OsStore`] rooted at `projects_dir`.
+///
+/// # Safety
+/// - `dir_ptr` must be valid for `dir_len` UTF-8 bytes.
+/// - `out_store` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_store_open(
+    dir_ptr: *const c_char,
+    dir_len: usize,
+    out_store: *mut *mut OsStore,
+) -> OsStatus {
+    if out_store.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_store");
+    }
+    let Some(dir) = (unsafe { slice_to_utf8(dir_ptr, dir_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 projects directory");
+    };
+    let store = ProjectStore::new(PathBuf::from(dir));
+    unsafe { *out_store = Box::into_raw(Box::new(OsStore { store })) };
+    OsStatus::ok()
+}
+
+/// # Safety
+/// `store` must be null or a valid pointer returned by [`os_store_open`].
+#[no_mangle]
+pub unsafe extern "C" fn os_store_destroy(store: *mut OsStore) {
+    if !store.is_null() {
+        drop(unsafe { Box::from_raw(store) });
+    }
+}
+
+/// Return all project summaries sorted descending by `updatedAt` as a JSON array.
+///
+/// # Safety
+/// `store` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_store_list_projects_json(
+    store: *const OsStore,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if store.is_null() || out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer passed to os_store_list_projects_json");
+    }
+    let handle = unsafe { &*store };
+    match handle.store.list_projects().and_then(|list| Ok(serde_json::to_string(&list)?)) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Create a new `.openscreen` project on disk and return an [`OsDocument`] handle.
+///
+/// # Safety
+/// `store`, `title_ptr`, and `out_doc` must be valid pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_store_create_project(
+    store: *const OsStore,
+    title_ptr: *const c_char,
+    title_len: usize,
+    out_doc: *mut *mut OsDocument,
+) -> OsStatus {
+    if store.is_null() || out_doc.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer passed to os_store_create_project");
+    }
+    let title = unsafe { slice_to_utf8(title_ptr, title_len) }.unwrap_or("Untitled Project");
+    let handle = unsafe { &*store };
+    match handle.store.create_project(title) {
+        Ok(doc) => {
+            unsafe { *out_doc = Box::into_raw(Box::new(OsDocument { doc })) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Load a project by ID from an [`OsStore`].
+///
+/// # Safety
+/// `store`, `id_ptr`, and `out_doc` must be valid pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_store_load_project(
+    store: *const OsStore,
+    id_ptr: *const c_char,
+    id_len: usize,
+    out_doc: *mut *mut OsDocument,
+) -> OsStatus {
+    if store.is_null() || out_doc.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer passed to os_store_load_project");
+    }
+    let Some(id) = (unsafe { slice_to_utf8(id_ptr, id_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 project id");
+    };
+    let handle = unsafe { &*store };
+    match handle.store.get_project(id) {
+        Ok(doc) => {
+            unsafe { *out_doc = Box::into_raw(Box::new(OsDocument { doc })) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::NotFound, format!("{err:#}")),
+    }
+}
+
+/// Atomically save an [`OsDocument`] into an [`OsStore`].
+///
+/// # Safety
+/// `store` and `doc` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_store_save_document(
+    store: *const OsStore,
+    doc: *mut OsDocument,
+) -> OsStatus {
+    if store.is_null() || doc.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer passed to os_store_save_document");
+    }
+    let store_handle = unsafe { &*store };
+    let doc_handle = unsafe { &mut *doc };
+    match store_handle.store.save_project(doc_handle.doc.clone()) {
+        Ok(saved) => {
+            doc_handle.doc = saved;
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Create an in-memory checkpoint for `doc` inside `store` and return its summary JSON.
+///
+/// # Safety
+/// `store`, `doc`, and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_store_checkpoint_create_json(
+    store: *const OsStore,
+    doc: *const OsDocument,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if store.is_null() || doc.is_null() || out_json.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer passed to os_store_checkpoint_create_json",
+        );
+    }
+    let store_handle = unsafe { &*store };
+    let doc_handle = unsafe { &*doc };
+    match store_handle
+        .store
+        .create_checkpoint(&doc_handle.doc, None)
+        .and_then(|summary| Ok(serde_json::to_string(&summary)?))
+    {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Return the pinned STT + CTC aligner model manifest JSON.
+///
+/// # Safety
+/// `out_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_stt_model_manifest_json(out_json: *mut OsOwnedStr) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    match model_manifest_json() {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
     }
 }

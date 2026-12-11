@@ -193,7 +193,11 @@
 		"noClipTranscript": "لا يوجد نص لهذا المقطع — افتح بطاقة الوسيط وأعد التوليد.",
 		"editingHintDev": "انقر نقرًا مزدوجًا على كلمة لتصحيحها، واضغط Backspace لقطعها من الفيلم، واكتب بين كلمتين لإضافة كلمة.",
 		"noAudio": "لا يحتوي هذا الملف على مسار صوتي",
-		"blankedWord": "مُفرَّغة"
+		"blankedWord": "مُفرَّغة",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -315,7 +319,8 @@
 		"slipHint": "اضغط باستمرار على {{modifier}} واسحب لتحريك الصوت داخل المسار",
 		"help": "مستوى الصوت والتلاشي والتكرار لهذا المسار الصوتي. يُمزج فوق التسجيل في المعاينة وعند التصدير. ينخفض مسار الموسيقى تلقائيًا أثناء الكلام. اسحب المسار على الخط الزمني لنقله أو تغيير حجمه، أو اضغط Alt واسحب لتحريك الصوت بداخله.",
 		"add": "إضافة مسار صوتي",
-		"mute": "كتم"
+		"mute": "كتم",
+		"muteRecording": "كتم صوت التسجيل أثناء التعليق الصوتي"
 	},
 	"layout": {
 		"help": "طريقة دمج كاميرا الويب مع الشاشة: صورة داخل صورة، أو تكديس عمودي، أو إطار مزدوج، والشكل والاستدارة والحجم والموضع والانعكاس.",
@@ -435,7 +440,13 @@
 		"muteRecording": "كتم صوت التسجيل",
 		"help": "تُضبط الأصوات تلقائيًا على مستوى جهارة قياسي. اضبط مستوى الإخراج انطلاقًا منه؛ يُطبَّق بالطريقة نفسها في المعاينة وعند التصدير.",
 		"reset": "إعادة ضبط الصوت",
-		"title": "الصوت"
+		"title": "الصوت",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "اللغة"

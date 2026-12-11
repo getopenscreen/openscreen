@@ -9,6 +9,7 @@ import {
 	computeAudioRowCount,
 } from "@/lib/ai-edition/document/audioTracks";
 import { createId } from "@/lib/ai-edition/document/ids";
+import { hostAsset } from "@/lib/ai-edition/document/insertion";
 import {
 	documentAfterProbedDuration,
 	PLACEHOLDER_DURATION_SEC,
@@ -21,6 +22,7 @@ import {
 } from "@/lib/ai-edition/document/transcript";
 import { isModalOpen } from "@/lib/ai-edition/modalGuard";
 import type {
+	AxcutAsset,
 	AxcutAudioTrack,
 	AxcutClip,
 	AxcutDocument,
@@ -65,12 +67,20 @@ import { firstTimelineBusyView } from "@/lib/ai-edition/transcription/status";
 import { type CommitVoiceTreatment, voicePlaybackPath } from "@/lib/ai-edition/voiceTreatment";
 import { matchesShortcut } from "@/lib/shortcuts";
 import { nativeBridgeClient } from "@/native";
-import type { AiEditionProjectSummary, AiEditionRecordingsDisposal } from "@/native/contracts";
+import type {
+	AiEditionAudioSnapshot,
+	AiEditionProjectSummary,
+	AiEditionRecordingsDisposal,
+} from "@/native/contracts";
 import { resolveVisibleClips } from "@/native/sceneDescription";
 import { useNativePlaybackSync } from "@/native/useNativePlaybackSync";
 import { ExportDialog } from "./ExportDialog";
 import { importProjectFile } from "./importProjectFile";
-import { insertionsEnabled } from "./insertionsEnabled";
+import {
+	insertionsEnabled,
+	isTtsInsertionAvailable,
+	setTtsInsertionAvailable,
+} from "./insertionsEnabled";
 import { ChatStripPanel } from "./LeftPanel";
 import { ManageRecordingsModal } from "./ManageRecordingsModal";
 import {
@@ -765,6 +775,39 @@ export function NewEditorShell() {
 		// here doesn't cause this effect to re-subscribe on every playhead tick.
 	}, [videoElement, setPlaying]);
 
+	const [audioSnapshot, setAudioSnapshot] = useState<AiEditionAudioSnapshot | null>(null);
+	const [ttsVisualMode, setTtsVisualMode] = useState<"freeze-frame" | "heygen-avatar">(
+		"freeze-frame",
+	);
+
+	useEffect(() => {
+		let cancelled = false;
+		const refreshAudioAvailability = async () => {
+			try {
+				const getter = nativeBridgeClient.aiEdition.audioGetSnapshot;
+				if (!getter) return;
+				const snap = await getter();
+				if (cancelled) return;
+				setAudioSnapshot(snap);
+				const hasCloudTts =
+					snap.connectedProviders.includes("google") ||
+					snap.connectedProviders.includes("elevenlabs") ||
+					snap.connectedProviders.includes("heygen");
+				const hasLocalTts = snap.localModels.some((m) => m.installed);
+				setTtsInsertionAvailable(hasCloudTts || hasLocalTts);
+			} catch {
+				// Ignore in test/shim environments without audio IPC.
+			}
+		};
+		void refreshAudioAvailability();
+		const onUpdated = () => void refreshAudioAvailability();
+		window.addEventListener("openscreen:audio-config-updated", onUpdated);
+		return () => {
+			cancelled = true;
+			window.removeEventListener("openscreen:audio-config-updated", onUpdated);
+		};
+	}, []);
+
 	/** Toggle ordinary playback; paused takes resume through the recording bar. */
 	const togglePlay = useCallback(() => {
 		// Resume the microphone and picture together from the voiceover bar.
@@ -921,6 +964,57 @@ export function NewEditorShell() {
 		[enqueueTimelineWrite, saveDocument],
 	);
 
+	const synthesizeSpeechMediaForWord = useCallback(
+		async (
+			doc: AxcutDocument,
+			text: string,
+			visualMode: "freeze-frame" | "heygen-avatar",
+		): Promise<{ durationSec: number; tts: NonNullable<AxcutAsset["tts"]> } | null> => {
+			const host = hostAsset(doc);
+			const hostAssetPath = host?.originalPath;
+			const synth = nativeBridgeClient.aiEdition.audioSynthesizeTts;
+			if (!synth) return null;
+			const ttsRes = await synth({ text, hostAssetPath });
+			if (!ttsRes.success || !ttsRes.audioPath || !ttsRes.durationSec || !ttsRes.providerId) {
+				toast.error(te("errors.ttsSynthesisFailed"), { description: ttsRes.error });
+				return null;
+			}
+			let avatarVideoPath: string | undefined;
+			let avatarDurationSec: number | undefined;
+			if (visualMode === "heygen-avatar") {
+				const genAvatar = nativeBridgeClient.aiEdition.audioGenerateHeygenAvatar;
+				if (genAvatar) {
+					const avatarRes = await genAvatar({ script: text, hostAssetPath });
+					if (!avatarRes.success || !avatarRes.videoPath) {
+						toast.error(te("errors.heygenFailed"), { description: avatarRes.error });
+					} else {
+						avatarVideoPath = avatarRes.videoPath;
+						avatarDurationSec = avatarRes.durationSec;
+					}
+				}
+			}
+			return {
+				durationSec: avatarDurationSec ?? ttsRes.durationSec,
+				tts: {
+					text,
+					provider: ttsRes.providerId,
+					model: ttsRes.model,
+					voiceId: ttsRes.voiceId,
+					visualMode: avatarVideoPath ? "heygen-avatar" : "freeze-frame",
+					audioPath: ttsRes.audioPath,
+					...(avatarVideoPath
+						? {
+								avatarId: audioSnapshot?.config.heygen.avatarId || undefined,
+								avatarVideoPath,
+							}
+						: {}),
+					generatedAt: new Date().toISOString(),
+				},
+			};
+		},
+		[audioSnapshot?.config.heygen.avatarId, te],
+	);
+
 	// transcript-pane → the word's own text. Unlike Backspace (which writes a trimRange and
 	// cuts the media), this writes only `transcript.words[].text`: the captions follow, the
 	// film is untouched. Queued on the SAME chain as the trims so correcting a word and
@@ -937,6 +1031,22 @@ export function NewEditorShell() {
 				// same thing the gate above refuses. A release build must not do either.
 				if (!insertionsEnabled() && isGeneratedAssetId(assetId)) return;
 				try {
+					if (isGeneratedAssetId(assetId) && isTtsInsertionAvailable()) {
+						const existing = doc.assets.find((a) => a.id === assetId);
+						const visualMode =
+							existing?.tts?.visualMode === "heygen-avatar" ? "heygen-avatar" : ttsVisualMode;
+						const media = await synthesizeSpeechMediaForWord(doc, text, visualMode);
+						if (!media) return;
+						const latestDoc = useProjectStore.getState().document ?? doc;
+						await saveDocument(
+							setDocumentWordText(latestDoc, assetId, wordId, text, {
+								durationSec: media.durationSec,
+								tts: media.tts,
+							}),
+							{ history: true },
+						);
+						return;
+					}
 					await saveDocument(setDocumentWordText(doc, assetId, wordId, text), { history: true });
 				} catch (err) {
 					// The word or its transcript vanished under the edit (a regeneration landed
@@ -947,12 +1057,11 @@ export function NewEditorShell() {
 				}
 			});
 		},
-		[enqueueTimelineWrite, saveDocument, te],
+		[enqueueTimelineWrite, saveDocument, synthesizeSpeechMediaForWord, te, ttsVisualMode],
 	);
 
-	// transcript-pane → a word nobody said. It takes the silence it is dropped into and no
-	// audio at all, so unlike a cut it changes nothing about the film; today it reaches the
-	// captions and stops there.
+	// transcript-pane → a word nobody said. Uses active TTS (+ optional HeyGen avatar) when a
+	// provider is ready, or falls back to the deterministic dev stand-in otherwise.
 	const handleInsertWord = useCallback(
 		(assetId: string, anchorWordId: string, side: InsertSide, text: string) => {
 			if (!insertionsEnabled()) return;
@@ -960,6 +1069,19 @@ export function NewEditorShell() {
 				const doc = useProjectStore.getState().document;
 				if (!doc) return;
 				try {
+					if (isTtsInsertionAvailable()) {
+						const media = await synthesizeSpeechMediaForWord(doc, text, ttsVisualMode);
+						if (!media) return;
+						const latestDoc = useProjectStore.getState().document ?? doc;
+						await saveDocument(
+							insertDocumentWord(latestDoc, assetId, anchorWordId, side, text, {
+								durationSec: media.durationSec,
+								tts: media.tts,
+							}),
+							{ history: true },
+						);
+						return;
+					}
 					await saveDocument(insertDocumentWord(doc, assetId, anchorWordId, side, text), {
 						history: true,
 					});
@@ -970,7 +1092,42 @@ export function NewEditorShell() {
 				}
 			});
 		},
-		[enqueueTimelineWrite, saveDocument, te],
+		[enqueueTimelineWrite, saveDocument, synthesizeSpeechMediaForWord, te, ttsVisualMode],
+	);
+
+	const handleRegenerateSpeechWord = useCallback(
+		(assetId: string, wordId: string, overrideVisualMode?: "freeze-frame" | "heygen-avatar") => {
+			if (!insertionsEnabled()) return;
+			void enqueueTimelineWrite(async () => {
+				const doc = useProjectStore.getState().document;
+				if (!doc) return;
+				const word = doc.transcripts
+					.find((t) => t.assetId === assetId)
+					?.words.find((w) => w.id === wordId);
+				if (!word) return;
+				const existing = doc.assets.find((a) => a.id === assetId);
+				const nextVisualMode =
+					overrideVisualMode ??
+					(existing?.tts?.visualMode === "heygen-avatar" ? "heygen-avatar" : ttsVisualMode);
+				try {
+					const media = await synthesizeSpeechMediaForWord(doc, word.text, nextVisualMode);
+					if (!media) return;
+					const latestDoc = useProjectStore.getState().document ?? doc;
+					await saveDocument(
+						setDocumentWordText(latestDoc, assetId, wordId, word.text, {
+							durationSec: media.durationSec,
+							tts: media.tts,
+						}),
+						{ history: true },
+					);
+				} catch (err) {
+					toast.error(te("errors.ttsSynthesisFailed"), {
+						description: err instanceof Error ? err.message : String(err),
+					});
+				}
+			});
+		},
+		[enqueueTimelineWrite, saveDocument, synthesizeSpeechMediaForWord, te, ttsVisualMode],
 	);
 
 	// Deleting inserted words. One save for the whole set, so a Backspace over several of
@@ -1799,6 +1956,12 @@ export function NewEditorShell() {
 		onSetWordText: handleSetWordText,
 		onInsertWord: handleInsertWord,
 		onRemoveWords: handleRemoveWords,
+		onRegenerateSpeechWord: handleRegenerateSpeechWord,
+		heygenConnected: Boolean(
+			audioSnapshot?.connectedProviders.includes("heygen") && audioSnapshot.config.heygen.avatarId,
+		),
+		ttsVisualMode,
+		onTtsVisualModeChange: setTtsVisualMode,
 		onTranscribe: handleTranscribe,
 		canTranscribe: hasAsset,
 		isTranscribing: transcriptGate.state === "pending",

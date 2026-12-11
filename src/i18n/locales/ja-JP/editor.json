@@ -24,7 +24,9 @@
 		"videoNotReady": "動画の準備ができていません",
 		"wordEditFailed": "この単語を変更できませんでした",
 		"wordInsertFailed": "この単語を追加できませんでした",
-		"wordRemoveFailed": "この単語を削除できませんでした"
+		"wordRemoveFailed": "この単語を削除できませんでした",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "エクスポートがキャンセルされました",

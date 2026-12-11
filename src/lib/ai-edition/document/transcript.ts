@@ -1,6 +1,7 @@
 import type { AxcutDocument, AxcutTranscript, AxcutWord } from "../schema";
 import {
 	type InsertSide,
+	type InsertWordOptions,
 	insertGeneratedClip,
 	isGeneratedAssetId,
 	removeGeneratedClips,
@@ -152,13 +153,14 @@ export function setDocumentWordText(
 	assetId: string,
 	wordId: string,
 	text: string,
+	options?: InsertWordOptions,
 ): AxcutDocument {
 	// An inserted word's length IS its text, so rewriting it resizes the clip — or the take
 	// fragment — it plays on, and renames the file. Nothing a plain transcript write can say.
 	if (isGeneratedAssetId(assetId)) {
 		return isTrackAsset(document, assetId)
-			? retextGeneratedTrack(document, wordId, text)
-			: retextGeneratedClip(document, wordId, text);
+			? retextGeneratedTrack(document, wordId, text, options)
+			: retextGeneratedClip(document, wordId, text, options);
 	}
 	const transcript = document.transcripts.find((t) => t.assetId === assetId);
 	if (!transcript) {
@@ -167,7 +169,7 @@ export function setDocumentWordText(
 	return withTranscript(document, setWordText(transcript, wordId, text));
 }
 
-export type { InsertSide } from "./insertion";
+export type { InsertSide, InsertWordOptions } from "./insertion";
 
 /** Add a word nobody said. It becomes a CLIP — see `insertion.ts`, which is the whole of
  *  what an insertion is. */
@@ -177,12 +179,13 @@ export function insertDocumentWord(
 	anchorWordId: string,
 	side: InsertSide,
 	text: string,
+	options?: InsertWordOptions,
 ): AxcutDocument {
 	// Which lane the caret was in decides which shape the insertion takes — a clip in the
 	// film, a fragment in the take. It is the only thing that differs between them.
 	return isTrackAsset(document, assetId)
-		? insertGeneratedTrack(document, assetId, anchorWordId, side, text)
-		: insertGeneratedClip(document, assetId, anchorWordId, side, text);
+		? insertGeneratedTrack(document, assetId, anchorWordId, side, text, options)
+		: insertGeneratedClip(document, assetId, anchorWordId, side, text, options);
 }
 
 /** Delete inserted words, taking the whole set at once: a Backspace over several of them

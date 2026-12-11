@@ -193,7 +193,11 @@
 		"noClipTranscript": "این کلیپ متن گفتار ندارد. کارت رسانه را باز کنید و متن را دوباره تولید کنید.",
 		"editingHintDev": "برای اصلاح واژه دوبار روی آن کلیک کنید. با Backspace آن بخش را از ویدیو ببرید. برای افزودن واژه، بین دو واژه تایپ کنید.",
 		"noAudio": "این رسانه ترک صوتی ندارد",
-		"blankedWord": "متن پاک شده"
+		"blankedWord": "متن پاک شده",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -315,7 +319,8 @@
 		"slipHint": "برای جابه‌جایی صدا درون ترک، {{modifier}} را نگه دارید و بکشید",
 		"help": "بلندی، شروع و پایان تدریجی و تکرار پخش این ترک صوتی را تنظیم کنید. صدا در پیش‌نمایش و خروجی با صدای ضبط ترکیب می‌شود. هنگام گفتار، صدای موسیقی خودکار کم می‌شود. ترک را در تایم‌لاین بکشید تا جایش یا طولش تغییر کند. برای جابه‌جایی صدا درون ترک، Alt را نگه دارید و بکشید.",
 		"add": "افزودن ترک صوتی",
-		"mute": "بی‌صدا کردن"
+		"mute": "بی‌صدا کردن",
+		"muteRecording": "قطع صدای ضبط اصلی هنگام پخش این گویندگی"
 	},
 	"layout": {
 		"help": "چیدمان دوربین و صفحه را انتخاب کنید (تصویر در تصویر، بالا و پایین یا کنار هم). شکل، گردی، اندازه، موقعیت و قرینه بودن دوربین را هم می‌توانید تنظیم کنید.",
@@ -435,7 +440,13 @@
 		"muteRecording": "بی‌صدا کردن ضبط",
 		"help": "بلندی گفتار به‌طور خودکار به سطح استاندارد می‌رسد. تنظیم سطح خروجی از همین نقطه اعمال می‌شود و در پیش‌نمایش و خروجی یکسان است.",
 		"reset": "بازنشانی صدا",
-		"title": "صدا"
+		"title": "صدا",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "زبان"

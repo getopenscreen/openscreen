@@ -193,7 +193,11 @@
 		"noClipTranscript": "Pro tento klip není přepis. Otevřete kartu média a znovu generujte.",
 		"editingHintDev": "Dvojklikem slovo opravte, Backspace ho vystřihne z filmu, psaním mezi dvěma slovy přidáte nové.",
 		"noAudio": "Toto médium nemá zvukovou stopu",
-		"blankedWord": "vynecháno"
+		"blankedWord": "vynecháno",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -315,7 +319,8 @@
 		"slipHint": "Podržte {{modifier}} a přetažením posuňte zvuk uvnitř stopy",
 		"help": "Hlasitost, přechody a opakování pro tuto zvukovou stopu. Mixuje se s nahrávkou v náhledu i při exportu. Hudební stopa se při mluvení sama ztiší. Přetáhněte stopu na časové ose pro přesunutí nebo změnu velikosti, nebo podržte Alt a přetáhněte pro posun zvuku uvnitř.",
 		"add": "Přidat zvukovou stopu",
-		"mute": "Ztlumit"
+		"mute": "Ztlumit",
+		"muteRecording": "Ztlumit zvuk záznamu během komentáře"
 	},
 	"layout": {
 		"help": "Jak je webkamera složena s obrazovkou: obraz v obrazu, svislé skládání, dvojitý rám, tvar, zaoblení, velikost, poloha a zrcadlení.",
@@ -435,7 +440,13 @@
 		"muteRecording": "Ztlumit nahrávku",
 		"help": "Hlas se automaticky vyrovná na standardní hlasitost. Výstupní úroveň upravte od ní; aplikuje se stejně v náhledu i při exportu.",
 		"reset": "Obnovit zvuk",
-		"title": "Zvuk"
+		"title": "Zvuk",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Jazyk"

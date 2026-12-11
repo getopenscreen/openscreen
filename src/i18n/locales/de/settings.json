@@ -193,7 +193,11 @@
 		"noClipTranscript": "Kein Transkript für diesen Clip — öffne die Asset-Karte und erzeuge es neu.",
 		"editingHintDev": "Doppelklick auf ein Wort korrigiert es, Backspace schneidet es aus dem Film, Tippen zwischen zwei Wörtern fügt eines hinzu.",
 		"noAudio": "Dieses Medium hat keine Audiospur",
-		"blankedWord": "geleert"
+		"blankedWord": "geleert",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -315,7 +319,8 @@
 		"slipHint": "{{modifier}} halten und ziehen, um das Audio in der Spur zu verschieben",
 		"help": "Lautstärke, Blenden und Wiederholung für diese Audiospur. Sie wird in der Vorschau und im Export über die Aufnahme gemischt. Eine Musikspur wird automatisch leiser, während jemand spricht. Zieh die Spur auf der Timeline, um sie zu verschieben oder ihre Länge zu ändern, oder halte Alt und zieh, um das Audio darin zu verschieben.",
 		"add": "Audiospur hinzufügen",
-		"mute": "Stumm"
+		"mute": "Stumm",
+		"muteRecording": "Aufnahmeton während des Voiceovers stummschalten"
 	},
 	"layout": {
 		"help": "Wie die Webcam mit dem Bildschirm komponiert wird: Bild in Bild, vertikal gestapelt, Doppelrahmen, Form, Rundung, Größe, Position und Spiegelung.",
@@ -435,7 +440,13 @@
 		"muteRecording": "Aufnahme stummschalten",
 		"help": "Stimmen werden automatisch auf eine Standardlautheit gebracht. Passe den Ausgangspegel davon ausgehend an; er gilt in der Vorschau und im Export identisch.",
 		"reset": "Audio zurücksetzen",
-		"title": "Audio"
+		"title": "Audio",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Sprache"

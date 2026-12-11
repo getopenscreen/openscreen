@@ -24,7 +24,9 @@
 		"videoNotReady": "الفيديو غير جاهز",
 		"wordEditFailed": "تعذّر تغيير هذه الكلمة",
 		"wordInsertFailed": "تعذّرت إضافة هذه الكلمة",
-		"wordRemoveFailed": "تعذّر حذف هذه الكلمة"
+		"wordRemoveFailed": "تعذّر حذف هذه الكلمة",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "تم إلغاء التصدير",

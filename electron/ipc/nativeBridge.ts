@@ -740,6 +740,16 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 									request.payload.modelId,
 								),
 							);
+						case "audio.synthesizeTts":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioSynthesizeTts(request.payload),
+							);
+						case "audio.generateHeygenAvatar":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioGenerateHeygenAvatar(request.payload),
+							);
 						case "mcp.getStatus":
 							return createSuccessResponse(requestId, await aiEditionService.mcpGetStatus());
 						// Renderer input: check the types here, so a bad value is reported as

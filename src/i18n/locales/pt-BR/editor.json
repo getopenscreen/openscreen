@@ -24,7 +24,9 @@
 		"videoNotReady": "Vídeo não está pronto",
 		"wordEditFailed": "Não foi possível alterar essa palavra",
 		"wordInsertFailed": "Não foi possível adicionar essa palavra",
-		"wordRemoveFailed": "Não foi possível excluir essa palavra"
+		"wordRemoveFailed": "Não foi possível excluir essa palavra",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "Exportação cancelada",

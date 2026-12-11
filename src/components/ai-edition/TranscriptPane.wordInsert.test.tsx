@@ -13,6 +13,7 @@ import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/contexts/I18nContext";
 import type { AxcutAsset, AxcutClip, AxcutTranscript, AxcutWord } from "@/lib/ai-edition/schema";
+import { setTtsInsertionAvailable } from "./insertionsEnabled";
 import { TranscriptPane } from "./RightPanes";
 
 vi.mock("@/native/client", () => ({ nativeBridgeClient: { aiEdition: {} } }));
@@ -329,5 +330,68 @@ describe("the native edits the block does not handle", () => {
 		caretBeforeWordAt(view.editor, 2);
 		expect(input(view.editor, "insertText", "v")).toBe(false);
 		expect(view.field()).toHaveValue("v");
+	});
+});
+
+describe("TTS-enabled transcript insertions & regeneration", () => {
+	afterEach(() => {
+		setTtsInsertionAvailable(false);
+		vi.unstubAllEnvs();
+	});
+
+	it("unlocks word insertion in non-dev builds when a TTS provider is ready", () => {
+		vi.stubEnv("DEV", false);
+		setTtsInsertionAvailable(true);
+		const view = renderPane();
+		caretBeforeWordAt(view.editor, 2);
+		type(view.editor, "H");
+		expect(view.field()).toHaveValue("H");
+	});
+
+	it("supports HeyGen visual mode toggle and speech regeneration on inserted words", () => {
+		const onTtsVisualModeChange = vi.fn();
+		const onRegenerateSpeechWord = vi.fn();
+		const INSERTED: AxcutWord[] = [
+			WORDS[0],
+			{ id: "synth_1", segmentId: "s", startSec: 1, endSec: 1, text: "vraiment", source: "synth" },
+			WORDS[1],
+		];
+		const view = render(
+			<I18nProvider>
+				<TranscriptPane
+					clips={[CLIP]}
+					audioTracks={[]}
+					transcripts={[{ assetId: "asset_1", language: "fr", segments: [], words: INSERTED }]}
+					assets={[ASSET]}
+					trimRanges={[]}
+					busyAssetIds={[]}
+					onSeek={vi.fn()}
+					onTrimTimelineSpan={vi.fn()}
+					onRemoveTrimRanges={vi.fn()}
+					onSetWordText={vi.fn()}
+					onInsertWord={vi.fn()}
+					onRemoveWords={vi.fn()}
+					onRegenerateSpeechWord={onRegenerateSpeechWord}
+					heygenConnected
+					ttsVisualMode="freeze-frame"
+					onTtsVisualModeChange={onTtsVisualModeChange}
+					onTranscribe={vi.fn()}
+					canTranscribe
+					isTranscribing={false}
+				/>
+			</I18nProvider>,
+		);
+
+		const avatarBtn = view.getByTestId("transcript-visual-mode-heygen-avatar");
+		fireEvent.click(avatarBtn);
+		expect(onTtsVisualModeChange).toHaveBeenCalledWith("heygen-avatar");
+
+		const insertedEl = view.container.querySelector<HTMLElement>('[data-word-id="clip_1:synth_1"]');
+		if (!insertedEl) throw new Error("inserted word missing");
+		fireEvent.mouseEnter(insertedEl);
+		const regenBtn = insertedEl.querySelector("button");
+		if (!regenBtn) throw new Error("regenerate button missing");
+		fireEvent.click(regenBtn);
+		expect(onRegenerateSpeechWord).toHaveBeenCalledWith("asset_1", "synth_1");
 	});
 });

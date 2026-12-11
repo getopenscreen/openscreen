@@ -20,6 +20,7 @@ import {
 	Monitor,
 	MousePointerClick,
 	Music,
+	RefreshCw,
 	RotateCcw,
 	Sliders,
 	Smartphone,
@@ -60,8 +61,11 @@ import { resolveCaptionLane } from "@/lib/ai-edition/captions/settings";
 import {
 	AUDIO_FADE_MAX_MS,
 	collapseTracksToPills,
+	placeAudioTrackInDocument,
 	trackGroupId,
 } from "@/lib/ai-edition/document/audioTracks";
+import { createId } from "@/lib/ai-edition/document/ids";
+import { hostAsset } from "@/lib/ai-edition/document/insertion";
 import { layoutRuns, setLayoutPreset } from "@/lib/ai-edition/document/layout";
 import {
 	collectNativeFormats,
@@ -75,10 +79,12 @@ import {
 	type AxcutAsset,
 	type AxcutAudioTrack,
 	type AxcutClip,
+	type AxcutDocument,
 	type AxcutTranscript,
 	type AxcutTrimRange,
 	type AxcutWord,
 	audioTrackDefaults,
+	createAudioTrack,
 } from "@/lib/ai-edition/schema";
 import {
 	AUDIO_GAIN_DB_LIMIT,
@@ -149,6 +155,7 @@ import {
 	wallpaperStyle,
 } from "@/lib/wallpaper";
 import { isNativeCompositorActive, setNativeParam } from "@/native";
+import { nativeBridgeClient } from "@/native/client";
 import {
 	SEGMENTATION_HEIGHT,
 	SEGMENTATION_WIDTH,
@@ -848,6 +855,10 @@ export function TranscriptPane({
 	onSetWordText,
 	onInsertWord,
 	onRemoveWords,
+	onRegenerateSpeechWord,
+	heygenConnected,
+	ttsVisualMode,
+	onTtsVisualModeChange,
 	onTranscribe,
 	canTranscribe,
 	isTranscribing,
@@ -884,6 +895,14 @@ export function TranscriptPane({
 	/** Delete inserted words. Only ever called with `source: "synth"` ids — a transcribed
 	 *  word is cut with a trim, never deleted. */
 	onRemoveWords: (assetId: string, wordIds: string[]) => void;
+	onRegenerateSpeechWord?: (
+		assetId: string,
+		wordId: string,
+		visualMode?: "freeze-frame" | "heygen-avatar",
+	) => void;
+	heygenConnected?: boolean;
+	ttsVisualMode?: "freeze-frame" | "heygen-avatar";
+	onTtsVisualModeChange?: (mode: "freeze-frame" | "heygen-avatar") => void;
 	onTranscribe: () => void;
 	canTranscribe: boolean;
 	isTranscribing: boolean;
@@ -1043,6 +1062,31 @@ export function TranscriptPane({
 			>
 				{editingHint}
 			</p>
+			{insertionsEnabled() && heygenConnected && onTtsVisualModeChange ? (
+				<div className={styles.paneRow} style={{ padding: "0 4px 8px" }}>
+					<span className={styles.label}>{ts("transcript.visualModeLabel")}</span>
+					<div style={{ display: "flex", gap: 4 }}>
+						{(["freeze-frame", "heygen-avatar"] as const).map((mode) => (
+							<button
+								key={mode}
+								type="button"
+								data-testid={`transcript-visual-mode-${mode}`}
+								className={
+									(ttsVisualMode ?? "freeze-frame") === mode
+										? `${styles.btn} ${styles.btnPrimary}`
+										: styles.secondaryBtn
+								}
+								style={{ padding: "3px 8px", fontSize: 11 }}
+								onClick={() => onTtsVisualModeChange(mode)}
+							>
+								{mode === "heygen-avatar"
+									? ts("transcript.heygenAvatar")
+									: ts("transcript.freezeFrame")}
+							</button>
+						))}
+					</div>
+				</div>
+			) : null}
 			{sections.map((section, idx) => (
 				<TranscriptClipBlock
 					key={section.clip.id}
@@ -1060,6 +1104,7 @@ export function TranscriptPane({
 					onSetWordText={onSetWordText}
 					onInsertWord={onInsertWord}
 					onRemoveWords={onRemoveWords}
+					onRegenerateSpeechWord={onRegenerateSpeechWord}
 				/>
 			))}
 		</Pane>
@@ -1090,6 +1135,7 @@ const TranscriptClipBlock = memo(function TranscriptClipBlock({
 	onSetWordText,
 	onInsertWord,
 	onRemoveWords,
+	onRegenerateSpeechWord,
 }: {
 	index: number;
 	section: ClipSection;
@@ -1102,6 +1148,11 @@ const TranscriptClipBlock = memo(function TranscriptClipBlock({
 	onSetWordText: (assetId: string, wordId: string, text: string) => void;
 	onInsertWord: (assetId: string, anchorWordId: string, side: InsertSide, text: string) => void;
 	onRemoveWords: (assetId: string, wordIds: string[]) => void;
+	onRegenerateSpeechWord?: (
+		assetId: string,
+		wordId: string,
+		visualMode?: "freeze-frame" | "heygen-avatar",
+	) => void;
 }) {
 	const ts = useScopedT("settings");
 	const { clip, asset, words } = section;
@@ -1572,6 +1623,7 @@ const TranscriptClipBlock = memo(function TranscriptClipBlock({
 									onTrimTimelineSpan={onTrimTimelineSpan}
 									onSetWordText={onSetWordText}
 									onRemoveWords={onRemoveWords}
+									onRegenerateSpeechWord={onRegenerateSpeechWord}
 								/>
 								{insertion?.side === "after" ? field : null}
 							</Fragment>
@@ -1612,6 +1664,7 @@ const TranscriptWord = memo(function TranscriptWord({
 	onTrimTimelineSpan,
 	onSetWordText,
 	onRemoveWords,
+	onRegenerateSpeechWord,
 }: {
 	cw: ClipWord;
 	isCue: boolean;
@@ -1625,6 +1678,11 @@ const TranscriptWord = memo(function TranscriptWord({
 	onTrimTimelineSpan: (startSec: number, endSec: number, reason: string) => void;
 	onSetWordText: (assetId: string, wordId: string, text: string) => void;
 	onRemoveWords: (assetId: string, wordIds: string[]) => void;
+	onRegenerateSpeechWord?: (
+		assetId: string,
+		wordId: string,
+		visualMode?: "freeze-frame" | "heygen-avatar",
+	) => void;
 }) {
 	const ts = useScopedT("settings");
 	const [hover, setHover] = useState(false);
@@ -1843,13 +1901,24 @@ const TranscriptWord = memo(function TranscriptWord({
 					{cw.word.text}
 				</span>
 				{hover ? (
-					<WordChipButton
-						label={ts("transcript.removeInserted", { word: cw.word.text })}
-						tone="var(--warn)"
-						onPress={removeInserted}
-					>
-						<Trash2 size={12} strokeWidth={1.9} aria-hidden="true" />
-					</WordChipButton>
+					<>
+						{onRegenerateSpeechWord && editable ? (
+							<WordChipButton
+								label={ts("transcript.regenerateSpeech", { word: cw.word.text })}
+								tone="var(--accent)"
+								onPress={() => onRegenerateSpeechWord(assetId, cw.word.id)}
+							>
+								<RefreshCw size={11} strokeWidth={1.9} aria-hidden="true" />
+							</WordChipButton>
+						) : null}
+						<WordChipButton
+							label={ts("transcript.removeInserted", { word: cw.word.text })}
+							tone="var(--warn)"
+							onPress={removeInserted}
+						>
+							<Trash2 size={12} strokeWidth={1.9} aria-hidden="true" />
+						</WordChipButton>
+					</>
 				) : null}{" "}
 			</span>
 		);
@@ -3737,6 +3806,80 @@ export function AudioPane({
 			) ?? clips[0];
 		return doc?.assets.find((asset) => asset.id === clip?.assetId && asset.kind === "video");
 	});
+	const [ttsScript, setTtsScript] = useState("");
+	const [ttsMuteRecording, setTtsMuteRecording] = useState(true);
+	const [ttsBusy, setTtsBusy] = useState(false);
+
+	const handleGenerateVoiceover = async () => {
+		const trimmed = ttsScript.trim();
+		const state = useProjectStore.getState();
+		const doc = state.document;
+		const synth = nativeBridgeClient.aiEdition.audioSynthesizeTts;
+		if (!trimmed || !doc || !synth) return;
+		setTtsBusy(true);
+		try {
+			const host = hostAsset(doc);
+			const res = await synth({
+				text: trimmed,
+				hostAssetPath: host?.originalPath,
+			});
+			if (!res.success || !res.audioPath || !res.durationSec || !res.providerId) {
+				toast.error(ts("audio.voiceoverFailed"), { description: res.error });
+				return;
+			}
+			const latestState = useProjectStore.getState();
+			const latestDoc = latestState.document;
+			if (!latestDoc) return;
+			const assetId = createId("asset");
+			const audioAsset: AxcutAsset = {
+				id: assetId,
+				kind: "audio",
+				label: trimmed.slice(0, 40),
+				originalPath: res.audioPath,
+				durationSec: res.durationSec,
+				tts: {
+					text: trimmed,
+					provider: res.providerId,
+					model: res.model,
+					voiceId: res.voiceId,
+					visualMode: "audio-only",
+					audioPath: res.audioPath,
+					generatedAt: new Date().toISOString(),
+				},
+				cameraTrack: null,
+			};
+			const track = createAudioTrack({
+				assetId,
+				durationSec: res.durationSec,
+				kind: "voiceover",
+				timelineStartSec: latestState.currentTimeSec,
+				label: trimmed.slice(0, 40),
+				muteRecording: ttsMuteRecording,
+			});
+			const withAsset: AxcutDocument = {
+				...latestDoc,
+				assets: [...latestDoc.assets, audioAsset],
+			};
+			const nextDoc = placeAudioTrackInDocument(
+				withAsset,
+				track,
+				() => createId("audio"),
+				"create",
+			);
+			const saved = await latestState.saveDocument(nextDoc, { history: true });
+			if (saved) {
+				setTtsScript("");
+				toast.success(ts("audio.voiceoverGenerated"));
+			}
+		} catch (error) {
+			toast.error(ts("audio.voiceoverFailed"), {
+				description: error instanceof Error ? error.message : String(error),
+			});
+		} finally {
+			setTtsBusy(false);
+		}
+	};
+
 	return (
 		<Pane title={ts("audio.title")} icon={<AudioLines size={16} />} helpText={ts("audio.help")}>
 			<div className={styles.sliderGrid}>
@@ -3774,6 +3917,55 @@ export function AudioPane({
 					ariaLabel={ts("audio.muteRecording")}
 					onChange={(v) => void set({ recordingMuted: v })}
 				/>
+			</div>
+			<div
+				style={{
+					marginTop: 8,
+					paddingTop: 10,
+					borderTop: "1px solid var(--border-soft)",
+					display: "flex",
+					flexDirection: "column",
+					gap: 8,
+				}}
+			>
+				<span className={styles.label}>{ts("audio.aiVoiceoverTitle")}</span>
+				<textarea
+					data-testid="audio-tts-script-input"
+					rows={2}
+					value={ttsScript}
+					disabled={!hasDocument || ttsBusy}
+					placeholder={ts("audio.aiVoiceoverPlaceholder")}
+					onChange={(e) => setTtsScript(e.target.value)}
+					onKeyDown={(e) => e.stopPropagation()}
+					style={{
+						width: "100%",
+						padding: "6px 8px",
+						borderRadius: 8,
+						border: "1px solid var(--border-hi)",
+						background: "var(--surface-2)",
+						color: "var(--fg)",
+						font: "400 12px/1.4 var(--font-body)",
+						resize: "vertical",
+					}}
+				/>
+				<div className={styles.paneRow}>
+					<span className={styles.label}>{ts("audioTrack.muteRecording")}</span>
+					<Toggle
+						checked={ttsMuteRecording}
+						disabled={!hasDocument || ttsBusy}
+						ariaLabel={ts("audioTrack.muteRecording")}
+						onChange={setTtsMuteRecording}
+					/>
+				</div>
+				<button
+					type="button"
+					data-testid="audio-tts-generate-btn"
+					className={`${styles.btn} ${styles.btnPrimary}`}
+					disabled={!hasDocument || ttsBusy || !ttsScript.trim()}
+					onClick={() => void handleGenerateVoiceover()}
+				>
+					{ttsBusy ? ts("audio.generatingVoiceover") : ts("audio.generateVoiceover")}
+				</button>
 			</div>
 			{source && commitVoiceTreatment ? (
 				<VoiceTreatmentPanel
@@ -3956,6 +4148,16 @@ export function AudioTrackPane({
 					onChange={(v) => void tl.updateAudioTrack(track.id, { muted: v })}
 				/>
 			</div>
+			{track.kind === "voiceover" && (
+				<div className={styles.paneRow}>
+					<span className={styles.label}>{ts("audioTrack.muteRecording")}</span>
+					<Toggle
+						checked={track.muteRecording === true}
+						ariaLabel={ts("audioTrack.muteRecording")}
+						onChange={(v) => void tl.updateAudioTrack(track.id, { muteRecording: v })}
+					/>
+				</div>
+			)}
 			<div className={styles.paneRow}>
 				<span className={styles.label}>{ts("audioTrack.loop")}</span>
 				<Toggle
@@ -3978,6 +4180,7 @@ export function AudioTrackPane({
 					void tl.updateAudioTrack(track.id, {
 						...audioTrackDefaults(track.kind),
 						muted: false,
+						...(track.muteRecording ? { muteRecording: false } : {}),
 						loop: false,
 					});
 				}}

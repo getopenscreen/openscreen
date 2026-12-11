@@ -193,7 +193,11 @@
 		"noClipTranscript": "Geen transcriptie voor deze clip. Open de itemkaart en genereer opnieuw.",
 		"editingHintDev": "Dubbelklik op een woord om het te corrigeren. Backspace knipt het uit de film. Typ tussen twee woorden om er een toe te voegen.",
 		"noAudio": "Deze media heeft geen audiospoor",
-		"blankedWord": "weggelaten"
+		"blankedWord": "weggelaten",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -315,7 +319,8 @@
 		"slipHint": "Houd {{modifier}} ingedrukt en sleep om de audio binnen het spoor te verschuiven",
 		"help": "Volume, fades en herhaling voor dit audiospoor. Het wordt in het voorbeeld en in de export over de opname gemixt. Een muziekspoor wordt vanzelf zachter terwijl iemand spreekt. Sleep het spoor op de timeline om het te verplaatsen of van grootte te wijzigen, of houd Alt ingedrukt en sleep om de audio erbinnen te verschuiven.",
 		"add": "Audiospoor toevoegen",
-		"mute": "Dempen"
+		"mute": "Dempen",
+		"muteRecording": "Opname dempen tijdens deze voice-over"
 	},
 	"layout": {
 		"help": "Hoe de webcam met het scherm wordt samengesteld: beeld-in-beeld, verticale stapel, dubbel frame, vorm, afronding, grootte, positie en spiegelen.",
@@ -435,7 +440,13 @@
 		"muteRecording": "Opname dempen",
 		"help": "Stemmen worden automatisch op een standaardvolume gebracht. Pas vanaf daar het uitvoerniveau aan. Het geldt identiek in het voorbeeld en in de export.",
 		"reset": "Audio herstellen",
-		"title": "Audio"
+		"title": "Audio",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Taal"

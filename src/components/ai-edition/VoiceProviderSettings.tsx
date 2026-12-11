@@ -174,6 +174,7 @@ export function VoiceProviderSettings({
 				return;
 			}
 			setSnapshot(result.snapshot);
+			window.dispatchEvent(new Event("openscreen:audio-config-updated"));
 		} catch (err) {
 			toast.error(te("voiceSettings.saveFailed"), {
 				description: err instanceof Error ? err.message : String(err),
@@ -195,6 +196,7 @@ export function VoiceProviderSettings({
 				return;
 			}
 			setSnapshot(result.snapshot);
+			window.dispatchEvent(new Event("openscreen:audio-config-updated"));
 			setApiKeyDrafts((prev) => ({ ...prev, [providerId]: "" }));
 			toast.success(te("voiceSettings.keySaved", { provider: provider.label }));
 			if (provider.sharedLlmProviderId) {
@@ -219,6 +221,7 @@ export function VoiceProviderSettings({
 				return;
 			}
 			setSnapshot(result.snapshot);
+			window.dispatchEvent(new Event("openscreen:audio-config-updated"));
 			setTestResult((prev) => (prev?.providerId === providerId ? null : prev));
 			toast.success(te("voiceSettings.keyRemoved", { provider: provider.label }));
 			if (provider.sharedLlmProviderId) {
@@ -262,6 +265,7 @@ export function VoiceProviderSettings({
 				return;
 			}
 			setSnapshot(res.snapshot);
+			window.dispatchEvent(new Event("openscreen:audio-config-updated"));
 			toast.success(te("voiceSettings.modelDownloaded"));
 			void refreshVoices(activeConfig.ttsProvider, activeConfig.ttsModel);
 		} catch (err) {
@@ -285,6 +289,7 @@ export function VoiceProviderSettings({
 				return;
 			}
 			setSnapshot(res.snapshot);
+			window.dispatchEvent(new Event("openscreen:audio-config-updated"));
 			toast.success(te("voiceSettings.modelRemoved"));
 		} catch (err) {
 			toast.error(te("voiceSettings.saveFailed"), {

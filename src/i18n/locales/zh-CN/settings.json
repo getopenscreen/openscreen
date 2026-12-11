@@ -193,7 +193,11 @@
 		"noClipTranscript": "该片段没有转录 — 请打开素材卡片并重新生成。",
 		"editingHintDev": "双击单词即可修正，Backspace 将其从影片中剪掉，在两个单词之间输入即可添加新词。",
 		"noAudio": "此媒体没有音频轨道",
-		"blankedWord": "已清空"
+		"blankedWord": "已清空",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -315,7 +319,8 @@
 		"slipHint": "按住 {{modifier}} 拖动，调整轨道内的音频内容位置",
 		"help": "此音频轨道的音量、淡入淡出和循环。在预览和导出中都会混合到录制内容之上。有人说话时，音乐轨道会自动降低音量。在时间轴上拖动可移动或调整大小，按住 Alt 拖动则可在其中滑动音频。",
 		"add": "添加音频轨道",
-		"mute": "静音"
+		"mute": "静音",
+		"muteRecording": "在此配音区间静音原录音"
 	},
 	"layout": {
 		"help": "摄像头与屏幕的合成方式：画中画、垂直堆叠、双画面、形状、圆角、大小、位置和镜像。",
@@ -435,7 +440,13 @@
 		"muteRecording": "静音录制音频",
 		"help": "人声会自动统一到标准响度。在此基础上调整输出电平；它在预览和导出中的效果完全一致。",
 		"reset": "重置音频",
-		"title": "音频"
+		"title": "音频",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "语言"

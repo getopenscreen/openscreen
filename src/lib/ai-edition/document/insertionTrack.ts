@@ -39,6 +39,7 @@ import {
 	generatedTranscript,
 	hostAsset,
 	type InsertSide,
+	type InsertWordOptions,
 	nextGeneratedWordId,
 } from "./insertion";
 
@@ -76,6 +77,7 @@ export function insertGeneratedTrack(
 	anchorWordId: string,
 	side: InsertSide,
 	text: string,
+	options?: InsertWordOptions,
 ): AxcutDocument {
 	const trimmed = text.trim();
 	if (trimmed.length === 0) return document;
@@ -94,9 +96,12 @@ export function insertGeneratedTrack(
 	}
 	const { pill, rawSec } = found;
 
-	const wordId = nextGeneratedWordId(document);
-	const durationSec = extensionDurationSec(trimmed);
-	const asset = generatedAsset(host, wordId, durationSec, trimmed);
+	const wordId = options?.wordId ?? nextGeneratedWordId(document);
+	const durationSec =
+		options?.durationSec && options.durationSec > 0
+			? options.durationSec
+			: extensionDurationSec(trimmed);
+	const asset = generatedAsset(host, wordId, durationSec, trimmed, options?.tts);
 	const atMs = Math.round(rawSec * 1000);
 	const spanMs = Math.round(durationSec * 1000);
 
@@ -199,6 +204,7 @@ export function retextGeneratedTrack(
 	document: AxcutDocument,
 	wordId: string,
 	text: string,
+	options?: InsertWordOptions,
 ): AxcutDocument {
 	const trimmed = text.trim();
 	const id = extensionAssetId(wordId);
@@ -206,7 +212,10 @@ export function retextGeneratedTrack(
 	const current = document.audioTracks.find((t) => t.assetId === id);
 	if (trimmed.length === 0 || !host || !current) return document;
 
-	const durationSec = extensionDurationSec(trimmed);
+	const durationSec =
+		options?.durationSec && options.durationSec > 0
+			? options.durationSec
+			: extensionDurationSec(trimmed);
 	const spanMs = Math.round(durationSec * 1000);
 	const deltaMs = spanMs - (current.endMs - current.startMs);
 	const language = document.transcripts.find((t) => t.assetId === id)?.language ?? "en";
@@ -221,7 +230,7 @@ export function retextGeneratedTrack(
 	return {
 		...document,
 		assets: document.assets.map((a) =>
-			a.id === id ? generatedAsset(host, wordId, durationSec, trimmed) : a,
+			a.id === id ? generatedAsset(host, wordId, durationSec, trimmed, options?.tts) : a,
 		),
 		transcripts: document.transcripts.map((t) =>
 			t.assetId === id ? generatedTranscript(wordId, durationSec, trimmed, language) : t,

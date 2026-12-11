@@ -62,8 +62,30 @@ export const EXTENSIONS_DIR = ".openscreen-extensions";
  *  the asset path and the word — so the renderer and the main process arrive at the same
  *  path without asking each other. The name carries the duration, so a re-typed word asks
  *  for a different file and a stale one is simply never named again. */
-export function extensionClipPath(assetPath: string, wordId: string, durationSec: number): string {
+export function extensionClipPath(
+	assetPath: string,
+	wordId: string,
+	durationSec: number,
+	tag?: string,
+): string {
 	const sep = assetPath.includes("\\") ? "\\" : "/";
 	const dir = assetPath.slice(0, Math.max(0, assetPath.lastIndexOf(sep)));
-	return `${dir}${sep}${EXTENSIONS_DIR}${sep}${wordId}_${Math.round(durationSec * 1000)}.mp4`;
+	const suffix = tag ? `_${tag}` : "";
+	return `${dir}${sep}${EXTENSIONS_DIR}${sep}${wordId}_${Math.round(durationSec * 1000)}${suffix}.mp4`;
+}
+
+/** Deterministic short FNV-1a tag so regenerating TTS or switching Freeze-frame <-> Avatar
+ *  always allocates a fresh immutable path and preserves undo/redo media. */
+export function extensionMediaTag(parts: ReadonlyArray<string | undefined>): string {
+	let hash = 0x811c9dc5;
+	for (const part of parts) {
+		const text = part ?? "";
+		for (let i = 0; i < text.length; i++) {
+			hash ^= text.charCodeAt(i);
+			hash = Math.imul(hash, 0x01000193);
+		}
+		hash ^= 0xff;
+		hash = Math.imul(hash, 0x01000193);
+	}
+	return (hash >>> 0).toString(16).padStart(8, "0");
 }

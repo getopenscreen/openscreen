@@ -491,6 +491,46 @@ export interface AiEditionLocalTtsModelMutationResult {
 	error?: string;
 }
 
+export interface AiEditionTtsSynthesizePayload {
+	text: string;
+	providerId?: TtsProviderId;
+	model?: string;
+	voiceId?: string;
+	style?: string;
+	speed?: number;
+	hostAssetPath?: string;
+	autoDownloadLocalModel?: boolean;
+}
+
+export interface AiEditionTtsSynthesizeResult {
+	success: boolean;
+	audioPath?: string;
+	durationSec?: number;
+	providerId?: TtsProviderId;
+	model?: string;
+	voiceId?: string;
+	cached?: boolean;
+	error?: string;
+}
+
+export interface AiEditionHeygenGeneratePayload {
+	script?: string;
+	audioUrl?: string;
+	avatarId?: string;
+	voiceId?: string;
+	aspectRatio?: HeygenAspectRatio;
+	hostAssetPath?: string;
+}
+
+export interface AiEditionHeygenGenerateResult {
+	success: boolean;
+	videoPath?: string;
+	durationSec?: number;
+	videoId?: string;
+	cached?: boolean;
+	error?: string;
+}
+
 /** The local MCP server that offers the agent's tools to external MCP clients. */
 export interface AiEditionMcpStatus {
 	enabled: boolean;
@@ -976,6 +1016,18 @@ export type NativeBridgeRequest =
 			domain: "aiEdition";
 			action: "audio.removeLocalTtsModel";
 			payload: { providerId: LocalTtsProviderId; modelId?: string };
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.synthesizeTts";
+			payload: AiEditionTtsSynthesizePayload;
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.generateHeygenAvatar";
+			payload: AiEditionHeygenGeneratePayload;
 			requestId?: string;
 	  }
 	| {

@@ -193,7 +193,11 @@
 		"noClipTranscript": "Aucune transcription pour ce clip — ouvrez la fiche du média et relancez la génération.",
 		"editingHintDev": "Double-cliquez sur un mot pour le corriger, Retour arrière le coupe du film, tapez entre deux mots pour en ajouter un.",
 		"noAudio": "Ce média n'a pas de piste audio",
-		"blankedWord": "vidé"
+		"blankedWord": "vidé",
+		"visualModeLabel": "Visuel",
+		"freezeFrame": "Arrêt sur image",
+		"heygenAvatar": "Avatar HeyGen",
+		"regenerateSpeech": "Régénérer la voix ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -315,7 +319,8 @@
 		"slipHint": "Maintenez {{modifier}} et faites glisser pour déplacer l'audio dans la piste",
 		"help": "Volume, fondus et boucle de cette piste audio. Elle se mixe par-dessus l’enregistrement dans l’aperçu et à l’export. Une piste de musique baisse d’elle-même quand quelqu’un parle. Faites glisser la piste sur la timeline pour la déplacer ou la redimensionner, ou maintenez Alt en glissant pour déplacer l’audio à l’intérieur.",
 		"add": "Ajouter une piste audio",
-		"mute": "Muet"
+		"mute": "Muet",
+		"muteRecording": "Couper le son de l’enregistrement pendant cette voix off"
 	},
 	"layout": {
 		"help": "Composition de la webcam avec l'écran : incrustation, empilement vertical, double cadre, forme, arrondi, taille, position et effet miroir.",
@@ -435,7 +440,13 @@
 		"muteRecording": "Couper le son de l'enregistrement",
 		"help": "Les voix sont automatiquement ramenées à une sonie standard. Ajustez le niveau de sortie à partir de là ; il s’applique à l’identique dans l’aperçu et à l’export.",
 		"reset": "Réinitialiser l’audio",
-		"title": "Audio"
+		"title": "Audio",
+		"aiVoiceoverTitle": "Voix off IA (TTS)",
+		"aiVoiceoverPlaceholder": "Saisissez le texte à narrer au niveau de la tête de lecture…",
+		"generateVoiceover": "Générer la voix off",
+		"generatingVoiceover": "Génération…",
+		"voiceoverGenerated": "Piste voix off ajoutée à la timeline",
+		"voiceoverFailed": "Impossible de générer la voix off"
 	},
 	"language": {
 		"title": "Langue"

@@ -24,7 +24,9 @@
 		"videoNotReady": "ویدیو هنوز آماده نیست",
 		"wordEditFailed": "تغییر این واژه ممکن نشد",
 		"wordInsertFailed": "افزودن این واژه ممکن نشد",
-		"wordRemoveFailed": "حذف این واژه ممکن نشد"
+		"wordRemoveFailed": "حذف این واژه ممکن نشد",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "گرفتن خروجی لغو شد",

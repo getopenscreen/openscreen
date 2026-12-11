@@ -34,8 +34,7 @@ import { removedHeadSec, removedRawSpans } from "@/lib/ai-edition/timeline/progr
 import { findActiveSpeedRegion, type SpeedRegion } from "@/lib/ai-edition/timeline/speed";
 import {
 	consumedSourceSec,
-	type TakePiece,
-	takePlaybackAt,
+	projectTakePlayback,
 	takeProgramme,
 } from "@/lib/ai-edition/timeline/take-programme";
 import {
@@ -717,6 +716,8 @@ export function VirtualPreview({
 			: 0;
 	const voiceGainDbRef = useRef(voiceGainDb);
 	voiceGainDbRef.current = voiceGainDb;
+	const replacementActiveRef = useRef(false);
+	const failedAudioPlayback = useRef(new WeakSet<HTMLAudioElement>());
 
 	// Which imported-track elements are actually mounted (a track is rendered only once its
 	// asset URL resolves — see the JSX). Re-routing the graph is keyed on this set, NOT on the
@@ -788,7 +789,7 @@ export function VirtualPreview({
 				null,
 				elements,
 				audioGainDbRef.current,
-				voiceGainDbRef.current,
+				replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
 				playbackVolumeDbRef.current,
 			);
 			return;
@@ -847,7 +848,7 @@ export function VirtualPreview({
 			graph,
 			elements,
 			audioGainDbRef.current,
-			voiceGainDbRef.current,
+			replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
 			playbackVolumeDbRef.current,
 		);
 		return () => {
@@ -903,7 +904,7 @@ export function VirtualPreview({
 			audioGraphRef.current,
 			[primaryAudioRef.current, supplementalAudioRef.current],
 			settings.audioGainDb,
-			voiceGainDb,
+			replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDb,
 			playbackVolumeDb,
 		);
 	}, [settings.audioGainDb, voiceGainDb, playbackVolumeDb]);
@@ -915,7 +916,7 @@ export function VirtualPreview({
 			null,
 			[element],
 			audioGainDbRef.current,
-			voiceGainDbRef.current,
+			replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
 			playbackVolumeDbRef.current,
 		);
 		primaryAudioRef.current = element;
@@ -926,7 +927,7 @@ export function VirtualPreview({
 			null,
 			[element],
 			audioGainDbRef.current,
-			voiceGainDbRef.current,
+			replacementActiveRef.current ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
 			playbackVolumeDbRef.current,
 		);
 		supplementalAudioRef.current = element;
@@ -970,7 +971,8 @@ export function VirtualPreview({
 	// track after a pause lands D seconds early — the bug this argument exists to close.
 	// One walk per take, recomputed only when the cuts or the insertions move. The rAF asks
 	// it every frame per track, and walking on each would be wasteful.
-	const takePiecesRef = useRef<Map<string, TakePiece[]>>(new Map());
+	type TakePlayback = { windows: ReturnType<typeof projectTakePlayback>; sourceSpanSec: number };
+	const takePlaybackRef = useRef<Map<string, TakePlayback>>(new Map());
 	// Each take keyed by the fragment whose element plays it, as the export mixes it.
 	const takesRef = useRef<Map<string, AxcutAudioTrack>>(new Map());
 	const removedRef = useRef(removedRawSpans(clips, playbackTrimRanges));
@@ -979,16 +981,30 @@ export function VirtualPreview({
 		[clips, playbackTrimRanges],
 	);
 	const takeWalks = useMemo(() => {
-		const pieces = new Map<string, TakePiece[]>();
+		const playback = new Map<string, TakePlayback>();
 		const removed = removedRawSpans(clips, playbackTrimRanges);
 		const takes = takesByHeadFragment(audioTracks);
 		for (const pill of takes.values()) {
 			if (pill.kind !== "voiceover" || pill.loop) continue;
-			pieces.set(trackGroupId(pill), takeProgramme(pill, removed));
+			const pieces = takeProgramme(pill, removed);
+			playback.set(trackGroupId(pill), {
+				sourceSpanSec: consumedSourceSec(pieces),
+				windows: projectTakePlayback(
+					pieces,
+					(rawSec) =>
+						projectRawTimelineSecToPlayback(
+							clips,
+							playbackTrimRanges,
+							rawSec,
+							playbackSpeedRegions,
+						),
+					pill.durationSec > 0 ? pill.durationSec : Infinity,
+				),
+			});
 		}
-		return { pieces, takes };
-	}, [audioTracks, clips, playbackTrimRanges]);
-	takePiecesRef.current = takeWalks.pieces;
+		return { playback, takes };
+	}, [audioTracks, clips, playbackTrimRanges, playbackSpeedRegions]);
+	takePlaybackRef.current = takeWalks.playback;
 	takesRef.current = takeWalks.takes;
 	// Trim-narrowed (`resolvePlaybackSegments`) — used ONLY to detect "has the <video>'s own
 	// currentTime drifted into a trim" and where to jump it back out to. Everything ELSE in
@@ -1131,6 +1147,7 @@ export function VirtualPreview({
 				}
 			}
 			duck.db = nextMusicDuckDb(duck.db, (now - duck.voiceAt) / 1000, frameSec);
+			let replacementActive = false;
 			for (const fragment of audioTracksRef.current) {
 				const el = audioTrackElsRef.current.get(fragment.id);
 				if (!el) continue;
@@ -1143,46 +1160,47 @@ export function VirtualPreview({
 					if (!el.paused) el.pause();
 					continue;
 				}
-				const outputStartSec = projectRawTimelineSecToPlayback(
-					clipsRef.current,
-					trimRangesRef.current,
-					track.startMs / 1000,
-					speedRegionsRef.current,
-				);
-				// Length is measured WITHOUT speed, position WITH it. A trim REMOVES
-				// timeline — a track buried in one has zero length and stays silent,
-				// rather than playing its full raw length parked at the cut. A speed
-				// region only COMPRESSES: the track still holds all its audio and
-				// still plays at 1x, so it must not be cut short because the video
-				// under it was sped up.
-				const spanSec = Math.max(
-					0,
-					projectRawTimelineSecToPlayback(
-						clipsRef.current,
-						trimRangesRef.current,
-						track.endMs / 1000,
-					) -
-						projectRawTimelineSecToPlayback(
+				const takePlayback = takePlaybackRef.current.get(trackGroupId(track));
+				// Looping tracks keep the bed's timing. Both paths project the head through
+				// speed changes and use a 1x audio span.
+				const outputStartSec = takePlayback
+					? 0
+					: projectRawTimelineSecToPlayback(
 							clipsRef.current,
 							trimRangesRef.current,
 							track.startMs / 1000,
-						),
-				);
-				// A voiceover follows the cuts AND its own insertions, through one walk over
-				// its pill.
-				//
-				// A bed plays through a cut and ends early, on purpose. A looping voiceover
-				// keeps the bed's treatment — step 6 of #560 refuses that combination, and
-				// inventing semantics for it would be the worse answer.
-				const takePieces =
-					track.kind === "voiceover" && !track.loop
-						? takePiecesRef.current.get(trackGroupId(track))
-						: undefined;
+							speedRegionsRef.current,
+						);
+				const spanSec =
+					takePlayback?.sourceSpanSec ??
+					Math.max(
+						0,
+						projectRawTimelineSecToPlayback(
+							clipsRef.current,
+							trimRangesRef.current,
+							track.endMs / 1000,
+						) -
+							projectRawTimelineSecToPlayback(
+								clipsRef.current,
+								trimRangesRef.current,
+								track.startMs / 1000,
+							),
+					);
+				const takePieces = takePlayback?.windows;
+				const pieceIndex =
+					takePieces?.findIndex(
+						(piece) =>
+							outputTimeSec >= piece.startSec &&
+							outputTimeSec - piece.startSec < piece.trimEndSec - piece.trimStartSec,
+					) ?? -1;
+				const piece = takePieces?.[pieceIndex];
 				const trackTarget = takePieces
-					? (takePlaybackAt(takePieces, virtualTimeSecRef.current) ?? {
-							targetTimeSec: track.offsetMs / 1000,
-							shouldPlay: false,
-						})
+					? {
+							targetTimeSec: piece
+								? piece.trimStartSec + outputTimeSec - piece.startSec
+								: track.offsetMs / 1000,
+							shouldPlay: piece !== undefined,
+						}
 					: resolveTimelineAudioPlayback(
 							outputTimeSec,
 							outputStartSec,
@@ -1190,14 +1208,22 @@ export function VirtualPreview({
 							spanSec,
 							removedHeadSec(removedRef.current, track.startMs / 1000),
 						);
-				// Fades measure against the SOURCE the walk consumes, never the take's ruler
-				// extent: an insertion grows the extent without adding a second of file, and
-				// a fade-out measured on it would start early here and nowhere else.
-				const fadeSpanSec = takePieces ? consumedSourceSec(takePieces) : spanSec;
-				const fadeLocalSec = takePieces
+				const withinMedia =
+					!el.error && (!Number.isFinite(el.duration) || trackTarget.targetTimeSec < el.duration);
+				if (track.kind === "voiceover") trackTarget.shouldPlay &&= withinMedia;
+				if (
+					track.kind === "voiceover" &&
+					track.muteRecording &&
+					!track.muted &&
+					trackTarget.shouldPlay &&
+					!failedAudioPlayback.current.has(el)
+				) {
+					replacementActive = true;
+				}
+				const fadeLocalSec = takePlayback
 					? Math.max(0, trackTarget.targetTimeSec - track.offsetMs / 1000)
 					: outputTimeSec - outputStartSec;
-				const fade = timelineAudioFadeAt(track, fadeLocalSec, fadeSpanSec);
+				const fade = timelineAudioFadeAt(track, fadeLocalSec, spanSec);
 				// Imported audio plays at its natural 1× rate, NOT the video's. The export
 				// sums it into the programme at 1× — speed regions stretch clip PCM only,
 				// never the imported track — so following `v.playbackRate` would pitch a
@@ -1251,10 +1277,25 @@ export function VirtualPreview({
 						void audioGraphRef.current.context.resume();
 					}
 					const playback = el.play();
-					if (playback) void playback.catch(() => undefined);
+					if (playback) {
+						void playback.then(
+							() => failedAudioPlayback.current.delete(el),
+							() => failedAudioPlayback.current.add(el),
+						);
+					}
 				} else if ((v.paused || !trackTarget.shouldPlay) && !el.paused) {
 					el.pause();
 				}
+			}
+			if (replacementActive !== replacementActiveRef.current) {
+				replacementActiveRef.current = replacementActive;
+				applyPreviewAudioSettings(
+					audioGraphRef.current,
+					[primaryAudioRef.current, supplementalAudioRef.current],
+					audioGainDbRef.current,
+					replacementActive ? Number.NEGATIVE_INFINITY : voiceGainDbRef.current,
+					playbackVolumeDbRef.current,
+				);
 			}
 			// A reload is in flight: the decoder is dead and `currentTime` is
 			// frozen (or already reset to 0), so every decision below — trim

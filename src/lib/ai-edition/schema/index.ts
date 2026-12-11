@@ -174,6 +174,21 @@ export const assetTranscriptionFailureSchema = z.object({
 	at: isoDateSchema.optional(),
 });
 
+export const assetTtsSchema = z.object({
+	text: z.string(),
+	provider: z.enum(["google", "elevenlabs", "kokoro", "piper", "heygen"]),
+	model: z.string().optional(),
+	voiceId: z.string().optional(),
+	style: z.string().optional(),
+	visualMode: z.enum(["freeze-frame", "heygen-avatar", "audio-only"]).default("freeze-frame"),
+	audioPath: z.string().optional(),
+	avatarId: z.string().optional(),
+	avatarVideoPath: z.string().optional(),
+	frameAtSec: z.number().nonnegative().optional(),
+	sourceRecordingPath: z.string().optional(),
+	generatedAt: isoDateSchema.optional(),
+});
+
 export const assetSchema = z.object({
 	id: z.string().min(1),
 	// Widened from a `"video"` literal when external-audio import landed (issue
@@ -191,6 +206,7 @@ export const assetSchema = z.object({
 			mode: z.enum(voiceTreatmentModes),
 		})
 		.optional(),
+	tts: assetTtsSchema.optional(),
 	proxyPath: z.string().optional(),
 	waveformPath: z.string().optional(),
 	durationSec: z.number().nonnegative().optional(),
@@ -742,6 +758,7 @@ export const audioTrackSchema = endGteStart(
 		// Stored on the last fragment only; choosing a new right edge clears it.
 		endOverflowMs: z.number().int().nonnegative().optional(),
 		muted: z.boolean().default(false),
+		muteRecording: z.boolean().optional(),
 		label: z.string().default(""),
 		origin: z.enum(["system", "agent", "user"]).default("user"),
 	}),
@@ -1563,6 +1580,7 @@ export function createAudioTrack(input: {
 	timelineStartSec?: number;
 	spanSec?: number;
 	label?: string;
+	muteRecording?: boolean;
 }): AxcutAudioTrack {
 	const startMs = Math.round(Math.max(0, input.timelineStartSec ?? 0) * 1000);
 	// A track with no measurable source still needs a visible span, or the pill
@@ -1578,5 +1596,6 @@ export function createAudioTrack(input: {
 		startMs,
 		endMs: startMs + spanMs,
 		label: input.label ?? "",
+		...(kind === "voiceover" && input.muteRecording ? { muteRecording: true } : {}),
 	});
 }

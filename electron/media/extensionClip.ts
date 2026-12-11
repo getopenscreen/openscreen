@@ -17,9 +17,11 @@
  */
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { access, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { isGeneratedAssetId } from "../../src/lib/ai-edition/document/insertion";
+import type { AxcutAsset } from "../../src/lib/ai-edition/schema";
 import { resolveFfmpeg } from "./audioPeaks";
 
 export interface ExtensionClipSpec {
@@ -29,6 +31,17 @@ export interface ExtensionClipSpec {
 	fps: number;
 	width: number;
 	height: number;
+}
+
+export interface FreezeFrameExtensionSpec extends ExtensionClipSpec {
+	ttsAudioPath: string;
+	sourceVideoPath?: string;
+	frameAtSec?: number;
+}
+
+export interface AvatarExtensionSpec extends ExtensionClipSpec {
+	avatarVideoPath: string;
+	ttsAudioPath?: string;
 }
 
 /** Noise rather than silence: a silent track is indistinguishable from a broken one, and
@@ -104,25 +117,137 @@ export function extensionClipArgs(
 }
 
 /**
- * Every insertion's media, generated if it is not already there.
- *
- * Read off the ASSETS, not the words: an insertion is a clip on an asset that already knows
- * its own path, its own length and its own geometry. There is nothing to derive here and
- * nothing to agree with the renderer about beyond the path it stored.
- *
- * Called on SAVE, the only moment the main process — the one that can spawn ffmpeg — sees
- * the document. Idempotent by name, so a save that adds nothing costs one `stat` per
- * insertion. A failure is logged and swallowed: an edit is not lost because a derived file
- * could not be written, and the clip renders black until the next save regenerates it.
+ * Generate a clip carrying real synthesized TTS speech over either a freeze frame held from the
+ * host recording (`sourceVideoPath` at `frameAtSec`) or a clean test pattern fallback when no host
+ * frame is available.
  */
+export function freezeFrameExtensionClipArgs(
+	spec: FreezeFrameExtensionSpec,
+	outPath: string,
+	platform: NodeJS.Platform,
+): string[] {
+	const dur = spec.durationSec.toFixed(3);
+	const fps = spec.fps > 0 ? spec.fps : FALLBACK_FPS;
+	const width = spec.width > 0 ? spec.width : FALLBACK_WIDTH;
+	const height = spec.height > 0 ? spec.height : FALLBACK_HEIGHT;
+
+	if (spec.sourceVideoPath) {
+		const frameAt = Math.max(0, spec.frameAtSec ?? 0).toFixed(3);
+		const filter = `[0:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,fps=${fps},tpad=stop_mode=clone:stop_duration=${dur},format=yuv420p[v]`;
+		return [
+			"-y",
+			"-hide_banner",
+			"-loglevel",
+			"error",
+			"-ss",
+			frameAt,
+			"-i",
+			spec.sourceVideoPath,
+			"-i",
+			spec.ttsAudioPath,
+			"-filter_complex",
+			filter,
+			"-map",
+			"[v]",
+			"-map",
+			"1:a",
+			...videoEncoderArgs(platform),
+			"-pix_fmt",
+			"yuv420p",
+			"-c:a",
+			"aac",
+			"-ar",
+			String(SAMPLE_RATE),
+			"-t",
+			dur,
+			outPath,
+		];
+	}
+
+	return [
+		"-y",
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-f",
+		"lavfi",
+		"-i",
+		`testsrc2=size=${width}x${height}:rate=${fps}:duration=${dur}`,
+		"-i",
+		spec.ttsAudioPath,
+		"-map",
+		"0:v",
+		"-map",
+		"1:a",
+		...videoEncoderArgs(platform),
+		"-pix_fmt",
+		"yuv420p",
+		"-c:a",
+		"aac",
+		"-ar",
+		String(SAMPLE_RATE),
+		"-t",
+		dur,
+		outPath,
+	];
+}
+
+/**
+ * Conform a generated HeyGen avatar MP4 to the host recording's resolution and frame rate so
+ * downstream compositor concatenation stays lock-step. Uses `ttsAudioPath` when provided or keeps
+ * the avatar MP4's own audio track otherwise.
+ */
+export function avatarExtensionClipArgs(
+	spec: AvatarExtensionSpec,
+	outPath: string,
+	platform: NodeJS.Platform,
+): string[] {
+	const dur = spec.durationSec.toFixed(3);
+	const fps = spec.fps > 0 ? spec.fps : FALLBACK_FPS;
+	const width = spec.width > 0 ? spec.width : FALLBACK_WIDTH;
+	const height = spec.height > 0 ? spec.height : FALLBACK_HEIGHT;
+	const filter = `[0:v]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,fps=${fps},tpad=stop_mode=clone:stop_duration=${dur},format=yuv420p[v]`;
+	return [
+		"-y",
+		"-hide_banner",
+		"-loglevel",
+		"error",
+		"-i",
+		spec.avatarVideoPath,
+		...(spec.ttsAudioPath ? ["-i", spec.ttsAudioPath] : []),
+		"-filter_complex",
+		filter,
+		"-map",
+		"[v]",
+		"-map",
+		spec.ttsAudioPath ? "1:a" : "0:a",
+		...videoEncoderArgs(platform),
+		"-pix_fmt",
+		"yuv420p",
+		"-c:a",
+		"aac",
+		"-ar",
+		String(SAMPLE_RATE),
+		"-t",
+		dur,
+		outPath,
+	];
+}
+
 export async function ensureDocumentExtensions(document: {
 	assets: ReadonlyArray<{
 		id: string;
+		kind?: string;
 		originalPath?: string;
 		durationSec?: number;
 		video?: { width: number; height: number; fps: number };
+		tts?: AxcutAsset["tts"];
 	}>;
 }): Promise<void> {
+	const fallbackHostVideoPath = document.assets.find(
+		(a) => !isGeneratedAssetId(a.id) && (a.kind ?? "video") === "video" && a.originalPath,
+	)?.originalPath;
+
 	for (const asset of document.assets) {
 		if (!isGeneratedAssetId(asset.id) || !asset.originalPath || !asset.durationSec) continue;
 		try {
@@ -132,6 +257,8 @@ export async function ensureDocumentExtensions(document: {
 					fps: asset.video?.fps ?? 0,
 					width: asset.video?.width ?? 0,
 					height: asset.video?.height ?? 0,
+					tts: asset.tts,
+					fallbackHostVideoPath,
 				},
 				asset.originalPath,
 			);
@@ -141,15 +268,11 @@ export async function ensureDocumentExtensions(document: {
 	}
 }
 
-/**
- * Generate the file if it is not already there, and return its path.
- *
- * Idempotent: the same word and duration name the same file, which is reused rather than
- * re-encoded. The path is decided by `extensionClipPath`, so the renderer names the file it
- * expects and this writes the file it named — one rule, both sides.
- */
 export async function ensureExtensionClip(
-	spec: ExtensionClipSpec,
+	spec: ExtensionClipSpec & {
+		tts?: AxcutAsset["tts"];
+		fallbackHostVideoPath?: string;
+	},
 	outPath: string,
 ): Promise<string> {
 	try {
@@ -161,7 +284,42 @@ export async function ensureExtensionClip(
 	const ffmpeg = resolveFfmpeg();
 	if (!ffmpeg) throw new Error("no bundled ffmpeg to generate the extension clip with");
 	await mkdir(path.dirname(outPath), { recursive: true });
-	await run(ffmpeg, extensionClipArgs(spec, outPath, process.platform));
+
+	const tts = spec.tts;
+	let args: string[];
+	if (
+		tts?.visualMode === "heygen-avatar" &&
+		tts.avatarVideoPath &&
+		existsSync(tts.avatarVideoPath)
+	) {
+		args = avatarExtensionClipArgs(
+			{
+				...spec,
+				avatarVideoPath: tts.avatarVideoPath,
+				ttsAudioPath: tts.audioPath && existsSync(tts.audioPath) ? tts.audioPath : undefined,
+			},
+			outPath,
+			process.platform,
+		);
+	} else if (tts?.audioPath && existsSync(tts.audioPath)) {
+		const candidateSource = tts.sourceRecordingPath || spec.fallbackHostVideoPath;
+		const sourceVideoPath =
+			candidateSource && existsSync(candidateSource) ? candidateSource : undefined;
+		args = freezeFrameExtensionClipArgs(
+			{
+				...spec,
+				ttsAudioPath: tts.audioPath,
+				sourceVideoPath,
+				frameAtSec: tts.frameAtSec,
+			},
+			outPath,
+			process.platform,
+		);
+	} else {
+		args = extensionClipArgs(spec, outPath, process.platform);
+	}
+
+	await run(ffmpeg, args);
 	return outPath;
 }
 

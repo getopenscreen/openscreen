@@ -22,7 +22,9 @@
 		"videoNotReady": "Vidéo non prête",
 		"wordEditFailed": "Impossible de modifier ce mot",
 		"wordInsertFailed": "Impossible d'ajouter ce mot",
-		"wordRemoveFailed": "Impossible de supprimer ce mot"
+		"wordRemoveFailed": "Impossible de supprimer ce mot",
+		"ttsSynthesisFailed": "Impossible de générer la voix",
+		"heygenFailed": "Impossible de générer la vidéo d'avatar HeyGen"
 	},
 	"export": {
 		"canceled": "Export annulé",

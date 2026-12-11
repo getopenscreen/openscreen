@@ -2785,6 +2785,17 @@ describe("buildSceneDescription.audioTracks", () => {
 		expect(entries[1]).toMatchObject({ startSec: 4, trimStartSec: 6, trimEndSec: 10 });
 	});
 
+	it("carries the recording mute on each kept piece of a replacement voiceover", () => {
+		const replacement = { ...voice, muteRecording: true };
+		const entries = buildSceneDescription(cutDoc([replacement])).audioTracks;
+		expect(entries).toMatchObject([
+			{ startSec: 0, trimStartSec: 0, trimEndSec: 4, muteRecording: true },
+			{ startSec: 4, trimStartSec: 6, trimEndSec: 10, muteRecording: true },
+		]);
+		const muted = { ...replacement, muted: true };
+		expect(buildSceneDescription(cutDoc([muted])).audioTracks).toEqual([]);
+	});
+
 	it("stops a piece where the next one starts when a speed region sits before the cut", () => {
 		// Issue #1283. A 2x region over raw 0..2 saves 1s, so the piece after the cut lands at
 		// output 3. Played whole at 1x, raw 0..4 ran to output 4: two pieces at once for 1s.

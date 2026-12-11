@@ -442,4 +442,37 @@ describe("retextGeneratedClip", () => {
 			`C:/rec/.openscreen-extensions/synth_1_${Math.round(seconds * 1000)}.mp4`,
 		);
 	});
+
+	it("honors measured TTS duration, freeze-frame metadata, and immutable variant tags", () => {
+		const inserted = insertGeneratedClip(doc(), "a1", "w1", "after", "Bonjour", {
+			durationSec: 1.82,
+			tts: {
+				text: "Bonjour",
+				provider: "kokoro",
+				model: "kokoro-multi-lang-v1_0",
+				voiceId: "ff_siwis",
+				visualMode: "freeze-frame",
+				audioPath: "C:/rec/.openscreen-extensions/voice-tts/kokoro_1.wav",
+			},
+		});
+		const asset1 = inserted.assets.find((a) => a.id === "ext:synth_1");
+		expect(asset1?.durationSec).toBeCloseTo(1.82, 3);
+		expect(asset1?.tts?.frameAtSec).toBeCloseTo(4, 3);
+		expect(asset1?.tts?.sourceRecordingPath).toBe("C:/rec/take.mp4");
+		expect(asset1?.originalPath).toMatch(/synth_1_1820_[0-9a-f]{8}\.mp4$/);
+
+		const regenerated = retextGeneratedClip(inserted, "synth_1", "Bonjour", {
+			durationSec: 1.82,
+			tts: {
+				text: "Bonjour",
+				provider: "heygen",
+				visualMode: "heygen-avatar",
+				avatarId: "av_1",
+				avatarVideoPath: "C:/rec/.openscreen-extensions/heygen/avatar_1.mp4",
+			},
+		});
+		const asset2 = regenerated.assets.find((a) => a.id === "ext:synth_1");
+		expect(asset2?.tts?.visualMode).toBe("heygen-avatar");
+		expect(asset2?.originalPath).not.toBe(asset1?.originalPath);
+	});
 });

@@ -24,7 +24,9 @@
 		"videoNotReady": "Видео не готово",
 		"wordEditFailed": "Не удалось изменить это слово",
 		"wordInsertFailed": "Не удалось добавить слово",
-		"wordRemoveFailed": "Не удалось удалить слово"
+		"wordRemoveFailed": "Не удалось удалить слово",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "Экспорт отменён",

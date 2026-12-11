@@ -489,4 +489,62 @@ describe("AudioTrackPane reset button", () => {
 		);
 		expect(fadeOutSlider).toHaveValue("2500");
 	});
+
+	it("toggles muteRecording on a voiceover track and clears it on reset", () => {
+		const updateAudioTrack = vi.fn();
+		const voiceTrack: AxcutAudioTrack = {
+			id: "vo_1",
+			clipId: "clip_1",
+			assetId: "asset_vo_1",
+			trackId: "vo_1",
+			startMs: 0,
+			endMs: 3000,
+			durationSec: 3,
+			offsetMs: 0,
+			gainDb: 0,
+			fadeInMs: 0,
+			fadeOutMs: 0,
+			muted: false,
+			muteRecording: false,
+			loop: false,
+			kind: "voiceover",
+			label: "voiceover.wav",
+			origin: "user",
+		};
+		const tl = {
+			selectedAudioTrackId: "vo_1",
+			audioTracks: [voiceTrack],
+			assets: [],
+			updateAudioTrack,
+		} as unknown as TimelineApi;
+
+		const { rerender } = render(
+			<I18nProvider>
+				<AudioTrackPane tl={tl} />
+			</I18nProvider>,
+		);
+
+		const toggle = screen.getByRole("button", { name: "Mute recording under this voiceover" });
+		expect(toggle).toHaveAttribute("aria-pressed", "false");
+		fireEvent.click(toggle);
+		expect(updateAudioTrack).toHaveBeenCalledWith("vo_1", { muteRecording: true });
+
+		rerender(
+			<I18nProvider>
+				<AudioTrackPane
+					tl={
+						{
+							...tl,
+							audioTracks: [{ ...voiceTrack, muteRecording: true }],
+						} as unknown as TimelineApi
+					}
+				/>
+			</I18nProvider>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Reset audio" }));
+		expect(updateAudioTrack).toHaveBeenLastCalledWith(
+			"vo_1",
+			expect.objectContaining({ muteRecording: false, muted: false, loop: false }),
+		);
+	});
 });

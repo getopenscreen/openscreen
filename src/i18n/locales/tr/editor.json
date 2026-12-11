@@ -16,7 +16,9 @@
 		"videoNotReady": "Video hazır değil",
 		"wordEditFailed": "Bu kelime değiştirilemedi",
 		"wordInsertFailed": "Bu kelime eklenemedi",
-		"wordRemoveFailed": "Bu kelime silinemedi"
+		"wordRemoveFailed": "Bu kelime silinemedi",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "Dışa aktarım iptal edildi",

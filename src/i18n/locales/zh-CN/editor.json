@@ -24,7 +24,9 @@
 		"videoNotReady": "视频未就绪",
 		"wordEditFailed": "无法修改该词",
 		"wordInsertFailed": "无法添加该词",
-		"wordRemoveFailed": "无法删除该词"
+		"wordRemoveFailed": "无法删除该词",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "导出已取消",

@@ -193,7 +193,11 @@
 		"noClipTranscript": "Brak transkrypcji dla tego klipu — otwórz kartę materiału i wygeneruj ją ponownie.",
 		"editingHintDev": "Kliknij dwukrotnie słowo, aby je poprawić; Backspace wycina je z filmu; wpisz tekst między dwoma słowami, aby dodać nowe.",
 		"noAudio": "Ten materiał nie ma ścieżki dźwiękowej",
-		"blankedWord": "wyciszone"
+		"blankedWord": "wyciszone",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -315,7 +319,8 @@
 		"slipHint": "Przytrzymaj {{modifier}} i przeciągnij, aby przesunąć dźwięk w obrębie ścieżki",
 		"help": "Głośność, wyciszanie i zapętlanie tej ścieżki dźwiękowej. Miesza się z nagraniem w podglądzie i eksporcie. Ścieżka muzyczna sama ścisza się, gdy ktoś mówi. Przeciągnij ścieżkę na osi czasu, aby ją przesunąć lub zmienić jej długość, albo przytrzymaj Alt i przeciągnij, aby przesunąć dźwięk wewnątrz niej.",
 		"add": "Dodaj ścieżkę dźwiękową",
-		"mute": "Wycisz"
+		"mute": "Wycisz",
+		"muteRecording": "Wycisz dźwięk nagrania pod tym lektorem"
 	},
 	"layout": {
 		"help": "Jak kamera jest komponowana względem ekranu: obraz w obrazie, pionowy stos, podwójna ramka, kształt, zaokrąglenie, rozmiar, położenie i odbicie lustrzane.",
@@ -435,7 +440,13 @@
 		"muteRecording": "Wycisz nagranie",
 		"help": "Głosy są automatycznie wyrównywane do standardowej głośności. Dalej dostosuj poziom wyjściowy; działa on identycznie w podglądzie i w eksporcie.",
 		"reset": "Resetuj dźwięk",
-		"title": "Dźwięk"
+		"title": "Dźwięk",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Język"

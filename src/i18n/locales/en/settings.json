@@ -193,7 +193,11 @@
 		"noClipTranscript": "No transcript for this clip — open the asset card and regenerate.",
 		"editingHintDev": "Double-click a word to correct it, Backspace cuts it from the film, type between two words to add one.",
 		"noAudio": "This media has no audio track",
-		"blankedWord": "blanked"
+		"blankedWord": "blanked",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -315,7 +319,8 @@
 		"slipHint": "Hold {{modifier}} and drag to slide the audio inside the track",
 		"help": "Volume, fades and looping for this audio track. It mixes over the recording in the preview and the export. A music track dips on its own while someone speaks. Drag the track on the timeline to move or resize it, or hold Alt and drag to slide the audio inside it.",
 		"add": "Add audio track",
-		"mute": "Mute"
+		"mute": "Mute",
+		"muteRecording": "Mute recording under this voiceover"
 	},
 	"layout": {
 		"help": "How the webcam is composed with the screen: picture-in-picture, vertical stack, dual frame, shape, roundness, size, position, and mirroring.",
@@ -435,7 +440,13 @@
 		"muteRecording": "Mute recording",
 		"help": "Voices are levelled to a standard loudness automatically. Adjust the output level from there; it applies identically in the preview and the export.",
 		"reset": "Reset audio",
-		"title": "Audio"
+		"title": "Audio",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Language"

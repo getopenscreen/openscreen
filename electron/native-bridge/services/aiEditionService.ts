@@ -19,6 +19,8 @@ import type {
 	AiEditionDeleteResult,
 	AiEditionDocumentResult,
 	AiEditionHeygenAvatarsResult,
+	AiEditionHeygenGeneratePayload,
+	AiEditionHeygenGenerateResult,
 	AiEditionLlmConfig,
 	AiEditionLlmDisconnectResult,
 	AiEditionLlmSnapshot,
@@ -30,6 +32,8 @@ import type {
 	AiEditionRecordingsDeleteResult,
 	AiEditionRecordingsDisposal,
 	AiEditionRecordingsListResult,
+	AiEditionTtsSynthesizePayload,
+	AiEditionTtsSynthesizeResult,
 } from "../../../src/native/contracts";
 import type { AudioConfigStore } from "../../ai-edition/audio-config-store";
 import {
@@ -77,12 +81,14 @@ import {
 	testHeyGenConnection,
 } from "../../ai-edition/tts-providers";
 import type { McpController } from "../../mcp/mcp-controller";
+import { synthesizeHeyGenAvatar } from "../../media/heygenService";
 import { forgetMediaLinks } from "../../media/mediaLinksRegistry";
 import {
 	ensureLocalTtsModel,
 	listLocalTtsModels,
 	removeLocalTtsModel,
 } from "../../media/ttsModelManager";
+import { synthesizeTts } from "../../media/ttsService";
 
 async function fileExists(filePath: string): Promise<boolean> {
 	return fs.access(filePath).then(
@@ -733,6 +739,74 @@ export class AiEditionService {
 		try {
 			await removeLocalTtsModel(dataDir, providerId, modelId);
 			return { success: true, snapshot: await this.audioGetSnapshot() };
+		} catch (error) {
+			return {
+				success: false,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioSynthesizeTts(
+		payload: AiEditionTtsSynthesizePayload,
+	): Promise<AiEditionTtsSynthesizeResult> {
+		const config = this.audioConfig.getConfig();
+		const providerId = payload.providerId ?? config.ttsProvider;
+		const model =
+			payload.model ??
+			(providerId === config.ttsProvider
+				? config.ttsModel
+				: providerId === "kokoro"
+					? config.localKokoroModelId
+					: providerId === "piper"
+						? config.localPiperModelId
+						: getAudioProviderDefinition(providerId)?.defaultModel);
+		const voiceId =
+			payload.voiceId ??
+			(providerId === config.ttsProvider
+				? config.ttsVoiceId
+				: getAudioProviderDefinition(providerId)?.defaultVoiceId);
+		const apiKey = isCloudAudioProviderId(providerId) ? this.resolveAudioApiKey(providerId) : null;
+		try {
+			const res = await synthesizeTts({
+				text: payload.text,
+				providerId,
+				model,
+				voiceId,
+				style: payload.style,
+				speed: payload.speed,
+				apiKey,
+				userDataPath: this.options.userDataPath?.(),
+				hostAssetPath: payload.hostAssetPath,
+				autoDownloadLocalModel: payload.autoDownloadLocalModel,
+			});
+			return { success: true, ...res };
+		} catch (error) {
+			return {
+				success: false,
+				providerId,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioGenerateHeygenAvatar(
+		payload: AiEditionHeygenGeneratePayload,
+	): Promise<AiEditionHeygenGenerateResult> {
+		const config = this.audioConfig.getConfig();
+		const apiKey = this.resolveAudioApiKey("heygen");
+		try {
+			const res = await synthesizeHeyGenAvatar({
+				avatarId: payload.avatarId || config.heygen.avatarId,
+				voiceId: payload.voiceId ?? config.heygen.voiceId,
+				aspectRatio: payload.aspectRatio ?? config.heygen.aspectRatio,
+				script: payload.script,
+				audioUrl: payload.audioUrl,
+				apiKey,
+				userDataPath: this.options.userDataPath?.(),
+				hostAssetPath: payload.hostAssetPath,
+			});
+			return { success: true, ...res };
 		} catch (error) {
 			return {
 				success: false,

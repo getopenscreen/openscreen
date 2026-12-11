@@ -24,7 +24,9 @@
 		"videoNotReady": "비디오가 준비되지 않았습니다",
 		"wordEditFailed": "이 단어를 변경할 수 없습니다",
 		"wordInsertFailed": "이 단어를 추가할 수 없습니다",
-		"wordRemoveFailed": "이 단어를 삭제할 수 없습니다"
+		"wordRemoveFailed": "이 단어를 삭제할 수 없습니다",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "내보내기가 취소되었습니다",

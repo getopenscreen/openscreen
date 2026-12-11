@@ -24,7 +24,9 @@
 		"videoNotReady": "Video není připraveno",
 		"wordEditFailed": "Nepodařilo se změnit toto slovo",
 		"wordInsertFailed": "Nepodařilo se přidat toto slovo",
-		"wordRemoveFailed": "Nepodařilo se smazat toto slovo"
+		"wordRemoveFailed": "Nepodařilo se smazat toto slovo",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "Export zrušen",

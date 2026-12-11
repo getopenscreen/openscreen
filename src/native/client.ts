@@ -20,6 +20,8 @@ import {
 	type AiEditionDeleteResult,
 	type AiEditionDocumentResult,
 	type AiEditionHeygenAvatarsResult,
+	type AiEditionHeygenGeneratePayload,
+	type AiEditionHeygenGenerateResult,
 	type AiEditionLlmConfig,
 	type AiEditionLlmDisconnectResult,
 	type AiEditionLlmProviderModelsResult,
@@ -32,6 +34,8 @@ import {
 	type AiEditionRecordingsDeleteResult,
 	type AiEditionRecordingsDisposal,
 	type AiEditionRecordingsListResult,
+	type AiEditionTtsSynthesizePayload,
+	type AiEditionTtsSynthesizeResult,
 	type CursorCapabilities,
 	type CursorRecordingData,
 	type CursorTelemetryPoint,
@@ -359,6 +363,18 @@ export const nativeBridgeClient = {
 				domain: "aiEdition",
 				action: "audio.removeLocalTtsModel",
 				payload: { providerId, modelId },
+			}),
+		audioSynthesizeTts: (payload: AiEditionTtsSynthesizePayload) =>
+			requireNativeBridgeData<AiEditionTtsSynthesizeResult>({
+				domain: "aiEdition",
+				action: "audio.synthesizeTts",
+				payload,
+			}),
+		audioGenerateHeygenAvatar: (payload: AiEditionHeygenGeneratePayload) =>
+			requireNativeBridgeData<AiEditionHeygenGenerateResult>({
+				domain: "aiEdition",
+				action: "audio.generateHeygenAvatar",
+				payload,
 			}),
 		mcpGetStatus: () =>
 			requireNativeBridgeData<AiEditionMcpStatus>({

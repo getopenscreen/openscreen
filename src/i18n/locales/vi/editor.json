@@ -24,7 +24,9 @@
 		"videoNotReady": "Video chưa sẵn sàng",
 		"wordEditFailed": "Không thể thay đổi từ này",
 		"wordInsertFailed": "Không thể thêm từ này",
-		"wordRemoveFailed": "Không thể xoá từ này"
+		"wordRemoveFailed": "Không thể xoá từ này",
+		"ttsSynthesisFailed": "Could not generate speech audio",
+		"heygenFailed": "Could not generate HeyGen avatar video"
 	},
 	"export": {
 		"canceled": "Đã hủy xuất",

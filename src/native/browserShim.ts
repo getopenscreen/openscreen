@@ -818,6 +818,16 @@ function createShimBridgeClient() {
 					success: true,
 					snapshot: buildAudioSnapshot(),
 				}),
+			audioSynthesizeTts: () =>
+				Promise.resolve({
+					success: false,
+					error: "TTS synthesis requires the desktop app.",
+				}),
+			audioGenerateHeygenAvatar: () =>
+				Promise.resolve({
+					success: false,
+					error: "HeyGen avatar video generation requires the desktop app.",
+				}),
 			chatRun: (projectId: string, sessionId: string, message?: string) => {
 				const sessions = getSessions(projectId);
 				let s = sessions.get(sessionId);

@@ -1050,6 +1050,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "openscreen-win"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "openscreen-compositor",
+ "openscreen-core",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "ordered-float"
 version = "4.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

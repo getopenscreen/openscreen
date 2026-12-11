@@ -7,10 +7,12 @@
 //! - [`ffi_abi`]: pure C-ABI (`cbindgen`-ready) opaque handles and zero-copy GPU surface descriptors
 
 pub mod ai;
+pub mod audio_live;
 pub mod document;
 pub mod ffi_abi;
 pub mod scene;
 pub mod secrets;
 pub mod store;
 pub mod stt;
+pub mod surface;
 pub mod timeline;

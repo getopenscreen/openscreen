@@ -86,11 +86,47 @@ const REQUIRED = [
 	"testing/native-cursor-diagnostics.md",
 ];
 
-// `--only a.md,b/c.md` limits both checks to those repo-relative paths, so a
-// task that owns a slice of the tree can gate on its slice alone.
-const onlyArg = process.argv.find((a) => a.startsWith("--only="));
-const only = onlyArg ? new Set(onlyArg.slice("--only=".length).split(",")) : null;
-const owned = (rel) => !only || only.has(rel);
+// Ignore examples in fenced blocks while preserving line numbers.
+function prose(text) {
+	let fence;
+	return text.split(/\r?\n/).map((line) => {
+		const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+		if (fence) {
+			if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+			return "";
+		}
+		if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+			fence = marker[1];
+			return "";
+		}
+		return line;
+	});
+}
+
+// GitHub-style fragments for the ATX headings used in the handbook.
+// Reserve generated suffixes too (a second "Run" can collide with "Run-1").
+const anchors = new Map();
+function anchorsFor(file) {
+	if (anchors.has(file)) return anchors.get(file);
+	const ids = new Set();
+	for (const line of prose(readFileSync(file, "utf8"))) {
+		const heading = line.match(/^ {0,3}#{1,6}\s+(.+)/);
+		if (!heading) continue;
+		const slug = heading[1]
+			.replace(/\s+#+\s*$/, "")
+			.trim()
+			.toLowerCase()
+			.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+			.replace(/(?<![\p{L}\p{N}_])(_{1,2})(\S(?:.*?\S)?)\1(?![\p{L}\p{N}_])/gu, "$2")
+			.replace(/[^\p{L}\p{M}\p{N}_ -]/gu, "")
+			.replaceAll(" ", "-");
+		let id = slug;
+		for (let suffix = 1; ids.has(id); suffix++) id = slug + "-" + suffix;
+		ids.add(id);
+	}
+	anchors.set(file, ids);
+	return ids;
+}
 
 function walk(dir) {
 	const out = [];
@@ -104,7 +140,25 @@ function walk(dir) {
 }
 
 const errors = [];
-const files = TREES.flatMap(walk);
+const available = TREES.flatMap(walk);
+const requested = new Set();
+const args = process.argv.slice(2);
+for (let i = 0; i < args.length; i++) {
+	const arg = args[i];
+	const list = arg === "--only" ? args[++i] : arg.startsWith("--only=") ? arg.slice(7) : null;
+	if (!list) {
+		errors.push("expected --only=a.md,b.md or --only a.md,b.md");
+		continue;
+	}
+	for (const item of list.split(",")) {
+		const file = resolve(ROOT, item.trim().replaceAll("\\", "/"));
+		if (!available.includes(file))
+			errors.push("unknown documentation file: " + (item || "(empty)"));
+		else requested.add(file);
+	}
+}
+const files = args.length ? [...requested] : available;
+const owned = (rel) => !args.length || requested.has(resolve(ROOT, rel));
 
 for (const abs of REQUIRED) {
 	const rel = `technical-documentation/${abs}`;
@@ -125,18 +179,38 @@ for (const file of files) {
 	if (!owned(rel)) continue;
 	const text = readFileSync(file, "utf8");
 
-	// Relative markdown links must resolve.
-	for (const [, target] of text.matchAll(/\]\((?!https?:|mailto:|#)([^)#\s]+)/g)) {
-		// `foo.ts:42` is the repo's source-anchor convention — the file must exist,
-		// the line number is not part of the path.
-		const resolved = resolve(dirname(file), target.replace(/:\d+$/, ""));
-		try {
-			statSync(resolved);
-		} catch {
-			// Scoped runs tolerate links to docs another task still owes.
-			const pending = relative(DOCS, resolved).replaceAll("\\", "/");
-			if (only && REQUIRED.includes(pending)) continue;
-			errors.push(`${rel}: broken link → ${target}`);
+	for (const [index, line] of prose(text).entries()) {
+		const links = line.replace(/\\[\\`]/g, "").replace(/(`+)(.+?)\1/g, "");
+		for (const [, target] of links.matchAll(/\]\(([^\s)]+)/g)) {
+			if (/^(?:https?:|mailto:|\/\/)/i.test(target)) continue;
+			const [pathname, fragment] = target.split(/#(.*)/, 2);
+			const where = rel + ":" + (index + 1);
+			let resolved, anchor;
+			try {
+				resolved = pathname
+					? resolve(dirname(file), decodeURIComponent(pathname).replace(/:\d+$/, ""))
+					: file;
+				anchor = decodeURIComponent(fragment ?? "");
+			} catch {
+				errors.push(where + ": invalid link encoding → " + target);
+				continue;
+			}
+			try {
+				const info = statSync(resolved);
+				if (
+					anchor &&
+					resolved.endsWith(".md") &&
+					info.isFile() &&
+					!anchorsFor(resolved).has(anchor)
+				) {
+					errors.push(where + ": missing heading → " + target);
+				}
+			} catch {
+				// Scoped runs tolerate links to docs another task still owes.
+				const pending = relative(DOCS, resolved).replaceAll("\\", "/");
+				if (args.length && REQUIRED.includes(pending)) continue;
+				errors.push(where + ": broken link → " + target);
+			}
 		}
 	}
 

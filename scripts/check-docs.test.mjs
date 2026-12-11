@@ -24,9 +24,12 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SCRIPT = path.join(ROOT, "scripts", "check-docs.mjs");
 
 /** @returns {{code: number, out: string}} */
-function run() {
+function run(...args) {
 	try {
-		return { code: 0, out: execFileSync(process.execPath, [SCRIPT], { encoding: "utf8" }) };
+		return {
+			code: 0,
+			out: execFileSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" }),
+		};
 	} catch (e) {
 		return { code: e.status ?? 1, out: `${e.stdout ?? ""}${e.stderr ?? ""}` };
 	}
@@ -78,6 +81,85 @@ describe("check-docs", () => {
 			expect(code).toBe(0);
 		} finally {
 			rmSync(probe, { force: true });
+		}
+	});
+});
+
+describe("scoped documentation checks", () => {
+	const page = "technical-documentation/README.md";
+	it("counts the selected files once with either spelling", () => {
+		const result = run("--only", page, "--only=./" + page);
+		expect(result.code, result.out).toBe(0);
+		expect(result.out).toContain("OK (1 file");
+	});
+	it.each([
+		["--only="],
+		["--only"],
+		["--only=" + page + ",typo.md"],
+		["--only=README.md"],
+		["--only=" + page + ","],
+	])("rejects incomplete selections (%s)", (arg) => {
+		expect(run(arg).code).toBe(1);
+	});
+
+	it("checks same-page and cross-page headings even outside the selected slice", () => {
+		const probe = ".harness/docs/_headings.md";
+		const target = ".harness/docs/_target.md";
+		try {
+			writeFileSync(
+				path.join(ROOT, target),
+				"# Résumé: `test`\n## Run\n## Run\n~~~md\n# Example\n~~~",
+			);
+			const valid = [
+				"# Here",
+				"[local](#here)",
+				"[duplicate](_target.md#run-1)",
+				"[encoded](_target.md#r%C3%A9sum%C3%A9-test)",
+				"`[sample](#unknown)`",
+				"~~~",
+				"[sample](#example)",
+				"~~~",
+			];
+			writeFileSync(path.join(ROOT, probe), valid.join("\n"));
+			const pass = run("--only", probe);
+			expect(pass.code, pass.out).toBe(0);
+			writeFileSync(
+				path.join(ROOT, probe),
+				[...valid, "[stale](#gone)", "[example](_target.md#example)", "[invalid](#%ZZ)"].join("\n"),
+			);
+			const fail = run("--only=" + probe);
+			expect(fail.code).toBe(1);
+			expect(fail.out).toContain(probe + ":9: missing heading → #gone");
+			expect(fail.out).toContain("_target.md#example");
+			expect(fail.out).toContain("invalid link encoding");
+		} finally {
+			for (const file of [probe, target]) rmSync(path.join(ROOT, file), { force: true });
+		}
+	});
+
+	it("respects escaped backticks, emphasis and the entire fragment", () => {
+		const probe = ".harness/docs/_markdown-links.md";
+		try {
+			writeFileSync(
+				path.join(ROOT, probe),
+				[
+					"# _Run_",
+					"## __Run__ steps",
+					"## read_file",
+					"[ok](#run) [ok](#run-steps) [ok](#read_file)",
+					"```inline```",
+					"[bad](#run#missing)",
+					"\\`[escaped](#missing)\\`",
+					"`[code](#ignored)`",
+				].join("\n"),
+			);
+			const { code, out } = run("--only", probe);
+			expect(code).toBe(1);
+			expect(out).toContain("2 problem(s)");
+			expect(out).toContain(probe + ":6: missing heading → #run#missing");
+			expect(out).toContain(probe + ":7: missing heading → #missing");
+		} finally {
+			rmSync(path.join(ROOT, probe), { force: true });
 		}
 	});
 });

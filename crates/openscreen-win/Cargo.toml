@@ -1,0 +1,24 @@
+[package]
+name = "openscreen-win"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+description = "Windows native pilot UI (Win32 + D3D11 + DirectComposition + Direct2D + DirectWrite) zero-copy host"
+
+[features]
+default = []
+# Enable direct linkage to openscreen-compositor when FFmpeg SDK (`FFMPEG_DIR`) is present.
+compositor-bridge = ["dep:openscreen-compositor"]
+
+[dependencies]
+anyhow.workspace = true
+openscreen-core.workspace = true
+openscreen-compositor = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Graphics_DirectComposition",
+    "Win32_UI_Input_Ime",
+] }

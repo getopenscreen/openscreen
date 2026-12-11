@@ -8,10 +8,13 @@ use openscreen_core::document::{
     LayoutPreset, RegionOrigin, Rotation3DPreset, AXCUT_SCHEMA_VERSION,
 };
 use openscreen_core::ffi_abi::{
-    os_core_version, os_document_build_scene_json, os_document_destroy, os_document_parse,
+    os_ai_providers_json, os_audio_resolve_mix_json, os_core_version,
+    os_document_build_scene_json, os_document_destroy, os_document_parse,
     os_document_resolve_native_position, os_document_to_json, os_engine_create, os_engine_destroy,
-    os_store_create_project, os_store_destroy, os_store_list_projects_json, os_store_open,
-    os_str_free, os_stt_model_manifest_json, OsOwnedStr, OsStatusCode,
+    os_migrate_safestorage_json, os_store_create_project, os_store_destroy,
+    os_store_list_projects_json, os_store_open, os_str_free, os_stt_model_manifest_json,
+    os_surface_compute_viewport, os_surface_validate_zero_copy, OsGpuBackend, OsGpuSurfaceDesc,
+    OsOwnedStr, OsStatusCode, OsViewportRect,
 };
 use openscreen_core::scene::{
     build_scene_description, SceneBackground, SceneDescription, SceneOutput, WallpaperMotion,
@@ -640,7 +643,7 @@ fn scene_builder_and_c_abi_roundtrip() {
     // Exercise C-ABI entrypoints end-to-end.
     unsafe {
         let ver = CStr::from_ptr(os_core_version()).to_str().unwrap();
-        assert_eq!(ver, "0.2.0-phase1");
+        assert_eq!(ver, "0.3.0-phase4");
 
         let engine = os_engine_create();
         assert!(!engine.is_null());
@@ -688,6 +691,58 @@ fn scene_builder_and_c_abi_roundtrip() {
         assert_eq!(clip_idx, 1);
         assert!((src_sec - 7.0).abs() < 1e-9);
         os_str_free(st_pos.message);
+
+        let mut audio_json = OsOwnedStr::empty();
+        let st_audio = os_audio_resolve_mix_json(handle, 1.0, false, &mut audio_json);
+        assert_eq!(st_audio.code, OsStatusCode::Ok);
+        os_str_free(audio_json);
+        os_str_free(st_audio.message);
+
+        let mut vp_rect = OsViewportRect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            scale: 0.0,
+        };
+        let st_vp = os_surface_compute_viewport(1280.0, 720.0, 1920.0, 1080.0, 0.0, &mut vp_rect);
+        assert_eq!(st_vp.code, OsStatusCode::Ok);
+        assert!((vp_rect.width - 1280.0).abs() < 1e-3);
+        os_str_free(st_vp.message);
+
+        let mut dummy_layer: u8 = 7;
+        let surf_desc = OsGpuSurfaceDesc {
+            backend: OsGpuBackend::Metal,
+            width: 1920,
+            height: 1080,
+            scale_factor: 2.0,
+            native_handle: (&mut dummy_layer as *mut u8) as *mut std::ffi::c_void,
+            device_handle: ptr::null_mut(),
+        };
+        let st_surf = os_surface_validate_zero_copy(&surf_desc);
+        assert_eq!(st_surf.code, OsStatusCode::Ok);
+        os_str_free(st_surf.message);
+
+        let mut providers_json = OsOwnedStr::empty();
+        let st_prov = os_ai_providers_json(&mut providers_json);
+        assert_eq!(st_prov.code, OsStatusCode::Ok);
+        os_str_free(providers_json);
+        os_str_free(st_prov.message);
+
+        let empty_dir = std::env::temp_dir().join("openscreen_ffi_empty_mig");
+        let empty_dir_str = empty_dir.to_string_lossy().into_owned();
+        let mut mig_json = OsOwnedStr::empty();
+        let st_mig = os_migrate_safestorage_json(
+            empty_dir_str.as_ptr() as *const std::ffi::c_char,
+            empty_dir_str.len(),
+            ptr::null(),
+            0,
+            true,
+            &mut mig_json,
+        );
+        assert_eq!(st_mig.code, OsStatusCode::Ok);
+        os_str_free(mig_json);
+        os_str_free(st_mig.message);
 
         os_document_destroy(handle);
 

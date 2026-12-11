@@ -13,6 +13,7 @@ use std::ptr;
 use std::slice;
 
 use crate::ai::PROVIDER_DEFINITIONS;
+use crate::audio_live::resolve_audio_mix;
 use crate::document::{parse_document_file, AxcutDocument};
 use crate::scene::{build_scene_description, SceneOutput};
 use crate::secrets::{
@@ -21,9 +22,10 @@ use crate::secrets::{
 };
 use crate::store::ProjectStore;
 use crate::stt::model_manifest_json;
+use crate::surface::{compute_preview_viewport, validate_zero_copy_surface};
 use crate::timeline::{resolve_native_position, resolve_playback_segments};
 
-static CORE_VERSION_CSTR: &[u8] = b"0.2.0-phase1\0";
+static CORE_VERSION_CSTR: &[u8] = b"0.3.0-phase4\0";
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,5 +569,92 @@ pub unsafe extern "C" fn os_migrate_safestorage_json(
             OsStatus::ok()
         }
         Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// C-ABI viewport rectangle returned by [`os_surface_compute_viewport`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OsViewportRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+}
+
+/// Resolve the real-time [`AudioMixerPlan`] JSON at `timeline_sec` for a parsed [`OsDocument`].
+///
+/// # Safety
+/// `doc` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_audio_resolve_mix_json(
+    doc: *const OsDocument,
+    timeline_sec: f64,
+    mute_recording: bool,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() || !timeline_sec.is_finite() || timeline_sec < 0.0 {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid arguments to os_audio_resolve_mix_json",
+        );
+    }
+    let handle = unsafe { &*doc };
+    let plan = resolve_audio_mix(&handle.doc, timeline_sec, mute_recording);
+    match serde_json::to_string(&plan) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Compute aspect-preserving letterboxed viewport coordinates for a native preview container.
+///
+/// # Safety
+/// `out_rect` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_surface_compute_viewport(
+    container_w: f32,
+    container_h: f32,
+    scene_w: f32,
+    scene_h: f32,
+    padding_px: f32,
+    out_rect: *mut OsViewportRect,
+) -> OsStatus {
+    if out_rect.is_null() || !container_w.is_finite() || !container_h.is_finite() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "invalid arguments to os_surface_compute_viewport",
+        );
+    }
+    let vp = compute_preview_viewport(container_w, container_h, scene_w, scene_h, padding_px);
+    unsafe {
+        *out_rect = OsViewportRect {
+            x: vp.x,
+            y: vp.y,
+            width: vp.width,
+            height: vp.height,
+            scale: vp.scale,
+        };
+    }
+    OsStatus::ok()
+}
+
+/// Validate a zero-copy GPU surface descriptor before binding a platform swapchain/`CAMetalLayer`.
+///
+/// # Safety
+/// `desc` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_surface_validate_zero_copy(desc: *const OsGpuSurfaceDesc) -> OsStatus {
+    if desc.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null surface descriptor");
+    }
+    let surface = unsafe { &*desc };
+    match validate_zero_copy_surface(surface) {
+        Ok(()) => OsStatus::ok(),
+        Err(msg) => OsStatus::err(OsStatusCode::ValidationError, msg),
     }
 }

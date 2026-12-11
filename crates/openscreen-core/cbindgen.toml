@@ -11,6 +11,7 @@ prefix = "Os"
 include = [
     "OsGpuBackend",
     "OsGpuSurfaceDesc",
+    "OsViewportRect",
     "OsStatusCode",
     "OsOwnedStr",
     "OsOwnedBytes",

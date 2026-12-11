@@ -1,5 +1,14 @@
+import type {
+	AudioProviderId,
+	CloudAudioProviderId,
+} from "../../electron/ai-edition/audio-provider-registry";
 import {
 	type AiEditionAssetResult,
+	type AiEditionAudioConfigMutationResult,
+	type AiEditionAudioConfigPatch,
+	type AiEditionAudioConnectionTestResult,
+	type AiEditionAudioSnapshot,
+	type AiEditionAudioVoicesResult,
 	type AiEditionCaptionTranslateResult,
 	type AiEditionChatBudget,
 	type AiEditionChatCompactResult,
@@ -9,6 +18,7 @@ import {
 	type AiEditionChatSessionSummary,
 	type AiEditionDeleteResult,
 	type AiEditionDocumentResult,
+	type AiEditionHeygenAvatarsResult,
 	type AiEditionLlmConfig,
 	type AiEditionLlmDisconnectResult,
 	type AiEditionLlmProviderModelsResult,
@@ -283,6 +293,46 @@ export const nativeBridgeClient = {
 				domain: "aiEdition",
 				action: "llm.listProviderModels",
 				payload: { providerId },
+			}),
+		audioGetSnapshot: () =>
+			requireNativeBridgeData<AiEditionAudioSnapshot>({
+				domain: "aiEdition",
+				action: "audio.getSnapshot",
+			}),
+		audioSetConfig: (patch: AiEditionAudioConfigPatch) =>
+			requireNativeBridgeData<AiEditionAudioConfigMutationResult>({
+				domain: "aiEdition",
+				action: "audio.setConfig",
+				payload: { patch },
+			}),
+		audioSetApiKey: (providerId: CloudAudioProviderId, apiKey: string) =>
+			requireNativeBridgeData<AiEditionAudioConfigMutationResult>({
+				domain: "aiEdition",
+				action: "audio.setApiKey",
+				payload: { providerId, apiKey },
+			}),
+		audioRemoveApiKey: (providerId: CloudAudioProviderId) =>
+			requireNativeBridgeData<AiEditionAudioConfigMutationResult>({
+				domain: "aiEdition",
+				action: "audio.removeApiKey",
+				payload: { providerId },
+			}),
+		audioTestConnection: (providerId: AudioProviderId) =>
+			requireNativeBridgeData<AiEditionAudioConnectionTestResult>({
+				domain: "aiEdition",
+				action: "audio.testConnection",
+				payload: { providerId },
+			}),
+		audioListVoices: (providerId: AudioProviderId, modelId?: string) =>
+			requireNativeBridgeData<AiEditionAudioVoicesResult>({
+				domain: "aiEdition",
+				action: "audio.listVoices",
+				payload: { providerId, modelId },
+			}),
+		audioListHeygenAvatars: () =>
+			requireNativeBridgeData<AiEditionHeygenAvatarsResult>({
+				domain: "aiEdition",
+				action: "audio.listHeygenAvatars",
 			}),
 		mcpGetStatus: () =>
 			requireNativeBridgeData<AiEditionMcpStatus>({

@@ -66,6 +66,8 @@ export interface NativeBridgeContext {
 	/** The one shared style preset service — it serialises writes per instance. */
 	getStylePresets: () => StylePresetService;
 	getAiEditionLlmConfig: () => import("../ai-edition/llm-config-store").LlmConfigStore;
+	getAiEditionAudioConfig?: () => import("../ai-edition/audio-config-store").AudioConfigStore;
+	getUserDataPath?: () => string;
 	/** The local MCP server's controller. Absent in the headless CLI. */
 	getMcpController?: () => import("../mcp/mcp-controller").McpController;
 	runAiEditionChat: (
@@ -250,6 +252,8 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 		// Passed uncalled on purpose — invoking it here would build the store (and
 		// hit the macOS Keychain) while wiring the bridge at startup.
 		llmConfig: context.getAiEditionLlmConfig,
+		audioConfig: context.getAiEditionAudioConfig,
+		userDataPath: context.getUserDataPath,
 		mcp: context.getMcpController?.(),
 		recordings: context.getRecordingsDirs
 			? {
@@ -675,6 +679,44 @@ export function registerNativeBridgeHandlers(context: NativeBridgeContext) {
 							return createSuccessResponse(
 								requestId,
 								await aiEditionService.llmListProviderModels(request.payload.providerId),
+							);
+						case "audio.getSnapshot":
+							return createSuccessResponse(requestId, await aiEditionService.audioGetSnapshot());
+						case "audio.setConfig":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioSetConfig(request.payload.patch),
+							);
+						case "audio.setApiKey":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioSetApiKey(
+									request.payload.providerId,
+									request.payload.apiKey,
+								),
+							);
+						case "audio.removeApiKey":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioRemoveApiKey(request.payload.providerId),
+							);
+						case "audio.testConnection":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioTestConnection(request.payload.providerId),
+							);
+						case "audio.listVoices":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioListVoices(
+									request.payload.providerId,
+									request.payload.modelId,
+								),
+							);
+						case "audio.listHeygenAvatars":
+							return createSuccessResponse(
+								requestId,
+								await aiEditionService.audioListHeygenAvatars(),
 							);
 						case "mcp.getStatus":
 							return createSuccessResponse(requestId, await aiEditionService.mcpGetStatus());

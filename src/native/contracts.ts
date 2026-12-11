@@ -1,3 +1,11 @@
+import type {
+	AudioProviderId,
+	CloudAudioProviderId,
+	HeygenAspectRatio,
+	LocalTtsProviderId,
+	TtsProviderId,
+	VoiceEnhancementBackend,
+} from "../../electron/ai-edition/audio-provider-registry";
 import type { ChatExecutionStep } from "../lib/ai-edition/chatExecution";
 import type { StylePreset, StylePresetAppearance } from "../lib/ai-edition/stylePresets";
 
@@ -366,6 +374,97 @@ export interface AiEditionLlmDisconnectResult {
 
 export interface AiEditionLlmProviderModelsResult {
 	models: string[];
+	error?: string;
+}
+
+export interface AiEditionHeygenDefaultsConfig {
+	avatarId: string;
+	voiceId: string;
+	aspectRatio: HeygenAspectRatio;
+}
+
+export interface AiEditionAudioConfig {
+	ttsProvider: TtsProviderId;
+	ttsModel: string;
+	ttsVoiceId: string;
+	localKokoroModelId: string;
+	localPiperModelId: string;
+	voiceEnhancementBackend: VoiceEnhancementBackend;
+	heygen: AiEditionHeygenDefaultsConfig;
+}
+
+export interface AiEditionAudioConfigPatch {
+	ttsProvider?: TtsProviderId;
+	ttsModel?: string;
+	ttsVoiceId?: string;
+	localKokoroModelId?: string;
+	localPiperModelId?: string;
+	voiceEnhancementBackend?: VoiceEnhancementBackend;
+	heygen?: Partial<AiEditionHeygenDefaultsConfig>;
+}
+
+export interface AiEditionAudioProviderSummary {
+	providerId: CloudAudioProviderId;
+	connected: boolean;
+	sharedWithLlm: boolean;
+}
+
+export interface AiEditionLocalTtsModelStatus {
+	providerId: LocalTtsProviderId;
+	modelId: string;
+	installed: boolean;
+	modelDir: string;
+	sizeMb: number;
+}
+
+export interface AiEditionAudioSnapshot {
+	config: AiEditionAudioConfig;
+	connectedProviders: CloudAudioProviderId[];
+	providerSummary: AiEditionAudioProviderSummary[];
+	localModels: AiEditionLocalTtsModelStatus[];
+}
+
+export interface AiEditionAudioConfigMutationResult {
+	success: boolean;
+	snapshot?: AiEditionAudioSnapshot;
+	error?: string;
+}
+
+export interface AiEditionVoiceOption {
+	id: string;
+	name: string;
+	language?: string;
+	gender?: string;
+	accent?: string;
+	description?: string;
+	previewUrl?: string;
+	source?: "prebuilt" | "custom" | "local";
+}
+
+export interface AiEditionHeygenAvatarOption {
+	avatarId: string;
+	name: string;
+	gender?: string;
+	previewImageUrl?: string;
+	previewVideoUrl?: string;
+	defaultVoiceId?: string;
+}
+
+export interface AiEditionAudioConnectionTestResult {
+	ok: boolean;
+	providerId: AudioProviderId;
+	detail?: string;
+	error?: string;
+	count?: number;
+}
+
+export interface AiEditionAudioVoicesResult {
+	voices: AiEditionVoiceOption[];
+	error?: string;
+}
+
+export interface AiEditionHeygenAvatarsResult {
+	avatars: AiEditionHeygenAvatarOption[];
 	error?: string;
 }
 
@@ -788,6 +887,48 @@ export type NativeBridgeRequest =
 			domain: "aiEdition";
 			action: "llm.listProviderModels";
 			payload: { providerId: string };
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.getSnapshot";
+			payload?: EmptyPayload;
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.setConfig";
+			payload: { patch: AiEditionAudioConfigPatch };
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.setApiKey";
+			payload: { providerId: CloudAudioProviderId; apiKey: string };
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.removeApiKey";
+			payload: { providerId: CloudAudioProviderId };
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.testConnection";
+			payload: { providerId: AudioProviderId };
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.listVoices";
+			payload: { providerId: AudioProviderId; modelId?: string };
+			requestId?: string;
+	  }
+	| {
+			domain: "aiEdition";
+			action: "audio.listHeygenAvatars";
+			payload?: EmptyPayload;
 			requestId?: string;
 	  }
 	| {

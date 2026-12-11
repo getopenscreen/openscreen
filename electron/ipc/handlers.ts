@@ -56,6 +56,7 @@ import {
 	type ProjectPathResult,
 } from "../../src/native/contracts";
 import { PRODUCT_NAME } from "../about";
+import { AudioConfigStore } from "../ai-edition/audio-config-store";
 import {
 	compactSessionNow,
 	configureChatPersistence,
@@ -5505,6 +5506,13 @@ export function registerIpcHandlers(
 		}
 		return aiEditionLlmConfigInstance;
 	};
+	let aiEditionAudioConfigInstance: AudioConfigStore | null = null;
+	const getAiEditionAudioConfig = (): AudioConfigStore => {
+		if (!aiEditionAudioConfigInstance) {
+			aiEditionAudioConfigInstance = new AudioConfigStore(app.getPath("userData"));
+		}
+		return aiEditionAudioConfigInstance;
+	};
 
 	// The local MCP server offers the agent's tools to MCP clients the user runs
 	// (Claude Code, Codex…), on any project: the open one through the editor, the
@@ -5710,6 +5718,8 @@ export function registerIpcHandlers(
 		}),
 		getStylePresets: () => stylePresets,
 		getAiEditionLlmConfig,
+		getAiEditionAudioConfig,
+		getUserDataPath: () => app.getPath("userData"),
 		runAiEditionChat: (projectId, sessionId, message, document, sink, signal) =>
 			runChat(projectId, sessionId, message, getAiEditionLlmConfig(), document, sink, {
 				signal,

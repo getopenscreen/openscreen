@@ -1,0 +1,788 @@
+//! MCP tool registry and execution against `openscreen-core`.
+//!
+//! Mirrors `electron/mcp/openscreen-mcp-server.ts` semantics:
+//! - Read-only vs mutating tool classification
+//! - `mcpEditsEnabled` consent gating returning `consentRequired` payload
+//! - Mandatory checkpoint requirement before mutating a closed project on disk
+//! - Optimistic concurrency (`save_project_if_unchanged` + `open-in-editor` guard)
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use openscreen_core::document::{
+    parse_document_file, validate_document, AxcutDocument, AxcutTrimRange, AxcutZoomRegion,
+    RegionOrigin, WordSource, ZoomFocus, ZoomFocusMode, ZoomSource,
+};
+use openscreen_core::scene::{build_scene_description, SceneOutput};
+use openscreen_core::store::{next_unique_id, ProjectStore, SaveIfUnchangedOutcome};
+
+pub const MCP_EDITS_SETTING: &str = "mcpEditsEnabled";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolAnnotations {
+    pub read_only_hint: bool,
+    pub destructive_hint: bool,
+    pub open_world_hint: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolDefinition {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: Value,
+    pub annotations: McpToolAnnotations,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpTextContent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCallToolResult {
+    pub content: Vec<McpTextContent>,
+    #[serde(default)]
+    pub is_error: bool,
+}
+
+impl McpCallToolResult {
+    pub fn ok_json(value: &impl Serialize) -> Result<Self> {
+        Ok(Self {
+            content: vec![McpTextContent {
+                kind: "text".to_string(),
+                text: serde_json::to_string(value)?,
+            }],
+            is_error: false,
+        })
+    }
+
+    pub fn err(message: impl Into<String>) -> Self {
+        Self {
+            content: vec![McpTextContent {
+                kind: "text".to_string(),
+                text: message.into(),
+            }],
+            is_error: true,
+        }
+    }
+
+    pub fn err_json(value: &impl Serialize) -> Result<Self> {
+        Ok(Self {
+            content: vec![McpTextContent {
+                kind: "text".to_string(),
+                text: serde_json::to_string(value)?,
+            }],
+            is_error: true,
+        })
+    }
+}
+
+pub struct McpCoreContext {
+    pub store: ProjectStore,
+    pub mcp_edits_enabled: Arc<AtomicBool>,
+    pub require_checkpoint_for_closed: bool,
+}
+
+impl McpCoreContext {
+    pub fn new(store: ProjectStore, edits_enabled: bool) -> Self {
+        Self {
+            store,
+            mcp_edits_enabled: Arc::new(AtomicBool::new(edits_enabled)),
+            require_checkpoint_for_closed: true,
+        }
+    }
+
+    pub fn edits_enabled(&self) -> bool {
+        self.mcp_edits_enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn set_edits_enabled(&self, enabled: bool) {
+        self.mcp_edits_enabled.store(enabled, Ordering::Relaxed);
+    }
+}
+
+pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
+    vec![
+        McpToolDefinition {
+            name: "listProjects",
+            description: "List OpenScreen `.openscreen` projects sorted by updatedAt descending.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "getProjectSummary",
+            description: "Return document metadata, asset inventory, timeline counts, and transcript status.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "projectId": { "type": "string" } },
+                "required": ["projectId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "validateDocument",
+            description: "Validate an inline `document` JSON object or a stored `projectId` against schema v9.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "document": { "type": "object" }
+                }
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "buildScene",
+            description: "Build the compositor SceneDescription JSON from a project or inline document.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "document": { "type": "object" },
+                    "width": { "type": "integer", "minimum": 1, "default": 1920 },
+                    "height": { "type": "integer", "minimum": 1, "default": 1080 },
+                    "fps": { "type": "number", "exclusiveMinimum": 0 }
+                }
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "readCheckpoint",
+            description: "Inspect the latest or named checkpoint snapshot for a project.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "checkpointId": { "type": "string" }
+                },
+                "required": ["projectId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "createCheckpoint",
+            description: "Save an in-memory rollback checkpoint for a project before mutating it.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "label": { "type": "string" }
+                },
+                "required": ["projectId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "restoreCheckpoint",
+            description: "Restore a project to a previous checkpoint while preserving newly computed transcripts.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "checkpointId": { "type": "string" }
+                },
+                "required": ["projectId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "setProjectInfo",
+            description: "Update a project's title and/or transcription glossary vocabulary.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "title": { "type": "string" },
+                    "vocabulary": { "type": ["string", "null"] }
+                },
+                "required": ["projectId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "addTrim",
+            description: "Add a timeline trim/cut range `[startSec, endSec]` to a project.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "assetId": { "type": "string" },
+                    "startSec": { "type": "number", "minimum": 0 },
+                    "endSec": { "type": "number", "exclusiveMinimum": 0 },
+                    "reason": { "type": "string" }
+                },
+                "required": ["projectId", "startSec", "endSec"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "removeTrim",
+            description: "Remove a trim range by ID from a project.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "trimId": { "type": "string" }
+                },
+                "required": ["projectId", "trimId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "addZoom",
+            description: "Add a zoom region `[startMs, endMs]` with depth and normalized focus `(cx, cy)`.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "startMs": { "type": "number", "minimum": 0 },
+                    "endMs": { "type": "number", "exclusiveMinimum": 0 },
+                    "depth": { "type": "integer", "minimum": 1, "maximum": 6, "default": 2 },
+                    "cx": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 },
+                    "cy": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5 }
+                },
+                "required": ["projectId", "startMs", "endMs"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "removeModifier",
+            description: "Remove a timeline trim, zoom region, or annotation by its modifier `id`.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "id": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["trim", "zoom", "annotation"] }
+                },
+                "required": ["projectId", "id"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: true,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "updateCaptions",
+            description: "Correct caption word text by `wordId` inside a project's transcript.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "assetId": { "type": "string" },
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "wordId": { "type": "string" },
+                                "text": { "type": "string" }
+                            },
+                            "required": ["wordId", "text"]
+                        }
+                    }
+                },
+                "required": ["projectId", "edits"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+    ]
+}
+
+pub fn call_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> McpCallToolResult {
+    match dispatch_tool(ctx, name, args) {
+        Ok(res) => res,
+        Err(err) => McpCallToolResult::err(format!("Tool `{name}` failed: {err:#}")),
+    }
+}
+
+fn require_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing required string argument `{key}`"))
+}
+
+fn consent_refusal(tool: &str) -> Result<McpCallToolResult> {
+    McpCallToolResult::err_json(&json!({
+        "error": "consent_required",
+        "consentRequired": true,
+        "setting": MCP_EDITS_SETTING,
+        "tool": tool,
+        "message": format!("MCP edits are disabled (`{MCP_EDITS_SETTING}` is false). Enable external MCP edits to run `{tool}`.")
+    }))
+}
+
+fn resolve_inline_or_stored_doc(ctx: &McpCoreContext, args: &Value) -> Result<AxcutDocument> {
+    if let Some(inline) = args.get("document") {
+        let raw = serde_json::to_string(inline)?;
+        return parse_document_file(&raw);
+    }
+    let project_id = require_str(args, "projectId")?;
+    ctx.store.get_project(project_id)
+}
+
+fn apply_project_mutation<F>(
+    ctx: &McpCoreContext,
+    tool_name: &str,
+    project_id: &str,
+    require_checkpoint: bool,
+    mutate: F,
+) -> Result<McpCallToolResult>
+where
+    F: FnOnce(&mut AxcutDocument) -> Result<Value>,
+{
+    if !ctx.edits_enabled() {
+        return consent_refusal(tool_name);
+    }
+    if require_checkpoint
+        && ctx.require_checkpoint_for_closed
+        && !ctx.store.has_checkpoint(project_id)
+    {
+        return McpCallToolResult::err_json(&json!({
+            "error": "checkpoint_required",
+            "projectId": project_id,
+            "message": format!("Project `{project_id}` is closed on disk and has no checkpoint yet. Call `createCheckpoint` first before calling `{tool_name}`.")
+        }));
+    }
+
+    let (mut doc, version) = ctx.store.get_project_for_update(project_id)?;
+    let summary_payload = mutate(&mut doc)?;
+    validate_document(&doc)?;
+
+    match ctx.store.save_project_if_unchanged(doc, &version)? {
+        SaveIfUnchangedOutcome::Saved(_) => McpCallToolResult::ok_json(&summary_payload),
+        SaveIfUnchangedOutcome::OpenInEditor(open_id) => McpCallToolResult::err_json(&json!({
+            "error": "project_open_in_editor",
+            "projectId": open_id,
+            "message": format!("Project `{open_id}` is currently open in the editor; save refused to prevent overwriting live edits.")
+        })),
+        SaveIfUnchangedOutcome::Conflict => McpCallToolResult::err_json(&json!({
+            "error": "project_changed",
+            "projectId": project_id,
+            "message": format!("Project `{project_id}` changed on disk or in memory while `{tool_name}` was running.")
+        })),
+    }
+}
+
+fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCallToolResult> {
+    match name {
+        "listProjects" => {
+            let open_id = ctx.store.project_open_in_editor()?;
+            let projects: Vec<Value> = ctx
+                .store
+                .list_projects()?
+                .into_iter()
+                .map(|p| {
+                    let is_open = open_id.as_deref() == Some(p.id.as_str());
+                    let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
+                    if let Value::Object(ref mut map) = v {
+                        map.insert("open".to_string(), Value::Bool(is_open));
+                    }
+                    v
+                })
+                .collect();
+            McpCallToolResult::ok_json(&json!({ "projects": projects }))
+        }
+
+        "getProjectSummary" => {
+            let project_id = require_str(args, "projectId")?;
+            let doc = ctx.store.get_project(project_id)?;
+            let primary = doc
+                .project
+                .primary_asset_id
+                .as_deref()
+                .and_then(|pid| doc.assets.iter().find(|a| a.id == pid))
+                .or_else(|| doc.assets.first());
+            McpCallToolResult::ok_json(&json!({
+                "project": doc.project,
+                "schemaVersion": doc.schema_version,
+                "assets": doc.assets.iter().map(|a| json!({
+                    "id": a.id,
+                    "kind": a.kind,
+                    "label": a.label,
+                    "originalPath": a.original_path,
+                    "durationSec": a.duration_sec,
+                    "hasTranscript": doc.transcripts.iter().any(|t| t.asset_id == a.id)
+                        || doc.transcript.as_ref().is_some_and(|t| t.asset_id == a.id),
+                })).collect::<Vec<_>>(),
+                "primaryAssetId": primary.map(|a| &a.id),
+                "counts": {
+                    "clips": doc.timeline.clips.len(),
+                    "trims": doc.timeline.trim_ranges.len(),
+                    "zooms": doc.zoom_ranges.len(),
+                    "annotations": doc.annotations.len(),
+                    "shaderEffects": doc.shader_effect_ranges.as_ref().map_or(0, |r| r.len()),
+                    "audioTracks": doc.audio_tracks.len(),
+                }
+            }))
+        }
+
+        "validateDocument" => {
+            let doc = resolve_inline_or_stored_doc(ctx, args)?;
+            validate_document(&doc)?;
+            McpCallToolResult::ok_json(&json!({
+                "valid": true,
+                "schemaVersion": doc.schema_version,
+                "projectId": doc.project.id,
+                "title": doc.project.title,
+            }))
+        }
+
+        "buildScene" => {
+            let doc = resolve_inline_or_stored_doc(ctx, args)?;
+            let width = args
+                .get("width")
+                .and_then(Value::as_u64)
+                .unwrap_or(1920)
+                .max(1) as u32;
+            let height = args
+                .get("height")
+                .and_then(Value::as_u64)
+                .unwrap_or(1080)
+                .max(1) as u32;
+            let fps = args.get("fps").and_then(Value::as_f64).filter(|f| *f > 0.0);
+            let scene = build_scene_description(&doc, SceneOutput { width, height, fps });
+            McpCallToolResult::ok_json(&scene)
+        }
+
+        "readCheckpoint" => {
+            let project_id = require_str(args, "projectId")?;
+            let ckpt_id = args.get("checkpointId").and_then(Value::as_str);
+            match ctx.store.read_checkpoint(project_id, ckpt_id)? {
+                Some(doc) => McpCallToolResult::ok_json(&json!({
+                    "found": true,
+                    "projectId": doc.project.id,
+                    "title": doc.project.title,
+                    "trims": doc.timeline.trim_ranges.len(),
+                    "zooms": doc.zoom_ranges.len(),
+                    "annotations": doc.annotations.len(),
+                })),
+                None => McpCallToolResult::ok_json(&json!({ "found": false })),
+            }
+        }
+
+        "createCheckpoint" => {
+            let project_id = require_str(args, "projectId")?;
+            let label = args
+                .get("label")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let doc = ctx.store.get_project(project_id)?;
+            let summary = ctx.store.create_checkpoint(&doc, label)?;
+            McpCallToolResult::ok_json(&summary)
+        }
+
+        "restoreCheckpoint" => {
+            if !ctx.edits_enabled() {
+                return consent_refusal("restoreCheckpoint");
+            }
+            let project_id = require_str(args, "projectId")?;
+            let ckpt_id = args.get("checkpointId").and_then(Value::as_str);
+            let (current_doc, version) = ctx.store.get_project_for_update(project_id)?;
+            let restored = ctx.store.restore_checkpoint(&current_doc, ckpt_id)?;
+            match ctx.store.save_project_if_unchanged(restored, &version)? {
+                SaveIfUnchangedOutcome::Saved(saved) => McpCallToolResult::ok_json(&json!({
+                    "restored": true,
+                    "projectId": saved.project.id,
+                    "title": saved.project.title,
+                    "trims": saved.timeline.trim_ranges.len(),
+                    "zooms": saved.zoom_ranges.len(),
+                })),
+                SaveIfUnchangedOutcome::OpenInEditor(open_id) => McpCallToolResult::err_json(&json!({
+                    "error": "project_open_in_editor",
+                    "projectId": open_id,
+                })),
+                SaveIfUnchangedOutcome::Conflict => McpCallToolResult::err_json(&json!({
+                    "error": "project_changed",
+                    "projectId": project_id,
+                })),
+            }
+        }
+
+        "setProjectInfo" => {
+            let project_id = require_str(args, "projectId")?;
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string());
+            let has_vocab = args.get("vocabulary").is_some();
+            let vocab = args
+                .get("vocabulary")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                if let Some(t) = title {
+                    if t.is_empty() {
+                        bail!("project title cannot be empty");
+                    }
+                    doc.project.title = t;
+                }
+                if has_vocab {
+                    doc.project.vocabulary = vocab;
+                }
+                Ok(json!({
+                    "projectId": doc.project.id,
+                    "title": doc.project.title,
+                    "vocabulary": doc.project.vocabulary,
+                }))
+            })
+        }
+
+        "addTrim" => {
+            let project_id = require_str(args, "projectId")?;
+            let start_sec = args
+                .get("startSec")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| anyhow::anyhow!("missing `startSec`"))?;
+            let end_sec = args
+                .get("endSec")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| anyhow::anyhow!("missing `endSec`"))?;
+            if !start_sec.is_finite() || !end_sec.is_finite() || start_sec < 0.0 || end_sec <= start_sec {
+                bail!("invalid trim range [{start_sec}, {end_sec}]");
+            }
+            let requested_asset = args
+                .get("assetId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("mcp trim")
+                .to_string();
+
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let asset_id = requested_asset
+                    .or_else(|| doc.project.primary_asset_id.clone())
+                    .or_else(|| doc.assets.first().map(|a| a.id.clone()))
+                    .unwrap_or_else(|| "asset_primary".to_string());
+                let trim_id = next_unique_id("trim");
+                doc.timeline.trim_ranges.push(AxcutTrimRange {
+                    id: trim_id.clone(),
+                    asset_id: asset_id.clone(),
+                    clip_id: None,
+                    start_sec,
+                    end_sec,
+                    reason,
+                    origin: RegionOrigin::Agent,
+                });
+                Ok(json!({
+                    "trimId": trim_id,
+                    "assetId": asset_id,
+                    "startSec": start_sec,
+                    "endSec": end_sec,
+                    "totalTrims": doc.timeline.trim_ranges.len(),
+                }))
+            })
+        }
+
+        "removeTrim" => {
+            let project_id = require_str(args, "projectId")?;
+            let trim_id = require_str(args, "trimId")?;
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let before = doc.timeline.trim_ranges.len();
+                doc.timeline.trim_ranges.retain(|t| t.id != trim_id);
+                if doc.timeline.trim_ranges.len() == before {
+                    bail!("trim `{trim_id}` not found");
+                }
+                Ok(json!({ "removed": trim_id, "totalTrims": doc.timeline.trim_ranges.len() }))
+            })
+        }
+
+        "addZoom" => {
+            let project_id = require_str(args, "projectId")?;
+            let start_ms = args
+                .get("startMs")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| anyhow::anyhow!("missing `startMs`"))?;
+            let end_ms = args
+                .get("endMs")
+                .and_then(Value::as_f64)
+                .ok_or_else(|| anyhow::anyhow!("missing `endMs`"))?;
+            if !start_ms.is_finite() || !end_ms.is_finite() || start_ms < 0.0 || end_ms <= start_ms {
+                bail!("invalid zoom range [{start_ms}, {end_ms}]");
+            }
+            let depth = args.get("depth").and_then(Value::as_u64).unwrap_or(2).clamp(1, 6) as u8;
+            let cx = args.get("cx").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
+            let cy = args.get("cy").and_then(Value::as_f64).unwrap_or(0.5).clamp(0.0, 1.0);
+
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let zoom_id = next_unique_id("zoom");
+                doc.zoom_ranges.push(AxcutZoomRegion {
+                    id: zoom_id.clone(),
+                    start_ms,
+                    end_ms,
+                    clip_id: None,
+                    source_start_sec: None,
+                    source_end_sec: None,
+                    depth,
+                    focus: ZoomFocus { cx, cy },
+                    focus_mode: Some(ZoomFocusMode::Manual),
+                    rotation_preset: None,
+                    custom_scale: None,
+                    source: Some(ZoomSource::Manual),
+                    hide_cursor: None,
+                });
+                Ok(json!({
+                    "zoomId": zoom_id,
+                    "startMs": start_ms,
+                    "endMs": end_ms,
+                    "depth": depth,
+                    "totalZooms": doc.zoom_ranges.len(),
+                }))
+            })
+        }
+
+        "removeModifier" => {
+            let project_id = require_str(args, "projectId")?;
+            let id = require_str(args, "id")?;
+            let kind = args.get("kind").and_then(Value::as_str);
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let mut removed = false;
+                if matches!(kind, None | Some("trim")) {
+                    let before = doc.timeline.trim_ranges.len();
+                    doc.timeline.trim_ranges.retain(|r| r.id != id);
+                    removed |= doc.timeline.trim_ranges.len() < before;
+                }
+                if matches!(kind, None | Some("zoom")) {
+                    let before = doc.zoom_ranges.len();
+                    doc.zoom_ranges.retain(|r| r.id != id);
+                    removed |= doc.zoom_ranges.len() < before;
+                }
+                if matches!(kind, None | Some("annotation")) {
+                    let before = doc.annotations.len();
+                    doc.annotations.retain(|r| r.id != id);
+                    removed |= doc.annotations.len() < before;
+                }
+                if !removed {
+                    bail!("modifier `{id}` not found");
+                }
+                Ok(json!({ "removed": id }))
+            })
+        }
+
+        "updateCaptions" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Edit {
+                word_id: String,
+                text: String,
+            }
+            let project_id = require_str(args, "projectId")?;
+            let asset_id = args.get("assetId").and_then(Value::as_str).map(ToString::to_string);
+            let edits_val = args
+                .get("edits")
+                .ok_or_else(|| anyhow::anyhow!("missing `edits` array"))?;
+            let edits: Vec<Edit> = serde_json::from_value(edits_val.clone())?;
+            if edits.is_empty() {
+                bail!("`edits` array must not be empty");
+            }
+
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let mut updated_words = std::collections::HashSet::<(String, String)>::new();
+                let mut apply_to_transcript = |tr: &mut openscreen_core::document::AxcutTranscript| {
+                    if let Some(ref target_asset) = asset_id {
+                        if &tr.asset_id != target_asset {
+                            return;
+                        }
+                    }
+                    for edit in &edits {
+                        if let Some(w) = tr.words.iter_mut().find(|w| w.id == edit.word_id) {
+                            if w.original_text.is_none() {
+                                w.original_text = Some(w.text.clone());
+                            }
+                            w.text = edit.text.clone();
+                            w.source = Some(WordSource::User);
+                            updated_words.insert((tr.asset_id.clone(), w.id.clone()));
+                        }
+                    }
+                    for seg in &mut tr.segments {
+                        if !seg.word_ids.is_empty() {
+                            let joined: Vec<&str> = seg
+                                .word_ids
+                                .iter()
+                                .filter_map(|wid| tr.words.iter().find(|w| &w.id == wid))
+                                .map(|w| w.text.as_str())
+                                .collect();
+                            if !joined.is_empty() {
+                                seg.text = joined.join(" ");
+                            }
+                        }
+                    }
+                };
+
+                for tr in &mut doc.transcripts {
+                    apply_to_transcript(tr);
+                }
+                if let Some(tr) = &mut doc.transcript {
+                    apply_to_transcript(tr);
+                }
+                if updated_words.is_empty() {
+                    bail!("none of the requested wordIds matched a transcript word");
+                }
+                Ok(json!({ "updatedWords": updated_words.len() }))
+            })
+        }
+
+        _ => Ok(McpCallToolResult::err(format!("Unknown MCP tool `{name}`"))),
+    }
+}

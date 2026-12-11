@@ -17,6 +17,7 @@ include = [
     "OsStatus",
     "OsEngine",
     "OsDocument",
+    "OsStore",
 ]
 
 [parse]

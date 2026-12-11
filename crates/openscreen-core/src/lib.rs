@@ -9,4 +9,6 @@
 pub mod document;
 pub mod ffi_abi;
 pub mod scene;
+pub mod store;
+pub mod stt;
 pub mod timeline;

@@ -10,7 +10,8 @@ use openscreen_core::document::{
 use openscreen_core::ffi_abi::{
     os_core_version, os_document_build_scene_json, os_document_destroy, os_document_parse,
     os_document_resolve_native_position, os_document_to_json, os_engine_create, os_engine_destroy,
-    os_str_free, OsOwnedStr, OsStatusCode,
+    os_store_create_project, os_store_destroy, os_store_list_projects_json, os_store_open,
+    os_str_free, os_stt_model_manifest_json, OsOwnedStr, OsStatusCode,
 };
 use openscreen_core::scene::{
     build_scene_description, SceneBackground, SceneDescription, SceneOutput, WallpaperMotion,
@@ -639,7 +640,7 @@ fn scene_builder_and_c_abi_roundtrip() {
     // Exercise C-ABI entrypoints end-to-end.
     unsafe {
         let ver = CStr::from_ptr(os_core_version()).to_str().unwrap();
-        assert_eq!(ver, "0.1.0-phase0");
+        assert_eq!(ver, "0.2.0-phase1");
 
         let engine = os_engine_create();
         assert!(!engine.is_null());
@@ -689,6 +690,58 @@ fn scene_builder_and_c_abi_roundtrip() {
         os_str_free(st_pos.message);
 
         os_document_destroy(handle);
+
+        let mut stt_manifest = OsOwnedStr::empty();
+        let st_stt = os_stt_model_manifest_json(&mut stt_manifest);
+        assert_eq!(st_stt.code, OsStatusCode::Ok);
+        let stt_str = std::str::from_utf8(std::slice::from_raw_parts(
+            stt_manifest.ptr as *const u8,
+            stt_manifest.len,
+        ))
+        .unwrap();
+        assert!(stt_str.contains("ggml-small-q8_0.bin"));
+        os_str_free(stt_manifest);
+        os_str_free(st_stt.message);
+
+        let ffi_dir = std::env::temp_dir().join("openscreen_ffi_store_smoke");
+        let _ = std::fs::remove_dir_all(&ffi_dir);
+        let ffi_dir_str = ffi_dir.to_string_lossy().into_owned();
+        let mut store_handle = ptr::null_mut();
+        let st_open = os_store_open(
+            ffi_dir_str.as_ptr() as *const std::ffi::c_char,
+            ffi_dir_str.len(),
+            &mut store_handle,
+        );
+        assert_eq!(st_open.code, OsStatusCode::Ok);
+        os_str_free(st_open.message);
+
+        let title = "FFI Smoke";
+        let mut doc_handle = ptr::null_mut();
+        let st_create = os_store_create_project(
+            store_handle,
+            title.as_ptr() as *const std::ffi::c_char,
+            title.len(),
+            &mut doc_handle,
+        );
+        assert_eq!(st_create.code, OsStatusCode::Ok);
+        os_str_free(st_create.message);
+
+        let mut list_json = OsOwnedStr::empty();
+        let st_list = os_store_list_projects_json(store_handle, &mut list_json);
+        assert_eq!(st_list.code, OsStatusCode::Ok);
+        let list_str = std::str::from_utf8(std::slice::from_raw_parts(
+            list_json.ptr as *const u8,
+            list_json.len,
+        ))
+        .unwrap();
+        assert!(list_str.contains("FFI Smoke"));
+        os_str_free(list_json);
+        os_str_free(st_list.message);
+
+        os_document_destroy(doc_handle);
+        os_store_destroy(store_handle);
+        let _ = std::fs::remove_dir_all(&ffi_dir);
+
         os_engine_destroy(engine);
     }
 }

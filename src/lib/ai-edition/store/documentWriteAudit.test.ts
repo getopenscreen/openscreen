@@ -121,6 +121,19 @@ const DECLARED: WritePath[] = [
 
 	// The project's names and terms for Whisper (#1023), saved when the field loses focus.
 	w("src/components/ai-edition/v4/MediaStage.tsx", "MediaStage", "save", "gesture"),
+	// Media workspace: saving Whisper names/terms on blur and renaming asset labels.
+	w(
+		"src/components/ai-edition/media-workspace/MediaDetailPanel.tsx",
+		"saveProjectVocabulary",
+		"save",
+		"gesture",
+	),
+	w(
+		"src/components/ai-edition/media-workspace/MediaWorkspace.tsx",
+		"saveAssetDisplayName",
+		"save",
+		"gesture",
+	),
 
 	// The persist that follows an undo. Recording it would undo the undo.
 	w("src/components/ai-edition/NewEditorShell.tsx", "NewEditorShell", "save", "automatic"),
@@ -213,6 +226,8 @@ const DECLARED: WritePath[] = [
 	// Placing an imported audio track on the timeline. The user asked for it, via the
 	// media panel's "Import audio" or the timeline.
 	w("src/lib/ai-edition/store/projectStore.ts", "addAudioTrack", "save", "gesture"),
+	// Removing an unreferenced asset from the Media Workspace with undo history.
+	w("src/lib/ai-edition/store/projectStore.ts", "removeUnreferencedAsset", "save", "gesture"),
 	// THE round-3 fix. This is the shape that defeated round 2: a store action that
 	// writes on someone else's behalf. It forwards now, so its callers decide.
 	w("src/lib/ai-edition/store/projectStore.ts", "replaceTimeline", "save", "forwarded"),

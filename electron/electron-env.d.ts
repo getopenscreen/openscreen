@@ -504,6 +504,29 @@ interface Window {
 		 *  cannot be reached or its disk is nearly full. */
 		checkRecordingStorage: () => Promise<{ success: true } | { success: false; error: string }>;
 		getRecordingsDir: () => Promise<{ path: string; isDefault: boolean }>;
+		chooseMediaWorkspaceDir?: (currentDir?: string) => Promise<string | null>;
+		listMediaWorkspaceDir?: (directory?: string) => Promise<
+			| {
+					success: true;
+					directory: string;
+					items: Array<{
+						path: string;
+						normalizedPath: string;
+						fileName: string;
+						sizeBytes: number;
+						recordedAtMs: number;
+						mtimeMs: number;
+						hasSessionMetadata: boolean;
+						hasCameraCompanion: boolean;
+					}>;
+			  }
+			| {
+					success: false;
+					directory: string;
+					reason: "not_allowed" | "not_found" | "not_directory" | "unreadable";
+					message: string;
+			  }
+		>;
 		/** Opens the native folder picker; the main process never takes a path from the renderer. */
 		chooseRecordingsDir: () => Promise<
 			{ success: true; path: string } | { success: false; canceled?: boolean; message?: string }

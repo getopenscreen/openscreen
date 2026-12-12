@@ -108,6 +108,11 @@ import { storeEffectImage } from "../media/effectImage";
 import { findMediaLinksByFingerprint, registerMediaLinks } from "../media/mediaLinksRegistry";
 import { relinkProjectMedia } from "../media/projectMediaRelinker";
 import {
+	isDirectoryApproved,
+	type ListRecordingDirectoryResult,
+	listRecordingDirectory,
+} from "../media/recordingLibrary";
+import {
 	DEFAULT_HOLD_SEC,
 	ensureStillClip,
 	IMAGE_EXTENSIONS,
@@ -5487,6 +5492,53 @@ export function registerIpcHandlers(
 		DEFAULT_RECORDINGS_DIR,
 		approveDocumentMedia,
 		() => stylePresets.newProjectAppearance(),
+	);
+	// Browse-only folders picked in the Media Workspace. Kept separate from RECORDINGS_DIR
+	// so switching what you browse never alters where new takes are saved.
+	const approvedBrowseDirs = new Set<string>();
+	ipcMain.handle("media-workspace:choose-directory", async (event, currentDir?: string) => {
+		const allowedDirs = [...getAllowedReadDirs(), ...approvedBrowseDirs];
+		const defaultPath =
+			typeof currentDir === "string" && (await isDirectoryApproved(currentDir, allowedDirs))
+				? path.resolve(currentDir)
+				: RECORDINGS_DIR;
+		const result = await showOpenDialogOver(BrowserWindow.fromWebContents(event.sender), {
+			defaultPath,
+			properties: ["openDirectory"],
+		});
+		if (result.canceled || result.filePaths.length === 0) return null;
+		const chosen = path.resolve(result.filePaths[0]);
+		approvedBrowseDirs.add(chosen);
+		return chosen;
+	});
+	ipcMain.handle(
+		"media-workspace:list-directory",
+		async (_event, requestedDir?: string): Promise<ListRecordingDirectoryResult> => {
+			const targetDir =
+				typeof requestedDir === "string" && requestedDir.trim()
+					? path.resolve(requestedDir)
+					: RECORDINGS_DIR;
+			const allowedDirs = [...getAllowedReadDirs(), ...approvedBrowseDirs];
+			if (!(await isDirectoryApproved(targetDir, allowedDirs))) {
+				return {
+					success: false,
+					directory: targetDir,
+					reason: "not_allowed",
+					message: "Directory is not approved for browsing",
+				};
+			}
+			const listed = await listRecordingDirectory(targetDir, {
+				allowedExtensions: ALLOWED_IMPORT_VIDEO_EXTENSIONS,
+				registryBaseDirs: getAllowedReadDirs(),
+				allowedTargetDirs: allowedDirs,
+			});
+			if (listed.success) {
+				for (const item of listed.items) {
+					approveFilePath(item.path);
+				}
+			}
+			return listed;
+		},
 	);
 
 	// LlmConfigStore is single-instance for a duller reason — its constructor does

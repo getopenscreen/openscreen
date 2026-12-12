@@ -572,6 +572,31 @@ contextBridge.exposeInMainWorld("electronAPI", {
 			isDefault: boolean;
 		}>;
 	},
+	chooseMediaWorkspaceDir: (currentDir?: string) =>
+		ipcRenderer.invoke("media-workspace:choose-directory", currentDir) as Promise<string | null>,
+	listMediaWorkspaceDir: (directory?: string) =>
+		ipcRenderer.invoke("media-workspace:list-directory", directory) as Promise<
+			| {
+					success: true;
+					directory: string;
+					items: Array<{
+						path: string;
+						normalizedPath: string;
+						fileName: string;
+						sizeBytes: number;
+						recordedAtMs: number;
+						mtimeMs: number;
+						hasSessionMetadata: boolean;
+						hasCameraCompanion: boolean;
+					}>;
+			  }
+			| {
+					success: false;
+					directory: string;
+					reason: "not_allowed" | "not_found" | "not_directory" | "unreadable";
+					message: string;
+			  }
+		>,
 	chooseRecordingsDir: () => {
 		return ipcRenderer.invoke("choose-recordings-dir") as Promise<
 			{ success: true; path: string } | { success: false; canceled?: boolean; message?: string }

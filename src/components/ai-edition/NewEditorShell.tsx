@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { toFileUrl } from "@/components/video-editor/projectPersistence";
 import { useEditorDialogActions } from "@/contexts/EditorDialogsContext";
-import { useScopedT } from "@/contexts/I18nContext";
+import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { useShortcuts } from "@/contexts/ShortcutsContext";
 import {
 	AUDIO_ROW_EXPANSION_PX,
@@ -72,6 +72,9 @@ import {
 	UnsavedChangesModal,
 	type UnsavedChoice,
 } from "./Modals";
+import { MediaWorkspace } from "./media-workspace/MediaWorkspace";
+import { getMediaWorkspaceCopy } from "./media-workspace/mediaWorkspaceCopy";
+import { createRecordingIngestCoordinator } from "./media-workspace/recordingIngest";
 import { Preview } from "./Preview";
 import {
 	importPendingRecording,
@@ -82,7 +85,6 @@ import { AddAudioLayerDialog } from "./v4/AddAudioLayerDialog";
 import v4 from "./v4/EditorShellV4.module.css";
 import { type EditorMode, EditorTopBar } from "./v4/EditorTopBar";
 import { type Facet, FloatingInspector } from "./v4/FloatingInspector";
-import { MediaStage } from "./v4/MediaStage";
 import { RecStage } from "./v4/RecStage";
 import { V4Timeline } from "./v4/V4Timeline";
 
@@ -213,11 +215,13 @@ export async function runLoadedMetadataWrite(
 
 export function NewEditorShell() {
 	const te = useScopedT("editor");
+	const { locale } = useI18n();
 	useMcpDocumentHost();
 	const document = useProjectStore((s) => s.document);
 	const projectId = useProjectStore((s) => s.projectId);
 	const dirty = useProjectStore((s) => s.dirty);
 	const createProject = useProjectStore((s) => s.createProject);
+	const addAsset = useProjectStore((s) => s.addAsset);
 	const setCurrentTime = useProjectStore((s) => s.setCurrentTime);
 	const setSourceDuration = useProjectStore((s) => s.setSourceDuration);
 	const loadProject = useProjectStore((s) => s.loadProject);
@@ -621,27 +625,111 @@ export function NewEditorShell() {
 	// The append index is read INSIDE the chain for the same reason the doc is: off the
 	// closure, `clips.length` stays frozen at the last render, so the second add lands
 	// before the first instead of after it.
-	const handleDropAsset = useCallback(
-		(assetId: string) =>
-			enqueueTimelineWrite(() => {
+	const recordingIngest = useMemo(() => createRecordingIngestCoordinator(), []);
+
+	const appendAssetToTimeline = useCallback(
+		(assetId: string): Promise<boolean> =>
+			enqueueTimelineWrite(async () => {
 				const doc = useProjectStore.getState().document;
+				if (!doc) return false;
 				// An audio asset has no video, so it must never become a clip (issue
 				// #350) — it goes on the audio lane as a track. Adding it "to the
 				// timeline" reuses its existing track if it already has one (importing
 				// already placed one) so the same file can't stack up duplicate lanes.
-				if (doc?.assets.find((a) => a.id === assetId)?.kind === "audio") {
-					if (doc.audioTracks.some((t) => t.assetId === assetId)) return Promise.resolve();
-					return tl.addAudioTrack(assetId).then(() => undefined);
+				if (doc.assets.find((a) => a.id === assetId)?.kind === "audio") {
+					if (doc.audioTracks.some((t) => t.assetId === assetId)) return true;
+					const trackId = await tl.addAudioTrack(assetId);
+					return Boolean(trackId);
 				}
-				const at = doc?.timeline.clips.length ?? 0;
-				return tl.insertClipAt(assetId, at);
+				const beforeCount = doc.timeline.clips.length;
+				await tl.insertClipAt(assetId, beforeCount);
+				const afterCount = useProjectStore.getState().document?.timeline.clips.length ?? 0;
+				return afterCount > beforeCount;
 			}).catch((error) => {
 				toast.error(te("mediaStage.couldNotAddAsset"), {
 					description: error instanceof Error ? error.message : String(error),
 				});
+				if (error && typeof error === "object") {
+					(error as { timelineErrorToasted?: boolean }).timelineErrorToasted = true;
+				}
 				throw error;
 			}),
 		[tl, te, enqueueTimelineWrite],
+	);
+
+	// External drop entry (timeline drop zone / already-imported card click): block
+	// overlapping drops for an asset whose initial recording addition is still pending.
+	const handleDropAsset = useCallback(
+		(assetId: string): Promise<boolean> => {
+			const state = useProjectStore.getState();
+			const asset = state.document?.assets.find((a) => a.id === assetId);
+			if (recordingIngest.isPendingAsset(state.projectId, assetId, asset?.originalPath)) {
+				return Promise.resolve(false);
+			}
+			return appendAssetToTimeline(assetId);
+		},
+		[recordingIngest, appendAssetToTimeline],
+	);
+
+	// Serialize recording imports on the shared document write queue so two concurrent
+	// imports or an import + timeline write cannot clobber each other's saved document.
+	const serializedAddAsset = useCallback(
+		(filePath: string, label?: string) => enqueueTimelineWrite(() => addAsset(filePath, label)),
+		[enqueueTimelineWrite, addAsset],
+	);
+
+	const handleImportRecordingPath = useCallback(
+		(filePath: string, options?: { normalizedPath?: string; label?: string }) =>
+			recordingIngest.ensureImported(
+				filePath,
+				{
+					getProjectState: () => {
+						const state = useProjectStore.getState();
+						return { projectId: state.projectId, document: state.document };
+					},
+					addAsset: serializedAddAsset,
+				},
+				options,
+			),
+		[recordingIngest, serializedAddAsset],
+	);
+
+	const handleAddRecordingPath = useCallback(
+		(filePath: string, options?: { normalizedPath?: string; label?: string }) =>
+			recordingIngest.addPathToTimeline(
+				filePath,
+				{
+					getProjectState: () => {
+						const state = useProjectStore.getState();
+						return { projectId: state.projectId, document: state.document };
+					},
+					addAsset: serializedAddAsset,
+					onAddToTimeline: appendAssetToTimeline,
+				},
+				options,
+			),
+		[recordingIngest, serializedAddAsset, appendAssetToTimeline],
+	);
+
+	const handleDropRecordingPath = useCallback(
+		async (filePath: string) => {
+			const copy = getMediaWorkspaceCopy(locale);
+			try {
+				const result = await handleAddRecordingPath(filePath);
+				if (result.status === "no_project") {
+					toast.error(copy.openProjectFirst);
+				} else if (result.status === "added") {
+					toast.success(copy.addedToTimeline(result.asset.label || filePath));
+				}
+			} catch (error) {
+				if (!(error && typeof error === "object" && "timelineErrorToasted" in error)) {
+					toast.error(copy.couldNotAdd, {
+						description: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+		},
+		[handleAddRecordingPath, locale],
 	);
 
 	// Ref so the 'ended' listener below always sees the latest clips without tearing
@@ -1875,7 +1963,11 @@ export function NewEditorShell() {
 							/>
 						</>
 					) : mode === "media" ? (
-						<MediaStage onAddToTimeline={handleDropAsset} />
+						<MediaWorkspace
+							onAddToTimeline={handleDropAsset}
+							onAddRecordingPath={handleAddRecordingPath}
+							onImportRecordingPath={handleImportRecordingPath}
+						/>
 					) : (
 						<RecStage
 							onStartRecording={() => void handleNewRecording()}
@@ -1913,6 +2005,7 @@ export function NewEditorShell() {
 						seekEpochRef={voiceoverSeekEpochRef}
 						variant={mode === "media" ? "media" : "edit"}
 						onDropAsset={handleDropAsset}
+						onDropRecordingPath={handleDropRecordingPath}
 						videoSources={videoSources}
 						playing={playing}
 						onTogglePlay={togglePlay}

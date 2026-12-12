@@ -18,8 +18,8 @@ on:
 
 jobs:
   native-macos-swift:
-    name: Swift Build & Test (macos-15)
-    runs-on: macos-15
+    name: Swift Build & Test (macos-latest)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
 

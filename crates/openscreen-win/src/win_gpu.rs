@@ -372,8 +372,8 @@ impl ZeroCopyGpuPipeline {
             }
             if let Some(session) = guard.as_mut() {
                 let _ = session.resize(width.max(2), height.max(2));
-                let _ = session.sync_document(&state.document, 60.0);
-                session.seek(&state.document, state.timeline_sec);
+                let _ = session.sync_document(&state.doc, 60.0);
+                session.seek(&state.doc, state.timeline_sec);
                 let vp = openscreen_core::surface::ViewportRect {
                     x: layout.viewport.x,
                     y: layout.viewport.y,
@@ -382,7 +382,7 @@ impl ZeroCopyGpuPipeline {
                     scale: 1.0,
                 };
                 session
-                    .present_to_rtv(&state.document, 0.0, vp, rtv.clone(), None)
+                    .present_to_rtv(&state.doc, 0.0, vp, rtv.clone(), None)
                     .is_ok()
             } else {
                 false

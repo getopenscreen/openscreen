@@ -1284,6 +1284,8 @@ app.on("activate", () => {
 
 let sttShutdownPromise: Promise<void> | null = null;
 let sttShutdownFinished = false;
+let waitForRecordingOnQuit: (() => Promise<unknown> | undefined) | undefined;
+let recordingQuitPending = false;
 
 // Electron does not wait for an async event listener. Hold the first quit long
 // enough to terminate the long-lived Whisper helper, then re-enter app.quit()
@@ -1291,6 +1293,26 @@ let sttShutdownFinished = false;
 // this, a normal Cmd+Q orphaned the helper under launchd with the model and GPU
 // resources still resident after every OpenScreen window had gone away.
 app.on("before-quit", (event) => {
+	if (recordingQuitPending) {
+		event.preventDefault();
+		return;
+	}
+	const recording = waitForRecordingOnQuit?.();
+	if (recording) {
+		event.preventDefault();
+		recordingQuitPending = true;
+		void recording.then(
+			() => {
+				recordingQuitPending = false;
+				app.quit();
+			},
+			(error) => {
+				recordingQuitPending = false;
+				console.error("[app] Could not finish saving the recording before quitting:", error);
+			},
+		);
+		return;
+	}
 	// A check started seconds ago must not settle after the app is gone and try to open a
 	// dialog on a quitting app. Aborting on the FIRST quit is deliberate even though that
 	// quit is deferred below: the user asked to leave, and a check they can re-run from the
@@ -1558,7 +1580,7 @@ appReady?.then(async () => {
 		showMainWindow();
 	}
 
-	const { mcpController, mcpAppChannel } = registerIpcHandlers(
+	const { mcpController, mcpAppChannel, recordingCompletion } = registerIpcHandlers(
 		createEditorWindowWrapper,
 		createSourceSelectorWindowWrapper,
 		createCountdownOverlayWindowWrapper,
@@ -1584,6 +1606,18 @@ appReady?.then(async () => {
 		switchToHudWrapper,
 		() => editorHasUnsavedChanges,
 	);
+	if (process.platform === "darwin") {
+		waitForRecordingOnQuit = () => {
+			if (!recordingCompletion.isActive()) return;
+			// Subscribe before asking the HUD to stop. The native stop can clear
+			// isRecording while the webcam and Studio project are still saving.
+			const waiting = recordingCompletion.wait(300_000, new AbortController().signal);
+			if (isRecording && mainWindow && !mainWindow.isDestroyed()) {
+				mainWindow.webContents.send("stop-recording-from-tray");
+			}
+			return waiting;
+		};
+	}
 
 	// Native STT (whisper.cpp + forced alignment) — single instance per app.
 	registerSttIpc(ipcMain);

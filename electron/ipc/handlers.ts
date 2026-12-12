@@ -4554,6 +4554,18 @@ export function registerIpcHandlers(
 	// premise to skip this. http/https/mailto is everything the app actually opens.
 	const EXTERNAL_URL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
+	// A fixed address with no argument from the renderer, so the allowlist above stays as it is.
+	ipcMain.handle("open-microphone-settings", async () => {
+		if (process.platform !== "win32") return { success: false };
+		try {
+			await shell.openExternal("ms-settings:privacy-microphone");
+			return { success: true };
+		} catch (error) {
+			console.error("Failed to open microphone settings:", error);
+			return { success: false, error: String(error) };
+		}
+	});
+
 	ipcMain.handle("open-external-url", async (_, url: string) => {
 		try {
 			const parsed = new URL(url);

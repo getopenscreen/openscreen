@@ -43,7 +43,6 @@ impl ChatStripPanelWidget {
         catalog: Rc<RefCell<LocaleCatalog>>,
         vault: Rc<LinuxSecretServiceStore>,
         prefs: Rc<RefCell<LinuxPreferencesBundle>>,
-        on_push_undo: Rc<dyn Fn()>,
         on_doc_mutated: Rc<dyn Fn()>,
     ) -> Self {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
@@ -160,7 +159,6 @@ impl ChatStripPanelWidget {
             let prov_ref = panel.provider_dropdown.clone();
             let vault_ref = Rc::clone(&vault);
             let prefs_ref = Rc::clone(&prefs);
-            let undo_cb = Rc::clone(&on_push_undo);
             let mut_cb = Rc::clone(&on_doc_mutated);
 
             let submit = Rc::new(move || {
@@ -226,7 +224,6 @@ impl ChatStripPanelWidget {
                 let st_poll = st_ref.clone();
                 let send_poll = send_ref.clone();
                 let cat_poll = Rc::clone(&cat_ref);
-                let undo_poll = Rc::clone(&undo_cb);
                 let mut_poll = Rc::clone(&mut_cb);
                 let prompt_err_copy = prompt.trim().to_string();
 
@@ -234,7 +231,6 @@ impl ChatStripPanelWidget {
                     match rx.try_recv() {
                         Ok(ChatWorkerEvent::Done(Ok(res))) => {
                             if res.mutated {
-                                undo_poll();
                                 *doc_poll.borrow_mut() = res.after;
                                 mut_poll();
                             }

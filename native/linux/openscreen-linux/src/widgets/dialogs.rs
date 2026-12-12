@@ -17,12 +17,12 @@ use openscreen_core::secrets::{
     SecretString, MCP_TOKEN_ACCOUNT,
 };
 
-use crate::exporter::{build_ffmpeg_export_plan, run_ffmpeg_export};
+use crate::exporter::{execute_core_export, ExportFormat};
 use crate::i18n::LocaleCatalog;
 use crate::secrets_linux::{
     LinuxPreferencesBundle, LinuxSecretServiceStore, TtsProviderKind, HEYGEN_SECRET_ACCOUNT,
 };
-use crate::ui_state::{ExportDialogState, ExportFormat, ExportQuality};
+use crate::ui_state::{ExportDialogState, UiExportQuality};
 
 pub fn build_export_dialog(
     doc: Rc<RefCell<AxcutDocument>>,
@@ -49,19 +49,24 @@ pub fn build_export_dialog(
 
     let format_row = adw::ComboRow::new();
     format_row.set_title("Format");
-    format_row.set_model(Some(&gtk4::StringList::new(&["MP4 Video", "GIF Animation"])));
+    format_row.set_model(Some(&gtk4::StringList::new(&[
+        "MP4 Video",
+        "GIF Animation",
+        "MOV Video",
+    ])));
     format_row.set_selected(match export_state.borrow().format {
         ExportFormat::Mp4 => 0,
         ExportFormat::Gif => 1,
+        ExportFormat::Mov => 2,
     });
 
     let quality_row = adw::ComboRow::new();
     quality_row.set_title("Resolution");
     quality_row.set_model(Some(&gtk4::StringList::new(&["720p", "1080p", "Source"])));
     quality_row.set_selected(match export_state.borrow().quality {
-        ExportQuality::P720 => 0,
-        ExportQuality::P1080 => 1,
-        ExportQuality::Source => 2,
+        UiExportQuality::P720 => 0,
+        UiExportQuality::P1080 => 1,
+        UiExportQuality::Source => 2,
     });
 
     let path_row = adw::EntryRow::new();
@@ -109,20 +114,20 @@ pub fn build_export_dialog(
         start_btn.connect_clicked(move |_| {
             let plan = {
                 let mut st = st_ref.borrow_mut();
-                st.format = if fmt_ref.selected() == 1 {
-                    ExportFormat::Gif
-                } else {
-                    ExportFormat::Mp4
+                st.format = match fmt_ref.selected() {
+                    1 => ExportFormat::Gif,
+                    2 => ExportFormat::Mov,
+                    _ => ExportFormat::Mp4,
                 };
                 st.quality = match qual_ref.selected() {
-                    0 => ExportQuality::P720,
-                    2 => ExportQuality::Source,
-                    _ => ExportQuality::P1080,
+                    0 => UiExportQuality::P720,
+                    2 => UiExportQuality::Source,
+                    _ => UiExportQuality::P1080,
                 };
                 st.output_path = path_ref.text().to_string();
                 st.exporting = true;
                 st.progress_pct = 0;
-                build_ffmpeg_export_plan(&st, &doc_ref.borrow())
+                st.build_core_export_plan(&doc_ref.borrow())
             };
             let plan = match plan {
                 Ok(p) => p,
@@ -148,17 +153,18 @@ pub fn build_export_dialog(
 
             enum ExportMsg {
                 Progress(u8),
-                Finished(anyhow::Result<()>),
+                Finished(anyhow::Result<bool>),
             }
 
             let (tx, rx) = mpsc::channel::<ExportMsg>();
             let worker_cancel = Arc::clone(&c_flag);
             std::thread::spawn(move || {
                 let tx_prog = tx.clone();
-                let res = run_ffmpeg_export(&plan, &worker_cancel, move |pct| {
+                let res = execute_core_export(&plan, &worker_cancel, move |progress| {
+                    let pct = progress.percent.clamp(0.0, 100.0).round() as u8;
                     let _ = tx_prog.send(ExportMsg::Progress(pct));
                 });
-                let _ = tx.send(ExportMsg::Finished(res));
+                let _ = tx.send(ExportMsg::Finished(res.map(|p| p.cancelled)));
             });
 
             let st_poll = Rc::clone(&st_ref);
@@ -174,14 +180,18 @@ pub fn build_export_dialog(
                             st_poll.borrow_mut().progress_pct = pct;
                             prog_poll.set_fraction(pct as f64 / 100.0);
                         }
-                        ExportMsg::Finished(Ok(())) => {
+                        ExportMsg::Finished(Ok(cancelled)) => {
                             st_poll.borrow_mut().exporting = false;
-                            st_poll.borrow_mut().progress_pct = 100;
-                            prog_poll.set_fraction(1.0);
-                            sum_poll.set_text(&format!(
-                                "Export complete: {}",
-                                st_poll.borrow().output_path
-                            ));
+                            if cancelled {
+                                sum_poll.set_text("Export cancelled.");
+                            } else {
+                                st_poll.borrow_mut().progress_pct = 100;
+                                prog_poll.set_fraction(1.0);
+                                sum_poll.set_text(&format!(
+                                    "Export complete: {}",
+                                    st_poll.borrow().output_path
+                                ));
+                            }
                             start_poll.set_sensitive(true);
                             cancel_poll.set_sensitive(false);
                             return gtk4::glib::ControlFlow::Break;

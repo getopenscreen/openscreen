@@ -7,12 +7,14 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use gtk4::prelude::*;
+use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{AxcutDocument, AxcutTranscript};
 
 use crate::i18n::{configure_widget_pango_locale, LocaleCatalog};
 use crate::stt_client::{default_whisper_transport, transcribe_wav_to_axcut};
 use crate::ui_state::{
-    correct_transcript_word, extract_transcript_words, toggle_word_cut, transcript_to_pango_markup,
+    correct_transcript_word_with_history, extract_transcript_words, toggle_word_cut_with_history,
+    transcript_to_pango_markup,
 };
 
 pub struct TranscriptPaneWidget {
@@ -28,9 +30,9 @@ pub struct TranscriptPaneWidget {
 impl TranscriptPaneWidget {
     pub fn new(
         doc: Rc<RefCell<AxcutDocument>>,
+        history: Rc<RefCell<CommandHistory>>,
         catalog: Rc<RefCell<LocaleCatalog>>,
         on_seek: Rc<dyn Fn(f64)>,
-        on_push_undo: Rc<dyn Fn()>,
         on_doc_changed: Rc<dyn Fn()>,
     ) -> Self {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
@@ -107,7 +109,6 @@ impl TranscriptPaneWidget {
             let st_ref = pane.stt_status_label.clone();
             let btn_ref = pane.transcribe_btn.clone();
             let seek_cb = Rc::clone(&on_seek);
-            let undo_cb = Rc::clone(&on_push_undo);
             let changed_cb = Rc::clone(&on_doc_changed);
 
             pane.transcribe_btn.connect_clicked(move |_| {
@@ -153,13 +154,11 @@ impl TranscriptPaneWidget {
                 let st_poll = st_ref.clone();
                 let btn_poll = btn_ref.clone();
                 let seek_poll = Rc::clone(&seek_cb);
-                let undo_poll = Rc::clone(&undo_cb);
                 let changed_poll = Rc::clone(&changed_cb);
 
                 gtk4::glib::timeout_add_local(Duration::from_millis(50), move || {
                     match rx.try_recv() {
                         Ok(Ok(transcript)) => {
-                            undo_poll();
                             let count = transcript.words.len();
                             doc_poll.borrow_mut().transcript = Some(transcript);
                             rebuild_word_widgets(
@@ -193,13 +192,13 @@ impl TranscriptPaneWidget {
 
         {
             let doc_ref = Rc::clone(&doc);
+            let hist_ref = Rc::clone(&history);
             let cat_ref = Rc::clone(&catalog);
             let sel_ref = Rc::clone(&selected_word_id);
             let entry_ref = edit_entry.clone();
             let flow_ref = pane.words_flow.clone();
             let preview_ref = pane.preview_label.clone();
             let seek_cb = Rc::clone(&on_seek);
-            let undo_cb = Rc::clone(&on_push_undo);
             let changed_cb = Rc::clone(&on_doc_changed);
 
             apply_btn.connect_clicked(move |_| {
@@ -207,8 +206,13 @@ impl TranscriptPaneWidget {
                     return;
                 };
                 let text = entry_ref.text().to_string();
-                undo_cb();
-                let ok = correct_transcript_word(&mut doc_ref.borrow_mut(), &wid, &text);
+                let ok = correct_transcript_word_with_history(
+                    &mut hist_ref.borrow_mut(),
+                    &mut doc_ref.borrow_mut(),
+                    &wid,
+                    &text,
+                )
+                .unwrap_or(false);
                 if ok {
                     rebuild_word_widgets(
                         &flow_ref,
@@ -226,21 +230,26 @@ impl TranscriptPaneWidget {
 
         {
             let doc_ref = Rc::clone(&doc);
+            let hist_ref = Rc::clone(&history);
             let cat_ref = Rc::clone(&catalog);
             let sel_ref = Rc::clone(&selected_word_id);
             let entry_ref = edit_entry.clone();
             let flow_ref = pane.words_flow.clone();
             let preview_ref = pane.preview_label.clone();
             let seek_cb = Rc::clone(&on_seek);
-            let undo_cb = Rc::clone(&on_push_undo);
             let changed_cb = Rc::clone(&on_doc_changed);
 
             cut_btn.connect_clicked(move |_| {
                 let Some(wid) = sel_ref.borrow().clone() else {
                     return;
                 };
-                undo_cb();
-                if toggle_word_cut(&mut doc_ref.borrow_mut(), &wid) {
+                if toggle_word_cut_with_history(
+                    &mut hist_ref.borrow_mut(),
+                    &mut doc_ref.borrow_mut(),
+                    &wid,
+                )
+                .unwrap_or(false)
+                {
                     rebuild_word_widgets(
                         &flow_ref,
                         &preview_ref,

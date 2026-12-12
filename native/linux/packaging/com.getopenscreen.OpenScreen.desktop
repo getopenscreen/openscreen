@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=OpenScreen
+GenericName=Screen Recorder and Video Editor
+Comment=Native GTK4 screen recorder and video editor without Electron
+Exec=openscreen-linux %F
+Icon=com.getopenscreen.OpenScreen
+Terminal=false
+Categories=AudioVideo;Video;Recorder;AudioVideoEditing;
+Keywords=screen;recorder;video;editor;wayland;pipewire;gtk4;
+StartupNotify=true
+StartupWMClass=com.getopenscreen.OpenScreen
+X-Purism-FormFactor=Workstation;

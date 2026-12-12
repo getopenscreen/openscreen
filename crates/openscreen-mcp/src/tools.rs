@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use openscreen_core::document::{
-    parse_document_file, validate_document, AxcutDocument, AxcutTrimRange, AxcutZoomRegion,
-    RegionOrigin, WordSource, ZoomFocus, ZoomFocusMode, ZoomSource,
+    parse_document_file, validate_document, AudioTrackKind, AxcutAudioTrack, AxcutDocument,
+    AxcutTrimRange, AxcutZoomRegion, RegionOrigin, WordSource, ZoomFocus, ZoomFocusMode,
+    ZoomSource,
 };
 use openscreen_core::scene::{build_scene_description, SceneOutput};
 use openscreen_core::store::{next_unique_id, ProjectStore, SaveIfUnchangedOutcome};
@@ -337,6 +338,62 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                     }
                 },
                 "required": ["projectId", "edits"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "getAudioProviders",
+            description: "List available TTS/voiceover providers (Gemini, ElevenLabs, Kokoro, Piper, HeyGen) and Studio AI voice enhancement capabilities.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "setAudioSettings",
+            description: "Update project recording mute state, output gain dB, and Studio AI voice enhancement settings.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "muteRecording": { "type": "boolean" },
+                    "outputGainDb": { "type": "number", "minimum": -60, "maximum": 24 },
+                    "voiceEnhance": {
+                        "type": "object",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "strength": { "type": "number", "minimum": 0, "maximum": 1 },
+                            "preset": { "type": "string" }
+                        }
+                    }
+                },
+                "required": ["projectId"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "generateTranscriptVoice",
+            description: "Generate or schedule a transcript-driven TTS voiceover track on a project timeline using Gemini, ElevenLabs, Kokoro, Piper, or HeyGen.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "provider": { "type": "string", "enum": ["gemini", "elevenlabs", "kokoro", "piper", "heygen"], "default": "gemini" },
+                    "text": { "type": "string" },
+                    "startMs": { "type": "number", "minimum": 0, "default": 0 },
+                    "endMs": { "type": "number", "exclusiveMinimum": 0 }
+                },
+                "required": ["projectId"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -783,6 +840,204 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             })
         }
 
+        "getAudioProviders" => McpCallToolResult::ok_json(&json!({
+            "providers": [
+                { "id": "gemini", "name": "Gemini TTS", "local": false },
+                { "id": "elevenlabs", "name": "ElevenLabs", "local": false },
+                { "id": "kokoro", "name": "Kokoro ONNX", "local": true },
+                { "id": "piper", "name": "Piper ONNX", "local": true },
+                { "id": "heygen", "name": "HeyGen", "local": false }
+            ],
+            "voiceEnhance": {
+                "supported": true,
+                "presets": ["studio", "podcast", "clear-voice"]
+            }
+        })),
+
+        "setAudioSettings" => {
+            let project_id = require_str(args, "projectId")?;
+            let mute_rec = args.get("muteRecording").and_then(Value::as_bool);
+            let gain_db = args.get("outputGainDb").and_then(Value::as_f64);
+            let voice_enhance = args.get("voiceEnhance").cloned();
+            if mute_rec.is_none() && gain_db.is_none() && voice_enhance.is_none() {
+                bail!("at least one audio setting field must be specified");
+            }
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                if !doc.legacy_editor.as_ref().is_some_and(Value::is_object) {
+                    doc.legacy_editor = Some(json!({}));
+                }
+                let obj = doc
+                    .legacy_editor
+                    .as_mut()
+                    .and_then(Value::as_object_mut)
+                    .expect("legacyEditor object");
+                if let Some(m) = mute_rec {
+                    obj.insert("muteRecording".into(), Value::Bool(m));
+                    obj.insert("recordingMuted".into(), Value::Bool(m));
+                }
+                if let Some(g) = gain_db {
+                    obj.insert("outputGainDb".into(), json!(g.clamp(-60.0, 24.0)));
+                }
+                if let Some(ve) = voice_enhance {
+                    obj.insert("voiceEnhance".into(), ve);
+                }
+                Ok(json!({
+                    "projectId": doc.project.id,
+                    "audioSettings": doc.legacy_editor,
+                }))
+            })
+        }
+
+        "generateTranscriptVoice" => {
+            let project_id = require_str(args, "projectId")?;
+            let provider = args
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("gemini")
+                .to_ascii_lowercase();
+            if !["gemini", "elevenlabs", "kokoro", "piper", "heygen"].contains(&provider.as_str()) {
+                bail!("unsupported TTS provider `{provider}`");
+            }
+            let explicit_text = args
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let start_ms = args
+                .get("startMs")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .max(0.0);
+            let req_end_ms = args.get("endMs").and_then(Value::as_f64);
+
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let spoken_text = explicit_text
+                    .or_else(|| {
+                        doc.transcript.as_ref().and_then(|t| {
+                            let s = t
+                                .words
+                                .iter()
+                                .map(|w| w.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            (!s.trim().is_empty()).then_some(s)
+                        })
+                    })
+                    .unwrap_or_else(|| "Voiceover narration".into());
+                let end_ms = req_end_ms
+                    .filter(|e| e.is_finite() && *e > start_ms)
+                    .unwrap_or(start_ms + 3000.0);
+                let dur_sec = ((end_ms - start_ms) / 1000.0).max(0.2);
+                let track_id = next_unique_id("voiceover");
+                doc.audio_tracks.push(AxcutAudioTrack {
+                    id: track_id.clone(),
+                    track_id: Some("voiceover".into()),
+                    start_ms,
+                    end_ms,
+                    clip_id: None,
+                    source_start_sec: Some(0.0),
+                    source_end_sec: Some(dur_sec),
+                    asset_id: next_unique_id("tts_asset"),
+                    kind: AudioTrackKind::Voiceover,
+                    duration_sec: dur_sec,
+                    offset_ms: 0,
+                    gain_db: 0.0,
+                    loop_enabled: false,
+                    fade_in_ms: 40,
+                    fade_out_ms: 60,
+                    end_overflow_ms: None,
+                    muted: false,
+                    label: format!("{provider}: {spoken_text}"),
+                    origin: RegionOrigin::Agent,
+                });
+                Ok(json!({
+                    "trackId": track_id,
+                    "provider": provider,
+                    "startMs": start_ms,
+                    "endMs": end_ms,
+                    "totalAudioTracks": doc.audio_tracks.len(),
+                }))
+            })
+        }
+
         _ => Ok(McpCallToolResult::err(format!("Unknown MCP tool `{name}`"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openscreen_core::document::create_empty_document;
+    use openscreen_core::store::ProjectStore;
+
+    #[test]
+    fn audio_ai_and_tts_mcp_tools_respect_gates_and_mutate_project() {
+        let dir = std::env::temp_dir().join(format!("os_mcp_tts_{}", next_unique_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ProjectStore::new(&dir);
+        let doc = create_empty_document("p1", "TTS Test", "2026-12-12T00:00:00Z");
+        store.save_project(doc.clone()).unwrap();
+
+        let ctx = McpCoreContext::new(ProjectStore::new(&dir), false);
+        let prov = call_tool(&ctx, "getAudioProviders", &json!({}));
+        assert!(!prov.is_error);
+        assert!(prov.content[0].text.contains("heygen"));
+        assert!(prov.content[0].text.contains("kokoro"));
+
+        // Consent refusal when mcpEditsEnabled is false
+        let denied = call_tool(
+            &ctx,
+            "setAudioSettings",
+            &json!({ "projectId": "p1", "muteRecording": true }),
+        );
+        assert!(denied.is_error);
+        assert!(denied.content[0].text.contains("consent_required"));
+
+        // Enable edits without checkpoint -> checkpoint_required
+        ctx.set_edits_enabled(true);
+        let no_ckpt = call_tool(
+            &ctx,
+            "generateTranscriptVoice",
+            &json!({ "projectId": "p1", "provider": "heygen", "text": "Bonjour" }),
+        );
+        assert!(no_ckpt.is_error);
+        assert!(no_ckpt.content[0].text.contains("checkpoint_required"));
+
+        // Create checkpoint and run both mutating tools
+        assert!(!call_tool(&ctx, "createCheckpoint", &json!({ "projectId": "p1" })).is_error);
+        let upd = call_tool(
+            &ctx,
+            "setAudioSettings",
+            &json!({
+                "projectId": "p1",
+                "muteRecording": true,
+                "outputGainDb": 3.5,
+                "voiceEnhance": { "enabled": true, "strength": 0.8, "preset": "studio" }
+            }),
+        );
+        assert!(!upd.is_error, "{}", upd.content[0].text);
+
+        let gen = call_tool(
+            &ctx,
+            "generateTranscriptVoice",
+            &json!({
+                "projectId": "p1",
+                "provider": "heygen",
+                "text": "Hello from HeyGen",
+                "startMs": 500,
+                "endMs": 2500
+            }),
+        );
+        assert!(!gen.is_error, "{}", gen.content[0].text);
+        let saved = store.get_project("p1").unwrap();
+        assert_eq!(saved.audio_tracks.len(), 1);
+        assert_eq!(saved.audio_tracks[0].kind, AudioTrackKind::Voiceover);
+        assert!(saved.audio_tracks[0].label.contains("heygen"));
+        assert_eq!(
+            saved.legacy_editor.as_ref().unwrap()["muteRecording"],
+            Value::Bool(true)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

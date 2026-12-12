@@ -5,7 +5,10 @@
 //! IME state, hit-testing) and enables the real GPU/Win32 backend under `#[cfg(windows)]`.
 
 pub mod audio_wasapi;
+pub mod bitmap_cache;
 pub mod capture;
+pub mod icons;
+pub mod lucide_data;
 pub mod theme;
 pub mod uia;
 pub mod ui_model;
@@ -126,6 +129,7 @@ mod tests {
             let fr_bundle = LocaleBundle::load_from_dir(&locales_dir, "fr");
             assert!(!fr_bundle.strings.is_empty());
             assert!(!fr_bundle.rtl);
+            assert_eq!(fr_bundle.get("editor.topbar.export", "Export"), "Exporter");
             let ar_bundle = LocaleBundle::load_from_dir(&locales_dir, "ar");
             assert!(ar_bundle.rtl);
         }
@@ -144,11 +148,20 @@ mod tests {
         // Editor layout + hit-testing + RTL UIA tree
         let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "ar");
         state.timeline_sec = 5.0;
-        let layout = compute_editor_layout(&state, 1280.0, 720.0);
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(layout.rtl);
         assert!(layout.inspector.x < layout.stage.x);
 
-        // TopBar mode, theme, dialog & 6-facet inspector hits
+        // TopBar mode, chat toggle, 5-facet inspector rail hits
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                layout.chat_toggle_btn.x + 10.0,
+                layout.chat_toggle_btn.y + 10.0,
+            ),
+            Some(UiControlHit::ToggleChatPanel)
+        );
         assert_eq!(
             hit_test_editor_ui(
                 &state,
@@ -167,15 +180,15 @@ mod tests {
             ),
             Some(UiControlHit::OpenDialog(ActiveDialog::Export))
         );
-        assert_eq!(layout.inspector_facet_btns.len(), 6);
+        assert_eq!(layout.inspector_facet_btns.len(), 5);
         assert_eq!(
             hit_test_editor_ui(
                 &state,
                 &layout,
-                layout.inspector_facet_btns[3].1.x + 6.0,
-                layout.inspector_facet_btns[3].1.y + 6.0,
+                layout.inspector_facet_btns[3].1.x + 10.0,
+                layout.inspector_facet_btns[3].1.y + 10.0,
             ),
-            Some(UiControlHit::SelectFacet(InspectorFacet::Annotation))
+            Some(UiControlHit::SelectFacet(InspectorFacet::Cursor))
         );
 
         // Transport button hit
@@ -204,7 +217,7 @@ mod tests {
         assert_eq!(uia.role, UiaRole::Window);
         assert_eq!(uia.locale, "ar");
         assert!(uia.rtl);
-        assert_eq!(uia.children.len(), 3);
+        assert_eq!(uia.children.len(), 4);
 
         // IME CJK composition -> commit cycle
         let mut ime = ImeCompositionState::default();
@@ -266,5 +279,64 @@ mod tests {
         assert!(!summary.ltr_hit_test.rtl);
         assert!(summary.rtl_hit_test.rtl);
         assert!(summary.rtl_hit_test.layout_width > 20.0);
+    }
+
+    #[test]
+    fn electron_legacy_editor_units_and_wallpaper_controls_parity() {
+        use crate::ui_model::{BgTabKind, InspectorControlAction};
+        let mut doc = pilot_sample_doc();
+        if let Some(asset) = doc.assets.first_mut() {
+            asset.video = Some(openscreen_core::document::AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 960,
+                height: 540,
+                fps: 60.0,
+            });
+        }
+        doc.legacy_editor = Some(serde_json::json!({
+            "wallpaper": "/wallpapers/wallpaper9.jpg",
+            "frame": "none",
+            "shadowIntensity": 0,
+            "backgroundBlur": 0,
+            "motionBlurAmount": 0,
+            "borderRadius": 0,
+            "padding": 59
+        }));
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        assert_eq!(state.padding_pct, 59.0);
+        assert_eq!(state.roundness_px, 0.0);
+        assert_eq!(state.bg_tab, BgTabKind::Image);
+        assert_eq!(state.auto_dims_label(), "960×602");
+
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(layout.inspector_content_height > layout.inspector_body_rect.height);
+        assert_eq!(layout.inspector_controls.iter().filter(|c| c.id.starts_with("fx.wp.")).count(), 19);
+
+        state.apply_panel_action(InspectorControlAction::SelectWallpaperNum(1));
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper1.jpg");
+        state.apply_panel_action(InspectorControlAction::SelectGradientPreset(1));
+        assert!(state.doc.legacy_editor.as_ref().unwrap().get("wallpaperGradient").is_some());
+
+        // Slice 4B parity checks: audio hint placeholders resolved, 5 TTS providers incl. HeyGen,
+        // Style Presets, and GenerateVoiceover adding a real timeline Lane 5 pill
+        let aud_hint = state.tr_audio_hint();
+        assert!(aud_hint.contains('M') && aud_hint.contains('V'));
+        assert!(!aud_hint.contains("{{"));
+        assert!(crate::ui_model::TTS_PROVIDERS.contains(&"HeyGen"));
+        assert_eq!(crate::ui_model::TTS_PROVIDERS.len(), 5);
+
+        state.apply_panel_action(InspectorControlAction::ApplyStudioPreset(1));
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper1.jpg");
+        assert_eq!(state.padding_pct, 48.0);
+        assert!(!state.presets_menu_open);
+
+        assert_eq!(state.doc.audio_tracks.len(), 0);
+        state.apply_panel_action(InspectorControlAction::GenerateVoiceover);
+        assert_eq!(state.doc.audio_tracks.len(), 1);
+        let lay_after = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_after
+            .pills
+            .iter()
+            .any(|p| p.kind == crate::ui_model::TimelinePillKind::Audio));
     }
 }

@@ -5,19 +5,24 @@ import SwiftUI
 
 public enum TTSProviderKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case system = "Apple AVSpeechSynthesizer"
+    case gemini = "Gemini TTS"
     case openAI = "OpenAI TTS"
     case elevenLabs = "ElevenLabs"
+    case kokoro = "Kokoro (Local ONNX)"
+    case piper = "Piper (Local ONNX)"
     case azure = "Azure Speech"
 
     public var id: String { rawValue }
 }
 
 public struct AudioTTSHeyGenPreferences: Codable, Equatable, Sendable {
-    public var preferredTTSProvider: TTSProviderKind = .openAI
+    public var preferredTTSProvider: TTSProviderKind = .gemini
     public var ttsVoiceId: String = "alloy"
     public var heygenAvatarId: String = ""
     public var heygenVoiceId: String = ""
     public var autoTranscribe: Bool = true
+    public var voiceEnhanceEnabled: Bool = true
+    public var muteRecording: Bool = false
     public var mcpEnabled: Bool = false
     public var mcpPort: UInt16 = 47821
 
@@ -74,11 +79,12 @@ public final class SettingsViewModel: ObservableObject {
     public func saveTTSKey() {
         let account: String
         switch prefs.preferredTTSProvider {
+        case .gemini: account = OpenScreenSecretAccounts.llmProvider("gemini")
         case .openAI: account = OpenScreenSecretAccounts.ttsOpenAI
         case .elevenLabs: account = OpenScreenSecretAccounts.ttsElevenLabs
         case .azure: account = OpenScreenSecretAccounts.ttsAzure
-        case .system:
-            statusBanner = "System AVSpeechSynthesizer does not require an API key."
+        case .system, .kokoro, .piper:
+            statusBanner = "\(prefs.preferredTTSProvider.rawValue) runs locally and does not require an API key."
             return
         }
         do {
@@ -254,6 +260,8 @@ public struct SettingsView: View {
         Form {
             Section("Audio & Whisper STT") {
                 Toggle("Automatically transcribe new media", isOn: $vm.prefs.autoTranscribe)
+                Toggle("Studio AI Voice Enhance (Noise reduction)", isOn: $vm.prefs.voiceEnhanceEnabled)
+                Toggle("Mute original recording audio", isOn: $vm.prefs.muteRecording)
                 if let manifest = vm.sttManifest {
                     Text("Pinned models: \(manifest.models.map(\.file).joined(separator: ", "))")
                         .font(.caption)

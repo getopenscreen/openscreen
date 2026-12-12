@@ -197,7 +197,37 @@ fn flat_cursor_hotspot_px(cb: &LayerCB, render_px: [f32; 2]) -> Option<[f32; 2]>
     ])
 }
 
+fn cursor_pose_bits(cb: &LayerCB) -> [u32; 22] {
+    [
+        cb.color[0].to_bits(),
+        cb.color[1].to_bits(),
+        cb.color[2].to_bits(),
+        cb.fx[0].to_bits(),
+        cb.fx[1].to_bits(),
+        cb.fx[2].to_bits(),
+        cb.fx[3].to_bits(),
+        cb.src[2].to_bits(),
+        cb.src[3].to_bits(),
+        cb.src_prev[3].to_bits(),
+        cb.mb[0].to_bits(),
+        cb.mb[1].to_bits(),
+        cb.mb[2].to_bits(),
+        cb.mb[3].to_bits(),
+        cb.radius_px.to_bits(),
+        cb.trail_a[0].to_bits(),
+        cb.trail_a[1].to_bits(),
+        cb.trail_a[2].to_bits(),
+        cb.trail_a[3].to_bits(),
+        0,
+        0,
+        0,
+    ]
+}
+
 fn cursor_near_plane_edge(cb: &LayerCB, render_px: [f32; 2]) -> bool {
+    // Marge de 4 px pour couvrir le decallage maximal autorise par `match_blit_dst`
+    // et l'ombre qui s'etend dans la BBOX `quad_px` sans déplacer le bord du plan.
+    const EDGE_PAD_PX: f32 = 4.0;
     let bw = cb.quad_px[0];
     let bh = cb.quad_px[1];
     if let Some(hotspot_px) = flat_cursor_hotspot_px(cb, render_px) {
@@ -207,10 +237,13 @@ fn cursor_near_plane_edge(cb: &LayerCB, render_px: [f32; 2]) -> bool {
         let max_x = cb.src_prev[0] + (bw - hx);
         let min_y = cb.src_prev[1] - hy;
         let max_y = cb.src_prev[1] + (bh - hy);
-        min_x <= -cb.mb[0] || max_x >= cb.mb[0] || min_y <= -cb.mb[1] || max_y >= cb.mb[1]
+        min_x - EDGE_PAD_PX <= -cb.mb[0]
+            || max_x + EDGE_PAD_PX >= cb.mb[0]
+            || min_y - EDGE_PAD_PX <= -cb.mb[1]
+            || max_y + EDGE_PAD_PX >= cb.mb[1]
     } else {
-        (cb.src_prev[0].abs() + bw * 0.5) >= cb.mb[0]
-            || (cb.src_prev[1].abs() + bh * 0.5) >= cb.mb[1]
+        (cb.src_prev[0].abs() + bw * 0.5 + EDGE_PAD_PX) >= cb.mb[0]
+            || (cb.src_prev[1].abs() + bh * 0.5 + EDGE_PAD_PX) >= cb.mb[1]
     }
 }
 
@@ -219,7 +252,9 @@ pub fn cursor_model_cache_spec(
     sprite_path: &str,
     render_px: [f32; 2],
 ) -> Option<CursorModelCacheSpec> {
-    if cb.mode <= 14.5 || cb.mode >= 15.5 {
+    // Sous opacité fractionnelle (< 1), le shader combine modèle et ombre avec `(1 - a) * shadow * alpha`,
+    // non linéaire : garder le rendu direct pendant les fondus (autoHide).
+    if cb.mode <= 14.5 || cb.mode >= 15.5 || (cb.color[3] - 1.0).abs() > 1e-3 {
         return None;
     }
     let bw = cb.quad_px[0].round().max(1.0) as u32;
@@ -234,30 +269,7 @@ pub fn cursor_model_cache_spec(
     let near_edge = cursor_near_plane_edge(cb, render_px);
     let pose_key = CursorModelPoseKey {
         sprite_path: sprite_path.to_owned(),
-        bits: [
-            cb.color[0].to_bits(),
-            cb.color[1].to_bits(),
-            cb.color[2].to_bits(),
-            cb.fx[0].to_bits(),
-            cb.fx[1].to_bits(),
-            cb.fx[2].to_bits(),
-            cb.fx[3].to_bits(),
-            cb.src[2].to_bits(),
-            cb.src[3].to_bits(),
-            cb.src_prev[3].to_bits(),
-            cb.mb[0].to_bits(),
-            cb.mb[1].to_bits(),
-            cb.mb[2].to_bits(),
-            cb.mb[3].to_bits(),
-            cb.radius_px.to_bits(),
-            cb.trail_a[0].to_bits(),
-            cb.trail_a[1].to_bits(),
-            cb.trail_a[2].to_bits(),
-            cb.trail_a[3].to_bits(),
-            0,
-            0,
-            0,
-        ],
+        bits: cursor_pose_bits(cb),
     };
     let mut render_cb = *cb;
     render_cb.dst = [0.0, 0.0, 1.0, 1.0];
@@ -319,7 +331,11 @@ impl CursorModelCacheSpec {
     }
 
     pub fn tap_blit_dst(&self, tap_cb: &LayerCB, render_px: [f32; 2]) -> Option<[f32; 4]> {
-        if self.near_edge || cursor_near_plane_edge(tap_cb, render_px) {
+        if (tap_cb.color[3] - 1.0).abs() > 1e-3
+            || cursor_pose_bits(tap_cb) != self.pose_key.bits
+            || self.near_edge
+            || cursor_near_plane_edge(tap_cb, render_px)
+        {
             return None;
         }
         if self.flat && (tap_cb.src_prev[2] - self.tip[2]).abs() < 0.01 {
@@ -334,6 +350,9 @@ impl CursorModelCacheSpec {
             ]);
         }
         if !self.flat
+            && (tap_cb.src_prev[0] - self.tip[0]).abs() <= 4.0
+            && (tap_cb.src_prev[1] - self.tip[1]).abs() <= 4.0
+            && (tap_cb.src_prev[2] - self.tip[2]).abs() < 0.01
             && (tap_cb.quad_px[0] - self.size_px[0]).abs() <= 4.0
             && (tap_cb.quad_px[1] - self.size_px[1]).abs() <= 4.0
         {
@@ -10254,7 +10273,7 @@ mod tests {
                 screen_px: [1720.0, 920.0],
                 render_px: [1920.0, 1080.0],
             };
-            cursor_model_cb(placement, 128.0, pose, shape, 0.8, [0.0, 0.0, 1.0, 1.0]).expect("cb")
+            cursor_model_cb(placement, 128.0, pose, shape, 1.0, [0.0, 0.0, 1.0, 1.0]).expect("cb")
         };
 
         let cb_center = make_cb([0.5, 0.5]);
@@ -10274,6 +10293,23 @@ mod tests {
         let spec_big = cursor_model_cache_spec(&cb_big_jump, "arrow.png", [1920.0, 1080.0]).expect("spec");
         assert!(spec_center.match_blit_dst(&spec_big, [1920.0, 1080.0]).is_none());
         assert!(spec_center.tap_blit_dst(&cb_big_jump, [1920.0, 1080.0]).is_some());
+
+        let mut cb_persp = cb_big_jump;
+        cb_persp.src[2] += 120.0;
+        assert!(spec_center.tap_blit_dst(&cb_persp, [1920.0, 1080.0]).is_none());
+
+        let mut cb_faded = cb_center;
+        cb_faded.color[3] = 0.5;
+        assert!(cursor_model_cache_spec(&cb_faded, "arrow.png", [1920.0, 1080.0]).is_none());
+        assert!(spec_center.tap_blit_dst(&cb_faded, [1920.0, 1080.0]).is_none());
+
+        let mut cb_tilted = cb_center;
+        cb_tilted.fx[0] = 0.25;
+        let spec_tilted = cursor_model_cache_spec(&cb_tilted, "arrow.png", [1920.0, 1080.0]).expect("tilted");
+        assert!(!spec_tilted.flat);
+        let mut cb_tilted_far = cb_tilted;
+        cb_tilted_far.src_prev[0] += 10.0;
+        assert!(spec_tilted.tap_blit_dst(&cb_tilted_far, [1920.0, 1080.0]).is_none());
 
         let cb_edge = make_cb([0.99, 0.99]);
         let spec_edge = cursor_model_cache_spec(&cb_edge, "arrow.png", [1920.0, 1080.0]).expect("spec");

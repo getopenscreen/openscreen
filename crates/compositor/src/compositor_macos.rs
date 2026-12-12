@@ -1424,6 +1424,7 @@ impl Compositor {
         cmd_buf: &metal::CommandBufferRef,
         slot: &RefCell<Option<DeviceModelCache>>,
         cb: &LayerCB,
+        dirty: &mut bool,
     ) -> Result<Option<metal::Texture>> {
         let Some((key, render_cb, bw, bh)) = crate::frame_geometry::device_model_cache_spec(cb)
         else {
@@ -1460,6 +1461,7 @@ impl Compositor {
         enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
         enc.end_encoding();
         *slot.borrow_mut() = Some(DeviceModelCache { key, tex: tex.clone(), w: bw, h: bh });
+        *dirty = true;
         Ok(Some(tex))
     }
 
@@ -1472,6 +1474,7 @@ impl Compositor {
         sprite_tex: &metal::Texture,
         sdf_tex: &metal::Texture,
         render_px: [f32; 2],
+        dirty: &mut bool,
     ) -> Result<Option<(metal::Texture, [f32; 4], crate::frame_geometry::CursorModelCacheSpec)>>
     {
         let Some(spec) =
@@ -1514,6 +1517,7 @@ impl Compositor {
         enc.end_encoding();
         *self.cursor_model_cache.borrow_mut() =
             Some(CursorModelCache { spec: spec.clone(), tex: tex.clone() });
+        *dirty = true;
         Ok(Some((tex, cb.dst, spec)))
     }
 
@@ -1529,6 +1533,7 @@ impl Compositor {
         clip: [f32; 4],
         model: Option<crate::frame_geometry::CursorPose>,
         render_px: [f32; 2],
+        dirty: &mut bool,
     ) -> Option<(
         metal::Texture,
         [f32; 4],
@@ -1545,7 +1550,15 @@ impl Compositor {
         let shape = crate::frame_geometry::model_shape(sprite, shape);
         let cb = crate::frame_geometry::cursor_model_cb(placement, size_px, pose, shape, a, clip)?;
         let (cache_tex, blit_dst, cached_spec) = self
-            .ensure_cursor_model_cache(cmd_buf, &cb, sprite.path.as_str(), &tex, &sdf, render_px)
+            .ensure_cursor_model_cache(
+                cmd_buf,
+                &cb,
+                sprite.path.as_str(),
+                &tex,
+                &sdf,
+                render_px,
+                dirty,
+            )
             .ok()??;
         Some((cache_tex, blit_dst, cached_spec, pose, shape, tex, sdf))
     }
@@ -2819,6 +2832,11 @@ impl Compositor {
     fn sync(&self) {
         if let Some(cmd) = self.last_cmd.borrow().as_ref() {
             cmd.wait_until_completed();
+            if cmd.status() == metal::MTLCommandBufferStatus::Error {
+                *self.device_shadow_cache.borrow_mut() = None;
+                *self.device_frame_cache.borrow_mut() = None;
+                *self.cursor_model_cache.borrow_mut() = None;
+            }
         }
     }
 
@@ -3024,6 +3042,35 @@ impl Compositor {
         self.footage.set(Some(g.footage_quad([rw, rh])));
 
         let cmd_buf = self.gpu.context.new_command_buffer();
+        struct PendingCacheGuard<'a> {
+            comp: &'a Compositor,
+            clear_dev_shadow: bool,
+            clear_dev_frame: bool,
+            clear_cursor: bool,
+            committed: bool,
+        }
+        impl Drop for PendingCacheGuard<'_> {
+            fn drop(&mut self) {
+                if !self.committed {
+                    if self.clear_dev_shadow {
+                        *self.comp.device_shadow_cache.borrow_mut() = None;
+                    }
+                    if self.clear_dev_frame {
+                        *self.comp.device_frame_cache.borrow_mut() = None;
+                    }
+                    if self.clear_cursor {
+                        *self.comp.cursor_model_cache.borrow_mut() = None;
+                    }
+                }
+            }
+        }
+        let mut cache_guard = PendingCacheGuard {
+            comp: self,
+            clear_dev_shadow: false,
+            clear_dev_frame: false,
+            clear_cursor: false,
+            committed: false,
+        };
         // Profondeur de champ : pyramide remplie seulement sur une frame inclinée qui la lit,
         // dans ses propres passes, avant celles de la composition.
         let dof_pyramid = if g.depth_of_field_on(self.gpu.backend == crate::d3d::Backend::Cpu) {
@@ -3160,12 +3207,28 @@ impl Compositor {
                 })
                 .flatten();
             let dev_shadow_tex = match dev_shadow_cb.as_ref() {
-                Some(cb) => self.ensure_device_model_cache(cmd_buf, &self.device_shadow_cache, cb)?,
+                Some(cb) => self
+                    .ensure_device_model_cache(
+                        cmd_buf,
+                        &self.device_shadow_cache,
+                        cb,
+                        &mut cache_guard.clear_dev_shadow,
+                    )
+                    .ok()
+                    .flatten(),
                 None => None,
             };
             let dev_frame_cb = g.device_frame_cb([rw, rh]);
             let dev_frame_tex = match dev_frame_cb.as_ref() {
-                Some(cb) => self.ensure_device_model_cache(cmd_buf, &self.device_frame_cache, cb)?,
+                Some(cb) => self
+                    .ensure_device_model_cache(
+                        cmd_buf,
+                        &self.device_frame_cache,
+                        cb,
+                        &mut cache_guard.clear_dev_frame,
+                    )
+                    .ok()
+                    .flatten(),
                 None => None,
             };
             let mut enc = if trail {
@@ -3343,6 +3406,7 @@ impl Compositor {
                         plan.clip,
                         plan.model,
                         [rw, rh],
+                        &mut cache_guard.clear_cursor,
                     )
                 } else {
                     None
@@ -3651,6 +3715,7 @@ impl Compositor {
             self.apply_shader_effect(cmd_buf, e, &self.rt, &fx_context(e), footage.as_ref())?;
         }
 
+        cache_guard.committed = true;
         // Ni miroir RGBA ni attente ici : le miroir ne sert qu'à `readback_direct` (la
         // preview), et l'export ne lit jamais le RGBA — le blit pleine résolution était payé
         // à chaque frame pour rien.

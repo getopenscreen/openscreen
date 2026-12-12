@@ -25,6 +25,7 @@ public final class AppDocumentController: ObservableObject {
     @Published public var dirty: Bool = false
     @Published public var latestAudioPlan: AudioMixerPlanDTO?
     @Published public var lastError: String?
+    @Published public var cursorSamples: [RecordedCursorSample] = []
 
     private var undoStack: [AxcutDocumentModel] = []
     private var redoStack: [AxcutDocumentModel] = []
@@ -546,6 +547,160 @@ public final class AppDocumentController: ObservableObject {
                     )
                 )
             }
+        }
+    }
+
+    /// Creates & persists a real `.openscreen` project from a finished `CapturedSessionResult`.
+    public func loadCapturedSession(_ session: CapturedSessionResult) {
+        let title = "\(session.sourceTitle) \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
+        createProject(title: title)
+        self.cursorSamples = session.cursorSamples
+
+        let assetId = "rec_\(UUID().uuidString.prefix(6))"
+        let clipId = "clip_\(UUID().uuidString.prefix(6))"
+        mutate { doc in
+            doc.project.primaryAssetId = assetId
+            doc.assets.append(
+                AxcutAssetModel(
+                    id: assetId,
+                    kind: .video,
+                    label: session.sourceTitle,
+                    originalPath: session.videoURL.path,
+                    proxyPath: nil,
+                    waveformPath: nil,
+                    durationSec: session.durationSec,
+                    sizeBytes: nil,
+                    video: AxcutAssetVideoModel(codec: "h264", width: session.width, height: session.height, fps: 60),
+                    audio: AxcutAssetAudioModel(codec: "aac", sampleRate: 48_000, channels: 2),
+                    cameraTrack: session.webcamURL.map {
+                        AxcutCameraTrackModel(sourcePath: $0.path, startMs: 0, offsetMs: 0, visible: true, width: 1280, height: 720)
+                    }
+                )
+            )
+            doc.timeline.clips.append(
+                AxcutClipModel(
+                    id: clipId,
+                    assetId: assetId,
+                    sourceStartSec: 0,
+                    sourceEndSec: session.durationSec,
+                    timelineStartSec: 0,
+                    timelineEndSec: session.durationSec,
+                    wordRefs: [],
+                    origin: .system,
+                    reason: session.sourceTitle,
+                    cropRegion: nil,
+                    rotation: nil
+                )
+            )
+        }
+        saveProject()
+        mode = .edit
+        seek(to: 0)
+    }
+
+    public func cursorSample(at timelineSec: Double) -> (x: Double, y: Double, clickPulse: Float) {
+        guard !cursorSamples.isEmpty else {
+            // Gentle deterministic preview path when no recorded cursor track exists
+            let t = timelineSec * 0.4
+            let x = 0.5 + 0.16 * cos(t)
+            let y = 0.5 + 0.10 * sin(t * 1.3)
+            return (x, y, 0.0)
+        }
+        let nearest = cursorSamples.min(by: { abs($0.timeSec - timelineSec) < abs($1.timeSec - timelineSec) })
+        let recentClick = cursorSamples.contains { $0.clicked && abs($0.timeSec - timelineSec) <= 0.25 }
+        return (nearest?.nx ?? 0.5, nearest?.ny ?? 0.5, recentClick ? 1.0 : 0.0)
+    }
+
+    /// Splits the clip at `timelineSec` into two contiguous timeline clips.
+    public func splitClip(atTimelineSec splitSec: Double? = nil) {
+        let t = splitSec ?? timelineSec
+        guard let idx = document.timeline.clips.firstIndex(where: {
+            t > $0.timelineStartSec + 0.15 && t < $0.timelineEndSec - 0.15
+        }) else { return }
+
+        let clip = document.timeline.clips[idx]
+        let delta = t - clip.timelineStartSec
+        let splitSource = clip.sourceStartSec + delta
+        let leftClip = AxcutClipModel(
+            id: clip.id,
+            assetId: clip.assetId,
+            sourceStartSec: clip.sourceStartSec,
+            sourceEndSec: splitSource,
+            timelineStartSec: clip.timelineStartSec,
+            timelineEndSec: t,
+            wordRefs: clip.wordRefs,
+            origin: clip.origin,
+            reason: clip.reason,
+            cropRegion: clip.cropRegion,
+            rotation: clip.rotation
+        )
+        let rightClip = AxcutClipModel(
+            id: "clip_\(UUID().uuidString.prefix(6))",
+            assetId: clip.assetId,
+            sourceStartSec: splitSource,
+            sourceEndSec: clip.sourceEndSec,
+            timelineStartSec: t,
+            timelineEndSec: clip.timelineEndSec,
+            wordRefs: [],
+            origin: .user,
+            reason: "\(clip.reason) (2)",
+            cropRegion: clip.cropRegion,
+            rotation: clip.rotation
+        )
+        mutate { doc in
+            doc.timeline.clips.replaceSubrange(idx...idx, with: [leftClip, rightClip])
+        }
+        selection = .clip(id: rightClip.id)
+    }
+
+    public func addTrimRange(startSec: Double, endSec: Double, reason: String = "Trim") {
+        let s = max(0, min(startSec, endSec))
+        let e = max(s + 0.1, endSec)
+        guard let clip = document.timeline.clips.first else { return }
+        let trimId = "trim_\(UUID().uuidString.prefix(6))"
+        mutate { doc in
+            doc.timeline.trimRanges.append(
+                AxcutTrimRangeModel(
+                    id: trimId,
+                    assetId: clip.assetId,
+                    clipId: clip.id,
+                    startSec: s,
+                    endSec: e,
+                    reason: reason,
+                    origin: .user
+                )
+            )
+        }
+        selection = .trim(id: trimId)
+    }
+
+    public func moveZoomRegion(id: String, newStartMs: Double) {
+        guard let idx = document.zoomRanges.firstIndex(where: { $0.id == id }) else { return }
+        let dur = max(250.0, document.zoomRanges[idx].endMs - document.zoomRanges[idx].startMs)
+        let clampedStart = max(0, newStartMs)
+        mutate { doc in
+            doc.zoomRanges[idx].startMs = clampedStart
+            doc.zoomRanges[idx].endMs = clampedStart + dur
+        }
+    }
+
+    public func moveAnnotationRegion(id: String, newStartMs: Double) {
+        guard let idx = document.annotations.firstIndex(where: { $0.id == id }) else { return }
+        let dur = max(250.0, document.annotations[idx].endMs - document.annotations[idx].startMs)
+        let clampedStart = max(0, newStartMs)
+        mutate { doc in
+            doc.annotations[idx].startMs = clampedStart
+            doc.annotations[idx].endMs = clampedStart + dur
+        }
+    }
+
+    public func resizeTrimRange(id: String, newStartSec: Double, newEndSec: Double) {
+        guard let idx = document.timeline.trimRanges.firstIndex(where: { $0.id == id }) else { return }
+        let s = max(0, newStartSec)
+        let e = max(s + 0.1, newEndSec)
+        mutate { doc in
+            doc.timeline.trimRanges[idx].startSec = s
+            doc.timeline.trimRanges[idx].endSec = e
         }
     }
 

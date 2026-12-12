@@ -24,10 +24,10 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
                 .compactMap { $0 }
         }
 
-        capture.onRecordingFinished = { url in
+        capture.onSessionCompleted = { session in
             Task { @MainActor in
                 MenuBarStatusController.shared.updateState(isRecording: false, sourceTitle: nil)
-                editor.controller.importVideoAsset(url: url)
+                editor.controller.loadCapturedSession(session)
                 editor.show()
             }
         }

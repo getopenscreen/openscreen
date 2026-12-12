@@ -22,9 +22,9 @@ public struct AgentExecutionStep: Identifiable, Equatable, Sendable {
 public struct ChatMessageModel: Identifiable, Equatable, Sendable {
     public let id: String
     public let role: ChatRole
-    public let content: String
+    public var content: String
     public let createdAt: Date
-    public let steps: [AgentExecutionStep]
+    public var steps: [AgentExecutionStep]
 
     public init(
         id: String = UUID().uuidString,
@@ -38,6 +38,262 @@ public struct ChatMessageModel: Identifiable, Equatable, Sendable {
         self.content = content
         self.createdAt = createdAt
         self.steps = steps
+    }
+}
+
+public struct ParsedToolCall: Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let argumentsJSON: String
+}
+
+public enum SSEStreamEvent: Equatable, Sendable {
+    case textDelta(String)
+    case toolCallReady(ParsedToolCall)
+    case done
+}
+
+/// Pure incremental SSE parser supporting both OpenAI (`data: {choices:[delta]}`) and
+/// Anthropic (`content_block_delta` / `content_block_start`) wire protocols.
+public final class SSEStreamParser {
+    public let protocolKind: WireProtocolDTO
+    private var openAIToolAccumulators: [Int: (id: String, name: String, args: String)] = [:]
+    private var anthropicToolBlock: (id: String, name: String, args: String)?
+
+    public init(protocolKind: WireProtocolDTO) {
+        self.protocolKind = protocolKind
+    }
+
+    public func feedLine(_ rawLine: String) -> [SSEStreamEvent] {
+        let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix("data:") else { return [] }
+        let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+        if payload == "[DONE]" {
+            return flushOpenAITools() + [.done]
+        }
+        guard let data = payload.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+
+        switch protocolKind {
+        case .openAi:
+            return parseOpenAIJSON(json)
+        case .anthropic:
+            return parseAnthropicJSON(json)
+        }
+    }
+
+    private func parseOpenAIJSON(_ json: [String: Any]) -> [SSEStreamEvent] {
+        var events: [SSEStreamEvent] = []
+        guard let choices = json["choices"] as? [[String: Any]], let first = choices.first else {
+            return []
+        }
+        if let delta = first["delta"] as? [String: Any] {
+            if let text = delta["content"] as? String, !text.isEmpty {
+                events.append(.textDelta(text))
+            }
+            if let tcs = delta["tool_calls"] as? [[String: Any]] {
+                for tc in tcs {
+                    let idx = tc["index"] as? Int ?? 0
+                    var acc = openAIToolAccumulators[idx] ?? (id: "tc_\(idx)", name: "", args: "")
+                    if let id = tc["id"] as? String, !id.isEmpty { acc.id = id }
+                    if let fn = tc["function"] as? [String: Any] {
+                        if let name = fn["name"] as? String, !name.isEmpty { acc.name = name }
+                        if let args = fn["arguments"] as? String { acc.args += args }
+                    }
+                    openAIToolAccumulators[idx] = acc
+                }
+            }
+        }
+        if let finish = first["finish_reason"] as? String, finish == "tool_calls" || finish == "stop" {
+            events.append(contentsOf: flushOpenAITools())
+        }
+        return events
+    }
+
+    private func flushOpenAITools() -> [SSEStreamEvent] {
+        let sortedKeys = openAIToolAccumulators.keys.sorted()
+        var out: [SSEStreamEvent] = []
+        for k in sortedKeys {
+            if let acc = openAIToolAccumulators[k], !acc.name.isEmpty {
+                out.append(.toolCallReady(ParsedToolCall(id: acc.id, name: acc.name, argumentsJSON: acc.args)))
+            }
+        }
+        openAIToolAccumulators.removeAll()
+        return out
+    }
+
+    private func parseAnthropicJSON(_ json: [String: Any]) -> [SSEStreamEvent] {
+        let type = json["type"] as? String ?? ""
+        switch type {
+        case "content_block_start":
+            if let block = json["content_block"] as? [String: Any],
+               (block["type"] as? String) == "tool_use" {
+                anthropicToolBlock = (
+                    id: block["id"] as? String ?? "tool_\(UUID().uuidString.prefix(6))",
+                    name: block["name"] as? String ?? "",
+                    args: ""
+                )
+            }
+            return []
+        case "content_block_delta":
+            if let delta = json["delta"] as? [String: Any] {
+                if (delta["type"] as? String) == "text_delta", let text = delta["text"] as? String {
+                    return [.textDelta(text)]
+                }
+                if (delta["type"] as? String) == "input_json_delta", let partial = delta["partial_json"] as? String {
+                    anthropicToolBlock?.args += partial
+                }
+            }
+            return []
+        case "content_block_stop":
+            if let blk = anthropicToolBlock, !blk.name.isEmpty {
+                anthropicToolBlock = nil
+                return [.toolCallReady(ParsedToolCall(id: blk.id, name: blk.name, argumentsJSON: blk.args))]
+            }
+            return []
+        case "message_stop":
+            return [.done]
+        default:
+            return []
+        }
+    }
+}
+
+/// Executes `openscreen-core` compatible agent tool calls directly on `AppDocumentController`.
+@MainActor
+public enum AgentToolExecutor {
+    public static func toolSchemasOpenAI() -> [[String: Any]] {
+        [
+            [
+                "type": "function",
+                "function": [
+                    "name": "getCurrentDocument",
+                    "description": "Inspect the current project, clips, trims, zoomRanges, and annotations.",
+                    "parameters": ["type": "object", "properties": [:]],
+                ],
+            ],
+            [
+                "type": "function",
+                "function": [
+                    "name": "getTranscript",
+                    "description": "Return transcript segments and word timecodes.",
+                    "parameters": ["type": "object", "properties": [:]],
+                ],
+            ],
+            [
+                "type": "function",
+                "function": [
+                    "name": "addZoom",
+                    "description": "Add a zoom region [startSec, endSec].",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "startSec": ["type": "number"],
+                            "endSec": ["type": "number"],
+                            "depth": ["type": "integer"],
+                            "cx": ["type": "number"],
+                            "cy": ["type": "number"],
+                        ],
+                        "required": ["startSec", "endSec"],
+                    ],
+                ],
+            ],
+            [
+                "type": "function",
+                "function": [
+                    "name": "addTrim",
+                    "description": "Cut/trim a virtual timeline span [startSec, endSec].",
+                    "parameters": [
+                        "type": "object",
+                        "properties": [
+                            "startSec": ["type": "number"],
+                            "endSec": ["type": "number"],
+                            "reason": ["type": "string"],
+                        ],
+                        "required": ["startSec", "endSec"],
+                    ],
+                ],
+            ],
+            [
+                "type": "function",
+                "function": [
+                    "name": "removeModifier",
+                    "description": "Remove a zoom, trim, or annotation by id.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": ["id": ["type": "string"]],
+                        "required": ["id"],
+                    ],
+                ],
+            ],
+            [
+                "type": "function",
+                "function": [
+                    "name": "setProjectInfo",
+                    "description": "Update project title.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": ["title": ["type": "string"]],
+                    ],
+                ],
+            ],
+        ]
+    }
+
+    @discardableResult
+    public static func execute(_ call: ParsedToolCall, on controller: AppDocumentController) -> String {
+        let argsData = call.argumentsJSON.data(using: .utf8) ?? Data()
+        let args = (try? JSONSerialization.jsonObject(with: argsData) as? [String: Any]) ?? [:]
+
+        switch call.name {
+        case "getCurrentDocument":
+            return "Project '\(controller.document.project.title)' · \(controller.document.timeline.clips.count) clips · \(controller.document.zoomRanges.count) zooms · \(controller.document.timeline.trimRanges.count) trims"
+
+        case "getTranscript":
+            let count = controller.document.transcript?.words.count ?? 0
+            return "Transcript contains \(count) words."
+
+        case "addZoom":
+            let start = args["startSec"] as? Double ?? controller.timelineSec
+            let end = args["endSec"] as? Double ?? (start + 3.0)
+            let depth = UInt8(min(6, max(1, args["depth"] as? Int ?? 2)))
+            controller.addZoomRegion(at: start, durationSec: max(0.5, end - start), depth: depth)
+            if let cx = args["cx"] as? Double, let cy = args["cy"] as? Double,
+               let lastIdx = controller.document.zoomRanges.indices.last {
+                controller.mutate { $0.zoomRanges[lastIdx].focus = ZoomFocusModel(cx: cx, cy: cy) }
+            }
+            return "Added zoom \(depth)x at \(start)s–\(end)s"
+
+        case "addTrim":
+            let start = args["startSec"] as? Double ?? controller.timelineSec
+            let end = args["endSec"] as? Double ?? (start + 1.0)
+            let reason = args["reason"] as? String ?? "AI Trim"
+            controller.addTrimRange(startSec: start, endSec: end, reason: reason)
+            return "Added trim at \(start)s–\(end)s"
+
+        case "removeModifier":
+            if let id = args["id"] as? String {
+                controller.mutate { doc in
+                    doc.zoomRanges.removeAll { $0.id == id }
+                    doc.timeline.trimRanges.removeAll { $0.id == id }
+                    doc.annotations.removeAll { $0.id == id }
+                }
+                return "Removed modifier \(id)"
+            }
+            return "Missing modifier id"
+
+        case "setProjectInfo":
+            if let title = args["title"] as? String, !title.isEmpty {
+                controller.mutate { $0.project.title = title }
+                return "Renamed project to '\(title)'"
+            }
+            return "No changes"
+
+        default:
+            return "Unknown tool '\(call.name)'"
+        }
     }
 }
 
@@ -92,20 +348,29 @@ public final class ChatAgentViewModel: ObservableObject {
         isThinking = true
         defer { isThinking = false }
 
-        // Local deterministic editing intent dispatch + remote API check
+        if hasConfiguredCredential,
+           let provider = providers.first(where: { $0.id == selectedProviderId }) {
+            await streamProviderResponse(provider: provider, prompt: trimmed, controller: controller)
+            return
+        }
+
+        // Local deterministic tool dispatch when offline without API key
         let lower = trimmed.lowercased()
         var steps: [AgentExecutionStep] = []
 
         if lower.contains("zoom") {
-            controller.addZoomRegion(at: controller.timelineSec, durationSec: 3.0, depth: 2)
-            steps.append(AgentExecutionStep(id: UUID().uuidString, title: "add_zoom_region", status: .succeeded))
+            let call = ParsedToolCall(id: "local_zoom", name: "addZoom", argumentsJSON: "{\"startSec\":\(controller.timelineSec),\"endSec\":\(controller.timelineSec + 3.0),\"depth\":2}")
+            _ = AgentToolExecutor.execute(call, on: controller)
+            steps.append(AgentExecutionStep(id: UUID().uuidString, title: "addZoom", status: .succeeded))
         }
         if lower.contains("caption") || lower.contains("callout") || lower.contains("text") {
             controller.addAnnotation(type: .text, at: controller.timelineSec, durationSec: 4.0)
-            steps.append(AgentExecutionStep(id: UUID().uuidString, title: "add_text_annotation", status: .succeeded))
+            steps.append(AgentExecutionStep(id: UUID().uuidString, title: "addTextAnnotation", status: .succeeded))
         }
-        if lower.contains("silence") || lower.contains("trim") {
-            steps.append(AgentExecutionStep(id: UUID().uuidString, title: "inspect_transcript_silences", status: .succeeded))
+        if lower.contains("trim") || lower.contains("cut") {
+            let call = ParsedToolCall(id: "local_trim", name: "addTrim", argumentsJSON: "{\"startSec\":\(controller.timelineSec),\"endSec\":\(controller.timelineSec + 1.0)}")
+            _ = AgentToolExecutor.execute(call, on: controller)
+            steps.append(AgentExecutionStep(id: UUID().uuidString, title: "addTrim", status: .succeeded))
         }
 
         if !steps.isEmpty {
@@ -116,13 +381,6 @@ public final class ChatAgentViewModel: ObservableObject {
                     steps: steps
                 )
             )
-            return
-        }
-
-        if hasConfiguredCredential,
-           let provider = providers.first(where: { $0.id == selectedProviderId }) {
-            let reply = await queryProviderSummary(provider: provider, prompt: trimmed, docTitle: controller.document.project.title)
-            messages.append(ChatMessageModel(role: .assistant, content: reply))
         } else {
             messages.append(
                 ChatMessageModel(
@@ -138,36 +396,41 @@ public final class ChatAgentViewModel: ObservableObject {
         messages = Array(messages.prefix(idx + 1))
     }
 
-    private func queryProviderSummary(provider: AIProviderDefinitionDTO, prompt: String, docTitle: String) async -> String {
+    private func streamProviderResponse(
+        provider: AIProviderDefinitionDTO,
+        prompt: String,
+        controller: AppDocumentController
+    ) async {
         let key = (try? secretStore.getSecret(account: OpenScreenSecretAccounts.llmProvider(provider.id)))
             ?? provider.envKeys.compactMap { ProcessInfo.processInfo.environment[$0] }.first
             ?? ""
         guard !key.isEmpty, let base = provider.baseUrl, let baseURL = URL(string: base) else {
-            return "Provider \(provider.label) is missing an endpoint or API key."
+            messages.append(ChatMessageModel(role: .assistant, content: "Provider \(provider.label) is missing an endpoint or API key."))
+            return
         }
 
-        let endpoint: URL
         var request: URLRequest
         if provider.wireProtocol == .anthropic {
-            endpoint = baseURL.appendingPathComponent("v1/messages")
-            request = URLRequest(url: endpoint)
+            request = URLRequest(url: baseURL.appendingPathComponent("v1/messages"))
             request.setValue(key, forHTTPHeaderField: "x-api-key")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             let body: [String: Any] = [
                 "model": selectedModel,
-                "max_tokens": 512,
-                "system": "You are OpenScreen's native macOS editing assistant for project '\(docTitle)'. Reply concisely in Markdown.",
+                "max_tokens": 1024,
+                "stream": true,
+                "system": "You are OpenScreen's native macOS editing assistant for project '\(controller.document.project.title)'.",
                 "messages": [["role": "user", "content": prompt]],
             ]
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         } else {
-            endpoint = baseURL.appendingPathComponent("chat/completions")
-            request = URLRequest(url: endpoint)
+            request = URLRequest(url: baseURL.appendingPathComponent("chat/completions"))
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             let body: [String: Any] = [
                 "model": selectedModel,
+                "stream": true,
+                "tools": AgentToolExecutor.toolSchemasOpenAI(),
                 "messages": [
-                    ["role": "system", "content": "You are OpenScreen's native macOS editing assistant for project '\(docTitle)'. Reply concisely in Markdown."],
+                    ["role": "system", "content": "You are OpenScreen's native macOS editing assistant for project '\(controller.document.project.title)'."],
                     ["role": "user", "content": prompt],
                 ],
             ]
@@ -175,26 +438,39 @@ public final class ChatAgentViewModel: ObservableObject {
         }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+
+        let assistantMsg = ChatMessageModel(role: .assistant, content: "")
+        messages.append(assistantMsg)
+        let msgIndex = messages.count - 1
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                return "Provider returned HTTP \(http.statusCode)."
+                messages[msgIndex].content = "Provider returned HTTP \(http.statusCode)."
+                return
             }
-            if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let content = json["content"] as? [[String: Any]],
-                   let text = content.first?["text"] as? String {
-                    return text
-                }
-                if let choices = json["choices"] as? [[String: Any]],
-                   let msg = choices.first?["message"] as? [String: Any],
-                   let text = msg["content"] as? String {
-                    return text
+            let parser = SSEStreamParser(protocolKind: provider.wireProtocol)
+            for try await line in bytes.lines {
+                for event in parser.feedLine(line) {
+                    switch event {
+                    case let .textDelta(delta):
+                        messages[msgIndex].content += delta
+                    case let .toolCallReady(call):
+                        _ = AgentToolExecutor.execute(call, on: controller)
+                        messages[msgIndex].steps.append(
+                            AgentExecutionStep(id: call.id, title: call.name, status: .succeeded)
+                        )
+                    case .done:
+                        break
+                    }
                 }
             }
-            return "Received empty response from \(provider.label)."
+            if messages[msgIndex].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !messages[msgIndex].steps.isEmpty {
+                messages[msgIndex].content = "Executed \(messages[msgIndex].steps.count) timeline tool call(s)."
+            }
         } catch {
-            return "Network error contacting \(provider.label): \(error.localizedDescription)"
+            messages[msgIndex].content = "SSE network error contacting \(provider.label): \(error.localizedDescription)"
         }
     }
 }

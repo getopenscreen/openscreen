@@ -118,6 +118,22 @@ final class BridgeContractTests: XCTestCase {
         let desc = view.syncDrawableSize()
         XCTAssertNotNil(desc)
         XCTAssertNotNil(view.lastViewportRect)
+
+        var params = MetalSceneRenderParams()
+        params.zoomScale = 1.5
+        params.cornerRadiusPx = 16
+        params.annotations = [MetalAnnotationVector(xNorm: 0.1, yNorm: 0.1, wNorm: 0.2, hNorm: 0.1, kind: 0)]
+        view.submitZeroCopyScene(screenBuffer: nil, webcamBuffer: nil, params: params)
+
+        if let device = view.device {
+            XCTAssertNotNil(MetalZeroCopyPipelines(device: device))
+            var pb: CVPixelBuffer?
+            let attrs = [kCVPixelBufferMetalCompatibilityKey as String: true] as CFDictionary
+            CVPixelBufferCreate(kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, attrs, &pb)
+            if let pb {
+                XCTAssertNotNil(view.sharedContext.makeZeroCopyTexture(from: pb))
+            }
+        }
     }
     #endif
 }

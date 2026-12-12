@@ -151,7 +151,7 @@ public final class AppDocumentController: ObservableObject {
                         origin: .system,
                         reason: "Screen Recording",
                         cropRegion: nil,
-                        rotation: 0
+                        rotation: nil
                     ),
                 ],
                 gaps: [],
@@ -502,7 +502,7 @@ public final class AppDocumentController: ObservableObject {
                     origin: .user,
                     reason: url.deletingPathExtension().lastPathComponent,
                     cropRegion: nil,
-                    rotation: 0
+                    rotation: nil
                 )
             )
         }

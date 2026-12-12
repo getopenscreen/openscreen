@@ -4,7 +4,10 @@
 //! Compiles on all platforms (cross-platform UI model, tokens `v4.css`, UIA tree,
 //! IME state, hit-testing) and enables the real GPU/Win32 backend under `#[cfg(windows)]`.
 
+pub mod audio_wasapi;
+pub mod capture;
 pub mod theme;
+pub mod uia;
 pub mod ui_model;
 
 #[cfg(windows)]
@@ -19,10 +22,11 @@ mod tests {
         AxcutAsset, AxcutClip, AxcutZoomRegion, Point2D, RegionOrigin, Size2D, ZoomFocus,
     };
 
-    use crate::theme::{is_rtl_locale, ThemeMode, ThemeTokens, SUPPORTED_LOCALES};
+    use crate::theme::{is_rtl_locale, LocaleBundle, ThemeMode, ThemeTokens, SUPPORTED_LOCALES};
     use crate::ui_model::{
-        build_uia_tree, compute_editor_layout, hit_test_editor_ui, EditorPilotState,
-        HudPilotState, ImeCompositionState, UiControlHit, UiaRole,
+        build_uia_tree, compute_editor_layout, hit_test_editor_ui, ActiveDialog, EditorPilotState,
+        EditorWorkspaceMode, HudPilotState, ImeCompositionState, InspectorFacet, UiControlHit,
+        UiaRole,
     };
 
     fn pilot_sample_doc() -> openscreen_core::document::AxcutDocument {
@@ -111,7 +115,17 @@ mod tests {
         assert_eq!(SUPPORTED_LOCALES.len(), 18);
         assert!(is_rtl_locale("ar"));
         assert!(is_rtl_locale("fa"));
-        assert!(!is_rtl_locale("ja"));
+        assert!(!is_rtl_locale("ja-JP"));
+
+        let locales_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../src/i18n/locales");
+        if locales_dir.is_dir() {
+            let fr_bundle = LocaleBundle::load_from_dir(&locales_dir, "fr");
+            assert!(!fr_bundle.strings.is_empty());
+            assert!(!fr_bundle.rtl);
+            let ar_bundle = LocaleBundle::load_from_dir(&locales_dir, "ar");
+            assert!(ar_bundle.rtl);
+        }
 
         let dark = ThemeTokens::dark();
         let light = ThemeTokens::light();
@@ -130,6 +144,36 @@ mod tests {
         let layout = compute_editor_layout(&state, 1280.0, 720.0);
         assert!(layout.rtl);
         assert!(layout.inspector.x < layout.stage.x);
+
+        // TopBar mode, theme, dialog & 6-facet inspector hits
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                layout.mode_rec_btn.x + 10.0,
+                layout.mode_rec_btn.y + 8.0,
+            ),
+            Some(UiControlHit::SetMode(EditorWorkspaceMode::Rec))
+        );
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                layout.export_btn.x + 10.0,
+                layout.export_btn.y + 8.0,
+            ),
+            Some(UiControlHit::OpenDialog(ActiveDialog::Export))
+        );
+        assert_eq!(layout.inspector_facet_btns.len(), 6);
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &layout,
+                layout.inspector_facet_btns[3].1.x + 6.0,
+                layout.inspector_facet_btns[3].1.y + 6.0,
+            ),
+            Some(UiControlHit::SelectFacet(InspectorFacet::Annotation))
+        );
 
         // Transport button hit
         let play_hit = hit_test_editor_ui(

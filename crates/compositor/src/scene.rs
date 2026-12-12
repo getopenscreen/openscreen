@@ -617,6 +617,14 @@ pub struct SceneSpeedRegion {
     pub speed: f64,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneFreezeFrame {
+    pub clip_index: usize,
+    pub source_sec: f64,
+    pub duration_sec: f64,
+}
+
 /// Une zone "Full Camera" de la timeline (temps en secondes) : la caméra PREND tout le cadre
 /// pendant cette fenêtre (plein écran net — ni marge, ni arrondi, ni masque, ni fond derrière).
 /// Pas de champs au-delà des bornes temporelles (miroir de `CameraFullscreenRegion`, TS).
@@ -963,6 +971,8 @@ pub struct Scene {
     /// `#[serde(default)]` : champ ajouté après coup, absent des JSON de test existants.
     #[serde(default)]
     pub speed_regions: Vec<SceneSpeedRegion>,
+    #[serde(default)]
+    pub freeze_frames: Vec<SceneFreezeFrame>,
     /// `#[serde(default)]` : champ ajouté après coup, absent des JSON de test existants.
     #[serde(default)]
     pub camera_fullscreen_regions: Vec<SceneCameraFullscreenRegion>,
@@ -1164,6 +1174,7 @@ impl Scene {
         scene.speed_regions.retain(|region| {
             belongs(region.clip_index, region.start_sec, region.end_sec)
         });
+        scene.freeze_frames.retain(|hold| hold.clip_index == clip_index);
         scene.camera_fullscreen_regions.retain(|region| {
             belongs(region.clip_index, region.start_sec, region.end_sec)
         });

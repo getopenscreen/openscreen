@@ -7,6 +7,7 @@ public struct SourceSelectorView: View {
     @State private var activeTab: CaptureSourceDescriptor.Kind = .display
     public var onSelectAndClose: (CaptureSourceDescriptor?) -> Void
 
+    @MainActor
     public init(
         capture: NativeScreenCaptureManager = .shared,
         onSelectAndClose: @escaping (CaptureSourceDescriptor?) -> Void

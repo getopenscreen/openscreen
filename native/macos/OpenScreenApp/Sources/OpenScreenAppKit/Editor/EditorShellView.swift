@@ -15,6 +15,7 @@ public struct EditorShellView: View {
     @State private var showSettingsSheet: Bool = false
     @Environment(\.colorScheme) private var systemScheme
 
+    @MainActor
     public init(
         controller: AppDocumentController,
         i18n: LocalizationManager = .shared,

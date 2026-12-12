@@ -155,6 +155,7 @@ public struct PermissionsView: View {
 
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
+    @MainActor
     public init(manager: PermissionsManager = .shared, i18n: LocalizationManager = .shared) {
         self.manager = manager
         self.i18n = i18n

@@ -130,6 +130,7 @@ public struct SettingsView: View {
     @State private var importedHandoffJSON: String = ""
     @Environment(\.dismiss) private var dismiss
 
+    @MainActor
     public init(i18n: LocalizationManager = .shared, secretStore: SecretStoreProtocol = KeychainSecretStore()) {
         self.i18n = i18n
         self._vm = StateObject(wrappedValue: SettingsViewModel(secretStore: secretStore))

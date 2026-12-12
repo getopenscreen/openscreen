@@ -121,6 +121,7 @@ public struct MetalPreviewContainerView: View {
     @StateObject private var previewPlayer = ZeroCopyPreviewPlayer()
     @State private var viewportRect = OsViewportRect(x: 0, y: 0, width: 640, height: 360, scale: 1)
 
+    @MainActor
     public init(controller: AppDocumentController, webcam: WebcamCaptureManager = .shared) {
         self.controller = controller
         self.webcam = webcam

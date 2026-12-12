@@ -21,9 +21,9 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
     @Published public private(set) var micInputLevel: Float = 0.0
     @Published public var lastError: String?
 
-    public let captureSession = AVCaptureSession()
-    private var videoOutput: AVCaptureVideoDataOutput?
-    private var audioOutput: AVCaptureAudioDataOutput?
+    public nonisolated let captureSession = AVCaptureSession()
+    private nonisolated(unsafe) var videoOutput: AVCaptureVideoDataOutput?
+    private nonisolated(unsafe) var audioOutput: AVCaptureAudioDataOutput?
     private let sessionQueue = DispatchQueue(label: "com.getopenscreen.webcam.session")
 
     public var onVideoSampleBuffer: ((CVPixelBuffer, CMTime) -> Void)?

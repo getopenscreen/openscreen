@@ -95,6 +95,31 @@ fn load_initial_document(
     create_empty_document("win_native_demo", "OpenScreen Native", "2026-12-12T00:00:00Z")
 }
 
+fn resolve_locale_bundle(locales_dir: Option<&PathBuf>, locale: &str) -> LocaleBundle {
+    if let Some(dir) = locales_dir {
+        if dir.is_dir() {
+            return LocaleBundle::load_from_dir(dir, locale);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let packaged = dir.join("locales");
+            if packaged.is_dir() {
+                return LocaleBundle::load_from_dir(&packaged, locale);
+            }
+        }
+    }
+    let repo_locales = PathBuf::from("src/i18n/locales");
+    if repo_locales.is_dir() {
+        return LocaleBundle::load_from_dir(&repo_locales, locale);
+    }
+    LocaleBundle {
+        locale: locale.to_string(),
+        rtl: openscreen_win::theme::is_rtl_locale(locale),
+        strings: Default::default(),
+    }
+}
+
 #[cfg(windows)]
 fn run_windows_app() -> anyhow::Result<()> {
     use std::sync::{Arc, Mutex};
@@ -104,9 +129,7 @@ fn run_windows_app() -> anyhow::Result<()> {
 
     let args = parse_args();
     let doc = load_initial_document(args.project_file.as_ref(), args.projects_dir.as_ref());
-    if let Some(loc_dir) = args.locales_dir {
-        let _bundle = LocaleBundle::load_from_dir(&loc_dir, &args.locale);
-    }
+    let bundle = resolve_locale_bundle(args.locales_dir.as_ref(), &args.locale);
 
     let state = EditorPilotState::new(doc.clone(), args.theme, args.locale.clone());
 
@@ -125,6 +148,7 @@ fn run_windows_app() -> anyhow::Result<()> {
                 "usedWarpFallback": summary.used_warp_fallback,
                 "uiaRoot": uia.automation_id,
                 "locale": args.locale,
+                "localeStringsCount": bundle.strings.len(),
             })
         );
         return Ok(());
@@ -141,9 +165,7 @@ fn run_windows_app() -> anyhow::Result<()> {
 fn run_windows_app() -> anyhow::Result<()> {
     let args = parse_args();
     let doc = load_initial_document(args.project_file.as_ref(), args.projects_dir.as_ref());
-    if let Some(loc_dir) = args.locales_dir {
-        let _bundle = LocaleBundle::load_from_dir(&loc_dir, &args.locale);
-    }
+    let _bundle = resolve_locale_bundle(args.locales_dir.as_ref(), &args.locale);
     let state = EditorPilotState::new(doc, args.theme, args.locale);
     let layout = compute_editor_layout(&state, 1280.0, 720.0);
     let uia = build_uia_tree(&state, &layout);

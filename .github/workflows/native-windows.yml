@@ -68,3 +68,7 @@ jobs:
           $code = $LASTEXITCODE
           Pop-Location
           exit $code
+
+      - name: Smoke package Windows native bundle
+        shell: pwsh
+        run: ./crates/openscreen-win/scripts/package-windows-native.ps1 -Profile release -Smoke

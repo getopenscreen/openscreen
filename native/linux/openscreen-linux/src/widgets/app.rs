@@ -13,6 +13,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk4::gdk;
 use libadwaita as adw;
+use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{create_empty_document, AxcutDocument};
 use openscreen_core::store::ProjectStore;
 
@@ -22,9 +23,9 @@ use crate::i18n::{apply_gtk_locale_direction, LocaleCatalog};
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
 use crate::theme::{apply_adwaita_theme, ThemeMode, ThemeTokens};
 use crate::ui_state::{
-    add_text_annotation_at, add_trim_range_at, add_zoom_region_at, is_recording_muted,
-    split_clip_at, toggle_mute_recording, EditorMode, ExportDialogState, TimelineSelection,
-    UndoStack,
+    add_text_annotation_with_history, add_trim_with_history, add_zoom_with_history,
+    is_recording_muted, split_clip_with_history, toggle_mute_recording_with_history, EditorMode,
+    ExportDialogState, TimelineSelection,
 };
 use crate::widgets::chat_panel::ChatStripPanelWidget;
 use crate::widgets::dialogs::{build_export_dialog, build_preferences_dialog};
@@ -86,7 +87,7 @@ impl OpenScreenAppWindow {
         let timeline_sec = Rc::new(RefCell::new(0.0_f64));
         let rtl_flag = Rc::new(RefCell::new(catalog.borrow().rtl));
         let dirty_flag = Rc::new(RefCell::new(false));
-        let undo_stack = Rc::new(RefCell::new(UndoStack::new(50)));
+        let history = Rc::new(RefCell::new(CommandHistory::new(50)));
         let audio_engine = Rc::new(RefCell::new(LiveAudioEngine::new(open_best_audio_sink())));
         audio_engine.borrow_mut().clock.mute_recording = is_recording_muted(&doc.borrow());
 
@@ -118,19 +119,6 @@ impl OpenScreenAppWindow {
             })
         };
 
-        let on_push_undo: Rc<dyn Fn()> = {
-            let undo_ref = Rc::clone(&undo_stack);
-            let doc_ref = Rc::clone(&doc);
-            let hdr_slot = Rc::clone(&header_slot);
-            Rc::new(move || {
-                undo_ref.borrow_mut().push_snapshot(&doc_ref.borrow());
-                if let Some(h) = hdr_slot.borrow().as_ref() {
-                    let u = undo_ref.borrow();
-                    h.set_undo_redo_state(u.can_undo(), u.can_redo());
-                }
-            })
-        };
-
         let on_doc_changed: Rc<dyn Fn()> = {
             let dirty_ref = Rc::clone(&dirty_flag);
             let hdr_slot = Rc::clone(&header_slot);
@@ -138,7 +126,7 @@ impl OpenScreenAppWindow {
             let tl_slot = Rc::clone(&timeline_slot);
             let stg_slot = Rc::clone(&stage_slot);
             let insp_slot = Rc::clone(&inspector_slot);
-            let undo_ref = Rc::clone(&undo_stack);
+            let hist_ref = Rc::clone(&history);
             let sec_ref = Rc::clone(&timeline_sec);
             let aud_ref = Rc::clone(&audio_engine);
             let doc_ref = Rc::clone(&doc);
@@ -147,8 +135,8 @@ impl OpenScreenAppWindow {
                 *dirty_ref.borrow_mut() = true;
                 if let Some(h) = hdr_slot.borrow().as_ref() {
                     h.apply_locale(&cat_ref.borrow(), true);
-                    let u = undo_ref.borrow();
-                    h.set_undo_redo_state(u.can_undo(), u.can_redo());
+                    let hist = hist_ref.borrow();
+                    h.set_undo_redo_state(hist.can_undo(), hist.can_redo());
                 }
                 if let Some(t) = tl_slot.borrow().as_ref() {
                     t.refresh(*sec_ref.borrow(), aud_ref.borrow().clock.playing);
@@ -164,12 +152,15 @@ impl OpenScreenAppWindow {
         };
 
         let do_undo: Rc<dyn Fn()> = {
-            let undo_ref = Rc::clone(&undo_stack);
+            let hist_ref = Rc::clone(&history);
             let doc_ref = Rc::clone(&doc);
             let aud_ref = Rc::clone(&audio_engine);
             let changed_cb = Rc::clone(&on_doc_changed);
             Rc::new(move || {
-                let applied = undo_ref.borrow_mut().undo(&mut doc_ref.borrow_mut());
+                let applied = hist_ref
+                    .borrow_mut()
+                    .undo(&mut doc_ref.borrow_mut())
+                    .is_some();
                 if applied {
                     aud_ref.borrow_mut().clock.mute_recording = is_recording_muted(&doc_ref.borrow());
                     changed_cb();
@@ -178,12 +169,15 @@ impl OpenScreenAppWindow {
         };
 
         let do_redo: Rc<dyn Fn()> = {
-            let undo_ref = Rc::clone(&undo_stack);
+            let hist_ref = Rc::clone(&history);
             let doc_ref = Rc::clone(&doc);
             let aud_ref = Rc::clone(&audio_engine);
             let changed_cb = Rc::clone(&on_doc_changed);
             Rc::new(move || {
-                let applied = undo_ref.borrow_mut().redo(&mut doc_ref.borrow_mut());
+                let applied = hist_ref
+                    .borrow_mut()
+                    .redo(&mut doc_ref.borrow_mut())
+                    .is_some();
                 if applied {
                     aud_ref.borrow_mut().clock.mute_recording = is_recording_muted(&doc_ref.borrow());
                     changed_cb();
@@ -193,9 +187,9 @@ impl OpenScreenAppWindow {
 
         let transcript_pane = TranscriptPaneWidget::new(
             Rc::clone(&doc),
+            Rc::clone(&history),
             Rc::clone(&catalog),
             Rc::clone(&on_seek),
-            Rc::clone(&on_push_undo),
             Rc::clone(&on_doc_changed),
         );
 
@@ -227,13 +221,10 @@ impl OpenScreenAppWindow {
                 })
             },
             {
-                let push_cb = Rc::clone(&on_push_undo);
                 let changed_cb = Rc::clone(&on_doc_changed);
                 Rc::new(move |completed| {
                     if completed {
                         changed_cb();
-                    } else {
-                        push_cb();
                     }
                 })
             },
@@ -270,61 +261,90 @@ impl OpenScreenAppWindow {
                 on_toggle_mute: {
                     let aud_ref = Rc::clone(&audio_engine);
                     let doc_ref = Rc::clone(&doc);
-                    let push_cb = Rc::clone(&on_push_undo);
+                    let hist_ref = Rc::clone(&history);
                     let changed_cb = Rc::clone(&on_doc_changed);
                     Rc::new(move || {
-                        push_cb();
-                        let muted = toggle_mute_recording(&mut doc_ref.borrow_mut());
-                        aud_ref.borrow_mut().clock.mute_recording = muted;
-                        changed_cb();
+                        if let Ok(muted) = toggle_mute_recording_with_history(
+                            &mut hist_ref.borrow_mut(),
+                            &mut doc_ref.borrow_mut(),
+                        ) {
+                            aud_ref.borrow_mut().clock.mute_recording = muted;
+                            changed_cb();
+                        }
                     })
                 },
                 on_split_at: {
                     let doc_ref = Rc::clone(&doc);
-                    let push_cb = Rc::clone(&on_push_undo);
+                    let hist_ref = Rc::clone(&history);
                     let changed_cb = Rc::clone(&on_doc_changed);
                     Rc::new(move |sec| {
-                        push_cb();
-                        if split_clip_at(&mut doc_ref.borrow_mut(), sec) {
+                        if matches!(
+                            split_clip_with_history(
+                                &mut hist_ref.borrow_mut(),
+                                &mut doc_ref.borrow_mut(),
+                                sec,
+                            ),
+                            Ok(Some(_))
+                        ) {
                             changed_cb();
                         }
                     })
                 },
                 on_add_trim: {
                     let doc_ref = Rc::clone(&doc);
-                    let push_cb = Rc::clone(&on_push_undo);
+                    let hist_ref = Rc::clone(&history);
                     let changed_cb = Rc::clone(&on_doc_changed);
                     Rc::new(move |sec| {
-                        push_cb();
-                        add_trim_range_at(&mut doc_ref.borrow_mut(), sec, sec + 1.5);
-                        changed_cb();
+                        if add_trim_with_history(
+                            &mut hist_ref.borrow_mut(),
+                            &mut doc_ref.borrow_mut(),
+                            sec,
+                            sec + 1.5,
+                        )
+                        .is_ok()
+                        {
+                            changed_cb();
+                        }
                     })
                 },
                 on_add_zoom: {
                     let doc_ref = Rc::clone(&doc);
-                    let push_cb = Rc::clone(&on_push_undo);
+                    let hist_ref = Rc::clone(&history);
                     let changed_cb = Rc::clone(&on_doc_changed);
                     Rc::new(move |sec| {
-                        push_cb();
-                        add_zoom_region_at(&mut doc_ref.borrow_mut(), sec, sec + 2.0, 2, 0.5, 0.5);
-                        changed_cb();
+                        if add_zoom_with_history(
+                            &mut hist_ref.borrow_mut(),
+                            &mut doc_ref.borrow_mut(),
+                            sec,
+                            sec + 2.0,
+                            2,
+                            0.5,
+                            0.5,
+                        )
+                        .is_ok()
+                        {
+                            changed_cb();
+                        }
                     })
                 },
                 on_add_annotation: {
                     let doc_ref = Rc::clone(&doc);
-                    let push_cb = Rc::clone(&on_push_undo);
+                    let hist_ref = Rc::clone(&history);
                     let changed_cb = Rc::clone(&on_doc_changed);
                     Rc::new(move |sec| {
-                        push_cb();
-                        add_text_annotation_at(
+                        if add_text_annotation_with_history(
+                            &mut hist_ref.borrow_mut(),
                             &mut doc_ref.borrow_mut(),
                             sec,
                             sec + 3.0,
                             "Callout",
                             25.0,
                             20.0,
-                        );
-                        changed_cb();
+                        )
+                        .is_ok()
+                        {
+                            changed_cb();
+                        }
                     })
                 },
             },
@@ -336,7 +356,6 @@ impl OpenScreenAppWindow {
             Rc::clone(&catalog),
             Rc::clone(&vault),
             Rc::clone(&prefs_bundle),
-            Rc::clone(&on_push_undo),
             Rc::clone(&on_doc_changed),
         ));
         *chat_slot.borrow_mut() = Some(Rc::clone(&chat));

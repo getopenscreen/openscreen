@@ -198,19 +198,44 @@ fn end_to_end_linux_headless_contracts() {
     let stage = InteractiveStageModel::default();
     assert!(stage.viewport().width > 0.0);
 
-    // 7. Jalon 2: Undo/Redo, timeline split/trim/zoom/annotation, export planner & stage drag
-    let mut undo = openscreen_linux::ui_state::UndoStack::new(20);
-    undo.push_snapshot(&ed.doc);
-    assert!(openscreen_linux::ui_state::split_clip_at(&mut ed.doc, 4.0));
+    // 7. Jalon 3: Convergence with openscreen_core::commands::CommandHistory & openscreen_core::export
+    let mut history = openscreen_core::commands::CommandHistory::new(20);
+    assert!(openscreen_linux::ui_state::split_clip_with_history(&mut history, &mut ed.doc, 4.0)
+        .unwrap()
+        .is_some());
     assert_eq!(ed.doc.timeline.clips.len(), 2);
-    let zoom_id = openscreen_linux::ui_state::add_zoom_region_at(&mut ed.doc, 1.0, 3.0, 2, 0.5, 0.5);
+    let zoom_outcome = openscreen_linux::ui_state::add_zoom_with_history(
+        &mut history,
+        &mut ed.doc,
+        1.0,
+        3.0,
+        2,
+        0.5,
+        0.5,
+    )
+    .unwrap();
+    assert!(!zoom_outcome.created_ids.is_empty());
+    let zoom_id = zoom_outcome.created_ids[0].clone();
     assert!(openscreen_linux::ui_state::move_zoom_focus(&mut ed.doc, &zoom_id, 0.7, 0.3));
-    assert!(openscreen_linux::ui_state::toggle_mute_recording(&mut ed.doc));
-    let plan = openscreen_linux::exporter::build_ffmpeg_export_plan(&ed.export, &ed.doc).unwrap();
-    assert!(plan.audio_plan.primary_muted);
-    assert!(undo.undo(&mut ed.doc));
+    assert!(
+        openscreen_linux::ui_state::toggle_mute_recording_with_history(&mut history, &mut ed.doc)
+            .unwrap()
+    );
+    let plan = ed.export.build_core_export_plan(&ed.doc).unwrap();
+    assert!(plan.initial_audio_mix.primary_muted);
+    let cancel_flag = std::sync::atomic::AtomicBool::new(true);
+    let export_progress =
+        openscreen_linux::exporter::execute_core_export(&plan, &cancel_flag, |_| {}).unwrap();
+    assert!(export_progress.cancelled);
+
+    // Undo mute + zoom + split via CommandHistory, then redo split
+    assert!(history.undo(&mut ed.doc).is_some());
+    assert!(!openscreen_linux::ui_state::is_recording_muted(&ed.doc));
+    assert!(history.undo(&mut ed.doc).is_some());
+    assert_eq!(ed.doc.zoom_ranges.len(), 0);
+    assert!(history.undo(&mut ed.doc).is_some());
     assert_eq!(ed.doc.timeline.clips.len(), 1);
-    assert!(undo.redo(&mut ed.doc));
+    assert!(history.redo(&mut ed.doc).is_some());
     assert_eq!(ed.doc.timeline.clips.len(), 2);
 
     let _ = PathBuf::from(&root);

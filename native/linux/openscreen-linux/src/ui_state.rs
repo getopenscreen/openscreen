@@ -12,11 +12,11 @@ use openscreen_core::ai::{
 use openscreen_core::audio_live::{
     edited_timeline_duration_sec, resolve_audio_mix, AudioMixerPlan, MasterAvClock,
 };
+use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::{
-    AnnotationStyle, AnnotationType, AxcutAnnotationRegion, AxcutClip, AxcutDocument,
-    AxcutTrimRange, AxcutWord, AxcutZoomRegion, LayoutPreset, Point2D, RegionOrigin, Size2D,
-    WordSource, ZoomFocus,
+    AnnotationType, AxcutDocument, AxcutWord, LayoutPreset, RegionOrigin, WordSource,
 };
+use openscreen_core::export::ExportFormat;
 use openscreen_core::scene::{build_scene_description, SceneDescription, SceneOutput};
 use openscreen_core::store::{next_unique_id, now_iso8601};
 use openscreen_core::timeline::coalesced_trim_groups;
@@ -383,36 +383,72 @@ pub fn extract_transcript_words(doc: &AxcutDocument) -> Vec<TranscriptWordItem> 
     out
 }
 
-pub fn toggle_word_cut(doc: &mut AxcutDocument, word_id: &str) -> bool {
+pub fn toggle_word_cut_with_history(
+    history: &mut CommandHistory,
+    doc: &mut AxcutDocument,
+    word_id: &str,
+) -> Result<bool> {
     let items = extract_transcript_words(doc);
     let Some(item) = items.into_iter().find(|w| w.id == word_id) else {
-        return false;
+        return Ok(false);
     };
     if item.is_cut {
         let mid = (item.start_sec + item.end_sec) * 0.5;
         doc.timeline
             .trim_ranges
             .retain(|tr| !(mid >= tr.start_sec && mid <= tr.end_sec));
+        Ok(true)
     } else {
         let asset_id = doc
             .assets
             .first()
-            .map(|a| a.id.clone())
-            .unwrap_or_else(|| "primary".to_string());
-        doc.timeline.trim_ranges.push(AxcutTrimRange {
-            id: next_unique_id("trim"),
-            asset_id,
-            clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
-            start_sec: item.start_sec,
-            end_sec: item.end_sec,
-            reason: format!("cut-word:{}", item.text),
-            origin: RegionOrigin::User,
-        });
+            .map(|a| a.id.clone());
+        history.apply(
+            doc,
+            DocumentCommand::TrimClip {
+                asset_id,
+                clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
+                start_sec: item.start_sec,
+                end_sec: item.end_sec,
+                reason: Some(format!("cut-word:{}", item.text)),
+            },
+        )?;
+        Ok(true)
     }
-    true
+}
+
+pub fn correct_transcript_word_with_history(
+    history: &mut CommandHistory,
+    doc: &mut AxcutDocument,
+    word_id: &str,
+    new_text: &str,
+) -> Result<bool> {
+    let trimmed = new_text.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    history.apply(
+        doc,
+        DocumentCommand::UpdateTranscriptWord {
+            asset_id: None,
+            word_id: word_id.to_string(),
+            text: trimmed.to_string(),
+        },
+    )?;
+    Ok(true)
+}
+
+pub fn toggle_word_cut(doc: &mut AxcutDocument, word_id: &str) -> bool {
+    let mut scratch = CommandHistory::default();
+    toggle_word_cut_with_history(&mut scratch, doc, word_id).unwrap_or(false)
 }
 
 pub fn correct_transcript_word(doc: &mut AxcutDocument, word_id: &str, new_text: &str) -> bool {
+    let mut scratch = CommandHistory::default();
+    if correct_transcript_word_with_history(&mut scratch, doc, word_id, new_text).unwrap_or(false) {
+        return true;
+    }
+    // Fallback if transcript only had `source: None` or partial state
     let trimmed = new_text.trim();
     if trimmed.is_empty() {
         return false;
@@ -574,16 +610,11 @@ fn inline_markdown_to_pango(text: &str) -> String {
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ExportFormat {
-    Mp4,
-    Gif,
-}
+pub type EditCommand = DocumentCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ExportQuality {
+pub enum UiExportQuality {
     P720,
     P1080,
     Source,
@@ -593,9 +624,8 @@ pub enum ExportQuality {
 #[serde(rename_all = "camelCase")]
 pub struct ExportDialogState {
     pub format: ExportFormat,
-    pub quality: ExportQuality,
+    pub quality: UiExportQuality,
     pub fps: u32,
-    pub gif_loop: bool,
     pub output_path: String,
     pub progress_pct: u8,
     pub exporting: bool,
@@ -605,9 +635,8 @@ impl Default for ExportDialogState {
     fn default() -> Self {
         Self {
             format: ExportFormat::Mp4,
-            quality: ExportQuality::P1080,
+            quality: UiExportQuality::P1080,
             fps: 60,
-            gif_loop: true,
             output_path: "export.mp4".to_string(),
             progress_pct: 0,
             exporting: false,
@@ -618,9 +647,9 @@ impl Default for ExportDialogState {
 impl ExportDialogState {
     pub fn target_dimensions(&self) -> (u32, u32) {
         match self.quality {
-            ExportQuality::P720 => (1280, 720),
-            ExportQuality::P1080 => (1920, 1080),
-            ExportQuality::Source => (2560, 1440),
+            UiExportQuality::P720 => (1280, 720),
+            UiExportQuality::P1080 => (1920, 1080),
+            UiExportQuality::Source => (2560, 1440),
         }
     }
 
@@ -635,225 +664,126 @@ impl ExportDialogState {
     }
 }
 
-/// Bounded document snapshot stack supporting `Ctrl+Z` (Undo) and `Ctrl+Shift+Z` (Redo).
-#[derive(Debug, Clone, Default)]
-pub struct UndoStack {
-    past: Vec<AxcutDocument>,
-    future: Vec<AxcutDocument>,
-    limit: usize,
-}
-
-impl UndoStack {
-    pub fn new(limit: usize) -> Self {
-        Self {
-            past: Vec::new(),
-            future: Vec::new(),
-            limit: limit.max(1),
-        }
-    }
-
-    pub fn push_snapshot(&mut self, doc: &AxcutDocument) {
-        self.past.push(doc.clone());
-        if self.past.len() > self.limit {
-            self.past.remove(0);
-        }
-        self.future.clear();
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.past.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.future.is_empty()
-    }
-
-    pub fn undo(&mut self, current: &mut AxcutDocument) -> bool {
-        let Some(prev) = self.past.pop() else {
-            return false;
-        };
-        self.future.push(current.clone());
-        *current = prev;
-        true
-    }
-
-    pub fn redo(&mut self, current: &mut AxcutDocument) -> bool {
-        let Some(next) = self.future.pop() else {
-            return false;
-        };
-        self.past.push(current.clone());
-        *current = next;
-        true
-    }
-}
-
 pub fn is_recording_muted(doc: &AxcutDocument) -> bool {
-    doc.legacy_editor
+    let flag = doc
+        .legacy_editor
         .as_ref()
         .and_then(|v| v.get("recordingMuted"))
         .and_then(|v| v.as_bool())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    flag || !doc.timeline.mute_ranges.is_empty()
 }
 
-pub fn toggle_mute_recording(doc: &mut AxcutDocument) -> bool {
-    let next = !is_recording_muted(doc);
-    let mut map = doc
-        .legacy_editor
-        .as_ref()
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
-    map.insert("recordingMuted".to_string(), serde_json::Value::Bool(next));
-    doc.legacy_editor = Some(serde_json::Value::Object(map));
-    next
+pub fn toggle_mute_recording_with_history(
+    history: &mut CommandHistory,
+    doc: &mut AxcutDocument,
+) -> Result<bool> {
+    let dur = edited_timeline_duration_sec(doc).max(1.0);
+    history.apply(
+        doc,
+        DocumentCommand::ToggleMuteRecording {
+            start_sec: 0.0,
+            end_sec: dur,
+            reason: Some("Mute recording".to_string()),
+        },
+    )?;
+    Ok(is_recording_muted(doc))
 }
 
-pub fn split_clip_at(doc: &mut AxcutDocument, timeline_sec: f64) -> bool {
-    let Some(idx) = doc.timeline.clips.iter().position(|c| {
-        timeline_sec > c.timeline_start_sec + 0.05 && timeline_sec < c.timeline_end_sec - 0.05
-    }) else {
-        return false;
+pub fn split_clip_with_history(
+    history: &mut CommandHistory,
+    doc: &mut AxcutDocument,
+    timeline_sec: f64,
+) -> Result<Option<CommandOutcome>> {
+    let Some(clip_id) = doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| {
+            timeline_sec > c.timeline_start_sec + 0.05 && timeline_sec < c.timeline_end_sec - 0.05
+        })
+        .map(|c| c.id.clone())
+    else {
+        return Ok(None);
     };
-    let orig = doc.timeline.clips[idx].clone();
-    let tl_span = (orig.timeline_end_sec - orig.timeline_start_sec).max(1e-6);
-    let offset = timeline_sec - orig.timeline_start_sec;
-    let src_end = orig
-        .source_end_sec
-        .unwrap_or(orig.source_start_sec + tl_span);
-    let src_split = orig.source_start_sec + (offset / tl_span) * (src_end - orig.source_start_sec);
-
-    let left = AxcutClip {
-        id: orig.id.clone(),
-        asset_id: orig.asset_id.clone(),
-        source_start_sec: orig.source_start_sec,
-        source_end_sec: Some(src_split),
-        timeline_start_sec: orig.timeline_start_sec,
-        timeline_end_sec: timeline_sec,
-        word_refs: orig.word_refs.clone(),
-        origin: orig.origin,
-        reason: orig.reason.clone(),
-        crop_region: orig.crop_region,
-        rotation: orig.rotation,
-    };
-    let right = AxcutClip {
-        id: next_unique_id("clip"),
-        asset_id: orig.asset_id,
-        source_start_sec: src_split,
-        source_end_sec: Some(src_end),
-        timeline_start_sec: timeline_sec,
-        timeline_end_sec: orig.timeline_end_sec,
-        word_refs: Vec::new(),
-        origin: RegionOrigin::User,
-        reason: format!("{} (split)", orig.reason),
-        crop_region: orig.crop_region,
-        rotation: orig.rotation,
-    };
-    doc.timeline.clips.splice(idx..=idx, [left, right]);
-    true
+    let outcome = history.apply(
+        doc,
+        DocumentCommand::SplitClip {
+            clip_id,
+            at_timeline_sec: timeline_sec,
+        },
+    )?;
+    Ok(Some(outcome))
 }
 
-pub fn add_trim_range_at(doc: &mut AxcutDocument, start_sec: f64, end_sec: f64) -> String {
-    let id = next_unique_id("trim");
-    let asset_id = doc
-        .assets
-        .first()
-        .map(|a| a.id.clone())
-        .unwrap_or_else(|| "primary".to_string());
+pub fn add_trim_with_history(
+    history: &mut CommandHistory,
+    doc: &mut AxcutDocument,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<CommandOutcome> {
     let lo = start_sec.min(end_sec).max(0.0);
     let hi = start_sec.max(end_sec).max(lo + 0.25);
-    doc.timeline.trim_ranges.push(AxcutTrimRange {
-        id: id.clone(),
-        asset_id,
-        clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
-        start_sec: lo,
-        end_sec: hi,
-        reason: "user-trim".to_string(),
-        origin: RegionOrigin::User,
-    });
-    id
+    history.apply(
+        doc,
+        DocumentCommand::TrimClip {
+            asset_id: doc.assets.first().map(|a| a.id.clone()),
+            clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
+            start_sec: lo,
+            end_sec: hi,
+            reason: Some("user-trim".to_string()),
+        },
+    )
 }
 
-pub fn add_zoom_region_at(
+pub fn add_zoom_with_history(
+    history: &mut CommandHistory,
     doc: &mut AxcutDocument,
     start_sec: f64,
     end_sec: f64,
     depth: u8,
     cx: f64,
     cy: f64,
-) -> String {
-    let id = next_unique_id("zoom");
+) -> Result<CommandOutcome> {
     let lo = start_sec.min(end_sec).max(0.0);
     let hi = start_sec.max(end_sec).max(lo + 0.5);
-    doc.zoom_ranges.push(AxcutZoomRegion {
-        id: id.clone(),
-        start_ms: lo * 1000.0,
-        end_ms: hi * 1000.0,
-        clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
-        source_start_sec: Some(lo),
-        source_end_sec: Some(hi),
-        depth: depth.clamp(1, 6),
-        focus: ZoomFocus {
-            cx: cx.clamp(0.0, 1.0),
-            cy: cy.clamp(0.0, 1.0),
+    history.apply(
+        doc,
+        DocumentCommand::AddZoomRegion {
+            start_ms: lo * 1000.0,
+            end_ms: hi * 1000.0,
+            depth,
+            cx,
+            cy,
+            clip_id: None,
         },
-        focus_mode: None,
-        rotation_preset: None,
-        custom_scale: None,
-        source: None,
-        hide_cursor: None,
-    });
-    id
+    )
 }
 
-pub fn add_text_annotation_at(
+pub fn add_text_annotation_with_history(
+    history: &mut CommandHistory,
     doc: &mut AxcutDocument,
     start_sec: f64,
     end_sec: f64,
     text: &str,
     x_pct: f64,
     y_pct: f64,
-) -> String {
-    let id = next_unique_id("ann");
+) -> Result<CommandOutcome> {
     let lo = start_sec.min(end_sec).max(0.0);
     let hi = start_sec.max(end_sec).max(lo + 1.0);
-    doc.annotations.push(AxcutAnnotationRegion {
-        id: id.clone(),
-        start_ms: lo * 1000.0,
-        end_ms: hi * 1000.0,
-        clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
-        source_start_sec: Some(lo),
-        source_end_sec: Some(hi),
-        kind: AnnotationType::Text,
-        content: text.to_string(),
-        text_content: Some(text.to_string()),
-        image_content: None,
-        space: None,
-        position: Point2D {
-            x: x_pct.clamp(0.0, 90.0),
-            y: y_pct.clamp(0.0, 90.0),
-        },
-        size: Size2D {
+    history.apply(
+        doc,
+        DocumentCommand::AddAnnotation {
+            kind: AnnotationType::Text,
+            start_ms: lo * 1000.0,
+            end_ms: hi * 1000.0,
+            content: text.to_string(),
+            x: x_pct,
+            y: y_pct,
             width: 28.0,
             height: 12.0,
         },
-        style: AnnotationStyle {
-            color: "#ffffff".to_string(),
-            background_color: "#10b981".to_string(),
-            last_background_color: None,
-            font_size: 24.0,
-            font_family: "Geist".to_string(),
-            font_weight: Default::default(),
-            font_style: Default::default(),
-            text_decoration: Default::default(),
-            text_align: Default::default(),
-            text_animation: None,
-        },
-        z_index: (doc.annotations.len() as u32) + 1,
-        annotation_source: None,
-        figure_data: None,
-        blur_data: None,
-    });
-    id
+    )
 }
 
 pub fn move_zoom_focus(doc: &mut AxcutDocument, zoom_id: &str, cx: f64, cy: f64) -> bool {
@@ -878,6 +808,7 @@ pub fn move_annotation_pct(doc: &mut AxcutDocument, ann_id: &str, x_pct: f64, y_
 /// Transcript, Chat, and Dialogs.
 pub struct LinuxEditorState {
     pub doc: AxcutDocument,
+    pub history: CommandHistory,
     pub mode: EditorMode,
     pub theme: ThemeMode,
     pub locale: LocaleCatalog,
@@ -898,6 +829,7 @@ impl LinuxEditorState {
     pub fn new(doc: AxcutDocument, theme: ThemeMode, locale_code: &str) -> Self {
         Self {
             doc,
+            history: CommandHistory::default(),
             mode: EditorMode::Edit,
             theme,
             locale: LocaleCatalog::load_default(locale_code),
@@ -913,6 +845,24 @@ impl LinuxEditorState {
             preferences: LinuxPreferencesBundle::default(),
             export: ExportDialogState::default(),
         }
+    }
+
+    pub fn apply_command(&mut self, cmd: DocumentCommand) -> Result<CommandOutcome> {
+        let outcome = self.history.apply(&mut self.doc, cmd)?;
+        self.dirty = true;
+        Ok(outcome)
+    }
+
+    pub fn undo(&mut self) -> Option<String> {
+        let label = self.history.undo(&mut self.doc)?;
+        self.dirty = true;
+        Some(label)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        let label = self.history.redo(&mut self.doc)?;
+        self.dirty = true;
+        Some(label)
     }
 
     pub fn set_locale(&mut self, locale_code: &str) {
@@ -1103,30 +1053,29 @@ mod tests {
     }
 
     #[test]
-    fn undo_redo_stack_and_timeline_edit_actions() {
+    fn command_history_undo_redo_and_timeline_edit_actions() {
         let mut doc = sample_doc();
-        let mut undo = UndoStack::new(10);
-        assert!(!undo.can_undo());
+        let mut hist = CommandHistory::default();
+        assert!(!hist.can_undo());
 
-        // Split clip at 5.0s
-        undo.push_snapshot(&doc);
-        assert!(split_clip_at(&mut doc, 5.0));
+        // Split clip at 5.0s via openscreen_core::commands::DocumentCommand::SplitClip
+        assert!(split_clip_with_history(&mut hist, &mut doc, 5.0)
+            .unwrap()
+            .is_some());
         assert_eq!(doc.timeline.clips.len(), 2);
-        assert!(undo.can_undo());
+        assert!(hist.can_undo());
 
-        // Add trim, zoom, annotation, muteRecording
-        undo.push_snapshot(&doc);
-        add_trim_range_at(&mut doc, 1.0, 2.5);
-        add_zoom_region_at(&mut doc, 3.0, 6.0, 3, 0.25, 0.75);
-        add_text_annotation_at(&mut doc, 2.0, 4.0, "Tip", 20.0, 30.0);
-        assert!(toggle_mute_recording(&mut doc));
+        // Add trim, zoom, annotation, muteRecording via CommandHistory
+        add_trim_with_history(&mut hist, &mut doc, 1.0, 2.5).unwrap();
+        add_zoom_with_history(&mut hist, &mut doc, 3.0, 6.0, 3, 0.25, 0.75).unwrap();
+        add_text_annotation_with_history(&mut hist, &mut doc, 2.0, 4.0, "Tip", 20.0, 30.0).unwrap();
+        assert!(toggle_mute_recording_with_history(&mut hist, &mut doc).unwrap());
         assert!(is_recording_muted(&doc));
 
-        // Undo restores pre-edit state, Redo reapplies
-        assert!(undo.undo(&mut doc));
+        // Undo restores pre-mute state, Redo reapplies
+        assert!(hist.undo(&mut doc).is_some());
         assert!(!is_recording_muted(&doc));
-        assert_eq!(doc.zoom_ranges.len(), 1);
-        assert!(undo.redo(&mut doc));
+        assert!(hist.redo(&mut doc).is_some());
         assert!(is_recording_muted(&doc));
         assert_eq!(doc.zoom_ranges.len(), 2);
     }

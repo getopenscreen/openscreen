@@ -121,6 +121,7 @@ const FACETS: Array<{ id: Facet; labelKey: string; icon: typeof SlidersHorizonta
 const RAIL_TOOLTIP = { side: "left", sideOffset: TOOLTIP_GAP_PX + 7 } as const;
 
 type TranscriptProps = ComponentProps<typeof TranscriptPane>;
+type CommitVoiceTreatment = import("@/lib/ai-edition/voiceTreatment").CommitVoiceTreatment;
 
 interface FloatingInspectorProps {
 	facet: Facet;
@@ -134,6 +135,7 @@ interface FloatingInspectorProps {
 	clips: AxcutClip[];
 	onEditClip: (clip: AxcutClip) => void;
 	transcriptProps: TranscriptProps;
+	commitVoiceTreatment?: CommitVoiceTreatment;
 	/** Drives the selected-element settings pane (zoom/speed/annotation/trim) —
 	 * takes over the inspector, forcing it open, whenever a timeline region is
 	 * selected. Clicking elsewhere on the timeline clears the selection
@@ -149,6 +151,7 @@ export function FloatingInspector({
 	clips,
 	onEditClip,
 	transcriptProps,
+	commitVoiceTreatment,
 	tl,
 }: FloatingInspectorProps) {
 	const ts = useScopedT("settings");
@@ -181,9 +184,18 @@ export function FloatingInspector({
 					{selection ? (
 						<SelectionPane tl={tl} onClose={() => tl.clearSelection()} />
 					) : audioTrackSelected ? (
-						<AudioTrackPane tl={tl} onClose={() => tl.clearSelection()} />
+						<AudioTrackPane
+							tl={tl}
+							onClose={() => tl.clearSelection()}
+							commitVoiceTreatment={commitVoiceTreatment}
+						/>
 					) : (
-						<FacetBody facet={facet} onCollapse={onToggleOpen} transcriptProps={transcriptProps} />
+						<FacetBody
+							facet={facet}
+							onCollapse={onToggleOpen}
+							transcriptProps={transcriptProps}
+							commitVoiceTreatment={commitVoiceTreatment}
+						/>
 					)}
 				</div>
 			) : null}
@@ -1599,10 +1611,12 @@ function FacetBody({
 	facet,
 	onCollapse,
 	transcriptProps,
+	commitVoiceTreatment,
 }: {
 	facet: Facet;
 	onCollapse: () => void;
 	transcriptProps: TranscriptProps;
+	commitVoiceTreatment?: CommitVoiceTreatment;
 }) {
 	const te = useScopedT("editor");
 	// A small collapse affordance floated over the reused pane header.
@@ -1634,7 +1648,8 @@ function FacetBody({
 	);
 
 	if (facet === "layout") return wrap(collapse, <LayoutPane />);
-	if (facet === "audio") return wrap(collapse, <AudioPane />);
+	if (facet === "audio")
+		return wrap(collapse, <AudioPane commitVoiceTreatment={commitVoiceTreatment} />);
 	if (facet === "cursor") return wrap(collapse, <CursorPane />);
 	if (facet === "transcript") return wrap(collapse, <TranscriptPane {...transcriptProps} />);
 	// `effects` is the fallthrough rather than a branch of its own: the union has no

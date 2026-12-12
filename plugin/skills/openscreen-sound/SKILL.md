@@ -1,6 +1,6 @@
 ---
 name: openscreen-sound
-description: Gives an OpenScreen film its sound, narration and music, and checks it by measurement. Covers recorded narration or narration synthesised by a text-to-speech tool the user already has (local, or a service with their own key), music imported or composed in code so its beat grid is known and cuts land on it, keeping the mix simple rather than layered, bringing files in with importMedia and placing them with addAudio and setAudio (lane, gain, fades, offset), ducking music 6 to 12 dB under a voice, loudness targets per destination (about -14 LUFS integrated, -1 dBTP), and measuring loudness, true peak and unintended silences with getAudioReport after every change of timing. Use when the user asks for a voiceover, narration, music, a soundtrack, background music, sound design, click sounds, ducking, a mix that sounds wrong, LUFS or loudness, or a film that should not be silent. Not for captions (openscreen-demo), visual motion (openscreen-motion) or shader effects (openscreen-effects).
+description: Gives an OpenScreen film its sound, narration and music, and checks it by measurement. Covers studio voice enhancement (enhanceVoice: local fast/quality/enhance or ElevenLabs Audio Isolation), discovering configured TTS/avatar providers (listVoiceProviders), generating AI speech or talking-head avatar clips (generateSpeech: Gemini TTS, ElevenLabs, local offline Kokoro/Piper via sherpa-onnx, or HeyGen avatar) as a voiceover lane (including muteRecording) or transcript word insertion, music imported or composed in code so its beat grid is known, ducking music 6 to 12 dB under a voice, loudness targets (about -14 LUFS integrated, -1 dBTP), and measuring loudness, true peak and unintended silences with getAudioReport after every timing change. Use when the user asks for voice enhancement, noise reduction, AI TTS voiceover, HeyGen avatar speech, narration, music, ducking, LUFS or loudness, or a film that should not be silent. Not for captions (openscreen-demo), visual motion (openscreen-motion) or shader effects (openscreen-effects).
 ---
 
 # Give the film its sound
@@ -23,16 +23,25 @@ skill: <!-- full-plugin -->offer to update it (see the `openscreen-demo` skill, 
 - **Muted autoplay is the default** on X and LinkedIn: the film must work silent, with callouts
   carrying the story. Sound is the bonus, never the only carrier of meaning.
 
-## 2. Narration
+## 2. Voice enhancement & narration
 
-**Recorded:** the user narrates while recording (`startRecording` with `microphone: true`, see
+**Clean up a recorded voice (`enhanceVoice`):**
+- Call `listVoiceProviders` first to inspect `enhancement.availableModes` (`fast`, `quality`, `enhance`, and `elevenlabs-isolation` if the user connected an ElevenLabs API key).
+- For recorded video, confirm with the user that the track is voice-only (no system audio), then call `enhanceVoice({ assetId?, mode, confirmMixedAudio: true })`.
+- `elevenlabs-isolation` uploads audio to ElevenLabs: always get explicit user confirmation first and pass `confirmCloudUpload: true`.
+- `enhanceVoice` is non-destructive (`mode: "original"` restores the raw recording).
+
+**Recorded narration:** the user narrates while recording (`startRecording` with `microphone: true`, see
 `openscreen-demo`), or records a voiceover file you import.
 
-**Synthesised:** use a text-to-speech tool the user already has: a local model, or a service with
-their own key. Never sign them up for a paid service. When they have none, a local open-weight
-model with a permissive licence for both code and weights is the default (for example Kokoro,
-Apache-2.0, without voice cloning). Check the weights' licence apart from the code's: some open
-models forbid commercial use.
+**Synthesised speech (`listVoiceProviders` + `generateSpeech`):**
+- Call `listVoiceProviders({ provider?, language?, search? })` to see which providers the user configured in Settings -> Voice & Audio (`google` Gemini TTS, `elevenlabs`, offline `kokoro` / `piper` via `sherpa-onnx`, and `heygen` avatars), without ever touching API keys.
+- Prefer local offline models (`kokoro` / `piper`) or a service the user already configured. Never sign them up for a paid service.
+- Call `generateSpeech` with:
+  - `mode: "voiceover"` (default): synthesizes speech and places a voiceover track at `startSec`. Pass `muteRecording: true` when replacing or speaking over the recording's own audio.
+  - `mode: "insert_at_word"`: inserts a spoken clip beside `anchorWordId` (`side: "before" | "after"`) using either a recording freeze-frame (`visualMode: "freeze-frame"`) or a HeyGen lip-sync video (`visualMode: "heygen-avatar"`).
+  - `mode: "heygen_avatar"`: inserts a standalone HeyGen talking-head video clip at `startSec` (or beside `anchorWordId`).
+- Measure with `getAudioReport` after every speech or timing change.
 
 Write narration for the picture:
 - About 2.5 words per second (150 a minute). Count the words against each beat's length before
@@ -70,7 +79,7 @@ change at the story's turns, or one steady bed under a calm demo.
 2. `addAudio` with that `assetId`, `startSec` (ruler seconds), `endSec` (omit it to play the whole
    file), `kind` (`"voiceover"` or `"music"`), `offsetSec` (where in the file to start),
    `gainDb` (-60 to 12, 0 unchanged), `fadeInMs` / `fadeOutMs` (0 to 5000).
-3. `setAudio` with the `audioId` changes any of those, plus `muted` and `loop`, on the whole
+3. `setAudio` with the `audioId` changes any of those, plus `muted`, `muteRecording` (on voiceover tracks, silences the recording underneath) and `loop`, on the whole
    track. `removeModifier` removes a track; `removeMedia` then drops an unused file.
 
 Placement rules:

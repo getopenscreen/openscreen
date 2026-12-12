@@ -193,7 +193,11 @@
 		"noClipTranscript": "Bu klip için döküm yok — medya kartını açıp yeniden oluşturun.",
 		"editingHintDev": "Bir kelimeye çift tıklayarak düzeltin, Backspace onu videodan keser, iki kelimenin arasına yazarak yeni kelime ekleyin.",
 		"noAudio": "Bu medyada ses parçası yok",
-		"blankedWord": "boşaltıldı"
+		"blankedWord": "boşaltıldı",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -268,6 +272,43 @@
 		"high": "Source",
 		"medium": "1080p"
 	},
+	"voiceTreatment": {
+		"systemAudio": "Bu kayıt sistem sesi içeriyor. Yalnızca konuşma içeren bir parça seçin.",
+		"estimatedProgress": "Tahmini ilerleme: %{{percent}}",
+		"apply": "Uygula",
+		"appliedMode": "“{{mode}}” zaten uygulandı",
+		"seekPreview": "Önizleme konumu",
+		"applyWithEstimate": "Uygula (yaklaşık {{duration}})",
+		"estimateHelp": "Süre tahminidir ve bilgisayara göre değişir. İlk kullanımda ek bir indirme gerekebilir.",
+		"preparing": "Ses hazırlanıyor…",
+		"downloading": "Model indiriliyor…",
+		"finishing": "Ses işleme tamamlanıyor…",
+		"title": "Gürültü azaltma",
+		"voiceOnly": "Bu kayıt yalnızca konuşma mı içeriyor?",
+		"fast": "Hızlı",
+		"quality": "Kalite",
+		"original": "Orijinal",
+		"treated": "İşlenmiş",
+		"preview": "Önizleme",
+		"cancel": "İptal",
+		"processing": "Ses işleniyor…",
+		"unavailable": "Konuşma sesi işleme bu sürümde kullanılamıyor.",
+		"busy": "Başka bir ses işleme işlemi devam ediyor.",
+		"unsupported": "Yalnızca konuşma içeren tek bir ses parçasına sahip bir kayıt seçin.",
+		"failed": "Ses işlenemedi. Orijinal ses hâlâ kullanılabilir.",
+		"changed": "Kaynak işleme sırasında değişti.",
+		"confirm": "Evet, devam et",
+		"noiseOnly": "Yalnızca gürültüyü azalt",
+		"noiseAndVoice": "Gürültüyü azalt + konuşmayı iyileştir",
+		"enhanceHelp": "Gürültüyü azaltır ve konuşmayı daha anlaşılır hâle getirir.",
+		"noiseMode": "Gürültü azaltma",
+		"mode": "Mod",
+		"recommended": "Gürültü giderme için önerilir",
+		"help": "Kayıttan sonra gürültüyü azaltır. Orijinal sesi geri yüklemek için kapatın.",
+		"cloudIsolation": "Studio cloud (ElevenLabs)",
+		"cloudHelp": "Uploads your voice track to ElevenLabs Audio Isolation using your configured API key.",
+		"cloudConsent": "Upload this voice audio to ElevenLabs to isolate and clean speech?"
+	},
 	"audioTrack": {
 		"defaultLabel": "Ses parçası",
 		"importFailed": "Ses eklenemedi",
@@ -278,7 +319,8 @@
 		"slipHint": "{{modifier}} tuşunu basılı tutup sürükleyerek sesi parça içinde kaydırın",
 		"help": "Bu ses kanalının seviyesi, geçişleri ve döngüsü. Önizlemede ve dışa aktarımda kaydın üzerine miksleniyor. Müzik kanalı, biri konuşurken kendiliğinden kısılır. Kanalı taşımak veya yeniden boyutlandırmak için zaman çizelgesinde sürükleyin; içindeki sesi kaydırmak için Alt tuşunu basılı tutarak sürükleyin.",
 		"add": "Ses parçası ekle",
-		"mute": "Sessiz"
+		"mute": "Sessiz",
+		"muteRecording": "Bu seslendirme sırasında kayıt sesini kapat"
 	},
 	"layout": {
 		"help": "Web kamerasının ekranla birleştirilme biçimi: resim içinde resim, dikey yığın, çift çerçeve, şekil, yuvarlaklık, boyut, konum ve aynalama.",
@@ -392,11 +434,19 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Oynatma ses düzeyi",
+		"playbackVolumeHelp": "Düzenleyicideki dinleme ses düzeyini ayarlar.",
 		"outputGain": "Çıkış seviyesi",
 		"muteRecording": "Kaydın sesini kapat",
 		"help": "Sesler otomatik olarak standart bir ses yüksekliğine getirilir. Çıkış seviyesini buradan ayarlayın; önizlemede ve dışa aktarmada aynı şekilde uygulanır.",
 		"reset": "Sesi sıfırla",
-		"title": "Ses"
+		"title": "Ses",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Dil"

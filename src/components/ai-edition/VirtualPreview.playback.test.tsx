@@ -2,7 +2,12 @@
 import "@testing-library/jest-dom";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type AxcutClip, type AxcutTrimRange, createEmptyDocument } from "@/lib/ai-edition/schema";
+import {
+	type AxcutAudioTrack,
+	type AxcutClip,
+	type AxcutTrimRange,
+	createEmptyDocument,
+} from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import type { SpeedRegion } from "@/lib/ai-edition/timeline/speed";
 import { type VideoSource, VirtualPreview } from "./VirtualPreview";
@@ -376,13 +381,14 @@ describe("VirtualPreview imported audio tracks", () => {
 		origin: "user" as const,
 	};
 
-	function mountWithAudio() {
+	function mountWithAudio(audioTrack: AxcutAudioTrack = track, speed = 1) {
 		const sources: VideoSource[] = [{ id: "a1", src: "file:///tmp/a1.mp4", label: "a1" }];
 		const audioSources: VideoSource[] = [{ id: "aud", src: "file:///tmp/vo.mp3", label: "vo" }];
 		const { container } = render(
 			<VirtualPreview
 				videoSources={sources}
-				audioTracks={[track]}
+				audioTracks={[audioTrack]}
+				speedRegions={[{ id: "speed", startMs: 0, endMs: 10_000, speed }]}
 				audioSources={audioSources}
 				clips={[clip("c1", "a1", 0, 10, 0)]}
 				onTimeChange={vi.fn()}
@@ -396,12 +402,76 @@ describe("VirtualPreview imported audio tracks", () => {
 			'[data-testid="preview-audio-track-trk"]',
 		);
 		if (!audioEl) throw new Error("no track <audio>");
-		return { video, audioEl, audio: driveAudioEl(audioEl) };
+		const originalAudio = container.querySelector<HTMLAudioElement>(
+			'[data-testid="preview-audio-primary"]',
+		);
+		return { video, audioEl, audio: driveAudioEl(audioEl), originalAudio };
 	}
 
 	it("mounts one <audio> per track with the asset's URL", () => {
 		const { audioEl } = mountWithAudio();
 		expect(audioEl.getAttribute("src")).toBe("file:///tmp/vo.mp3");
+	});
+
+	it("silences only the recording inside a replacement voiceover", () => {
+		const { video, audioEl, originalAudio } = mountWithAudio({
+			...track,
+			kind: "voiceover",
+			muteRecording: true,
+		});
+		expect(originalAudio?.volume).toBe(1);
+		video.play();
+		video.seekTo(3);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(0);
+		expect(audioEl.volume).toBe(1);
+		video.seekTo(5);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(1);
+	});
+
+	it.each([
+		{ speed: 2, inside: 5, after: 6.2 },
+		{ speed: 0.5, inside: 2.5, after: 3.1 },
+	])("uses output-time replacement bounds at speed $speed", ({ speed, inside, after }) => {
+		const { video, originalAudio } = mountWithAudio(
+			{
+				...track,
+				kind: "voiceover",
+				muteRecording: true,
+			},
+			speed,
+		);
+		video.play();
+		video.seekTo(inside);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(0);
+		video.seekTo(after);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(1);
+	});
+
+	it("uses track bounds before metadata and restores the recording on media failure", () => {
+		const { video, audioEl, originalAudio } = mountWithAudio({
+			...track,
+			kind: "voiceover",
+			muteRecording: true,
+		});
+		Object.defineProperty(audioEl, "duration", { configurable: true, value: NaN });
+		video.play();
+		video.seekTo(3);
+		tick();
+		tick();
+		expect(originalAudio?.volume).toBe(0);
+
+		Object.defineProperty(audioEl, "duration", { configurable: true, value: 10 });
+		Object.defineProperty(audioEl, "error", { configurable: true, value: { code: 3 } });
+		tick();
+		expect(originalAudio?.volume).toBe(1);
 	});
 
 	it("plays inside the window at the trim-offset source time, pauses outside", () => {
@@ -1534,5 +1604,129 @@ describe("VirtualPreview replay", () => {
 		tick();
 
 		expect(reportedTimes(onTimeChange).at(-1)).toBe(16);
+	});
+});
+
+// Installing a voice treatment, or restoring the original, re-points the asset on screen at
+// another file. React keeps the element, which is keyed on the asset, and the browser reloads
+// it: back to 0, and paused without a `pause` event, so the transport still shows playback.
+describe("VirtualPreview re-pointed at another file of the same asset", () => {
+	const ORIGINAL = "file:///tmp/a1.mp4";
+	const TREATED = "file:///tmp/a1.voice-treated.mkv";
+	const clips = [clip("one", "a1", 0, 10, 0)];
+
+	function mountPlayingAt(src: string, sourceTimeSec: number) {
+		const cancelRef = { current: null as (() => void) | null };
+		let seekTarget: { timeSec: number; requestId: number } | null = null;
+		const tree = (next: string) => (
+			<VirtualPreview
+				videoSources={[{ id: "a1", src: next, label: "a1" }]}
+				clips={clips}
+				cancelPendingPlaybackRef={cancelRef}
+				seekTarget={seekTarget}
+			/>
+		);
+		const view = render(tree(src));
+		const element = view.container.querySelector("video") as HTMLVideoElement;
+		const video = driveVideo(element);
+		act(() => fireEvent.loadedMetadata(element));
+		act(() => {
+			element.play();
+			fireEvent.play(element);
+		});
+		video.seekTo(sourceTimeSec);
+		tick();
+		return {
+			cancelRef,
+			element,
+			video,
+			swapTo(next: string) {
+				// The media load algorithm, run as React sets the new `src`: before any effect.
+				video.pause();
+				video.seekTo(0);
+				act(() => view.rerender(tree(next)));
+				expect(view.container.querySelector("video")).toBe(element);
+				expect(element.getAttribute("src")).toBe(next);
+			},
+			/** Move the playhead from the timeline, as the shell's seek requests do. */
+			seek(timeSec: number) {
+				seekTarget = { timeSec, requestId: (seekTarget?.requestId ?? 0) + 1 };
+				act(() => view.rerender(tree(element.getAttribute("src") ?? src)));
+			},
+		};
+	}
+
+	it.each([
+		["the treatment goes in", ORIGINAL, TREATED],
+		["the original comes back", TREATED, ORIGINAL],
+	])("keeps playing from the same place when %s", (_, from, to) => {
+		const { element, video, swapTo } = mountPlayingAt(from, 4);
+
+		swapTo(to);
+		// Nothing steers the element before the new file has metadata to seek in.
+		tick();
+		expect(video.currentTime).toBe(0);
+		act(() => fireEvent.loadedMetadata(element));
+
+		expect(video.currentTime).toBe(4);
+		expect(element.play).toHaveBeenCalledTimes(2);
+		expect(element.paused).toBe(false);
+	});
+
+	it("stays paused at the same place when it was paused", () => {
+		const { element, video, swapTo } = mountPlayingAt(ORIGINAL, 4);
+		act(() => {
+			element.pause();
+			fireEvent.pause(element);
+		});
+
+		swapTo(TREATED);
+		act(() => fireEvent.loadedMetadata(element));
+
+		expect(video.currentTime).toBe(4);
+		expect(element.play).toHaveBeenCalledTimes(1);
+		expect(element.paused).toBe(true);
+	});
+
+	it("does not resume playback stopped before the new file answers, then or at the next swap", () => {
+		const { cancelRef, element, video, swapTo } = mountPlayingAt(ORIGINAL, 4);
+		// What the shell's transport listens to.
+		const pauses = vi.fn();
+		element.addEventListener("pause", pauses);
+
+		swapTo(TREATED);
+		act(() => cancelRef.current?.());
+		// The load paused the element without a `pause` event; the transport hears one now.
+		expect(pauses).toHaveBeenCalledTimes(1);
+		act(() => fireEvent.loadedMetadata(element));
+
+		expect(video.currentTime).toBe(4);
+		expect(element.play).toHaveBeenCalledTimes(1);
+		expect(element.paused).toBe(true);
+
+		swapTo(ORIGINAL);
+		act(() => fireEvent.loadedMetadata(element));
+		expect(element.play).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not go back to a scrub that was waiting on a seek the new file cut short", () => {
+		const { element, video, swapTo, seek } = mountPlayingAt(ORIGINAL, 4);
+		let seeking = false;
+		Object.defineProperty(element, "seeking", { configurable: true, get: () => seeking });
+		seek(2);
+		expect(video.currentTime).toBe(2);
+		// The demuxer is still on that seek when the playhead moves on: the scrub waits for it.
+		seeking = true;
+		seek(5);
+		expect(video.currentTime).toBe(2);
+
+		// The load ends that seek with no `seeked`, and the playhead moves again before it answers.
+		swapTo(TREATED);
+		seeking = false;
+		seek(6);
+		act(() => fireEvent.loadedMetadata(element));
+		expect(video.currentTime).toBe(6);
+		act(() => fireEvent.seeked(element));
+		expect(video.currentTime).toBe(6);
 	});
 });

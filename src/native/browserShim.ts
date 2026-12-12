@@ -3,6 +3,15 @@
 // The dev server at http://localhost:5173 can be opened in Chrome/Firefox for
 // rapid iteration without the Electron window overhead.
 
+import {
+	CLOUD_AUDIO_PROVIDER_IDS,
+	type CloudAudioProviderId,
+	GEMINI_PREBUILT_VOICES,
+	getLocalTtsModelSpec,
+	isLocalTtsProviderId,
+	KOKORO_LOCAL_MODELS,
+	PIPER_LOCAL_MODELS,
+} from "../../electron/ai-edition/audio-provider-registry";
 import { PROVIDER_DEFINITIONS } from "../../electron/ai-edition/provider-registry";
 import { axcutSchemaVersion, migrateRawDocumentToCurrent } from "../lib/ai-edition/schema";
 import {
@@ -330,9 +339,10 @@ function createShimBridgeClient() {
 			// ponytail: same as saveToStorage
 		}
 	};
+	const llmProviderIds = new Set(PROVIDER_DEFINITIONS.map((d) => d.id));
 	const buildLlmSnapshot = () => ({
 		config: activeConfig,
-		connectedProviders: [...credentialsByProvider.keys()],
+		connectedProviders: [...credentialsByProvider.keys()].filter((id) => llmProviderIds.has(id)),
 		availableProviders: PROVIDER_DEFINITIONS.map((d) => ({
 			id: d.id,
 			label: d.label,
@@ -345,6 +355,77 @@ function createShimBridgeClient() {
 			credentialKind: credentialsByProvider.has(def.id) ? "api-key" : null,
 		})),
 	});
+
+	const audioStorageKey = "browser-shim-audio-config-v1";
+	type ShimAudioConfig = {
+		ttsProvider: "kokoro" | "piper" | "google" | "elevenlabs";
+		ttsModel: string;
+		ttsVoiceId: string;
+		localKokoroModelId: string;
+		localPiperModelId: string;
+		voiceEnhancementBackend: "local" | "elevenlabs-isolation";
+		heygen: { avatarId: string; voiceId: string; aspectRatio: "16:9" | "9:16" | "1:1" };
+	};
+	let audioConfig: ShimAudioConfig = {
+		ttsProvider: "kokoro",
+		ttsModel: KOKORO_LOCAL_MODELS[0].id,
+		ttsVoiceId: KOKORO_LOCAL_MODELS[0].defaultVoiceId,
+		localKokoroModelId: KOKORO_LOCAL_MODELS[0].id,
+		localPiperModelId: PIPER_LOCAL_MODELS[0].id,
+		voiceEnhancementBackend: "local",
+		heygen: { avatarId: "", voiceId: "", aspectRatio: "16:9" },
+	};
+	(() => {
+		try {
+			const raw = localStorage.getItem(audioStorageKey);
+			if (!raw) return;
+			const parsed = JSON.parse(raw) as Partial<ShimAudioConfig>;
+			audioConfig = {
+				...audioConfig,
+				...parsed,
+				heygen: { ...audioConfig.heygen, ...parsed.heygen },
+			};
+		} catch {
+			// Ignore malformed browser-shim localStorage.
+		}
+	})();
+	const saveAudioState = () => {
+		try {
+			localStorage.setItem(audioStorageKey, JSON.stringify(audioConfig));
+		} catch {
+			// Ignore storage quota errors in browser shim.
+		}
+	};
+	const buildAudioSnapshot = () => {
+		const connectedProviders = CLOUD_AUDIO_PROVIDER_IDS.filter((id) =>
+			credentialsByProvider.has(id),
+		);
+		return {
+			config: { ...audioConfig, heygen: { ...audioConfig.heygen } },
+			connectedProviders,
+			providerSummary: CLOUD_AUDIO_PROVIDER_IDS.map((providerId) => ({
+				providerId,
+				connected: credentialsByProvider.has(providerId),
+				sharedWithLlm: providerId === "google",
+			})),
+			localModels: [
+				{
+					providerId: "kokoro" as const,
+					modelId: audioConfig.localKokoroModelId,
+					installed: false,
+					modelDir: "",
+					sizeMb: getLocalTtsModelSpec("kokoro", audioConfig.localKokoroModelId).sizeMb,
+				},
+				{
+					providerId: "piper" as const,
+					modelId: audioConfig.localPiperModelId,
+					installed: false,
+					modelDir: "",
+					sizeMb: getLocalTtsModelSpec("piper", audioConfig.localPiperModelId).sizeMb,
+				},
+			],
+		};
+	};
 
 	// ponytail: chat sessions per project, persisted to localStorage so a
 	// reload doesn't blank the active conversation. Matches the real chat
@@ -554,7 +635,13 @@ function createShimBridgeClient() {
 			listRecordings: () => Promise.resolve({ success: true, recordings: [], unreadable: 0 }),
 			deleteRecordings: (_ids: string[], _disposal: "trash" | "permanent") =>
 				Promise.resolve({ success: true }),
-			addAsset: (projectId: string, path: string, label?: string, kind?: "video" | "audio") => {
+			addAsset: (
+				projectId: string,
+				path: string,
+				label?: string,
+				kind?: "video" | "audio",
+				hasSystemAudio?: boolean,
+			) => {
 				const doc = documentsByProject[projectId];
 				if (!doc) return Promise.resolve({ assetId: "", document: null });
 				const assetId = `asset_${Math.random().toString(36).slice(2, 10)}`;
@@ -564,6 +651,7 @@ function createShimBridgeClient() {
 					kind: assetKind,
 					label: label || path.split(/[\\/]/).pop() || "Recording",
 					originalPath: path,
+					...(hasSystemAudio ? { hasSystemAudio } : {}),
 				};
 				// Mirror the main-process rule: an audio import never claims the empty
 				// primary slot (see document-service.addAsset).
@@ -634,6 +722,111 @@ function createShimBridgeClient() {
 			llmListProviderModels: (providerId: string) =>
 				Promise.resolve({
 					models: [`${providerId}-demo-model-1`, `${providerId}-demo-model-2`],
+				}),
+			audioGetSnapshot: () => Promise.resolve(buildAudioSnapshot()),
+			audioSetConfig: (patch: Partial<ShimAudioConfig>) => {
+				audioConfig = {
+					...audioConfig,
+					...patch,
+					heygen: { ...audioConfig.heygen, ...patch.heygen },
+				};
+				saveAudioState();
+				return Promise.resolve({ success: true, snapshot: buildAudioSnapshot() });
+			},
+			audioSetApiKey: (providerId: CloudAudioProviderId, apiKey: string) => {
+				if (apiKey.trim()) credentialsByProvider.set(providerId, { apiKey: apiKey.trim() });
+				else credentialsByProvider.delete(providerId);
+				saveLlmState();
+				return Promise.resolve({ success: true, snapshot: buildAudioSnapshot() });
+			},
+			audioRemoveApiKey: (providerId: CloudAudioProviderId) => {
+				credentialsByProvider.delete(providerId);
+				if (
+					providerId === "elevenlabs" &&
+					audioConfig.voiceEnhancementBackend === "elevenlabs-isolation"
+				) {
+					audioConfig = { ...audioConfig, voiceEnhancementBackend: "local" };
+					saveAudioState();
+				}
+				saveLlmState();
+				return Promise.resolve({ success: true, snapshot: buildAudioSnapshot() });
+			},
+			audioTestConnection: (providerId: string) => {
+				if (isLocalTtsProviderId(providerId)) {
+					return Promise.resolve({ ok: true, providerId, detail: "Local sherpa-onnx catalog" });
+				}
+				const ok = credentialsByProvider.has(providerId);
+				return Promise.resolve(
+					ok
+						? { ok: true, providerId, detail: "Connected (browser shim)" }
+						: { ok: false, providerId, error: "Not connected" },
+				);
+			},
+			audioListVoices: (providerId: string, modelId?: string) => {
+				if (isLocalTtsProviderId(providerId)) {
+					const spec = getLocalTtsModelSpec(providerId, modelId);
+					return Promise.resolve({
+						voices: spec.voices.map((v) => ({ ...v, source: "local" as const })),
+					});
+				}
+				if (providerId === "google") {
+					return Promise.resolve({
+						voices: GEMINI_PREBUILT_VOICES.map((v) => ({
+							id: v.id,
+							name: `${v.name} (${v.tone})`,
+							description: v.tone,
+							source: "prebuilt" as const,
+						})),
+					});
+				}
+				return Promise.resolve({
+					voices: credentialsByProvider.has(providerId)
+						? [{ id: `${providerId}-demo-voice`, name: `${providerId} Demo Voice` }]
+						: [],
+					...(credentialsByProvider.has(providerId) ? {} : { error: "Not connected" }),
+				});
+			},
+			audioListHeygenAvatars: () =>
+				Promise.resolve({
+					avatars: credentialsByProvider.has("heygen")
+						? [{ avatarId: "demo_avatar", name: "Demo Avatar" }]
+						: [],
+					...(credentialsByProvider.has("heygen") ? {} : { error: "Not connected" }),
+				}),
+			audioListLocalTtsModels: () =>
+				Promise.resolve({
+					models: [...KOKORO_LOCAL_MODELS, ...PIPER_LOCAL_MODELS].map((spec) => ({
+						providerId: KOKORO_LOCAL_MODELS.includes(spec)
+							? ("kokoro" as const)
+							: ("piper" as const),
+						modelId: spec.id,
+						label: spec.label,
+						languages: [...spec.languages],
+						sizeMb: spec.sizeMb,
+						installed: false,
+						modelDir: "",
+						voices: spec.voices.map((v) => ({ ...v, source: "local" as const })),
+					})),
+				}),
+			audioDownloadLocalTtsModel: () =>
+				Promise.resolve({
+					success: false,
+					error: "Local model download requires the desktop app.",
+				}),
+			audioRemoveLocalTtsModel: () =>
+				Promise.resolve({
+					success: true,
+					snapshot: buildAudioSnapshot(),
+				}),
+			audioSynthesizeTts: () =>
+				Promise.resolve({
+					success: false,
+					error: "TTS synthesis requires the desktop app.",
+				}),
+			audioGenerateHeygenAvatar: () =>
+				Promise.resolve({
+					success: false,
+					error: "HeyGen avatar video generation requires the desktop app.",
 				}),
 			chatRun: (projectId: string, sessionId: string, message?: string) => {
 				const sessions = getSessions(projectId);

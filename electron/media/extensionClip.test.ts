@@ -3,7 +3,11 @@
 
 import { describe, expect, it } from "vitest";
 import { extensionClipPath } from "../../src/lib/ai-edition/timeline/clip-parts";
-import { extensionClipArgs } from "./extensionClip";
+import {
+	avatarExtensionClipArgs,
+	extensionClipArgs,
+	freezeFrameExtensionClipArgs,
+} from "./extensionClip";
 
 const SPEC = { durationSec: 3.6, fps: 30, width: 1920, height: 1080 };
 
@@ -85,5 +89,44 @@ describe("extensionClipPath", () => {
 		expect(extensionClipPath(`C:${BS}rec${BS}take.mp4`, "w1", 1)).toBe(
 			`C:${BS}rec${BS}.openscreen-extensions${BS}w1_1000.mp4`,
 		);
+	});
+});
+
+describe("TTS & HeyGen extension clips", () => {
+	it("builds freeze-frame args holding a recording frame over synthesized TTS audio", () => {
+		const cmd = freezeFrameExtensionClipArgs(
+			{
+				...SPEC,
+				durationSec: 2.25,
+				sourceVideoPath: "C:/rec/take.mp4",
+				frameAtSec: 4.5,
+				ttsAudioPath: "C:/rec/.openscreen-extensions/voice-tts/google_abc.wav",
+			},
+			"C:/rec/.openscreen-extensions/synth_1_2250_deadbeef.mp4",
+			"win32",
+		);
+		expect(cmd).toContain("-ss");
+		expect(cmd[cmd.indexOf("-ss") + 1]).toBe("4.500");
+		expect(cmd).toContain("C:/rec/take.mp4");
+		expect(cmd).toContain("C:/rec/.openscreen-extensions/voice-tts/google_abc.wav");
+		expect(cmd.find((a) => a.includes("tpad=stop_mode=clone"))).toContain("stop_duration=2.250");
+		expect(cmd[cmd.indexOf("-t") + 1]).toBe("2.250");
+	});
+
+	it("builds avatar args conforming a HeyGen video and optional TTS audio to host geometry", () => {
+		const cmd = avatarExtensionClipArgs(
+			{
+				...SPEC,
+				durationSec: 3.1,
+				avatarVideoPath: "C:/rec/.openscreen-extensions/heygen/avatar_123.mp4",
+				ttsAudioPath: "C:/rec/.openscreen-extensions/voice-tts/el.wav",
+			},
+			"C:/rec/.openscreen-extensions/synth_1_3100_cafe.mp4",
+			"darwin",
+		);
+		expect(cmd).toContain("C:/rec/.openscreen-extensions/heygen/avatar_123.mp4");
+		expect(cmd).toContain("C:/rec/.openscreen-extensions/voice-tts/el.wav");
+		expect(cmd).toContain("1:a");
+		expect(cmd[cmd.indexOf("-c:v") + 1]).toBe("h264_videotoolbox");
 	});
 });

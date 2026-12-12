@@ -3,6 +3,11 @@ import path from "node:path";
 import { documentSchema } from "../../../src/lib/ai-edition/schema";
 import type {
 	AiEditionAssetResult,
+	AiEditionAudioConfigMutationResult,
+	AiEditionAudioConfigPatch,
+	AiEditionAudioConnectionTestResult,
+	AiEditionAudioSnapshot,
+	AiEditionAudioVoicesResult,
 	AiEditionCaptionTranslateResult,
 	AiEditionChatBudget,
 	AiEditionChatCompactResult,
@@ -13,16 +18,33 @@ import type {
 	AiEditionChatSessionSummary,
 	AiEditionDeleteResult,
 	AiEditionDocumentResult,
+	AiEditionHeygenAvatarsResult,
+	AiEditionHeygenGeneratePayload,
+	AiEditionHeygenGenerateResult,
 	AiEditionLlmConfig,
 	AiEditionLlmDisconnectResult,
 	AiEditionLlmSnapshot,
+	AiEditionLocalTtsModelMutationResult,
+	AiEditionLocalTtsModelsResult,
 	AiEditionMcpStatus,
 	AiEditionProjectRecordingsResult,
 	AiEditionProjectSummary,
 	AiEditionRecordingsDeleteResult,
 	AiEditionRecordingsDisposal,
 	AiEditionRecordingsListResult,
+	AiEditionTtsSynthesizePayload,
+	AiEditionTtsSynthesizeResult,
 } from "../../../src/native/contracts";
+import type { AudioConfigStore } from "../../ai-edition/audio-config-store";
+import {
+	type AudioProviderId,
+	CLOUD_AUDIO_PROVIDER_IDS,
+	type CloudAudioProviderId,
+	getAudioProviderDefinition,
+	isCloudAudioProviderId,
+	isLocalTtsProviderId,
+	type LocalTtsProviderId,
+} from "../../ai-edition/audio-provider-registry";
 import {
 	type CaptionTranslateSegment,
 	translateCaptionSegments,
@@ -47,8 +69,26 @@ import {
 	resolveRecordingIds,
 } from "../../ai-edition/project-recordings";
 import { PROVIDER_DEFINITIONS } from "../../ai-edition/provider-registry";
+import {
+	getLocalTtsModelStatus,
+	listElevenLabsVoices,
+	listGeminiVoices,
+	listHeyGenAvatars,
+	listHeyGenVoices,
+	listLocalTtsVoices,
+	testElevenLabsConnection,
+	testGeminiTtsConnection,
+	testHeyGenConnection,
+} from "../../ai-edition/tts-providers";
 import type { McpController } from "../../mcp/mcp-controller";
+import { synthesizeHeyGenAvatar } from "../../media/heygenService";
 import { forgetMediaLinks } from "../../media/mediaLinksRegistry";
+import {
+	ensureLocalTtsModel,
+	listLocalTtsModels,
+	removeLocalTtsModel,
+} from "../../media/ttsModelManager";
+import { synthesizeTts } from "../../media/ttsService";
 
 async function fileExists(filePath: string): Promise<boolean> {
 	return fs.access(filePath).then(
@@ -70,6 +110,10 @@ export interface AiEditionServiceOptions {
 	 * method the renderer has to invoke first.
 	 */
 	llmConfig: () => LlmConfigStore;
+	/** Lazily resolves the non-secret audio/TTS/avatar configuration store. */
+	audioConfig?: () => AudioConfigStore;
+	/** Root userData path used to inspect installed local sherpa-onnx TTS models. */
+	userDataPath?: () => string;
 	runChat: (
 		projectId: string,
 		sessionId: string,
@@ -122,6 +166,7 @@ export class AiEditionService {
 	constructor(private readonly options: AiEditionServiceOptions) {}
 
 	private llmConfigInstance: LlmConfigStore | null = null;
+	private audioConfigInstance: AudioConfigStore | null = null;
 
 	/**
 	 * Resolves the store on first use, then holds it — `llmGetSnapshot` alone
@@ -132,6 +177,16 @@ export class AiEditionService {
 			this.llmConfigInstance = this.options.llmConfig();
 		}
 		return this.llmConfigInstance;
+	}
+
+	private get audioConfig(): AudioConfigStore {
+		if (!this.audioConfigInstance) {
+			if (!this.options.audioConfig) {
+				throw new Error("Audio configuration store is not configured.");
+			}
+			this.audioConfigInstance = this.options.audioConfig();
+		}
+		return this.audioConfigInstance;
 	}
 
 	async listProjects(): Promise<AiEditionProjectSummary[]> {
@@ -354,8 +409,14 @@ export class AiEditionService {
 		path: string,
 		label?: string,
 		kind?: "video" | "audio",
+		hasSystemAudio?: boolean,
 	): Promise<AiEditionAssetResult> {
-		const document = await this.options.documents.addAsset(projectId, { path, label, kind });
+		const document = await this.options.documents.addAsset(projectId, {
+			path,
+			label,
+			kind,
+			...(hasSystemAudio ? { hasSystemAudio } : {}),
+		});
 		// The just-added asset is always the last one; primaryAssetId is only a
 		// fallback for the video case and would point at the wrong asset for an
 		// audio import (which never claims primary), so prefer the tail.
@@ -466,6 +527,291 @@ export class AiEditionService {
 			return { models: [], error: `Provider ${providerId} does not expose a dynamic model list` };
 		} catch (error) {
 			return { models: [], error: error instanceof Error ? error.message : String(error) };
+		}
+	}
+
+	private resolveAudioApiKey(providerId: CloudAudioProviderId): string | null {
+		const def = getAudioProviderDefinition(providerId);
+		if (!def) return null;
+		return this.llmConfig.getApiKey(providerId, [...def.envKeys]);
+	}
+
+	async audioGetSnapshot(): Promise<AiEditionAudioSnapshot> {
+		const config = this.audioConfig.getConfig();
+		const connectedProviders: CloudAudioProviderId[] = [];
+		const providerSummary = CLOUD_AUDIO_PROVIDER_IDS.map((providerId) => {
+			const def = getAudioProviderDefinition(providerId);
+			const connected = Boolean(def && this.llmConfig.hasCredential(providerId, [...def.envKeys]));
+			if (connected) connectedProviders.push(providerId);
+			return {
+				providerId,
+				connected,
+				sharedWithLlm: providerId === "google",
+			};
+		});
+		const dataDir = this.options.userDataPath?.() ?? "";
+		const localModels = [
+			getLocalTtsModelStatus(dataDir, "kokoro", config.localKokoroModelId),
+			getLocalTtsModelStatus(dataDir, "piper", config.localPiperModelId),
+		];
+		return {
+			config,
+			connectedProviders,
+			providerSummary,
+			localModels,
+		};
+	}
+
+	async audioSetConfig(
+		patch: AiEditionAudioConfigPatch,
+	): Promise<AiEditionAudioConfigMutationResult> {
+		try {
+			await this.audioConfig.setConfig(patch);
+			return { success: true, snapshot: await this.audioGetSnapshot() };
+		} catch (error) {
+			return {
+				success: false,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioSetApiKey(
+		providerId: CloudAudioProviderId,
+		apiKey: string,
+	): Promise<AiEditionAudioConfigMutationResult> {
+		if (!isCloudAudioProviderId(providerId)) {
+			return { success: false, error: `Unknown audio provider ${providerId}` };
+		}
+		try {
+			await this.llmConfig.setCredential(providerId, { kind: "api-key", apiKey });
+			return { success: true, snapshot: await this.audioGetSnapshot() };
+		} catch (error) {
+			return {
+				success: false,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioRemoveApiKey(
+		providerId: CloudAudioProviderId,
+	): Promise<AiEditionAudioConfigMutationResult> {
+		if (!isCloudAudioProviderId(providerId)) {
+			return { success: false, error: `Unknown audio provider ${providerId}` };
+		}
+		try {
+			await this.llmConfig.removeCredential(providerId);
+			if (
+				providerId === "elevenlabs" &&
+				this.audioConfig.getConfig().voiceEnhancementBackend === "elevenlabs-isolation"
+			) {
+				await this.audioConfig.setConfig({ voiceEnhancementBackend: "local" });
+			}
+			return { success: true, snapshot: await this.audioGetSnapshot() };
+		} catch (error) {
+			return {
+				success: false,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioTestConnection(
+		providerId: AudioProviderId,
+	): Promise<AiEditionAudioConnectionTestResult> {
+		if (isLocalTtsProviderId(providerId)) {
+			const config = this.audioConfig.getConfig();
+			const modelId =
+				providerId === "kokoro" ? config.localKokoroModelId : config.localPiperModelId;
+			const status = getLocalTtsModelStatus(
+				this.options.userDataPath?.() ?? "",
+				providerId,
+				modelId,
+			);
+			return {
+				ok: true,
+				providerId,
+				detail: status.installed
+					? `Model ${status.modelId} installed locally`
+					: `Model ${status.modelId} ready to download (~${status.sizeMb} MB)`,
+			};
+		}
+		if (!isCloudAudioProviderId(providerId)) {
+			return { ok: false, providerId, error: `Unknown audio provider ${providerId}` };
+		}
+		const apiKey = this.resolveAudioApiKey(providerId);
+		if (!apiKey) {
+			return { ok: false, providerId, error: "Not connected" };
+		}
+		if (providerId === "google") return testGeminiTtsConnection(apiKey);
+		if (providerId === "elevenlabs") return testElevenLabsConnection(apiKey);
+		return testHeyGenConnection(apiKey);
+	}
+
+	async audioListVoices(
+		providerId: AudioProviderId,
+		modelId?: string,
+	): Promise<AiEditionAudioVoicesResult> {
+		try {
+			if (isLocalTtsProviderId(providerId)) {
+				const config = this.audioConfig.getConfig();
+				const resolvedModelId =
+					modelId ||
+					(providerId === "kokoro" ? config.localKokoroModelId : config.localPiperModelId);
+				return { voices: listLocalTtsVoices(providerId, resolvedModelId) };
+			}
+			if (!isCloudAudioProviderId(providerId)) {
+				return { voices: [], error: `Unknown audio provider ${providerId}` };
+			}
+			const apiKey = this.resolveAudioApiKey(providerId);
+			if (!apiKey) {
+				return { voices: [], error: "Not connected" };
+			}
+			if (providerId === "google") {
+				return { voices: await listGeminiVoices(apiKey) };
+			}
+			if (providerId === "elevenlabs") {
+				return { voices: await listElevenLabsVoices(apiKey) };
+			}
+			return { voices: await listHeyGenVoices(apiKey) };
+		} catch (error) {
+			return {
+				voices: [],
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioListHeygenAvatars(): Promise<AiEditionHeygenAvatarsResult> {
+		try {
+			const apiKey = this.resolveAudioApiKey("heygen");
+			if (!apiKey) {
+				return { avatars: [], error: "Not connected" };
+			}
+			return { avatars: await listHeyGenAvatars(apiKey) };
+		} catch (error) {
+			return {
+				avatars: [],
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioListLocalTtsModels(): Promise<AiEditionLocalTtsModelsResult> {
+		const dataDir = this.options.userDataPath?.() ?? "";
+		return { models: listLocalTtsModels(dataDir) };
+	}
+
+	async audioDownloadLocalTtsModel(
+		providerId: LocalTtsProviderId,
+		modelId?: string,
+	): Promise<AiEditionLocalTtsModelMutationResult> {
+		if (!isLocalTtsProviderId(providerId)) {
+			return { success: false, error: `Unknown local TTS provider ${providerId}` };
+		}
+		const dataDir = this.options.userDataPath?.();
+		if (!dataDir) {
+			return { success: false, error: "User data directory is unavailable." };
+		}
+		try {
+			await ensureLocalTtsModel({ userDataPath: dataDir, providerId, modelId });
+			return { success: true, snapshot: await this.audioGetSnapshot() };
+		} catch (error) {
+			return {
+				success: false,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioRemoveLocalTtsModel(
+		providerId: LocalTtsProviderId,
+		modelId?: string,
+	): Promise<AiEditionLocalTtsModelMutationResult> {
+		if (!isLocalTtsProviderId(providerId)) {
+			return { success: false, error: `Unknown local TTS provider ${providerId}` };
+		}
+		const dataDir = this.options.userDataPath?.();
+		if (!dataDir) {
+			return { success: false, error: "User data directory is unavailable." };
+		}
+		try {
+			await removeLocalTtsModel(dataDir, providerId, modelId);
+			return { success: true, snapshot: await this.audioGetSnapshot() };
+		} catch (error) {
+			return {
+				success: false,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioSynthesizeTts(
+		payload: AiEditionTtsSynthesizePayload,
+	): Promise<AiEditionTtsSynthesizeResult> {
+		const config = this.audioConfig.getConfig();
+		const providerId = payload.providerId ?? config.ttsProvider;
+		const model =
+			payload.model ??
+			(providerId === config.ttsProvider
+				? config.ttsModel
+				: providerId === "kokoro"
+					? config.localKokoroModelId
+					: providerId === "piper"
+						? config.localPiperModelId
+						: getAudioProviderDefinition(providerId)?.defaultModel);
+		const voiceId =
+			payload.voiceId ??
+			(providerId === config.ttsProvider
+				? config.ttsVoiceId
+				: getAudioProviderDefinition(providerId)?.defaultVoiceId);
+		const apiKey = isCloudAudioProviderId(providerId) ? this.resolveAudioApiKey(providerId) : null;
+		try {
+			const res = await synthesizeTts({
+				text: payload.text,
+				providerId,
+				model,
+				voiceId,
+				style: payload.style,
+				speed: payload.speed,
+				apiKey,
+				userDataPath: this.options.userDataPath?.(),
+				hostAssetPath: payload.hostAssetPath,
+				autoDownloadLocalModel: payload.autoDownloadLocalModel,
+			});
+			return { success: true, ...res };
+		} catch (error) {
+			return {
+				success: false,
+				providerId,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	async audioGenerateHeygenAvatar(
+		payload: AiEditionHeygenGeneratePayload,
+	): Promise<AiEditionHeygenGenerateResult> {
+		const config = this.audioConfig.getConfig();
+		const apiKey = this.resolveAudioApiKey("heygen");
+		try {
+			const res = await synthesizeHeyGenAvatar({
+				avatarId: payload.avatarId || config.heygen.avatarId,
+				voiceId: payload.voiceId ?? config.heygen.voiceId,
+				aspectRatio: payload.aspectRatio ?? config.heygen.aspectRatio,
+				script: payload.script,
+				audioUrl: payload.audioUrl,
+				apiKey,
+				userDataPath: this.options.userDataPath?.(),
+				hostAssetPath: payload.hostAssetPath,
+			});
+			return { success: true, ...res };
+		} catch (error) {
+			return {
+				success: false,
+				error: error instanceof Error ? error.message : String(error),
+			};
 		}
 	}
 

@@ -20,6 +20,7 @@ import {
 	Monitor,
 	MousePointerClick,
 	Music,
+	RefreshCw,
 	RotateCcw,
 	Sliders,
 	Smartphone,
@@ -60,8 +61,11 @@ import { resolveCaptionLane } from "@/lib/ai-edition/captions/settings";
 import {
 	AUDIO_FADE_MAX_MS,
 	collapseTracksToPills,
+	placeAudioTrackInDocument,
 	trackGroupId,
 } from "@/lib/ai-edition/document/audioTracks";
+import { createId } from "@/lib/ai-edition/document/ids";
+import { hostAsset } from "@/lib/ai-edition/document/insertion";
 import { layoutRuns, setLayoutPreset } from "@/lib/ai-edition/document/layout";
 import {
 	collectNativeFormats,
@@ -69,15 +73,18 @@ import {
 	isAutoFormatAvailable,
 	pickOutputDims,
 } from "@/lib/ai-edition/document/outputFormat";
+import { PLACEHOLDER_DURATION_SEC } from "@/lib/ai-edition/document/timeline";
 import type { InsertSide } from "@/lib/ai-edition/document/transcript";
 import {
 	type AxcutAsset,
 	type AxcutAudioTrack,
 	type AxcutClip,
+	type AxcutDocument,
 	type AxcutTranscript,
 	type AxcutTrimRange,
 	type AxcutWord,
 	audioTrackDefaults,
+	createAudioTrack,
 } from "@/lib/ai-edition/schema";
 import {
 	AUDIO_GAIN_DB_LIMIT,
@@ -85,6 +92,7 @@ import {
 	AUDIO_TRACK_GAIN_DB_MIN,
 	DEFAULT_EDITOR_SETTINGS,
 } from "@/lib/ai-edition/store/editorSettings";
+import { PLAYBACK_VOLUME_LIMIT_DB, usePlaybackVolume } from "@/lib/ai-edition/store/playbackVolume";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import { useCaptions } from "@/lib/ai-edition/store/useCaptions";
 import { useEditorSettings } from "@/lib/ai-edition/store/useEditorSettings";
@@ -111,6 +119,7 @@ import {
 	type AssetTranscriptionView,
 	type TranscriptGateReason,
 } from "@/lib/ai-edition/transcription/status";
+import { type CommitVoiceTreatment, VOICE_PREVIEW_SECONDS } from "@/lib/ai-edition/voiceTreatment";
 import { getAssetPath } from "@/lib/assetPath";
 import { resolveWebcamLayoutPreset, supportsWebcamReactiveZoom } from "@/lib/compositeLayout";
 import {
@@ -146,6 +155,7 @@ import {
 	wallpaperStyle,
 } from "@/lib/wallpaper";
 import { isNativeCompositorActive, setNativeParam } from "@/native";
+import { nativeBridgeClient } from "@/native/client";
 import {
 	SEGMENTATION_HEIGHT,
 	SEGMENTATION_WIDTH,
@@ -163,6 +173,9 @@ import styles from "./NewEditorShell.module.css";
 import { useRecordedCursorTypes } from "./recordedCursorTypes";
 import { useTranscriptionLabel } from "./TranscriptionStatus";
 import { transcriptionBusyLabel } from "./transcriptionBusyLabel";
+import { useVoiceTreatment } from "./useVoiceTreatment";
+import { VoiceTreatmentPreview } from "./VoiceTreatmentPreview";
+import { VoiceTreatmentProgressBar } from "./VoiceTreatmentProgressBar";
 import { LayoutPicker } from "./v4/LayoutPicker";
 
 interface PaneProps {
@@ -842,6 +855,10 @@ export function TranscriptPane({
 	onSetWordText,
 	onInsertWord,
 	onRemoveWords,
+	onRegenerateSpeechWord,
+	heygenConnected,
+	ttsVisualMode,
+	onTtsVisualModeChange,
 	onTranscribe,
 	canTranscribe,
 	isTranscribing,
@@ -878,6 +895,14 @@ export function TranscriptPane({
 	/** Delete inserted words. Only ever called with `source: "synth"` ids — a transcribed
 	 *  word is cut with a trim, never deleted. */
 	onRemoveWords: (assetId: string, wordIds: string[]) => void;
+	onRegenerateSpeechWord?: (
+		assetId: string,
+		wordId: string,
+		visualMode?: "freeze-frame" | "heygen-avatar",
+	) => void;
+	heygenConnected?: boolean;
+	ttsVisualMode?: "freeze-frame" | "heygen-avatar";
+	onTtsVisualModeChange?: (mode: "freeze-frame" | "heygen-avatar") => void;
 	onTranscribe: () => void;
 	canTranscribe: boolean;
 	isTranscribing: boolean;
@@ -1037,6 +1062,31 @@ export function TranscriptPane({
 			>
 				{editingHint}
 			</p>
+			{insertionsEnabled() && heygenConnected && onTtsVisualModeChange ? (
+				<div className={styles.paneRow} style={{ padding: "0 4px 8px" }}>
+					<span className={styles.label}>{ts("transcript.visualModeLabel")}</span>
+					<div style={{ display: "flex", gap: 4 }}>
+						{(["freeze-frame", "heygen-avatar"] as const).map((mode) => (
+							<button
+								key={mode}
+								type="button"
+								data-testid={`transcript-visual-mode-${mode}`}
+								className={
+									(ttsVisualMode ?? "freeze-frame") === mode
+										? `${styles.btn} ${styles.btnPrimary}`
+										: styles.secondaryBtn
+								}
+								style={{ padding: "3px 8px", fontSize: 11 }}
+								onClick={() => onTtsVisualModeChange(mode)}
+							>
+								{mode === "heygen-avatar"
+									? ts("transcript.heygenAvatar")
+									: ts("transcript.freezeFrame")}
+							</button>
+						))}
+					</div>
+				</div>
+			) : null}
 			{sections.map((section, idx) => (
 				<TranscriptClipBlock
 					key={section.clip.id}
@@ -1054,6 +1104,7 @@ export function TranscriptPane({
 					onSetWordText={onSetWordText}
 					onInsertWord={onInsertWord}
 					onRemoveWords={onRemoveWords}
+					onRegenerateSpeechWord={onRegenerateSpeechWord}
 				/>
 			))}
 		</Pane>
@@ -1084,6 +1135,7 @@ const TranscriptClipBlock = memo(function TranscriptClipBlock({
 	onSetWordText,
 	onInsertWord,
 	onRemoveWords,
+	onRegenerateSpeechWord,
 }: {
 	index: number;
 	section: ClipSection;
@@ -1096,6 +1148,11 @@ const TranscriptClipBlock = memo(function TranscriptClipBlock({
 	onSetWordText: (assetId: string, wordId: string, text: string) => void;
 	onInsertWord: (assetId: string, anchorWordId: string, side: InsertSide, text: string) => void;
 	onRemoveWords: (assetId: string, wordIds: string[]) => void;
+	onRegenerateSpeechWord?: (
+		assetId: string,
+		wordId: string,
+		visualMode?: "freeze-frame" | "heygen-avatar",
+	) => void;
 }) {
 	const ts = useScopedT("settings");
 	const { clip, asset, words } = section;
@@ -1566,6 +1623,7 @@ const TranscriptClipBlock = memo(function TranscriptClipBlock({
 									onTrimTimelineSpan={onTrimTimelineSpan}
 									onSetWordText={onSetWordText}
 									onRemoveWords={onRemoveWords}
+									onRegenerateSpeechWord={onRegenerateSpeechWord}
 								/>
 								{insertion?.side === "after" ? field : null}
 							</Fragment>
@@ -1606,6 +1664,7 @@ const TranscriptWord = memo(function TranscriptWord({
 	onTrimTimelineSpan,
 	onSetWordText,
 	onRemoveWords,
+	onRegenerateSpeechWord,
 }: {
 	cw: ClipWord;
 	isCue: boolean;
@@ -1619,6 +1678,11 @@ const TranscriptWord = memo(function TranscriptWord({
 	onTrimTimelineSpan: (startSec: number, endSec: number, reason: string) => void;
 	onSetWordText: (assetId: string, wordId: string, text: string) => void;
 	onRemoveWords: (assetId: string, wordIds: string[]) => void;
+	onRegenerateSpeechWord?: (
+		assetId: string,
+		wordId: string,
+		visualMode?: "freeze-frame" | "heygen-avatar",
+	) => void;
 }) {
 	const ts = useScopedT("settings");
 	const [hover, setHover] = useState(false);
@@ -1837,13 +1901,24 @@ const TranscriptWord = memo(function TranscriptWord({
 					{cw.word.text}
 				</span>
 				{hover ? (
-					<WordChipButton
-						label={ts("transcript.removeInserted", { word: cw.word.text })}
-						tone="var(--warn)"
-						onPress={removeInserted}
-					>
-						<Trash2 size={12} strokeWidth={1.9} aria-hidden="true" />
-					</WordChipButton>
+					<>
+						{onRegenerateSpeechWord && editable ? (
+							<WordChipButton
+								label={ts("transcript.regenerateSpeech", { word: cw.word.text })}
+								tone="var(--accent)"
+								onPress={() => onRegenerateSpeechWord(assetId, cw.word.id)}
+							>
+								<RefreshCw size={11} strokeWidth={1.9} aria-hidden="true" />
+							</WordChipButton>
+						) : null}
+						<WordChipButton
+							label={ts("transcript.removeInserted", { word: cw.word.text })}
+							tone="var(--warn)"
+							onPress={removeInserted}
+						>
+							<Trash2 size={12} strokeWidth={1.9} aria-hidden="true" />
+						</WordChipButton>
+					</>
 				) : null}{" "}
 			</span>
 		);
@@ -3456,12 +3531,370 @@ function WebcamFraming({
 
 // ─── Audio ────────────────────────────────────────────────────────
 
-export function AudioPane() {
+// Approximate processing time per second of source audio in the Windows benchmark.
+const voiceTreatmentRate = {
+	fast: 0.04,
+	quality: 0.25,
+	enhance: 1.3,
+	"elevenlabs-isolation": 0.3,
+};
+
+function ResetAudioButton({ disabled, onClick }: { disabled: boolean; onClick: () => void }) {
+	const t = useScopedT("settings");
+	return (
+		<button type="button" className={styles.secondaryBtn} disabled={disabled} onClick={onClick}>
+			{t("audio.reset")}
+		</button>
+	);
+}
+
+interface VoiceTreatmentPanelProps {
+	asset: AxcutAsset;
+	commit: CommitVoiceTreatment;
+	resetAudio?: boolean;
+	duration?: number;
+}
+
+function VoiceTreatmentPanel({
+	asset,
+	commit,
+	resetAudio = false,
+	duration = asset.durationSec,
+}: VoiceTreatmentPanelProps) {
+	const t = useScopedT("settings");
+	const { locale } = useI18n();
+	const projectId = useProjectStore((s) => s.projectId);
+	const timeline = useProjectStore((s) => s.document?.timeline);
+	const tracks = useProjectStore((s) => s.document?.audioTracks);
+	const speedRegions = useProjectStore((s) => s.document?.legacyEditor?.speedRegions);
+	const timelineKey = useMemo(
+		() => JSON.stringify([projectId, asset.originalPath, timeline, tracks, speedRegions]),
+		[projectId, asset.originalPath, timeline, tracks, speedRegions],
+	);
+	const voice = useVoiceTreatment(asset, commit, timelineKey);
+	const reset = resetAudio && (
+		<ResetAudioButton
+			disabled={Boolean(voice.working || voice.confirmation)}
+			onClick={() => void voice.restore(true)}
+		/>
+	);
+	if (!voice.apiAvailable) return reset || null;
+	const ready = !voice.includesSystemAudio && Boolean(voice.modes?.includes(voice.mode));
+	const blocked = Boolean(voice.working || voice.confirmation || voice.busyElsewhere);
+	const noiseOnly = voice.mode !== "enhance" && voice.mode !== "elevenlabs-isolation";
+	const hasNoiseOnly = voice.modes?.includes(voice.noiseMode) ?? false;
+	const hasCloudIsolation = voice.modes?.includes("elevenlabs-isolation") ?? false;
+	const canApply = ready && voice.mode !== voice.appliedMode;
+	const estimateSec =
+		duration && duration !== PLACEHOLDER_DURATION_SEC
+			? Math.max(1, Math.round(duration * voiceTreatmentRate[voice.mode]))
+			: null;
+	const estimate =
+		estimateSec === null
+			? null
+			: new Intl.NumberFormat(locale, {
+					style: "unit",
+					unit: estimateSec < 60 ? "second" : "minute",
+					unitDisplay: "short",
+				}).format(estimateSec < 60 ? estimateSec : Math.round(estimateSec / 60));
+	const phase = voice.progress?.phase;
+	const phaseLabel =
+		voice.working === "save" || phase === "finishing"
+			? t("voiceTreatment.finishing")
+			: phase === "downloading"
+				? t("voiceTreatment.downloading")
+				: phase === "processing"
+					? t("voiceTreatment.processing")
+					: t("voiceTreatment.preparing");
+	const progressDuration =
+		voice.working === "preview"
+			? Math.min(duration || VOICE_PREVIEW_SECONDS, VOICE_PREVIEW_SECONDS)
+			: duration;
+	const processingEstimate = progressDuration
+		? Math.max(1, progressDuration * voiceTreatmentRate[voice.mode])
+		: null;
+	return (
+		<>
+			<div
+				className={styles.voiceTreatment}
+				role="group"
+				aria-label={t("voiceTreatment.title")}
+				onKeyDown={(event) => {
+					// Let the focused button handle Space/Enter instead of the editor transport.
+					if (event.key === " " || event.key === "Enter") event.nativeEvent.stopPropagation();
+				}}
+			>
+				<div className={styles.paneRow}>
+					<span className={styles.label}>{t("voiceTreatment.title")}</span>
+					<Toggle
+						checked={voice.enabled}
+						disabled={blocked || (!ready && !voice.enabled)}
+						ariaLabel={t("voiceTreatment.title")}
+						tooltip={t("voiceTreatment.help")}
+						onChange={voice.toggle}
+					/>
+				</div>
+				{voice.confirmation && (
+					<div className={styles.voiceTreatmentOptions}>
+						<p className={styles.hint}>
+							{voice.confirmationKind === "cloud"
+								? t("voiceTreatment.cloudConsent")
+								: t("voiceTreatment.voiceOnly")}
+						</p>
+						<div className={styles.voiceTreatmentActions}>
+							<button
+								type="button"
+								className={`${styles.btn} ${styles.btnPrimary}`}
+								onClick={voice.confirm}
+							>
+								{t("voiceTreatment.confirm")}
+							</button>
+							<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
+								{t("voiceTreatment.cancel")}
+							</button>
+						</div>
+					</div>
+				)}
+				{(voice.error ||
+					voice.includesSystemAudio ||
+					voice.busyElsewhere ||
+					voice.modes?.length === 0) && (
+					<p role="alert" className={styles.voiceTreatmentError}>
+						{voice.error ??
+							(voice.includesSystemAudio
+								? t("voiceTreatment.systemAudio")
+								: voice.busyElsewhere
+									? t("voiceTreatment.busy")
+									: t("voiceTreatment.unavailable"))}
+					</p>
+				)}
+				{voice.canCancelElsewhere && (
+					<button type="button" className={styles.secondaryBtn} onClick={voice.cancel}>
+						{t("voiceTreatment.cancel")}
+					</button>
+				)}
+				{voice.enabled && (
+					<div className={styles.voiceTreatmentOptions}>
+						<ChoiceRow
+							label={t("voiceTreatment.mode")}
+							options={[
+								{ value: "noise", label: t("voiceTreatment.noiseOnly"), disabled: !hasNoiseOnly },
+								{
+									value: "enhance",
+									label: t("voiceTreatment.noiseAndVoice"),
+									disabled: !voice.modes?.includes("enhance"),
+									title: t("voiceTreatment.enhanceHelp"),
+								},
+								...(hasCloudIsolation
+									? [
+											{
+												value: "elevenlabs-isolation",
+												label: t("voiceTreatment.cloudIsolation"),
+												title: t("voiceTreatment.cloudHelp"),
+											},
+										]
+									: []),
+							]}
+							value={
+								voice.mode === "elevenlabs-isolation"
+									? "elevenlabs-isolation"
+									: noiseOnly
+										? "noise"
+										: "enhance"
+							}
+							onChange={(next) =>
+								voice.selectMode(
+									next === "noise"
+										? voice.noiseMode
+										: next === "elevenlabs-isolation"
+											? "elevenlabs-isolation"
+											: "enhance",
+								)
+							}
+							allowReselect={!voice.preview}
+							disabled={blocked}
+						/>
+						{noiseOnly && hasNoiseOnly && (
+							<ChoiceRow
+								label={t("voiceTreatment.noiseMode")}
+								options={[
+									{
+										value: "fast",
+										label: t("voiceTreatment.fast"),
+										disabled: !voice.modes?.includes("fast"),
+									},
+									{
+										value: "quality",
+										label: t("voiceTreatment.quality"),
+										disabled: !voice.modes?.includes("quality"),
+										title: t("voiceTreatment.recommended"),
+									},
+								]}
+								value={voice.mode === "fast" ? "fast" : "quality"}
+								onChange={voice.selectMode}
+								allowReselect={!voice.preview}
+								disabled={blocked}
+							/>
+						)}
+						{voice.working && (
+							<VoiceTreatmentProgressBar
+								key={voice.progress?.id ?? voice.working}
+								label={phaseLabel}
+								processing={phase === "processing" && voice.working !== "save"}
+								estimate={processingEstimate}
+								fraction={voice.progress?.fraction}
+								onCancel={voice.working !== "save" ? voice.cancel : undefined}
+							/>
+						)}
+						{voice.preview && (
+							<VoiceTreatmentPreview key={voice.preview.treated} preview={voice.preview} />
+						)}
+						<div className={styles.voiceTreatmentActions}>
+							{voice.mode !== voice.appliedMode && (
+								<Tooltip content={t("voiceTreatment.estimateHelp")}>
+									<button
+										type="button"
+										className={`${styles.btn} ${styles.btnPrimary}`}
+										disabled={blocked || !canApply}
+										onClick={() => voice.request("apply")}
+									>
+										{estimate
+											? t("voiceTreatment.applyWithEstimate", { duration: estimate })
+											: t("voiceTreatment.apply")}
+									</button>
+								</Tooltip>
+							)}
+						</div>
+						{voice.mode === voice.appliedMode && (
+							<p className={styles.voiceTreatmentEstimate} role="status">
+								{t("voiceTreatment.appliedMode", {
+									mode:
+										voice.mode === "enhance"
+											? t("voiceTreatment.noiseAndVoice")
+											: voice.mode === "elevenlabs-isolation"
+												? t("voiceTreatment.cloudIsolation")
+												: voice.mode === "fast"
+													? t("voiceTreatment.fast")
+													: t("voiceTreatment.quality"),
+								})}
+							</p>
+						)}
+					</div>
+				)}
+			</div>
+			{reset}
+		</>
+	);
+}
+
+export function AudioPane({
+	commitVoiceTreatment,
+}: {
+	commitVoiceTreatment?: CommitVoiceTreatment;
+}) {
 	const ts = useScopedT("settings");
 	const { settings, set, setLive, commit, hasDocument } = useEditorSettings();
+	const playbackGain = usePlaybackVolume((s) => s.gainDb);
+	const setPlaybackGain = usePlaybackVolume((s) => s.setGainDb);
+	const source = useProjectStore((s) => {
+		const doc = s.document;
+		const clips = doc?.timeline.clips ?? [];
+		const clip =
+			clips.find(
+				(item) =>
+					s.currentTimeSec >= item.timelineStartSec && s.currentTimeSec < item.timelineEndSec,
+			) ?? clips[0];
+		return doc?.assets.find((asset) => asset.id === clip?.assetId && asset.kind === "video");
+	});
+	const [ttsScript, setTtsScript] = useState("");
+	const [ttsMuteRecording, setTtsMuteRecording] = useState(true);
+	const [ttsBusy, setTtsBusy] = useState(false);
+
+	const handleGenerateVoiceover = async () => {
+		const trimmed = ttsScript.trim();
+		const state = useProjectStore.getState();
+		const doc = state.document;
+		const synth = nativeBridgeClient.aiEdition.audioSynthesizeTts;
+		if (!trimmed || !doc || !synth) return;
+		setTtsBusy(true);
+		try {
+			const host = hostAsset(doc);
+			const res = await synth({
+				text: trimmed,
+				hostAssetPath: host?.originalPath,
+			});
+			if (!res.success || !res.audioPath || !res.durationSec || !res.providerId) {
+				toast.error(ts("audio.voiceoverFailed"), { description: res.error });
+				return;
+			}
+			const latestState = useProjectStore.getState();
+			const latestDoc = latestState.document;
+			if (!latestDoc) return;
+			const assetId = createId("asset");
+			const audioAsset: AxcutAsset = {
+				id: assetId,
+				kind: "audio",
+				label: trimmed.slice(0, 40),
+				originalPath: res.audioPath,
+				durationSec: res.durationSec,
+				tts: {
+					text: trimmed,
+					provider: res.providerId,
+					model: res.model,
+					voiceId: res.voiceId,
+					visualMode: "audio-only",
+					audioPath: res.audioPath,
+					generatedAt: new Date().toISOString(),
+				},
+				cameraTrack: null,
+			};
+			const track = createAudioTrack({
+				assetId,
+				durationSec: res.durationSec,
+				kind: "voiceover",
+				timelineStartSec: latestState.currentTimeSec,
+				label: trimmed.slice(0, 40),
+				muteRecording: ttsMuteRecording,
+			});
+			const withAsset: AxcutDocument = {
+				...latestDoc,
+				assets: [...latestDoc.assets, audioAsset],
+			};
+			const nextDoc = placeAudioTrackInDocument(
+				withAsset,
+				track,
+				() => createId("audio"),
+				"create",
+			);
+			const saved = await latestState.saveDocument(nextDoc, { history: true });
+			if (saved) {
+				setTtsScript("");
+				toast.success(ts("audio.voiceoverGenerated"));
+			}
+		} catch (error) {
+			toast.error(ts("audio.voiceoverFailed"), {
+				description: error instanceof Error ? error.message : String(error),
+			});
+		} finally {
+			setTtsBusy(false);
+		}
+	};
+
 	return (
 		<Pane title={ts("audio.title")} icon={<AudioLines size={16} />} helpText={ts("audio.help")}>
 			<div className={styles.sliderGrid}>
+				<SliderCell
+					label={ts("audio.playbackVolume")}
+					hint={ts("audio.playbackVolumeHelp")}
+					value={playbackGain}
+					min={-PLAYBACK_VOLUME_LIMIT_DB}
+					max={PLAYBACK_VOLUME_LIMIT_DB}
+					defaultValue={0}
+					step={0.5}
+					decimals={1}
+					suffix=" dB"
+					onChange={setPlaybackGain}
+				/>
 				<SliderCell
 					label={ts("audio.outputGain")}
 					value={settings.audioGainDb}
@@ -3485,14 +3918,68 @@ export function AudioPane() {
 					onChange={(v) => void set({ recordingMuted: v })}
 				/>
 			</div>
-			<button
-				type="button"
-				className={styles.secondaryBtn}
-				disabled={!hasDocument}
-				onClick={() => void set({ audioGainDb: 0, recordingMuted: false })}
+			<div
+				style={{
+					marginTop: 8,
+					paddingTop: 10,
+					borderTop: "1px solid var(--border-soft)",
+					display: "flex",
+					flexDirection: "column",
+					gap: 8,
+				}}
 			>
-				{ts("audio.reset")}
-			</button>
+				<span className={styles.label}>{ts("audio.aiVoiceoverTitle")}</span>
+				<textarea
+					data-testid="audio-tts-script-input"
+					rows={2}
+					value={ttsScript}
+					disabled={!hasDocument || ttsBusy}
+					placeholder={ts("audio.aiVoiceoverPlaceholder")}
+					onChange={(e) => setTtsScript(e.target.value)}
+					onKeyDown={(e) => e.stopPropagation()}
+					style={{
+						width: "100%",
+						padding: "6px 8px",
+						borderRadius: 8,
+						border: "1px solid var(--border-hi)",
+						background: "var(--surface-2)",
+						color: "var(--fg)",
+						font: "400 12px/1.4 var(--font-body)",
+						resize: "vertical",
+					}}
+				/>
+				<div className={styles.paneRow}>
+					<span className={styles.label}>{ts("audioTrack.muteRecording")}</span>
+					<Toggle
+						checked={ttsMuteRecording}
+						disabled={!hasDocument || ttsBusy}
+						ariaLabel={ts("audioTrack.muteRecording")}
+						onChange={setTtsMuteRecording}
+					/>
+				</div>
+				<button
+					type="button"
+					data-testid="audio-tts-generate-btn"
+					className={`${styles.btn} ${styles.btnPrimary}`}
+					disabled={!hasDocument || ttsBusy || !ttsScript.trim()}
+					onClick={() => void handleGenerateVoiceover()}
+				>
+					{ttsBusy ? ts("audio.generatingVoiceover") : ts("audio.generateVoiceover")}
+				</button>
+			</div>
+			{source && commitVoiceTreatment ? (
+				<VoiceTreatmentPanel
+					key={source.id}
+					asset={source}
+					commit={commitVoiceTreatment}
+					resetAudio
+				/>
+			) : (
+				<ResetAudioButton
+					disabled={!hasDocument}
+					onClick={() => void set({ audioGainDb: 0, recordingMuted: false })}
+				/>
+			)}
 		</Pane>
 	);
 }
@@ -3512,7 +3999,15 @@ type TimelineApi = ReturnType<typeof useTimeline>;
  * with the file name, then the volume, fade in/out, mute, and loop controls,
  * with actions to reset all parameters or delete the track.
  */
-export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () => void }) {
+export function AudioTrackPane({
+	tl,
+	onClose,
+	commitVoiceTreatment,
+}: {
+	tl: TimelineApi;
+	onClose?: () => void;
+	commitVoiceTreatment?: CommitVoiceTreatment;
+}) {
 	const ts = useScopedT("settings");
 	const trackId = tl.selectedAudioTrackId;
 	// The document stores one clip-anchored fragment per clip the track covers;
@@ -3575,6 +4070,14 @@ export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () 
 			>
 				{fileName}
 			</div>
+			{asset && track.kind === "voiceover" && commitVoiceTreatment && (
+				<VoiceTreatmentPanel
+					key={asset.id}
+					asset={asset}
+					commit={commitVoiceTreatment}
+					duration={asset.durationSec ?? track.durationSec}
+				/>
+			)}
 			<div className={styles.sliderGrid}>
 				<SliderCell
 					label={ts("audio.outputGain")}
@@ -3645,6 +4148,16 @@ export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () 
 					onChange={(v) => void tl.updateAudioTrack(track.id, { muted: v })}
 				/>
 			</div>
+			{track.kind === "voiceover" && (
+				<div className={styles.paneRow}>
+					<span className={styles.label}>{ts("audioTrack.muteRecording")}</span>
+					<Toggle
+						checked={track.muteRecording === true}
+						ariaLabel={ts("audioTrack.muteRecording")}
+						onChange={(v) => void tl.updateAudioTrack(track.id, { muteRecording: v })}
+					/>
+				</div>
+			)}
 			<div className={styles.paneRow}>
 				<span className={styles.label}>{ts("audioTrack.loop")}</span>
 				<Toggle
@@ -3667,6 +4180,7 @@ export function AudioTrackPane({ tl, onClose }: { tl: TimelineApi; onClose?: () 
 					void tl.updateAudioTrack(track.id, {
 						...audioTrackDefaults(track.kind),
 						muted: false,
+						...(track.muteRecording ? { muteRecording: false } : {}),
 						loop: false,
 					});
 				}}
@@ -4074,6 +4588,7 @@ export function ChoiceRow<T extends string | number>({
 	tiles,
 	display,
 	describedBy,
+	allowReselect = false,
 }: {
 	label: string;
 	/** `null` leaves a hole in the grid: the middle of the camera's position grid. An option
@@ -4101,6 +4616,7 @@ export function ChoiceRow<T extends string | number>({
 	display?: "text" | "icon" | "both";
 	/** Id of the visible text that explains the row, typically why some options are disabled. */
 	describedBy?: string;
+	allowReselect?: boolean;
 }) {
 	const buttonsRef = useRef<Array<HTMLButtonElement | null>>([]);
 	const mode = display ?? (options.some((o) => o?.icon) ? "icon" : "text");
@@ -4162,7 +4678,7 @@ export function ChoiceRow<T extends string | number>({
 							// Re-choisir la valeur en place n'est pas une modification : ni sauvegarde ni
 							// entrée d'annulation.
 							onClick={() => {
-								if (!pressed) onChange(option.value);
+								if (!pressed || allowReselect) onChange(option.value);
 							}}
 						>
 							{mode === "text" ? option.label : null}
@@ -4258,7 +4774,7 @@ export function SliderCell({
 	suffix?: string;
 	disabled?: boolean;
 	onChange: (next: number) => void;
-	onCommit: () => void;
+	onCommit?: () => void;
 	/** À passer `false` quand le libellé porte déjà la valeur (certaines chaînes i18n
 	 *  l'interpolent), sans quoi elle s'affiche deux fois. */
 	showValue?: boolean;
@@ -4278,7 +4794,7 @@ export function SliderCell({
 	const reset = () => {
 		if (!modified || disabled || defaultValue === undefined) return;
 		onChange(defaultValue);
-		onCommit();
+		onCommit?.();
 	};
 	return (
 		<div className={`${styles.sliderCell}${full ? ` ${styles.full}` : ""}`}>

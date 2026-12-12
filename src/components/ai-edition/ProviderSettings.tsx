@@ -33,6 +33,7 @@ import { McpServerSettings } from "./McpServerSettings";
 import { ModalShell } from "./Modals";
 import styles from "./NewEditorShell.module.css";
 import { TranscriptionSettings } from "./TranscriptionSettings";
+import { VoiceProviderSettings } from "./VoiceProviderSettings";
 
 type Mode = "list" | "form";
 
@@ -184,6 +185,12 @@ function ProviderSettings({ open, onClose }: ProviderSettingsProps) {
 						connected={new Set(snapshot?.connectedProviders ?? [])}
 						activeProvider={snapshot?.config?.provider ?? null}
 						onPick={openForm}
+					/>
+					<VoiceProviderSettings
+						open={open}
+						onSharedCredentialChanged={() => {
+							void refreshSnapshot();
+						}}
 					/>
 					<TranscriptionSettings />
 					<McpServerSettings open={open} />

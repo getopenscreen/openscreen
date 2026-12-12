@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/contexts/I18nContext";
 import { LOCALE_STORAGE_KEY } from "@/i18n/config";
-import type { AxcutAudioTrack } from "@/lib/ai-edition/schema";
+import { trackGroupId } from "@/lib/ai-edition/document/audioTracks";
+import { type AxcutAudioTrack, createAudioTrack } from "@/lib/ai-edition/schema";
 import type { useTimeline } from "@/lib/ai-edition/store/useTimeline";
 import { AudioTrackPane } from "./RightPanes";
 
@@ -200,6 +201,58 @@ describe("AudioTrackPane reset button", () => {
 			muted: false,
 			loop: false,
 		});
+	});
+
+	it("makes Apply the primary action for a selected narration track", async () => {
+		const track = {
+			...createAudioTrack({ assetId: "narration", durationSec: 90, kind: "voiceover" }),
+			label: "Narration",
+		};
+		const runVoiceTreatment = vi.fn().mockResolvedValue({
+			success: true,
+			path: "/treated.wav",
+			originalPreviewPath: "/original.wav",
+		});
+		const commit = vi.fn().mockResolvedValue(true);
+		vi.stubGlobal("electronAPI", {
+			availableVoiceTreatments: async () => ["fast", "quality"],
+			runVoiceTreatment,
+			discardVoicePreview: async () => undefined,
+		});
+		try {
+			render(
+				<I18nProvider>
+					<AudioTrackPane
+						tl={
+							{
+								selectedAudioTrackId: trackGroupId(track),
+								audioTracks: [track],
+								assets: [{ id: "narration", kind: "audio", originalPath: "/narration.wav" }],
+							} as unknown as TimelineApi
+						}
+						commitVoiceTreatment={commit}
+					/>
+				</I18nProvider>,
+			);
+			const toggle = screen.getByRole("button", { name: "Noise reduction" });
+			await waitFor(() => expect(toggle).toBeEnabled());
+			fireEvent.click(toggle);
+			await waitFor(() => expect(screen.getByRole("button", { name: /^Apply/ })).toBeEnabled());
+			const apply = screen.getByRole("button", { name: /^Apply/ });
+			expect(apply.className).toMatch(/btnPrimary/);
+			expect(runVoiceTreatment).toHaveBeenCalledOnce();
+			expect(runVoiceTreatment).toHaveBeenCalledWith(
+				expect.objectContaining({ sourcePath: "/narration.wav", video: false, preview: true }),
+			);
+			fireEvent.click(apply);
+			await waitFor(() =>
+				expect(runVoiceTreatment).toHaveBeenCalledWith(
+					expect.objectContaining({ sourcePath: "/narration.wav", video: false, preview: false }),
+				),
+			);
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("resets all track parameters under French locale", () => {
@@ -435,5 +488,63 @@ describe("AudioTrackPane reset button", () => {
 			</I18nProvider>,
 		);
 		expect(fadeOutSlider).toHaveValue("2500");
+	});
+
+	it("toggles muteRecording on a voiceover track and clears it on reset", () => {
+		const updateAudioTrack = vi.fn();
+		const voiceTrack: AxcutAudioTrack = {
+			id: "vo_1",
+			clipId: "clip_1",
+			assetId: "asset_vo_1",
+			trackId: "vo_1",
+			startMs: 0,
+			endMs: 3000,
+			durationSec: 3,
+			offsetMs: 0,
+			gainDb: 0,
+			fadeInMs: 0,
+			fadeOutMs: 0,
+			muted: false,
+			muteRecording: false,
+			loop: false,
+			kind: "voiceover",
+			label: "voiceover.wav",
+			origin: "user",
+		};
+		const tl = {
+			selectedAudioTrackId: "vo_1",
+			audioTracks: [voiceTrack],
+			assets: [],
+			updateAudioTrack,
+		} as unknown as TimelineApi;
+
+		const { rerender } = render(
+			<I18nProvider>
+				<AudioTrackPane tl={tl} />
+			</I18nProvider>,
+		);
+
+		const toggle = screen.getByRole("button", { name: "Mute recording under this voiceover" });
+		expect(toggle).toHaveAttribute("aria-pressed", "false");
+		fireEvent.click(toggle);
+		expect(updateAudioTrack).toHaveBeenCalledWith("vo_1", { muteRecording: true });
+
+		rerender(
+			<I18nProvider>
+				<AudioTrackPane
+					tl={
+						{
+							...tl,
+							audioTracks: [{ ...voiceTrack, muteRecording: true }],
+						} as unknown as TimelineApi
+					}
+				/>
+			</I18nProvider>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Reset audio" }));
+		expect(updateAudioTrack).toHaveBeenLastCalledWith(
+			"vo_1",
+			expect.objectContaining({ muteRecording: false, muted: false, loop: false }),
+		);
 	});
 });

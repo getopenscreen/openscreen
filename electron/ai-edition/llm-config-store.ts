@@ -1,4 +1,4 @@
-// LLM credential + config storage using Electron's safeStorage (OS keychain).
+// LLM & media-provider credential + config storage using Electron's safeStorage (OS keychain).
 // Per locked decision 4: no plain JSON for credentials.
 //
 // The shape of the encrypted credentials blob changed from
@@ -6,6 +6,12 @@
 // sessions (refresh tokens, account ids, expiries) can ride along with
 // plain API keys. Existing single-string rows (pre-OAuth) keep working:
 // the loader coerces them to `{ kind: "api-key", apiKey }`.
+//
+// Media/audio providers (`elevenlabs`, `heygen`) share this same encrypted
+// `llm-credentials.enc` vault (while `google` shares its slot between Gemini
+// LLM and Gemini TTS), and stay excluded from `PROVIDER_DEFINITIONS` so the
+// chat LLM settings never list non-chat providers. Non-secret audio/TTS/avatar
+// selections live separately in `audio-config.json` (`AudioConfigStore`).
 
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -128,16 +134,22 @@ export class LlmConfigStore {
 		return this.getCredential(providerId, envKeys)?.value ?? null;
 	}
 
+	/** Safe boolean check for UI/MCP snapshots — never returns the secret itself. */
+	hasCredential(providerId: string, envKeys: string[] = []): boolean {
+		return Boolean(this.getCredential(providerId, envKeys));
+	}
+
 	/**
 	 * Write a typed credential entry for the given provider. Used by both
 	 * the API-key form (kind = "api-key") and device-flow completion
 	 * (kind = "codex" / "github-device"). Pass an empty `apiKey` to clear.
 	 */
 	async setCredential(providerId: string, entry: LlmCredential): Promise<void> {
-		if (!entry.apiKey) {
+		const trimmed = entry.apiKey.trim();
+		if (!trimmed) {
 			delete this.credentials[providerId];
 		} else {
-			this.credentials[providerId] = entry;
+			this.credentials[providerId] = { ...entry, apiKey: trimmed };
 		}
 		await this.saveCredentials();
 	}

@@ -1,5 +1,15 @@
+import type {
+	AudioProviderId,
+	CloudAudioProviderId,
+	LocalTtsProviderId,
+} from "../../electron/ai-edition/audio-provider-registry";
 import {
 	type AiEditionAssetResult,
+	type AiEditionAudioConfigMutationResult,
+	type AiEditionAudioConfigPatch,
+	type AiEditionAudioConnectionTestResult,
+	type AiEditionAudioSnapshot,
+	type AiEditionAudioVoicesResult,
 	type AiEditionCaptionTranslateResult,
 	type AiEditionChatBudget,
 	type AiEditionChatCompactResult,
@@ -9,16 +19,23 @@ import {
 	type AiEditionChatSessionSummary,
 	type AiEditionDeleteResult,
 	type AiEditionDocumentResult,
+	type AiEditionHeygenAvatarsResult,
+	type AiEditionHeygenGeneratePayload,
+	type AiEditionHeygenGenerateResult,
 	type AiEditionLlmConfig,
 	type AiEditionLlmDisconnectResult,
 	type AiEditionLlmProviderModelsResult,
 	type AiEditionLlmSnapshot,
+	type AiEditionLocalTtsModelMutationResult,
+	type AiEditionLocalTtsModelsResult,
 	type AiEditionMcpStatus,
 	type AiEditionProjectRecordingsResult,
 	type AiEditionProjectSummary,
 	type AiEditionRecordingsDeleteResult,
 	type AiEditionRecordingsDisposal,
 	type AiEditionRecordingsListResult,
+	type AiEditionTtsSynthesizePayload,
+	type AiEditionTtsSynthesizeResult,
 	type CursorCapabilities,
 	type CursorRecordingData,
 	type CursorTelemetryPoint,
@@ -237,11 +254,17 @@ export const nativeBridgeClient = {
 				action: "recordings.delete",
 				payload: { ids, disposal, openDocument },
 			}),
-		addAsset: (projectId: string, path: string, label?: string, kind?: "video" | "audio") =>
+		addAsset: (
+			projectId: string,
+			path: string,
+			label?: string,
+			kind?: "video" | "audio",
+			hasSystemAudio?: boolean,
+		) =>
 			requireNativeBridgeData<AiEditionAssetResult>({
 				domain: "aiEdition",
 				action: "document.addAsset",
-				payload: { projectId, path, label, kind },
+				payload: { projectId, path, label, kind, ...(hasSystemAudio ? { hasSystemAudio } : {}) },
 			}),
 		removeAsset: (projectId: string, assetId: string) =>
 			requireNativeBridgeData<AiEditionAssetResult>({
@@ -283,6 +306,75 @@ export const nativeBridgeClient = {
 				domain: "aiEdition",
 				action: "llm.listProviderModels",
 				payload: { providerId },
+			}),
+		audioGetSnapshot: () =>
+			requireNativeBridgeData<AiEditionAudioSnapshot>({
+				domain: "aiEdition",
+				action: "audio.getSnapshot",
+			}),
+		audioSetConfig: (patch: AiEditionAudioConfigPatch) =>
+			requireNativeBridgeData<AiEditionAudioConfigMutationResult>({
+				domain: "aiEdition",
+				action: "audio.setConfig",
+				payload: { patch },
+			}),
+		audioSetApiKey: (providerId: CloudAudioProviderId, apiKey: string) =>
+			requireNativeBridgeData<AiEditionAudioConfigMutationResult>({
+				domain: "aiEdition",
+				action: "audio.setApiKey",
+				payload: { providerId, apiKey },
+			}),
+		audioRemoveApiKey: (providerId: CloudAudioProviderId) =>
+			requireNativeBridgeData<AiEditionAudioConfigMutationResult>({
+				domain: "aiEdition",
+				action: "audio.removeApiKey",
+				payload: { providerId },
+			}),
+		audioTestConnection: (providerId: AudioProviderId) =>
+			requireNativeBridgeData<AiEditionAudioConnectionTestResult>({
+				domain: "aiEdition",
+				action: "audio.testConnection",
+				payload: { providerId },
+			}),
+		audioListVoices: (providerId: AudioProviderId, modelId?: string) =>
+			requireNativeBridgeData<AiEditionAudioVoicesResult>({
+				domain: "aiEdition",
+				action: "audio.listVoices",
+				payload: { providerId, modelId },
+			}),
+		audioListHeygenAvatars: () =>
+			requireNativeBridgeData<AiEditionHeygenAvatarsResult>({
+				domain: "aiEdition",
+				action: "audio.listHeygenAvatars",
+			}),
+		audioListLocalTtsModels: () =>
+			requireNativeBridgeData<AiEditionLocalTtsModelsResult>({
+				domain: "aiEdition",
+				action: "audio.listLocalTtsModels",
+			}),
+		audioDownloadLocalTtsModel: (providerId: LocalTtsProviderId, modelId?: string) =>
+			requireNativeBridgeData<AiEditionLocalTtsModelMutationResult>({
+				domain: "aiEdition",
+				action: "audio.downloadLocalTtsModel",
+				payload: { providerId, modelId },
+			}),
+		audioRemoveLocalTtsModel: (providerId: LocalTtsProviderId, modelId?: string) =>
+			requireNativeBridgeData<AiEditionLocalTtsModelMutationResult>({
+				domain: "aiEdition",
+				action: "audio.removeLocalTtsModel",
+				payload: { providerId, modelId },
+			}),
+		audioSynthesizeTts: (payload: AiEditionTtsSynthesizePayload) =>
+			requireNativeBridgeData<AiEditionTtsSynthesizeResult>({
+				domain: "aiEdition",
+				action: "audio.synthesizeTts",
+				payload,
+			}),
+		audioGenerateHeygenAvatar: (payload: AiEditionHeygenGeneratePayload) =>
+			requireNativeBridgeData<AiEditionHeygenGenerateResult>({
+				domain: "aiEdition",
+				action: "audio.generateHeygenAvatar",
+				payload,
 			}),
 		mcpGetStatus: () =>
 			requireNativeBridgeData<AiEditionMcpStatus>({

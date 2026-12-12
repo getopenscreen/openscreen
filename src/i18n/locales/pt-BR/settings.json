@@ -193,7 +193,11 @@
 		"noClipTranscript": "Sem transcrição para este clipe — abra o cartão do recurso e gere novamente.",
 		"editingHintDev": "Clique duas vezes em uma palavra para corrigi-la, Backspace a corta do vídeo, digite entre duas palavras para adicionar uma.",
 		"noAudio": "Esta mídia não tem faixa de áudio",
-		"blankedWord": "apagada"
+		"blankedWord": "apagada",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -268,6 +272,43 @@
 		"high": "Alta",
 		"medium": "Média"
 	},
+	"voiceTreatment": {
+		"systemAudio": "Esta gravação contém áudio do sistema. Escolha uma faixa que contenha somente voz.",
+		"estimatedProgress": "Progresso estimado: {{percent}}%",
+		"apply": "Aplicar",
+		"appliedMode": "{{mode}} já aplicado",
+		"seekPreview": "Posição da prévia",
+		"applyWithEstimate": "Aplicar (cerca de {{duration}})",
+		"estimateHelp": "Estimativa de referência. O tempo varia com o computador. O primeiro uso pode exigir um download adicional.",
+		"preparing": "Preparando áudio…",
+		"downloading": "Baixando modelo…",
+		"finishing": "Finalizando áudio…",
+		"title": "Redução de ruído",
+		"voiceOnly": "Esta gravação contém só voz?",
+		"fast": "Rápido",
+		"quality": "Qualidade",
+		"original": "Original",
+		"treated": "Tratado",
+		"preview": "Prévia",
+		"cancel": "Cancelar",
+		"processing": "Processando áudio…",
+		"unavailable": "O tratamento de voz está indisponível nesta versão.",
+		"busy": "Já há um tratamento de voz em andamento.",
+		"unsupported": "Escolha uma gravação com uma única faixa de áudio que contenha somente voz.",
+		"failed": "Não foi possível processar o áudio. O original continua disponível.",
+		"changed": "A fonte mudou durante o processamento.",
+		"confirm": "Sim, continuar",
+		"noiseOnly": "Só ruído",
+		"noiseAndVoice": "Ruído + voz",
+		"enhanceHelp": "Reduz o ruído e deixa a voz mais clara.",
+		"noiseMode": "Redução de ruído",
+		"mode": "Modo",
+		"recommended": "Recomendado para remover ruído",
+		"help": "Reduz o ruído após a gravação. Desative para voltar ao áudio original.",
+		"cloudIsolation": "Studio cloud (ElevenLabs)",
+		"cloudHelp": "Uploads your voice track to ElevenLabs Audio Isolation using your configured API key.",
+		"cloudConsent": "Upload this voice audio to ElevenLabs to isolate and clean speech?"
+	},
 	"audioTrack": {
 		"defaultLabel": "Faixa de áudio",
 		"importFailed": "Não foi possível adicionar o áudio",
@@ -278,7 +319,8 @@
 		"slipHint": "Segure {{modifier}} e arraste para deslizar o áudio dentro da faixa",
 		"help": "Volume, fades e repetição desta faixa de áudio. Ela é mixada sobre a gravação na visualização e na exportação. Uma faixa de música abaixa sozinha enquanto alguém fala. Arraste a faixa na linha do tempo para movê-la ou redimensioná-la, ou segure Alt e arraste para deslizar o áudio dentro dela.",
 		"add": "Adicionar faixa de áudio",
-		"mute": "Silenciar"
+		"mute": "Silenciar",
+		"muteRecording": "Silenciar a gravação durante esta narração"
 	},
 	"layout": {
 		"help": "Como a webcam é composta com a tela: picture-in-picture, pilha vertical, quadro duplo, formato, arredondamento, tamanho, posição e espelhamento.",
@@ -392,11 +434,19 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Volume de reprodução",
+		"playbackVolumeHelp": "Ajusta o volume que você ouve no editor.",
 		"outputGain": "Nível de saída",
 		"muteRecording": "Silenciar a gravação",
 		"help": "As vozes são niveladas automaticamente a uma loudness padrão. Ajuste o nível de saída a partir daí; ele se aplica da mesma forma na prévia e na exportação.",
 		"reset": "Redefinir áudio",
-		"title": "Áudio"
+		"title": "Áudio",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Idioma"

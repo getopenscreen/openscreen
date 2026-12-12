@@ -24,6 +24,7 @@ import {
 	extensionAssetId,
 	extensionClipPath,
 	extensionDurationSec,
+	extensionMediaTag,
 	isGeneratedAssetId,
 } from "../timeline/clip-parts";
 import { createId } from "./ids";
@@ -32,9 +33,43 @@ import { mapAllRegionCollections, rederiveRegionMs, removeClip, resequenceClips 
 /** Where a new word goes relative to the word the caret was resting on. */
 export type InsertSide = "before" | "after";
 
+export interface InsertWordOptions {
+	durationSec?: number;
+	tts?: AxcutAsset["tts"];
+	wordId?: string;
+}
+
 export { isGeneratedAssetId };
 
 const EPS = 1e-6;
+
+function anchorSourceSec(
+	document: AxcutDocument,
+	assetId: string,
+	anchorWordId: string,
+	side: InsertSide,
+): number | null {
+	const word = document.transcripts
+		.find((t) => t.assetId === assetId)
+		?.words.find((w) => w.id === anchorWordId);
+	if (!word) return null;
+	return side === "after" ? word.endSec : word.startSec;
+}
+
+function ttsTag(tts?: AxcutAsset["tts"]): string | undefined {
+	if (!tts) return undefined;
+	return extensionMediaTag([
+		tts.provider,
+		tts.model,
+		tts.voiceId,
+		tts.style,
+		tts.visualMode,
+		tts.audioPath,
+		tts.avatarId,
+		tts.avatarVideoPath,
+		tts.frameAtSec !== undefined ? tts.frameAtSec.toFixed(3) : undefined,
+	]);
+}
 
 /**
  * The moment on the RULER the caret is asking for.
@@ -85,16 +120,19 @@ export function generatedAsset(
 	wordId: string,
 	durationSec: number,
 	text: string,
+	tts?: AxcutAsset["tts"],
 ): AxcutAsset {
+	const tag = ttsTag(tts);
 	return {
 		id: extensionAssetId(wordId),
 		kind: "video",
 		label: text.slice(0, 40),
-		originalPath: extensionClipPath(host.originalPath, wordId, durationSec),
+		originalPath: extensionClipPath(host.originalPath, wordId, durationSec, tag),
 		durationSec,
 		// The recording's geometry: the generated file is made to match it.
 		video: host.video,
 		cameraTrack: null,
+		...(tts ? { tts } : {}),
 	};
 }
 
@@ -157,6 +195,7 @@ export function insertGeneratedClip(
 	anchorWordId: string,
 	side: InsertSide,
 	text: string,
+	options?: InsertWordOptions,
 ): AxcutDocument {
 	const trimmed = text.trim();
 	if (trimmed.length === 0) return document;
@@ -169,9 +208,21 @@ export function insertGeneratedClip(
 		throw new Error(`Cannot insert beside word "${anchorWordId}": no clip plays that moment`);
 	}
 
-	const wordId = nextGeneratedWordId(document);
-	const durationSec = extensionDurationSec(trimmed);
-	const asset = generatedAsset(host, wordId, durationSec, trimmed);
+	const wordId = options?.wordId ?? nextGeneratedWordId(document);
+	const durationSec =
+		options?.durationSec && options.durationSec > 0
+			? options.durationSec
+			: extensionDurationSec(trimmed);
+	const frameSec = anchorSourceSec(document, assetId, anchorWordId, side);
+	const resolvedTts: AxcutAsset["tts"] | undefined = options?.tts
+		? {
+				...options.tts,
+				sourceRecordingPath: options.tts.sourceRecordingPath ?? host.originalPath,
+				frameAtSec:
+					options.tts.frameAtSec ?? (assetId === host.id && frameSec !== null ? frameSec : 0),
+			}
+		: undefined;
+	const asset = generatedAsset(host, wordId, durationSec, trimmed, resolvedTts);
 	const generated: AxcutClip = {
 		id: asset.id,
 		assetId: asset.id,
@@ -257,18 +308,33 @@ export function retextGeneratedClip(
 	document: AxcutDocument,
 	wordId: string,
 	text: string,
+	options?: InsertWordOptions,
 ): AxcutDocument {
 	const trimmed = text.trim();
 	const id = extensionAssetId(wordId);
 	const host = hostAsset(document);
-	if (trimmed.length === 0 || !host || !document.assets.some((a) => a.id === id)) return document;
+	const existingAsset = document.assets.find((a) => a.id === id);
+	if (trimmed.length === 0 || !host || !existingAsset) return document;
 
-	const durationSec = extensionDurationSec(trimmed);
+	const durationSec =
+		options?.durationSec && options.durationSec > 0
+			? options.durationSec
+			: extensionDurationSec(trimmed);
+	const resolvedTts = options?.tts
+		? {
+				...options.tts,
+				sourceRecordingPath:
+					options.tts.sourceRecordingPath ??
+					existingAsset.tts?.sourceRecordingPath ??
+					host.originalPath,
+				frameAtSec: options.tts.frameAtSec ?? existingAsset.tts?.frameAtSec ?? 0,
+			}
+		: undefined;
 	const language = document.transcripts.find((t) => t.assetId === id)?.language ?? "en";
 	const next: AxcutDocument = {
 		...document,
 		assets: document.assets.map((a) =>
-			a.id === id ? generatedAsset(host, wordId, durationSec, trimmed) : a,
+			a.id === id ? generatedAsset(host, wordId, durationSec, trimmed, resolvedTts) : a,
 		),
 		transcripts: document.transcripts.map((t) =>
 			t.assetId === id ? generatedTranscript(wordId, durationSec, trimmed, language) : t,

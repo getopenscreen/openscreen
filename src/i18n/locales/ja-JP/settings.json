@@ -193,7 +193,11 @@
 		"noClipTranscript": "このクリップには文字起こしがありません。アセットカードを開いて再生成してください。",
 		"editingHintDev": "ダブルクリックで単語を修正、Backspace で映像からカット、2つの単語の間に入力して新しい単語を追加。",
 		"noAudio": "このメディアには音声トラックがありません",
-		"blankedWord": "空欄"
+		"blankedWord": "空欄",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -268,6 +272,43 @@
 		"high": "Source",
 		"medium": "1080p"
 	},
+	"voiceTreatment": {
+		"systemAudio": "この録画にはシステム音声が含まれています。話し声だけのトラックを選択してください。",
+		"estimatedProgress": "推定進捗：{{percent}}%",
+		"apply": "適用",
+		"appliedMode": "「{{mode}}」は適用済みです",
+		"seekPreview": "プレビューの再生位置",
+		"applyWithEstimate": "適用（約{{duration}}）",
+		"estimateHelp": "表示時間は目安です。所要時間はパソコンによって異なり、初回は追加のダウンロードが必要な場合があります。",
+		"preparing": "音声を準備中…",
+		"downloading": "モデルをダウンロード中…",
+		"finishing": "音声処理を仕上げています…",
+		"title": "ノイズ低減",
+		"voiceOnly": "この録画の音声は話し声だけですか？",
+		"fast": "高速",
+		"quality": "高品質",
+		"original": "元の音声",
+		"treated": "処理後",
+		"preview": "プレビュー",
+		"cancel": "キャンセル",
+		"processing": "音声を処理中…",
+		"unavailable": "このビルドでは音声処理を利用できません。",
+		"busy": "ほかの音声処理が実行中です。",
+		"unsupported": "話し声だけを含む音声トラックが1つの録画を選択してください。",
+		"failed": "音声を処理できませんでした。元の音声は引き続き利用できます。",
+		"changed": "処理中にソースが変更されました。",
+		"confirm": "はい、続行",
+		"noiseOnly": "ノイズ低減のみ",
+		"noiseAndVoice": "ノイズ低減＋音声強調",
+		"enhanceHelp": "ノイズを低減し、話し声を聞き取りやすくします。",
+		"noiseMode": "ノイズ低減",
+		"mode": "モード",
+		"recommended": "ノイズ除去におすすめ",
+		"help": "録画後にノイズを低減します。オフにすると元の音声に戻ります。",
+		"cloudIsolation": "Studio cloud (ElevenLabs)",
+		"cloudHelp": "Uploads your voice track to ElevenLabs Audio Isolation using your configured API key.",
+		"cloudConsent": "Upload this voice audio to ElevenLabs to isolate and clean speech?"
+	},
 	"audioTrack": {
 		"defaultLabel": "オーディオトラック",
 		"importFailed": "オーディオを追加できませんでした",
@@ -278,7 +319,8 @@
 		"slipHint": "{{modifier}} を押しながらドラッグすると、トラック内で音声をずらせます",
 		"help": "このオーディオトラックの音量・フェード・ループ。プレビューでも書き出しでも録画に重ねてミックスされます。音楽トラックは話している間、自動で音量が下がります。タイムライン上でドラッグすると移動やサイズ変更、Alt を押しながらドラッグすると中の音声がずれます。",
 		"add": "オーディオトラックを追加",
-		"mute": "ミュート"
+		"mute": "ミュート",
+		"muteRecording": "このナレーション区間の録画音声をミュート"
 	},
 	"layout": {
 		"help": "ウェブカメラと画面の合成方法: ピクチャインピクチャ、縦積み、デュアルフレーム、形状、丸み、サイズ、位置、左右反転。",
@@ -392,11 +434,19 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "再生音量",
+		"playbackVolumeHelp": "エディターで再生するときの音量を調整します。",
 		"outputGain": "出力レベル",
 		"muteRecording": "録画の音声をミュート",
 		"help": "音声は標準のラウドネスに自動で揃えられます。そこから出力レベルを調整してください。プレビューと書き出しで同じように適用されます。",
 		"reset": "オーディオをリセット",
-		"title": "オーディオ"
+		"title": "オーディオ",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "言語"

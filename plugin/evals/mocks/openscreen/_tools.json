@@ -1872,6 +1872,123 @@
 					}
 				}
 			}
+		},
+		{
+			"name": "listVoiceProviders",
+			"description": "Inspect configured voice enhancement modes (local and ElevenLabs cloud), TTS providers (Gemini, ElevenLabs, offline Kokoro & Piper via sherpa-onnx), HeyGen avatars, active defaults, and filterable voice/avatar lists. Never exposes raw API keys.",
+			"inputSchema": {
+				"type": "object",
+				"properties": {
+					"provider": {
+						"type": "string",
+						"enum": ["google", "elevenlabs", "kokoro", "piper", "heygen"]
+					},
+					"language": {
+						"type": "string"
+					},
+					"search": {
+						"type": "string"
+					}
+				}
+			}
+		},
+		{
+			"name": "enhanceVoice",
+			"description": "Apply or remove non-destructive studio voice enhancement (fast, quality, enhance, elevenlabs-isolation, or original) on a video recording or voiceover asset.",
+			"inputSchema": {
+				"type": "object",
+				"properties": {
+					"assetId": {
+						"type": "string"
+					},
+					"mode": {
+						"type": "string",
+						"enum": ["fast", "quality", "enhance", "elevenlabs-isolation", "original"]
+					},
+					"confirmMixedAudio": {
+						"type": "boolean"
+					},
+					"confirmCloudUpload": {
+						"type": "boolean"
+					},
+					"projectId": {
+						"type": "string"
+					}
+				},
+				"required": ["mode"]
+			}
+		},
+		{
+			"name": "generateSpeech",
+			"description": "Synthesize TTS voiceover audio or HeyGen avatar video using the user's configured provider (Gemini, ElevenLabs, local Kokoro/Piper, or HeyGen) and insert it onto the timeline. Call getAudioReport afterwards to verify loudness and silences.",
+			"inputSchema": {
+				"type": "object",
+				"properties": {
+					"text": {
+						"type": "string"
+					},
+					"mode": {
+						"type": "string",
+						"enum": ["voiceover", "insert_at_word", "heygen_avatar"]
+					},
+					"startSec": {
+						"type": "number",
+						"minimum": 0
+					},
+					"anchorAssetId": {
+						"type": "string"
+					},
+					"anchorWordId": {
+						"type": "string"
+					},
+					"side": {
+						"type": "string",
+						"enum": ["before", "after"]
+					},
+					"provider": {
+						"type": "string",
+						"enum": ["google", "elevenlabs", "kokoro", "piper", "heygen"]
+					},
+					"model": {
+						"type": "string"
+					},
+					"voiceId": {
+						"type": "string"
+					},
+					"avatarId": {
+						"type": "string"
+					},
+					"visualMode": {
+						"type": "string",
+						"enum": ["freeze-frame", "heygen-avatar"]
+					},
+					"style": {
+						"type": "string"
+					},
+					"gainDb": {
+						"type": "number",
+						"minimum": -60,
+						"maximum": 12
+					},
+					"fadeInMs": {
+						"type": "integer",
+						"minimum": 0,
+						"maximum": 5000
+					},
+					"fadeOutMs": {
+						"type": "integer",
+						"minimum": 0,
+						"maximum": 5000
+					},
+					"muteRecording": {
+						"type": "boolean"
+					},
+					"projectId": {
+						"type": "string"
+					}
+				},
+				"required": ["text"]
+			}
 		}
 	]
 }

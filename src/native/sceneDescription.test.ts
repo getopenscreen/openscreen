@@ -135,6 +135,26 @@ describe("recordingMuted (#1104)", () => {
 		expect(buildSceneDescription(doc).clips.map((c) => c.hasAudio)).toEqual([true]);
 		expect(buildNativeClipList(doc).map((c) => c.hasAudio)).toEqual([true]);
 	});
+
+	it.each([
+		"mp4",
+		"m4v",
+	])("exports the treated %s media and keeps the original asset identity", (extension) => {
+		const originalPath = `/a.${extension}`;
+		const treatedPath = `/treated.${extension}`;
+		const treated = {
+			...asset,
+			originalPath,
+			voiceTreatment: { mode: "quality" as const, path: treatedPath },
+		};
+		const doc = makeDoc({ assets: [treated], clips: [clip] });
+		expect(buildSceneDescription(doc).clips[0]).toMatchObject({
+			screenPath: treatedPath,
+			cursorSourcePath: originalPath,
+		});
+		expect(buildNativeClipList(doc)[0]?.screenPath).toBe(treatedPath);
+		expect(doc.assets[0].originalPath).toBe(originalPath);
+	});
 });
 
 // --- background ------------------------------------------------------------
@@ -2763,6 +2783,17 @@ describe("buildSceneDescription.audioTracks", () => {
 		// After it: raw 6..10 of the take, at output 4 — the source jumps the two seconds
 		// the cut took. Today's music path would instead play 0..8 and stop early.
 		expect(entries[1]).toMatchObject({ startSec: 4, trimStartSec: 6, trimEndSec: 10 });
+	});
+
+	it("carries the recording mute on each kept piece of a replacement voiceover", () => {
+		const replacement = { ...voice, muteRecording: true };
+		const entries = buildSceneDescription(cutDoc([replacement])).audioTracks;
+		expect(entries).toMatchObject([
+			{ startSec: 0, trimStartSec: 0, trimEndSec: 4, muteRecording: true },
+			{ startSec: 4, trimStartSec: 6, trimEndSec: 10, muteRecording: true },
+		]);
+		const muted = { ...replacement, muted: true };
+		expect(buildSceneDescription(cutDoc([muted])).audioTracks).toEqual([]);
 	});
 
 	it("stops a piece where the next one starts when a speed region sits before the cut", () => {

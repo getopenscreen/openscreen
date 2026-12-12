@@ -56,6 +56,8 @@ import {
 	type ProjectPathResult,
 } from "../../src/native/contracts";
 import { PRODUCT_NAME } from "../about";
+import { AudioConfigStore } from "../ai-edition/audio-config-store";
+import { getAudioProviderDefinition } from "../ai-edition/audio-provider-registry";
 import {
 	compactSessionNow,
 	configureChatPersistence,
@@ -72,6 +74,7 @@ import type { CursorTelemetryReader } from "../ai-edition/deep-agent/service";
 import { DocumentService } from "../ai-edition/document-service";
 import { LlmConfigStore } from "../ai-edition/llm-config-store";
 import { StylePresetService } from "../ai-edition/style-preset-service";
+import { isolateAudioWithElevenLabs } from "../ai-edition/tts-providers";
 import { AppSettingsStore } from "../app-settings";
 import { writeFileReplacing } from "../atomic-rename";
 import { bringToFront } from "../bringToFront";
@@ -98,6 +101,7 @@ import { McpSettingsStore } from "../mcp/mcp-settings-store";
 import { createMediaTools, type MediaToolDeps, type RecordRequest } from "../mcp/media-tools";
 import { createToolRunner, type McpToolDeps } from "../mcp/openscreen-mcp-server";
 import { RecordingCompletion } from "../mcp/recording-completion";
+import { createVoiceMcpDeps } from "../mcp/voice-tools";
 import { type AudioPeaksResult, getAudioPeaks, resolveFfmpeg } from "../media/audioPeaks";
 import {
 	readCursorRecordingFile as readCursorRecordingFileFrom,
@@ -114,6 +118,7 @@ import {
 	isImagePath,
 	probeImageSize,
 } from "../media/stillClip";
+import { registerVoiceTreatment } from "../media/voiceTreatmentIpc";
 import { showOpenDialogOver, showSaveDialogOver } from "../messageBox";
 import {
 	isPortalCancelled,
@@ -547,6 +552,10 @@ function approveDocumentMedia(document: AxcutDocument, trustedDirs?: string[]): 
 	for (const asset of document.assets ?? []) {
 		const media = normalizeVideoSourcePath(asset.originalPath);
 		if (media && hasAllowedImportMediaExtension(media) && trusted(media)) approveFilePath(media);
+		const treated = normalizeVideoSourcePath(asset.voiceTreatment?.path);
+		if (treated && hasAllowedImportMediaExtension(treated) && trusted(treated)) {
+			approveFilePath(treated);
+		}
 		const camera = normalizeVideoSourcePath(asset.cameraTrack?.sourcePath);
 		if (camera && hasAllowedImportMediaExtension(camera) && trusted(camera)) {
 			approveFilePath(camera);
@@ -5029,6 +5038,36 @@ export function registerIpcHandlers(
 		}
 	});
 
+	const hasElevenLabsKey = () => {
+		const def = getAudioProviderDefinition("elevenlabs");
+		return getAiEditionLlmConfig().hasCredential("elevenlabs", [...(def?.envKeys ?? [])]);
+	};
+
+	const isolateWithElevenLabs = async (audioBuffer: Buffer, signal: AbortSignal) => {
+		const def = getAudioProviderDefinition("elevenlabs");
+		const apiKey = getAiEditionLlmConfig().getApiKey("elevenlabs", [...(def?.envKeys ?? [])]);
+		if (!apiKey) {
+			throw new Error("ElevenLabs API key is not configured.");
+		}
+		const result = await isolateAudioWithElevenLabs({
+			apiKey,
+			audioBuffer,
+			fileName: "voice.wav",
+			mimeType: "audio/wav",
+			signal,
+		});
+		return result.audioBuffer;
+	};
+
+	registerVoiceTreatment({
+		approveFilePath,
+		readableApprovedPath,
+		outputRoot: () => path.join(RECORDINGS_DIR, "voice-treatment"),
+		measurePreviewGain: (source) => loudnessService.loudnessGainDb(source),
+		hasElevenLabsKey,
+		isolateWithElevenLabs,
+	});
+
 	ipcMain.handle(
 		"save-project-file",
 		async (event, projectData: unknown, suggestedName?: string, existingProjectPath?: string) => {
@@ -5505,6 +5544,13 @@ export function registerIpcHandlers(
 		}
 		return aiEditionLlmConfigInstance;
 	};
+	let aiEditionAudioConfigInstance: AudioConfigStore | null = null;
+	const getAiEditionAudioConfig = (): AudioConfigStore => {
+		if (!aiEditionAudioConfigInstance) {
+			aiEditionAudioConfigInstance = new AudioConfigStore(app.getPath("userData"));
+		}
+		return aiEditionAudioConfigInstance;
+	};
 
 	// The local MCP server offers the agent's tools to MCP clients the user runs
 	// (Claude Code, Codex…), on any project: the open one through the editor, the
@@ -5529,6 +5575,15 @@ export function registerIpcHandlers(
 		stylePresets: () => stylePresets.list(),
 		// The editor's own engine, in this process: `openscreen mcp` transcribes without the app.
 		transcribe: (request) => getSttManager().transcribe(request),
+		voiceTools: createVoiceMcpDeps({
+			getAudioConfig: getAiEditionAudioConfig,
+			getLlmConfig: getAiEditionLlmConfig,
+			userDataPath: () => app.getPath("userData"),
+			voiceTreatmentOutputRoot: () => path.join(RECORDINGS_DIR, "voice-treatment"),
+			hasElevenLabsKey,
+			isolateWithElevenLabs,
+			approveMedia: approveFilePath,
+		}),
 		version: app.getVersion(),
 		// importMedia: the editor's own probe, and the grant a picked file gets, so the editor
 		// can play a file a client imported into the project it has open.
@@ -5710,6 +5765,8 @@ export function registerIpcHandlers(
 		}),
 		getStylePresets: () => stylePresets,
 		getAiEditionLlmConfig,
+		getAiEditionAudioConfig,
+		getUserDataPath: () => app.getPath("userData"),
 		runAiEditionChat: (projectId, sessionId, message, document, sink, signal) =>
 			runChat(projectId, sessionId, message, getAiEditionLlmConfig(), document, sink, {
 				signal,

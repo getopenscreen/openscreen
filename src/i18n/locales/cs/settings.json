@@ -193,7 +193,11 @@
 		"noClipTranscript": "Pro tento klip není přepis. Otevřete kartu média a znovu generujte.",
 		"editingHintDev": "Dvojklikem slovo opravte, Backspace ho vystřihne z filmu, psaním mezi dvěma slovy přidáte nové.",
 		"noAudio": "Toto médium nemá zvukovou stopu",
-		"blankedWord": "vynecháno"
+		"blankedWord": "vynecháno",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -268,6 +272,43 @@
 		"high": "Zdroj",
 		"medium": "1080p"
 	},
+	"voiceTreatment": {
+		"systemAudio": "Tato nahrávka obsahuje systémový zvuk. Vyberte stopu, která obsahuje pouze mluvené slovo.",
+		"estimatedProgress": "Odhadovaný průběh: {{percent}} %",
+		"apply": "Použít",
+		"appliedMode": "Režim „{{mode}}“ už je použitý",
+		"seekPreview": "Pozice náhledu",
+		"applyWithEstimate": "Použít (asi {{duration}})",
+		"estimateHelp": "Doba je orientační a závisí na počítači. Při prvním použití může být nutné něco stáhnout.",
+		"preparing": "Připravuje se zvuk…",
+		"downloading": "Stahuje se model…",
+		"finishing": "Dokončuje se úprava zvuku…",
+		"title": "Potlačení šumu",
+		"voiceOnly": "Obsahuje tato nahrávka pouze mluvené slovo?",
+		"fast": "Rychlé",
+		"quality": "Kvalitní",
+		"original": "Původní",
+		"treated": "Upravený",
+		"preview": "Náhled",
+		"cancel": "Zrušit",
+		"processing": "Zpracovává se zvuk…",
+		"unavailable": "Úprava hlasu není v tomto sestavení dostupná.",
+		"busy": "Už probíhá jiná úprava hlasu.",
+		"unsupported": "Vyberte nahrávku s jedinou zvukovou stopou, která obsahuje pouze mluvené slovo.",
+		"failed": "Zvuk se nepodařilo zpracovat. Původní zvuk je stále k dispozici.",
+		"changed": "Zdroj se během zpracování změnil.",
+		"confirm": "Ano, pokračovat",
+		"noiseOnly": "Pouze potlačení šumu",
+		"noiseAndVoice": "Potlačení šumu a úprava hlasu",
+		"enhanceHelp": "Potlačuje šum a zlepšuje srozumitelnost řeči.",
+		"noiseMode": "Potlačení šumu",
+		"mode": "Režim",
+		"recommended": "Doporučeno pro odstranění šumu",
+		"help": "Potlačuje šum po nahrání. Vypnutím obnovíte původní zvuk.",
+		"cloudIsolation": "Studio cloud (ElevenLabs)",
+		"cloudHelp": "Uploads your voice track to ElevenLabs Audio Isolation using your configured API key.",
+		"cloudConsent": "Upload this voice audio to ElevenLabs to isolate and clean speech?"
+	},
 	"audioTrack": {
 		"defaultLabel": "Zvuková stopa",
 		"importFailed": "Nepodařilo se přidat zvuk",
@@ -278,7 +319,8 @@
 		"slipHint": "Podržte {{modifier}} a přetažením posuňte zvuk uvnitř stopy",
 		"help": "Hlasitost, přechody a opakování pro tuto zvukovou stopu. Mixuje se s nahrávkou v náhledu i při exportu. Hudební stopa se při mluvení sama ztiší. Přetáhněte stopu na časové ose pro přesunutí nebo změnu velikosti, nebo podržte Alt a přetáhněte pro posun zvuku uvnitř.",
 		"add": "Přidat zvukovou stopu",
-		"mute": "Ztlumit"
+		"mute": "Ztlumit",
+		"muteRecording": "Ztlumit zvuk záznamu během komentáře"
 	},
 	"layout": {
 		"help": "Jak je webkamera složena s obrazovkou: obraz v obrazu, svislé skládání, dvojitý rám, tvar, zaoblení, velikost, poloha a zrcadlení.",
@@ -392,11 +434,19 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Hlasitost přehrávání",
+		"playbackVolumeHelp": "Nastavuje hlasitost poslechu v editoru.",
 		"outputGain": "Výstupní úroveň",
 		"muteRecording": "Ztlumit nahrávku",
 		"help": "Hlas se automaticky vyrovná na standardní hlasitost. Výstupní úroveň upravte od ní; aplikuje se stejně v náhledu i při exportu.",
 		"reset": "Obnovit zvuk",
-		"title": "Zvuk"
+		"title": "Zvuk",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Jazyk"

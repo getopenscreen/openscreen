@@ -410,12 +410,19 @@ export async function importPendingRecording(
 			.createProject(`Recording ${new Date().toLocaleString()}`);
 		if (pending) pending.projectId = created.project.id;
 		const { addAsset } = useProjectStore.getState();
+		const hasSystemAudio = pending?.session.hasSystemAudio === true;
+		const addAssetOptions =
+			screenDurationMs === undefined && !hasSystemAudio
+				? undefined
+				: {
+						...(screenDurationMs !== undefined ? { skipDurationProbe: true } : {}),
+						...(hasSystemAudio ? { hasSystemAudio: true } : {}),
+					};
 		// A native take already carries its duration. Waiting for the browser to
 		// probe it again delays the first clip on a cold editor launch.
-		const imported =
-			screenDurationMs === undefined
-				? await addAsset(screenPath, label)
-				: await addAsset(screenPath, label, { skipDurationProbe: true });
+		const imported = addAssetOptions
+			? await addAsset(screenPath, label, addAssetOptions)
+			: await addAsset(screenPath, label);
 		// Mark before the video element can fire `loadedmetadata`. The asset path is
 		// already on the document; waiting until the 60s seed finished let the first
 		// metadata pass consume nothing and the second never arrive.

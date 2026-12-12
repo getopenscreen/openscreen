@@ -193,7 +193,11 @@
 		"noClipTranscript": "此片段沒有逐字稿 — 請開啟素材卡片並重新產生。",
 		"editingHintDev": "雙擊單字即可修正，Backspace 將其從影片中剪掉，在兩個單字之間輸入即可新增新詞。",
 		"noAudio": "此媒體沒有音訊軌道",
-		"blankedWord": "已清空"
+		"blankedWord": "已清空",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -268,6 +272,43 @@
 		"high": "Source",
 		"medium": "1080p"
 	},
+	"voiceTreatment": {
+		"systemAudio": "這段錄製內容包含系統音訊。請選擇只含人聲的音軌。",
+		"estimatedProgress": "預估進度：{{percent}}%",
+		"apply": "套用",
+		"appliedMode": "已套用「{{mode}}」模式",
+		"seekPreview": "試聽位置",
+		"applyWithEstimate": "套用（約 {{duration}}）",
+		"estimateHelp": "所需時間為估計值，視電腦而異。首次使用可能需要額外下載。",
+		"preparing": "正在準備音訊…",
+		"downloading": "正在下載模型…",
+		"finishing": "正在完成音訊處理…",
+		"title": "降噪",
+		"voiceOnly": "這段錄製內容是否只含人聲？",
+		"fast": "快速",
+		"quality": "高品質",
+		"original": "原始音訊",
+		"treated": "處理後",
+		"preview": "試聽",
+		"cancel": "取消",
+		"processing": "正在處理音訊…",
+		"unavailable": "這個版本不支援人聲處理。",
+		"busy": "已有另一項人聲處理作業正在執行。",
+		"unsupported": "請選擇只有一條音軌，且該音軌只含人聲的錄製內容。",
+		"failed": "無法處理音訊。原始音訊仍可使用。",
+		"changed": "來源在處理期間已變更。",
+		"confirm": "是，繼續",
+		"noiseOnly": "僅降噪",
+		"noiseAndVoice": "降噪＋人聲增強",
+		"enhanceHelp": "降低噪音，讓人聲更清晰。",
+		"noiseMode": "降噪",
+		"mode": "模式",
+		"recommended": "建議用於消除噪音",
+		"help": "在錄製後降低噪音。關閉即可恢復原始音訊。",
+		"cloudIsolation": "Studio cloud (ElevenLabs)",
+		"cloudHelp": "Uploads your voice track to ElevenLabs Audio Isolation using your configured API key.",
+		"cloudConsent": "Upload this voice audio to ElevenLabs to isolate and clean speech?"
+	},
 	"audioTrack": {
 		"defaultLabel": "音訊軌道",
 		"importFailed": "無法新增音訊",
@@ -278,7 +319,8 @@
 		"slipHint": "按住 {{modifier}} 並拖曳，可在音軌內滑動音訊",
 		"help": "此音訊軌道的音量、淡入淡出與循環。在預覽與匯出時都會混合到錄影之上。有人說話時，音樂軌道會自動降低音量。在時間軸上拖曳可移動或調整大小，按住 Alt 拖曳則可在其中滑動音訊。",
 		"add": "新增音訊軌道",
-		"mute": "靜音"
+		"mute": "靜音",
+		"muteRecording": "在此配音區段將原錄音靜音"
 	},
 	"layout": {
 		"help": "攝影機與螢幕的合成方式：子母畫面、垂直堆疊、雙畫面、形狀、圓角、大小、位置與鏡像。",
@@ -392,11 +434,19 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "播放音量",
+		"playbackVolumeHelp": "調整影片在編輯器中播放時聽到的音量。",
 		"outputGain": "輸出音量",
 		"muteRecording": "將錄影靜音",
 		"help": "人聲會自動統一到標準響度。在此基礎上調整輸出音量；它在預覽與匯出中的效果完全一致。",
 		"reset": "重設音訊",
-		"title": "音訊"
+		"title": "音訊",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "語言"

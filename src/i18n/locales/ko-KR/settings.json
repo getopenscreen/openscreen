@@ -193,7 +193,11 @@
 		"noClipTranscript": "이 클립에는 전사가 없습니다. 에셋 카드를 열고 다시 생성하세요.",
 		"editingHintDev": "단어를 더블 클릭해 수정하고, Backspace로 영상에서 잘라내고, 두 단어 사이에 입력해 새 단어를 추가하세요.",
 		"noAudio": "이 미디어에는 오디오 트랙이 없습니다",
-		"blankedWord": "비움"
+		"blankedWord": "비움",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -268,6 +272,43 @@
 		"high": "Source",
 		"medium": "1080p"
 	},
+	"voiceTreatment": {
+		"systemAudio": "이 녹화에는 시스템 오디오가 포함되어 있습니다. 목소리만 들어 있는 트랙을 선택하세요.",
+		"estimatedProgress": "예상 진행률: {{percent}}%",
+		"apply": "적용",
+		"appliedMode": "‘{{mode}}’ 모드가 이미 적용되어 있습니다",
+		"seekPreview": "미리 듣기 위치",
+		"applyWithEstimate": "적용 (약 {{duration}})",
+		"estimateHelp": "예상 시간은 컴퓨터에 따라 달라집니다. 처음 사용할 때 추가 다운로드가 필요할 수 있습니다.",
+		"preparing": "오디오 준비 중…",
+		"downloading": "모델 다운로드 중…",
+		"finishing": "오디오 처리 마무리 중…",
+		"title": "소음 감소",
+		"voiceOnly": "이 녹화에는 목소리만 들어 있나요?",
+		"fast": "빠르게",
+		"quality": "고품질",
+		"original": "원본",
+		"treated": "처리 후",
+		"preview": "미리 듣기",
+		"cancel": "취소",
+		"processing": "오디오 처리 중…",
+		"unavailable": "이 버전에서는 음성 처리를 사용할 수 없습니다.",
+		"busy": "다른 음성 처리가 진행 중입니다.",
+		"unsupported": "목소리만 들어 있는 오디오 트랙이 하나인 녹화를 선택하세요.",
+		"failed": "오디오를 처리하지 못했습니다. 원본 오디오는 계속 사용할 수 있습니다.",
+		"changed": "처리 중에 원본이 변경되었습니다.",
+		"confirm": "예, 계속",
+		"noiseOnly": "소음 감소만",
+		"noiseAndVoice": "소음 감소 + 음성 개선",
+		"enhanceHelp": "소음을 줄이고 목소리를 더 또렷하게 만듭니다.",
+		"noiseMode": "소음 감소",
+		"mode": "모드",
+		"recommended": "소음 제거에 권장",
+		"help": "녹화가 끝난 뒤 소음을 줄입니다. 끄면 원본 오디오로 돌아갑니다.",
+		"cloudIsolation": "Studio cloud (ElevenLabs)",
+		"cloudHelp": "Uploads your voice track to ElevenLabs Audio Isolation using your configured API key.",
+		"cloudConsent": "Upload this voice audio to ElevenLabs to isolate and clean speech?"
+	},
 	"audioTrack": {
 		"defaultLabel": "오디오 트랙",
 		"importFailed": "오디오를 추가할 수 없습니다",
@@ -278,7 +319,8 @@
 		"slipHint": "{{modifier}} 키를 누른 채 드래그하면 트랙 안에서 오디오가 이동합니다",
 		"help": "이 오디오 트랙의 볼륨, 페이드, 반복 설정입니다. 미리보기와 내보내기에서 녹화 위에 믹스됩니다. 음악 트랙은 누군가 말하는 동안 자동으로 작아집니다. 타임라인에서 드래그하면 이동하거나 크기를 바꾸고, Alt를 누른 채 드래그하면 안의 오디오가 이동합니다.",
 		"add": "오디오 트랙 추가",
-		"mute": "음소거"
+		"mute": "음소거",
+		"muteRecording": "이 내레이션 구간의 녹화 소리 음소거"
 	},
 	"layout": {
 		"help": "웹캠과 화면을 합성하는 방식: PIP, 세로 배치, 이중 프레임, 모양, 모서리 둥글기, 크기, 위치, 좌우 반전.",
@@ -392,11 +434,19 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "재생 음량",
+		"playbackVolumeHelp": "편집기에서 들리는 재생 음량을 조절합니다.",
 		"outputGain": "출력 레벨",
 		"muteRecording": "녹화 오디오 음소거",
 		"help": "음성은 표준 라우드니스로 자동 조정됩니다. 거기서부터 출력 레벨을 조정하세요. 미리보기와 내보내기에 동일하게 적용됩니다.",
 		"reset": "오디오 재설정",
-		"title": "오디오"
+		"title": "오디오",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "언어"

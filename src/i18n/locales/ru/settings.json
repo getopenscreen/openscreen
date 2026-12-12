@@ -193,7 +193,11 @@
 		"noClipTranscript": "Для этого клипа нет расшифровки — откройте карточку файла и создайте её заново.",
 		"editingHintDev": "Дважды щёлкните слово, чтобы исправить его, Backspace вырезает его из фильма, напечатайте между двумя словами, чтобы добавить одно.",
 		"noAudio": "В этом медиафайле нет аудиодорожки",
-		"blankedWord": "очищено"
+		"blankedWord": "очищено",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -268,6 +272,43 @@
 		"high": "Source",
 		"medium": "1080p"
 	},
+	"voiceTreatment": {
+		"systemAudio": "В этой записи есть системный звук. Выберите дорожку, содержащую только речь.",
+		"estimatedProgress": "Примерный ход обработки: {{percent}} %",
+		"apply": "Применить",
+		"appliedMode": "Режим «{{mode}}» уже применён",
+		"seekPreview": "Позиция прослушивания",
+		"applyWithEstimate": "Применить (около {{duration}})",
+		"estimateHelp": "Время указано приблизительно и зависит от компьютера. При первом запуске может потребоваться дополнительная загрузка.",
+		"preparing": "Подготовка аудио…",
+		"downloading": "Загрузка модели…",
+		"finishing": "Завершение обработки аудио…",
+		"title": "Подавление шума",
+		"voiceOnly": "В этой записи слышна только речь?",
+		"fast": "Быстро",
+		"quality": "Качественно",
+		"original": "Оригинал",
+		"treated": "После обработки",
+		"preview": "Прослушивание",
+		"cancel": "Отмена",
+		"processing": "Обработка аудио…",
+		"unavailable": "Обработка речи недоступна в этой сборке.",
+		"busy": "Уже выполняется другая обработка речи.",
+		"unsupported": "Выберите запись с одной звуковой дорожкой, содержащей только речь.",
+		"failed": "Не удалось обработать аудио. Оригинал по-прежнему доступен.",
+		"changed": "Источник изменился во время обработки.",
+		"confirm": "Да, продолжить",
+		"noiseOnly": "Только подавление шума",
+		"noiseAndVoice": "Подавление шума и улучшение речи",
+		"enhanceHelp": "Уменьшает шум и делает речь разборчивее.",
+		"noiseMode": "Подавление шума",
+		"mode": "Режим",
+		"recommended": "Рекомендуется для удаления шума",
+		"help": "Подавляет шум после записи. Отключите, чтобы восстановить исходный звук.",
+		"cloudIsolation": "Studio cloud (ElevenLabs)",
+		"cloudHelp": "Uploads your voice track to ElevenLabs Audio Isolation using your configured API key.",
+		"cloudConsent": "Upload this voice audio to ElevenLabs to isolate and clean speech?"
+	},
 	"audioTrack": {
 		"defaultLabel": "Аудиодорожка",
 		"importFailed": "Не удалось добавить аудио",
@@ -278,7 +319,8 @@
 		"slipHint": "Удерживайте {{modifier}} и перетаскивайте, чтобы сдвинуть аудио внутри дорожки",
 		"help": "Громкость, фейды и зацикливание этой аудиодорожки. Она подмешивается поверх записи в предпросмотре и при экспорте. Музыкальная дорожка сама становится тише, пока кто-то говорит. Перетащите дорожку на таймлайне, чтобы переместить или изменить её размер, либо удерживайте Alt и тяните, чтобы сдвинуть аудио внутри неё.",
 		"add": "Добавить аудиодорожку",
-		"mute": "Без звука"
+		"mute": "Без звука",
+		"muteRecording": "Заглушить исходный звук под озвучкой"
 	},
 	"layout": {
 		"help": "Как камера совмещается с экраном: «картинка в картинке», вертикальная стопка, двойной кадр, форма, скругление, размер, положение и зеркальное отражение.",
@@ -392,11 +434,19 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Громкость воспроизведения",
+		"playbackVolumeHelp": "Регулирует громкость прослушивания в редакторе.",
 		"outputGain": "Уровень выхода",
 		"muteRecording": "Отключить звук записи",
 		"help": "Голос автоматически выравнивается до стандартной громкости. Настройте уровень выхода относительно неё; он одинаково применяется в предпросмотре и при экспорте.",
 		"reset": "Сбросить аудио",
-		"title": "Аудио"
+		"title": "Аудио",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Язык"

@@ -193,7 +193,11 @@
 		"noClipTranscript": "Nessuna trascrizione per questo clip: apri la scheda della risorsa e rigenerala.",
 		"editingHintDev": "Fai doppio clic su una parola per correggerla, Backspace la taglia dal video, scrivi tra due parole per aggiungerne una.",
 		"noAudio": "Questo contenuto non ha una traccia audio",
-		"blankedWord": "svuotata"
+		"blankedWord": "svuotata",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -268,6 +272,43 @@
 		"high": "Originale",
 		"medium": "1080p"
 	},
+	"voiceTreatment": {
+		"systemAudio": "Questa registrazione contiene l’audio di sistema. Scegli una traccia che contenga solo la voce.",
+		"estimatedProgress": "Avanzamento stimato: {{percent}}%",
+		"apply": "Applica",
+		"appliedMode": "«{{mode}}» è già applicato",
+		"seekPreview": "Posizione dell’anteprima",
+		"applyWithEstimate": "Applica (circa {{duration}})",
+		"estimateHelp": "La durata è indicativa e dipende dal computer. Al primo utilizzo potrebbe essere necessario un download aggiuntivo.",
+		"preparing": "Preparazione dell’audio…",
+		"downloading": "Download del modello…",
+		"finishing": "Completamento dell’elaborazione audio…",
+		"title": "Riduzione del rumore",
+		"voiceOnly": "Questa registrazione contiene solo la voce?",
+		"fast": "Rapido",
+		"quality": "Qualità",
+		"original": "Originale",
+		"treated": "Elaborato",
+		"preview": "Anteprima",
+		"cancel": "Annulla",
+		"processing": "Elaborazione dell’audio…",
+		"unavailable": "L’elaborazione della voce non è disponibile in questa versione.",
+		"busy": "È già in corso un’altra elaborazione della voce.",
+		"unsupported": "Scegli una registrazione con una sola traccia audio che contenga solo la voce.",
+		"failed": "Impossibile elaborare l’audio. L’originale è ancora disponibile.",
+		"changed": "La sorgente è cambiata durante l’elaborazione.",
+		"confirm": "Sì, continua",
+		"noiseOnly": "Solo riduzione del rumore",
+		"noiseAndVoice": "Riduzione del rumore e miglioramento della voce",
+		"enhanceHelp": "Riduce il rumore e rende più chiara la voce.",
+		"noiseMode": "Riduzione del rumore",
+		"mode": "Modalità",
+		"recommended": "Consigliato per rimuovere il rumore",
+		"help": "Riduce il rumore dopo la registrazione. Disattiva l’opzione per ripristinare l’audio originale.",
+		"cloudIsolation": "Studio cloud (ElevenLabs)",
+		"cloudHelp": "Uploads your voice track to ElevenLabs Audio Isolation using your configured API key.",
+		"cloudConsent": "Upload this voice audio to ElevenLabs to isolate and clean speech?"
+	},
 	"audioTrack": {
 		"defaultLabel": "Traccia audio",
 		"importFailed": "Impossibile aggiungere l’audio",
@@ -278,7 +319,8 @@
 		"slipHint": "Tieni premuto {{modifier}} e trascina per far scorrere l'audio nella traccia",
 		"help": "Volume, dissolvenze e loop di questa traccia audio. Viene mixata sopra la registrazione nell’anteprima e nell’esportazione. Una traccia musicale si abbassa da sola mentre qualcuno parla. Trascina la traccia sulla timeline per spostarla o ridimensionarla, oppure tieni premuto Alt e trascina per far scorrere l’audio all’interno.",
 		"add": "Aggiungi traccia audio",
-		"mute": "Muto"
+		"mute": "Muto",
+		"muteRecording": "Disattiva l’audio della registrazione durante questa voce fuori campo"
 	},
 	"layout": {
 		"help": "Come la webcam viene composta con lo schermo: picture-in-picture, pila verticale, doppio riquadro, forma, arrotondamento, dimensione, posizione e effetto specchio.",
@@ -392,11 +434,19 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "Volume di riproduzione",
+		"playbackVolumeHelp": "Regola il volume di ascolto nell’editor.",
 		"outputGain": "Livello di uscita",
 		"muteRecording": "Disattiva audio della registrazione",
 		"help": "Le voci vengono livellate automaticamente a un volume percepito standard. Regola il livello di uscita a partire da lì; si applica allo stesso modo nell’anteprima e nell’esportazione.",
 		"reset": "Reimposta audio",
-		"title": "Audio"
+		"title": "Audio",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "Lingua"

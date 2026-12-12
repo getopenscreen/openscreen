@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	previewPlay: vi.fn(() => Promise.resolve()),
 	previewPause: vi.fn(),
+	cancelPendingPlayback: vi.fn(),
+	// What a load does to the element: `paused` without a `pause` event.
+	silentlyPause: null as (() => void) | null,
 	latestSeekTarget: null as {
 		timeSec: number;
 		isSource?: boolean;
@@ -42,6 +45,7 @@ vi.mock("./Preview", () => ({
 	Preview: ({
 		seekTarget,
 		onVideoElement,
+		cancelPendingPlaybackRef,
 	}: {
 		seekTarget: {
 			timeSec: number;
@@ -50,8 +54,10 @@ vi.mock("./Preview", () => ({
 			preservePlayback?: boolean;
 		} | null;
 		onVideoElement: (element: HTMLVideoElement | null) => void;
+		cancelPendingPlaybackRef?: { current: (() => void) | null };
 	}) => {
 		mocks.latestSeekTarget = seekTarget;
+		if (cancelPendingPlaybackRef) cancelPendingPlaybackRef.current = mocks.cancelPendingPlayback;
 		useEffect(() => {
 			const element = document.createElement("video");
 			let paused = true;
@@ -69,6 +75,9 @@ vi.mock("./Preview", () => ({
 				element.dispatchEvent(new Event("pause"));
 				mocks.previewPause();
 			});
+			mocks.silentlyPause = () => {
+				paused = true;
+			};
 			onVideoElement(element);
 			return () => onVideoElement(null);
 		}, [onVideoElement]);
@@ -146,6 +155,8 @@ describe("NewEditorShell togglePlay cross-asset replay", () => {
 		localStorage.clear();
 		mocks.previewPlay.mockClear();
 		mocks.previewPause.mockClear();
+		mocks.cancelPendingPlayback.mockClear();
+		mocks.silentlyPause = null;
 		mocks.latestSeekTarget = null;
 		(window as unknown as { electronAPI?: unknown }).electronAPI = {
 			onAiEditionChatEvent: () => () => {},
@@ -243,5 +254,31 @@ describe("NewEditorShell togglePlay cross-asset replay", () => {
 		// A replacement video briefly reports paused before metadata. The shell
 		// must leave an implicit seek to the preview's current or queued intent.
 		expect(mocks.latestSeekTarget?.preservePlayback).toBeUndefined();
+	});
+
+	it("pauses from the transport while a new file is loading under playback", async () => {
+		useProjectStore.setState({
+			document: makeCrossAssetDocument(),
+			projectId: "p1",
+			currentTimeSec: 2,
+			playing: false,
+		});
+		const view = renderShell();
+		await act(async () => {
+			fireEvent.click(view.getByRole("button", { name: "transport.play" }));
+		});
+		expect(mocks.previewPlay).toHaveBeenCalledTimes(1);
+
+		// The voice treatment swaps in: the element is paused, the transport still shows Pause.
+		act(() => mocks.silentlyPause?.());
+		await act(async () => {
+			fireEvent.click(view.getByRole("button", { name: "transport.pause" }));
+		});
+
+		// Before metadata: the resume the preview queued goes, and nothing plays.
+		expect(mocks.cancelPendingPlayback).toHaveBeenCalledTimes(1);
+		expect(mocks.previewPlay).toHaveBeenCalledTimes(1);
+		expect(useProjectStore.getState().playing).toBe(false);
+		expect(view.getByRole("button", { name: "transport.play" })).toBeInTheDocument();
 	});
 });

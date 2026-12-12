@@ -193,7 +193,11 @@
 		"noClipTranscript": "این کلیپ متن گفتار ندارد. کارت رسانه را باز کنید و متن را دوباره تولید کنید.",
 		"editingHintDev": "برای اصلاح واژه دوبار روی آن کلیک کنید. با Backspace آن بخش را از ویدیو ببرید. برای افزودن واژه، بین دو واژه تایپ کنید.",
 		"noAudio": "این رسانه ترک صوتی ندارد",
-		"blankedWord": "متن پاک شده"
+		"blankedWord": "متن پاک شده",
+		"visualModeLabel": "Visual",
+		"freezeFrame": "Freeze frame",
+		"heygenAvatar": "HeyGen avatar",
+		"regenerateSpeech": "Regenerate speech ({{word}})"
 	},
 	"exportFormat": {
 		"mp4": "MP4",
@@ -268,6 +272,43 @@
 		"high": "مانند منبع",
 		"medium": "1080p"
 	},
+	"voiceTreatment": {
+		"systemAudio": "این ضبط شامل صدای سیستم است. ترکی را انتخاب کنید که فقط گفتار داشته باشد.",
+		"estimatedProgress": "پیشرفت تخمینی: {{percent}}٪",
+		"apply": "اعمال",
+		"appliedMode": "«{{mode}}» قبلاً اعمال شده است",
+		"seekPreview": "موقعیت پیش‌نمایش",
+		"applyWithEstimate": "اعمال (حدود {{duration}})",
+		"estimateHelp": "زمان تقریبی است و به رایانه بستگی دارد. نخستین استفاده ممکن است به دانلود جداگانه نیاز داشته باشد.",
+		"preparing": "در حال آماده‌سازی صدا…",
+		"downloading": "در حال دانلود مدل…",
+		"finishing": "در حال تکمیل پردازش صدا…",
+		"title": "کاهش نویز",
+		"voiceOnly": "آیا این ضبط فقط شامل گفتار است؟",
+		"fast": "سریع",
+		"quality": "کیفیت",
+		"original": "اصلی",
+		"treated": "پردازش‌شده",
+		"preview": "پیش‌نمایش",
+		"cancel": "لغو",
+		"processing": "در حال پردازش صدا…",
+		"unavailable": "پردازش گفتار در این نسخه در دسترس نیست.",
+		"busy": "یک پردازش گفتار دیگر در حال انجام است.",
+		"unsupported": "ضبطی با یک ترک صوتی انتخاب کنید که فقط گفتار داشته باشد.",
+		"failed": "پردازش صدا انجام نشد. صدای اصلی همچنان در دسترس است.",
+		"changed": "منبع در حین پردازش تغییر کرد.",
+		"confirm": "بله، ادامه دهید",
+		"noiseOnly": "فقط کاهش نویز",
+		"noiseAndVoice": "کاهش نویز و بهبود گفتار",
+		"enhanceHelp": "نویز را کاهش می‌دهد و گفتار را واضح‌تر می‌کند.",
+		"noiseMode": "کاهش نویز",
+		"mode": "حالت",
+		"recommended": "پیشنهادی برای حذف نویز",
+		"help": "پس از ضبط نویز را کاهش می‌دهد. برای بازگرداندن صدای اصلی آن را خاموش کنید.",
+		"cloudIsolation": "Studio cloud (ElevenLabs)",
+		"cloudHelp": "Uploads your voice track to ElevenLabs Audio Isolation using your configured API key.",
+		"cloudConsent": "Upload this voice audio to ElevenLabs to isolate and clean speech?"
+	},
 	"audioTrack": {
 		"defaultLabel": "ترک صوتی",
 		"importFailed": "افزودن صدا ممکن نشد",
@@ -278,7 +319,8 @@
 		"slipHint": "برای جابه‌جایی صدا درون ترک، {{modifier}} را نگه دارید و بکشید",
 		"help": "بلندی، شروع و پایان تدریجی و تکرار پخش این ترک صوتی را تنظیم کنید. صدا در پیش‌نمایش و خروجی با صدای ضبط ترکیب می‌شود. هنگام گفتار، صدای موسیقی خودکار کم می‌شود. ترک را در تایم‌لاین بکشید تا جایش یا طولش تغییر کند. برای جابه‌جایی صدا درون ترک، Alt را نگه دارید و بکشید.",
 		"add": "افزودن ترک صوتی",
-		"mute": "بی‌صدا کردن"
+		"mute": "بی‌صدا کردن",
+		"muteRecording": "قطع صدای ضبط اصلی هنگام پخش این گویندگی"
 	},
 	"layout": {
 		"help": "چیدمان دوربین و صفحه را انتخاب کنید (تصویر در تصویر، بالا و پایین یا کنار هم). شکل، گردی، اندازه، موقعیت و قرینه بودن دوربین را هم می‌توانید تنظیم کنید.",
@@ -392,11 +434,19 @@
 		}
 	},
 	"audio": {
+		"playbackVolume": "بلندی صدای پخش",
+		"playbackVolumeHelp": "بلندی صدا هنگام گوش دادن در ویرایشگر را تنظیم می‌کند.",
 		"outputGain": "سطح صدای خروجی",
 		"muteRecording": "بی‌صدا کردن ضبط",
 		"help": "بلندی گفتار به‌طور خودکار به سطح استاندارد می‌رسد. تنظیم سطح خروجی از همین نقطه اعمال می‌شود و در پیش‌نمایش و خروجی یکسان است.",
 		"reset": "بازنشانی صدا",
-		"title": "صدا"
+		"title": "صدا",
+		"aiVoiceoverTitle": "AI Voiceover (TTS)",
+		"aiVoiceoverPlaceholder": "Type script to narrate at the playhead…",
+		"generateVoiceover": "Generate voiceover",
+		"generatingVoiceover": "Generating…",
+		"voiceoverGenerated": "Voiceover track added to timeline",
+		"voiceoverFailed": "Could not generate voiceover"
 	},
 	"language": {
 		"title": "زبان"

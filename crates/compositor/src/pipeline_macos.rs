@@ -1345,6 +1345,7 @@ fn run_multi_inner(
             &mut screen_decs,
             &mut webcam_decs,
             &mut |clip_index, source_end_sec, speed_segments| {
+                control.check()?;
                 let clip = &clips[clip_index];
                 if clip.has_audio && !speed_segments.is_empty() {
                     // Décodage et étirement audio lancés dès le début du clip pour recouvrir
@@ -1352,6 +1353,7 @@ fn run_multi_inner(
                     let path = clip.screen.clone();
                     let source_start_sec = clip.source_start_sec;
                     let segments = speed_segments.to_vec();
+                    let audio_control = control.clone();
                     audio_jobs.spawn(clip_index, move || {
                         decode_and_stretch_clip_audio(
                             clip_index,
@@ -1360,6 +1362,7 @@ fn run_multi_inner(
                             source_end_sec,
                             &segments,
                             out_fps as f64,
+                            &audio_control,
                         )
                     });
                 }

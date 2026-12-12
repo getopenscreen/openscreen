@@ -26,8 +26,10 @@ pub const LINUX_MEDIA_PROVIDERS_FILE: &str = "media-providers.json";
 pub enum TtsProviderKind {
     #[default]
     None,
+    Gemini,
     ElevenLabs,
     OpenAiTts,
+    LocalKokoro,
     LocalPiper,
 }
 
@@ -35,8 +37,10 @@ impl TtsProviderKind {
     pub fn id(self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::Gemini => "gemini",
             Self::ElevenLabs => "elevenlabs",
             Self::OpenAiTts => "openai-tts",
+            Self::LocalKokoro => "kokoro",
             Self::LocalPiper => "piper",
         }
     }
@@ -44,15 +48,18 @@ impl TtsProviderKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "Disabled",
+            Self::Gemini => "Gemini TTS",
             Self::ElevenLabs => "ElevenLabs TTS",
             Self::OpenAiTts => "OpenAI TTS",
+            Self::LocalKokoro => "Local Kokoro (offline)",
             Self::LocalPiper => "Local Piper (offline)",
         }
     }
 
     pub fn secret_account(self) -> Option<String> {
         match self {
-            Self::None | Self::LocalPiper => None,
+            Self::None | Self::LocalKokoro | Self::LocalPiper => None,
+            Self::Gemini => Some(format!("{TTS_PROVIDER_SECRET_PREFIX}gemini")),
             Self::ElevenLabs => Some(format!("{TTS_PROVIDER_SECRET_PREFIX}elevenlabs")),
             Self::OpenAiTts => Some(format!("{TTS_PROVIDER_SECRET_PREFIX}openai")),
         }

@@ -774,7 +774,7 @@ pub fn run_preview_bench(
 
 /// Décodeur qui rend une frame à la fois (pour composer 2 sources en lockstep).
 /// `pub(crate)` : réutilisé par la preview/playback (voir `app.rs`).
-pub(crate) struct Decoder {
+pub struct Decoder {
     fmt: *mut AVFormatContext,
     dctx: *mut AVCodecContext,
     hwdev: *mut AVBufferRef,
@@ -844,7 +844,7 @@ impl Decoder {
         Self::open(path, gpu)
     }
 
-    pub(crate) unsafe fn open(path: &str, gpu: &Gpu) -> Result<Decoder> {
+    pub unsafe fn open(path: &str, gpu: &Gpu) -> Result<Decoder> {
         let mut fmt: *mut AVFormatContext = ptr::null_mut();
         let cpath = CString::new(path)?;
         averr(
@@ -932,7 +932,7 @@ impl Decoder {
     /// frame système du décodeur : `cur_frame` alimente `compose_frame` au même titre que
     /// `next`, donc les deux doivent rendre la même chose. Le temps (`cur_time_sec`), lui,
     /// continue de se lire sur la vraie frame décodée.
-    pub(crate) fn cur_frame(&self) -> *mut AVFrame {
+    pub fn cur_frame(&self) -> *mut AVFrame {
         let hw = unsafe { (*self.frame).format } == AVPixelFormat::AV_PIX_FMT_D3D11 as i32;
         let frame = match &self.cpu {
             Some(cpu) if !hw => cpu.current(),
@@ -973,7 +973,7 @@ impl Decoder {
     /// ≥ `seconds`. Réutilise le décodeur ouvert (pas de réouverture) : c'est LE point de
     /// perf multiclip — un seul seek par frontière de clip, décodage séquentiel ensuite,
     /// donc le débit par frame ne change pas. Renvoie la frame (ou null à EOF).
-    pub(crate) unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut AVFrame> {
+    pub unsafe fn seek_to(&mut self, seconds: f64) -> Result<*mut AVFrame> {
         let tb_sec = self.tb_sec();
 
         // Chemin rapide. Le seek complet ci-dessous jette TOUT l'état du décodeur et repart
@@ -1037,7 +1037,7 @@ impl Decoder {
     /// image, et y entrer par la fin, en scrubant de droite à gauche, demandait une image qui
     /// n'existe pas. Le changement de clip échouait sans bruit, et la vue gardait la scène du
     /// clip qu'on quittait.
-    pub(crate) unsafe fn seek_to_or_last(&mut self, seconds: f64) -> Result<*mut AVFrame> {
+    pub unsafe fn seek_to_or_last(&mut self, seconds: f64) -> Result<*mut AVFrame> {
         let frame = self.seek_to(seconds)?;
         if !frame.is_null() {
             return Ok(frame);
@@ -1051,13 +1051,13 @@ impl Decoder {
     }
 
     /// Temps (s) de la frame courante, via son pts. 0 si pas de pts fiable.
-    pub(crate) unsafe fn cur_time_sec(&self) -> f64 {
+    pub unsafe fn cur_time_sec(&self) -> f64 {
         let pts = (*self.frame).best_effort_timestamp;
         if pts == i64::MIN { 0.0 } else { pts as f64 * self.tb_sec() }
     }
 
     /// Cadence moyenne du flux (fps). 30 par défaut si indéterminée.
-    pub(crate) unsafe fn fps(&self) -> f64 {
+    pub unsafe fn fps(&self) -> f64 {
         let r = (*sn_fmt_stream(self.fmt, self.vidx)).avg_frame_rate;
         if r.den != 0 && r.num != 0 { r.num as f64 / r.den as f64 } else { 30.0 }
     }

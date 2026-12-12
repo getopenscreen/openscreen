@@ -25,6 +25,39 @@ pub struct SharedAudioMixerState {
     pub sample_rate: u32,
     pub channels: u16,
     pub phase: f64,
+    pub decoded_pcm: Option<(Vec<f32>, Vec<f32>)>,
+    pub waveform_peaks: Option<Vec<f32>>,
+    pub synthesize_test_tone: bool,
+}
+
+pub fn compute_waveform_peaks(pcm: &[f32], buckets: usize) -> Vec<f32> {
+    if pcm.is_empty() || buckets == 0 {
+        return Vec::new();
+    }
+    let chunk = (pcm.len() / buckets).max(1);
+    let mut peaks = Vec::with_capacity(buckets);
+    let mut global_max = 0.0_f32;
+    for b in 0..buckets {
+        let start = b * chunk;
+        if start >= pcm.len() {
+            peaks.push(0.0);
+            continue;
+        }
+        let end = ((b + 1) * chunk).min(pcm.len());
+        let mut sum_sq = 0.0_f32;
+        for &s in &pcm[start..end] {
+            sum_sq += s * s;
+        }
+        let rms = (sum_sq / ((end - start) as f32)).sqrt();
+        global_max = global_max.max(rms);
+        peaks.push(rms);
+    }
+    if global_max > 0.001 {
+        for p in &mut peaks {
+            *p = (*p / global_max).clamp(0.0, 1.0);
+        }
+    }
+    peaks
 }
 
 impl SharedAudioMixerState {
@@ -35,6 +68,9 @@ impl SharedAudioMixerState {
             sample_rate: sample_rate.max(8_000),
             channels: 2,
             phase: 0.0,
+            decoded_pcm: None,
+            waveform_peaks: None,
+            synthesize_test_tone: false,
         }
     }
 
@@ -57,7 +93,48 @@ impl SharedAudioMixerState {
             };
         }
 
-        // Synthesize deterministic per-source test beds when live decoded PCM stems aren't queued,
+        if let Some((left, right)) = &self.decoded_pcm {
+            let start_sec = plan.source_time_sec.unwrap_or(plan.timeline_sec);
+            let gain = if plan.primary_muted {
+                0.0
+            } else {
+                plan.primary_gain
+            };
+            let rate = plan.playback_rate.max(0.1);
+            let sr = self.sample_rate as f64;
+            for i in 0..frames {
+                let sample_idx = ((start_sec + (i as f64 / sr) * rate) * 48_000.0).round() as isize;
+                if sample_idx >= 0 {
+                    let idx = sample_idx as usize;
+                    let l = left.get(idx).copied().unwrap_or(0.0) * gain;
+                    let r = right.get(idx).copied().unwrap_or(l) * gain;
+                    out_pcm[i * ch] = l;
+                    if ch > 1 {
+                        out_pcm[i * ch + 1] = r;
+                    }
+                }
+            }
+            let peak_level = out_pcm.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+            return AudioClockRenderSnapshot {
+                plan,
+                sample_rate: self.sample_rate,
+                channels: self.channels,
+                frames_rendered: frames,
+                peak_level,
+            };
+        }
+
+        if !self.synthesize_test_tone {
+            return AudioClockRenderSnapshot {
+                plan,
+                sample_rate: self.sample_rate,
+                channels: self.channels,
+                frames_rendered: frames,
+                peak_level: 0.0,
+            };
+        }
+
+        // Synthesize deterministic per-source test beds in unit tests,
         // applying exact `resolve_audio_mix` primary/auxiliary gains via `mix_pcm_buffers`.
         let mut primary_buf = vec![0.0_f32; out_pcm.len()];
         let mut track_buf = vec![0.0_f32; out_pcm.len()];
@@ -294,6 +371,7 @@ mod tests {
         });
 
         let mut mixer = SharedAudioMixerState::new(doc, 48_000);
+        mixer.synthesize_test_tone = true;
         mixer.clock.playing = true;
         let mut buf = vec![0.0_f32; 4800 * 2]; // 100 ms stereo
         let snap1 = mixer.render_block(&mut buf);

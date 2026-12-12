@@ -737,21 +737,116 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .and_then(|m| m.get("motionBlurAmount"))
         .and_then(Value::as_f64)
         .unwrap_or(0.2) as f32;
+    let webcam_mirror = legacy
+        .and_then(|m| m.get("webcamMirror"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let webcam_shape = legacy
+        .and_then(|m| m.get("webcamMaskShape"))
+        .and_then(Value::as_str)
+        .unwrap_or("rounded")
+        .to_owned();
+    let webcam_anchor = legacy
+        .and_then(|m| m.get("webcamAnchor"))
+        .and_then(Value::as_str)
+        .unwrap_or("bottom-right")
+        .to_owned();
+    let frame = match legacy.and_then(|m| m.get("frame")).and_then(Value::as_str) {
+        Some("window") => SceneFrame::Window,
+        Some("laptop") => SceneFrame::Laptop,
+        Some("phone") => SceneFrame::Phone,
+        Some("monitor") => SceneFrame::Monitor,
+        Some("window-light") => SceneFrame::WindowLight,
+        Some("window-dark") => SceneFrame::WindowDark,
+        _ => SceneFrame::None,
+    };
+    let frame_theme = match legacy.and_then(|m| m.get("frameTheme")).and_then(Value::as_str) {
+        Some("dark") => SceneFrameTheme::Dark,
+        _ => SceneFrameTheme::Light,
+    };
+    let motion = match legacy.and_then(|m| m.get("wallpaperMotion")).and_then(Value::as_str) {
+        Some("drift") => WallpaperMotion::Drift,
+        Some("aurora") => WallpaperMotion::Aurora,
+        Some("waves") => WallpaperMotion::Waves,
+        _ => WallpaperMotion::None,
+    };
     let wallpaper = legacy
         .and_then(|m| m.get("wallpaper"))
         .and_then(Value::as_str)
         .unwrap_or("#1e1e2e");
 
-    let background = if wallpaper.starts_with('#') {
+    let background = if let Some(grad) = legacy
+        .and_then(|m| m.get("wallpaperGradient"))
+        .and_then(Value::as_object)
+    {
+        let angle_deg = grad
+            .get("angleDeg")
+            .and_then(Value::as_f64)
+            .unwrap_or(135.0) as f32;
+        let stops = grad
+            .get("stops")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| v.len() >= 2)
+            .unwrap_or_else(|| vec!["#ff6b5b".to_owned(), "#3b82f6".to_owned()]);
+        SceneBackground::Gradient {
+            angle_deg,
+            stops,
+            offsets: Vec::new(),
+            motion,
+        }
+    } else if wallpaper.starts_with('#') {
         SceneBackground::Color {
             color: wallpaper.to_owned(),
         }
     } else {
         SceneBackground::Image {
             path: wallpaper.to_owned(),
-            motion: WallpaperMotion::None,
+            motion,
         }
     };
+
+    let cursor_show = legacy
+        .and_then(|m| m.get("cursorShow"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let cursor_auto_hide = legacy
+        .and_then(|m| m.get("cursorAutoHide"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cursor_size = legacy
+        .and_then(|m| m.get("cursorSize"))
+        .and_then(Value::as_f64)
+        .unwrap_or(3.6) as f32;
+    let cursor_smoothing = legacy
+        .and_then(|m| m.get("cursorSmoothing"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.3) as f32;
+    let cursor_motion_blur = legacy
+        .and_then(|m| m.get("cursorMotionBlur"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.35) as f32;
+    let cursor_click_bounce = legacy
+        .and_then(|m| m.get("cursorClickBounce"))
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0) as f32;
+    let cursor_model3d = legacy
+        .and_then(|m| m.get("cursorModel3d"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cursor_click_impact = legacy
+        .and_then(|m| m.get("cursorClickImpact"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cursor_theme = legacy
+        .and_then(|m| m.get("cursorTheme"))
+        .and_then(Value::as_str)
+        .unwrap_or("default")
+        .to_owned();
 
     let mut proj_seq = 0usize;
     let zoom_regions: Vec<SceneZoomRegion> = project_regions_to_source(
@@ -810,11 +905,11 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         layout: SceneLayout {
             preset,
             webcam_size: (webcam_size_preset / 100.0).clamp(0.10, 0.60),
-            webcam_shape: "square".to_owned(),
-            webcam_mirror: false,
+            webcam_shape,
+            webcam_mirror,
             webcam_position: None,
             webcam_reactive_zoom: true,
-            webcam_anchor: Some("bottom-right".to_owned()),
+            webcam_anchor: Some(webcam_anchor),
             webcam_crop: None,
             webcam_rect: None,
             screen_rect: None,
@@ -831,8 +926,8 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             webcam_shadow: None,
             roundness_frac: border_radius / ROUNDNESS_REFERENCE_PX,
             motion_blur,
-            frame: SceneFrame::None,
-            frame_theme: SceneFrameTheme::Light,
+            frame,
+            frame_theme,
             depth_of_field: true,
         },
         background,
@@ -842,16 +937,16 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         camera_fullscreen_regions: Vec::new(),
         layout_regions: Vec::new(),
         cursor: SceneCursor {
-            show: true,
-            auto_hide: false,
-            size: 3.6,
-            smoothing: 0.3,
-            motion_blur: 0.35,
-            click_bounce: 1.0,
-            model3d: false,
-            click_impact: false,
+            show: cursor_show,
+            auto_hide: cursor_auto_hide,
+            size: cursor_size,
+            smoothing: cursor_smoothing,
+            motion_blur: cursor_motion_blur,
+            click_bounce: cursor_click_bounce,
+            model3d: cursor_model3d,
+            click_impact: cursor_click_impact,
             clip_to_bounds: false,
-            theme: "default".to_owned(),
+            theme: cursor_theme,
             cursor_sprites: HashMap::new(),
         },
         audio: SceneAudio::default(),

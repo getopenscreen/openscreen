@@ -297,24 +297,30 @@ pub fn build_preferences_dialog(
     tts_row.set_title("TTS Provider");
     tts_row.set_model(Some(&gtk4::StringList::new(&[
         TtsProviderKind::None.label(),
+        TtsProviderKind::Gemini.label(),
         TtsProviderKind::ElevenLabs.label(),
         TtsProviderKind::OpenAiTts.label(),
+        TtsProviderKind::LocalKokoro.label(),
         TtsProviderKind::LocalPiper.label(),
     ])));
     tts_row.set_selected(match bundle.borrow().media_providers.tts_provider {
         TtsProviderKind::None => 0,
-        TtsProviderKind::ElevenLabs => 1,
-        TtsProviderKind::OpenAiTts => 2,
-        TtsProviderKind::LocalPiper => 3,
+        TtsProviderKind::Gemini => 1,
+        TtsProviderKind::ElevenLabs => 2,
+        TtsProviderKind::OpenAiTts => 3,
+        TtsProviderKind::LocalKokoro => 4,
+        TtsProviderKind::LocalPiper => 5,
     });
     {
         let b_ref = Rc::clone(&bundle);
         let dir_ref = config_dir.clone();
         tts_row.connect_selected_notify(move |r| {
             let kind = match r.selected() {
-                1 => TtsProviderKind::ElevenLabs,
-                2 => TtsProviderKind::OpenAiTts,
-                3 => TtsProviderKind::LocalPiper,
+                1 => TtsProviderKind::Gemini,
+                2 => TtsProviderKind::ElevenLabs,
+                3 => TtsProviderKind::OpenAiTts,
+                4 => TtsProviderKind::LocalKokoro,
+                5 => TtsProviderKind::LocalPiper,
                 _ => TtsProviderKind::None,
             };
             b_ref.borrow_mut().media_providers.tts_provider = kind;

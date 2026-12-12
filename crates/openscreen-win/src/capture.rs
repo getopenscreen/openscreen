@@ -15,10 +15,16 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use openscreen_core::document::{AssetKind, AxcutCameraTrack, AxcutClip, AxcutDocument, RegionOrigin};
+use openscreen_core::audio_live::edited_timeline_duration_sec;
+use openscreen_core::document::{
+    AssetKind, AxcutAsset, AxcutAssetVideo, AxcutCameraTrack, AxcutClip, AxcutDocument,
+    RegionOrigin,
+};
 use openscreen_core::store::{
     document_with_asset, next_unique_id, write_file_atomic, AddAssetInput, ProjectStore,
 };
+
+use crate::ui_model::DisplaySourceOption;
 
 pub const NATIVE_WINDOWS_CAPTURE_STOP_TIMEOUT_MS: u64 = 60_000;
 pub const NATIVE_WINDOWS_SALVAGEABLE_OUTPUT_BYTES: u64 = 64 * 1024;
@@ -153,6 +159,16 @@ impl WgcCaptureProcess {
         self.send_command("resume")
     }
 
+    pub fn cancel(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.config_file);
+        let _ = std::fs::remove_file(&self.config.output_path);
+        if let Some(cam) = &self.config.webcam_output_path {
+            let _ = std::fs::remove_file(cam);
+        }
+    }
+
     /// Gracefully request `stop` and wait up to [`NATIVE_WINDOWS_CAPTURE_STOP_TIMEOUT_MS`],
     /// salvaging fragmented MP4 output if a slow driver exceeds the budget.
     pub fn stop(mut self, timeout: Option<Duration>) -> Result<WgcStopResult> {
@@ -266,6 +282,159 @@ pub fn import_capture_into_store(
     store.save_project(updated)
 }
 
+/// Append a newly captured screen (+ optional webcam) take into the currently open project (T-001).
+pub fn append_capture_to_document(
+    doc: &mut AxcutDocument,
+    capture: &WgcStopResult,
+    duration_sec: Option<f64>,
+) -> String {
+    let dur = duration_sec.unwrap_or(5.0).max(0.2);
+    let asset_id = next_unique_id("asset_rec");
+    let label = capture
+        .screen_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Recorded take")
+        .to_string();
+    let camera_track = capture.webcam_path.as_ref().map(|cam| AxcutCameraTrack {
+        source_path: cam.to_string_lossy().into_owned(),
+        start_ms: 0.0,
+        offset_ms: 0,
+        visible: true,
+        width: None,
+        height: None,
+    });
+    doc.assets.push(AxcutAsset {
+        id: asset_id.clone(),
+        kind: AssetKind::Video,
+        label: label.clone(),
+        original_path: capture.screen_path.to_string_lossy().into_owned(),
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(dur),
+        size_bytes: std::fs::metadata(&capture.screen_path).ok().map(|m| m.len()),
+        video: Some(AxcutAssetVideo {
+            codec: "h264".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+        }),
+        audio: None,
+        transcription_failure: None,
+        camera_track,
+    });
+    let start_sec = edited_timeline_duration_sec(doc).max(0.0);
+    doc.timeline.clips.push(AxcutClip {
+        id: next_unique_id("clip"),
+        asset_id: asset_id.clone(),
+        source_start_sec: 0.0,
+        source_end_sec: Some(dur),
+        timeline_start_sec: start_sec,
+        timeline_end_sec: start_sec + dur,
+        word_refs: Vec::new(),
+        origin: RegionOrigin::User,
+        reason: label,
+        crop_region: None,
+        rotation: None,
+    });
+    asset_id
+}
+
+pub fn resolve_wgc_capture_exe() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("OPENSCREEN_WGC_CAPTURE") {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent();
+        for _ in 0..8 {
+            let Some(d) = dir else {
+                break;
+            };
+            let direct = d.join("wgc-capture.exe");
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let repo_bin = d.join("electron/native/bin/win32-x64/wgc-capture.exe");
+            if repo_bin.is_file() {
+                return Some(repo_bin);
+            }
+            dir = d.parent();
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for base in [cwd.as_path(), cwd.parent().unwrap_or(cwd.as_path())] {
+            let cand = base.join("electron/native/bin/win32-x64/wgc-capture.exe");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+pub fn enumerate_win32_displays() -> Vec<DisplaySourceOption> {
+    use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+
+    unsafe extern "system" fn mon_cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let out = &mut *(data.0 as *mut Vec<DisplaySourceOption>);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut info).as_bool() {
+            let w = (info.rcMonitor.right - info.rcMonitor.left).max(1) as u32;
+            let h = (info.rcMonitor.bottom - info.rcMonitor.top).max(1) as u32;
+            let idx = out.len();
+            out.push(DisplaySourceOption {
+                id: idx.to_string(),
+                label: format!("Display {} · {w}×{h}", idx + 1),
+                width: w,
+                height: h,
+            });
+        }
+        BOOL::from(true)
+    }
+
+    let mut list: Vec<DisplaySourceOption> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC::default(),
+            None,
+            Some(mon_cb),
+            LPARAM((&mut list as *mut Vec<DisplaySourceOption>) as isize),
+        );
+    }
+    if list.is_empty() {
+        list.push(DisplaySourceOption {
+            id: "0".into(),
+            label: "Display 1 · 1920×1080".into(),
+            width: 1920,
+            height: 1080,
+        });
+    }
+    list
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_win32_displays() -> Vec<DisplaySourceOption> {
+    vec![DisplaySourceOption {
+        id: "0".into(),
+        label: "Display 1 · 1920×1080".into(),
+        width: 1920,
+        height: 1080,
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +481,27 @@ mod tests {
         assert!(imported.assets[0].camera_track.is_some());
         assert_eq!(imported.timeline.clips.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_capture_appends_second_take_to_existing_timeline() {
+        let mut doc = crate::ui_model::create_demo_project_document();
+        let initial_clips = doc.timeline.clips.len();
+        let initial_end = edited_timeline_duration_sec(&doc);
+        let asset_id = append_capture_to_document(
+            &mut doc,
+            &WgcStopResult {
+                screen_path: PathBuf::from("C:/tmp/take2.mp4"),
+                webcam_path: Some(PathBuf::from("C:/tmp/take2_cam.mp4")),
+                container_format: Some("fragmented-mp4".into()),
+                salvaged_on_timeout: false,
+            },
+            Some(4.5),
+        );
+        assert!(doc.assets.iter().any(|a| a.id == asset_id));
+        assert_eq!(doc.timeline.clips.len(), initial_clips + 1);
+        let new_clip = doc.timeline.clips.last().unwrap();
+        assert!((new_clip.timeline_start_sec - initial_end).abs() < 0.05);
+        assert!((new_clip.timeline_end_sec - (initial_end + 4.5)).abs() < 0.05);
     }
 }

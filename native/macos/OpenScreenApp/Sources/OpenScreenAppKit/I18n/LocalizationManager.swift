@@ -16,7 +16,7 @@ public struct LocaleDescriptor: Identifiable, Equatable, Sendable {
 public final class LocalizationManager: ObservableObject {
     public static let shared = LocalizationManager()
 
-    public static let supportedLocales: [LocaleDescriptor] = [
+    public nonisolated static let supportedLocales: [LocaleDescriptor] = [
         LocaleDescriptor(code: "en", nativeName: "English", shortCode: "EN", isRTL: false),
         LocaleDescriptor(code: "ar", nativeName: "العربية", shortCode: "AR", isRTL: true),
         LocaleDescriptor(code: "cs", nativeName: "Čeština", shortCode: "CS", isRTL: false),

@@ -85,6 +85,7 @@ final class OpenScreenAppTests: XCTestCase {
             document: AppDocumentController.makeSampleDemoDocument(),
             projectsDirectory: tmpDir
         )
+        XCTAssertNil(controller.lastError, "Core document sync failed: \(controller.lastError ?? "")")
         XCTAssertEqual(InspectorFacet.allCases.count, 6)
         XCTAssertNotNil(controller.buildSceneJSON(width: 1920, height: 1080, fps: 60))
 

@@ -276,7 +276,7 @@ public struct FloatingInspectorView: View {
                     Text("Clip: \(clip.reason)").font(.subheadline.weight(.semibold))
                     Picker("Rotation", selection: Binding(
                         get: { clip.rotation ?? 0 },
-                        set: { val in controller.mutate { $0.timeline.clips[idx].rotation = val } }
+                        set: { val in controller.mutate { $0.timeline.clips[idx].rotation = (val == 180 ? 180 : nil) } }
                     )) {
                         Text("0°").tag(UInt16(0))
                         Text("180°").tag(UInt16(180))

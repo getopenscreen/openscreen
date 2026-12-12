@@ -1,0 +1,66 @@
+name: Native Windows (Rust)
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - ".github/workflows/native-windows.yml"
+  push:
+    branches:
+      - "main"
+      - "feat/native-*"
+    paths:
+      - "crates/**"
+      - ".github/workflows/native-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-windows:
+    name: Native Windows (core, mcp, cli, eval, win)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node (for FFmpeg vendor script)
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates
+
+      - name: Clippy (-D warnings, zero-FFmpeg crates)
+        shell: pwsh
+        run: cargo clippy --manifest-path crates/Cargo.toml -p openscreen-core -p openscreen-mcp -p openscreen-cli -p openscreen-eval -p openscreen-win --all-targets -- -D warnings
+
+      - name: Unit & integration tests (zero-FFmpeg crates)
+        shell: pwsh
+        run: cargo test --manifest-path crates/Cargo.toml -p openscreen-core -p openscreen-mcp -p openscreen-cli -p openscreen-eval -p openscreen-win
+
+      - name: Run headless AI eval harness
+        shell: pwsh
+        run: cargo run --manifest-path crates/Cargo.toml -p openscreen-cli -- eval
+
+      - name: Run Windows DirectComposition/DirectWrite offscreen smoke (RTL)
+        shell: pwsh
+        run: cargo run --manifest-path crates/Cargo.toml -p openscreen-win -- --smoke-offscreen --locale ar
+
+      - name: Vendor FFmpeg and verify compositor-bridge feature
+        shell: pwsh
+        run: |
+          npm run fetch:ffmpeg
+          cargo check --manifest-path crates/Cargo.toml -p openscreen-win --features compositor-bridge

@@ -18,7 +18,7 @@ use windows::Win32::UI::Input::Ime::{
     GCS_RESULTSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_SHIFT,
+    GetKeyState, RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_SHIFT, VK_CONTROL, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
@@ -30,10 +30,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, IDI_APPLICATION, MSG,
     PM_REMOVE, SW_HIDE, SW_SHOW, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_DESTROY,
     WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
     WS_POPUP,
 };
+
+use openscreen_core::ai::get_provider_definition;
+use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
+use openscreen_core::secrets::resolve_provider_api_key;
 
 use crate::audio_wasapi::SharedAudioMixerState;
 use crate::theme::{ThemeMode, SUPPORTED_LOCALES};
@@ -41,6 +45,7 @@ use crate::uia::handle_wm_getobject;
 use crate::ui_model::{
     compute_editor_layout, hit_test_editor_ui, EditorPilotState, HudPilotState, UiControlHit,
 };
+use crate::vault::open_native_vault;
 use crate::win_gpu::{DirectCompositionPresenter, ZeroCopyGpuPipeline};
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
@@ -124,6 +129,7 @@ impl Win32PilotSession {
         audio: Arc<Mutex<SharedAudioMixerState>>,
         width: u32,
         height: u32,
+        start_hud_only: bool,
     ) -> Result<Self> {
         let hinstance = unsafe { GetModuleHandleW(None)? };
         let editor_cls = w!("OpenScreenNativeEditorPilot");
@@ -209,7 +215,11 @@ impl Win32PilotSession {
             // Ctrl+Shift+O global hotkey matching AGENTS.md
             let _ = RegisterHotKey(editor_hwnd, HOTKEY_TOGGLE_ID, MOD_CONTROL | MOD_SHIFT, 0x4F);
             register_tray_icon(editor_hwnd, "OpenScreen Native");
-            let _ = ShowWindow(editor_hwnd, SW_SHOW);
+            if start_hud_only {
+                let _ = ShowWindow(hud_hwnd, SW_SHOW);
+            } else {
+                let _ = ShowWindow(editor_hwnd, SW_SHOW);
+            }
         }
 
         Ok(Self {
@@ -336,6 +346,21 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
                 return LRESULT(0);
             }
+            WM_KEYDOWN => {
+                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+                let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                if ctrl && wparam.0 == 0x5A /* 'Z' */ {
+                    if shift {
+                        let _ = ctx.state.redo();
+                    } else {
+                        let _ = ctx.state.undo();
+                    }
+                    return LRESULT(0);
+                } else if ctrl && wparam.0 == 0x59 /* 'Y' */ {
+                    let _ = ctx.state.redo();
+                    return LRESULT(0);
+                }
+            }
             WM_LBUTTONDOWN => {
                 let x = (lparam.0 & 0xffff) as i16 as f32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
@@ -366,8 +391,40 @@ unsafe extern "system" fn editor_wnd_proc(
                         UiControlHit::SendChat => {
                             let prompt = ctx.state.ime.display_text();
                             if !prompt.trim().is_empty() {
-                                ctx.state.chat_messages.push(format!("User: {prompt}"));
                                 ctx.state.ime.committed.clear();
+                                let env_keys = get_provider_definition(&ctx.state.provider_id)
+                                    .map(|d| d.env_keys)
+                                    .unwrap_or(&[]);
+                                let vault = open_native_vault();
+                                let api_key = resolve_provider_api_key(
+                                    vault.as_ref(),
+                                    &ctx.state.provider_id,
+                                    env_keys,
+                                )
+                                .ok()
+                                .and_then(|(s, _)| s)
+                                .unwrap_or_default();
+
+                                if api_key.is_empty() {
+                                    ctx.state.chat_messages.push(format!("User: {prompt}"));
+                                    ctx.state.chat_messages.push(format!(
+                                        "Assistant: No API key found in Windows Credential Manager for `{}`.",
+                                        ctx.state.provider_id
+                                    ));
+                                } else if let Ok(cfg) = HttpsTransportConfig::for_provider(
+                                    &ctx.state.provider_id,
+                                    api_key,
+                                    None,
+                                ) {
+                                    let mut transport = HttpsSseTransport::new(cfg);
+                                    if let Err(err) =
+                                        ctx.state.trigger_chat_turn(&prompt, &mut transport)
+                                    {
+                                        ctx.state
+                                            .chat_messages
+                                            .push(format!("Assistant error: {err:#}"));
+                                    }
+                                }
                             }
                         }
                         UiControlHit::PlayPause => {

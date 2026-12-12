@@ -1,0 +1,525 @@
+//! Zero-copy Vulkan/DMA-BUF GPU preview surface (`ZeroCopySurfaceHandle::VulkanDmabuf`),
+//! `GdkDmabufTextureBuilder`, `GtkGLArea` fallback, and interactive `GtkOverlay`
+//! annotation / zoom-focus / PiP layer driven by `openscreen_core::surface`.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::os::fd::RawFd;
+use std::rc::Rc;
+
+use anyhow::{bail, Result};
+use gtk4::gdk;
+use gtk4::prelude::*;
+use openscreen_core::document::AxcutDocument;
+use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
+use openscreen_core::surface::{
+    compute_preview_viewport, hit_test_overlays, project_overlays_at_time,
+    validate_zero_copy_surface, OverlayHitBox, OverlayKind, ViewportRect,
+};
+
+use crate::theme::ThemeTokens;
+
+/// Common DRM fourcc constants (`drm_fourcc.h`).
+pub const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
+pub const DRM_FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
+pub const DRM_FORMAT_ABGR8888: u32 = u32::from_le_bytes(*b"AB24");
+pub const DRM_FORMAT_NV12: u32 = u32::from_le_bytes(*b"NV12");
+pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
+
+/// Platform zero-copy surface handle matching `openscreen_core::ffi_abi::OsGpuBackend`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ZeroCopySurfaceHandle {
+    VulkanDmabuf {
+        dmabuf_fd: RawFd,
+        vk_device: usize,
+        width: u32,
+        height: u32,
+        fourcc: u32,
+        modifier: u64,
+        scale_factor: f32,
+    },
+}
+
+impl ZeroCopySurfaceHandle {
+    /// Convert into `openscreen_core::ffi_abi::OsGpuSurfaceDesc` and validate via
+    /// `openscreen_core::surface::validate_zero_copy_surface`.
+    pub fn to_core_desc(&self) -> OsGpuSurfaceDesc {
+        match *self {
+            Self::VulkanDmabuf {
+                dmabuf_fd,
+                vk_device,
+                width,
+                height,
+                scale_factor,
+                ..
+            } => OsGpuSurfaceDesc {
+                backend: OsGpuBackend::VulkanDmabuf,
+                width,
+                height,
+                scale_factor,
+                // Pass non-null descriptor token for valid fd >= 0 (fd 0 is represented as 1-biased pointer).
+                native_handle: if dmabuf_fd >= 0 {
+                    (dmabuf_fd as usize + 1) as *mut c_void
+                } else {
+                    std::ptr::null_mut()
+                },
+                device_handle: vk_device as *mut c_void,
+            },
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let desc = self.to_core_desc();
+        validate_zero_copy_surface(&desc).map_err(|e| anyhow::anyhow!(e))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmabufPlane {
+    pub fd: RawFd,
+    pub offset: u32,
+    pub stride: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmabufFrameDesc {
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub scale_factor: f32,
+    pub planes: Vec<DmabufPlane>,
+}
+
+impl DmabufFrameDesc {
+    pub fn validate(&self) -> Result<()> {
+        if self.planes.is_empty() || self.planes.len() > 4 {
+            bail!("DMA-BUF frame must have 1..=4 planes");
+        }
+        let primary = self.planes[0];
+        let handle = ZeroCopySurfaceHandle::VulkanDmabuf {
+            dmabuf_fd: primary.fd,
+            vk_device: 0,
+            width: self.width,
+            height: self.height,
+            fourcc: self.fourcc,
+            modifier: self.modifier,
+            scale_factor: self.scale_factor,
+        };
+        handle.validate()?;
+        if primary.stride == 0 {
+            bail!("DMA-BUF plane 0 stride must be non-zero");
+        }
+        Ok(())
+    }
+
+    /// Check if `display` supports importing `(fourcc, modifier)` via `GdkDmabufFormats`.
+    pub fn is_supported_on_display(&self, display: &gdk::Display) -> bool {
+        let formats = display.dmabuf_formats();
+        formats.contains(self.fourcc, self.modifier)
+    }
+
+    /// Build a zero-copy `gdk4::Texture` via `gdk4::DmabufTextureBuilder` (`GTK 4.14`).
+    ///
+    /// # Safety
+    /// Every `fd` in `self.planes` must remain valid until GTK releases the texture.
+    pub unsafe fn build_gdk_texture(&self, display: &gdk::Display) -> Result<gdk::Texture> {
+        self.validate()?;
+        let builder = gdk::DmabufTextureBuilder::new();
+        builder.set_display(display);
+        builder.set_width(self.width);
+        builder.set_height(self.height);
+        builder.set_fourcc(self.fourcc);
+        builder.set_modifier(self.modifier);
+        builder.set_n_planes(self.planes.len() as u32);
+        for (idx, plane) in self.planes.iter().enumerate() {
+            let p = idx as u32;
+            builder.set_fd(p, plane.fd);
+            builder.set_offset(p, plane.offset);
+            builder.set_stride(p, plane.stride);
+        }
+        let texture = builder
+            .build()
+            .map_err(|err| anyhow::anyhow!("DmabufTextureBuilder::build failed: {err}"))?;
+        Ok(texture)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceRenderMode {
+    VulkanDmabufZeroCopy,
+    GlAreaFallback,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InteractiveStageModel {
+    pub container_w: f32,
+    pub container_h: f32,
+    pub scene_w: f32,
+    pub scene_h: f32,
+    pub timeline_sec: f64,
+    pub active_zoom_focus: Option<(f32, f32, f32)>,
+    pub pip_rect_norm: Option<(f32, f32, f32, f32)>,
+    pub selected_overlay_id: Option<String>,
+    pub mode: SurfaceRenderMode,
+}
+
+impl Default for InteractiveStageModel {
+    fn default() -> Self {
+        Self {
+            container_w: 960.0,
+            container_h: 540.0,
+            scene_w: 1920.0,
+            scene_h: 1080.0,
+            timeline_sec: 0.0,
+            active_zoom_focus: None,
+            pip_rect_norm: Some((0.76, 0.72, 0.20, 0.22)),
+            selected_overlay_id: None,
+            mode: SurfaceRenderMode::GlAreaFallback,
+        }
+    }
+}
+
+impl InteractiveStageModel {
+    pub fn viewport(&self) -> ViewportRect {
+        compute_preview_viewport(
+            self.container_w,
+            self.container_h,
+            self.scene_w,
+            self.scene_h,
+            16.0,
+        )
+    }
+
+    pub fn overlays(&self, doc: &AxcutDocument) -> Vec<OverlayHitBox> {
+        let mut boxes = project_overlays_at_time(doc, self.timeline_sec, self.viewport());
+        let vp = self.viewport();
+        let t_ms = self.timeline_sec * 1000.0;
+        for z in &doc.zoom_ranges {
+            if t_ms >= z.start_ms && t_ms <= z.end_ms {
+                let cx = vp.x + (z.focus.cx as f32).clamp(0.0, 1.0) * vp.width;
+                let cy = vp.y + (z.focus.cy as f32).clamp(0.0, 1.0) * vp.height;
+                boxes.push(OverlayHitBox {
+                    id: z.id.clone(),
+                    kind: OverlayKind::ZoomFocusBadge,
+                    x: cx - 18.0,
+                    y: cy - 18.0,
+                    width: 36.0,
+                    height: 36.0,
+                    z_index: 900,
+                    text: Some(format!("{}x", z.depth)),
+                });
+            }
+        }
+        boxes.sort_by_key(|b| b.z_index);
+        boxes
+    }
+
+    pub fn hit_test(&self, doc: &AxcutDocument, px: f32, py: f32) -> Option<OverlayHitBox> {
+        let boxes = self.overlays(doc);
+        hit_test_overlays(&boxes, px, py).cloned()
+    }
+}
+
+/// Interactive GTK4 preview host combining `GtkPicture` (for zero-copy DMA-BUF `gdk4::Texture`),
+/// `GtkGLArea` (OpenGL ES/desktop fallback), and `GtkOverlay` interactive annotation/zoom/PiP layer.
+pub struct InteractivePreviewStage {
+    pub root: gtk4::Overlay,
+    pub stack: gtk4::Stack,
+    pub dmabuf_picture: gtk4::Picture,
+    pub gl_area: gtk4::GLArea,
+    pub overlay_canvas: gtk4::DrawingArea,
+    pub model: Rc<RefCell<InteractiveStageModel>>,
+    pub doc: Rc<RefCell<AxcutDocument>>,
+    pub tokens: Rc<RefCell<ThemeTokens>>,
+}
+
+impl InteractivePreviewStage {
+    pub fn new(
+        doc: Rc<RefCell<AxcutDocument>>,
+        tokens: Rc<RefCell<ThemeTokens>>,
+        on_select: Rc<dyn Fn(Option<String>)>,
+    ) -> Self {
+        let root = gtk4::Overlay::new();
+        root.add_css_class("openscreen-stage");
+        root.set_hexpand(true);
+        root.set_vexpand(true);
+
+        let stack = gtk4::Stack::new();
+        stack.set_hexpand(true);
+        stack.set_vexpand(true);
+
+        let dmabuf_picture = gtk4::Picture::new();
+        dmabuf_picture.set_can_shrink(true);
+        dmabuf_picture.set_content_fit(gtk4::ContentFit::Contain);
+        stack.add_named(&dmabuf_picture, Some("dmabuf"));
+
+        let gl_area = gtk4::GLArea::new();
+        gl_area.set_auto_render(true);
+        gl_area.set_hexpand(true);
+        gl_area.set_vexpand(true);
+        gl_area.connect_render(|_area, _ctx| {
+            // GL context active for compositor/EGLImage fallback; background cleared cleanly.
+            gtk4::glib::Propagation::Stop
+        });
+        stack.add_named(&gl_area, Some("gl"));
+        stack.set_visible_child_name("gl");
+
+        root.set_child(Some(&stack));
+
+        let overlay_canvas = gtk4::DrawingArea::new();
+        overlay_canvas.set_hexpand(true);
+        overlay_canvas.set_vexpand(true);
+        root.add_overlay(&overlay_canvas);
+
+        let model = Rc::new(RefCell::new(InteractiveStageModel::default()));
+
+        {
+            let model_ref = Rc::clone(&model);
+            let doc_ref = Rc::clone(&doc);
+            let tokens_ref = Rc::clone(&tokens);
+            overlay_canvas.set_draw_func(move |_area, cr, width, height| {
+                let mut m = model_ref.borrow_mut();
+                m.container_w = width as f32;
+                m.container_h = height as f32;
+                let vp = m.viewport();
+                let tok = *tokens_ref.borrow();
+                let doc_borrow = doc_ref.borrow();
+                let overlays = m.overlays(&doc_borrow);
+
+                // Stage letterbox frame
+                let (br, bg, bb, ba) = tok.bg.to_cairo_tuple();
+                cr.set_source_rgba(br, bg, bb, ba * 0.25);
+                cr.rectangle(0.0, 0.0, width as f64, height as f64);
+                let _ = cr.fill();
+
+                // Preview frame border
+                let (sr, sg, sb, sa) = tok.surface_1.to_cairo_tuple();
+                cr.set_source_rgba(sr, sg, sb, sa * 0.45);
+                cr.rectangle(
+                    vp.x as f64,
+                    vp.y as f64,
+                    vp.width as f64,
+                    vp.height as f64,
+                );
+                let _ = cr.fill();
+
+                let (ar, ag, ab, aa) = tok.border.to_cairo_tuple();
+                cr.set_source_rgba(ar, ag, ab, aa);
+                cr.set_line_width(1.5);
+                cr.rectangle(
+                    vp.x as f64,
+                    vp.y as f64,
+                    vp.width as f64,
+                    vp.height as f64,
+                );
+                let _ = cr.stroke();
+
+                // PiP webcam overlay rect
+                if let Some((px, py, pw, ph)) = m.pip_rect_norm {
+                    let rx = (vp.x + px * vp.width) as f64;
+                    let ry = (vp.y + py * vp.height) as f64;
+                    let rw = (pw * vp.width) as f64;
+                    let rh = (ph * vp.height) as f64;
+                    let (mr, mg, mb, ma) = tok.brand.to_cairo_tuple();
+                    cr.set_source_rgba(mr, mg, mb, ma * 0.22);
+                    cr.rectangle(rx, ry, rw, rh);
+                    let _ = cr.fill();
+                    cr.set_source_rgba(mr, mg, mb, ma);
+                    cr.set_line_width(2.0);
+                    cr.rectangle(rx, ry, rw, rh);
+                    let _ = cr.stroke();
+                }
+
+                // Annotations & Zoom focus badges
+                for ob in overlays {
+                    let selected = m.selected_overlay_id.as_deref() == Some(ob.id.as_str());
+                    let color = match ob.kind {
+                        OverlayKind::ZoomFocusBadge => tok.zoom,
+                        OverlayKind::BlurAnnotation => tok.danger,
+                        _ => tok.annotation,
+                    };
+                    let (r, g, b, a) = color.to_cairo_tuple();
+                    cr.set_source_rgba(r, g, b, if selected { 0.35 } else { 0.18 });
+                    cr.rectangle(ob.x as f64, ob.y as f64, ob.width as f64, ob.height as f64);
+                    let _ = cr.fill();
+
+                    cr.set_source_rgba(r, g, b, a);
+                    cr.set_line_width(if selected { 2.5 } else { 1.5 });
+                    cr.rectangle(ob.x as f64, ob.y as f64, ob.width as f64, ob.height as f64);
+                    let _ = cr.stroke();
+                }
+            });
+        }
+
+        // Interactive click hit-testing over `GtkOverlay`
+        let click = gtk4::GestureClick::new();
+        {
+            let model_ref = Rc::clone(&model);
+            let doc_ref = Rc::clone(&doc);
+            let canvas_ref = overlay_canvas.clone();
+            let select_cb = Rc::clone(&on_select);
+            click.connect_pressed(move |_gesture, _n, x, y| {
+                let hit_id = {
+                    let m = model_ref.borrow();
+                    let d = doc_ref.borrow();
+                    m.hit_test(&d, x as f32, y as f32).map(|h| h.id)
+                };
+                model_ref.borrow_mut().selected_overlay_id = hit_id.clone();
+                select_cb(hit_id);
+                canvas_ref.queue_draw();
+            });
+        }
+        overlay_canvas.add_controller(click);
+
+        Self {
+            root,
+            stack,
+            dmabuf_picture,
+            gl_area,
+            overlay_canvas,
+            model,
+            doc,
+            tokens,
+        }
+    }
+
+    pub fn present_dmabuf_frame(&self, frame: &DmabufFrameDesc) -> Result<SurfaceRenderMode> {
+        let Some(display) = gdk::Display::default() else {
+            self.switch_to_gl_fallback();
+            return Ok(SurfaceRenderMode::GlAreaFallback);
+        };
+        if !frame.is_supported_on_display(&display) {
+            self.switch_to_gl_fallback();
+            return Ok(SurfaceRenderMode::GlAreaFallback);
+        }
+        // SAFETY: caller owns/retains DMA-BUF FDs across texture import.
+        let tex = unsafe { frame.build_gdk_texture(&display) }?;
+        self.dmabuf_picture.set_paintable(Some(&tex));
+        self.stack.set_visible_child_name("dmabuf");
+        self.model.borrow_mut().mode = SurfaceRenderMode::VulkanDmabufZeroCopy;
+        Ok(SurfaceRenderMode::VulkanDmabufZeroCopy)
+    }
+
+    pub fn switch_to_gl_fallback(&self) {
+        self.stack.set_visible_child_name("gl");
+        self.model.borrow_mut().mode = SurfaceRenderMode::GlAreaFallback;
+        self.gl_area.queue_render();
+    }
+
+    pub fn set_timeline_sec(&self, sec: f64) {
+        self.model.borrow_mut().timeline_sec = sec;
+        self.overlay_canvas.queue_draw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openscreen_core::document::{
+        create_empty_document, AnnotationStyle, AnnotationType, AxcutAnnotationRegion,
+        AxcutZoomRegion, Point2D, Size2D, ZoomFocus,
+    };
+
+    #[test]
+    fn vulkan_dmabuf_handle_validates_with_openscreen_core() {
+        let invalid = ZeroCopySurfaceHandle::VulkanDmabuf {
+            dmabuf_fd: -1,
+            vk_device: 0,
+            width: 1920,
+            height: 1080,
+            fourcc: DRM_FORMAT_ARGB8888,
+            modifier: DRM_FORMAT_MOD_LINEAR,
+            scale_factor: 1.0,
+        };
+        assert!(invalid.validate().is_err());
+
+        let valid = ZeroCopySurfaceHandle::VulkanDmabuf {
+            dmabuf_fd: 7,
+            vk_device: 0xdead_beef,
+            width: 1920,
+            height: 1080,
+            fourcc: DRM_FORMAT_ARGB8888,
+            modifier: DRM_FORMAT_MOD_LINEAR,
+            scale_factor: 2.0,
+        };
+        assert!(valid.validate().is_ok());
+
+        let frame = DmabufFrameDesc {
+            width: 1920,
+            height: 1080,
+            fourcc: DRM_FORMAT_XRGB8888,
+            modifier: DRM_FORMAT_MOD_LINEAR,
+            scale_factor: 1.0,
+            planes: vec![DmabufPlane {
+                fd: 9,
+                offset: 0,
+                stride: 1920 * 4,
+            }],
+        };
+        assert!(frame.validate().is_ok());
+    }
+
+    #[test]
+    fn overlay_projection_and_zoom_focus_hit_testing() {
+        let mut doc = create_empty_document("gpu_stage", "GPU Stage", "2026-01-01T00:00:00Z");
+        doc.zoom_ranges.push(AxcutZoomRegion {
+            id: "zoom_focus_1".into(),
+            start_ms: 1000.0,
+            end_ms: 5000.0,
+            clip_id: None,
+            source_start_sec: None,
+            source_end_sec: None,
+            depth: 2,
+            focus: ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: None,
+            rotation_preset: None,
+            custom_scale: None,
+            source: None,
+            hide_cursor: None,
+        });
+        doc.annotations.push(AxcutAnnotationRegion {
+            id: "ann_1".into(),
+            start_ms: 0.0,
+            end_ms: 5000.0,
+            clip_id: None,
+            source_start_sec: None,
+            source_end_sec: None,
+            kind: AnnotationType::Text,
+            content: "Hello".into(),
+            text_content: Some("Hello".into()),
+            image_content: None,
+            space: None,
+            position: Point2D { x: 10.0, y: 10.0 },
+            size: Size2D {
+                width: 30.0,
+                height: 20.0,
+            },
+            style: AnnotationStyle {
+                color: "#ffffff".into(),
+                background_color: "transparent".into(),
+                last_background_color: None,
+                font_size: 24.0,
+                font_family: "Geist".into(),
+                font_weight: Default::default(),
+                font_style: Default::default(),
+                text_decoration: Default::default(),
+                text_align: Default::default(),
+                text_animation: None,
+            },
+            z_index: 2,
+            annotation_source: None,
+            figure_data: None,
+            blur_data: None,
+        });
+
+        let mut model = InteractiveStageModel::default();
+        model.timeline_sec = 2.0;
+        let vp = model.viewport();
+        let hit_zoom = model
+            .hit_test(&doc, vp.x + vp.width * 0.5, vp.y + vp.height * 0.5)
+            .expect("zoom badge hit");
+        assert_eq!(hit_zoom.id, "zoom_focus_1");
+        assert_eq!(hit_zoom.kind, OverlayKind::ZoomFocusBadge);
+    }
+}

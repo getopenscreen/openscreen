@@ -1847,8 +1847,11 @@
 	   shrank proportionally to pay for the gaps, so a clip's left edge landed off
 	   its true start time — measured at +2px and +6px for clips 2 and 3 of a
 	   three-clip timeline, which is 5 s and 15 s of a 30-minute recording when
-	   zoomed out, and a fraction of a second when zoomed in. See .tlClip. */
-	height: 66px;
+	   zoomed out, and a fraction of a second when zoomed in. See .tlClip.
+	   66px, plus whatever the panel was dragged taller than its default
+	   (--tl-clip-grow, set on .tlTracks by V4Timeline): the cards and their
+	   waveform take that height, the lanes above keep theirs. */
+	height: calc(66px + var(--tl-clip-grow, 0px));
 	width: 100%;
 	padding: 0;
 	border: 0;
@@ -1955,8 +1958,10 @@
 	transition: box-shadow var(--motion-fast) var(--ease), opacity var(--motion-fast) var(--ease);
 }
 /* Stands on the bottom edge and takes a little over half the height: the top of the card
-   is the controls' row. Stretched to the box (`preserveAspectRatio="none"`), while the line
-   keeps its width however wide the clip is. */
+   is the controls' row. The svg covers the samples being drawn, which are snapped outward and
+   can run past the box on either side (ClipWaveform sets its left, width,
+   `right: auto` and, when it runs past, a clip-path to the box inline). It is stretched to
+   them (`preserveAspectRatio="none"`), while the line keeps its width however wide the clip is. */
 .tlWave {
 	position: absolute;
 	left: 0;
@@ -2098,7 +2103,8 @@
 }
 /* Grips INSIDE the thumb's ends, a short notch each: they say "pull me" without the
    thumb growing handles that stick out of the bar. 10px each, so the
-   narrowest thumb (2% of the bar) still leaves room to grab it by the middle. */
+   narrowest thumb (NAV_THUMB_MIN_PX in V4Timeline, 28px) still leaves room to grab
+   it by the middle. */
 .tlNavGrip {
 	position: absolute;
 	top: 0;
@@ -2159,11 +2165,12 @@
 	color: var(--muted);
 }
 
-/* V4Timeline — snap guide during region drag/resize */
+/* V4Timeline — snap guide during region drag/resize. It stops at the main clip
+   track, which is .tlClips' height from the canvas's bottom edge. */
 .tlSnapGuide {
 	position: absolute;
 	top: 0;
-	bottom: 66px;
+	bottom: calc(66px + var(--tl-clip-grow, 0px));
 	width: 2px;
 	background: var(--danger);
 	box-shadow: 0 0 6px color-mix(in oklch, var(--danger) 60%, transparent);

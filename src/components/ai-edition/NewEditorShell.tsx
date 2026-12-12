@@ -289,6 +289,17 @@ export function NewEditorShell() {
 		MAX_TIMELINE_HEIGHT_PX,
 		Math.max(MIN_TIMELINE_HEIGHT_PX, timelineBaseHeightPx + extraLaneHeightPx),
 	);
+	// What the panel was dragged past this project's default height goes to the main clip
+	// track, so a taller timeline is a taller waveform (#1628). Only the excess: the default
+	// already keeps room above the lanes (enough for the layout lane), and stays as it is.
+	const clipTrackGrowPx = Math.max(
+		0,
+		timelineHeightPx -
+			Math.min(
+				MAX_TIMELINE_HEIGHT_PX,
+				Math.max(MIN_TIMELINE_HEIGHT_PX, DEFAULT_TIMELINE_HEIGHT_PX + extraLaneHeightPx),
+			),
+	);
 	const [inspectorOpen, setInspectorOpen] = useState(true);
 	const [facet, setFacet] = useState<Facet>("effects");
 	const [openProjectOpen, setOpenProjectOpen] = useState(false);
@@ -1907,6 +1918,7 @@ export function NewEditorShell() {
 					) : null}
 					<V4Timeline
 						onAnnotationRowCountChange={setAnnotationRowCount}
+						clipTrackGrowPx={mode === "media" ? 0 : clipTrackGrowPx}
 						tl={tl}
 						setCurrentTime={handleSeek}
 						canSeek={canSeek}

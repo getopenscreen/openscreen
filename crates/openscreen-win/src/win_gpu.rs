@@ -144,6 +144,8 @@ pub struct ZeroCopyGpuPipeline {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     cbuffer: ID3D11Buffer,
+    #[cfg(feature = "compositor-bridge")]
+    compositor_session: std::cell::RefCell<Option<crate::compositor_bridge::CompositorLiveSession>>,
 }
 
 pub struct DirectCompositionPresenter {
@@ -262,6 +264,8 @@ impl ZeroCopyGpuPipeline {
             vs: vs.context("missing VS")?,
             ps: ps.context("missing PS")?,
             cbuffer: cbuffer.context("missing constant buffer")?,
+            #[cfg(feature = "compositor-bridge")]
+            compositor_session: std::cell::RefCell::new(None),
         })
     }
 
@@ -354,36 +358,32 @@ impl ZeroCopyGpuPipeline {
 
         #[cfg(feature = "compositor-bridge")]
         let composited_via_bridge = {
-            if let Ok(gpu) = openscreen_compositor::d3d::Gpu::from_existing(
-                self.d3d_device.clone(),
-                self.d3d_context.clone(),
-                if self.used_warp_fallback {
-                    openscreen_compositor::d3d::Backend::Cpu
-                } else {
-                    openscreen_compositor::d3d::Backend::Hardware
-                },
-            ) {
-                if let Ok(comp) = openscreen_compositor::compositor::Compositor::new_sized(
-                    &gpu,
+            let mut guard = self.compositor_session.borrow_mut();
+            if guard.is_none() {
+                if let Ok(session) = crate::compositor_bridge::CompositorLiveSession::new(
+                    self.d3d_device.clone(),
+                    self.d3d_context.clone(),
+                    self.used_warp_fallback,
                     width.max(2),
                     height.max(2),
                 ) {
-                    let target = openscreen_compositor::surface_target::LiveSurfaceTarget::SwapChain(
-                        openscreen_compositor::surface_target::SwapChainTarget {
-                            width,
-                            height,
-                            viewport_x: layout.viewport.x,
-                            viewport_y: layout.viewport.y,
-                            viewport_w: layout.viewport.width,
-                            viewport_h: layout.viewport.height,
-                            rtv: Some(rtv.clone()),
-                            swap_chain: None,
-                        },
-                    );
-                    comp.present_to_surface(&target).is_ok()
-                } else {
-                    false
+                    *guard = Some(session);
                 }
+            }
+            if let Some(session) = guard.as_mut() {
+                let _ = session.resize(width.max(2), height.max(2));
+                let _ = session.sync_document(&state.document, 60.0);
+                session.seek(&state.document, state.timeline_sec);
+                let vp = openscreen_core::surface::ViewportRect {
+                    x: layout.viewport.x,
+                    y: layout.viewport.y,
+                    width: layout.viewport.width,
+                    height: layout.viewport.height,
+                    scale: 1.0,
+                };
+                session
+                    .present_to_rtv(&state.document, 0.0, vp, rtv.clone(), None)
+                    .is_ok()
             } else {
                 false
             }

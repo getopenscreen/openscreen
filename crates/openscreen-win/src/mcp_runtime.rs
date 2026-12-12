@@ -107,7 +107,9 @@ pub fn load_or_create_mcp_token(vault: &dyn SecretStore, config_dir: &Path) -> S
     if let Ok(raw) = fs::read_to_string(&token_path) {
         let s = raw.trim().to_owned();
         if !s.is_empty() {
-            let _ = vault.set_secret(VAULT_MCP_TOKEN_ACCOUNT, &SecretString::new(s.clone()));
+            if let Err(err) = vault.set_secret(VAULT_MCP_TOKEN_ACCOUNT, &SecretString::new(s.clone())) {
+                eprintln!("[mcp_runtime] vault set_secret failed: {err:#}");
+            }
             return s;
         }
     }
@@ -123,9 +125,13 @@ pub fn regenerate_mcp_token(vault: &dyn SecretStore, config_dir: &Path) -> Strin
 }
 
 fn store_mcp_token(vault: &dyn SecretStore, config_dir: &Path, token: &str) {
-    let _ = vault.set_secret(VAULT_MCP_TOKEN_ACCOUNT, &SecretString::new(token.to_owned()));
-    if fs::create_dir_all(config_dir).is_ok() {
-        let _ = fs::write(config_dir.join(MCP_TOKEN_FILE), token.as_bytes());
+    if let Err(err) = vault.set_secret(VAULT_MCP_TOKEN_ACCOUNT, &SecretString::new(token.to_owned())) {
+        eprintln!("[mcp_runtime] vault set_secret failed: {err:#}");
+    }
+    if let Err(err) = fs::create_dir_all(config_dir) {
+        eprintln!("[mcp_runtime] create config dir failed: {err}");
+    } else if let Err(err) = fs::write(config_dir.join(MCP_TOKEN_FILE), token.as_bytes()) {
+        eprintln!("[mcp_runtime] write mcp token file failed: {err}");
     }
 }
 

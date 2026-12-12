@@ -8,7 +8,9 @@ pub mod audio_wasapi;
 pub mod bitmap_cache;
 pub mod capture;
 pub mod chat_store;
+pub mod dialogs_layout;
 pub mod icons;
+pub mod inspector_layout;
 pub mod lucide_data;
 pub mod mcp_runtime;
 pub mod presets_store;
@@ -23,6 +25,8 @@ pub mod vault;
 
 #[cfg(all(windows, feature = "compositor-bridge"))]
 pub mod compositor_bridge;
+#[cfg(windows)]
+pub mod gpu_dialogs;
 #[cfg(windows)]
 pub mod win_gpu;
 #[cfg(windows)]

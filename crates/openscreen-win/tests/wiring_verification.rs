@@ -316,3 +316,278 @@ fn document_mutating_panel_actions_always_set_scene_dirty() {
         );
     }
 }
+
+#[test]
+fn mcp_http_server_enforces_bearer_and_allow_edits_gate() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    use openscreen_core::secrets::{InMemorySecretStore, McpSettings};
+    use openscreen_core::store::{next_unique_id, ProjectStore};
+    use openscreen_win::mcp_runtime::{load_or_create_mcp_token, McpRuntimeController};
+
+    let root = std::env::temp_dir().join(format!("os_mcp_e2e_{}", next_unique_id("w")));
+    let proj_dir = root.join("projects");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+    let store = ProjectStore::new(&proj_dir);
+    let doc = create_demo_project_document();
+    store.save_project(doc.clone()).unwrap();
+
+    let vault = InMemorySecretStore::new();
+    let token = load_or_create_mcp_token(&vault, &root);
+    let mut ctrl = McpRuntimeController::new(proj_dir);
+    let st = ctrl.apply_settings(
+        &McpSettings {
+            enabled: true,
+            port: 0,
+            allow_edits: false,
+        },
+        &token,
+    );
+    assert!(st.running, "MCP server should bind cleanly: {:?}", st.error);
+    let port = st.port;
+
+    let send_http = |auth: Option<&str>, json_body: &str| -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let auth_hdr = auth
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        let req = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth_hdr}Content-Length: {}\r\n\r\n{}",
+            json_body.len(),
+            json_body
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp);
+        resp
+    };
+
+    let init_req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    assert!(send_http(None, init_req).contains("401 Unauthorized"));
+    let ok_init = send_http(Some(&token), init_req);
+    assert!(ok_init.contains("200 OK") && ok_init.contains("openscreen-mcp"), "{ok_init}");
+
+    let tools_list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+    let tools_resp = send_http(Some(&token), tools_list);
+    assert!(tools_resp.contains("createCheckpoint"), "{tools_resp}");
+
+    let trim_call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "addTrim",
+            "arguments": { "projectId": doc.project.id, "startSec": 0.2, "endSec": 0.4 }
+        }
+    })
+    .to_string();
+    let blocked = send_http(Some(&token), &trim_call);
+    assert!(
+        blocked.contains("consentRequired"),
+        "expected consentRequired when allow_edits=false: {blocked}"
+    );
+
+    let st2 = ctrl.apply_settings(
+        &McpSettings {
+            enabled: true,
+            port,
+            allow_edits: true,
+        },
+        &token,
+    );
+    assert!(st2.running, "MCP server should rebind when edits are enabled: {:?}", st2.error);
+    let ckpt_call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "createCheckpoint",
+            "arguments": { "projectId": doc.project.id, "label": "PreTest" }
+        }
+    })
+    .to_string();
+    let ckpt_resp = send_http(Some(&token), &ckpt_call);
+    assert!(
+        ckpt_resp.contains("200 OK") && !ckpt_resp.contains("\"isError\":true"),
+        "{ckpt_resp}"
+    );
+    let allowed = send_http(Some(&token), &trim_call);
+    assert!(
+        allowed.contains("200 OK")
+            && !allowed.contains("consentRequired")
+            && !allowed.contains("\"isError\":true"),
+        "{allowed}"
+    );
+
+    ctrl.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn style_preset_crud_and_apply_mutates_stage_pixels() {
+    use openscreen_core::store::next_unique_id;
+    use openscreen_win::presets_store::{StylePresetAppearance, StylePresetStore};
+
+    let root = std::env::temp_dir().join(format!("os_presets_e2e_{}", next_unique_id("p")));
+    std::fs::create_dir_all(&root).unwrap();
+    let store = StylePresetStore::new(&root);
+
+    let mut state = EditorPilotState::new(
+        create_empty_document("preset_px", "Preset Render", "2026-12-12T00:00:00Z"),
+        ThemeMode::Dark,
+        "en",
+    );
+    state.apply_panel_action(InspectorControlAction::SelectWallpaperNum(1));
+    let created = store
+        .create("Neon Desk", StylePresetAppearance::from_state(&state))
+        .unwrap();
+    let renamed = store.rename(&created.id, "Neon Studio").unwrap();
+    assert_eq!(renamed.name, "Neon Studio");
+    store.set_default_for_new(Some(&renamed.id)).unwrap();
+    assert_eq!(store.default_preset_id().as_deref(), Some(renamed.id.as_str()));
+
+    state.apply_panel_action(InspectorControlAction::SelectSolidColor(9));
+    let gpu = ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
+    let (px_before, layout) = gpu.render_to_bgra_pixels(960, 600, 96.0, &state).unwrap();
+    state.apply_style_preset_entry(&renamed);
+    let (px_after, _) = gpu.render_to_bgra_pixels(960, 600, 96.0, &state).unwrap();
+    let vp = layout.viewport;
+    let diff = viewport_pixel_diff_ratio(&px_before, &px_after, 960, 600, vp.x, vp.y, vp.width, vp.height);
+    assert!(diff > 0.02, "applying style preset must change stage pixels (diff={diff:.4})");
+
+    store.delete(&renamed.id).unwrap();
+    assert!(store.list().iter().all(|e| e.id != renamed.id));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn transcript_edits_and_captions_overlay_mutate_stage_pixels() {
+    use openscreen_win::transcript_ops::{build_transcript_words, cut_silences, set_word_text, toggle_trim_for_word};
+
+    let mut state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+    let words = build_transcript_words(&state.doc, "recording");
+    assert!(!words.is_empty());
+    let first_word = words[0].clone();
+    assert!(set_word_text(
+        &mut state.doc,
+        &first_word.asset_id,
+        &first_word.word_id,
+        "Bonjour"
+    ));
+    assert!(toggle_trim_for_word(&mut state.doc, &first_word));
+    let _ = cut_silences(&mut state.doc, 0.4);
+
+    // Un-trim first word so a caption cue is active at playhead 0.6s
+    assert!(toggle_trim_for_word(&mut state.doc, &first_word));
+    let words_after = build_transcript_words(&state.doc, "recording");
+    assert_eq!(words_after[0].text, "Bonjour");
+    assert!(!words_after[0].trimmed);
+    state.timeline_sec = first_word.start_sec + 0.05;
+    state.caption_settings.enabled = false;
+    state.sync_caption_settings_to_doc();
+
+    let gpu = ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
+    let (px_off, layout) = gpu.render_to_bgra_pixels(960, 600, 96.0, &state).unwrap();
+
+    state.apply_panel_action(InspectorControlAction::ToggleCaptions);
+    state.apply_panel_action(InspectorControlAction::SelectCaptionStyle(1));
+    let (px_on, _) = gpu.render_to_bgra_pixels(960, 600, 96.0, &state).unwrap();
+    let vp = layout.viewport;
+    let diff = viewport_pixel_diff_ratio(&px_off, &px_on, 960, 600, vp.x, vp.y, vp.width, vp.height);
+    assert!(diff > 0.001, "enabling captions must visibly render overlay on stage (diff={diff:.5})");
+}
+
+#[test]
+fn chat_sessions_persist_and_compact_tokens() {
+    use openscreen_core::ai::{ChatMessage, ChatRole};
+    use openscreen_core::store::next_unique_id;
+    use openscreen_win::chat_store::ChatSessionStore;
+
+    let root = std::env::temp_dir().join(format!("os_chat_e2e_{}", next_unique_id("c")));
+    let mut store = ChatSessionStore::load(&root);
+    let second_id = store.create_session().id.clone();
+    assert!(store.select_session(&second_id));
+    for i in 0..14 {
+        store.active_session_mut().messages.push(ChatMessage {
+            id: format!("m_{i}"),
+            role: if i % 2 == 0 { ChatRole::User } else { ChatRole::Assistant },
+            content: "Tighten pauses, zoom in on active button, keep narration crisp and rhythmic. ".repeat(10),
+            created_at: "2026-12-12T00:00:00Z".into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        });
+    }
+    store.save(&root).unwrap();
+    let mut reloaded = ChatSessionStore::load(&root);
+    assert_eq!(reloaded.sessions.len(), 2);
+    let (reduced, before, after) = reloaded.compact_active_session();
+    assert!(reduced, "expected compaction reduction (before={before}, after={after})");
+    assert!(after < before);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn shortcuts_rebind_persist_and_reset() {
+    use openscreen_core::store::next_unique_id;
+    use openscreen_win::shortcuts_store::{ShortcutActionId, ShortcutBinding, ShortcutMap};
+
+    let root = std::env::temp_dir().join(format!("os_sc_e2e_{}", next_unique_id("s")));
+    let mut map = ShortcutMap::default_bindings();
+    let swapped = ShortcutBinding { vk: b'Z' as u16, ctrl: false, shift: false, alt: false };
+    // Rebind AddTrim to 'Z' (held by AddZoom) -> verifies swap + persistence + reset
+    map.rebind(ShortcutActionId::AddTrim, swapped);
+    assert_eq!(map.match_keydown(b'Z' as u16, false, false, false), Some(ShortcutActionId::AddTrim));
+    assert_eq!(map.binding_for(ShortcutActionId::AddZoom).vk, b'T' as u16);
+    map.save(&root).unwrap();
+
+    let mut loaded = ShortcutMap::load(&root);
+    assert_eq!(loaded.binding_for(ShortcutActionId::AddTrim), swapped);
+    loaded.reset_defaults();
+    assert_eq!(loaded.binding_for(ShortcutActionId::AddZoom).vk, b'Z' as u16);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn recordings_scan_diagnostics_zip_and_phase3_controls() {
+    use openscreen_core::store::next_unique_id;
+    use openscreen_win::capture::WgcCaptureConfig;
+    use openscreen_win::recordings_store::{build_diagnostics_zip_bytes, scan_recordings_dir};
+    use openscreen_win::ui_model::TimelineToolKind;
+
+    let root = std::env::temp_dir().join(format!("os_rec_e2e_{}", next_unique_id("r")));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("take_1.mp4"), vec![7u8; 4096]).unwrap();
+    std::fs::write(root.join("proj_1.openscreen"), b"{}").unwrap();
+    std::fs::write(root.join("notes.txt"), b"skip").unwrap();
+    let entries = scan_recordings_dir(&root);
+    assert_eq!(entries.len(), 2);
+
+    let mut state = EditorPilotState::new(create_demo_project_document(), ThemeMode::Dark, "en");
+    state.apply_panel_action(InspectorControlAction::ToggleClickImpact);
+    assert!(state.click_impact);
+    state.apply_panel_action(InspectorControlAction::SetCamCustomBg("C:/bg/studio.png".into()));
+    let leg = state.doc.legacy_editor.as_ref().unwrap();
+    assert_eq!(
+        leg.get("cameraBackgroundImage").and_then(|v| v.as_str()),
+        Some("C:/bg/studio.png")
+    );
+    assert_eq!(
+        leg.get("cursorClickImpact").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    let _ = TimelineToolKind::AutoFocusAll;
+
+    let zip = build_diagnostics_zip_bytes(&state);
+    assert!(zip.starts_with(b"PK\x03\x04"));
+    assert_eq!(&zip[zip.len() - 22..zip.len() - 18], b"PK\x05\x06");
+
+    let cfg = WgcCaptureConfig {
+        source_type: "window".into(),
+        source_id: "12345".into(),
+        ..WgcCaptureConfig::default()
+    };
+    let json = serde_json::to_string(&cfg).unwrap();
+    assert!(json.contains("\"sourceType\":\"window\""));
+    let _ = std::fs::remove_dir_all(&root);
+}

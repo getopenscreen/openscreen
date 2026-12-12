@@ -300,7 +300,9 @@ impl StylePresetStore {
 
 pub fn preset_dir_or_fallback(config_dir: &Path) -> PathBuf {
     let dir = StylePresetStore::new(config_dir).presets_dir();
-    let _ = fs::create_dir_all(&dir);
+    if let Err(err) = fs::create_dir_all(&dir) {
+        eprintln!("[presets_store] create dir {} failed: {err}", dir.display());
+    }
     dir
 }
 

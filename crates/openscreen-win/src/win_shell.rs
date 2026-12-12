@@ -291,7 +291,15 @@ fn paint_hud_window(
     hud: &HudPilotState,
 ) {
     let dpi = window_dpi(hud_hwnd);
-    let _ = gpu.render_hud_to_presenter(hud_presenter, hud, dpi);
+    if let Err(err) = gpu.render_hud_to_presenter(hud_presenter, hud, dpi) {
+        eprintln!("[win_shell] render_hud_to_presenter failed: {err:#}");
+    }
+}
+
+fn persist_editor_settings(state: &EditorPilotState) {
+    if let Err(err) = save_persisted_settings(&state.settings_dir, &state.to_persisted_settings()) {
+        eprintln!("[win_shell] save_persisted_settings failed: {err:#}");
+    }
 }
 
 pub struct Win32PilotSession {
@@ -607,7 +615,9 @@ impl Win32PilotSession {
             if let Some(hist) = ai.pending_chat_history.take() {
                 self.ctx.state.chat_history = hist.clone();
                 self.ctx.state.chat_sessions.active_session_mut().messages = hist;
-                let _ = self.ctx.state.chat_sessions.save(&self.ctx.state.settings_dir);
+                if let Err(err) = self.ctx.state.chat_sessions.save(&self.ctx.state.settings_dir) {
+                    eprintln!("[win_shell] chat_sessions save failed: {err:#}");
+                }
             }
             if let Some((asset_id, lang_code, tr_map)) = ai.pending_caption_translation.take() {
                 let prev = self.ctx.state.doc.clone();
@@ -1029,35 +1039,23 @@ unsafe extern "system" fn editor_wnd_proc(
                         Some(InputFocusTarget::SettingsModel) => {
                             if ch == '\x08' {
                                 ctx.state.model_id.pop();
-                                let _ = save_persisted_settings(
-                                    &ctx.state.settings_dir,
-                                    &ctx.state.to_persisted_settings(),
-                                );
+                                persist_editor_settings(&ctx.state);
                             } else if ch == '\r' || ch == '\n' {
                                 ctx.state.focused_input = None;
                             } else if !ch.is_control() {
                                 ctx.state.model_id.push(ch);
-                                let _ = save_persisted_settings(
-                                    &ctx.state.settings_dir,
-                                    &ctx.state.to_persisted_settings(),
-                                );
+                                persist_editor_settings(&ctx.state);
                             }
                         }
                         Some(InputFocusTarget::SettingsBaseUrl) => {
                             if ch == '\x08' {
                                 ctx.state.llm_base_url.pop();
-                                let _ = save_persisted_settings(
-                                    &ctx.state.settings_dir,
-                                    &ctx.state.to_persisted_settings(),
-                                );
+                                persist_editor_settings(&ctx.state);
                             } else if ch == '\r' || ch == '\n' {
                                 ctx.state.focused_input = None;
                             } else if !ch.is_control() {
                                 ctx.state.llm_base_url.push(ch);
-                                let _ = save_persisted_settings(
-                                    &ctx.state.settings_dir,
-                                    &ctx.state.to_persisted_settings(),
-                                );
+                                persist_editor_settings(&ctx.state);
                             }
                         }
                         Some(InputFocusTarget::SettingsApiKey) => {
@@ -1076,18 +1074,12 @@ unsafe extern "system" fn editor_wnd_proc(
                         Some(InputFocusTarget::SettingsTtsVoice) => {
                             if ch == '\x08' {
                                 ctx.state.tts_voice.pop();
-                                let _ = save_persisted_settings(
-                                    &ctx.state.settings_dir,
-                                    &ctx.state.to_persisted_settings(),
-                                );
+                                persist_editor_settings(&ctx.state);
                             } else if ch == '\r' || ch == '\n' {
                                 ctx.state.focused_input = None;
                             } else if !ch.is_control() {
                                 ctx.state.tts_voice.push(ch);
-                                let _ = save_persisted_settings(
-                                    &ctx.state.settings_dir,
-                                    &ctx.state.to_persisted_settings(),
-                                );
+                                persist_editor_settings(&ctx.state);
                             }
                         }
                         Some(InputFocusTarget::SettingsTtsApiKey) => {
@@ -1201,27 +1193,18 @@ unsafe extern "system" fn editor_wnd_proc(
                                 }
                                 Some(InputFocusTarget::SettingsModel) => {
                                     ctx.state.model_id = clean.to_string();
-                                    let _ = save_persisted_settings(
-                                        &ctx.state.settings_dir,
-                                        &ctx.state.to_persisted_settings(),
-                                    );
+                                    persist_editor_settings(&ctx.state);
                                 }
                                 Some(InputFocusTarget::SettingsBaseUrl) => {
                                     ctx.state.llm_base_url = clean.to_string();
-                                    let _ = save_persisted_settings(
-                                        &ctx.state.settings_dir,
-                                        &ctx.state.to_persisted_settings(),
-                                    );
+                                    persist_editor_settings(&ctx.state);
                                 }
                                 Some(InputFocusTarget::SettingsApiKey) => {
                                     ctx.state.settings_api_key_draft = clean.to_string();
                                 }
                                 Some(InputFocusTarget::SettingsTtsVoice) => {
                                     ctx.state.tts_voice = clean.to_string();
-                                    let _ = save_persisted_settings(
-                                        &ctx.state.settings_dir,
-                                        &ctx.state.to_persisted_settings(),
-                                    );
+                                    persist_editor_settings(&ctx.state);
                                 }
                                 Some(InputFocusTarget::SettingsTtsApiKey) => {
                                     ctx.state.settings_tts_key_draft = clean.to_string();
@@ -2160,12 +2143,18 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     use std::os::windows::process::CommandExt;
                     let dir = crate::presets_store::StylePresetStore::new(&ctx.state.settings_dir)
                         .presets_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::process::Command::new("explorer.exe")
+                    if let Err(err) = std::fs::create_dir_all(&dir) {
+                        eprintln!("[win_shell] create presets dir failed: {err}");
+                    }
+                    if let Err(err) = std::process::Command::new("explorer.exe")
                         .arg(&dir)
                         .creation_flags(0x0800_0000)
-                        .spawn();
-                    ctx.state.status_banner = Some(format!("Opened {}", dir.display()));
+                        .spawn()
+                    {
+                        ctx.state.status_banner = Some(format!("Explorer failed: {err}"));
+                    } else {
+                        ctx.state.status_banner = Some(format!("Opened {}", dir.display()));
+                    }
                 }
                 InspectorControlAction::ApplyMcpPort => {
                     match ctx.state.mcp_port_draft.trim().parse::<u16>() {
@@ -2175,7 +2164,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             ctx.state.mcp_status = ctx
                                 .mcp_runtime
                                 .apply_settings(&persisted.mcp_settings, &ctx.state.mcp_status.token);
-                            let _ = save_persisted_settings(&ctx.state.settings_dir, &persisted);
+                            persist_editor_settings(&ctx.state);
                             ctx.state.focused_input = None;
                             ctx.state.settings_status_line = format!("MCP port set to {port}");
                             ctx.state.status_banner = Some(ctx.state.mcp_status.url.clone());
@@ -2359,14 +2348,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             }
                         }
                     }
-                    let _ = save_persisted_settings(
-                        &ctx.state.settings_dir,
-                        &ctx.state.to_persisted_settings(),
-                    );
+                    persist_editor_settings(&ctx.state);
                 }
                 InspectorControlAction::ClearLlmApiKey => {
                     let vault = open_native_vault();
-                    let _ = vault.delete_secret(&llm_secret_account(&ctx.state.provider_id));
+                    if let Err(err) = vault.delete_secret(&llm_secret_account(&ctx.state.provider_id)) {
+                        eprintln!("[win_shell] delete LLM secret failed: {err:#}");
+                    }
                     ctx.state.settings_api_key_draft.clear();
                     ctx.state.refresh_credential_statuses(vault.as_ref());
                     let msg = format!("Cleared key for `{}`", ctx.state.provider_id);
@@ -2466,7 +2454,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     let (tts_id, label, _, _) = TTS_PROVIDER_SPECS
                         [ctx.state.tts_provider_idx % TTS_PROVIDER_SPECS.len()];
                     let vault = open_native_vault();
-                    let _ = vault.delete_secret(&tts_secret_account(tts_id));
+                    if let Err(err) = vault.delete_secret(&tts_secret_account(tts_id)) {
+                        eprintln!("[win_shell] delete TTS secret failed: {err:#}");
+                    }
                     ctx.state.settings_tts_key_draft.clear();
                     ctx.state.refresh_credential_statuses(vault.as_ref());
                     ctx.state.settings_status_line = format!("Cleared {label} key");
@@ -2533,11 +2523,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::RecOpenFolder => {
                     use std::os::windows::process::CommandExt;
                     let dir = ctx.state.effective_recordings_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::process::Command::new("explorer.exe")
+                    if let Err(err) = std::fs::create_dir_all(&dir) {
+                        eprintln!("[win_shell] create recordings dir failed: {err}");
+                    }
+                    if let Err(err) = std::process::Command::new("explorer.exe")
                         .arg(&dir)
                         .creation_flags(0x0800_0000)
-                        .spawn();
+                        .spawn()
+                    {
+                        ctx.state.status_banner = Some(format!("Explorer failed: {err}"));
+                    }
                 }
                 InspectorControlAction::ManageRecRefresh => {
                     ctx.state.refresh_recordings_entries();
@@ -2909,7 +2904,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 };
                 ctx.state.chat_history.push(user_msg.clone());
                 ctx.state.chat_sessions.active_session_mut().messages.push(user_msg);
-                let _ = ctx.state.chat_sessions.save(&ctx.state.settings_dir);
+                if let Err(err) = ctx.state.chat_sessions.save(&ctx.state.settings_dir) {
+                    eprintln!("[win_shell] chat_sessions save failed: {err:#}");
+                }
                 if api_key.is_empty() && !local_url {
                     ctx.state.chat_messages.push(format!(
                         "No API key configured for `{}` (Settings -> AI / LLM).",
@@ -3690,14 +3687,18 @@ unsafe extern "system" fn hud_wnd_proc(
                         }
                         HudHitAction::PauseResume => {
                             if let Some(cap) = &mut ctx.capture {
-                                if cap.paused {
-                                    let _ = cap.process.resume();
+                                let res = if cap.paused {
+                                    cap.process.resume()
                                 } else {
-                                    let _ = cap.process.pause();
+                                    cap.process.pause()
+                                };
+                                if let Err(err) = res {
+                                    eprintln!("[win_shell] capture pause/resume failed: {err:#}");
+                                } else {
+                                    cap.paused = !cap.paused;
+                                    ctx.hud.paused = cap.paused;
+                                    ctx.hud_needs_paint = true;
                                 }
-                                cap.paused = !cap.paused;
-                                ctx.hud.paused = cap.paused;
-                                ctx.hud_needs_paint = true;
                             }
                         }
                         HudHitAction::CancelRecord => {

@@ -112,6 +112,7 @@ fn run_windows_app() -> anyhow::Result<()> {
     use openscreen_win::win_shell::Win32PilotSession;
     use std::sync::{Arc, Mutex};
 
+    let _ = openscreen_win::settings_store::ensure_onnx_runtime_env();
     let args = parse_args();
     let doc = load_initial_document(args.project_file.as_ref(), args.projects_dir.as_ref());
     let bundle = resolve_locale_bundle(args.locales_dir.as_deref(), &args.locale);
@@ -190,6 +191,7 @@ fn run_windows_app() -> anyhow::Result<()> {
 
 #[cfg(not(windows))]
 fn run_windows_app() -> anyhow::Result<()> {
+    let _ = openscreen_win::settings_store::ensure_onnx_runtime_env();
     let args = parse_args();
     let doc = load_initial_document(args.project_file.as_ref(), args.projects_dir.as_ref());
     let bundle = resolve_locale_bundle(args.locales_dir.as_deref(), &args.locale);

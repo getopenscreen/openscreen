@@ -40,8 +40,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, LoadIconW, PeekMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
     SetCursor, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowLongW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
-    GWL_EXSTYLE, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZEWE,
-    IDI_APPLICATION, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
+    GWL_EXSTYLE, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
+    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, MSG, PM_REMOVE, SM_CXSCREEN,
+    SM_CYSCREEN, SW_HIDE, SW_SHOW,
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_GETOBJECT,
     WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
@@ -77,12 +78,13 @@ use crate::settings_store::{
 use crate::theme::{ThemeMode, SUPPORTED_LOCALES};
 use crate::uia::WindowsAccessKitHost;
 use crate::ui_model::{
-    clip_edit_badge_rect, compute_editor_layout, hit_test_editor_ui, pill_expanded_hit,
+    apply_crop_drag, apply_webcam_framing_drag, clip_edit_badge_rect, compute_editor_layout,
+    hit_test_crop_handles, hit_test_edit_clip_trim, hit_test_editor_ui, pill_expanded_hit,
     pill_resize_edge_hit, resolve_editor_cursor, resolve_hud_cursor, scrub_sec_from_x,
-    slider_action_for_state, ActiveDialog, ActiveDrag, AppMenuAction, EditorPilotState,
-    EditorWorkspaceMode, HudHitAction, HudPilotState, InputFocusTarget, InspectorControlAction,
-    InspectorFacet, NativeCursorKind, PanelControlKind, PillEdge, TimelinePillKind,
-    TimelineToolKind, UiControlHit, BG_PRESETS,
+    slider_action_for_state, ActiveDialog, ActiveDrag, AppMenuAction, EditClipTrimHandle,
+    EditorPilotState, EditorWorkspaceMode, HudHitAction, HudPilotState, InputFocusTarget,
+    InspectorControlAction, InspectorFacet, NativeCursorKind, PanelControlKind, PillEdge,
+    TimelinePillKind, TimelineToolKind, UiControlHit, BG_PRESETS,
 };
 use crate::vault::{open_native_vault, run_safestorage_migration_to_vault};
 use crate::win_gpu::{DirectCompositionPresenter, ZeroCopyGpuPipeline};
@@ -190,6 +192,9 @@ fn cursor_id_for(kind: NativeCursorKind) -> PCWSTR {
         NativeCursorKind::Arrow => IDC_ARROW,
         NativeCursorKind::Hand => IDC_HAND,
         NativeCursorKind::ResizeEw => IDC_SIZEWE,
+        NativeCursorKind::ResizeNs => IDC_SIZENS,
+        NativeCursorKind::ResizeNwse => IDC_SIZENWSE,
+        NativeCursorKind::ResizeNesw => IDC_SIZENESW,
         NativeCursorKind::GrabMove => IDC_SIZEALL,
         NativeCursorKind::TextIbeam => IDC_IBEAM,
     }
@@ -285,6 +290,8 @@ impl Win32PilotSession {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
 
+        let _ = crate::settings_store::ensure_onnx_runtime_env();
+        state.onnx_ready = crate::settings_store::onnx_segmentation_ready();
         state.rec_sources = enumerate_win32_displays();
         state.hydrate_settings(default_app_config_dir(), open_native_vault().as_ref());
         let hinstance = unsafe { GetModuleHandleW(None)? };
@@ -1078,6 +1085,64 @@ unsafe extern "system" fn editor_wnd_proc(
                             let new_e = sec.clamp(orig_start_sec + 0.2, dur);
                             apply_pill_span(&mut ctx.state, id, kind, orig_start_sec, new_e);
                         }
+                        ActiveDrag::EditClipCrop {
+                            handle,
+                            anchor_x,
+                            anchor_y,
+                            orig_crop,
+                            preview_rect,
+                        } => {
+                            let dx = (x - anchor_x) / preview_rect.width.max(1.0);
+                            let dy = (y - anchor_y) / preview_rect.height.max(1.0);
+                            let pa = preview_rect.width / preview_rect.height.max(1.0);
+                            let next = apply_crop_drag(
+                                orig_crop,
+                                handle,
+                                dx,
+                                dy,
+                                ctx.state.edit_clip_crop_ratio,
+                                pa,
+                            );
+                            ctx.state.edit_clip_crop_x = next[0];
+                            ctx.state.edit_clip_crop_y = next[1];
+                            ctx.state.edit_clip_crop_w = next[2];
+                            ctx.state.edit_clip_crop_h = next[3];
+                        }
+                        ActiveDrag::EditClipTrim { handle, track_rect } => {
+                            let orig = ctx.state.edit_clip_orig_dur_sec.max(0.5);
+                            let frac = ((x - track_rect.x) / track_rect.width.max(1.0)).clamp(0.0, 1.0) as f64;
+                            let sec = frac * orig;
+                            match handle {
+                                EditClipTrimHandle::Start => {
+                                    ctx.state.apply_panel_action(InspectorControlAction::EditClipSetStart(sec));
+                                    ctx.state.edit_clip_playhead_sec = ctx.state.edit_clip_source_start_sec;
+                                }
+                                EditClipTrimHandle::End => {
+                                    ctx.state.apply_panel_action(InspectorControlAction::EditClipSetEnd(sec));
+                                    ctx.state.edit_clip_playhead_sec = ctx.state.edit_clip_source_end_sec;
+                                }
+                                EditClipTrimHandle::Playhead => {
+                                    ctx.state.apply_panel_action(InspectorControlAction::EditClipSetPlayhead(sec));
+                                }
+                            }
+                        }
+                        ActiveDrag::WebcamFraming {
+                            handle,
+                            anchor_x,
+                            anchor_y,
+                            orig_size,
+                            orig_pan,
+                            box_rect,
+                        } => {
+                            let dx = (x - anchor_x) / box_rect.width.max(1.0);
+                            let dy = (y - anchor_y) / box_rect.height.max(1.0);
+                            let (next_size, next_pan) =
+                                apply_webcam_framing_drag(orig_size, orig_pan, handle, dx, dy);
+                            ctx.state.cam_crop_size = next_size;
+                            ctx.state.cam_crop_pan_x = next_pan[0];
+                            ctx.state.cam_crop_pan_y = next_pan[1];
+                            ctx.state.sync_camera_to_doc();
+                        }
                     }
                     ctx.needs_render = true;
                 }
@@ -1157,86 +1222,169 @@ unsafe extern "system" fn editor_wnd_proc(
                 let (x, y) = logical_coords(hwnd, lparam);
                 let layout = current_layout(ctx, hwnd);
 
-                // Check if click starts a slider, dialog slider, pill drag/resize, or ruler drag
+                // Check if click starts a slider, dialog crop/trim/slider, framing drag, pill drag/resize, or ruler drag
+                let mut started_direct_drag = false;
                 if ctx.state.dialog != ActiveDialog::None {
-                    for (idx, ctrl) in layout.dialog_controls.iter().enumerate() {
-                        if ctrl.kind == PanelControlKind::Slider && ctrl.rect.contains(x, y) {
-                            ctx.state.active_drag = Some(ActiveDrag::DialogSlider { index: idx });
-                            unsafe { SetCapture(hwnd) };
-                            break;
-                        }
-                    }
-                } else if !ctx.state.app_menu_open {
-                    if layout.scrub_track.contains(x, y) {
-                        ctx.state.active_drag = Some(ActiveDrag::TimelineScrub);
-                        unsafe { SetCapture(hwnd) };
-                    } else if let Some(pill) = layout
-                        .pills
-                        .iter()
-                        .rev()
-                        .find(|p| pill_expanded_hit(p.rect, p.kind, x, y))
-                    {
-                        let on_clip_badge = pill.kind == TimelinePillKind::Clip
-                            && clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y));
-                        if !on_clip_badge && pill.kind != TimelinePillKind::Clip {
-                            if let Some((orig_s, orig_e)) =
-                                lookup_pill_span(&ctx.state, &pill.id, pill.kind)
-                            {
-                                let edge_hit = pill_resize_edge_hit(pill.rect, pill.kind, x, y);
-                                let drag = match edge_hit {
-                                    Some(PillEdge::Left) if !layout.rtl => {
-                                        ActiveDrag::TimelinePillResizeLeft {
-                                            id: pill.id.clone(),
-                                            kind: pill.kind,
-                                            orig_start_sec: orig_s,
-                                            orig_end_sec: orig_e,
-                                        }
-                                    }
-                                    Some(PillEdge::Left) => ActiveDrag::TimelinePillResizeRight {
-                                        id: pill.id.clone(),
-                                        kind: pill.kind,
-                                        orig_start_sec: orig_s,
-                                        orig_end_sec: orig_e,
-                                    },
-                                    Some(PillEdge::Right) if !layout.rtl => {
-                                        ActiveDrag::TimelinePillResizeRight {
-                                            id: pill.id.clone(),
-                                            kind: pill.kind,
-                                            orig_start_sec: orig_s,
-                                            orig_end_sec: orig_e,
-                                        }
-                                    }
-                                    Some(PillEdge::Right) => ActiveDrag::TimelinePillResizeLeft {
-                                        id: pill.id.clone(),
-                                        kind: pill.kind,
-                                        orig_start_sec: orig_s,
-                                        orig_end_sec: orig_e,
-                                    },
-                                    None => ActiveDrag::TimelinePillMove {
-                                        id: pill.id.clone(),
-                                        kind: pill.kind,
-                                        anchor_x: x,
-                                        orig_start_sec: orig_s,
-                                        orig_end_sec: orig_e,
-                                    },
-                                };
-                                ctx.state.active_drag = Some(drag);
+                    if ctx.state.dialog == ActiveDialog::EditClip {
+                        if let (Some(pv_r), Some(crop_r)) =
+                            (layout.edit_clip_preview_rect, layout.edit_clip_crop_rect)
+                        {
+                            if let Some(handle) = hit_test_crop_handles(crop_r, x, y, false) {
+                                ctx.state.active_drag = Some(ActiveDrag::EditClipCrop {
+                                    handle,
+                                    anchor_x: x,
+                                    anchor_y: y,
+                                    orig_crop: [
+                                        ctx.state.edit_clip_crop_x,
+                                        ctx.state.edit_clip_crop_y,
+                                        ctx.state.edit_clip_crop_w,
+                                        ctx.state.edit_clip_crop_h,
+                                    ],
+                                    preview_rect: pv_r,
+                                });
                                 unsafe { SetCapture(hwnd) };
+                                started_direct_drag = true;
                             }
                         }
-                    } else {
-                        for (idx, ctrl) in layout.inspector_controls.iter().enumerate() {
+                        if !started_direct_drag {
+                            if let Some(track_r) = layout.edit_clip_trim_track_rect {
+                                let orig = ctx.state.edit_clip_orig_dur_sec.max(0.5);
+                                if let Some(handle) = hit_test_edit_clip_trim(
+                                    track_r,
+                                    ctx.state.edit_clip_source_start_sec,
+                                    ctx.state.edit_clip_source_end_sec,
+                                    orig,
+                                    x,
+                                    y,
+                                ) {
+                                    let frac = ((x - track_r.x) / track_r.width.max(1.0)).clamp(0.0, 1.0) as f64;
+                                    let sec = frac * orig;
+                                    match handle {
+                                        EditClipTrimHandle::Start => {
+                                            ctx.state.apply_panel_action(InspectorControlAction::EditClipSetStart(sec));
+                                            ctx.state.edit_clip_playhead_sec = ctx.state.edit_clip_source_start_sec;
+                                        }
+                                        EditClipTrimHandle::End => {
+                                            ctx.state.apply_panel_action(InspectorControlAction::EditClipSetEnd(sec));
+                                            ctx.state.edit_clip_playhead_sec = ctx.state.edit_clip_source_end_sec;
+                                        }
+                                        EditClipTrimHandle::Playhead => {
+                                            ctx.state.apply_panel_action(InspectorControlAction::EditClipSetPlayhead(sec));
+                                        }
+                                    }
+                                    ctx.state.active_drag = Some(ActiveDrag::EditClipTrim {
+                                        handle,
+                                        track_rect: track_r,
+                                    });
+                                    unsafe { SetCapture(hwnd) };
+                                    started_direct_drag = true;
+                                }
+                            }
+                        }
+                    }
+                    if !started_direct_drag {
+                        for (idx, ctrl) in layout.dialog_controls.iter().enumerate() {
                             if ctrl.kind == PanelControlKind::Slider && ctrl.rect.contains(x, y) {
-                                ctx.state.active_drag = Some(ActiveDrag::Slider { index: idx });
+                                ctx.state.active_drag = Some(ActiveDrag::DialogSlider { index: idx });
                                 unsafe { SetCapture(hwnd) };
                                 break;
                             }
                         }
                     }
+                } else if !ctx.state.app_menu_open {
+                    if layout.inspector_body_rect.contains(x, y) {
+                        if let (Some(box_r), Some(crop_r)) = (
+                            layout.webcam_framing_box_rect,
+                            layout.webcam_framing_crop_rect,
+                        ) {
+                            if let Some(handle) = hit_test_crop_handles(crop_r, x, y, true) {
+                                ctx.state.active_drag = Some(ActiveDrag::WebcamFraming {
+                                    handle,
+                                    anchor_x: x,
+                                    anchor_y: y,
+                                    orig_size: ctx.state.cam_crop_size,
+                                    orig_pan: [ctx.state.cam_crop_pan_x, ctx.state.cam_crop_pan_y],
+                                    box_rect: box_r,
+                                });
+                                unsafe { SetCapture(hwnd) };
+                                started_direct_drag = true;
+                            }
+                        }
+                    }
+                    if !started_direct_drag && layout.scrub_track.contains(x, y) {
+                        ctx.state.active_drag = Some(ActiveDrag::TimelineScrub);
+                        unsafe { SetCapture(hwnd) };
+                    } else if !started_direct_drag {
+                        if let Some(pill) = layout
+                            .pills
+                            .iter()
+                            .rev()
+                            .find(|p| pill_expanded_hit(p.rect, p.kind, x, y))
+                        {
+                            let on_clip_badge = pill.kind == TimelinePillKind::Clip
+                                && clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y));
+                            if !on_clip_badge && pill.kind != TimelinePillKind::Clip {
+                                if let Some((orig_s, orig_e)) =
+                                    lookup_pill_span(&ctx.state, &pill.id, pill.kind)
+                                {
+                                    let edge_hit = pill_resize_edge_hit(pill.rect, pill.kind, x, y);
+                                    let drag = match edge_hit {
+                                        Some(PillEdge::Left) if !layout.rtl => {
+                                            ActiveDrag::TimelinePillResizeLeft {
+                                                id: pill.id.clone(),
+                                                kind: pill.kind,
+                                                orig_start_sec: orig_s,
+                                                orig_end_sec: orig_e,
+                                            }
+                                        }
+                                        Some(PillEdge::Left) => ActiveDrag::TimelinePillResizeRight {
+                                            id: pill.id.clone(),
+                                            kind: pill.kind,
+                                            orig_start_sec: orig_s,
+                                            orig_end_sec: orig_e,
+                                        },
+                                        Some(PillEdge::Right) if !layout.rtl => {
+                                            ActiveDrag::TimelinePillResizeRight {
+                                                id: pill.id.clone(),
+                                                kind: pill.kind,
+                                                orig_start_sec: orig_s,
+                                                orig_end_sec: orig_e,
+                                            }
+                                        }
+                                        Some(PillEdge::Right) => ActiveDrag::TimelinePillResizeLeft {
+                                            id: pill.id.clone(),
+                                            kind: pill.kind,
+                                            orig_start_sec: orig_s,
+                                            orig_end_sec: orig_e,
+                                        },
+                                        None => ActiveDrag::TimelinePillMove {
+                                            id: pill.id.clone(),
+                                            kind: pill.kind,
+                                            anchor_x: x,
+                                            orig_start_sec: orig_s,
+                                            orig_end_sec: orig_e,
+                                        },
+                                    };
+                                    ctx.state.active_drag = Some(drag);
+                                    unsafe { SetCapture(hwnd) };
+                                }
+                            }
+                        } else {
+                            for (idx, ctrl) in layout.inspector_controls.iter().enumerate() {
+                                if ctrl.kind == PanelControlKind::Slider && ctrl.rect.contains(x, y) {
+                                    ctx.state.active_drag = Some(ActiveDrag::Slider { index: idx });
+                                    unsafe { SetCapture(hwnd) };
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
 
-                if let Some(hit) = hit_test_editor_ui(&ctx.state, &layout, x, y) {
-                    handle_ui_hit(hwnd, ctx, hit);
+                if !started_direct_drag {
+                    if let Some(hit) = hit_test_editor_ui(&ctx.state, &layout, x, y) {
+                        handle_ui_hit(hwnd, ctx, hit);
+                    }
                 }
                 ctx.needs_render = true;
                 let dpi = window_dpi(hwnd);

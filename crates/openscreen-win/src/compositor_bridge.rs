@@ -6,7 +6,7 @@
 //! `openscreen_core::audio_live::MasterAvClock` for direct GPU-to-swapchain
 //! playback without CPU frame readback.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{bail, Result};
 use openscreen_compositor::compositor::Compositor;
@@ -24,7 +24,7 @@ use openscreen_compositor::surface_target::{
 };
 use openscreen_core::audio_live::{AudioMixerPlan, MasterAvClock};
 use openscreen_core::document::AxcutDocument;
-use openscreen_core::scene::{build_scene_description, SceneBackground, SceneOutput};
+use openscreen_core::scene::{build_scene_description, SceneBackground, SceneDescription, SceneOutput};
 use openscreen_core::surface::ViewportRect;
 use openscreen_core::timeline::{resolve_native_position, resolve_playback_segments};
 use windows::Win32::Graphics::Direct3D11::{
@@ -32,47 +32,40 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain1;
 
-/// Resolve bundled public asset paths (e.g. `"/wallpapers/wallpaper9.jpg"`) or relative paths
-/// against the executable directory, current directory, and repository root.
-pub fn resolve_scene_asset_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return trimmed.to_string();
+pub use crate::settings_store::{
+    ensure_onnx_runtime_env, onnx_segmentation_ready,
+    resolve_bundled_asset_path as resolve_scene_asset_path, resolve_onnx_runtime_dll,
+    resolve_selfie_segmentation_model,
+};
+
+/// Resolve wallpaper, clip paths, and selfie-segmentation ONNX model paths in-place before
+/// deserializing into `openscreen_compositor::scene::Scene`.
+pub fn resolve_scene_assets_in_place(scene_desc: &mut SceneDescription) {
+    if let SceneBackground::Image { ref mut path, .. } = scene_desc.background {
+        *path = resolve_scene_asset_path(path);
     }
-    let direct = Path::new(trimmed);
-    if direct.is_file() {
-        return trimmed.to_string();
-    }
-    let rel = trimmed.trim_start_matches(['/', '\\']);
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        for anc in exe.ancestors() {
-            roots.push(anc.to_path_buf());
+    for clip in &mut scene_desc.clips {
+        clip.screen_path = resolve_scene_asset_path(&clip.screen_path);
+        if !clip.webcam_path.is_empty() {
+            clip.webcam_path = resolve_scene_asset_path(&clip.webcam_path);
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        for anc in cwd.ancestors() {
-            roots.push(anc.to_path_buf());
+    if let Some(eff) = scene_desc.webcam_effect.as_mut() {
+        if eff.mode != "none" {
+            let needs_model = eff
+                .model_path
+                .as_deref()
+                .is_none_or(|p| !Path::new(p).is_file());
+            if needs_model {
+                if let Some(model) = resolve_selfie_segmentation_model() {
+                    eff.model_path = Some(model.to_string_lossy().into_owned());
+                }
+            }
+            if let Some(SceneBackground::Image { ref mut path, .. }) = eff.background {
+                *path = resolve_scene_asset_path(path);
+            }
         }
     }
-    for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
-        roots.push(anc.to_path_buf());
-    }
-    for root in roots {
-        let pub_cand = root.join("public").join(rel);
-        if pub_cand.is_file() {
-            return pub_cand.to_string_lossy().into_owned();
-        }
-        let res_cand = root.join("resources").join(rel);
-        if res_cand.is_file() {
-            return res_cand.to_string_lossy().into_owned();
-        }
-        let direct_cand = root.join(rel);
-        if direct_cand.is_file() {
-            return direct_cand.to_string_lossy().into_owned();
-        }
-    }
-    trimmed.to_string()
 }
 
 /// Live zero-copy playback session bound to a shared `ID3D11Device`.
@@ -99,6 +92,7 @@ impl CompositorLiveSession {
         width: u32,
         height: u32,
     ) -> Result<Self> {
+        let _ = ensure_onnx_runtime_env();
         let backend = if used_warp_fallback {
             Backend::Cpu
         } else {
@@ -183,15 +177,7 @@ impl CompositorLiveSession {
                 fps: Some(fps.max(1.0)),
             },
         );
-        if let SceneBackground::Image { ref mut path, .. } = scene_desc.background {
-            *path = resolve_scene_asset_path(path);
-        }
-        for clip in &mut scene_desc.clips {
-            clip.screen_path = resolve_scene_asset_path(&clip.screen_path);
-            if !clip.webcam_path.is_empty() {
-                clip.webcam_path = resolve_scene_asset_path(&clip.webcam_path);
-            }
-        }
+        resolve_scene_assets_in_place(&mut scene_desc);
         let json = serde_json::to_string(&scene_desc)?;
         let scene = Scene::from_json(&json)?;
         let mut lp = live_params_from_scene(&scene);
@@ -377,6 +363,7 @@ pub fn export_project_video(
     out_path: &Path,
     mut progress: impl FnMut(u64),
 ) -> Result<String> {
+    let _ = ensure_onnx_runtime_env();
     let gpu = Gpu::create_backend(Backend::Hardware, false)
         .or_else(|_| Gpu::create_backend(Backend::Cpu, false))?;
     let (norm_w, norm_h) = Compositor::normalize_render_size(width.max(320), height.max(240));
@@ -390,15 +377,7 @@ pub fn export_project_video(
             fps: Some(fps.max(1) as f64),
         },
     );
-    if let SceneBackground::Image { ref mut path, .. } = scene_desc.background {
-        *path = resolve_scene_asset_path(path);
-    }
-    for clip in &mut scene_desc.clips {
-        clip.screen_path = resolve_scene_asset_path(&clip.screen_path);
-        if !clip.webcam_path.is_empty() {
-            clip.webcam_path = resolve_scene_asset_path(&clip.webcam_path);
-        }
-    }
+    resolve_scene_assets_in_place(&mut scene_desc);
 
     let clips: Vec<ClipSource> = scene_desc
         .clips
@@ -627,5 +606,87 @@ mod tests {
 
         session.pause();
         assert!(!session.is_playing());
+    }
+
+    #[test]
+    fn scene_with_webcam_effect_and_crop_roundtrips_into_compositor_scene() {
+        let mut doc = sample_bridge_doc();
+        doc.legacy_editor = Some(serde_json::json!({
+            "webcamLayoutPreset": "picture-in-picture",
+            "webcamMirrored": true,
+            "webcamReactiveZoom": true,
+            "webcamMaskShape": "square",
+            "webcamRoundness": 0.9,
+            "webcamAnchor": "bottom-left",
+            "webcamBackgroundMode": "transparent",
+            "webcamBlurIntensity": 0.6,
+            "webcamCropRegion": { "x": 0.125, "y": 0.125, "width": 0.5, "height": 0.5 }
+        }));
+
+        let mut desc = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1280,
+                height: 720,
+                fps: Some(60.0),
+            },
+        );
+        resolve_scene_assets_in_place(&mut desc);
+        let fx = desc.webcam_effect.as_ref().expect("webcam_effect present");
+        assert_eq!(fx.mode, "transparent");
+        assert!(
+            fx.model_path
+                .as_deref()
+                .is_some_and(|p| p.ends_with("selfie_segmentation_landscape.onnx")),
+            "expected resolved selfie segmentation onnx path, got {:?}",
+            fx.model_path
+        );
+
+        let json = serde_json::to_string(&desc).expect("serialize scene");
+        let parsed = Scene::from_json(&json).expect("compositor Scene::from_json");
+        assert_eq!(parsed.layout.preset, "picture-in-picture");
+        assert!(parsed.layout.webcam_mirror);
+        let crop = parsed.layout.webcam_crop.expect("parsed webcam_crop");
+        assert!((crop.width - 0.5).abs() < 1e-5);
+        assert_eq!(parsed.effects.webcam_shadow, Some(0.0));
+        assert_eq!(
+            parsed.webcam_effect.as_ref().map(|e| e.mode.as_str()),
+            Some("transparent")
+        );
+    }
+
+    #[test]
+    fn onnx_selfie_segmentation_runs_when_runtime_available() {
+        let ort = ensure_onnx_runtime_env();
+        let model = resolve_selfie_segmentation_model()
+            .expect("selfie_segmentation_landscape.onnx should exist in public/mediapipe");
+        let Some(ort_path) = ort else {
+            eprintln!("skipping ONNX inference test: onnxruntime.dll not found on host");
+            return;
+        };
+        assert!(ort_path.is_file());
+        let mut seg = openscreen_compositor::segmentation::Segmenter::load(&model)
+            .expect("Segmenter::load with ORT_DYLIB_PATH");
+        let w = openscreen_compositor::segmentation::MODEL_WIDTH as usize;
+        let h = openscreen_compositor::segmentation::MODEL_HEIGHT as usize;
+        // Synthetic portrait frame (bright center oval on dark background)
+        let mut rgb = vec![16_u8; w * h * 3];
+        for y in (h / 4)..(h * 3 / 4) {
+            for x in (w / 3)..(w * 2 / 3) {
+                let i = (y * w + x) * 3;
+                rgb[i] = 220;
+                rgb[i + 1] = 185;
+                rgb[i + 2] = 165;
+            }
+        }
+        let mask = seg.run(&rgb).expect("Segmenter::run");
+        assert_eq!(mask.len(), w * h);
+        eprintln!(
+            "ONNX selfie segmentation succeeded ({}x{}, {} bytes mask via {})",
+            w,
+            h,
+            mask.len(),
+            ort_path.display()
+        );
     }
 }

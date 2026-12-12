@@ -786,3 +786,148 @@ pub fn synthesize_tts_take(
     }
 }
 
+/// Resolve bundled public/resources asset paths (e.g. `"/wallpapers/wallpaper9.jpg"` or
+/// `"mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx"`) against the executable,
+/// current directory, and repository root.
+pub fn resolve_bundled_asset_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return trimmed.to_string();
+    }
+    let direct = Path::new(trimmed);
+    if direct.is_file() {
+        return trimmed.to_string();
+    }
+    let rel = trimmed.trim_start_matches(['/', '\\']);
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors() {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors() {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
+        roots.push(anc.to_path_buf());
+    }
+    for root in roots {
+        let pub_cand = root.join("public").join(rel);
+        if pub_cand.is_file() {
+            return pub_cand.to_string_lossy().into_owned();
+        }
+        let res_cand = root.join("resources").join(rel);
+        if res_cand.is_file() {
+            return res_cand.to_string_lossy().into_owned();
+        }
+        let direct_cand = root.join(rel);
+        if direct_cand.is_file() {
+            return direct_cand.to_string_lossy().into_owned();
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Locate the ONNX Runtime dynamic library required by `openscreen-compositor::segmentation`.
+pub fn resolve_onnx_runtime_dll() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("ORT_DYLIB_PATH") {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let dll_name = if cfg!(windows) {
+        "onnxruntime.dll"
+    } else if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    };
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join(dll_name);
+            if beside.is_file() {
+                return Some(beside);
+            }
+        }
+        for anc in exe.ancestors() {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors() {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
+        roots.push(anc.to_path_buf());
+    }
+    let platform_dir = if cfg!(windows) {
+        "win32-x64"
+    } else if cfg!(target_os = "macos") {
+        "darwin-arm64"
+    } else {
+        "linux-x64"
+    };
+    for root in roots {
+        let bin_cand = root
+            .join("electron")
+            .join("native")
+            .join("bin")
+            .join(platform_dir)
+            .join(dll_name);
+        if bin_cand.is_file() {
+            return Some(bin_cand);
+        }
+    }
+    if cfg!(windows) {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let installed = PathBuf::from(local_app_data)
+                .join("Programs")
+                .join("Openscreen")
+                .join("resources")
+                .join("electron")
+                .join("native")
+                .join("bin")
+                .join("win32-x64")
+                .join(dll_name);
+            if installed.is_file() {
+                return Some(installed);
+            }
+        }
+    }
+    None
+}
+
+/// Ensure `ORT_DYLIB_PATH` is populated before the first `ort` call (`OnceLock`).
+pub fn ensure_onnx_runtime_env() -> Option<PathBuf> {
+    static ORT_INIT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    ORT_INIT
+        .get_or_init(|| {
+            let found = resolve_onnx_runtime_dll()?;
+            if std::env::var_os("ORT_DYLIB_PATH").is_none_or(|v| !Path::new(&v).is_file()) {
+                std::env::set_var("ORT_DYLIB_PATH", &found);
+            }
+            Some(found)
+        })
+        .clone()
+}
+
+/// Resolve the MediaPipe selfie segmentation ONNX model shipped under `public/mediapipe/`.
+pub fn resolve_selfie_segmentation_model() -> Option<PathBuf> {
+    let resolved = resolve_bundled_asset_path(
+        "mediapipe/selfie_segmentation/selfie_segmentation_landscape.onnx",
+    );
+    let p = PathBuf::from(&resolved);
+    p.is_file().then_some(p)
+}
+
+/// Whether both ONNX Runtime shared library and selfie segmentation model are present on disk.
+pub fn onnx_segmentation_ready() -> bool {
+    resolve_onnx_runtime_dll().is_some() && resolve_selfie_segmentation_model().is_some()
+}
+
+

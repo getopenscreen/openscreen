@@ -69,10 +69,12 @@ use crate::lucide_data::VectorIcon;
 use crate::theme::{is_rtl_locale, RgbaColor, ThemeMode};
 use crate::ui_model::{
     clip_edit_badge_rect, compute_editor_layout, format_timecode, format_timecode_pair,
-    pill_resize_edge_hit, ActiveDialog, ActiveDrag, AppMenuAction, CamCornerKind, ControlVisual,
-    EditorLayout, EditorPilotState, EditorWorkspaceMode, FrameStyleKind, HudPilotState,
-    InputFocusTarget, InspectorFacet, PanelControlKind, PillEdge, RectF, ShadowLevelKind,
-    TimelinePillKind, TimelineToolKind, ZoomTrailKind, BG_PRESETS,
+    hit_test_crop_handles, hit_test_edit_clip_trim, pill_resize_edge_hit,
+    webcam_crop_region_from_framing, ActiveDialog, ActiveDrag, AppMenuAction,
+    CamBackgroundMode, CamLayoutPreset, CamMaskShape, ControlVisual, CropHandleKind,
+    EditClipTrimHandle, EditorLayout, EditorPilotState, EditorWorkspaceMode, FrameStyleKind,
+    HudPilotState, InputFocusTarget, InspectorFacet, PanelControlKind, PillEdge, RectF,
+    ShadowLevelKind, TimelinePillKind, TimelineToolKind, ZoomTrailKind, BG_PRESETS,
 };
 
 /// Zero-copy HLSL canvas & Studio gradient backdrop shader compiled at runtime via `D3DCompile`.
@@ -1137,6 +1139,9 @@ impl ZeroCopyGpuPipeline {
                 tokens.fg_emphasis,
                 &state.locale,
             )?;
+            if state.dialog == ActiveDialog::EditClip {
+                self.draw_edit_clip_canvas(state, layout)?;
+            }
             self.draw_panel_controls(state, &layout.dialog_controls)?;
         }
 
@@ -1379,30 +1384,169 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        // Camera PiP overlay (if enabled)
-        if state.cam_pip_enabled {
-            let pip_w = (win_rect.width * (state.cam_size_pct / 100.0)).clamp(64.0, 180.0);
-            let pip_h = pip_w * 0.68;
-            let margin = 14.0;
-            let (px, py) = match state.cam_corner {
-                CamCornerKind::TopLeft => (win_rect.x + margin, win_rect.y + 34.0),
-                CamCornerKind::TopRight => (win_rect.x + win_rect.width - pip_w - margin, win_rect.y + 34.0),
-                CamCornerKind::BottomLeft => (win_rect.x + margin, win_rect.y + win_rect.height - pip_h - margin),
-                CamCornerKind::BottomRight => (
-                    win_rect.x + win_rect.width - pip_w - margin,
-                    win_rect.y + win_rect.height - pip_h - margin,
-                ),
+        // Camera Layout / PiP / Dual / Stack / Camera-Only overlay
+        let cam_preset = state.cam_layout_preset;
+        let show_cam = cam_preset != CamLayoutPreset::NoWebcam && state.cam_pip_enabled;
+        if show_cam {
+            let pip_rect = match cam_preset {
+                CamLayoutPreset::CameraOnly => win_rect,
+                CamLayoutPreset::DualFrame => RectF {
+                    x: win_rect.x + win_rect.width * 0.64,
+                    y: win_rect.y + 32.0,
+                    width: win_rect.width * 0.34,
+                    height: win_rect.height - 46.0,
+                },
+                CamLayoutPreset::VerticalStack => RectF {
+                    x: win_rect.x + 12.0,
+                    y: win_rect.y + win_rect.height * 0.64,
+                    width: win_rect.width - 24.0,
+                    height: win_rect.height * 0.33,
+                },
+                CamLayoutPreset::PictureInPicture | CamLayoutPreset::NoWebcam => {
+                    let frac = (state.cam_size_pct / 100.0).clamp(0.12, 0.50);
+                    let reactive = if state.cam_reactive_zoom && zoom_scale > 1.05 {
+                        0.72
+                    } else {
+                        1.0
+                    };
+                    let mut pip_w = (win_rect.width * frac * reactive).clamp(56.0, win_rect.width * 0.48);
+                    let mut pip_h = if state.cam_mask_shape == CamMaskShape::Square {
+                        pip_w
+                    } else {
+                        pip_w * 0.66
+                    };
+                    if pip_h > win_rect.height * 0.46 {
+                        pip_h = win_rect.height * 0.46;
+                        if state.cam_mask_shape == CamMaskShape::Square {
+                            pip_w = pip_h;
+                        }
+                    }
+                    let margin = 14.0;
+                    let top_pad = if state.frame_style != FrameStyleKind::None { 34.0 } else { margin };
+                    let (ax, ay) = state.cam_anchor.fractions();
+                    let px = win_rect.x + margin + ax * (win_rect.width - pip_w - margin * 2.0).max(0.0);
+                    let py = win_rect.y + top_pad + ay * (win_rect.height - pip_h - top_pad - margin).max(0.0);
+                    RectF { x: px, y: py, width: pip_w, height: pip_h }
+                }
             };
-            let pip = RectF { x: px, y: py, width: pip_w, height: pip_h };
-            let pip_bg = self.make_brush(RgbaColor::from_hex(0x111827, 0.94))?;
-            let pip_ring = self.make_brush(tokens.brand.with_alpha(0.65))?;
-            self.fill_round(pip, 10.0, &pip_bg);
-            self.stroke_round(pip, 10.0, &pip_ring, 1.5);
-            self.draw_vec_icon(VectorIcon::Camera,
-                pip.x + pip.width * 0.5,
-                pip.y + pip.height * 0.45,
-                20.0,
-                tokens.brand,
+            let cam_radius = match cam_preset {
+                CamLayoutPreset::PictureInPicture => {
+                    (pip_rect.width.min(pip_rect.height) * 0.5) * (state.cam_roundness_pct / 100.0).clamp(0.0, 1.0)
+                }
+                _ => 10.0,
+            };
+            // Drop shadow behind camera bubble (omitted in Transparent / Remove mode, matching Electron)
+            if cam_preset == CamLayoutPreset::PictureInPicture
+                && state.cam_bg_mode != CamBackgroundMode::Transparent
+            {
+                let sh_alpha = match state.cam_shadow_level {
+                    ShadowLevelKind::None => 0.0,
+                    ShadowLevelKind::Light => 0.24,
+                    ShadowLevelKind::Medium => 0.42,
+                    ShadowLevelKind::Strong => 0.62,
+                };
+                if sh_alpha > 0.0 {
+                    let sh_b = self.make_brush(RgbaColor::from_hex(0x000000, sh_alpha))?;
+                    self.fill_round(
+                        RectF {
+                            x: pip_rect.x + 2.0,
+                            y: pip_rect.y + 6.0,
+                            width: pip_rect.width,
+                            height: pip_rect.height,
+                        },
+                        cam_radius,
+                        &sh_b,
+                    );
+                }
+            }
+            // Bubble fill according to AI background mode
+            match state.cam_bg_mode {
+                CamBackgroundMode::None => {
+                    let pip_bg = self.make_brush(RgbaColor::from_hex(0x111827, 0.94))?;
+                    self.fill_round(pip_rect, cam_radius, &pip_bg);
+                    let pip_ring = self.make_brush(RgbaColor::from_hex(0xffffff, 0.16))?;
+                    self.stroke_round(pip_rect, cam_radius, &pip_ring, 1.25);
+                }
+                CamBackgroundMode::Blur => {
+                    let pip_bg = self.make_brush(RgbaColor::from_hex(0x1e293b, 0.82))?;
+                    self.fill_round(pip_rect, cam_radius, &pip_bg);
+                    let glow = self.make_brush(RgbaColor::from_hex(0x38bdf8, 0.14))?;
+                    self.fill_round(
+                        RectF {
+                            x: pip_rect.x + 6.0,
+                            y: pip_rect.y + 6.0,
+                            width: (pip_rect.width - 12.0).max(8.0),
+                            height: (pip_rect.height - 12.0).max(8.0),
+                        },
+                        (cam_radius - 4.0).max(2.0),
+                        &glow,
+                    );
+                    let pip_ring = self.make_brush(tokens.brand.with_alpha(0.55))?;
+                    self.stroke_round(pip_rect, cam_radius, &pip_ring, 1.25);
+                }
+                CamBackgroundMode::Custom => {
+                    let hex_u32 = u32::from_str_radix(state.cam_custom_bg.trim_start_matches('#'), 16)
+                        .unwrap_or(0x10b981);
+                    let pip_bg = self.make_brush(RgbaColor::from_hex(hex_u32, 0.95))?;
+                    self.fill_round(pip_rect, cam_radius, &pip_bg);
+                    let pip_ring = self.make_brush(RgbaColor::from_hex(0xffffff, 0.25))?;
+                    self.stroke_round(pip_rect, cam_radius, &pip_ring, 1.25);
+                }
+                CamBackgroundMode::Transparent => {
+                    // Transparent AI cutout: no opaque backdrop! Subtle dashed studio guide only
+                    let guide = self.make_brush(tokens.brand.with_alpha(0.45))?;
+                    self.d2d_context.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(pip_rect),
+                            radiusX: cam_radius,
+                            radiusY: cam_radius,
+                        },
+                        &guide,
+                        1.0,
+                        self.dashed_stroke_style.as_ref(),
+                    );
+                }
+            }
+            // Render camera person silhouette respecting crop zoom/pan & mirror
+            let [_, _, cw, _] = webcam_crop_region_from_framing(
+                state.cam_crop_size,
+                state.cam_crop_pan_x,
+                state.cam_crop_pan_y,
+            );
+            let person_scale = (1.0 / cw.max(0.33)).clamp(1.0, 2.2);
+            let cx = pip_rect.x
+                + pip_rect.width
+                    * (0.5
+                        + (0.5 - state.cam_crop_pan_x)
+                            * 0.18
+                            * if state.cam_mirror { -1.0 } else { 1.0 });
+            let cy = pip_rect.y + pip_rect.height * (0.54 + (0.5 - state.cam_crop_pan_y) * 0.14);
+            let head_r = (pip_rect.width.min(pip_rect.height) * 0.15 * person_scale).min(pip_rect.height * 0.24);
+            let body_w = (head_r * 2.5).min(pip_rect.width * 0.72);
+            let body_h = (head_r * 1.9).min(pip_rect.height * 0.42);
+            let subj_col = if state.cam_bg_mode == CamBackgroundMode::Custom {
+                RgbaColor::from_hex(0x0f172a, 0.92)
+            } else {
+                RgbaColor::from_hex(0xe2e8f0, 0.94)
+            };
+            let subj_b = self.make_brush(subj_col)?;
+            self.d2d_context.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy - head_r * 0.65 },
+                    radiusX: head_r,
+                    radiusY: head_r,
+                },
+                &subj_b,
+            );
+            self.fill_round(
+                RectF {
+                    x: cx - body_w * 0.5,
+                    y: cy + head_r * 0.4,
+                    width: body_w,
+                    height: body_h,
+                },
+                body_h * 0.48,
+                &subj_b,
             );
         }
 
@@ -1917,6 +2061,34 @@ impl ZeroCopyGpuPipeline {
                                 tokens.fg_2
                             },
                         );
+                    } else if let ControlVisual::CamShape(shape) = ctrl.visual {
+                        let icon_col = if ctrl.active { tokens.brand } else { tokens.fg_2 };
+                        let icon_b = self.make_brush(icon_col)?;
+                        let box_s = 13.0_f32;
+                        let box_w = if shape == CamMaskShape::Rectangle { 18.0 } else { box_s };
+                        let sx = ctrl.rect.x + 12.0;
+                        let sy = ctrl.rect.y + (ctrl.rect.height - box_s) * 0.5;
+                        self.stroke_round(
+                            RectF { x: sx, y: sy, width: box_w, height: box_s },
+                            if shape == CamMaskShape::Square { 5.0 } else { 2.5 },
+                            &icon_b,
+                            1.5,
+                        );
+                        self.draw_text(
+                            &ctrl.label,
+                            RectF {
+                                x: sx + box_w + 6.0,
+                                y: ctrl.rect.y,
+                                width: (ctrl.rect.width - (box_w + 22.0)).max(20.0),
+                                height: ctrl.rect.height,
+                            },
+                            11.5,
+                            if ctrl.active { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_MEDIUM },
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            if ctrl.active { tokens.fg_emphasis } else { tokens.fg_2 },
+                            &state.locale,
+                        )?;
                     } else {
                         self.draw_text(
                             &ctrl.label,
@@ -2280,7 +2452,815 @@ impl ZeroCopyGpuPipeline {
                         &state.locale,
                     )?;
                 }
+                PanelControlKind::LayoutPresetTile => {
+                    let hov = is_hov(ctrl.rect);
+                    self.fill_round(
+                        ctrl.rect,
+                        8.0,
+                        if ctrl.active {
+                            &accent_soft_b
+                        } else if hov {
+                            &s2_b
+                        } else {
+                            &s1_b
+                        },
+                    );
+                    self.stroke_round(
+                        ctrl.rect,
+                        8.0,
+                        if ctrl.active { &brand_b } else { &border_b },
+                        if ctrl.active { 1.5 } else { 1.0 },
+                    );
+                    let scheme_r = RectF {
+                        x: ctrl.rect.x + (ctrl.rect.width - 26.0) * 0.5,
+                        y: ctrl.rect.y + 6.0,
+                        width: 26.0,
+                        height: 17.0,
+                    };
+                    let fg_col = if ctrl.active { tokens.brand } else { tokens.fg_2 };
+                    let scheme_b = self.make_brush(fg_col)?;
+                    self.stroke_round(scheme_r, 3.0, &scheme_b, 1.2);
+                    if let ControlVisual::CamPreset(preset) = ctrl.visual {
+                        match preset {
+                            CamLayoutPreset::PictureInPicture => {
+                                self.fill_round(
+                                    RectF {
+                                        x: scheme_r.x + 14.0,
+                                        y: scheme_r.y + 8.0,
+                                        width: 9.0,
+                                        height: 6.5,
+                                    },
+                                    2.5,
+                                    &scheme_b,
+                                );
+                            }
+                            CamLayoutPreset::DualFrame => {
+                                self.fill_round(
+                                    RectF {
+                                        x: scheme_r.x + 15.0,
+                                        y: scheme_r.y + 2.5,
+                                        width: 8.5,
+                                        height: 12.0,
+                                    },
+                                    1.5,
+                                    &scheme_b,
+                                );
+                            }
+                            CamLayoutPreset::VerticalStack => {
+                                self.fill_round(
+                                    RectF {
+                                        x: scheme_r.x + 2.5,
+                                        y: scheme_r.y + 9.5,
+                                        width: 21.0,
+                                        height: 5.5,
+                                    },
+                                    1.5,
+                                    &scheme_b,
+                                );
+                            }
+                            CamLayoutPreset::CameraOnly => {
+                                self.fill_round(
+                                    RectF {
+                                        x: scheme_r.x + 2.0,
+                                        y: scheme_r.y + 2.0,
+                                        width: scheme_r.width - 4.0,
+                                        height: scheme_r.height - 4.0,
+                                    },
+                                    2.0,
+                                    &scheme_b,
+                                );
+                            }
+                            CamLayoutPreset::NoWebcam => {
+                                self.d2d_context.DrawLine(
+                                    D2D_POINT_2F { x: scheme_r.x + 4.0, y: scheme_r.y + 14.0 },
+                                    D2D_POINT_2F { x: scheme_r.x + 22.0, y: scheme_r.y + 3.0 },
+                                    &scheme_b,
+                                    1.3,
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                    self.draw_text(
+                        &ctrl.label,
+                        RectF {
+                            x: ctrl.rect.x + 2.0,
+                            y: ctrl.rect.y + 25.0,
+                            width: ctrl.rect.width - 4.0,
+                            height: 16.0,
+                        },
+                        9.8,
+                        if ctrl.active {
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD
+                        } else {
+                            DWRITE_FONT_WEIGHT_MEDIUM
+                        },
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Center,
+                        if ctrl.active { tokens.fg_emphasis } else { tokens.muted },
+                        &state.locale,
+                    )?;
+                }
+                PanelControlKind::CamBgModeTile => {
+                    let hov = is_hov(ctrl.rect);
+                    self.fill_round(
+                        ctrl.rect,
+                        8.0,
+                        if ctrl.active {
+                            &accent_soft_b
+                        } else if hov {
+                            &s2_b
+                        } else {
+                            &s1_b
+                        },
+                    );
+                    self.stroke_round(
+                        ctrl.rect,
+                        8.0,
+                        if ctrl.active { &brand_b } else { &border_b },
+                        if ctrl.active { 1.5 } else { 1.0 },
+                    );
+                    let icon_col = if ctrl.active { tokens.brand } else { tokens.fg_2 };
+                    let icon_b = self.make_brush(icon_col)?;
+                    let box_r = RectF {
+                        x: ctrl.rect.x + (ctrl.rect.width - 22.0) * 0.5,
+                        y: ctrl.rect.y + 6.0,
+                        width: 22.0,
+                        height: 18.0,
+                    };
+                    if let ControlVisual::CamBgMode(mode) = ctrl.visual {
+                        match mode {
+                            CamBackgroundMode::None => {
+                                self.stroke_round(box_r, 4.0, &icon_b, 1.25);
+                                self.d2d_context.DrawLine(
+                                    D2D_POINT_2F { x: box_r.x + 4.0, y: box_r.y + 14.0 },
+                                    D2D_POINT_2F { x: box_r.x + 18.0, y: box_r.y + 4.0 },
+                                    &icon_b,
+                                    1.25,
+                                    None,
+                                );
+                            }
+                            CamBackgroundMode::Transparent => {
+                                // Mini 4x3 transparency checkerboard + cutout silhouette dot
+                                let dark_c = self.make_brush(RgbaColor::from_hex(0x334155, 0.9))?;
+                                let light_c = self.make_brush(RgbaColor::from_hex(0x64748b, 0.9))?;
+                                let cw = box_r.width / 4.0;
+                                let ch = box_r.height / 3.0;
+                                for r in 0..3 {
+                                    for c in 0..4 {
+                                        self.d2d_context.FillRectangle(
+                                            &D2D_RECT_F {
+                                                left: box_r.x + (c as f32) * cw,
+                                                top: box_r.y + (r as f32) * ch,
+                                                right: box_r.x + ((c + 1) as f32) * cw,
+                                                bottom: box_r.y + ((r + 1) as f32) * ch,
+                                            },
+                                            if (r + c) % 2 == 0 { &dark_c } else { &light_c },
+                                        );
+                                    }
+                                }
+                                self.d2d_context.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F {
+                                            x: box_r.x + box_r.width * 0.5,
+                                            y: box_r.y + box_r.height * 0.48,
+                                        },
+                                        radiusX: 4.0,
+                                        radiusY: 4.5,
+                                    },
+                                    &knob_b,
+                                );
+                            }
+                            CamBackgroundMode::Blur => {
+                                let outer = self.make_brush(icon_col.with_alpha(0.28))?;
+                                self.fill_round(box_r, 4.0, &outer);
+                                self.d2d_context.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F {
+                                            x: box_r.x + box_r.width * 0.5,
+                                            y: box_r.y + box_r.height * 0.5,
+                                        },
+                                        radiusX: 5.5,
+                                        radiusY: 5.5,
+                                    },
+                                    &icon_b,
+                                );
+                            }
+                            CamBackgroundMode::Custom => {
+                                let hex_u32 = u32::from_str_radix(
+                                    state.cam_custom_bg.trim_start_matches('#'),
+                                    16,
+                                )
+                                .unwrap_or(0x10b981);
+                                let cb = self.make_brush(RgbaColor::from_hex(hex_u32, 0.95))?;
+                                self.fill_round(box_r, 4.0, &cb);
+                                self.d2d_context.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F {
+                                            x: box_r.x + box_r.width * 0.5,
+                                            y: box_r.y + box_r.height * 0.5,
+                                        },
+                                        radiusX: 4.0,
+                                        radiusY: 4.5,
+                                    },
+                                    &knob_b,
+                                );
+                            }
+                        }
+                    }
+                    self.draw_text(
+                        &ctrl.label,
+                        RectF {
+                            x: ctrl.rect.x + 2.0,
+                            y: ctrl.rect.y + 26.0,
+                            width: ctrl.rect.width - 4.0,
+                            height: 16.0,
+                        },
+                        10.0,
+                        if ctrl.active {
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD
+                        } else {
+                            DWRITE_FONT_WEIGHT_MEDIUM
+                        },
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Center,
+                        if ctrl.active { tokens.fg_emphasis } else { tokens.muted },
+                        &state.locale,
+                    )?;
+                }
+                PanelControlKind::AnchorCell => {
+                    let hov = is_hov(ctrl.rect);
+                    self.fill_round(
+                        ctrl.rect,
+                        6.0,
+                        if ctrl.active {
+                            &accent_soft_b
+                        } else if hov {
+                            &s2_b
+                        } else {
+                            &s1_b
+                        },
+                    );
+                    self.stroke_round(
+                        ctrl.rect,
+                        6.0,
+                        if ctrl.active { &brand_b } else { &border_b },
+                        if ctrl.active { 1.5 } else { 1.0 },
+                    );
+                    let (ax, ay) = if let ControlVisual::CamAnchor(anc) = ctrl.visual {
+                        anc.fractions()
+                    } else {
+                        (0.5, 0.5)
+                    };
+                    let dot_x = ctrl.rect.x + 8.0 + ax * (ctrl.rect.width - 16.0);
+                    let dot_y = ctrl.rect.y + 6.0 + ay * (ctrl.rect.height - 12.0);
+                    let dot_b = self.make_brush(if ctrl.active { tokens.brand } else { tokens.muted })?;
+                    self.d2d_context.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: dot_x, y: dot_y },
+                            radiusX: if ctrl.active { 3.8 } else { 2.8 },
+                            radiusY: if ctrl.active { 3.8 } else { 2.8 },
+                        },
+                        &dot_b,
+                    );
+                }
+                PanelControlKind::WebcamFramingBox => {
+                    self.draw_webcam_framing_widget(state, ctrl)?;
+                }
             }
+        }
+        Ok(())
+    }
+
+    unsafe fn draw_webcam_framing_widget(
+        &self,
+        state: &EditorPilotState,
+        ctrl: &crate::ui_model::PanelControl,
+    ) -> Result<()> {
+        let tokens = state.tokens();
+        let r = ctrl.rect;
+        // 16:9 simulated camera background reflecting active AI background mode
+        match state.cam_bg_mode {
+            CamBackgroundMode::Transparent => {
+                let d_b = self.make_brush(RgbaColor::from_hex(0x1f2937, 1.0))?;
+                let l_b = self.make_brush(RgbaColor::from_hex(0x334155, 1.0))?;
+                let cols = 12_usize;
+                let rows = 6_usize;
+                let cw = r.width / cols as f32;
+                let ch = r.height / rows as f32;
+                for row in 0..rows {
+                    for col in 0..cols {
+                        self.d2d_context.FillRectangle(
+                            &D2D_RECT_F {
+                                left: r.x + (col as f32) * cw,
+                                top: r.y + (row as f32) * ch,
+                                right: r.x + ((col + 1) as f32) * cw,
+                                bottom: r.y + ((row + 1) as f32) * ch,
+                            },
+                            if (row + col) % 2 == 0 { &d_b } else { &l_b },
+                        );
+                    }
+                }
+            }
+            CamBackgroundMode::Blur => {
+                let bg = self.make_brush(RgbaColor::from_hex(0x151e2c, 1.0))?;
+                self.fill_round(r, 8.0, &bg);
+                let halo1 = self.make_brush(RgbaColor::from_hex(0x38bdf8, 0.16))?;
+                let halo2 = self.make_brush(RgbaColor::from_hex(0x818cf8, 0.12))?;
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: r.x + r.width * 0.25, y: r.y + r.height * 0.35 },
+                        radiusX: 36.0,
+                        radiusY: 28.0,
+                    },
+                    &halo1,
+                );
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: r.x + r.width * 0.78, y: r.y + r.height * 0.65 },
+                        radiusX: 34.0,
+                        radiusY: 26.0,
+                    },
+                    &halo2,
+                );
+            }
+            CamBackgroundMode::Custom => {
+                let hex_u32 = u32::from_str_radix(state.cam_custom_bg.trim_start_matches('#'), 16)
+                    .unwrap_or(0x10b981);
+                let bg = self.make_brush(RgbaColor::from_hex(hex_u32, 0.92))?;
+                self.fill_round(r, 8.0, &bg);
+            }
+            CamBackgroundMode::None => {
+                let bg = self.make_brush(RgbaColor::from_hex(0x0b1018, 1.0))?;
+                self.fill_round(r, 8.0, &bg);
+            }
+        }
+
+        // Camera subject silhouette (mirrored offset hint when cam_mirror is on)
+        let mirror_dx = if state.cam_mirror { -10.0 } else { 10.0 };
+        let cx = r.x + r.width * 0.5 + mirror_dx * 0.3;
+        let cy = r.y + r.height * 0.56;
+        let head_col = if state.cam_bg_mode == CamBackgroundMode::Custom {
+            RgbaColor::from_hex(0x0f172a, 0.88)
+        } else {
+            RgbaColor::from_hex(0xe2e8f0, 0.92)
+        };
+        let subj_b = self.make_brush(head_col)?;
+        self.d2d_context.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy - 16.0 },
+                radiusX: 14.0,
+                radiusY: 15.0,
+            },
+            &subj_b,
+        );
+        self.fill_round(
+            RectF {
+                x: cx - 26.0,
+                y: cy + 3.0,
+                width: 52.0,
+                height: 36.0,
+            },
+            16.0,
+            &subj_b,
+        );
+
+        let [nx, ny, nw, nh] = webcam_crop_region_from_framing(
+            state.cam_crop_size,
+            state.cam_crop_pan_x,
+            state.cam_crop_pan_y,
+        );
+        let crop_r = RectF {
+            x: r.x + nx * r.width,
+            y: r.y + ny * r.height,
+            width: (nw * r.width).max(16.0),
+            height: (nh * r.height).max(10.0),
+        };
+        let hover_handle = state
+            .hover_point
+            .and_then(|(hx, hy)| hit_test_crop_handles(crop_r, hx, hy, true));
+        let active_handle = match state.active_drag {
+            Some(ActiveDrag::WebcamFraming { handle, .. }) => Some(handle),
+            _ => hover_handle,
+        };
+        self.draw_crop_box_overlay(r, crop_r, active_handle, true, None)?;
+
+        let border_b = self.make_brush(tokens.border)?;
+        self.stroke_round(r, 8.0, &border_b, 1.0);
+
+        // Hint pill at bottom of WebcamFraming box
+        let hint_r = RectF {
+            x: r.x + 6.0,
+            y: r.y + r.height - 19.0,
+            width: (r.width - 12.0).max(40.0),
+            height: 15.0,
+        };
+        let hint_bg = self.make_brush(RgbaColor::from_hex(0x05070b, 0.72))?;
+        self.fill_round(hint_r, 4.0, &hint_bg);
+        self.draw_text(
+            &ctrl.label,
+            hint_r,
+            9.2,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            FontFamilyKind::Ui,
+            TextAlignKind::Center,
+            RgbaColor::from_hex(0xcbd5e1, 0.96),
+            &state.locale,
+        )?;
+        Ok(())
+    }
+
+    unsafe fn draw_crop_box_overlay(
+        &self,
+        outer: RectF,
+        crop: RectF,
+        active_handle: Option<CropHandleKind>,
+        corners_only: bool,
+        badge_text: Option<&str>,
+    ) -> Result<()> {
+        let scrim_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.60))?;
+        // Top, bottom, left, right scrim strips outside crop rectangle
+        if crop.y > outer.y {
+            self.d2d_context.FillRectangle(
+                &D2D_RECT_F {
+                    left: outer.x,
+                    top: outer.y,
+                    right: outer.x + outer.width,
+                    bottom: crop.y,
+                },
+                &scrim_b,
+            );
+        }
+        if crop.y + crop.height < outer.y + outer.height {
+            self.d2d_context.FillRectangle(
+                &D2D_RECT_F {
+                    left: outer.x,
+                    top: crop.y + crop.height,
+                    right: outer.x + outer.width,
+                    bottom: outer.y + outer.height,
+                },
+                &scrim_b,
+            );
+        }
+        if crop.x > outer.x {
+            self.d2d_context.FillRectangle(
+                &D2D_RECT_F {
+                    left: outer.x,
+                    top: crop.y,
+                    right: crop.x,
+                    bottom: crop.y + crop.height,
+                },
+                &scrim_b,
+            );
+        }
+        if crop.x + crop.width < outer.x + outer.width {
+            self.d2d_context.FillRectangle(
+                &D2D_RECT_F {
+                    left: crop.x + crop.width,
+                    top: crop.y,
+                    right: outer.x + outer.width,
+                    bottom: crop.y + crop.height,
+                },
+                &scrim_b,
+            );
+        }
+
+        // Subtle rule-of-thirds grid inside active crop
+        if !corners_only {
+            let grid_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.16))?;
+            for k in [1.0_f32 / 3.0, 2.0 / 3.0] {
+                let gx = crop.x + crop.width * k;
+                self.d2d_context.DrawLine(
+                    D2D_POINT_2F { x: gx, y: crop.y },
+                    D2D_POINT_2F { x: gx, y: crop.y + crop.height },
+                    &grid_b,
+                    0.8,
+                    None,
+                );
+                let gy = crop.y + crop.height * k;
+                self.d2d_context.DrawLine(
+                    D2D_POINT_2F { x: crop.x, y: gy },
+                    D2D_POINT_2F { x: crop.x + crop.width, y: gy },
+                    &grid_b,
+                    0.8,
+                    None,
+                );
+            }
+        }
+
+        // Crisp 1.5px white border
+        let white_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.92))?;
+        let active_b = self.make_brush(RgbaColor::from_hex(0x10b981, 1.0))?;
+        self.d2d_context
+            .DrawRectangle(&d2d_rect(crop), &white_b, 1.5, None);
+
+        // 4 Corner L-brackets
+        let leg = if corners_only {
+            11.0_f32.min(crop.width * 0.3).min(crop.height * 0.3)
+        } else {
+            16.0_f32.min(crop.width * 0.3).min(crop.height * 0.3)
+        };
+        let x1 = crop.x;
+        let y1 = crop.y;
+        let x2 = crop.x + crop.width;
+        let y2 = crop.y + crop.height;
+        let draw_corner = |kind: CropHandleKind, cx: f32, cy: f32, dx: f32, dy: f32| {
+            let b = if active_handle == Some(kind) { &active_b } else { &white_b };
+            self.d2d_context.DrawLine(
+                D2D_POINT_2F { x: cx, y: cy },
+                D2D_POINT_2F { x: cx + dx * leg, y: cy },
+                b,
+                3.0,
+                None,
+            );
+            self.d2d_context.DrawLine(
+                D2D_POINT_2F { x: cx, y: cy },
+                D2D_POINT_2F { x: cx, y: cy + dy * leg },
+                b,
+                3.0,
+                None,
+            );
+        };
+        draw_corner(CropHandleKind::Nw, x1, y1, 1.0, 1.0);
+        draw_corner(CropHandleKind::Ne, x2, y1, -1.0, 1.0);
+        draw_corner(CropHandleKind::Sw, x1, y2, 1.0, -1.0);
+        draw_corner(CropHandleKind::Se, x2, y2, -1.0, -1.0);
+
+        // 4 Centered Edge Bars (for EditClip full 8-handle crop)
+        if !corners_only {
+            let bar_len_x = 24.0_f32.min((crop.width - 28.0).max(8.0));
+            let bar_len_y = 24.0_f32.min((crop.height - 28.0).max(8.0));
+            for (kind, br) in [
+                (
+                    CropHandleKind::N,
+                    RectF { x: (x1 + x2 - bar_len_x) * 0.5, y: y1 - 2.0, width: bar_len_x, height: 4.0 },
+                ),
+                (
+                    CropHandleKind::S,
+                    RectF { x: (x1 + x2 - bar_len_x) * 0.5, y: y2 - 2.0, width: bar_len_x, height: 4.0 },
+                ),
+                (
+                    CropHandleKind::W,
+                    RectF { x: x1 - 2.0, y: (y1 + y2 - bar_len_y) * 0.5, width: 4.0, height: bar_len_y },
+                ),
+                (
+                    CropHandleKind::E,
+                    RectF { x: x2 - 2.0, y: (y1 + y2 - bar_len_y) * 0.5, width: 4.0, height: bar_len_y },
+                ),
+            ] {
+                let b = if active_handle == Some(kind) { &active_b } else { &white_b };
+                self.fill_round(br, 2.0, b);
+            }
+        }
+
+        if let Some(badge) = badge_text {
+            let bw = (badge.len() as f32 * 6.5 + 16.0).clamp(72.0, crop.width - 12.0);
+            if bw >= 52.0 && crop.height >= 28.0 {
+                let br = RectF {
+                    x: crop.x + 8.0,
+                    y: crop.y + 8.0,
+                    width: bw,
+                    height: 18.0,
+                };
+                let bbg = self.make_brush(RgbaColor::from_hex(0x05070b, 0.80))?;
+                self.fill_round(br, 5.0, &bbg);
+                self.draw_text(
+                    badge,
+                    br,
+                    10.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Mono,
+                    TextAlignKind::Center,
+                    RgbaColor::from_hex(0xf8fafc, 1.0),
+                    "en",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn draw_edit_clip_canvas(
+        &self,
+        state: &EditorPilotState,
+        layout: &EditorLayout,
+    ) -> Result<()> {
+        let tokens = state.tokens();
+        let Some(pv) = layout.edit_clip_preview_rect else {
+            return Ok(());
+        };
+        // 1. Dark letterboxed clip preview stage
+        let pv_bg = self.make_brush(RgbaColor::from_hex(0x070a0f, 1.0))?;
+        let pv_card = self.make_brush(RgbaColor::from_hex(0x131b26, 1.0))?;
+        let pv_inner = self.make_brush(RgbaColor::from_hex(0x1b2636, 0.96))?;
+        let pv_brd = self.make_brush(tokens.border_hi)?;
+        self.fill_round(pv, 10.0, &pv_bg);
+        self.stroke_round(pv, 10.0, &pv_brd, 1.0);
+
+        // Simulated video frame content inside `pv`
+        let frame_pad = 8.0_f32;
+        let frame_r = RectF {
+            x: pv.x + frame_pad,
+            y: pv.y + frame_pad,
+            width: (pv.width - frame_pad * 2.0).max(24.0),
+            height: (pv.height - frame_pad * 2.0).max(24.0),
+        };
+        self.fill_round(frame_r, 6.0, &pv_card);
+        let hdr_y = if state.edit_clip_rotation_deg == 180 {
+            frame_r.y + frame_r.height - 22.0
+        } else {
+            frame_r.y
+        };
+        self.fill_round(
+            RectF { x: frame_r.x, y: hdr_y, width: frame_r.width, height: 22.0 },
+            4.0,
+            &pv_inner,
+        );
+        for (i, hex) in [0xff5f57_u32, 0xfebc2e, 0x28c840].iter().enumerate() {
+            let b = self.make_brush(RgbaColor::from_hex(*hex, 0.9))?;
+            self.d2d_context.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: frame_r.x + 12.0 + (i as f32) * 11.0,
+                        y: hdr_y + 11.0,
+                    },
+                    radiusX: 3.5,
+                    radiusY: 3.5,
+                },
+                &b,
+            );
+        }
+        let body_y = if state.edit_clip_rotation_deg == 180 {
+            frame_r.y + 12.0
+        } else {
+            frame_r.y + 34.0
+        };
+        let card_box = RectF {
+            x: frame_r.x + frame_r.width * 0.14,
+            y: body_y,
+            width: frame_r.width * 0.72,
+            height: (frame_r.height - 48.0).max(48.0),
+        };
+        self.fill_round(card_box, 8.0, &pv_inner);
+        let clip_lbl = state
+            .editing_clip_id
+            .as_deref()
+            .unwrap_or("clip");
+        self.draw_text(
+            &format!(
+                "{} · {} · {}°",
+                clip_lbl,
+                format_timecode(state.edit_clip_playhead_sec),
+                state.edit_clip_rotation_deg
+            ),
+            card_box,
+            13.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            FontFamilyKind::Mono,
+            TextAlignKind::Center,
+            RgbaColor::from_hex(0xe2e8f0, 0.92),
+            &state.locale,
+        )?;
+
+        // 2. Interactive 8-handle Crop Overlay inside `pv`
+        if let Some(crop_r) = layout.edit_clip_crop_rect {
+            let active_handle = match state.active_drag {
+                Some(ActiveDrag::EditClipCrop { handle, .. }) => Some(handle),
+                _ => state
+                    .hover_point
+                    .and_then(|(hx, hy)| hit_test_crop_handles(crop_r, hx, hy, false)),
+            };
+            let px_w = (state.edit_clip_crop_w * (state.edit_clip_video_w.max(1) as f32))
+                .round()
+                .max(1.0) as i32;
+            let px_h = (state.edit_clip_crop_h * (state.edit_clip_video_h.max(1) as f32))
+                .round()
+                .max(1.0) as i32;
+            let badge = format!("{px_w} × {px_h}");
+            self.draw_crop_box_overlay(pv, crop_r, active_handle, false, Some(&badge))?;
+        }
+
+        // 3. Interactive Visual Trim Track (`styles.editClipTrack`)
+        if let Some(tr) = layout.edit_clip_trim_track_rect {
+            let s1_b = self.make_brush(tokens.surface_1)?;
+            let groove_b = self.make_brush(RgbaColor::from_hex(0x0b0f16, 1.0))?;
+            let excl_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.56))?;
+            let kept_b = self.make_brush(tokens.brand.with_alpha(0.24))?;
+            let brand_b = self.make_brush(tokens.brand)?;
+            let knob_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.95))?;
+
+            self.fill_round(tr, 8.0, &groove_b);
+            self.stroke_round(tr, 8.0, &pv_brd, 1.0);
+
+            let orig = state.edit_clip_orig_dur_sec.max(0.5);
+            let sf = (state.edit_clip_source_start_sec / orig).clamp(0.0, 1.0) as f32;
+            let ef = (state.edit_clip_source_end_sec / orig).clamp(0.0, 1.0) as f32;
+            let pf = (state.edit_clip_playhead_sec / orig).clamp(0.0, 1.0) as f32;
+
+            let sx = tr.x + sf * tr.width;
+            let ex = tr.x + ef * tr.width;
+            let px = tr.x + pf * tr.width;
+
+            // Subtle time ticks inside groove
+            for i in 1..10 {
+                let tx = tr.x + (i as f32 / 10.0) * tr.width;
+                self.d2d_context.DrawLine(
+                    D2D_POINT_2F { x: tx, y: tr.y + tr.height - 9.0 },
+                    D2D_POINT_2F { x: tx, y: tr.y + tr.height - 2.0 },
+                    &s1_b,
+                    1.0,
+                    None,
+                );
+            }
+
+            // Excluded trim bands before `start` and after `end`
+            if sx > tr.x + 2.0 {
+                self.fill_round(
+                    RectF { x: tr.x, y: tr.y, width: sx - tr.x, height: tr.height },
+                    6.0,
+                    &excl_b,
+                );
+            }
+            if ex < tr.x + tr.width - 2.0 {
+                self.fill_round(
+                    RectF {
+                        x: ex,
+                        y: tr.y,
+                        width: tr.x + tr.width - ex,
+                        height: tr.height,
+                    },
+                    6.0,
+                    &excl_b,
+                );
+            }
+
+            // Highlighted emerald kept range + top/bottom border
+            let kept_r = RectF {
+                x: sx,
+                y: tr.y + 1.0,
+                width: (ex - sx).max(8.0),
+                height: tr.height - 2.0,
+            };
+            self.fill_round(kept_r, 4.0, &kept_b);
+            self.stroke_round(kept_r, 4.0, &brand_b, 1.5);
+
+            // Draggable Start & End grips (with highlight when hovered/dragged)
+            let trim_hover = state.hover_point.and_then(|(hx, hy)| {
+                hit_test_edit_clip_trim(
+                    tr,
+                    state.edit_clip_source_start_sec,
+                    state.edit_clip_source_end_sec,
+                    orig,
+                    hx,
+                    hy,
+                )
+            });
+            let active_trim = match state.active_drag {
+                Some(ActiveDrag::EditClipTrim { handle, .. }) => Some(handle),
+                _ => trim_hover,
+            };
+            for (kind, gx) in [
+                (EditClipTrimHandle::Start, sx - 5.0),
+                (EditClipTrimHandle::End, ex - 5.0),
+            ] {
+                let is_hi = active_trim == Some(kind);
+                let grip_r = RectF {
+                    x: gx.clamp(tr.x - 4.0, tr.x + tr.width - 6.0),
+                    y: tr.y + 2.0,
+                    width: 10.0,
+                    height: tr.height - 4.0,
+                };
+                self.fill_round(
+                    grip_r,
+                    4.0,
+                    if is_hi { &knob_b } else { &brand_b },
+                );
+                let tick_col = if is_hi { tokens.accent_on } else { tokens.fg_emphasis };
+                let tick_b = self.make_brush(tick_col)?;
+                self.d2d_context.DrawLine(
+                    D2D_POINT_2F { x: grip_r.x + 5.0, y: grip_r.y + 8.0 },
+                    D2D_POINT_2F { x: grip_r.x + 5.0, y: grip_r.y + grip_r.height - 8.0 },
+                    &tick_b,
+                    1.5,
+                    None,
+                );
+            }
+
+            // White playhead needle at `edit_clip_playhead_sec`
+            self.d2d_context.DrawLine(
+                D2D_POINT_2F { x: px, y: tr.y + 1.0 },
+                D2D_POINT_2F { x: px, y: tr.y + tr.height - 1.0 },
+                &knob_b,
+                2.0,
+                None,
+            );
+            self.d2d_context.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: px, y: tr.y + 4.0 },
+                    radiusX: 3.5,
+                    radiusY: 3.5,
+                },
+                &knob_b,
+            );
         }
         Ok(())
     }

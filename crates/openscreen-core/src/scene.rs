@@ -700,18 +700,105 @@ impl RulerRegion for crate::document::AxcutZoomRegion {
     }
 }
 
+fn parse_background_value(
+    wallpaper: &str,
+    grad_obj: Option<&Map<String, Value>>,
+    motion: WallpaperMotion,
+) -> SceneBackground {
+    if let Some(grad) = grad_obj {
+        let angle_deg = grad
+            .get("angleDeg")
+            .and_then(Value::as_f64)
+            .unwrap_or(135.0) as f32;
+        let stops = grad
+            .get("stops")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| v.len() >= 2)
+            .unwrap_or_else(|| vec!["#ff6b5b".to_owned(), "#3b82f6".to_owned()]);
+        return SceneBackground::Gradient {
+            angle_deg,
+            stops,
+            offsets: Vec::new(),
+            motion,
+        };
+    }
+    let trimmed = wallpaper.trim();
+    if trimmed.starts_with("linear-gradient(") {
+        let mut stops: Vec<String> = Vec::new();
+        for token in trimmed.split([',', '(', ')']) {
+            let tok = token.trim();
+            if tok.starts_with('#') && tok.len() >= 4 {
+                let hex = tok.split_whitespace().next().unwrap_or(tok);
+                stops.push(hex.to_owned());
+            }
+        }
+        if stops.len() >= 2 {
+            return SceneBackground::Gradient {
+                angle_deg: 135.0,
+                stops,
+                offsets: Vec::new(),
+                motion,
+            };
+        }
+    }
+    if trimmed.starts_with('#') {
+        SceneBackground::Color {
+            color: trimmed.to_owned(),
+        }
+    } else {
+        SceneBackground::Image {
+            path: trimmed.to_owned(),
+            motion,
+        }
+    }
+}
+
+fn parse_webcam_crop(val: Option<&Value>) -> Option<SceneCrop> {
+    let obj = val.and_then(Value::as_object)?;
+    let x = obj.get("x").and_then(Value::as_f64)? as f32;
+    let y = obj.get("y").and_then(Value::as_f64)? as f32;
+    let w = obj.get("width").and_then(Value::as_f64)? as f32;
+    let h = obj.get("height").and_then(Value::as_f64)? as f32;
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+        return None;
+    }
+    let width = w.clamp(0.1, 1.0);
+    let height = h.clamp(0.1, 1.0);
+    Some(SceneCrop {
+        x: x.clamp(0.0, 1.0 - width),
+        y: y.clamp(0.0, 1.0 - height),
+        width,
+        height,
+    })
+}
+
 /// Foundational `AxcutDocument -> SceneDescription` builder covering visible clips,
-/// clip-anchored zoom projection, per-clip crop/rotation, and editor appearance defaults.
+/// clip-anchored zoom projection, per-clip crop/rotation, camera framing/effects, and editor defaults.
 pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> SceneDescription {
     let visible = resolve_visible_clips(doc);
     let clips = build_native_clip_list(doc);
 
     let legacy = doc.legacy_editor.as_ref().and_then(Value::as_object);
+    let show_webcam = legacy
+        .and_then(|m| m.get("showWebcam"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let preset = legacy
         .and_then(|m| m.get("webcamLayoutPreset"))
         .and_then(Value::as_str)
-        .unwrap_or(LayoutPreset::PictureInPicture.as_str())
-        .to_owned();
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            if show_webcam {
+                LayoutPreset::PictureInPicture.as_str().to_owned()
+            } else {
+                LayoutPreset::NoWebcam.as_str().to_owned()
+            }
+        });
     let webcam_size_preset = legacy
         .and_then(|m| m.get("webcamSizePreset"))
         .and_then(Value::as_f64)
@@ -738,19 +825,66 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .and_then(Value::as_f64)
         .unwrap_or(0.2) as f32;
     let webcam_mirror = legacy
-        .and_then(|m| m.get("webcamMirror"))
+        .and_then(|m| m.get("webcamMirrored").or_else(|| m.get("webcamMirror")))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let webcam_reactive_zoom = legacy
+        .and_then(|m| m.get("webcamReactiveZoom"))
+        .and_then(Value::as_bool)
+        .unwrap_or(preset == LayoutPreset::PictureInPicture.as_str());
     let webcam_shape = legacy
         .and_then(|m| m.get("webcamMaskShape"))
         .and_then(Value::as_str)
         .unwrap_or("rounded")
         .to_owned();
+    let webcam_roundness = legacy
+        .and_then(|m| m.get("webcamRoundness"))
+        .and_then(Value::as_f64)
+        .map(|v| (v as f32).clamp(0.0, 1.0));
+    let webcam_radius_frac = webcam_roundness.map(|r| {
+        if preset == LayoutPreset::PictureInPicture.as_str() {
+            (r * 0.5).clamp(0.0, 0.5)
+        } else {
+            0.0
+        }
+    });
     let webcam_anchor = legacy
         .and_then(|m| m.get("webcamAnchor"))
         .and_then(Value::as_str)
         .unwrap_or("bottom-right")
         .to_owned();
+    let webcam_crop = parse_webcam_crop(legacy.and_then(|m| m.get("webcamCropRegion")));
+    let webcam_bg_mode = legacy
+        .and_then(|m| m.get("webcamBackgroundMode"))
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    let webcam_shadow = if webcam_bg_mode == "transparent" {
+        Some(0.0)
+    } else {
+        legacy
+            .and_then(|m| m.get("webcamShadowIntensity"))
+            .and_then(Value::as_f64)
+            .map(|v| (v as f32).clamp(0.0, 1.0))
+    };
+    let webcam_blur_intensity = legacy
+        .and_then(|m| m.get("webcamBlurIntensity"))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.5) as f32;
+    let webcam_wallpaper = legacy
+        .and_then(|m| m.get("webcamWallpaper"))
+        .and_then(Value::as_str);
+    let webcam_effect = if matches!(webcam_bg_mode, "transparent" | "blur" | "custom") {
+        Some(SceneWebcamEffect {
+            mode: webcam_bg_mode.to_owned(),
+            blur_intensity: webcam_blur_intensity.clamp(0.0, 1.0),
+            background: webcam_wallpaper
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| parse_background_value(s, None, WallpaperMotion::None)),
+            model_path: None,
+        })
+    } else {
+        None
+    };
     let frame = match legacy.and_then(|m| m.get("frame")).and_then(Value::as_str) {
         Some("window") => SceneFrame::Window,
         Some("laptop") => SceneFrame::Laptop,
@@ -775,40 +909,13 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .and_then(Value::as_str)
         .unwrap_or("#1e1e2e");
 
-    let background = if let Some(grad) = legacy
-        .and_then(|m| m.get("wallpaperGradient"))
-        .and_then(Value::as_object)
-    {
-        let angle_deg = grad
-            .get("angleDeg")
-            .and_then(Value::as_f64)
-            .unwrap_or(135.0) as f32;
-        let stops = grad
-            .get("stops")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(ToOwned::to_owned))
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v| v.len() >= 2)
-            .unwrap_or_else(|| vec!["#ff6b5b".to_owned(), "#3b82f6".to_owned()]);
-        SceneBackground::Gradient {
-            angle_deg,
-            stops,
-            offsets: Vec::new(),
-            motion,
-        }
-    } else if wallpaper.starts_with('#') {
-        SceneBackground::Color {
-            color: wallpaper.to_owned(),
-        }
-    } else {
-        SceneBackground::Image {
-            path: wallpaper.to_owned(),
-            motion,
-        }
-    };
+    let background = parse_background_value(
+        wallpaper,
+        legacy
+            .and_then(|m| m.get("wallpaperGradient"))
+            .and_then(Value::as_object),
+        motion,
+    );
 
     let cursor_show = legacy
         .and_then(|m| m.get("cursorShow"))
@@ -908,22 +1015,22 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             webcam_shape,
             webcam_mirror,
             webcam_position: None,
-            webcam_reactive_zoom: true,
+            webcam_reactive_zoom,
             webcam_anchor: Some(webcam_anchor),
-            webcam_crop: None,
+            webcam_crop,
             webcam_rect: None,
             screen_rect: None,
             screen_radius_frac: None,
             screen_cover: None,
             screen_follow: None,
             layout_by_clip: Vec::new(),
-            webcam_radius_frac: None,
+            webcam_radius_frac,
         },
         effects: SceneEffects {
             padding,
             blur,
             shadow,
-            webcam_shadow: None,
+            webcam_shadow,
             roundness_frac: border_radius / ROUNDNESS_REFERENCE_PX,
             motion_blur,
             frame,
@@ -954,8 +1061,83 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         click_sound: SceneClickSound::default(),
         crop_by_clip,
         rotation_by_clip,
-        webcam_effect: None,
+        webcam_effect,
         shader_effects: Vec::new(),
         output,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::create_empty_document;
+
+    #[test]
+    fn build_scene_serializes_camera_framing_and_webcam_effect() {
+        let mut doc = create_empty_document("cam_fx", "Camera Effects", "2026-12-12T00:00:00Z");
+        doc.legacy_editor = Some(serde_json::json!({
+            "webcamLayoutPreset": "picture-in-picture",
+            "webcamMirrored": true,
+            "webcamReactiveZoom": false,
+            "webcamMaskShape": "square",
+            "webcamRoundness": 0.8,
+            "webcamSizePreset": 30,
+            "webcamAnchor": "top-left",
+            "webcamShadowIntensity": 0.65,
+            "webcamBackgroundMode": "transparent",
+            "webcamBlurIntensity": 0.72,
+            "webcamWallpaper": "#10b981",
+            "webcamCropRegion": { "x": 0.15, "y": 0.10, "width": 0.5, "height": 0.5 }
+        }));
+
+        let scene = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert_eq!(scene.layout.preset, "picture-in-picture");
+        assert!(scene.layout.webcam_mirror);
+        assert!(!scene.layout.webcam_reactive_zoom);
+        assert_eq!(scene.layout.webcam_anchor.as_deref(), Some("top-left"));
+        assert!((scene.layout.webcam_radius_frac.unwrap() - 0.4).abs() < 1e-5);
+        let crop = scene.layout.webcam_crop.expect("webcam_crop");
+        assert!((crop.x - 0.15).abs() < 1e-5);
+        assert!((crop.width - 0.5).abs() < 1e-5);
+        // Transparent cutout hides rectangular bubble shadow
+        assert_eq!(scene.effects.webcam_shadow, Some(0.0));
+        let fx = scene.webcam_effect.expect("webcam_effect");
+        assert_eq!(fx.mode, "transparent");
+        assert!((fx.blur_intensity - 0.72).abs() < 1e-5);
+        assert_eq!(
+            fx.background,
+            Some(SceneBackground::Color {
+                color: "#10b981".into()
+            })
+        );
+
+        // Blur & Custom serialize shadow and gradient properly
+        doc.legacy_editor.as_mut().unwrap()["webcamBackgroundMode"] = Value::from("custom");
+        doc.legacy_editor.as_mut().unwrap()["webcamWallpaper"] =
+            Value::from("linear-gradient(135deg, #10b981 0%, #0f172a 100%)");
+        let custom_scene = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert!((custom_scene.effects.webcam_shadow.unwrap() - 0.65).abs() < 1e-5);
+        let custom_fx = custom_scene.webcam_effect.expect("custom webcam_effect");
+        assert_eq!(custom_fx.mode, "custom");
+        match custom_fx.background {
+            Some(SceneBackground::Gradient { stops, .. }) => {
+                assert_eq!(stops, vec!["#10b981".to_string(), "#0f172a".to_string()]);
+            }
+            other => panic!("expected gradient background, got {other:?}"),
+        }
     }
 }

@@ -49,8 +49,286 @@ pub enum NativeCursorKind {
     Arrow,
     Hand,
     ResizeEw,
+    ResizeNs,
+    ResizeNwse,
+    ResizeNesw,
     GrabMove,
     TextIbeam,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CropHandleKind {
+    Move,
+    Nw,
+    Ne,
+    Sw,
+    Se,
+    N,
+    S,
+    W,
+    E,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditClipTrimHandle {
+    Start,
+    End,
+    Playhead,
+}
+
+/// Hit-test interactive crop box handles (4 corner L-brackets, optional 4 edge bars, and interior move).
+pub fn hit_test_crop_handles(
+    crop_rect: RectF,
+    px: f32,
+    py: f32,
+    corners_only: bool,
+) -> Option<CropHandleKind> {
+    let r = crop_rect;
+    let x1 = r.x;
+    let y1 = r.y;
+    let x2 = r.x + r.width;
+    let y2 = r.y + r.height;
+    let c = 11.0_f32;
+    let near = |a: f32, b: f32, tol: f32| (a - b).abs() <= tol;
+
+    if near(px, x1, c) && near(py, y1, c) {
+        return Some(CropHandleKind::Nw);
+    }
+    if near(px, x2, c) && near(py, y1, c) {
+        return Some(CropHandleKind::Ne);
+    }
+    if near(px, x1, c) && near(py, y2, c) {
+        return Some(CropHandleKind::Sw);
+    }
+    if near(px, x2, c) && near(py, y2, c) {
+        return Some(CropHandleKind::Se);
+    }
+    if !corners_only {
+        let e = 8.0_f32;
+        if near(py, y1, e) && px >= x1 && px <= x2 {
+            return Some(CropHandleKind::N);
+        }
+        if near(py, y2, e) && px >= x1 && px <= x2 {
+            return Some(CropHandleKind::S);
+        }
+        if near(px, x1, e) && py >= y1 && py <= y2 {
+            return Some(CropHandleKind::W);
+        }
+        if near(px, x2, e) && py >= y1 && py <= y2 {
+            return Some(CropHandleKind::E);
+        }
+    }
+    if crop_rect.contains(px, py) {
+        return Some(CropHandleKind::Move);
+    }
+    None
+}
+
+/// Apply normalized crop box drag delta `[dx_norm, dy_norm]` with optional aspect ratio lock.
+/// `locked_ratio` is visual `(width / height)` in display coordinates, and `preview_aspect` is
+/// `preview_rect.width / preview_rect.height`.
+pub fn apply_crop_drag(
+    orig: [f32; 4],
+    handle: CropHandleKind,
+    dx_norm: f32,
+    dy_norm: f32,
+    locked_ratio: Option<f32>,
+    preview_aspect: f32,
+) -> [f32; 4] {
+    let min_sz = 0.10_f32;
+    let [ox, oy, ow, oh] = orig;
+    let right = (ox + ow).clamp(min_sz, 1.0);
+    let bottom = (oy + oh).clamp(min_sz, 1.0);
+
+    if handle == CropHandleKind::Move {
+        let nx = (ox + dx_norm).clamp(0.0, (1.0 - ow).max(0.0));
+        let ny = (oy + dy_norm).clamp(0.0, (1.0 - oh).max(0.0));
+        return [nx, ny, ow, oh];
+    }
+
+    let mut nx1 = ox;
+    let mut ny1 = oy;
+    let mut nx2 = right;
+    let mut ny2 = bottom;
+
+    match handle {
+        CropHandleKind::Nw => {
+            nx1 = (ox + dx_norm).clamp(0.0, right - min_sz);
+            ny1 = (oy + dy_norm).clamp(0.0, bottom - min_sz);
+        }
+        CropHandleKind::Ne => {
+            nx2 = (right + dx_norm).clamp(ox + min_sz, 1.0);
+            ny1 = (oy + dy_norm).clamp(0.0, bottom - min_sz);
+        }
+        CropHandleKind::Sw => {
+            nx1 = (ox + dx_norm).clamp(0.0, right - min_sz);
+            ny2 = (bottom + dy_norm).clamp(oy + min_sz, 1.0);
+        }
+        CropHandleKind::Se => {
+            nx2 = (right + dx_norm).clamp(ox + min_sz, 1.0);
+            ny2 = (bottom + dy_norm).clamp(oy + min_sz, 1.0);
+        }
+        CropHandleKind::N => ny1 = (oy + dy_norm).clamp(0.0, bottom - min_sz),
+        CropHandleKind::S => ny2 = (bottom + dy_norm).clamp(oy + min_sz, 1.0),
+        CropHandleKind::W => nx1 = (ox + dx_norm).clamp(0.0, right - min_sz),
+        CropHandleKind::E => nx2 = (right + dx_norm).clamp(ox + min_sz, 1.0),
+        CropHandleKind::Move => {}
+    }
+
+    let mut nw = (nx2 - nx1).max(min_sz);
+    let mut nh = (ny2 - ny1).max(min_sz);
+
+    if let Some(ratio) = locked_ratio {
+        let norm_ratio = (ratio / preview_aspect.max(0.1)).max(0.05);
+        // Fit `nw` and `nh` to `nw / nh == norm_ratio` while staying inside bounds anchored to the opposite edge
+        match handle {
+            CropHandleKind::N | CropHandleKind::S => {
+                nw = (nh * norm_ratio).max(min_sz);
+                let cx = ox + ow * 0.5;
+                nx1 = (cx - nw * 0.5).clamp(0.0, (1.0 - nw).max(0.0));
+                if nx1 + nw > 1.0 {
+                    nw = 1.0 - nx1;
+                    nh = (nw / norm_ratio).max(min_sz);
+                }
+                if handle == CropHandleKind::N {
+                    ny1 = (bottom - nh).max(0.0);
+                } else {
+                    ny2 = (oy + nh).min(1.0);
+                    nh = ny2 - oy;
+                }
+            }
+            _ => {
+                nh = nw / norm_ratio;
+                if matches!(handle, CropHandleKind::Nw | CropHandleKind::Ne) {
+                    if nh > bottom {
+                        nh = bottom;
+                        nw = nh * norm_ratio;
+                    }
+                    if matches!(handle, CropHandleKind::Nw) {
+                        nx1 = (right - nw).max(0.0);
+                    }
+                    ny1 = (bottom - nh).max(0.0);
+                } else {
+                    if oy + nh > 1.0 {
+                        nh = 1.0 - oy;
+                        nw = nh * norm_ratio;
+                    }
+                    if matches!(handle, CropHandleKind::Sw | CropHandleKind::W) {
+                        nx1 = (right - nw).max(0.0);
+                    }
+                }
+                nh = nh.max(min_sz);
+                nw = nw.max(min_sz);
+            }
+        }
+    }
+
+    let final_x = nx1.clamp(0.0, (1.0 - min_sz).max(0.0));
+    let final_y = ny1.clamp(0.0, (1.0 - min_sz).max(0.0));
+    let final_w = nw.clamp(min_sz, 1.0 - final_x);
+    let final_h = nh.clamp(min_sz, 1.0 - final_y);
+    [final_x, final_y, final_w, final_h]
+}
+
+/// Center a normalized crop rectangle matching `target_ratio` inside a viewport of `preview_aspect`.
+pub fn fit_crop_to_ratio(target_ratio: f32, preview_aspect: f32) -> [f32; 4] {
+    let norm_ratio = (target_ratio / preview_aspect.max(0.1)).max(0.05);
+    let (w, h) = if norm_ratio >= 1.0 {
+        (1.0_f32, (1.0 / norm_ratio).clamp(0.1, 1.0))
+    } else {
+        (norm_ratio.clamp(0.1, 1.0), 1.0_f32)
+    };
+    [((1.0 - w) * 0.5).max(0.0), ((1.0 - h) * 0.5).max(0.0), w, h]
+}
+
+/// Hit-test the EditClip trim track: left trim handle, right trim handle, or scrubber body.
+pub fn hit_test_edit_clip_trim(
+    track_rect: RectF,
+    start_sec: f64,
+    end_sec: f64,
+    orig_dur: f64,
+    px: f32,
+    py: f32,
+) -> Option<EditClipTrimHandle> {
+    if py < track_rect.y - 6.0 || py > track_rect.y + track_rect.height + 6.0 {
+        return None;
+    }
+    let dur = orig_dur.max(0.2);
+    let sx = track_rect.x + ((start_sec / dur).clamp(0.0, 1.0) as f32) * track_rect.width;
+    let ex = track_rect.x + ((end_sec / dur).clamp(0.0, 1.0) as f32) * track_rect.width;
+    if (px - sx).abs() <= 11.0 && (ex - sx >= 14.0 || px <= sx) {
+        return Some(EditClipTrimHandle::Start);
+    }
+    if (px - ex).abs() <= 11.0 {
+        return Some(EditClipTrimHandle::End);
+    }
+    if px >= track_rect.x - 4.0 && px <= track_rect.x + track_rect.width + 4.0 {
+        return Some(EditClipTrimHandle::Playhead);
+    }
+    None
+}
+
+/// Electron `WebcamFraming` minimum crop size (1/3 = 300% zoom).
+pub const WEBCAM_MIN_CROP_SIZE: f32 = 1.0 / 3.0;
+
+/// Compute normalized `SceneCrop` `[x, y, width, height]` from `WebcamFraming` `(size, pan_x, pan_y)`.
+pub fn webcam_crop_region_from_framing(size: f32, pan_x: f32, pan_y: f32) -> [f32; 4] {
+    let s = size.clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+    let slack = (1.0 - s).max(0.0);
+    let x = pan_x.clamp(0.0, 1.0) * slack;
+    let y = pan_y.clamp(0.0, 1.0) * slack;
+    [x, y, s, s]
+}
+
+/// Apply corner-zoom or interior-pan drag on the `WebcamFraming` widget (`RightPanes.tsx`).
+pub fn apply_webcam_framing_drag(
+    orig_size: f32,
+    orig_pan: [f32; 2],
+    handle: CropHandleKind,
+    dx_norm: f32,
+    dy_norm: f32,
+) -> (f32, [f32; 2]) {
+    let os = orig_size.clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+    let orig_slack = (1.0 - os).max(0.0);
+    if handle == CropHandleKind::Move {
+        if orig_slack <= 0.0005 {
+            return (os, [0.5, 0.5]);
+        }
+        let px = (orig_pan[0] + dx_norm / orig_slack).clamp(0.0, 1.0);
+        let py = (orig_pan[1] + dy_norm / orig_slack).clamp(0.0, 1.0);
+        return (os, [px, py]);
+    }
+    let ox = orig_pan[0].clamp(0.0, 1.0) * orig_slack;
+    let oy = orig_pan[1].clamp(0.0, 1.0) * orig_slack;
+    let delta = match handle {
+        CropHandleKind::Se => dx_norm.max(dy_norm),
+        CropHandleKind::Nw => (-dx_norm).max(-dy_norm),
+        CropHandleKind::Ne => dx_norm.max(-dy_norm),
+        CropHandleKind::Sw => (-dx_norm).max(dy_norm),
+        _ => 0.0,
+    };
+    let anchor_right = matches!(handle, CropHandleKind::Nw | CropHandleKind::Sw);
+    let anchor_bottom = matches!(handle, CropHandleKind::Nw | CropHandleKind::Ne);
+    let max_size = {
+        let mx = if anchor_right { ox + os } else { 1.0 - ox };
+        let my = if anchor_bottom { oy + os } else { 1.0 - oy };
+        mx.min(my).clamp(WEBCAM_MIN_CROP_SIZE, 1.0)
+    };
+    let ns = (os + delta).clamp(WEBCAM_MIN_CROP_SIZE, max_size);
+    let nx = if anchor_right { (ox + os) - ns } else { ox };
+    let ny = if anchor_bottom { (oy + os) - ns } else { oy };
+    let new_slack = (1.0 - ns).max(0.0);
+    if new_slack <= 0.0005 {
+        (ns, [0.5, 0.5])
+    } else {
+        (
+            ns,
+            [
+                (nx / new_slack).clamp(0.0, 1.0),
+                (ny / new_slack).clamp(0.0, 1.0),
+            ],
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +524,124 @@ pub enum CamCornerKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CamLayoutPreset {
+    PictureInPicture,
+    DualFrame,
+    VerticalStack,
+    CameraOnly,
+    NoWebcam,
+}
+
+impl CamLayoutPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PictureInPicture => "picture-in-picture",
+            Self::DualFrame => "dual-frame",
+            Self::VerticalStack => "vertical-stack",
+            Self::CameraOnly => "camera-only",
+            Self::NoWebcam => "no-webcam",
+        }
+    }
+
+    pub fn from_key(raw: &str) -> Self {
+        match raw {
+            "dual-frame" => Self::DualFrame,
+            "vertical-stack" => Self::VerticalStack,
+            "camera-only" => Self::CameraOnly,
+            "no-webcam" => Self::NoWebcam,
+            _ => Self::PictureInPicture,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CamMaskShape {
+    Square,
+    Rectangle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CamAnchorKind {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl CamAnchorKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::Top => "top",
+            Self::TopRight => "top-right",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::BottomLeft => "bottom-left",
+            Self::Bottom => "bottom",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+
+    pub fn from_key(raw: &str) -> Self {
+        match raw {
+            "top-left" => Self::TopLeft,
+            "top" => Self::Top,
+            "top-right" => Self::TopRight,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "bottom-left" => Self::BottomLeft,
+            "bottom" => Self::Bottom,
+            _ => Self::BottomRight,
+        }
+    }
+
+    pub fn fractions(self) -> (f32, f32) {
+        match self {
+            Self::TopLeft => (0.0, 0.0),
+            Self::Top => (0.5, 0.0),
+            Self::TopRight => (1.0, 0.0),
+            Self::Left => (0.0, 0.5),
+            Self::Right => (1.0, 0.5),
+            Self::BottomLeft => (0.0, 1.0),
+            Self::Bottom => (0.5, 1.0),
+            Self::BottomRight => (1.0, 1.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CamBackgroundMode {
+    None,
+    Transparent,
+    Blur,
+    Custom,
+}
+
+impl CamBackgroundMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Transparent => "transparent",
+            Self::Blur => "blur",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_key(raw: &str) -> Self {
+        match raw {
+            "transparent" => Self::Transparent,
+            "blur" => Self::Blur,
+            "custom" => Self::Custom,
+            _ => Self::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineToolKind {
     AutoEnhance,
     AddTrim,
@@ -286,6 +682,10 @@ pub enum PanelControlKind {
     ActionButton,
     SectionHeader,
     TextInput,
+    LayoutPresetTile,
+    CamBgModeTile,
+    AnchorCell,
+    WebcamFramingBox,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -297,6 +697,10 @@ pub enum ControlVisual {
     GradientSwatch(u32, u32),
     SolidSwatch(u32),
     FrameTile(crate::lucide_data::VectorIcon),
+    CamPreset(CamLayoutPreset),
+    CamShape(CamMaskShape),
+    CamBgMode(CamBackgroundMode),
+    CamAnchor(CamAnchorKind),
     DangerOutline,
     HelpPopover,
 }
@@ -324,6 +728,16 @@ pub enum InspectorControlAction {
     SetCamCorner(CamCornerKind),
     SetCamSize(f32),
     ToggleCamMirror,
+    SetCamPreset(CamLayoutPreset),
+    ToggleCamReactiveZoom,
+    SetCamShadow(ShadowLevelKind),
+    SetCamShape(CamMaskShape),
+    SetCamRoundness(f32),
+    SetCamAnchor(CamAnchorKind),
+    SetCamBgMode(CamBackgroundMode),
+    SetCamBlurIntensity(f32),
+    SetCamCustomBg(String),
+    ResetCamFraming,
     ToggleMuteRecording,
     SetOutputGain(f32),
     ToggleVoiceEnhance,
@@ -381,7 +795,9 @@ pub enum InspectorControlAction {
     EditClipSetCropY(f32),
     EditClipSetCropW(f32),
     EditClipSetCropH(f32),
+    EditClipSetCropRatio(Option<f32>),
     EditClipSetRotation(u16),
+    EditClipSetPlayhead(f64),
     EditClipReset,
     EditClipSplitAtPlayhead,
     EditClipApply,
@@ -477,6 +893,11 @@ pub struct EditorLayout {
     pub presets_menu_items: Vec<(usize, String, RectF)>,
     pub dialog_panel: Option<RectF>,
     pub dialog_controls: Vec<PanelControl>,
+    pub edit_clip_preview_rect: Option<RectF>,
+    pub edit_clip_crop_rect: Option<RectF>,
+    pub edit_clip_trim_track_rect: Option<RectF>,
+    pub webcam_framing_box_rect: Option<RectF>,
+    pub webcam_framing_crop_rect: Option<RectF>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -651,6 +1072,25 @@ pub enum ActiveDrag {
         kind: TimelinePillKind,
         orig_start_sec: f64,
         orig_end_sec: f64,
+    },
+    EditClipCrop {
+        handle: CropHandleKind,
+        anchor_x: f32,
+        anchor_y: f32,
+        orig_crop: [f32; 4],
+        preview_rect: RectF,
+    },
+    EditClipTrim {
+        handle: EditClipTrimHandle,
+        track_rect: RectF,
+    },
+    WebcamFraming {
+        handle: CropHandleKind,
+        anchor_x: f32,
+        anchor_y: f32,
+        orig_size: f32,
+        orig_pan: [f32; 2],
+        box_rect: RectF,
     },
 }
 
@@ -860,6 +1300,19 @@ pub struct EditorPilotState {
     pub cam_corner: CamCornerKind,
     pub cam_size_pct: f32,
     pub cam_mirror: bool,
+    pub cam_layout_preset: CamLayoutPreset,
+    pub cam_reactive_zoom: bool,
+    pub cam_shadow_level: ShadowLevelKind,
+    pub cam_mask_shape: CamMaskShape,
+    pub cam_roundness_pct: f32,
+    pub cam_anchor: CamAnchorKind,
+    pub cam_bg_mode: CamBackgroundMode,
+    pub cam_blur_intensity_pct: f32,
+    pub cam_custom_bg: String,
+    pub cam_crop_size: f32,
+    pub cam_crop_pan_x: f32,
+    pub cam_crop_pan_y: f32,
+    pub onnx_ready: bool,
     pub output_gain_pct: f32,
     pub voice_enhance_enabled: bool,
     pub tts_provider_idx: usize,
@@ -903,6 +1356,10 @@ pub struct EditorPilotState {
     pub edit_clip_crop_w: f32,
     pub edit_clip_crop_h: f32,
     pub edit_clip_rotation_deg: u16,
+    pub edit_clip_playhead_sec: f64,
+    pub edit_clip_crop_ratio: Option<f32>,
+    pub edit_clip_video_w: u32,
+    pub edit_clip_video_h: u32,
     // Persisted AI / STT / TTS Settings
     pub llm_base_url: String,
     pub settings_api_key_draft: String,
@@ -1036,9 +1493,98 @@ impl EditorPilotState {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         let cam_mirror = legacy
-            .and_then(|m| m.get("webcamMirror"))
+            .and_then(|m| m.get("webcamMirrored").or_else(|| m.get("webcamMirror")))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let cam_layout_preset = legacy
+            .and_then(|m| m.get("webcamLayoutPreset"))
+            .and_then(|v| v.as_str())
+            .map(CamLayoutPreset::from_key)
+            .unwrap_or_else(|| {
+                if legacy.and_then(|m| m.get("showWebcam")).and_then(|v| v.as_bool()) == Some(false)
+                {
+                    CamLayoutPreset::NoWebcam
+                } else {
+                    CamLayoutPreset::PictureInPicture
+                }
+            });
+        let cam_pip_enabled = cam_layout_preset != CamLayoutPreset::NoWebcam;
+        let cam_reactive_zoom = legacy
+            .and_then(|m| m.get("webcamReactiveZoom"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let cam_mask_shape = match legacy.and_then(|m| m.get("webcamMaskShape")).and_then(|v| v.as_str()) {
+            Some("rectangle") => CamMaskShape::Rectangle,
+            _ => CamMaskShape::Square,
+        };
+        let cam_roundness_pct = legacy
+            .and_then(|m| m.get("webcamRoundness"))
+            .and_then(|v| v.as_f64())
+            .map(|r| (r * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(if cam_mask_shape == CamMaskShape::Square { 100.0 } else { 15.0 });
+        let cam_size_pct = legacy
+            .and_then(|m| m.get("webcamSizePreset"))
+            .and_then(|v| v.as_f64())
+            .map(|s| (s as f32).clamp(12.0, 50.0))
+            .unwrap_or(24.0);
+        let cam_anchor = legacy
+            .and_then(|m| m.get("webcamAnchor"))
+            .and_then(|v| v.as_str())
+            .map(CamAnchorKind::from_key)
+            .unwrap_or(CamAnchorKind::BottomRight);
+        let cam_corner = match cam_anchor {
+            CamAnchorKind::TopLeft | CamAnchorKind::Top | CamAnchorKind::Left => CamCornerKind::TopLeft,
+            CamAnchorKind::TopRight | CamAnchorKind::Right => CamCornerKind::TopRight,
+            CamAnchorKind::BottomLeft | CamAnchorKind::Bottom => CamCornerKind::BottomLeft,
+            CamAnchorKind::BottomRight => CamCornerKind::BottomRight,
+        };
+        let cam_shadow_level = legacy
+            .and_then(|m| m.get("webcamShadowIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|s| {
+                if s <= 0.05 {
+                    ShadowLevelKind::None
+                } else if s < 0.35 {
+                    ShadowLevelKind::Light
+                } else if s < 0.65 {
+                    ShadowLevelKind::Medium
+                } else {
+                    ShadowLevelKind::Strong
+                }
+            })
+            .unwrap_or(ShadowLevelKind::Medium);
+        let cam_bg_mode = legacy
+            .and_then(|m| m.get("webcamBackgroundMode"))
+            .and_then(|v| v.as_str())
+            .map(CamBackgroundMode::from_key)
+            .unwrap_or(CamBackgroundMode::None);
+        let cam_blur_intensity_pct = legacy
+            .and_then(|m| m.get("webcamBlurIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(50.0);
+        let cam_custom_bg = legacy
+            .and_then(|m| m.get("webcamWallpaper"))
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "#10b981".to_string());
+        let (cam_crop_size, cam_crop_pan_x, cam_crop_pan_y) = legacy
+            .and_then(|m| m.get("webcamCropRegion"))
+            .and_then(|v| v.as_object())
+            .and_then(|cr| {
+                let s = (cr.get("width").and_then(|v| v.as_f64())? as f32)
+                    .clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+                let slack = (1.0 - s).max(0.0);
+                if slack <= 0.0005 {
+                    Some((s, 0.5, 0.5))
+                } else {
+                    let x = cr.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let y = cr.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    Some((s, (x / slack).clamp(0.0, 1.0), (y / slack).clamp(0.0, 1.0)))
+                }
+            })
+            .unwrap_or((1.0, 0.5, 0.5));
+        let onnx_ready = crate::settings_store::onnx_segmentation_ready();
 
         Self {
             doc,
@@ -1085,10 +1631,23 @@ impl EditorPilotState {
             timeline_zoom: 1.0,
             timeline_scroll_x: 0.0,
             waveform_peaks: Vec::new(),
-            cam_pip_enabled: true,
-            cam_corner: CamCornerKind::BottomRight,
-            cam_size_pct: 22.0,
+            cam_pip_enabled,
+            cam_corner,
+            cam_size_pct,
             cam_mirror,
+            cam_layout_preset,
+            cam_reactive_zoom,
+            cam_shadow_level,
+            cam_mask_shape,
+            cam_roundness_pct,
+            cam_anchor,
+            cam_bg_mode,
+            cam_blur_intensity_pct,
+            cam_custom_bg,
+            cam_crop_size,
+            cam_crop_pan_x,
+            cam_crop_pan_y,
+            onnx_ready,
             output_gain_pct: 100.0,
             voice_enhance_enabled: true,
             tts_provider_idx: 0,
@@ -1136,6 +1695,10 @@ impl EditorPilotState {
             edit_clip_crop_w: 1.0,
             edit_clip_crop_h: 1.0,
             edit_clip_rotation_deg: 0,
+            edit_clip_playhead_sec: 0.0,
+            edit_clip_crop_ratio: None,
+            edit_clip_video_w: 1920,
+            edit_clip_video_h: 1080,
             llm_base_url: String::new(),
             settings_api_key_draft: String::new(),
             settings_api_key_status: "Not set".into(),
@@ -1212,6 +1775,22 @@ impl EditorPilotState {
             270 => 270,
             _ => 0,
         };
+        let (vw, vh) = self
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == clip.asset_id)
+            .and_then(|a| a.video.as_ref())
+            .filter(|v| v.width > 0 && v.height > 0)
+            .map(|v| (v.width, v.height))
+            .unwrap_or((1920, 1080));
+        self.edit_clip_video_w = vw;
+        self.edit_clip_video_h = vh;
+        self.edit_clip_playhead_sec = self
+            .edit_clip_source_start_sec
+            .max(0.0)
+            .min(self.edit_clip_source_end_sec);
+        self.edit_clip_crop_ratio = None;
         self.dialog = ActiveDialog::EditClip;
         self.app_menu_open = false;
         self.presets_menu_open = false;
@@ -1536,6 +2115,91 @@ impl EditorPilotState {
         Ok(reply)
     }
 
+    /// Persist all native camera layout, framing, anchor, shape, and ONNX background fields back to
+    /// `doc.legacy_editor` and flag `dirty` + `scene_dirty` for immediate GPU compositor sync.
+    pub fn sync_camera_to_doc(&mut self) {
+        let shadow_val = match self.cam_shadow_level {
+            ShadowLevelKind::None => 0.0,
+            ShadowLevelKind::Light => 0.25,
+            ShadowLevelKind::Medium => 0.5,
+            ShadowLevelKind::Strong => 0.85,
+        };
+        let shape_str = match self.cam_mask_shape {
+            CamMaskShape::Square => "square",
+            CamMaskShape::Rectangle => "rectangle",
+        };
+        let [cx, cy, cw, ch] = webcam_crop_region_from_framing(
+            self.cam_crop_size,
+            self.cam_crop_pan_x,
+            self.cam_crop_pan_y,
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamLayoutPreset",
+            serde_json::json!(self.cam_layout_preset.as_str()),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "showWebcam",
+            serde_json::json!(self.cam_layout_preset != CamLayoutPreset::NoWebcam),
+        );
+        set_legacy_editor_field(&mut self.doc, "webcamMirrored", serde_json::json!(self.cam_mirror));
+        set_legacy_editor_field(&mut self.doc, "webcamMirror", serde_json::json!(self.cam_mirror));
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamReactiveZoom",
+            serde_json::json!(self.cam_reactive_zoom),
+        );
+        set_legacy_editor_field(&mut self.doc, "webcamMaskShape", serde_json::json!(shape_str));
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamRoundness",
+            serde_json::json!((self.cam_roundness_pct / 100.0) as f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamSizePreset",
+            serde_json::json!(self.cam_size_pct as f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamAnchor",
+            serde_json::json!(self.cam_anchor.as_str()),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamShadowIntensity",
+            serde_json::json!(shadow_val),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamBackgroundMode",
+            serde_json::json!(self.cam_bg_mode.as_str()),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamBlurIntensity",
+            serde_json::json!((self.cam_blur_intensity_pct / 100.0) as f64),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamWallpaper",
+            serde_json::json!(self.cam_custom_bg),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamCropRegion",
+            serde_json::json!({ "x": cx, "y": cy, "width": cw, "height": ch }),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "webcamCropPan",
+            serde_json::json!({ "x": self.cam_crop_pan_x, "y": self.cam_crop_pan_y }),
+        );
+        self.dirty = true;
+        self.scene_dirty = true;
+    }
+
     /// Build the active FFmpeg export plan for the `ExportDialog` state.
     pub fn build_current_export_plan(&self, output_path: PathBuf) -> Result<ExportPlan> {
         let format = match self.export_format.to_ascii_lowercase().as_str() {
@@ -1832,42 +2496,87 @@ impl EditorPilotState {
             }
             InspectorControlAction::ToggleCamPip => {
                 self.cam_pip_enabled = !self.cam_pip_enabled;
-                let preset = if self.cam_pip_enabled {
-                    "picture-in-picture"
+                self.cam_layout_preset = if self.cam_pip_enabled {
+                    CamLayoutPreset::PictureInPicture
                 } else {
-                    "no-webcam"
+                    CamLayoutPreset::NoWebcam
                 };
-                set_legacy_editor_field(&mut self.doc, "webcamLayoutPreset", serde_json::json!(preset));
-                self.dirty = true;
-                self.scene_dirty = true;
+                self.sync_camera_to_doc();
             }
             InspectorControlAction::SetCamCorner(c) => {
                 self.cam_corner = c;
-                let anchor = match c {
-                    CamCornerKind::TopLeft => "top-left",
-                    CamCornerKind::TopRight => "top-right",
-                    CamCornerKind::BottomLeft => "bottom-left",
-                    CamCornerKind::BottomRight => "bottom-right",
+                self.cam_anchor = match c {
+                    CamCornerKind::TopLeft => CamAnchorKind::TopLeft,
+                    CamCornerKind::TopRight => CamAnchorKind::TopRight,
+                    CamCornerKind::BottomLeft => CamAnchorKind::BottomLeft,
+                    CamCornerKind::BottomRight => CamAnchorKind::BottomRight,
                 };
-                set_legacy_editor_field(&mut self.doc, "webcamAnchor", serde_json::json!(anchor));
-                self.dirty = true;
-                self.scene_dirty = true;
+                self.sync_camera_to_doc();
             }
             InspectorControlAction::SetCamSize(v) => {
-                self.cam_size_pct = v.clamp(12.0, 36.0);
-                set_legacy_editor_field(
-                    &mut self.doc,
-                    "webcamSizePreset",
-                    serde_json::json!(self.cam_size_pct as f64),
-                );
-                self.dirty = true;
-                self.scene_dirty = true;
+                self.cam_size_pct = v.clamp(12.0, 50.0);
+                self.sync_camera_to_doc();
             }
             InspectorControlAction::ToggleCamMirror => {
                 self.cam_mirror = !self.cam_mirror;
-                set_legacy_editor_field(&mut self.doc, "webcamMirror", serde_json::json!(self.cam_mirror));
-                self.dirty = true;
-                self.scene_dirty = true;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamPreset(preset) => {
+                self.cam_layout_preset = preset;
+                self.cam_pip_enabled = preset != CamLayoutPreset::NoWebcam;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::ToggleCamReactiveZoom => {
+                self.cam_reactive_zoom = !self.cam_reactive_zoom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamShadow(level) => {
+                self.cam_shadow_level = level;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamShape(shape) => {
+                if self.cam_mask_shape != shape {
+                    self.cam_mask_shape = shape;
+                    self.cam_roundness_pct = match shape {
+                        CamMaskShape::Square => 100.0,
+                        CamMaskShape::Rectangle => 15.0,
+                    };
+                    self.sync_camera_to_doc();
+                }
+            }
+            InspectorControlAction::SetCamRoundness(v) => {
+                self.cam_roundness_pct = v.clamp(0.0, 100.0);
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamAnchor(anchor) => {
+                self.cam_anchor = anchor;
+                self.cam_corner = match anchor {
+                    CamAnchorKind::TopLeft | CamAnchorKind::Top | CamAnchorKind::Left => CamCornerKind::TopLeft,
+                    CamAnchorKind::TopRight | CamAnchorKind::Right => CamCornerKind::TopRight,
+                    CamAnchorKind::BottomLeft | CamAnchorKind::Bottom => CamCornerKind::BottomLeft,
+                    CamAnchorKind::BottomRight => CamCornerKind::BottomRight,
+                };
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamBgMode(mode) => {
+                self.cam_bg_mode = mode;
+                self.onnx_ready = crate::settings_store::onnx_segmentation_ready();
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamBlurIntensity(v) => {
+                self.cam_blur_intensity_pct = v.clamp(0.0, 100.0);
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SetCamCustomBg(val) => {
+                self.cam_custom_bg = val;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::ResetCamFraming => {
+                self.cam_crop_size = 1.0;
+                self.cam_crop_pan_x = 0.5;
+                self.cam_crop_pan_y = 0.5;
+                self.sync_camera_to_doc();
             }
             InspectorControlAction::ToggleMuteRecording => {
                 self.mute_recording = !self.mute_recording;
@@ -2171,6 +2880,17 @@ impl EditorPilotState {
             InspectorControlAction::EditClipSetCropH(v) => {
                 self.edit_clip_crop_h = v.clamp(0.1, (1.0 - self.edit_clip_crop_y).max(0.1));
             }
+            InspectorControlAction::EditClipSetCropRatio(ratio) => {
+                self.edit_clip_crop_ratio = ratio;
+                if let Some(r) = ratio {
+                    let va = (self.edit_clip_video_w.max(1) as f32) / (self.edit_clip_video_h.max(1) as f32);
+                    let [x, y, w, h] = fit_crop_to_ratio(r, va);
+                    self.edit_clip_crop_x = x;
+                    self.edit_clip_crop_y = y;
+                    self.edit_clip_crop_w = w;
+                    self.edit_clip_crop_h = h;
+                }
+            }
             InspectorControlAction::EditClipSetRotation(deg) => {
                 self.edit_clip_rotation_deg = match deg % 360 {
                     90 => 90,
@@ -2179,13 +2899,18 @@ impl EditorPilotState {
                     _ => 0,
                 };
             }
+            InspectorControlAction::EditClipSetPlayhead(sec) => {
+                self.edit_clip_playhead_sec = sec.clamp(0.0, self.edit_clip_orig_dur_sec.max(0.5));
+            }
             InspectorControlAction::EditClipReset => {
                 self.edit_clip_source_start_sec = 0.0;
                 self.edit_clip_source_end_sec = self.edit_clip_orig_dur_sec.max(0.5);
+                self.edit_clip_playhead_sec = 0.0;
                 self.edit_clip_crop_x = 0.0;
                 self.edit_clip_crop_y = 0.0;
                 self.edit_clip_crop_w = 1.0;
                 self.edit_clip_crop_h = 1.0;
+                self.edit_clip_crop_ratio = None;
                 self.edit_clip_rotation_deg = 0;
             }
             InspectorControlAction::EditClipSplitAtPlayhead => {
@@ -3565,14 +4290,50 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         (None, Vec::new())
     };
 
-    // ── Export, Settings, Shortcuts & About Modals ──────────────────────────
-    let (dialog_panel, dialog_controls) = build_dialog_layout(state, w, h);
+    // ── Export, Settings, EditClip, Shortcuts & About Modals ─────────────────
+    let DialogLayoutResult {
+        panel: dialog_panel,
+        controls: dialog_controls,
+        preview_rect: edit_clip_preview_rect,
+        crop_rect: edit_clip_crop_rect,
+        trim_track_rect: edit_clip_trim_track_rect,
+    } = build_dialog_layout(state, w, h);
 
     // Combine Rec toggles into inspector_controls when in Rec mode so drawing/hit-testing stay unified
     let mut all_controls = inspector_controls;
     if state.mode == EditorWorkspaceMode::Rec {
         all_controls.extend(build_rec_controls(state, rec_settings_card));
     }
+
+    let (webcam_framing_box_rect, webcam_framing_crop_rect) = if state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+        && state.inspector_open
+        && state.facet == InspectorFacet::Layout
+        && state.selected_id.is_none()
+    {
+        if let Some(box_ctrl) = all_controls
+            .iter()
+            .find(|c| c.kind == PanelControlKind::WebcamFramingBox)
+        {
+            let r = box_ctrl.rect;
+            let [cx, cy, cw, ch] = webcam_crop_region_from_framing(
+                state.cam_crop_size,
+                state.cam_crop_pan_x,
+                state.cam_crop_pan_y,
+            );
+            let crop_r = RectF {
+                x: r.x + cx * r.width,
+                y: r.y + cy * r.height,
+                width: (cw * r.width).max(16.0),
+                height: (ch * r.height).max(10.0),
+            };
+            (Some(r), Some(crop_r))
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
 
     EditorLayout {
         width: w,
@@ -3641,6 +4402,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         presets_menu_items,
         dialog_panel,
         dialog_controls,
+        edit_clip_preview_rect,
+        edit_clip_crop_rect,
+        edit_clip_trim_track_rect,
+        webcam_framing_box_rect,
+        webcam_framing_crop_rect,
     }
 }
 
@@ -4305,90 +5071,371 @@ fn build_inspector_controls(
             y += 44.0;
         }
         InspectorFacet::Layout => {
+            // 1. Layout Preset (5 visual tiles: PiP | Dual | Stack | Cam | Off)
             controls.push(PanelControl {
-                id: "lay.pip".into(),
-                rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                kind: PanelControlKind::ToggleRow,
-                label: state.tr("settings.layout.pictureInPicture", "Picture-in-Picture").to_string(),
-                value_label: if state.cam_pip_enabled { "On" } else { "Off" }.into(),
-                active: state.cam_pip_enabled,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::ToggleCamPip,
-            });
-            y += 42.0;
-
-            controls.push(PanelControl {
-                id: "lay.corner.hdr".into(),
-                rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                id: "lay.preset.hdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
                 kind: PanelControlKind::SectionHeader,
-                label: state.tr("settings.layout.webcamPosition", "Position").to_string(),
-                value_label: String::new(),
+                label: state.tr_bi("settings.layout.title", "Layout", "Disposition").to_string(),
+                value_label: state.cam_layout_preset.as_str().into(),
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::None,
             });
-            y += 24.0;
-            let cw = (iw - 6.0) / 2.0;
-            for (idx, (corner, key, fb)) in [
-                (CamCornerKind::TopLeft, "settings.layout.anchors.topLeft", "Top Left"),
-                (CamCornerKind::TopRight, "settings.layout.anchors.topRight", "Top Right"),
-                (CamCornerKind::BottomLeft, "settings.layout.anchors.bottomLeft", "Bottom Left"),
-                (CamCornerKind::BottomRight, "settings.layout.anchors.bottomRight", "Bottom Right"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let col = idx % 2;
-                let row = idx / 2;
+            y += 22.0;
+            let presets = [
+                (CamLayoutPreset::PictureInPicture, "PiP"),
+                (CamLayoutPreset::DualFrame, "Dual"),
+                (CamLayoutPreset::VerticalStack, "Stack"),
+                (CamLayoutPreset::CameraOnly, "Cam"),
+                (CamLayoutPreset::NoWebcam, "Off"),
+            ];
+            let pw = (iw - 16.0) / 5.0;
+            for (idx, (preset, short_lbl)) in presets.iter().enumerate() {
                 controls.push(PanelControl {
-                    id: format!("lay.corner.{idx}"),
+                    id: format!("lay.preset.{idx}"),
                     rect: RectF {
-                        x: ix + (col as f32) * (cw + 6.0),
-                        y: y + (row as f32) * 32.0,
-                        width: cw,
-                        height: 28.0,
+                        x: ix + (idx as f32) * (pw + 4.0),
+                        y,
+                        width: pw,
+                        height: 44.0,
                     },
-                    kind: PanelControlKind::PillButton,
-                    label: state.tr(key, fb).to_string(),
+                    kind: PanelControlKind::LayoutPresetTile,
+                    label: (*short_lbl).to_string(),
                     value_label: String::new(),
-                    active: state.cam_corner == *corner,
+                    active: state.cam_layout_preset == *preset,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::CamPreset(*preset),
+                    action: InspectorControlAction::SetCamPreset(*preset),
+                });
+            }
+            y += 52.0;
+
+            if state.cam_layout_preset != CamLayoutPreset::NoWebcam {
+                let is_pip = state.cam_layout_preset == CamLayoutPreset::PictureInPicture;
+                // 2. Mirror webcam & Shrink on zoom
+                controls.push(PanelControl {
+                    id: "lay.mirror".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state.tr("settings.layout.mirrorWebcam", "Mirror webcam").to_string(),
+                    value_label: if state.cam_mirror { "On" } else { "Off" }.into(),
+                    active: state.cam_mirror,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::SetCamCorner(*corner),
+                    action: InspectorControlAction::ToggleCamMirror,
                 });
+                y += 36.0;
+
+                if is_pip {
+                    controls.push(PanelControl {
+                        id: "lay.reactive".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                        kind: PanelControlKind::ToggleRow,
+                        label: state.tr_bi("settings.layout.reactiveZoom", "Shrink on zoom", "Réduire au zoom").to_string(),
+                        value_label: if state.cam_reactive_zoom { "On" } else { "Off" }.into(),
+                        active: state.cam_reactive_zoom,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ToggleCamReactiveZoom,
+                    });
+                    y += 38.0;
+                }
+
+                // 3. Interactive WebcamFraming widget (`RightPanes.tsx`)
+                let zoom_pct = (100.0 / state.cam_crop_size.clamp(WEBCAM_MIN_CROP_SIZE, 1.0)).round() as i32;
+                let is_cropped = state.cam_crop_size < 0.995;
+                let hdr_w = if is_cropped { iw - 58.0 } else { iw };
+                controls.push(PanelControl {
+                    id: "lay.framing.hdr".into(),
+                    rect: RectF { x: ix, y, width: hdr_w, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state.tr_bi("settings.layout.framing", "Framing", "Cadrage").to_string(),
+                    value_label: format!("{zoom_pct}%"),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                if is_cropped {
+                    controls.push(PanelControl {
+                        id: "lay.framing.reset".into(),
+                        rect: RectF { x: ix + iw - 52.0, y: y - 2.0, width: 52.0, height: 22.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: state.tr("common.actions.reset", "Reset").to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ResetCamFraming,
+                    });
+                }
+                y += 22.0;
+                let box_h = (iw * 9.0 / 16.0).clamp(108.0, 140.0);
+                controls.push(PanelControl {
+                    id: "lay.framing.box".into(),
+                    rect: RectF { x: ix, y, width: iw, height: box_h },
+                    kind: PanelControlKind::WebcamFramingBox,
+                    label: state.tr_bi(
+                        "settings.layout.framingHint",
+                        "Drag to frame, pull a corner to zoom",
+                        "Glisser pour cadrer, tirer un coin pour zoomer",
+                    ).to_string(),
+                    value_label: format!("{zoom_pct}%"),
+                    active: is_cropped,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += box_h + 10.0;
+
+                // 4. Camera Background (AI ONNX Segmentation: None | Remove | Blur | Custom)
+                controls.push(PanelControl {
+                    id: "lay.bg.hdr".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state.tr_bi("settings.layout.cameraBackground", "Background", "Arrière-plan caméra").to_string(),
+                    value_label: if state.onnx_ready { "ONNX OK".into() } else { "ONNX off".into() },
+                    active: state.onnx_ready,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 22.0;
+                let bw = (iw - 15.0) / 4.0;
+                for (bi, (mode, label)) in [
+                    (CamBackgroundMode::None, state.tr_bi("settings.layout.bgOff", "Off", "Aucun")),
+                    (CamBackgroundMode::Transparent, state.tr_bi("settings.layout.bgRemove", "Remove", "Détourer")),
+                    (CamBackgroundMode::Blur, state.tr_bi("settings.layout.bgBlur", "Blur", "Flouter")),
+                    (CamBackgroundMode::Custom, state.tr_bi("settings.layout.bgCustom", "Custom", "Perso")),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    controls.push(PanelControl {
+                        id: format!("lay.bg.{bi}"),
+                        rect: RectF {
+                            x: ix + (bi as f32) * (bw + 5.0),
+                            y,
+                            width: bw,
+                            height: 46.0,
+                        },
+                        kind: PanelControlKind::CamBgModeTile,
+                        label: (*label).to_string(),
+                        value_label: String::new(),
+                        active: state.cam_bg_mode == *mode,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::CamBgMode(*mode),
+                        action: InspectorControlAction::SetCamBgMode(*mode),
+                    });
+                }
+                y += 54.0;
+
+                if state.cam_bg_mode == CamBackgroundMode::Blur {
+                    controls.push(PanelControl {
+                        id: "lay.bg.blur".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::Slider,
+                        label: state.tr_bi("settings.layout.blurIntensity", "Blur intensity", "Intensité du flou").to_string(),
+                        value_label: format!("{}%", state.cam_blur_intensity_pct.round() as i32),
+                        active: false,
+                        slider_frac: (state.cam_blur_intensity_pct / 100.0).clamp(0.0, 1.0),
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetCamBlurIntensity(state.cam_blur_intensity_pct),
+                    });
+                    y += 40.0;
+                } else if state.cam_bg_mode == CamBackgroundMode::Custom {
+                    let sw = (iw - 35.0) / 8.0;
+                    for (si, &(_, hex_u32)) in COLOR_PALETTE.iter().take(8).enumerate() {
+                        let hex_str = COLOR_PALETTE[si].0;
+                        controls.push(PanelControl {
+                            id: format!("lay.bg.swatch.{si}"),
+                            rect: RectF {
+                                x: ix + (si as f32) * (sw + 5.0),
+                                y,
+                                width: sw,
+                                height: 22.0,
+                            },
+                            kind: PanelControlKind::Swatch,
+                            label: hex_str.to_string(),
+                            value_label: String::new(),
+                            active: state.cam_custom_bg.eq_ignore_ascii_case(hex_str),
+                            slider_frac: 0.0,
+                            swatch_colors: Some([hex_u32, hex_u32]),
+                            visual: ControlVisual::SolidSwatch(hex_u32),
+                            action: InspectorControlAction::SetCamCustomBg(hex_str.to_string()),
+                        });
+                    }
+                    y += 30.0;
+                }
+
+                // 5. PiP-specific properties: Shadow (hidden on Transparent cutout), Shape, Roundness, Size, 3x3 Anchor Grid
+                if is_pip {
+                    if state.cam_bg_mode != CamBackgroundMode::Transparent {
+                        controls.push(PanelControl {
+                            id: "lay.shadow.hdr".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: state.tr("settings.effects.shadow", "Shadow").to_string(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 20.0;
+                        let sw = (iw - 12.0) / 4.0;
+                        for (si, (lvl, lbl)) in [
+                            (ShadowLevelKind::None, "None"),
+                            (ShadowLevelKind::Light, "Light"),
+                            (ShadowLevelKind::Medium, "Med"),
+                            (ShadowLevelKind::Strong, "Strong"),
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            controls.push(PanelControl {
+                                id: format!("lay.shadow.{si}"),
+                                rect: RectF { x: ix + (si as f32) * (sw + 4.0), y, width: sw, height: 26.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: (*lbl).to_string(),
+                                value_label: String::new(),
+                                active: state.cam_shadow_level == *lvl,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::SetCamShadow(*lvl),
+                            });
+                        }
+                        y += 34.0;
+                    }
+
+                    controls.push(PanelControl {
+                        id: "lay.shape.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr_bi("settings.layout.shape", "Shape", "Forme").to_string(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 20.0;
+                    let shw = (iw - 8.0) * 0.5;
+                    for (si, (shape, lbl)) in [
+                        (CamMaskShape::Square, state.tr_bi("settings.layout.shapeSquare", "Square", "Carré")),
+                        (CamMaskShape::Rectangle, state.tr_bi("settings.layout.shapeOriginal", "Original", "Original")),
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        controls.push(PanelControl {
+                            id: format!("lay.shape.{si}"),
+                            rect: RectF { x: ix + (si as f32) * (shw + 8.0), y, width: shw, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: (*lbl).to_string(),
+                            value_label: String::new(),
+                            active: state.cam_mask_shape == *shape,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::CamShape(*shape),
+                            action: InspectorControlAction::SetCamShape(*shape),
+                        });
+                    }
+                    y += 38.0;
+
+                    controls.push(PanelControl {
+                        id: "lay.roundness".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::Slider,
+                        label: state.tr("settings.effects.roundness", "Roundness").to_string(),
+                        value_label: format!("{}%", state.cam_roundness_pct.round() as i32),
+                        active: false,
+                        slider_frac: (state.cam_roundness_pct / 100.0).clamp(0.0, 1.0),
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetCamRoundness(state.cam_roundness_pct),
+                    });
+                    y += 40.0;
+
+                    controls.push(PanelControl {
+                        id: "lay.size".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::Slider,
+                        label: state.tr("settings.layout.webcamSize", "Size").to_string(),
+                        value_label: format!("{}%", state.cam_size_pct.round() as i32),
+                        active: false,
+                        slider_frac: ((state.cam_size_pct - 12.0) / 38.0).clamp(0.0, 1.0),
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetCamSize(state.cam_size_pct),
+                    });
+                    y += 42.0;
+
+                    controls.push(PanelControl {
+                        id: "lay.anchor.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("settings.layout.webcamPosition", "Position").to_string(),
+                        value_label: state.cam_anchor.as_str().into(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    // 3x3 anchor grid centered (cell size 38x26)
+                    let cell_w = ((iw - 12.0) / 3.0).min(56.0);
+                    let cell_h = 26.0_f32;
+                    let grid_w = cell_w * 3.0 + 12.0;
+                    let gx0 = ix + (iw - grid_w) * 0.5;
+                    let anchor_slots: [(usize, usize, Option<CamAnchorKind>); 9] = [
+                        (0, 0, Some(CamAnchorKind::TopLeft)),
+                        (1, 0, Some(CamAnchorKind::Top)),
+                        (2, 0, Some(CamAnchorKind::TopRight)),
+                        (0, 1, Some(CamAnchorKind::Left)),
+                        (1, 1, None),
+                        (2, 1, Some(CamAnchorKind::Right)),
+                        (0, 2, Some(CamAnchorKind::BottomLeft)),
+                        (1, 2, Some(CamAnchorKind::Bottom)),
+                        (2, 2, Some(CamAnchorKind::BottomRight)),
+                    ];
+                    for (col, row, maybe_anchor) in anchor_slots {
+                        let cx = gx0 + (col as f32) * (cell_w + 6.0);
+                        let cy = y + (row as f32) * (cell_h + 5.0);
+                        if let Some(anc) = maybe_anchor {
+                            controls.push(PanelControl {
+                                id: format!("lay.anchor.{}", anc.as_str()),
+                                rect: RectF { x: cx, y: cy, width: cell_w, height: cell_h },
+                                kind: PanelControlKind::AnchorCell,
+                                label: anc.as_str().into(),
+                                value_label: String::new(),
+                                active: state.cam_anchor == anc,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::CamAnchor(anc),
+                                action: InspectorControlAction::SetCamAnchor(anc),
+                            });
+                        }
+                    }
+                    y += cell_h * 3.0 + 18.0;
+                }
             }
-            y += 72.0;
-            controls.push(PanelControl {
-                id: "lay.size".into(),
-                rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                kind: PanelControlKind::Slider,
-                label: state.tr("settings.layout.webcamSize", "Camera size").to_string(),
-                value_label: format!("{}%", state.cam_size_pct.round() as i32),
-                active: false,
-                slider_frac: ((state.cam_size_pct - 12.0) / 24.0).clamp(0.0, 1.0),
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::SetCamSize(state.cam_size_pct),
-            });
-            y += 42.0;
-            controls.push(PanelControl {
-                id: "lay.mirror".into(),
-                rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                kind: PanelControlKind::ToggleRow,
-                label: state.tr("settings.layout.mirrorWebcam", "Mirror webcam").to_string(),
-                value_label: if state.cam_mirror { "On" } else { "Off" }.into(),
-                active: state.cam_mirror,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::ToggleCamMirror,
-            });
-            y += 42.0;
         }
         InspectorFacet::Audio => {
             controls.push(PanelControl {
@@ -4695,10 +5742,30 @@ fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<PanelControl
     out
 }
 
-fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<RectF>, Vec<PanelControl>) {
+struct DialogLayoutResult {
+    panel: Option<RectF>,
+    controls: Vec<PanelControl>,
+    preview_rect: Option<RectF>,
+    crop_rect: Option<RectF>,
+    trim_track_rect: Option<RectF>,
+}
+
+impl DialogLayoutResult {
+    fn simple(panel: Option<RectF>, controls: Vec<PanelControl>) -> Self {
+        Self {
+            panel,
+            controls,
+            preview_rect: None,
+            crop_rect: None,
+            trim_track_rect: None,
+        }
+    }
+}
+
+fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayoutResult {
     let mut ctrls = Vec::new();
     match state.dialog {
-        ActiveDialog::None => (None, ctrls),
+        ActiveDialog::None => DialogLayoutResult::simple(None, ctrls),
         ActiveDialog::Export => {
             let panel = RectF {
                 x: (w - 460.0) * 0.5,
@@ -4807,7 +5874,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<Rect
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::DialogConfirmExport,
             });
-            (Some(panel), ctrls)
+            DialogLayoutResult::simple(Some(panel), ctrls)
         }
         ActiveDialog::Settings => {
             let panel = RectF {
@@ -5323,18 +6390,20 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<Rect
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::DialogCancel,
             });
-            (Some(panel), ctrls)
+            DialogLayoutResult::simple(Some(panel), ctrls)
         }
         ActiveDialog::EditClip => {
+            let panel_w = (w - 40.0).clamp(480.0, 680.0);
+            let panel_h = (h - 40.0).clamp(480.0, 590.0);
             let panel = RectF {
-                x: (w - 540.0) * 0.5,
-                y: (h - 470.0) * 0.5,
-                width: 540.0,
-                height: 470.0,
+                x: (w - panel_w) * 0.5,
+                y: (h - panel_h) * 0.5,
+                width: panel_w,
+                height: panel_h,
             };
             let ix = panel.x + 22.0;
             let iw = panel.width - 44.0;
-            let mut y = panel.y + 52.0;
+            let mut y = panel.y + 48.0;
 
             if state.doc.timeline.clips.len() > 1 {
                 let n = state.doc.timeline.clips.len().min(5);
@@ -5359,8 +6428,36 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<Rect
                         action: InspectorControlAction::EditClipSelectClip(clip.id.clone()),
                     });
                 }
-                y += 34.0;
+                y += 32.0;
             }
+
+            // Visual Clip Preview Frame (`previewBoxStyle` in Modals.tsx)
+            let avail_preview_h = (panel.y + panel.height - 236.0 - y).clamp(130.0, 238.0);
+            let raw_vw = state.edit_clip_video_w.max(1) as f32;
+            let raw_vh = state.edit_clip_video_h.max(1) as f32;
+            let eff_aspect = if state.edit_clip_rotation_deg == 90 || state.edit_clip_rotation_deg == 270 {
+                (raw_vh / raw_vw).max(0.2)
+            } else {
+                (raw_vw / raw_vh).max(0.2)
+            };
+            let (pv_w, pv_h) = if iw / avail_preview_h > eff_aspect {
+                (avail_preview_h * eff_aspect, avail_preview_h)
+            } else {
+                (iw, (iw / eff_aspect).min(avail_preview_h))
+            };
+            let preview_rect = RectF {
+                x: ix + (iw - pv_w) * 0.5,
+                y: y + (avail_preview_h - pv_h) * 0.5,
+                width: pv_w,
+                height: pv_h,
+            };
+            let crop_rect = RectF {
+                x: preview_rect.x + state.edit_clip_crop_x * preview_rect.width,
+                y: preview_rect.y + state.edit_clip_crop_y * preview_rect.height,
+                width: (state.edit_clip_crop_w * preview_rect.width).max(16.0),
+                height: (state.edit_clip_crop_h * preview_rect.height).max(16.0),
+            };
+            y += avail_preview_h + 10.0;
 
             let orig = state.edit_clip_orig_dur_sec.max(0.5);
             let start = state.edit_clip_source_start_sec;
@@ -5368,7 +6465,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<Rect
             let final_dur = (end - start).max(0.0);
             ctrls.push(PanelControl {
                 id: "dlg.clip.summary".into(),
-                rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                rect: RectF { x: ix, y, width: iw, height: 20.0 },
                 kind: PanelControlKind::SectionHeader,
                 label: format!(
                     "{} {} · {} {}–{}",
@@ -5389,105 +6486,60 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<Rect
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::None,
             });
-            y += 28.0;
-
-            let half_w = (iw - 14.0) * 0.5;
-            ctrls.push(PanelControl {
-                id: "dlg.clip.start".into(),
-                rect: RectF { x: ix, y, width: half_w, height: 36.0 },
-                kind: PanelControlKind::Slider,
-                label: state.tr_bi("editor.editClipDialog.start", "Trim In", "Début").into(),
-                value_label: format_timecode(start),
-                active: false,
-                slider_frac: (start / orig) as f32,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::EditClipSetStart(start),
-            });
-            ctrls.push(PanelControl {
-                id: "dlg.clip.end".into(),
-                rect: RectF { x: ix + half_w + 14.0, y, width: half_w, height: 36.0 },
-                kind: PanelControlKind::Slider,
-                label: state.tr_bi("editor.editClipDialog.end", "Trim Out", "Fin").into(),
-                value_label: format_timecode(end),
-                active: false,
-                slider_frac: (end / orig) as f32,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::EditClipSetEnd(end),
-            });
-            y += 46.0;
-
-            ctrls.push(PanelControl {
-                id: "dlg.clip.cropx".into(),
-                rect: RectF { x: ix, y, width: half_w, height: 36.0 },
-                kind: PanelControlKind::Slider,
-                label: state.tr_bi("editor.editClipDialog.cropLeft", "Crop Left", "Rogner Gauche").into(),
-                value_label: format!("{:.0}%", state.edit_clip_crop_x * 100.0),
-                active: false,
-                slider_frac: (state.edit_clip_crop_x / 0.9).clamp(0.0, 1.0),
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::EditClipSetCropX(state.edit_clip_crop_x),
-            });
-            ctrls.push(PanelControl {
-                id: "dlg.clip.cropy".into(),
-                rect: RectF { x: ix + half_w + 14.0, y, width: half_w, height: 36.0 },
-                kind: PanelControlKind::Slider,
-                label: state.tr_bi("editor.editClipDialog.cropTop", "Crop Top", "Rogner Haut").into(),
-                value_label: format!("{:.0}%", state.edit_clip_crop_y * 100.0),
-                active: false,
-                slider_frac: (state.edit_clip_crop_y / 0.9).clamp(0.0, 1.0),
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::EditClipSetCropY(state.edit_clip_crop_y),
-            });
-            y += 46.0;
-
-            ctrls.push(PanelControl {
-                id: "dlg.clip.cropw".into(),
-                rect: RectF { x: ix, y, width: half_w, height: 36.0 },
-                kind: PanelControlKind::Slider,
-                label: state.tr_bi("editor.editClipDialog.cropWidth", "Crop Width", "Largeur").into(),
-                value_label: format!("{:.0}%", state.edit_clip_crop_w * 100.0),
-                active: false,
-                slider_frac: ((state.edit_clip_crop_w - 0.1) / 0.9).clamp(0.0, 1.0),
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::EditClipSetCropW(state.edit_clip_crop_w),
-            });
-            ctrls.push(PanelControl {
-                id: "dlg.clip.croph".into(),
-                rect: RectF { x: ix + half_w + 14.0, y, width: half_w, height: 36.0 },
-                kind: PanelControlKind::Slider,
-                label: state.tr_bi("editor.editClipDialog.cropHeight", "Crop Height", "Hauteur").into(),
-                value_label: format!("{:.0}%", state.edit_clip_crop_h * 100.0),
-                active: false,
-                slider_frac: ((state.edit_clip_crop_h - 0.1) / 0.9).clamp(0.0, 1.0),
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::EditClipSetCropH(state.edit_clip_crop_h),
-            });
-            y += 48.0;
-
-            ctrls.push(PanelControl {
-                id: "dlg.clip.rot.hdr".into(),
-                rect: RectF { x: ix, y, width: iw, height: 20.0 },
-                kind: PanelControlKind::SectionHeader,
-                label: state.tr_bi("editor.editClipDialog.rotation", "Rotation", "Rotation").into(),
-                value_label: format!("{}°", state.edit_clip_rotation_deg),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::None,
-            });
             y += 24.0;
-            let rw = (iw - 18.0) / 4.0;
+
+            // Interactive Visual Trim Track (`styles.editClipTrack` in Modals.tsx)
+            let trim_track_rect = RectF { x: ix, y, width: iw, height: 38.0 };
+            y += 46.0;
+
+            // Crop Ratio + Rotation pills row
+            let left_w = iw * 0.62;
+            let right_w = iw - left_w - 12.0;
+            let ratios: &[(&str, Option<f32>)] = &[
+                ("Free", None),
+                ("16:9", Some(16.0 / 9.0)),
+                ("9:16", Some(9.0 / 16.0)),
+                ("1:1", Some(1.0)),
+                ("4:3", Some(4.0 / 3.0)),
+                ("4:5", Some(4.0 / 5.0)),
+            ];
+            let r_btn_w = (left_w - ((ratios.len() as f32 - 1.0) * 4.0)) / (ratios.len() as f32);
+            for (ri, &(lbl, ratio_opt)) in ratios.iter().enumerate() {
+                let is_active = match (state.edit_clip_crop_ratio, ratio_opt) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => (a - b).abs() < 0.02,
+                    _ => false,
+                };
+                ctrls.push(PanelControl {
+                    id: format!("dlg.clip.ratio.{ri}"),
+                    rect: RectF {
+                        x: ix + (ri as f32) * (r_btn_w + 4.0),
+                        y,
+                        width: r_btn_w,
+                        height: 28.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: lbl.into(),
+                    value_label: String::new(),
+                    active: is_active,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::EditClipSetCropRatio(ratio_opt),
+                });
+            }
+
+            let rot_x = ix + left_w + 12.0;
+            let rot_btn_w = (right_w - 12.0) / 4.0;
             for (ri, &deg) in [0_u16, 90, 180, 270].iter().enumerate() {
                 ctrls.push(PanelControl {
                     id: format!("dlg.clip.rot.{deg}"),
-                    rect: RectF { x: ix + (ri as f32) * (rw + 6.0), y, width: rw, height: 30.0 },
+                    rect: RectF {
+                        x: rot_x + (ri as f32) * (rot_btn_w + 4.0),
+                        y,
+                        width: rot_btn_w,
+                        height: 28.0,
+                    },
                     kind: PanelControlKind::PillButton,
                     label: format!("{deg}°"),
                     value_label: String::new(),
@@ -5498,8 +6550,27 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<Rect
                     action: InspectorControlAction::EditClipSetRotation(deg),
                 });
             }
+            y += 34.0;
 
-            let fy = panel.y + panel.height - 50.0;
+            // Live pixel readout row (`X`, `Y`, `W`, `H` in px)
+            let px_x = (state.edit_clip_crop_x * raw_vw).round() as i32;
+            let px_y = (state.edit_clip_crop_y * raw_vh).round() as i32;
+            let px_w = (state.edit_clip_crop_w * raw_vw).round().max(1.0) as i32;
+            let px_h = (state.edit_clip_crop_h * raw_vh).round().max(1.0) as i32;
+            ctrls.push(PanelControl {
+                id: "dlg.clip.crop.px".into(),
+                rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr_bi("editor.editClipDialog.cropLabel", "Crop region", "Zone recadrée").into(),
+                value_label: format!("X {px_x} · Y {px_y} · W {px_w} × H {px_h} px"),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+
+            let fy = panel.y + panel.height - 48.0;
             let fw = (iw - 24.0) / 4.0;
             ctrls.push(PanelControl {
                 id: "dlg.clip.split".into(),
@@ -5549,7 +6620,13 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<Rect
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::EditClipApply,
             });
-            (Some(panel), ctrls)
+            DialogLayoutResult {
+                panel: Some(panel),
+                controls: ctrls,
+                preview_rect: Some(preview_rect),
+                crop_rect: Some(crop_rect),
+                trim_track_rect: Some(trim_track_rect),
+            }
         }
         ActiveDialog::Shortcuts => {
             let panel = RectF {
@@ -5598,7 +6675,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<Rect
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::DialogCancel,
             });
-            (Some(panel), ctrls)
+            DialogLayoutResult::simple(Some(panel), ctrls)
         }
         ActiveDialog::About => {
             let panel = RectF {
@@ -5645,7 +6722,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> (Option<Rect
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::DialogCancel,
             });
-            (Some(panel), ctrls)
+            DialogLayoutResult::simple(Some(panel), ctrls)
         }
     }
 }
@@ -5657,7 +6734,11 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
         InspectorControlAction::SetPadding(_) => Some(InspectorControlAction::SetPadding(frac * 100.0)),
         InspectorControlAction::SetRoundness(_) => Some(InspectorControlAction::SetRoundness(frac * 48.0)),
         InspectorControlAction::SetMotionBlur(_) => Some(InspectorControlAction::SetMotionBlur(frac * 100.0)),
-        InspectorControlAction::SetCamSize(_) => Some(InspectorControlAction::SetCamSize(12.0 + frac * 24.0)),
+        InspectorControlAction::SetCamSize(_) => Some(InspectorControlAction::SetCamSize(12.0 + frac * 38.0)),
+        InspectorControlAction::SetCamRoundness(_) => Some(InspectorControlAction::SetCamRoundness(frac * 100.0)),
+        InspectorControlAction::SetCamBlurIntensity(_) => {
+            Some(InspectorControlAction::SetCamBlurIntensity(frac * 100.0))
+        }
         InspectorControlAction::SetOutputGain(_) => Some(InspectorControlAction::SetOutputGain(frac * 200.0)),
         InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(60.0 + frac * 120.0)),
         InspectorControlAction::EditClipSetCropX(_) => Some(InspectorControlAction::EditClipSetCropX(frac * 0.9)),
@@ -5884,8 +6965,18 @@ pub fn hit_test_editor_ui(
     None
 }
 
-/// Resolve the OS native cursor shape (`Arrow`, `Hand`, `ResizeEw`, `GrabMove`, `TextIbeam`)
-/// matching hover/drag semantics across TopBar, Inspector, Modals, Inputs, and Timeline pills.
+fn cursor_for_crop_handle(handle: CropHandleKind) -> NativeCursorKind {
+    match handle {
+        CropHandleKind::Nw | CropHandleKind::Se => NativeCursorKind::ResizeNwse,
+        CropHandleKind::Ne | CropHandleKind::Sw => NativeCursorKind::ResizeNesw,
+        CropHandleKind::N | CropHandleKind::S => NativeCursorKind::ResizeNs,
+        CropHandleKind::W | CropHandleKind::E => NativeCursorKind::ResizeEw,
+        CropHandleKind::Move => NativeCursorKind::GrabMove,
+    }
+}
+
+/// Resolve the OS native cursor shape (`Arrow`, `Hand`, `ResizeEw`, `ResizeNs`, `ResizeNwse`,
+/// `ResizeNesw`, `GrabMove`, `TextIbeam`) across TopBar, Inspector, Modals, Inputs, and Timeline.
 pub fn resolve_editor_cursor(
     state: &EditorPilotState,
     layout: &EditorLayout,
@@ -5900,10 +6991,39 @@ pub fn resolve_editor_cursor(
             | ActiveDrag::Slider { .. }
             | ActiveDrag::DialogSlider { .. } => NativeCursorKind::ResizeEw,
             ActiveDrag::TimelinePillMove { .. } => NativeCursorKind::GrabMove,
+            ActiveDrag::EditClipCrop { handle, .. }
+            | ActiveDrag::WebcamFraming { handle, .. } => cursor_for_crop_handle(*handle),
+            ActiveDrag::EditClipTrim { handle, .. } => match handle {
+                EditClipTrimHandle::Start | EditClipTrimHandle::End => NativeCursorKind::ResizeEw,
+                EditClipTrimHandle::Playhead => NativeCursorKind::Hand,
+            },
         };
     }
 
     if let Some(dialog_rect) = layout.dialog_panel {
+        if state.dialog == ActiveDialog::EditClip {
+            if let Some(crop_r) = layout.edit_clip_crop_rect {
+                if let Some(handle) = hit_test_crop_handles(crop_r, px, py, false) {
+                    return cursor_for_crop_handle(handle);
+                }
+            }
+            if let Some(track_r) = layout.edit_clip_trim_track_rect {
+                let dur = state.edit_clip_orig_dur_sec.max(0.5);
+                if let Some(th) = hit_test_edit_clip_trim(
+                    track_r,
+                    state.edit_clip_source_start_sec,
+                    state.edit_clip_source_end_sec,
+                    dur,
+                    px,
+                    py,
+                ) {
+                    return match th {
+                        EditClipTrimHandle::Start | EditClipTrimHandle::End => NativeCursorKind::ResizeEw,
+                        EditClipTrimHandle::Playhead => NativeCursorKind::Hand,
+                    };
+                }
+            }
+        }
         for ctrl in &layout.dialog_controls {
             if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
                 return match ctrl.kind {
@@ -5949,6 +7069,11 @@ pub fn resolve_editor_cursor(
     if state.mode == EditorWorkspaceMode::Edit && layout.inspector.width > 0.0 {
         let in_scroll = layout.inspector_body_rect.contains(px, py);
         if in_scroll {
+            if let Some(cam_crop_r) = layout.webcam_framing_crop_rect {
+                if let Some(handle) = hit_test_crop_handles(cam_crop_r, px, py, true) {
+                    return cursor_for_crop_handle(handle);
+                }
+            }
             for ctrl in &layout.inspector_controls {
                 if ctrl.kind == PanelControlKind::Slider && ctrl.rect.contains(px, py) {
                     return NativeCursorKind::ResizeEw;

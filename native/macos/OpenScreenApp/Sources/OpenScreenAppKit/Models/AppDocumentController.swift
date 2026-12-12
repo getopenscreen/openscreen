@@ -7,6 +7,7 @@ public final class AppDocumentController: ObservableObject {
     public let engine: OpenScreenEngine
     public let store: OpenScreenProjectStore?
     private var coreDocument: OpenScreenDocument?
+    private var commandHistory = OpenScreenCommandHistory()
 
     @Published public var document: AxcutDocumentModel
     @Published public var projects: [ProjectSummaryDTO] = []
@@ -24,14 +25,20 @@ public final class AppDocumentController: ObservableObject {
     @Published public var loopEnabled: Bool = false
     @Published public var dirty: Bool = false
     @Published public var latestAudioPlan: AudioMixerPlanDTO?
+    @Published public var lastCommandLabel: String?
     @Published public var lastError: String?
     @Published public var cursorSamples: [RecordedCursorSample] = []
 
-    private var undoStack: [AxcutDocumentModel] = []
-    private var redoStack: [AxcutDocumentModel] = []
+    private enum HistorySource {
+        case coreCommand
+        case localSnapshot(AxcutDocumentModel)
+    }
 
-    public var canUndo: Bool { !undoStack.isEmpty }
-    public var canRedo: Bool { !redoStack.isEmpty }
+    private var undoSources: [HistorySource] = []
+    private var redoSources: [HistorySource] = []
+
+    public var canUndo: Bool { !undoSources.isEmpty }
+    public var canRedo: Bool { !redoSources.isEmpty }
 
     public var totalDurationSec: Double {
         let clipEnd = document.timeline.clips.map(\.timelineEndSec).max() ?? 0
@@ -59,6 +66,7 @@ public final class AppDocumentController: ObservableObject {
             self.projects = (try? store.listProjects()) ?? []
         } else {
             self.document = Self.makeEmptyFallbackDocument(title: "Untitled Recording")
+            syncCoreDocumentFromModel()
         }
         refreshAudioMix()
     }
@@ -218,8 +226,23 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
+    private func syncModelFromCoreDocument() {
+        guard let coreDocument else { return }
+        do {
+            let json = try coreDocument.toJSON()
+            guard let data = json.data(using: .utf8) else { return }
+            document = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
+            refreshAudioMix()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     public func createProject(title: String) {
         do {
+            commandHistory = OpenScreenCommandHistory()
+            undoSources.removeAll()
+            redoSources.removeAll()
             if let store {
                 let doc = try store.createProject(title: title)
                 let json = try doc.toJSON()
@@ -227,8 +250,6 @@ public final class AppDocumentController: ObservableObject {
                     let decoded = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
                     coreDocument = doc
                     document = decoded
-                    undoStack.removeAll()
-                    redoStack.removeAll()
                     dirty = false
                     projects = try store.listProjects()
                 }
@@ -250,8 +271,9 @@ public final class AppDocumentController: ObservableObject {
             if let data = json.data(using: .utf8) {
                 document = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
                 coreDocument = doc
-                undoStack.removeAll()
-                redoStack.removeAll()
+                commandHistory = OpenScreenCommandHistory()
+                undoSources.removeAll()
+                redoSources.removeAll()
                 dirty = false
                 seek(to: 0)
             }
@@ -286,15 +308,87 @@ public final class AppDocumentController: ObservableObject {
         return try? coreDocument?.buildSceneJSON(width: width, height: height, fps: fps)
     }
 
+    public func buildExportPlan(
+        format: ExportFormatDTO,
+        quality: ExportQualityDTO,
+        width: UInt32,
+        height: UInt32,
+        fps: Double,
+        outputPath: String
+    ) -> ExportPlanDTO? {
+        syncCoreDocumentFromModel()
+        let config = ExportConfigDTO(
+            width: width,
+            height: height,
+            fps: fps,
+            format: format,
+            quality: quality,
+            outputPath: outputPath,
+            muteRecording: muteRecording
+        )
+        return try? coreDocument?.exportPlan(config)
+    }
+
+    public func runCoreAiTurn(request: AiChatTurnRequestDTO) -> AiChatTurnResultDTO? {
+        syncCoreDocumentFromModel()
+        guard let coreDocument else { return nil }
+        do {
+            let result = try coreDocument.runAiChatTurn(request)
+            if result.mutated {
+                undoSources.append(.localSnapshot(document))
+                redoSources.removeAll()
+                syncModelFromCoreDocument()
+                dirty = true
+            }
+            return result
+        } catch {
+            lastError = error.localizedDescription
+            return nil
+        }
+    }
+
+    public func transcribeCoreLoopback(request: SttTranscribeRequestDTO) -> SttTranscribeResponseDTO? {
+        do {
+            return try OpenScreenEngine.transcribeLoopback(request)
+        } catch {
+            lastError = error.localizedDescription
+            return nil
+        }
+    }
+
     public func resolveNativePosition(rawSec: Double) -> (clipIndex: Int32, sourceSec: Double)? {
         try? coreDocument?.resolveNativePosition(rawSec: rawSec)
     }
 
-    // MARK: - Undo / Redo & Mutations
+    // MARK: - Shared C-ABI Command History, Undo/Redo & Local Mutations
+
+    @discardableResult
+    public func applyCoreCommand(_ payload: [String: Any]) -> CommandOutcomeDTO? {
+        if coreDocument == nil {
+            syncCoreDocumentFromModel()
+        }
+        guard let coreDocument,
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let cmdJSON = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        do {
+            let outcome = try coreDocument.applyCommandJSON(cmdJSON, history: commandHistory)
+            undoSources.append(.coreCommand)
+            redoSources.removeAll()
+            lastCommandLabel = outcome.label
+            dirty = true
+            syncModelFromCoreDocument()
+            return outcome
+        } catch {
+            lastError = error.localizedDescription
+            return nil
+        }
+    }
 
     public func mutate(_ transform: (inout AxcutDocumentModel) -> Void) {
-        undoStack.append(document)
-        redoStack.removeAll()
+        undoSources.append(.localSnapshot(document))
+        redoSources.removeAll()
         transform(&document)
         document.project.updatedAt = ISO8601DateFormatter().string(from: Date())
         dirty = true
@@ -303,21 +397,41 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func undo() {
-        guard let previous = undoStack.popLast() else { return }
-        redoStack.append(document)
-        document = previous
-        dirty = true
-        syncCoreDocumentFromModel()
-        refreshAudioMix()
+        guard let source = undoSources.popLast() else { return }
+        switch source {
+        case .coreCommand:
+            if let coreDocument, let label = try? coreDocument.undo(history: commandHistory) {
+                redoSources.append(.coreCommand)
+                lastCommandLabel = "Undo: \(label)"
+                dirty = true
+                syncModelFromCoreDocument()
+            }
+        case let .localSnapshot(previous):
+            redoSources.append(.localSnapshot(document))
+            document = previous
+            dirty = true
+            syncCoreDocumentFromModel()
+            refreshAudioMix()
+        }
     }
 
     public func redo() {
-        guard let next = redoStack.popLast() else { return }
-        undoStack.append(document)
-        document = next
-        dirty = true
-        syncCoreDocumentFromModel()
-        refreshAudioMix()
+        guard let source = redoSources.popLast() else { return }
+        switch source {
+        case .coreCommand:
+            if let coreDocument, let label = try? coreDocument.redo(history: commandHistory) {
+                undoSources.append(.coreCommand)
+                lastCommandLabel = "Redo: \(label)"
+                dirty = true
+                syncModelFromCoreDocument()
+            }
+        case let .localSnapshot(next):
+            undoSources.append(.localSnapshot(document))
+            document = next
+            dirty = true
+            syncCoreDocumentFromModel()
+            refreshAudioMix()
+        }
     }
 
     // MARK: - Playback & Audio Sync
@@ -362,7 +476,7 @@ public final class AppDocumentController: ObservableObject {
         )
     }
 
-    // MARK: - Timeline Region Helpers
+    // MARK: - Shared Timeline Commands (`openscreen-core::commands`)
 
     public func activeZoom(at sec: Double) -> AxcutZoomRegionModel? {
         let ms = sec * 1000.0
@@ -378,56 +492,46 @@ public final class AppDocumentController: ObservableObject {
 
     public func addZoomRegion(at startSec: Double? = nil, durationSec: Double = 3.0, depth: UInt8 = 2) {
         let start = startSec ?? timelineSec
-        let id = "zoom_\(UUID().uuidString.prefix(6))"
-        mutate { doc in
-            doc.zoomRanges.append(
-                AxcutZoomRegionModel(
-                    id: id,
-                    startMs: start * 1000.0,
-                    endMs: (start + durationSec) * 1000.0,
-                    clipId: doc.timeline.clips.first?.id,
-                    depth: depth,
-                    focus: ZoomFocusModel(cx: 0.5, cy: 0.5),
-                    focusMode: "manual",
-                    customScale: nil,
-                    source: "manual",
-                    hideCursor: false
-                )
-            )
+        let startMs = max(0.0, start * 1000.0)
+        let endMs = startMs + max(250.0, durationSec * 1000.0)
+        var payload: [String: Any] = [
+            "type": "addZoomRegion",
+            "startMs": startMs,
+            "endMs": endMs,
+            "depth": Int(min(6, max(1, depth))),
+            "cx": 0.5,
+            "cy": 0.5,
+        ]
+        if let clipId = document.timeline.clips.first?.id {
+            payload["clipId"] = clipId
         }
-        selection = .zoom(id: id)
+        if let outcome = applyCoreCommand(payload), let createdId = outcome.createdId {
+            selection = .zoom(id: createdId)
+        }
     }
 
     public func addAnnotation(type: AnnotationTypeModel = .text, at startSec: Double? = nil, durationSec: Double = 4.0) {
         let start = startSec ?? timelineSec
-        let id = "ann_\(UUID().uuidString.prefix(6))"
-        let nextZ = (document.annotations.map(\.zIndex).max() ?? 0) + 1
-        mutate { doc in
-            doc.annotations.append(
-                AxcutAnnotationRegionModel(
-                    id: id,
-                    startMs: start * 1000.0,
-                    endMs: (start + durationSec) * 1000.0,
-                    clipId: doc.timeline.clips.first?.id,
-                    type: type,
-                    content: type == .text ? "Callout" : "",
-                    textContent: type == .text ? "Callout" : nil,
-                    imageContent: nil,
-                    position: Point2DModel(x: 20, y: 20),
-                    size: Size2DModel(width: 26, height: 12),
-                    style: AnnotationStyleModel(),
-                    zIndex: nextZ,
-                    figureData: type == .figure ? FigureDataModel() : nil,
-                    blurData: type == .blur ? BlurDataModel() : nil
-                )
-            )
+        let startMs = max(0.0, start * 1000.0)
+        let endMs = startMs + max(250.0, durationSec * 1000.0)
+        let payload: [String: Any] = [
+            "type": "addAnnotation",
+            "kind": type.rawValue,
+            "startMs": startMs,
+            "endMs": endMs,
+            "content": type == .text ? "Callout" : "",
+            "x": 20.0,
+            "y": 20.0,
+            "width": 26.0,
+            "height": 12.0,
+        ]
+        if let outcome = applyCoreCommand(payload), let createdId = outcome.createdId {
+            selection = .annotation(id: createdId)
         }
-        selection = .annotation(id: id)
     }
 
     public func addAudioTrack(kind: AudioTrackKindModel, label: String, path: String, durationSec: Double = 6.0) {
         let assetId = "aud_asset_\(UUID().uuidString.prefix(6))"
-        let trackId = "aud_track_\(UUID().uuidString.prefix(6))"
         let startMs = timelineSec * 1000.0
         mutate { doc in
             doc.assets.append(
@@ -445,27 +549,30 @@ public final class AppDocumentController: ObservableObject {
                     cameraTrack: nil
                 )
             )
-            doc.audioTracks.append(
-                AxcutAudioTrackModel(
-                    id: trackId,
-                    trackId: nil,
-                    startMs: startMs,
-                    endMs: startMs + durationSec * 1000.0,
-                    assetId: assetId,
-                    kind: kind,
-                    durationSec: durationSec,
-                    offsetMs: 0,
-                    gainDb: 0.0,
-                    loopEnabled: false,
-                    fadeInMs: 250,
-                    fadeOutMs: 250,
-                    muted: false,
-                    label: label,
-                    origin: .user
-                )
-            )
         }
-        selection = .audioTrack(id: trackId)
+        let payload: [String: Any] = [
+            "type": "addAudioTrack",
+            "assetId": assetId,
+            "startMs": startMs,
+            "endMs": startMs + max(250.0, durationSec * 1000.0),
+            "kind": kind.rawValue,
+            "gainDb": 0.0,
+            "label": label,
+        ]
+        if let outcome = applyCoreCommand(payload), let createdId = outcome.createdId {
+            selection = .audioTrack(id: createdId)
+        }
+    }
+
+    public func toggleMuteRecordingRange(startSec: Double? = nil, endSec: Double? = nil) {
+        let start = max(0.0, startSec ?? timelineSec)
+        let end = max(start + 0.5, endSec ?? (start + 2.0))
+        _ = applyCoreCommand([
+            "type": "toggleMuteRecording",
+            "startSec": start,
+            "endSec": end,
+            "reason": "Mute Recording",
+        ])
     }
 
     public func importVideoAsset(url: URL, durationSec: Double = 15.0, width: UInt32 = 1920, height: UInt32 = 1080) {
@@ -511,16 +618,15 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func updateWordText(wordId: String, newText: String) {
-        mutate { doc in
-            guard var transcript = doc.transcript,
-                  let idx = transcript.words.firstIndex(where: { $0.id == wordId }) else { return }
-            if transcript.words[idx].originalText == nil {
-                transcript.words[idx].originalText = transcript.words[idx].text
-            }
-            transcript.words[idx].text = newText
-            transcript.words[idx].source = .user
-            doc.transcript = transcript
+        var payload: [String: Any] = [
+            "type": "updateTranscriptWord",
+            "wordId": wordId,
+            "text": newText,
+        ]
+        if let assetId = document.transcript?.assetId {
+            payload["assetId"] = assetId
         }
+        _ = applyCoreCommand(payload)
     }
 
     public func toggleTrimForWord(wordId: String) {
@@ -533,20 +639,7 @@ public final class AppDocumentController: ObservableObject {
                 doc.timeline.trimRanges.remove(at: existingIdx)
             }
         } else {
-            let trimId = "trim_\(UUID().uuidString.prefix(6))"
-            mutate { doc in
-                doc.timeline.trimRanges.append(
-                    AxcutTrimRangeModel(
-                        id: trimId,
-                        assetId: assetId,
-                        clipId: doc.timeline.clips.first?.id,
-                        startSec: word.startSec,
-                        endSec: word.endSec,
-                        reason: "Cut word: \(word.text)",
-                        origin: .user
-                    )
-                )
-            }
+            addTrimRange(startSec: word.startSec, endSec: word.endSec, reason: "Cut word: \(word.text)", assetId: assetId)
         }
     }
 
@@ -600,7 +693,6 @@ public final class AppDocumentController: ObservableObject {
 
     public func cursorSample(at timelineSec: Double) -> (x: Double, y: Double, clickPulse: Float) {
         guard !cursorSamples.isEmpty else {
-            // Gentle deterministic preview path when no recorded cursor track exists
             let t = timelineSec * 0.4
             let x = 0.5 + 0.16 * cos(t)
             let y = 0.5 + 0.10 * sin(t * 1.3)
@@ -611,67 +703,38 @@ public final class AppDocumentController: ObservableObject {
         return (nearest?.nx ?? 0.5, nearest?.ny ?? 0.5, recentClick ? 1.0 : 0.0)
     }
 
-    /// Splits the clip at `timelineSec` into two contiguous timeline clips.
+    /// Splits the clip at `timelineSec` using `openscreen-core::commands::SplitClip`.
     public func splitClip(atTimelineSec splitSec: Double? = nil) {
         let t = splitSec ?? timelineSec
-        guard let idx = document.timeline.clips.firstIndex(where: {
-            t > $0.timelineStartSec + 0.15 && t < $0.timelineEndSec - 0.15
+        guard let target = document.timeline.clips.first(where: {
+            t > $0.timelineStartSec + 0.05 && t < $0.timelineEndSec - 0.05
         }) else { return }
 
-        let clip = document.timeline.clips[idx]
-        let delta = t - clip.timelineStartSec
-        let splitSource = clip.sourceStartSec + delta
-        let leftClip = AxcutClipModel(
-            id: clip.id,
-            assetId: clip.assetId,
-            sourceStartSec: clip.sourceStartSec,
-            sourceEndSec: splitSource,
-            timelineStartSec: clip.timelineStartSec,
-            timelineEndSec: t,
-            wordRefs: clip.wordRefs,
-            origin: clip.origin,
-            reason: clip.reason,
-            cropRegion: clip.cropRegion,
-            rotation: clip.rotation
-        )
-        let rightClip = AxcutClipModel(
-            id: "clip_\(UUID().uuidString.prefix(6))",
-            assetId: clip.assetId,
-            sourceStartSec: splitSource,
-            sourceEndSec: clip.sourceEndSec,
-            timelineStartSec: t,
-            timelineEndSec: clip.timelineEndSec,
-            wordRefs: [],
-            origin: .user,
-            reason: "\(clip.reason) (2)",
-            cropRegion: clip.cropRegion,
-            rotation: clip.rotation
-        )
-        mutate { doc in
-            doc.timeline.clips.replaceSubrange(idx...idx, with: [leftClip, rightClip])
+        let payload: [String: Any] = [
+            "type": "splitClip",
+            "clipId": target.id,
+            "atTimelineSec": t,
+        ]
+        if let outcome = applyCoreCommand(payload), let createdId = outcome.createdId {
+            selection = .clip(id: createdId)
         }
-        selection = .clip(id: rightClip.id)
     }
 
-    public func addTrimRange(startSec: Double, endSec: Double, reason: String = "Trim") {
+    public func addTrimRange(startSec: Double, endSec: Double, reason: String = "Trim", assetId: String? = nil) {
         let s = max(0, min(startSec, endSec))
         let e = max(s + 0.1, endSec)
         guard let clip = document.timeline.clips.first else { return }
-        let trimId = "trim_\(UUID().uuidString.prefix(6))"
-        mutate { doc in
-            doc.timeline.trimRanges.append(
-                AxcutTrimRangeModel(
-                    id: trimId,
-                    assetId: clip.assetId,
-                    clipId: clip.id,
-                    startSec: s,
-                    endSec: e,
-                    reason: reason,
-                    origin: .user
-                )
-            )
+        let payload: [String: Any] = [
+            "type": "trimClip",
+            "assetId": assetId ?? clip.assetId,
+            "clipId": clip.id,
+            "startSec": s,
+            "endSec": e,
+            "reason": reason,
+        ]
+        if let outcome = applyCoreCommand(payload), let createdId = outcome.createdId {
+            selection = .trim(id: createdId)
         }
-        selection = .trim(id: trimId)
     }
 
     public func moveZoomRegion(id: String, newStartMs: Double) {
@@ -706,6 +769,11 @@ public final class AppDocumentController: ObservableObject {
 
     public func deleteSelectedElement() {
         guard let selection else { return }
+        if case let .clip(id) = selection {
+            _ = applyCoreCommand(["type": "deleteClip", "clipId": id])
+            self.selection = nil
+            return
+        }
         mutate { doc in
             switch selection {
             case let .zoom(id):
@@ -722,8 +790,8 @@ public final class AppDocumentController: ObservableObject {
                 doc.audioTracks.removeAll { $0.id == id }
             case let .layoutRegion(id):
                 doc.layoutRegions?.removeAll { $0.id == id }
-            case let .clip(id):
-                doc.timeline.clips.removeAll { $0.id == id }
+            case .clip:
+                break
             }
         }
         self.selection = nil

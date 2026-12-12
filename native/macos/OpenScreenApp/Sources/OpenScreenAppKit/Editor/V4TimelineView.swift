@@ -102,6 +102,12 @@ public struct V4TimelineView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
 
+            Button("Mute 2s") {
+                controller.toggleMuteRecordingRange()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
             Button("+ Zoom") { controller.addZoomRegion() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)

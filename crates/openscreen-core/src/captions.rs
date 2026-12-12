@@ -1,0 +1,824 @@
+//! Caption settings, non-destructive per-segment translations, and transcript-derived
+//! caption cues aligned with `src/lib/ai-edition/captions/`.
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::document::{AudioTrackKind, AxcutDocument, AxcutTranscript, AxcutTrimRange};
+use crate::scene::{SceneAnnotation, SceneAnnotationText};
+
+pub const CAPTION_FONT_SIZE_MIN: f32 = 16.0;
+pub const CAPTION_FONT_SIZE_MAX: f32 = 140.0;
+pub const CAPTION_PLATE_OPACITY_MIN: f32 = 0.4;
+pub const CAPTION_PLATE_OPACITY_MAX: f32 = 0.9;
+pub const CAPTION_INSET_X_MAX: f32 = 25.0;
+pub const CAPTION_INSET_Y_MAX: f32 = 50.0;
+pub const CAPTION_WORDS_PER_LINE_MIN: usize = 1;
+pub const CAPTION_WORDS_PER_LINE_MAX: usize = 12;
+pub const CAPTION_Z_INDEX_BASE: i32 = 100_000;
+
+const CAPTION_REFERENCE_FRAME_HEIGHT: f32 = 1080.0;
+const CAPTION_LINE_HEIGHT_EM: f32 = 1.5;
+const CAPTION_PLATE_PAD_Y_EM: f32 = 0.1;
+const CAPTION_BOX_LINES: f32 = 3.0;
+const CAPTION_LANDSCAPE_ASPECT: f32 = 1.5;
+
+pub const CAPTION_STYLE_NAMES: &[&str] = &["classic", "bold", "minimal", "light"];
+
+fn default_font_size() -> f32 {
+    48.0
+}
+fn default_font_family() -> String {
+    "Inter".to_owned()
+}
+fn default_font_weight() -> String {
+    "bold".to_owned()
+}
+fn default_color() -> String {
+    "#ffffff".to_owned()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_bg_color() -> String {
+    "#000000".to_owned()
+}
+fn default_bg_opacity() -> f32 {
+    0.55
+}
+fn default_anchor_v() -> String {
+    "bottom".to_owned()
+}
+fn default_anchor_h() -> String {
+    "center".to_owned()
+}
+fn default_inset_x() -> f32 {
+    10.0
+}
+fn default_inset_y() -> f32 {
+    1.5
+}
+fn default_min_words() -> usize {
+    2
+}
+fn default_max_words() -> usize {
+    7
+}
+fn default_caption_lane() -> String {
+    "recording".to_owned()
+}
+
+/// Persistent caption appearance and derivation settings (`legacyEditor.captions`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default = "default_caption_lane")]
+    pub caption_lane: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: f32,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_font_weight")]
+    pub font_weight: String,
+    #[serde(default = "default_color")]
+    pub color: String,
+    #[serde(default = "default_true")]
+    pub background_enabled: bool,
+    #[serde(default = "default_bg_color")]
+    pub background_color: String,
+    #[serde(default = "default_bg_opacity")]
+    pub background_opacity: f32,
+    #[serde(default = "default_anchor_v")]
+    pub anchor_v: String,
+    #[serde(default = "default_inset_y")]
+    pub inset_y: f32,
+    #[serde(default = "default_anchor_h")]
+    pub anchor_h: String,
+    #[serde(default = "default_inset_x")]
+    pub inset_x: f32,
+    #[serde(default = "default_min_words")]
+    pub min_words_per_line: usize,
+    #[serde(default = "default_max_words")]
+    pub max_words_per_line: usize,
+}
+
+impl Default for CaptionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            language: None,
+            caption_lane: default_caption_lane(),
+            font_size: default_font_size(),
+            font_family: default_font_family(),
+            font_weight: default_font_weight(),
+            color: default_color(),
+            background_enabled: true,
+            background_color: default_bg_color(),
+            background_opacity: default_bg_opacity(),
+            anchor_v: default_anchor_v(),
+            inset_y: default_inset_y(),
+            anchor_h: default_anchor_h(),
+            inset_x: default_inset_x(),
+            min_words_per_line: default_min_words(),
+            max_words_per_line: default_max_words(),
+        }
+    }
+}
+
+impl CaptionSettings {
+    pub fn clamped(mut self) -> Self {
+        self.font_size = self
+            .font_size
+            .clamp(CAPTION_FONT_SIZE_MIN, CAPTION_FONT_SIZE_MAX);
+        self.background_opacity = self
+            .background_opacity
+            .clamp(CAPTION_PLATE_OPACITY_MIN, CAPTION_PLATE_OPACITY_MAX);
+        self.inset_x = self.inset_x.clamp(0.0, CAPTION_INSET_X_MAX);
+        self.inset_y = self.inset_y.clamp(0.0, CAPTION_INSET_Y_MAX);
+        let min_w = self
+            .min_words_per_line
+            .clamp(CAPTION_WORDS_PER_LINE_MIN, CAPTION_WORDS_PER_LINE_MAX);
+        let max_w = self
+            .max_words_per_line
+            .clamp(min_w, CAPTION_WORDS_PER_LINE_MAX);
+        self.min_words_per_line = min_w;
+        self.max_words_per_line = max_w;
+        if self.anchor_v != "top" {
+            self.anchor_v = "bottom".to_owned();
+        }
+        if !matches!(self.anchor_h.as_str(), "left" | "center" | "right") {
+            self.anchor_h = "center".to_owned();
+        }
+        if self.caption_lane != "voiceover" {
+            self.caption_lane = "recording".to_owned();
+        }
+        if self
+            .language
+            .as_deref()
+            .is_some_and(|l| l.trim().is_empty())
+        {
+            self.language = None;
+        }
+        self
+    }
+
+    pub fn active_style_id(&self) -> Option<&'static str> {
+        for &style_id in CAPTION_STYLE_NAMES {
+            let mut candidate = self.clone();
+            apply_named_caption_style(&mut candidate, style_id);
+            if candidate.font_family.eq_ignore_ascii_case(&self.font_family)
+                && candidate.font_weight == self.font_weight
+                && (candidate.font_size - self.font_size).abs() < 0.25
+                && candidate.color.eq_ignore_ascii_case(&self.color)
+                && candidate.background_enabled == self.background_enabled
+                && candidate
+                    .background_color
+                    .eq_ignore_ascii_case(&self.background_color)
+                && (candidate.background_opacity - self.background_opacity).abs() < 0.02
+            {
+                return Some(style_id);
+            }
+        }
+        None
+    }
+
+    pub fn background_css(&self) -> String {
+        if !self.background_enabled {
+            return "transparent".to_owned();
+        }
+        let raw = self.background_color.trim().trim_start_matches('#');
+        if raw.len() == 6 {
+            if let (Ok(r), Ok(g), Ok(b)) = (
+                u8::from_str_radix(&raw[0..2], 16),
+                u8::from_str_radix(&raw[2..4], 16),
+                u8::from_str_radix(&raw[4..6], 16),
+            ) {
+                return format!(
+                    "rgba({r}, {g}, {b}, {:.2})",
+                    self.background_opacity
+                        .clamp(CAPTION_PLATE_OPACITY_MIN, CAPTION_PLATE_OPACITY_MAX)
+                );
+            }
+        }
+        format!(
+            "rgba(0, 0, 0, {:.2})",
+            self.background_opacity
+                .clamp(CAPTION_PLATE_OPACITY_MIN, CAPTION_PLATE_OPACITY_MAX)
+        )
+    }
+}
+
+pub fn apply_named_caption_style(settings: &mut CaptionSettings, style_id: &str) {
+    match style_id.trim().to_ascii_lowercase().as_str() {
+        "bold" => {
+            settings.font_family = "Oswald".to_owned();
+            settings.font_weight = "bold".to_owned();
+            settings.font_size = 60.0;
+            settings.color = "#fde047".to_owned();
+            settings.background_enabled = true;
+            settings.background_color = "#000000".to_owned();
+            settings.background_opacity = 0.85;
+        }
+        "minimal" => {
+            settings.font_family = "Inter".to_owned();
+            settings.font_weight = "normal".to_owned();
+            settings.font_size = 40.0;
+            settings.color = "#ffffff".to_owned();
+            settings.background_enabled = true;
+            settings.background_color = "#000000".to_owned();
+            settings.background_opacity = 0.4;
+        }
+        "light" | "karaoke" => {
+            settings.font_family = "Inter".to_owned();
+            settings.font_weight = "bold".to_owned();
+            settings.font_size = 48.0;
+            settings.color = "#111111".to_owned();
+            settings.background_enabled = true;
+            settings.background_color = "#ffffff".to_owned();
+            settings.background_opacity = 0.9;
+        }
+        _ => {
+            // "classic"
+            settings.font_family = "Inter".to_owned();
+            settings.font_weight = "bold".to_owned();
+            settings.font_size = 48.0;
+            settings.color = "#ffffff".to_owned();
+            settings.background_enabled = true;
+            settings.background_color = "#000000".to_owned();
+            settings.background_opacity = 0.55;
+        }
+    }
+}
+
+/// Non-destructive per-language translation entry stored in `legacyEditor.captionTranslations`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionTranslation {
+    pub language: String,
+    pub label: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `assetId -> (segmentId -> translated text)`.
+    #[serde(default)]
+    pub by_asset: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+pub fn read_caption_settings(doc: &AxcutDocument) -> CaptionSettings {
+    let legacy = doc.legacy_editor.as_ref().and_then(Value::as_object);
+    let raw = legacy
+        .and_then(|m| m.get("captions").or_else(|| m.get("captionSettings")))
+        .cloned();
+    match raw.and_then(|v| serde_json::from_value::<CaptionSettings>(v).ok()) {
+        Some(s) => s.clamped(),
+        None => CaptionSettings::default(),
+    }
+}
+
+pub fn write_caption_settings(doc: &mut AxcutDocument, settings: &CaptionSettings) {
+    let clamped = settings.clone().clamped();
+    let root = doc
+        .legacy_editor
+        .get_or_insert_with(|| Value::Object(Map::new()));
+    if !root.is_object() {
+        *root = Value::Object(Map::new());
+    }
+    if let Some(obj) = root.as_object_mut() {
+        if let Ok(val) = serde_json::to_value(clamped) {
+            obj.insert("captions".to_owned(), val);
+        }
+    }
+}
+
+pub fn read_caption_translations(doc: &AxcutDocument) -> BTreeMap<String, CaptionTranslation> {
+    let Some(raw) = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("captionTranslations"))
+    else {
+        return BTreeMap::new();
+    };
+    serde_json::from_value::<BTreeMap<String, CaptionTranslation>>(raw.clone()).unwrap_or_default()
+}
+
+pub fn write_caption_translation(
+    doc: &mut AxcutDocument,
+    language: &str,
+    label: &str,
+    asset_id: &str,
+    segments: BTreeMap<String, String>,
+    model: Option<String>,
+) {
+    let mut map = read_caption_translations(doc);
+    let entry = map
+        .entry(language.to_owned())
+        .or_insert_with(|| CaptionTranslation {
+            language: language.to_owned(),
+            label: label.to_owned(),
+            updated_at: String::new(),
+            model: None,
+            by_asset: BTreeMap::new(),
+        });
+    entry.label = label.to_owned();
+    entry.model = model;
+    entry.updated_at = "2026-12-12T00:00:00Z".to_owned();
+    let asset_map = entry.by_asset.entry(asset_id.to_owned()).or_default();
+    for (k, v) in segments {
+        asset_map.insert(k, v);
+    }
+    store_translations_map(doc, &map);
+}
+
+pub fn delete_caption_translation(doc: &mut AxcutDocument, language: &str) {
+    let mut map = read_caption_translations(doc);
+    map.remove(language);
+    store_translations_map(doc, &map);
+    let mut settings = read_caption_settings(doc);
+    if settings.language.as_deref() == Some(language) {
+        settings.language = None;
+        write_caption_settings(doc, &settings);
+    }
+}
+
+fn store_translations_map(doc: &mut AxcutDocument, map: &BTreeMap<String, CaptionTranslation>) {
+    let root = doc
+        .legacy_editor
+        .get_or_insert_with(|| Value::Object(Map::new()));
+    if !root.is_object() {
+        *root = Value::Object(Map::new());
+    }
+    if let Some(obj) = root.as_object_mut() {
+        if let Ok(val) = serde_json::to_value(map) {
+            obj.insert("captionTranslations".to_owned(), val);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptionBoxRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub vertical_align: String,
+}
+
+pub fn caption_box_rect(settings: &CaptionSettings, aspect_value: f32) -> CaptionBoxRect {
+    let col_width: f32 = if aspect_value >= CAPTION_LANDSCAPE_ASPECT {
+        68.0
+    } else {
+        90.0
+    };
+    let inset_y = settings.inset_y.clamp(0.0, CAPTION_INSET_Y_MAX);
+    let inset_x = settings.inset_x.clamp(0.0, CAPTION_INSET_X_MAX);
+    let lines = CAPTION_BOX_LINES * CAPTION_LINE_HEIGHT_EM;
+    let plate = if settings.background_enabled {
+        2.0 * CAPTION_PLATE_PAD_Y_EM
+    } else {
+        0.0
+    };
+    let capacity_pct = ((settings.font_size.clamp(12.0, 200.0) * (lines + plate))
+        / CAPTION_REFERENCE_FRAME_HEIGHT)
+        * 100.0;
+    let height = capacity_pct.clamp(10.0, (100.0 - inset_y).max(10.0));
+    let width = if settings.anchor_h == "center" {
+        col_width
+    } else {
+        col_width.min(100.0 - inset_x)
+    };
+    let x = match settings.anchor_h.as_str() {
+        "left" => inset_x,
+        "right" => 100.0 - inset_x - width,
+        _ => (100.0 - width) * 0.5,
+    };
+    let y = if settings.anchor_v == "top" {
+        inset_y
+    } else {
+        100.0 - inset_y - height
+    };
+    CaptionBoxRect {
+        x,
+        y,
+        width,
+        height,
+        vertical_align: settings.anchor_v.clone(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptionCue {
+    pub id: String,
+    pub clip_index: Option<usize>,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+struct TimedToken {
+    clip_index: Option<usize>,
+    start_sec: f64,
+    end_sec: f64,
+    text: String,
+}
+
+fn word_is_trimmed(trims: &[AxcutTrimRange], asset_id: &str, start_sec: f64, end_sec: f64) -> bool {
+    let mid = (start_sec + end_sec) * 0.5;
+    trims
+        .iter()
+        .any(|t| t.asset_id == asset_id && mid >= t.start_sec && mid <= t.end_sec)
+}
+
+fn collect_transcript_map(doc: &AxcutDocument) -> HashMap<&str, &AxcutTranscript> {
+    let mut map = HashMap::new();
+    for t in &doc.transcripts {
+        map.insert(t.asset_id.as_str(), t);
+    }
+    if let Some(t) = doc.transcript.as_ref() {
+        map.entry(t.asset_id.as_str()).or_insert(t);
+    }
+    map
+}
+
+fn transcript_tokens_for_window(
+    transcript: &AxcutTranscript,
+    trims: &[AxcutTrimRange],
+    translations: &BTreeMap<String, CaptionTranslation>,
+    lang: Option<&str>,
+    win_start_sec: f64,
+    win_end_sec: f64,
+    clip_index: Option<usize>,
+    timeline_offset_sec: f64,
+) -> Vec<TimedToken> {
+    let translated_segs = lang
+        .and_then(|code| translations.get(code))
+        .and_then(|tr| tr.by_asset.get(&transcript.asset_id));
+
+    let mut out = Vec::new();
+    if let Some(tr_map) = translated_segs {
+        // Emit translated segments where available, falling back word-by-word otherwise.
+        let mut covered_segments = std::collections::HashSet::new();
+        for seg in &transcript.segments {
+            if let Some(tr_text) = tr_map.get(&seg.id) {
+                let text = tr_text.trim();
+                if text.is_empty()
+                    || seg.end_sec <= win_start_sec
+                    || seg.start_sec >= win_end_sec
+                    || word_is_trimmed(trims, &transcript.asset_id, seg.start_sec, seg.end_sec)
+                {
+                    continue;
+                }
+                covered_segments.insert(seg.id.as_str());
+                let words: Vec<&str> = text.split_whitespace().collect();
+                let count = words.len().max(1);
+                let s0 = seg.start_sec.max(win_start_sec) + timeline_offset_sec;
+                let s1 = seg.end_sec.min(win_end_sec) + timeline_offset_sec;
+                let span = (s1 - s0).max(0.05);
+                for (idx, w) in words.into_iter().enumerate() {
+                    let f0 = idx as f64 / count as f64;
+                    let f1 = (idx + 1) as f64 / count as f64;
+                    out.push(TimedToken {
+                        clip_index,
+                        start_sec: s0 + span * f0,
+                        end_sec: s0 + span * f1,
+                        text: w.to_owned(),
+                    });
+                }
+            }
+        }
+        for word in &transcript.words {
+            if covered_segments.contains(word.segment_id.as_str()) {
+                continue;
+            }
+            let text = word.text.trim();
+            if text.is_empty()
+                || word.end_sec <= win_start_sec
+                || word.start_sec >= win_end_sec
+                || word_is_trimmed(trims, &transcript.asset_id, word.start_sec, word.end_sec)
+            {
+                continue;
+            }
+            out.push(TimedToken {
+                clip_index,
+                start_sec: word.start_sec.max(win_start_sec) + timeline_offset_sec,
+                end_sec: word.end_sec.min(win_end_sec) + timeline_offset_sec,
+                text: text.to_owned(),
+            });
+        }
+        out.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        return out;
+    }
+
+    if !transcript.words.is_empty() {
+        for word in &transcript.words {
+            let text = word.text.trim();
+            if text.is_empty()
+                || word.end_sec <= win_start_sec
+                || word.start_sec >= win_end_sec
+                || word_is_trimmed(trims, &transcript.asset_id, word.start_sec, word.end_sec)
+            {
+                continue;
+            }
+            out.push(TimedToken {
+                clip_index,
+                start_sec: word.start_sec.max(win_start_sec) + timeline_offset_sec,
+                end_sec: word.end_sec.min(win_end_sec) + timeline_offset_sec,
+                text: text.to_owned(),
+            });
+        }
+    } else {
+        for seg in &transcript.segments {
+            let text = seg.text.trim();
+            if text.is_empty()
+                || seg.end_sec <= win_start_sec
+                || seg.start_sec >= win_end_sec
+                || word_is_trimmed(trims, &transcript.asset_id, seg.start_sec, seg.end_sec)
+            {
+                continue;
+            }
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let count = words.len().max(1);
+            let s0 = seg.start_sec.max(win_start_sec) + timeline_offset_sec;
+            let s1 = seg.end_sec.min(win_end_sec) + timeline_offset_sec;
+            let span = (s1 - s0).max(0.05);
+            for (idx, w) in words.into_iter().enumerate() {
+                let f0 = idx as f64 / count as f64;
+                let f1 = (idx + 1) as f64 / count as f64;
+                out.push(TimedToken {
+                    clip_index,
+                    start_sec: s0 + span * f0,
+                    end_sec: s0 + span * f1,
+                    text: w.to_owned(),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+    out
+}
+
+pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> Vec<CaptionCue> {
+    let settings = settings.clone().clamped();
+    let transcripts = collect_transcript_map(doc);
+    if transcripts.is_empty() {
+        return Vec::new();
+    }
+    let translations = read_caption_translations(doc);
+    let lang = settings.language.as_deref();
+    let mut tokens: Vec<TimedToken> = Vec::new();
+
+    if settings.caption_lane == "voiceover" {
+        let vo_tracks: Vec<_> = doc
+            .audio_tracks
+            .iter()
+            .filter(|t| t.kind == AudioTrackKind::Voiceover && !t.muted)
+            .collect();
+        if !vo_tracks.is_empty() {
+            for track in vo_tracks {
+                if let Some(tr) = transcripts.get(track.asset_id.as_str()) {
+                    let s0 = track.source_start_sec.unwrap_or(0.0);
+                    let s1 = track.source_end_sec.unwrap_or(s0 + track.duration_sec.max(3600.0));
+                    let offset = (track.start_ms / 1000.0) - s0;
+                    tokens.extend(transcript_tokens_for_window(
+                        tr,
+                        &doc.timeline.trim_ranges,
+                        &translations,
+                        lang,
+                        s0,
+                        s1,
+                        None,
+                        offset,
+                    ));
+                }
+            }
+        }
+    }
+
+    if tokens.is_empty() {
+        let mut clips = doc.timeline.clips.clone();
+        clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+        for (idx, clip) in clips.iter().enumerate() {
+            if let Some(tr) = transcripts.get(clip.asset_id.as_str()) {
+                let s0 = clip.source_start_sec;
+                let s1 = clip
+                    .source_end_sec
+                    .unwrap_or(s0 + (clip.timeline_end_sec - clip.timeline_start_sec).max(0.1));
+                tokens.extend(transcript_tokens_for_window(
+                    tr,
+                    &doc.timeline.trim_ranges,
+                    &translations,
+                    lang,
+                    s0,
+                    s1,
+                    Some(idx),
+                    0.0,
+                ));
+            }
+        }
+    }
+
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+
+    const PAUSE_BREAK_SEC: f64 = 0.28;
+    let max_words = settings.max_words_per_line.max(1);
+    let min_words = settings.min_words_per_line.clamp(1, max_words);
+    let mut cues = Vec::new();
+    let mut bucket: Vec<TimedToken> = Vec::new();
+
+    let flush = |bucket: &mut Vec<TimedToken>, cues: &mut Vec<CaptionCue>| {
+        if bucket.is_empty() {
+            return;
+        }
+        let first = bucket.first().unwrap();
+        let last = bucket.last().unwrap();
+        let text = bucket
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        cues.push(CaptionCue {
+            id: format!("cap_cue_{}", cues.len() + 1),
+            clip_index: first.clip_index,
+            start_sec: first.start_sec.max(0.0),
+            end_sec: last.end_sec.max(first.start_sec + 0.05),
+            text,
+        });
+        bucket.clear();
+    };
+
+    for tok in tokens {
+        if let Some(prev) = bucket.last() {
+            let pause = tok.start_sec - prev.end_sec;
+            let same_clip = prev.clip_index == tok.clip_index;
+            let ends_sentence = prev.text.ends_with(['.', '!', '?']) && bucket.len() >= min_words;
+            if !same_clip || pause > PAUSE_BREAK_SEC || bucket.len() >= max_words || ends_sentence {
+                flush(&mut bucket, &mut cues);
+            }
+        }
+        bucket.push(tok);
+    }
+    flush(&mut bucket, &mut cues);
+
+    // Fix slight overlaps within the same clip_index.
+    for i in 1..cues.len() {
+        if cues[i - 1].clip_index == cues[i].clip_index && cues[i - 1].end_sec > cues[i].start_sec {
+            cues[i - 1].end_sec = cues[i].start_sec.max(cues[i - 1].start_sec + 0.02);
+        }
+    }
+    cues
+}
+
+pub fn caption_cues_to_scene_annotations(
+    cues: &[CaptionCue],
+    settings: &CaptionSettings,
+    aspect_value: f32,
+) -> Vec<SceneAnnotation> {
+    let settings = settings.clone().clamped();
+    if !settings.enabled || cues.is_empty() {
+        return Vec::new();
+    }
+    let box_rect = caption_box_rect(&settings, aspect_value);
+    let bg_css = settings.background_css();
+    let font_size_rel = settings.font_size / CAPTION_REFERENCE_FRAME_HEIGHT;
+
+    cues.iter()
+        .enumerate()
+        .map(|(idx, cue)| SceneAnnotation {
+            id: cue.id.clone(),
+            clip_index: cue.clip_index,
+            start_sec: cue.start_sec,
+            end_sec: cue.end_sec,
+            kind: "text".to_owned(),
+            space: Some("frame".to_owned()),
+            x: (box_rect.x / 100.0).clamp(0.0, 1.0),
+            y: (box_rect.y / 100.0).clamp(0.0, 1.0),
+            w: (box_rect.width / 100.0).clamp(0.05, 1.0),
+            h: (box_rect.height / 100.0).clamp(0.05, 1.0),
+            z_index: CAPTION_Z_INDEX_BASE + idx as i32,
+            text: Some(SceneAnnotationText {
+                content: cue.text.clone(),
+                color: settings.color.clone(),
+                background_color: bg_css.clone(),
+                font_size_rel,
+                font_family: settings.font_family.clone(),
+                font_weight: settings.font_weight.clone(),
+                font_style: "normal".to_owned(),
+                text_decoration: "none".to_owned(),
+                text_align: settings.anchor_h.clone(),
+                vertical_align: Some(box_rect.vertical_align.clone()),
+                animation: None,
+            }),
+            image_path: None,
+            figure: None,
+            blur: None,
+        })
+        .collect()
+}
+
+pub fn active_caption_cue_at<'a>(cues: &'a [CaptionCue], doc_sec: f64) -> Option<&'a CaptionCue> {
+    cues.iter()
+        .find(|c| doc_sec >= c.start_sec && doc_sec <= c.end_sec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{
+        create_empty_document, AxcutAsset, AxcutClip, AxcutTranscriptSegment, AxcutWord,
+        RegionOrigin, TranscriptSegmentKind,
+    };
+
+    fn sample_doc_with_transcript() -> AxcutDocument {
+        let mut doc = create_empty_document("cap_test", "Captions", "2026-12-12T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: crate::document::AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Take".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        doc.transcripts.push(AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "seg1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 3.0,
+                text: "Hello world from native captions".into(),
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into(), "w4".into(), "w5".into()],
+            }],
+            words: vec![
+                AxcutWord { id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 0.9, text: "Hello".into(), original_text: None, source: None },
+                AxcutWord { id: "w2".into(), segment_id: "seg1".into(), start_sec: 0.95, end_sec: 1.3, text: "world".into(), original_text: None, source: None },
+                AxcutWord { id: "w3".into(), segment_id: "seg1".into(), start_sec: 1.35, end_sec: 1.7, text: "from".into(), original_text: None, source: None },
+                AxcutWord { id: "w4".into(), segment_id: "seg1".into(), start_sec: 1.75, end_sec: 2.2, text: "native".into(), original_text: None, source: None },
+                AxcutWord { id: "w5".into(), segment_id: "seg1".into(), start_sec: 2.25, end_sec: 2.9, text: "captions".into(), original_text: None, source: None },
+            ],
+        });
+        doc
+    }
+
+    #[test]
+    fn caption_cues_respect_trims_and_translations_and_scene_annotations() {
+        let mut doc = sample_doc_with_transcript();
+        let mut settings = CaptionSettings::default();
+        settings.enabled = true;
+        settings.max_words_per_line = 3;
+        write_caption_settings(&mut doc, &settings);
+
+        let cues = derive_caption_cues(&doc, &settings);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "Hello world from");
+        assert_eq!(cues[1].text, "native captions");
+
+        // Adding a translation substitutes text without modifying the transcript SSOT.
+        let mut segs = BTreeMap::new();
+        segs.insert("seg1".to_owned(), "Bonjour monde entier".to_owned());
+        write_caption_translation(&mut doc, "fr", "Français", "a1", segs, Some("gpt".into()));
+        settings.language = Some("fr".to_owned());
+        write_caption_settings(&mut doc, &settings);
+
+        let fr_cues = derive_caption_cues(&doc, &settings);
+        assert_eq!(fr_cues.len(), 1);
+        assert_eq!(fr_cues[0].text, "Bonjour monde entier");
+
+        let anns = caption_cues_to_scene_annotations(&fr_cues, &settings, 16.0 / 9.0);
+        assert_eq!(anns.len(), 1);
+        assert_eq!(anns[0].space.as_deref(), Some("frame"));
+        assert_eq!(anns[0].kind, "text");
+        assert_eq!(anns[0].text.as_ref().unwrap().content, "Bonjour monde entier");
+    }
+}

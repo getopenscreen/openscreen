@@ -1,0 +1,602 @@
+//! Transcript word-stream operations (`TranscriptPane` parity), filler/silence
+//! cutting, Whisper server auto-start, and LLM caption translation.
+
+use std::collections::{BTreeMap, HashSet};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use openscreen_core::ai::{build_wire_request, AgentTransport, ChatMessage, ChatRole};
+use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
+use openscreen_core::document::{
+    AudioTrackKind, AxcutDocument, AxcutTranscript, AxcutTranscriptSegment, AxcutTrimRange,
+    AxcutWord, RegionOrigin, TranscriptSegmentKind, WordSource,
+};
+use openscreen_core::secrets::SecretString;
+use openscreen_core::store::next_unique_id;
+
+use crate::settings_store::probe_stt_runtime;
+
+const FILLER_TOKENS: &[&str] = &[
+    "um", "uh", "erm", "er", "ah", "hmm", "euh", "heu", "ben", "bah", "quoi",
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranscriptWordItem {
+    pub word_id: String,
+    pub segment_id: String,
+    pub asset_id: String,
+    pub clip_id: Option<String>,
+    pub text: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub trimmed: bool,
+    pub is_filler: bool,
+    pub is_synth: bool,
+}
+
+fn is_filler_text(raw: &str) -> bool {
+    let norm: String = raw
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    FILLER_TOKENS.contains(&norm.as_str())
+}
+
+fn collect_trims_for_asset<'a>(
+    doc: &'a AxcutDocument,
+    asset_id: &str,
+) -> Vec<&'a AxcutTrimRange> {
+    doc.timeline
+        .trim_ranges
+        .iter()
+        .filter(|t| t.asset_id == asset_id)
+        .collect()
+}
+
+fn word_overlaps_trim(trims: &[&AxcutTrimRange], start_sec: f64, end_sec: f64) -> bool {
+    let mid = (start_sec + end_sec) * 0.5;
+    trims.iter().any(|t| mid >= t.start_sec && mid <= t.end_sec)
+}
+
+fn find_transcript<'a>(doc: &'a AxcutDocument, asset_id: &str) -> Option<&'a AxcutTranscript> {
+    doc.transcripts
+        .iter()
+        .find(|t| t.asset_id == asset_id)
+        .or_else(|| doc.transcript.as_ref().filter(|t| t.asset_id == asset_id))
+}
+
+fn append_transcript_words(
+    doc: &AxcutDocument,
+    transcript: &AxcutTranscript,
+    clip_id: Option<&str>,
+    win_start: f64,
+    win_end: f64,
+    out: &mut Vec<TranscriptWordItem>,
+) {
+    let trims = collect_trims_for_asset(doc, &transcript.asset_id);
+    if !transcript.words.is_empty() {
+        let mut sorted = transcript.words.clone();
+        sorted.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        for w in sorted {
+            if w.end_sec < win_start || w.start_sec > win_end {
+                continue;
+            }
+            out.push(TranscriptWordItem {
+                word_id: w.id,
+                segment_id: w.segment_id,
+                asset_id: transcript.asset_id.clone(),
+                clip_id: clip_id.map(ToOwned::to_owned),
+                is_filler: is_filler_text(&w.text),
+                is_synth: w.source == Some(WordSource::Synth),
+                trimmed: word_overlaps_trim(&trims, w.start_sec, w.end_sec),
+                text: w.text,
+                start_sec: w.start_sec,
+                end_sec: w.end_sec,
+            });
+        }
+    } else {
+        for seg in &transcript.segments {
+            if seg.end_sec < win_start || seg.start_sec > win_end {
+                continue;
+            }
+            let parts: Vec<&str> = seg.text.split_whitespace().collect();
+            let count = parts.len().max(1);
+            let span = (seg.end_sec - seg.start_sec).max(0.05);
+            for (idx, part) in parts.into_iter().enumerate() {
+                let s0 = seg.start_sec + span * (idx as f64 / count as f64);
+                let s1 = seg.start_sec + span * ((idx + 1) as f64 / count as f64);
+                out.push(TranscriptWordItem {
+                    word_id: format!("{}_w{}", seg.id, idx),
+                    segment_id: seg.id.clone(),
+                    asset_id: transcript.asset_id.clone(),
+                    clip_id: clip_id.map(ToOwned::to_owned),
+                    is_filler: is_filler_text(part),
+                    is_synth: false,
+                    trimmed: word_overlaps_trim(&trims, s0, s1),
+                    text: part.to_owned(),
+                    start_sec: s0,
+                    end_sec: s1,
+                });
+            }
+        }
+    }
+}
+
+/// Build the continuous word stream shown in the Transcript pane (`recording` or `voiceover`).
+pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<TranscriptWordItem> {
+    let mut out = Vec::new();
+    let mut seen_assets = HashSet::new();
+
+    if lane == "voiceover" {
+        for track in doc
+            .audio_tracks
+            .iter()
+            .filter(|t| t.kind == AudioTrackKind::Voiceover && !t.muted)
+        {
+            if let Some(tr) = find_transcript(doc, &track.asset_id) {
+                let s0 = track.source_start_sec.unwrap_or(0.0);
+                let s1 = track
+                    .source_end_sec
+                    .unwrap_or(s0 + track.duration_sec.max(3600.0));
+                seen_assets.insert(tr.asset_id.clone());
+                append_transcript_words(doc, tr, Some(&track.id), s0, s1, &mut out);
+            }
+        }
+        return out;
+    }
+
+    let mut clips = doc.timeline.clips.clone();
+    clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+    for clip in &clips {
+        if let Some(tr) = find_transcript(doc, &clip.asset_id) {
+            let s0 = clip.source_start_sec;
+            let s1 = clip
+                .source_end_sec
+                .unwrap_or(s0 + (clip.timeline_end_sec - clip.timeline_start_sec).max(3600.0));
+            seen_assets.insert(tr.asset_id.clone());
+            append_transcript_words(doc, tr, Some(&clip.id), s0, s1, &mut out);
+        }
+    }
+
+    if out.is_empty() {
+        for tr in &doc.transcripts {
+            if seen_assets.insert(tr.asset_id.clone()) {
+                append_transcript_words(doc, tr, None, 0.0, 1e9, &mut out);
+            }
+        }
+        if out.is_empty() {
+            if let Some(tr) = doc.transcript.as_ref() {
+                append_transcript_words(doc, tr, None, 0.0, 1e9, &mut out);
+            }
+        }
+    }
+    out
+}
+
+pub fn active_cue_word_id(words: &[TranscriptWordItem], playhead_sec: f64) -> Option<&str> {
+    words
+        .iter()
+        .find(|w| !w.trimmed && playhead_sec >= w.start_sec && playhead_sec <= w.end_sec)
+        .map(|w| w.word_id.as_str())
+}
+
+pub fn has_voiceover_lane(doc: &AxcutDocument) -> bool {
+    doc.audio_tracks
+        .iter()
+        .any(|t| t.kind == AudioTrackKind::Voiceover && !t.muted)
+}
+
+/// Non-destructively cut or restore a word via `timeline.trim_ranges`.
+pub fn toggle_trim_for_word(doc: &mut AxcutDocument, word: &TranscriptWordItem) -> bool {
+    let mid = (word.start_sec + word.end_sec) * 0.5;
+    let before = doc.timeline.trim_ranges.len();
+    doc.timeline.trim_ranges.retain(|t| {
+        !(t.asset_id == word.asset_id && mid >= t.start_sec && mid <= t.end_sec)
+    });
+    if doc.timeline.trim_ranges.len() < before {
+        return true;
+    }
+    let start = word.start_sec.max(0.0);
+    let end = word.end_sec.max(start + 0.08);
+    doc.timeline.trim_ranges.push(AxcutTrimRange {
+        id: next_unique_id("trim"),
+        asset_id: word.asset_id.clone(),
+        clip_id: word.clip_id.clone(),
+        start_sec: start,
+        end_sec: end,
+        reason: format!("Transcript cut: {}", word.text),
+        origin: RegionOrigin::User,
+    });
+    true
+}
+
+fn update_transcript_word_in(tr: &mut AxcutTranscript, word_id: &str, new_text: &str) -> bool {
+    let mut changed = false;
+    let mut touched_seg: Option<String> = None;
+    for w in &mut tr.words {
+        if w.id == word_id {
+            if w.original_text.is_none() {
+                w.original_text = Some(w.text.clone());
+            }
+            w.text = new_text.to_owned();
+            w.source = Some(WordSource::User);
+            touched_seg = Some(w.segment_id.clone());
+            changed = true;
+            break;
+        }
+    }
+    if let Some(seg_id) = touched_seg {
+        let joined = tr
+            .words
+            .iter()
+            .filter(|w| w.segment_id == seg_id)
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(seg) = tr.segments.iter_mut().find(|s| s.id == seg_id) {
+            seg.text = joined;
+        }
+    }
+    changed
+}
+
+pub fn set_word_text(
+    doc: &mut AxcutDocument,
+    asset_id: &str,
+    word_id: &str,
+    raw_text: &str,
+) -> bool {
+    let clean = raw_text.trim();
+    if clean.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for tr in &mut doc.transcripts {
+        if tr.asset_id == asset_id && update_transcript_word_in(tr, word_id, clean) {
+            changed = true;
+        }
+    }
+    if let Some(tr) = doc.transcript.as_mut() {
+        if tr.asset_id == asset_id && update_transcript_word_in(tr, word_id, clean) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn insert_word_into_transcript(
+    tr: &mut AxcutTranscript,
+    anchor_word_id: Option<&str>,
+    text: &str,
+) -> Option<String> {
+    let clean = text.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let anchor_idx = anchor_word_id
+        .and_then(|aid| tr.words.iter().position(|w| w.id == aid))
+        .unwrap_or_else(|| tr.words.len().saturating_sub(1));
+    let (seg_id, start_sec, end_sec) = if let Some(anchor) = tr.words.get(anchor_idx) {
+        (anchor.segment_id.clone(), anchor.end_sec, anchor.end_sec + 0.35)
+    } else {
+        let seg_id = tr
+            .segments
+            .first()
+            .map(|s| s.id.clone())
+            .unwrap_or_else(|| next_unique_id("seg"));
+        (seg_id, 0.0, 0.4)
+    };
+    let new_id = next_unique_id("word_synth");
+    let word = AxcutWord {
+        id: new_id.clone(),
+        segment_id: seg_id.clone(),
+        start_sec,
+        end_sec,
+        text: clean.to_owned(),
+        original_text: None,
+        source: Some(WordSource::Synth),
+    };
+    let insert_at = if tr.words.is_empty() {
+        0
+    } else {
+        (anchor_idx + 1).min(tr.words.len())
+    };
+    tr.words.insert(insert_at, word);
+    if let Some(seg) = tr.segments.iter_mut().find(|s| s.id == seg_id) {
+        seg.word_ids.push(new_id.clone());
+        seg.end_sec = seg.end_sec.max(end_sec);
+        seg.text = tr
+            .words
+            .iter()
+            .filter(|w| w.segment_id == seg_id)
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+    } else {
+        tr.segments.push(AxcutTranscriptSegment {
+            id: seg_id,
+            kind: TranscriptSegmentKind::Speech,
+            start_sec,
+            end_sec,
+            text: clean.to_owned(),
+            word_ids: vec![new_id.clone()],
+        });
+    }
+    Some(new_id)
+}
+
+pub fn insert_synth_word(
+    doc: &mut AxcutDocument,
+    asset_id: &str,
+    anchor_word_id: Option<&str>,
+    text: &str,
+) -> Option<String> {
+    if let Some(tr) = doc.transcripts.iter_mut().find(|t| t.asset_id == asset_id) {
+        return insert_word_into_transcript(tr, anchor_word_id, text);
+    }
+    if let Some(tr) = doc.transcript.as_mut().filter(|t| t.asset_id == asset_id) {
+        return insert_word_into_transcript(tr, anchor_word_id, text);
+    }
+    None
+}
+
+/// Add non-destructive `AxcutTrimRange` entries for speech gaps >= `min_gap_sec`.
+pub fn cut_silences(doc: &mut AxcutDocument, min_gap_sec: f64) -> usize {
+    let words = build_transcript_words(doc, "recording");
+    if words.len() < 2 {
+        return 0;
+    }
+    let mut added = 0usize;
+    let pad = 0.08;
+    for pair in words.windows(2) {
+        let prev = &pair[0];
+        let next = &pair[1];
+        if prev.asset_id != next.asset_id {
+            continue;
+        }
+        let gap = next.start_sec - prev.end_sec;
+        if gap >= min_gap_sec {
+            let s0 = (prev.end_sec + pad).max(0.0);
+            let s1 = (next.start_sec - pad).max(s0);
+            if s1 - s0 >= 0.15 {
+                let already = doc.timeline.trim_ranges.iter().any(|t| {
+                    t.asset_id == prev.asset_id && t.start_sec <= s0 + 0.05 && t.end_sec >= s1 - 0.05
+                });
+                if !already {
+                    doc.timeline.trim_ranges.push(AxcutTrimRange {
+                        id: next_unique_id("trim_sil"),
+                        asset_id: prev.asset_id.clone(),
+                        clip_id: prev.clip_id.clone(),
+                        start_sec: s0,
+                        end_sec: s1,
+                        reason: "Auto-cut silence".to_owned(),
+                        origin: RegionOrigin::Agent,
+                    });
+                    added += 1;
+                }
+            }
+        }
+    }
+    added
+}
+
+/// Add non-destructive `AxcutTrimRange` entries for all detected untrimmed filler words.
+pub fn cut_fillers(doc: &mut AxcutDocument) -> usize {
+    let words = build_transcript_words(doc, "recording");
+    let mut added = 0usize;
+    for w in words {
+        if w.is_filler && !w.trimmed {
+            doc.timeline.trim_ranges.push(AxcutTrimRange {
+                id: next_unique_id("trim_fil"),
+                asset_id: w.asset_id,
+                clip_id: w.clip_id,
+                start_sec: w.start_sec.max(0.0),
+                end_sec: w.end_sec.max(w.start_sec + 0.08),
+                reason: format!("Filler cut: {}", w.text),
+                origin: RegionOrigin::Agent,
+            });
+            added += 1;
+        }
+    }
+    added
+}
+
+pub fn whisper_server_is_up(port: u16) -> bool {
+    TcpStream::connect(("127.0.0.1", port)).is_ok()
+}
+
+/// Ensure a local Whisper HTTP inference server is reachable on `127.0.0.1:8788`,
+/// starting `whisper-server.exe` invisibly if bundled on disk.
+pub fn ensure_whisper_server_running(
+    models_dir: &Path,
+    managed_child: &mut Option<Child>,
+) -> Result<()> {
+    const WHISPER_PORT: u16 = 8788;
+    if whisper_server_is_up(WHISPER_PORT) {
+        return Ok(());
+    }
+    let probe = probe_stt_runtime(models_dir);
+    let Some(bin) = probe.server_bin else {
+        bail!("whisper-server.exe not found on PATH or runtime dir");
+    };
+    let model_path = std::fs::read_dir(models_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("ggml-") && n.ends_with(".bin"))
+        })
+        .context("No ggml-*.bin Whisper model downloaded in models dir")?;
+
+    let mut cmd = Command::new(&bin);
+    cmd.args([
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8788",
+        "-m",
+        &model_path.to_string_lossy(),
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("failed to launch {}", bin.display()))?;
+    *managed_child = Some(child);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if whisper_server_is_up(WHISPER_PORT) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    bail!("whisper-server did not listen on 127.0.0.1:{WHISPER_PORT} within 5s")
+}
+
+/// Translate transcript segments into `target_lang_label` via the configured LLM provider.
+pub fn translate_segments_via_llm(
+    provider_id: &str,
+    model: &str,
+    base_url_override: Option<&str>,
+    api_key: SecretString,
+    target_lang_label: &str,
+    segments: &[(String, String)],
+) -> Result<BTreeMap<String, String>> {
+    if segments.is_empty() {
+        bail!("No transcript segments to translate");
+    }
+    let cfg = HttpsTransportConfig::for_provider(provider_id, api_key, base_url_override)?;
+    let mut transport = HttpsSseTransport::new(cfg);
+
+    let payload = serde_json::json!(segments
+        .iter()
+        .map(|(id, text)| serde_json::json!({ "id": id, "text": text }))
+        .collect::<Vec<_>>());
+
+    let sys = format!(
+        "You are a concise subtitle translator. Translate every JSON item's `text` into {target_lang_label}. \
+         Reply ONLY with a single raw JSON object mapping each `id` to its translated string, with no markdown fences."
+    );
+    let user_msg = ChatMessage {
+        id: next_unique_id("tr_req"),
+        role: ChatRole::User,
+        content: payload.to_string(),
+        created_at: "2026-12-12T00:00:00Z".to_owned(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    };
+    let (_, body) = build_wire_request(provider_id, model, &sys, &[user_msg], &[], None, true)?;
+    let turn = transport.complete_turn(&body)?;
+    let cleaned = turn
+        .text
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let parsed: BTreeMap<String, String> = serde_json::from_str(cleaned)
+        .with_context(|| format!("LLM translation did not return valid JSON map: {cleaned}"))?;
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openscreen_core::document::{create_empty_document, AxcutAsset, AxcutClip};
+
+    fn sample_doc() -> AxcutDocument {
+        let mut doc = create_empty_document("tr_test", "Transcript", "2026-12-12T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: openscreen_core::document::AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Take".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        doc.transcripts.push(AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "s1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 4.5,
+                text: "Um hello world".into(),
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
+            }],
+            words: vec![
+                AxcutWord { id: "w1".into(), segment_id: "s1".into(), start_sec: 0.5, end_sec: 0.8, text: "Um".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w2".into(), segment_id: "s1".into(), start_sec: 0.9, end_sec: 1.3, text: "hello".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w3".into(), segment_id: "s1".into(), start_sec: 3.1, end_sec: 3.6, text: "world".into(), original_text: None, source: Some(WordSource::Asr) },
+            ],
+        });
+        doc
+    }
+
+    #[test]
+    fn transcript_trim_edit_insert_and_smart_cuts_work() {
+        let mut doc = sample_doc();
+        let words = build_transcript_words(&doc, "recording");
+        assert_eq!(words.len(), 3);
+        assert!(words[0].is_filler);
+        assert!(!words[1].trimmed);
+
+        // Trim word 2 then restore it
+        assert!(toggle_trim_for_word(&mut doc, &words[1]));
+        assert!(build_transcript_words(&doc, "recording")[1].trimmed);
+        let words_after = build_transcript_words(&doc, "recording");
+        assert!(toggle_trim_for_word(&mut doc, &words_after[1]));
+        assert!(!build_transcript_words(&doc, "recording")[1].trimmed);
+
+        // Inline word text edit
+        assert!(set_word_text(&mut doc, "a1", "w2", "bonjour"));
+        assert_eq!(doc.transcripts[0].words[1].text, "bonjour");
+        assert!(doc.transcripts[0].segments[0].text.contains("bonjour"));
+
+        // Insert synth word
+        let synth = insert_synth_word(&mut doc, "a1", Some("w3"), "today");
+        assert!(synth.is_some());
+        assert_eq!(doc.transcripts[0].words.len(), 4);
+
+        // Cut fillers & silences (>= 1.2s gap between w2 and w3)
+        assert_eq!(cut_fillers(&mut doc), 1);
+        assert_eq!(cut_silences(&mut doc, 1.0), 1);
+        assert_eq!(doc.timeline.trim_ranges.len(), 2);
+    }
+}

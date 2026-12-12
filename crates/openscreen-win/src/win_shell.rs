@@ -6,8 +6,10 @@
 //!   with `SetWindowDisplayAffinity` (`WDA_EXCLUDEFROMCAPTURE` / `OPENSCREEN_DISABLE_CONTENT_PROTECTION=1`)
 //! - System Tray (`Shell_NotifyIconW`) & Global Hotkey (`Ctrl+Shift+O` via `RegisterHotKey`)
 
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -60,7 +62,8 @@ use openscreen_core::audio_live::edited_timeline_duration_sec;
 use openscreen_core::commands::DocumentCommand;
 use openscreen_core::document::{
     create_empty_document, AnnotationType, AssetKind, AudioTrackKind, AxcutAsset,
-    AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange, AxcutTranscript, RegionOrigin,
+    AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange, AxcutTranscript,
+    AxcutTranscriptSegment, RegionOrigin, TranscriptSegmentKind,
 };
 use openscreen_core::secrets::{
     llm_secret_account, resolve_provider_api_key, SecretString,
@@ -216,6 +219,7 @@ fn apply_native_cursor(kind: NativeCursorKind) {
 struct ExportJobState {
     running: bool,
     progress_frames: u64,
+    last_output_path: Option<PathBuf>,
     finished_msg: Option<String>,
 }
 
@@ -230,6 +234,8 @@ struct AsyncAiJobState {
     pending_mutated_doc: Option<AxcutDocument>,
     pending_transcript: Option<AxcutTranscript>,
     pending_audio_track: Option<(AxcutAsset, AxcutAudioTrack)>,
+    pending_caption_translation: Option<(String, String, BTreeMap<String, String>)>,
+    pending_llm_models: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,6 +269,10 @@ struct EditorWindowCtx {
     ai_job: Arc<Mutex<AsyncAiJobState>>,
     current_cursor: NativeCursorKind,
     capture: Option<ActiveWgcCapture>,
+    mcp_runtime: crate::mcp_runtime::McpRuntimeController,
+    whisper_child: Option<std::process::Child>,
+    chat_cancel: Arc<AtomicBool>,
+    export_cancel: Arc<AtomicBool>,
 }
 
 fn paint_hud_window(
@@ -298,6 +308,15 @@ impl Win32PilotSession {
         state.onnx_ready = crate::settings_store::onnx_segmentation_ready();
         state.rec_sources = enumerate_win32_displays();
         state.hydrate_settings(default_app_config_dir(), open_native_vault().as_ref());
+        let projects_dir = state
+            .project_path
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| default_app_config_dir()));
+        let mut mcp_runtime = crate::mcp_runtime::McpRuntimeController::new(projects_dir);
+        let initial_mcp = state.to_persisted_settings().mcp_settings;
+        state.mcp_status = mcp_runtime.apply_settings(&initial_mcp, &state.mcp_status.token);
         let hinstance = unsafe { GetModuleHandleW(None)? };
         let editor_cls = w!("OpenScreenNativeEditor");
         let hud_cls = w!("OpenScreenNativeHud");
@@ -439,6 +458,10 @@ impl Win32PilotSession {
             ai_job: Arc::new(Mutex::new(AsyncAiJobState::default())),
             current_cursor: NativeCursorKind::Arrow,
             capture: None,
+            mcp_runtime,
+            whisper_child: None,
+            chat_cancel: Arc::new(AtomicBool::new(false)),
+            export_cancel: Arc::new(AtomicBool::new(false)),
         });
 
         unsafe {
@@ -525,15 +548,22 @@ impl Win32PilotSession {
         if let Ok(mut job) = self.ctx.export_job.lock() {
             if let Some(done_msg) = job.finished_msg.take() {
                 job.running = false;
+                self.ctx.state.export_running = false;
+                if let Some(out_p) = job.last_output_path.take() {
+                    self.ctx.state.export_last_output_path = Some(out_p);
+                }
                 self.ctx.state.status_banner = Some(done_msg.clone());
                 self.ctx.state.export_status_text = Some(done_msg);
                 self.ctx.needs_render = true;
-            } else if job.running && job.progress_frames > 0 {
-                self.ctx.state.status_banner = Some(format!(
-                    "Exporting... ({} frames)",
-                    job.progress_frames
-                ));
-                self.ctx.needs_render = true;
+            } else if job.running {
+                self.ctx.state.export_running = true;
+                if job.progress_frames > 0 {
+                    self.ctx.state.status_banner = Some(format!(
+                        "Exporting... ({} frames)",
+                        job.progress_frames
+                    ));
+                    self.ctx.needs_render = true;
+                }
             }
         }
         // Poll async LLM / STT / TTS / HeyGen background job outputs.
@@ -550,18 +580,48 @@ impl Win32PilotSession {
                 self.ctx.state.stt_status = msg;
                 self.ctx.needs_render = true;
             }
+            if let Some(models) = ai.pending_llm_models.take() {
+                self.ctx.state.available_llm_models = models;
+                self.ctx.needs_render = true;
+            }
             for reply in ai.pending_chat_replies.drain(..) {
                 self.ctx.state.chat_messages.push(reply);
                 self.ctx.needs_render = true;
             }
             if let Some(hist) = ai.pending_chat_history.take() {
-                self.ctx.state.chat_history = hist;
+                self.ctx.state.chat_history = hist.clone();
+                self.ctx.state.chat_sessions.active_session_mut().messages = hist;
+                let _ = self.ctx.state.chat_sessions.save(&self.ctx.state.settings_dir);
+            }
+            if let Some((asset_id, lang_code, tr_map)) = ai.pending_caption_translation.take() {
+                let prev = self.ctx.state.doc.clone();
+                openscreen_core::captions::write_caption_translation(
+                    &mut self.ctx.state.doc,
+                    &lang_code,
+                    &lang_code.to_uppercase(),
+                    &asset_id,
+                    tr_map,
+                    Some(self.ctx.state.model_id.clone()),
+                );
+                self.ctx.state.caption_settings.language = Some(lang_code.clone());
+                openscreen_core::captions::write_caption_settings(
+                    &mut self.ctx.state.doc,
+                    &self.ctx.state.caption_settings,
+                );
+                self.ctx.state.caption_language = lang_code;
+                self.ctx.state.history.push_snapshot("Translate Captions", prev);
+                self.ctx.state.dirty = true;
+                self.ctx.state.scene_dirty = true;
+                self.ctx.needs_render = true;
             }
             if let Some(mut next_doc) = ai.pending_mutated_doc.take() {
                 let prev = self.ctx.state.doc.clone();
                 if let Some(tr) = ai.pending_transcript.take() {
+                    next_doc.transcripts.retain(|t| t.asset_id != tr.asset_id);
+                    next_doc.transcripts.push(tr.clone());
                     next_doc.transcript = Some(tr);
                 }
+                self.ctx.state.chat_undo_batch_doc = Some(prev.clone());
                 self.ctx.state.doc = next_doc;
                 self.ctx.state.history.push_snapshot("AI Assistant Edit", prev);
                 self.ctx.state.dirty = true;
@@ -569,6 +629,8 @@ impl Win32PilotSession {
                 self.ctx.needs_render = true;
             } else if let Some(tr) = ai.pending_transcript.take() {
                 let prev = self.ctx.state.doc.clone();
+                self.ctx.state.doc.transcripts.retain(|t| t.asset_id != tr.asset_id);
+                self.ctx.state.doc.transcripts.push(tr.clone());
                 self.ctx.state.doc.transcript = Some(tr);
                 self.ctx.state.history.push_snapshot("Whisper STT Transcript", prev);
                 self.ctx.state.dirty = true;
@@ -682,6 +744,10 @@ impl Win32PilotSession {
 
 impl Drop for Win32PilotSession {
     fn drop(&mut self) {
+        self.ctx.mcp_runtime.stop();
+        if let Some(mut child) = self.ctx.whisper_child.take() {
+            let _ = child.kill();
+        }
         unsafe {
             let _ = UnregisterHotKey(self.editor_hwnd, HOTKEY_TOGGLE_ID);
             remove_tray_icon(self.editor_hwnd);
@@ -975,6 +1041,49 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.state.settings_tts_key_draft.push(ch);
                             }
                         }
+                        Some(InputFocusTarget::McpPortInput) => {
+                            if ch == '\x08' {
+                                ctx.state.mcp_port_draft.pop();
+                            } else if ch == '\r' || ch == '\n' {
+                                handle_ui_hit(
+                                    hwnd,
+                                    ctx,
+                                    UiControlHit::PanelControl(InspectorControlAction::ApplyMcpPort),
+                                );
+                            } else if ch.is_ascii_digit() && ctx.state.mcp_port_draft.len() < 5 {
+                                ctx.state.mcp_port_draft.push(ch);
+                            }
+                        }
+                        Some(InputFocusTarget::PresetNameInput) => {
+                            if ch == '\x08' {
+                                ctx.state.preset_name_draft.pop();
+                            } else if ch == '\r' || ch == '\n' {
+                                let act = match ctx.state.preset_inline_mode {
+                                    crate::presets_store::PresetInlineMode::Rename(_) => {
+                                        InspectorControlAction::PresetSubmitRename
+                                    }
+                                    _ => InspectorControlAction::PresetSubmitCreate,
+                                };
+                                handle_ui_hit(hwnd, ctx, UiControlHit::PanelControl(act));
+                            } else if !ch.is_control() {
+                                ctx.state.preset_name_draft.push(ch);
+                            }
+                        }
+                        Some(InputFocusTarget::TranscriptWordEdit) => {
+                            if ch == '\x08' {
+                                ctx.state.transcript_word_edit_draft.pop();
+                            } else if ch == '\r' || ch == '\n' {
+                                handle_ui_hit(
+                                    hwnd,
+                                    ctx,
+                                    UiControlHit::PanelControl(
+                                        InspectorControlAction::CommitEditSelectedWord,
+                                    ),
+                                );
+                            } else if !ch.is_control() {
+                                ctx.state.transcript_word_edit_draft.push(ch);
+                            }
+                        }
                         Some(InputFocusTarget::ChatInput) => {
                             ctx.state.ime.push_char(ch);
                         }
@@ -1030,6 +1139,16 @@ unsafe extern "system" fn editor_wnd_proc(
                                 }
                                 Some(InputFocusTarget::SettingsTtsApiKey) => {
                                     ctx.state.settings_tts_key_draft = clean.to_string();
+                                }
+                                Some(InputFocusTarget::McpPortInput) => {
+                                    ctx.state.mcp_port_draft =
+                                        clean.chars().filter(|c| c.is_ascii_digit()).take(5).collect();
+                                }
+                                Some(InputFocusTarget::PresetNameInput) => {
+                                    ctx.state.preset_name_draft.push_str(clean);
+                                }
+                                Some(InputFocusTarget::TranscriptWordEdit) => {
+                                    ctx.state.transcript_word_edit_draft.push_str(clean);
                                 }
                                 _ if ctx.state.chat_open && ctx.state.dialog == ActiveDialog::None => {
                                     ctx.state.ime.committed.push_str(&pasted);
@@ -1098,7 +1217,15 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     return LRESULT(0);
                 } else if (vk == VK_DELETE.0 || vk == VK_BACK.0) && ctx.state.focused_input.is_none() {
-                    ctx.state.apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
+                    if ctx.state.facet == InspectorFacet::Transcript
+                        && ctx.state.selected_transcript_word_id.is_some()
+                    {
+                        ctx.state
+                            .apply_panel_action(InspectorControlAction::ToggleTrimSelectedWord);
+                    } else {
+                        ctx.state
+                            .apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
+                    }
                     return LRESULT(0);
                 } else if !ctrl && ctx.state.focused_input.is_none() && !ctx.state.chat_open && matches!(vk, 0x41 | 0x43 | 0x4D | 0x53 | 0x54 | 0x56 | 0x5A) {
                     match vk {
@@ -1585,6 +1712,10 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
             }
             WM_DESTROY => {
+                ctx.mcp_runtime.stop();
+                if let Some(mut child) = ctx.whisper_child.take() {
+                    let _ = child.kill();
+                }
                 remove_tray_icon(hwnd);
                 unsafe { PostQuitMessage(0) };
                 return LRESULT(0);
@@ -1812,20 +1943,25 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             let fps = ctx.state.export_fps;
                             let doc_clone = ctx.state.doc.clone();
                             let job_arc = Arc::clone(&ctx.export_job);
+                            ctx.export_cancel.store(false, Ordering::Relaxed);
+                            let cancel_flag = Arc::clone(&ctx.export_cancel);
+                            ctx.state.export_running = true;
                             if let Ok(mut job) = job_arc.lock() {
                                 job.running = true;
                                 job.progress_frames = 0;
+                                job.last_output_path = None;
                                 job.finished_msg = None;
                             }
                             ctx.state.status_banner = Some("Exporting...".into());
                             std::thread::spawn(move || {
-                                let res = crate::compositor_bridge::export_project_video(
+                                let res = crate::compositor_bridge::export_project_video_cancellable(
                                     &doc_clone,
                                     &fmt,
                                     w,
                                     h,
                                     fps,
                                     &out_path,
+                                    cancel_flag,
                                     |frames| {
                                         if let Ok(mut j) = job_arc.lock() {
                                             j.progress_frames = frames;
@@ -1834,10 +1970,15 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                 );
                                 if let Ok(mut j) = job_arc.lock() {
                                     j.running = false;
-                                    j.finished_msg = Some(match res {
-                                        Ok(msg) => msg,
-                                        Err(e) => format!("Export failed: {e:#}"),
-                                    });
+                                    match res {
+                                        Ok(msg) => {
+                                            j.last_output_path = Some(out_path);
+                                            j.finished_msg = Some(msg);
+                                        }
+                                        Err(e) => {
+                                            j.finished_msg = Some(format!("Export failed: {e:#}"));
+                                        }
+                                    }
                                 }
                             });
                         }
@@ -1847,6 +1988,203 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             ctx.state.apply_panel_action(act);
                         }
                     }
+                }
+                InspectorControlAction::CancelExport => {
+                    ctx.export_cancel.store(true, Ordering::Relaxed);
+                    ctx.state.status_banner = Some("Cancelling export...".into());
+                }
+                InspectorControlAction::RevealExportFile => {
+                    if let Some(path) = &ctx.state.export_last_output_path {
+                        use std::os::windows::process::CommandExt;
+                        let arg = format!("/select,{}", path.display());
+                        let _ = std::process::Command::new("explorer.exe")
+                            .arg(arg)
+                            .creation_flags(0x0800_0000)
+                            .spawn();
+                    } else {
+                        ctx.state.status_banner = Some("No recent export to reveal".into());
+                    }
+                }
+                InspectorControlAction::PresetRevealFolder => {
+                    use std::os::windows::process::CommandExt;
+                    let dir = crate::presets_store::StylePresetStore::new(&ctx.state.settings_dir)
+                        .presets_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(&dir)
+                        .creation_flags(0x0800_0000)
+                        .spawn();
+                    ctx.state.status_banner = Some(format!("Opened {}", dir.display()));
+                }
+                InspectorControlAction::ApplyMcpPort => {
+                    match ctx.state.mcp_port_draft.trim().parse::<u16>() {
+                        Ok(port) if port >= 1024 => {
+                            ctx.state.mcp_status.port = port;
+                            let persisted = ctx.state.to_persisted_settings();
+                            ctx.state.mcp_status = ctx
+                                .mcp_runtime
+                                .apply_settings(&persisted.mcp_settings, &ctx.state.mcp_status.token);
+                            let _ = save_persisted_settings(&ctx.state.settings_dir, &persisted);
+                            ctx.state.focused_input = None;
+                            ctx.state.settings_status_line = format!("MCP port set to {port}");
+                            ctx.state.status_banner = Some(ctx.state.mcp_status.url.clone());
+                        }
+                        _ => {
+                            ctx.state.settings_status_line = "Enter a valid port (1024-65535)".into();
+                        }
+                    }
+                }
+                InspectorControlAction::RegenerateMcpToken => {
+                    let vault = open_native_vault();
+                    let tok = crate::mcp_runtime::regenerate_mcp_token(
+                        vault.as_ref(),
+                        &ctx.state.settings_dir,
+                    );
+                    let persisted = ctx.state.to_persisted_settings();
+                    ctx.state.mcp_status = ctx.mcp_runtime.apply_settings(&persisted.mcp_settings, &tok);
+                    ctx.state.settings_status_line = "Regenerated MCP bearer token".into();
+                    ctx.state.status_banner = Some("Regenerated MCP bearer token".into());
+                }
+                InspectorControlAction::CopyMcpToken
+                | InspectorControlAction::CopyMcpClaudeCmd
+                | InspectorControlAction::CopyMcpCodexCmd => {
+                    let text = match act {
+                        InspectorControlAction::CopyMcpToken => ctx.state.mcp_status.token.clone(),
+                        InspectorControlAction::CopyMcpClaudeCmd => {
+                            crate::mcp_runtime::claude_code_command(
+                                &ctx.state.mcp_status.url,
+                                &ctx.state.mcp_status.token,
+                            )
+                        }
+                        _ => crate::mcp_runtime::codex_command(&ctx.state.mcp_status.url),
+                    };
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(text);
+                        let msg = "Copied to clipboard".to_string();
+                        ctx.state.settings_status_line = msg.clone();
+                        ctx.state.status_banner = Some(msg);
+                    }
+                }
+                InspectorControlAction::TranslateCaptions => {
+                    let vault = open_native_vault();
+                    let env_keys = get_provider_definition(&ctx.state.provider_id)
+                        .map(|d| d.env_keys)
+                        .unwrap_or(&[]);
+                    let api_key = resolve_provider_api_key(
+                        vault.as_ref(),
+                        &ctx.state.provider_id,
+                        env_keys,
+                    )
+                    .ok()
+                    .and_then(|(s, _)| s)
+                    .unwrap_or_default();
+                    let segs: Vec<(String, String)> = ctx
+                        .state
+                        .doc
+                        .transcript
+                        .as_ref()
+                        .map(|tr| {
+                            if !tr.segments.is_empty() {
+                                tr.segments
+                                    .iter()
+                                    .filter(|s| s.kind == TranscriptSegmentKind::Speech && !s.text.trim().is_empty())
+                                    .map(|s| (s.id.clone(), s.text.clone()))
+                                    .collect()
+                            } else if !tr.words.is_empty() {
+                                vec![(
+                                    tr.words.first().map(|w| w.segment_id.clone()).unwrap_or_else(|| "seg_0".into()),
+                                    tr.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+                                )]
+                            } else {
+                                Vec::new()
+                            }
+                        })
+                        .unwrap_or_default();
+                    let asset_id = ctx
+                        .state
+                        .doc
+                        .transcript
+                        .as_ref()
+                        .map(|t| t.asset_id.clone())
+                        .unwrap_or_else(|| "asset_1".into());
+                    if segs.is_empty() {
+                        ctx.state.status_banner = Some("No transcript segments to translate".into());
+                    } else if api_key.is_empty() {
+                        ctx.state.status_banner =
+                            Some(format!("Configure {} API key in Settings to translate", ctx.state.provider_id));
+                    } else {
+                        let ai_arc = Arc::clone(&ctx.ai_job);
+                        if let Ok(mut j) = ai_arc.lock() {
+                            j.running = true;
+                        }
+                        let provider_id = ctx.state.provider_id.clone();
+                        let model = ctx.state.model_id.clone();
+                        let base_override = (!ctx.state.llm_base_url.trim().is_empty())
+                            .then(|| ctx.state.llm_base_url.trim().to_string());
+                        let target_lang = ctx.state.caption_target_lang.clone();
+                        ctx.state.status_banner = Some(format!("Translating captions -> {target_lang}..."));
+                        std::thread::spawn(move || {
+                            let res = crate::transcript_ops::translate_segments_via_llm(
+                                &provider_id,
+                                &model,
+                                base_override.as_deref(),
+                                api_key,
+                                &target_lang,
+                                &segs,
+                            );
+                            if let Ok(mut j) = ai_arc.lock() {
+                                j.running = false;
+                                match res {
+                                    Ok(map) => {
+                                        let count = map.len();
+                                        j.pending_caption_translation =
+                                            Some((asset_id, target_lang.clone(), map));
+                                        j.pending_status =
+                                            Some(format!("Translated {count} segments ({target_lang})"));
+                                    }
+                                    Err(e) => {
+                                        j.pending_status = Some(format!("Translate failed: {e:#}"));
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+                InspectorControlAction::ChatCancelTurn => {
+                    ctx.chat_cancel.store(true, Ordering::Relaxed);
+                    ctx.state.chat_messages.push("Assistant: [Cancelled by user]".into());
+                    ctx.state.status_banner = Some("Cancelled AI turn".into());
+                }
+                InspectorControlAction::RefreshLlmModels => {
+                    let vault = open_native_vault();
+                    let env_keys = get_provider_definition(&ctx.state.provider_id)
+                        .map(|d| d.env_keys)
+                        .unwrap_or(&[]);
+                    let api_key = resolve_provider_api_key(
+                        vault.as_ref(),
+                        &ctx.state.provider_id,
+                        env_keys,
+                    )
+                    .ok()
+                    .and_then(|(s, _)| s)
+                    .map(|s| s.expose().to_string());
+                    let provider_id = ctx.state.provider_id.clone();
+                    let base_override = (!ctx.state.llm_base_url.trim().is_empty())
+                        .then(|| ctx.state.llm_base_url.trim().to_string());
+                    let ai_arc = Arc::clone(&ctx.ai_job);
+                    ctx.state.settings_status_line = "Fetching models...".into();
+                    std::thread::spawn(move || {
+                        let models = crate::chat_store::list_provider_models(
+                            &provider_id,
+                            base_override.as_deref(),
+                            api_key.as_deref(),
+                        );
+                        let count = models.len();
+                        if let Ok(mut j) = ai_arc.lock() {
+                            j.pending_llm_models = Some(models);
+                            j.pending_settings_status = Some(format!("Loaded {count} models for `{provider_id}`"));
+                        }
+                    });
                 }
                 InspectorControlAction::SaveLlmApiKey => {
                     let draft = ctx.state.settings_api_key_draft.trim().to_string();
@@ -2001,10 +2339,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     run_vault_migration_into_ui(ctx, false);
                 }
                 other => {
+                    let is_mcp_runtime_change = matches!(
+                        other,
+                        InspectorControlAction::ToggleMcpServer
+                            | InspectorControlAction::ToggleMcpAllowEdits
+                    );
                     let is_setting_change = matches!(
                         other,
                         InspectorControlAction::CycleLlmProvider
                             | InspectorControlAction::SelectLlmProvider(_)
+                            | InspectorControlAction::SelectLlmModel(_)
                             | InspectorControlAction::DialogToggleAgentEdits
                             | InspectorControlAction::CycleWhisperModel
                             | InspectorControlAction::ToggleAutoTranscribe
@@ -2013,8 +2357,25 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::CycleTtsProvider
                             | InspectorControlAction::SelectTtsProvider(_)
                             | InspectorControlAction::ToggleMuteRecording
+                            | InspectorControlAction::ToggleMcpServer
+                            | InspectorControlAction::ToggleMcpAllowEdits
                     );
                     ctx.state.apply_panel_action(other.clone());
+                    if is_mcp_runtime_change {
+                        let persisted = ctx.state.to_persisted_settings();
+                        ctx.state.mcp_status = ctx.mcp_runtime.apply_settings(
+                            &persisted.mcp_settings,
+                            &ctx.state.mcp_status.token,
+                        );
+                        if let Some(err) = &ctx.state.mcp_status.error {
+                            ctx.state.settings_status_line = err.clone();
+                        } else if ctx.state.mcp_status.running {
+                            ctx.state.settings_status_line =
+                                format!("MCP listening at {}", ctx.state.mcp_status.url);
+                        } else {
+                            ctx.state.settings_status_line = "MCP server stopped".into();
+                        }
+                    }
                     if matches!(
                         other,
                         InspectorControlAction::SetOutputGain(_) | InspectorControlAction::ResetAudio
@@ -2214,6 +2575,17 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         .is_some_and(|u| u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost"));
 
                 ctx.state.chat_messages.push(format!("User: {prompt}"));
+                let user_msg = openscreen_core::ai::ChatMessage {
+                    id: next_unique_id("chat_u"),
+                    role: openscreen_core::ai::ChatRole::User,
+                    content: prompt.clone(),
+                    created_at: "2026-12-12T00:00:00Z".into(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                };
+                ctx.state.chat_history.push(user_msg.clone());
+                ctx.state.chat_sessions.active_session_mut().messages.push(user_msg);
+                let _ = ctx.state.chat_sessions.save(&ctx.state.settings_dir);
                 if api_key.is_empty() && !local_url {
                     ctx.state.chat_messages.push(format!(
                         "No API key configured for `{}` (Settings -> AI / LLM).",
@@ -2227,6 +2599,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ) {
                         Ok(cfg) => {
                             let ai_arc = Arc::clone(&ctx.ai_job);
+                            ctx.chat_cancel.store(false, Ordering::Relaxed);
+                            let cancel_flag = Arc::clone(&ctx.chat_cancel);
                             if let Ok(mut j) = ai_arc.lock() {
                                 j.running = true;
                             }
@@ -2246,6 +2620,12 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                     max_turns: 8,
                                 };
                                 let res = run_agent_loop(&doc_clone, &hist_clone, &prompt_owned, &loop_cfg, &mut transport);
+                                if cancel_flag.load(Ordering::Relaxed) {
+                                    if let Ok(mut j) = ai_arc.lock() {
+                                        j.running = false;
+                                    }
+                                    return;
+                                }
                                 if let Ok(mut j) = ai_arc.lock() {
                                     j.running = false;
                                     match res {
@@ -2464,11 +2844,20 @@ fn spawn_stt_transcription(ctx: &mut EditorWindowCtx) {
         return;
     };
 
-    if !probe.ready && std::net::TcpStream::connect("127.0.0.1:8788").is_err() {
-        ctx.state.stt_status = probe.summary.clone();
-        ctx.state.settings_status_line = probe.summary.clone();
-        ctx.state.status_banner = Some(probe.summary);
-        return;
+    if !crate::transcript_ops::whisper_server_is_up(8788) {
+        if let Err(err) =
+            crate::transcript_ops::ensure_whisper_server_running(&models_dir, &mut ctx.whisper_child)
+        {
+            let msg = if probe.ready {
+                format!("Whisper launch failed: {err:#}")
+            } else {
+                format!("{} ({err:#})", probe.summary)
+            };
+            ctx.state.stt_status = msg.clone();
+            ctx.state.settings_status_line = msg.clone();
+            ctx.state.status_banner = Some(msg);
+            return;
+        }
     }
 
     let ai_arc = Arc::clone(&ctx.ai_job);
@@ -2525,8 +2914,11 @@ fn spawn_stt_transcription(ctx: &mut EditorWindowCtx) {
                         SttTiming::default(),
                     );
                     let mut words = Vec::new();
+                    let mut segments = Vec::new();
                     for seg in &norm.segments {
+                        let mut word_ids = Vec::with_capacity(seg.words.len());
                         for w in &seg.words {
+                            word_ids.push(w.id.clone());
                             words.push(openscreen_core::document::AxcutWord {
                                 id: w.id.clone(),
                                 segment_id: seg.id.clone(),
@@ -2537,6 +2929,14 @@ fn spawn_stt_transcription(ctx: &mut EditorWindowCtx) {
                                 source: Some(openscreen_core::document::WordSource::Asr),
                             });
                         }
+                        segments.push(AxcutTranscriptSegment {
+                            id: seg.id.clone(),
+                            kind: TranscriptSegmentKind::Speech,
+                            start_sec: seg.start_sec,
+                            end_sec: seg.end_sec,
+                            text: seg.text.clone(),
+                            word_ids,
+                        });
                     }
                     let count = words.len();
                     j.pending_transcript = Some(AxcutTranscript {
@@ -2545,7 +2945,7 @@ fn spawn_stt_transcription(ctx: &mut EditorWindowCtx) {
                         source_dsl_path: None,
                         source_json_path: None,
                         words,
-                        segments: Vec::new(),
+                        segments,
                     });
                     let msg = format!("Transcribed {count} words");
                     j.pending_stt_status = Some(msg.clone());
@@ -2607,6 +3007,8 @@ fn map_uia_action_to_hit(
                     .inspector_controls
                     .into_iter()
                     .chain(layout.dialog_controls)
+                    .chain(layout.presets_controls)
+                    .chain(layout.chat_controls)
                     .find(|ctrl| ctrl.id == rest)
                     .map(|ctrl| UiControlHit::PanelControl(ctrl.action))
             } else if let Some(rest) = automation_id.strip_prefix("timeline.pill.") {

@@ -479,6 +479,7 @@ pub enum SettingsTab {
     Llm,
     AudioStt,
     TtsHeygen,
+    Mcp,
     SafeStorageMigration,
 }
 
@@ -494,14 +495,14 @@ pub enum ActiveDialog {
     About,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BgTabKind {
     Image,
     Gradient,
     Color,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrameStyleKind {
     None,
     Window,
@@ -510,13 +511,13 @@ pub enum FrameStyleKind {
     Phone,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FrameThemeKind {
     Dark,
     Light,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WallpaperMotionKind {
     None,
     Drift,
@@ -524,7 +525,7 @@ pub enum WallpaperMotionKind {
     Waves,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShadowLevelKind {
     None,
     Light,
@@ -532,7 +533,7 @@ pub enum ShadowLevelKind {
     Strong,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CamCornerKind {
     TopLeft,
     TopRight,
@@ -540,7 +541,7 @@ pub enum CamCornerKind {
     BottomRight,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CamLayoutPreset {
     PictureInPicture,
     DualFrame,
@@ -571,13 +572,13 @@ impl CamLayoutPreset {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CamMaskShape {
     Square,
     Rectangle,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CamAnchorKind {
     TopLeft,
     Top,
@@ -630,7 +631,7 @@ impl CamAnchorKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CamBackgroundMode {
     None,
     Transparent,
@@ -771,6 +772,7 @@ pub enum InspectorControlAction {
     ResetCursorSize,
     ToggleCursorSmooth,
     ToggleClickBounce,
+    ToggleClickImpact,
     ToggleCursor3d,
     SetCursorMotionBlur(f32),
     ResetCursorMotionBlur,
@@ -779,8 +781,30 @@ pub enum InspectorControlAction {
     CycleCaptionStyle,
     SelectCaptionStyle(usize),
     CycleCaptionLanguage,
+    SetCaptionFont(&'static str),
+    ToggleCaptionBold,
+    SetCaptionFontSize(f32),
+    SetCaptionColor(&'static str),
+    SetCaptionPlate(&'static str),
+    SetCaptionPlateOpacity(f32),
+    SetCaptionAnchor(&'static str, &'static str),
+    SetCaptionInsetY(f32),
+    SetCaptionInsetX(f32),
+    SetCaptionMinWords(usize),
+    SetCaptionMaxWords(usize),
+    SelectCaptionDisplayLang(Option<String>),
+    CycleCaptionTargetLang,
+    DeleteCaptionTranslation,
+    SetCaptionLane(&'static str),
     TranslateCaptions,
     SeekTranscriptWord(f64),
+    SelectTranscriptWord(String, f64),
+    ToggleTrimSelectedWord,
+    StartEditSelectedWord,
+    CommitEditSelectedWord,
+    InsertSynthWord,
+    CutTranscriptSilences,
+    CutTranscriptFillers,
     SetZoomDepth(u8),
     SetZoom3dCamera(&'static str),
     SetZoomFocusMode(&'static str),
@@ -819,13 +843,39 @@ pub enum InspectorControlAction {
     ClearTtsApiKey,
     TestTtsVoice,
     ToggleMcpServer,
+    ToggleMcpAllowEdits,
+    ApplyMcpPort,
+    ToggleMcpShowToken,
+    CopyMcpToken,
+    RegenerateMcpToken,
+    CopyMcpClaudeCmd,
+    CopyMcpCodexCmd,
     RunMigrationDryRun,
     RunMigrationApply,
     VerifyNativeVault,
     ShortcutsResetDefaults,
     OpenSettingsFromChat,
     ChatNewConversation,
+    ChatSelectSession(String),
+    ChatDeleteSession(String),
+    ChatCancelTurn,
+    ChatUndoBatch,
     ChatSummarize,
+    RefreshLlmModels,
+    SelectLlmModel(String),
+    ApplyStylePresetById(String),
+    PresetStartCreate,
+    PresetSubmitCreate,
+    PresetCancelInline,
+    PresetExpandRow(String),
+    PresetUpdate(String),
+    PresetStartRename(String),
+    PresetSubmitRename,
+    PresetDelete(String),
+    PresetSetDefault(String),
+    PresetRevealFolder,
+    CancelExport,
+    RevealExportFile,
     OpenEditClip(Option<String>),
     EditClipSelectClip(String),
     EditClipSetStart(f64),
@@ -933,6 +983,8 @@ pub struct EditorLayout {
     pub app_menu_items: Vec<(AppMenuAction, String, RectF, bool)>,
     pub presets_menu_panel: Option<RectF>,
     pub presets_menu_items: Vec<(usize, String, RectF)>,
+    pub presets_controls: Vec<PanelControl>,
+    pub chat_controls: Vec<PanelControl>,
     pub dialog_panel: Option<RectF>,
     pub dialog_controls: Vec<PanelControl>,
     pub edit_clip_preview_rect: Option<RectF>,
@@ -1341,6 +1393,9 @@ pub enum InputFocusTarget {
     SettingsBaseUrl,
     SettingsTtsApiKey,
     SettingsTtsVoice,
+    McpPortInput,
+    PresetNameInput,
+    TranscriptWordEdit,
 }
 
 pub struct EditorPilotState {
@@ -1415,13 +1470,30 @@ pub struct EditorPilotState {
     pub cursor_size_pct: f32,
     pub cursor_smoothing: bool,
     pub cursor_click_bounce: bool,
+    pub click_impact: bool,
     pub cursor_3d: bool,
     pub cursor_motion_blur_pct: f32,
     pub transcript_subtab: TranscriptSubtab,
     pub captions_enabled: bool,
     pub caption_style_idx: usize,
     pub caption_language: String,
+    pub caption_settings: openscreen_core::captions::CaptionSettings,
+    pub caption_target_lang: String,
+    pub selected_transcript_word_id: Option<String>,
+    pub transcript_word_edit_draft: String,
     pub mcp_server_enabled: bool,
+    pub mcp_status: crate::mcp_runtime::McpRuntimeStatus,
+    pub mcp_port_draft: String,
+    pub mcp_show_token: bool,
+    pub style_presets: Vec<crate::presets_store::StylePresetEntry>,
+    pub preset_inline_mode: crate::presets_store::PresetInlineMode,
+    pub preset_name_draft: String,
+    pub preset_expanded_id: Option<String>,
+    pub chat_sessions: crate::chat_store::ChatSessionStore,
+    pub chat_undo_batch_doc: Option<AxcutDocument>,
+    pub available_llm_models: Vec<String>,
+    pub export_running: bool,
+    pub export_last_output_path: Option<PathBuf>,
     pub auto_focus_all: bool,
     pub rec_system_audio: bool,
     pub rec_mic: bool,
@@ -1606,6 +1678,10 @@ impl EditorPilotState {
             .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let click_impact = legacy
+            .and_then(|m| m.get("cursorClickImpact"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let cursor_motion_blur_pct = legacy
             .and_then(|m| m.get("cursorMotionBlur"))
             .and_then(|v| v.as_f64())
@@ -1704,6 +1780,22 @@ impl EditorPilotState {
             })
             .unwrap_or((1.0, 0.5, 0.5));
         let onnx_ready = crate::settings_store::onnx_segmentation_ready();
+        let mut caption_settings = openscreen_core::captions::read_caption_settings(&doc);
+        if legacy.is_none_or(|m| m.get("captions").is_none() && m.get("captionSettings").is_none()) {
+            caption_settings.enabled = false;
+        }
+        let caption_style_idx = caption_settings
+            .active_style_id()
+            .and_then(|id| {
+                openscreen_core::captions::CAPTION_STYLE_NAMES
+                    .iter()
+                    .position(|s| *s == id)
+            })
+            .unwrap_or(0);
+        let settings_dir = crate::settings_store::default_app_config_dir();
+        let style_presets = crate::presets_store::StylePresetStore::new(&settings_dir).list();
+        let chat_sessions = crate::chat_store::ChatSessionStore::load(&settings_dir);
+        let available_llm_models = crate::chat_store::curated_models_for_provider("google");
 
         Self {
             doc,
@@ -1777,13 +1869,33 @@ impl EditorPilotState {
             cursor_size_pct: 100.0,
             cursor_smoothing: true,
             cursor_click_bounce: true,
+            click_impact,
             cursor_3d,
             cursor_motion_blur_pct,
             transcript_subtab: TranscriptSubtab::Transcript,
-            captions_enabled: true,
-            caption_style_idx: 0,
-            caption_language: "Original".into(),
+            captions_enabled: caption_settings.enabled,
+            caption_style_idx,
+            caption_language: caption_settings
+                .language
+                .clone()
+                .unwrap_or_else(|| "Original".into()),
+            caption_settings,
+            caption_target_lang: "fr".into(),
+            selected_transcript_word_id: None,
+            transcript_word_edit_draft: String::new(),
             mcp_server_enabled: true,
+            mcp_status: crate::mcp_runtime::McpRuntimeStatus::default(),
+            mcp_port_draft: openscreen_core::secrets::DEFAULT_MCP_PORT.to_string(),
+            mcp_show_token: false,
+            style_presets,
+            preset_inline_mode: crate::presets_store::PresetInlineMode::Idle,
+            preset_name_draft: String::new(),
+            preset_expanded_id: None,
+            chat_sessions,
+            chat_undo_batch_doc: None,
+            available_llm_models,
+            export_running: false,
+            export_last_output_path: None,
             auto_focus_all: false,
             rec_system_audio: true,
             rec_mic: true,
@@ -1836,7 +1948,7 @@ impl EditorPilotState {
             settings_tts_key_draft: String::new(),
             settings_tts_key_status: "Not set".into(),
             migration_status: "Ready".into(),
-            settings_dir: crate::settings_store::default_app_config_dir(),
+            settings_dir,
             settings_status_line: String::new(),
         }
     }
@@ -1972,6 +2084,33 @@ impl EditorPilotState {
 
         let models_dir = config_dir.join("models");
         self.stt_status = crate::settings_store::probe_stt_runtime(&models_dir).summary;
+        self.mcp_server_enabled = loaded.mcp_settings.enabled;
+        self.mcp_port_draft = loaded.mcp_settings.port.to_string();
+        self.mcp_status.enabled = loaded.mcp_settings.enabled;
+        self.mcp_status.allow_edits = loaded.mcp_settings.allow_edits;
+        self.mcp_status.port = loaded.mcp_settings.port;
+        self.mcp_status.token =
+            crate::mcp_runtime::load_or_create_mcp_token(vault, &config_dir);
+        self.style_presets = crate::presets_store::StylePresetStore::new(&config_dir).list();
+        self.chat_sessions = crate::chat_store::ChatSessionStore::load(&config_dir);
+        if !self.chat_sessions.active_session().messages.is_empty() {
+            self.chat_history = self.chat_sessions.active_session().messages.clone();
+            self.chat_messages = self
+                .chat_history
+                .iter()
+                .map(|m| {
+                    let prefix = match m.role {
+                        openscreen_core::ai::ChatRole::User => "User: ",
+                        openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
+                        openscreen_core::ai::ChatRole::Tool => "Tool: ",
+                        openscreen_core::ai::ChatRole::System => "System: ",
+                    };
+                    format!("{prefix}{}", m.content)
+                })
+                .collect();
+        }
+        self.available_llm_models =
+            crate::chat_store::curated_models_for_provider(&self.provider_id);
         self.refresh_credential_statuses(vault);
     }
 
@@ -2013,9 +2152,15 @@ impl EditorPilotState {
                 allow_agent_edits: Some(self.allow_agent_edits),
             },
             mcp_settings: openscreen_core::secrets::McpSettings {
-                enabled: true,
-                allow_edits: self.allow_agent_edits,
-                ..openscreen_core::secrets::McpSettings::default()
+                enabled: self.mcp_server_enabled,
+                port: self
+                    .mcp_port_draft
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p >= 1024)
+                    .unwrap_or(self.mcp_status.port),
+                allow_edits: self.mcp_status.allow_edits,
             },
             audio_config: openscreen_core::secrets::AudioConfig {
                 stt_language: (!self.stt_language.eq_ignore_ascii_case("auto"))
@@ -2051,6 +2196,90 @@ impl EditorPilotState {
             self.model_id = def.default_model.to_string();
             self.llm_base_url.clear();
         }
+        self.available_llm_models = crate::chat_store::curated_models_for_provider(canonical);
+    }
+
+    pub fn sync_caption_settings_to_doc(&mut self) {
+        self.caption_settings = self.caption_settings.clone().clamped();
+        self.captions_enabled = self.caption_settings.enabled;
+        self.caption_language = self
+            .caption_settings
+            .language
+            .clone()
+            .unwrap_or_else(|| "Original".into());
+        self.caption_style_idx = self
+            .caption_settings
+            .active_style_id()
+            .and_then(|id| {
+                openscreen_core::captions::CAPTION_STYLE_NAMES
+                    .iter()
+                    .position(|s| *s == id)
+            })
+            .unwrap_or(self.caption_style_idx);
+        openscreen_core::captions::write_caption_settings(&mut self.doc, &self.caption_settings);
+        self.dirty = true;
+        self.scene_dirty = true;
+    }
+
+    pub fn apply_style_preset_entry(&mut self, entry: &crate::presets_store::StylePresetEntry) {
+        let prev = self.doc.clone();
+        let a = &entry.appearance;
+        self.wallpaper_value = a.wallpaper_value.clone();
+        self.bg_tab = if self.wallpaper_value.starts_with("linear-gradient(") {
+            BgTabKind::Gradient
+        } else if self.wallpaper_value.starts_with('#') {
+            BgTabKind::Color
+        } else {
+            BgTabKind::Image
+        };
+        self.wallpaper_motion = a.wallpaper_motion;
+        self.bg_blur_pct = a.bg_blur_pct.clamp(0.0, 100.0);
+        self.aspect_ratio = a.aspect_ratio.clone();
+        self.frame_style = a.frame_style;
+        self.frame_theme = a.frame_theme;
+        self.shadow_level = a.shadow_level;
+        self.padding_pct = a.padding_pct.clamp(0.0, 100.0);
+        self.roundness_px = a.roundness_px.clamp(0.0, 48.0);
+        self.motion_blur_pct = a.motion_blur_pct.clamp(0.0, 100.0);
+        self.cam_layout_preset = a.cam_preset;
+        self.cam_pip_enabled = a.cam_preset != CamLayoutPreset::NoWebcam;
+        self.cam_mask_shape = a.cam_shape;
+        self.cam_anchor = a.cam_anchor;
+        self.cam_size_pct = a.cam_size_pct.clamp(12.0, 50.0);
+        self.cam_bg_mode = a.cam_bg_mode;
+        self.cam_shadow_level = a.cam_shadow;
+        if let Some(t) = crate::settings_store::CURSOR_THEME_IDS
+            .iter()
+            .find(|(id, _)| *id == a.cursor_theme)
+            .map(|(id, _)| *id)
+        {
+            self.cursor_theme = t.to_owned();
+        }
+        self.cursor_size_pct = a.cursor_size.clamp(60.0, 180.0);
+        self.cursor_smoothing = a.cursor_smooth;
+        self.cursor_3d = a.cursor_3d;
+        self.cursor_click_bounce = a.click_bounce;
+        self.click_impact = a.click_impact;
+
+        remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
+        set_legacy_editor_field(&mut self.doc, "wallpaper", serde_json::json!(self.wallpaper_value));
+        set_legacy_editor_field(
+            &mut self.doc,
+            "backgroundBlur",
+            serde_json::json!((self.bg_blur_pct / 100.0) as f64),
+        );
+        set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(self.aspect_ratio));
+        set_legacy_editor_field(&mut self.doc, "padding", serde_json::json!(self.padding_pct as f64));
+        set_legacy_editor_field(&mut self.doc, "borderRadius", serde_json::json!(self.roundness_px as f64));
+        set_legacy_editor_field(&mut self.doc, "cursorModel3d", serde_json::json!(self.cursor_3d));
+        set_legacy_editor_field(&mut self.doc, "cursorClickImpact", serde_json::json!(self.click_impact));
+        self.history.push_snapshot(format!("Apply preset: {}", entry.name), prev);
+        self.presets_menu_open = false;
+        self.preset_expanded_id = None;
+        self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
+        self.dirty = true;
+        self.scene_dirty = true;
+        self.status_banner = Some(format!("Preset applied: {}", entry.name));
     }
 
     pub fn reference_video_dims(&self) -> (u32, u32) {
@@ -2843,6 +3072,16 @@ impl EditorPilotState {
                 self.dirty = true;
                 self.scene_dirty = true;
             }
+            InspectorControlAction::ToggleClickImpact => {
+                self.click_impact = !self.click_impact;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorClickImpact",
+                    serde_json::json!(self.click_impact),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
             InspectorControlAction::ToggleCursor3d => {
                 self.cursor_3d = !self.cursor_3d;
                 set_legacy_editor_field(
@@ -2874,36 +3113,243 @@ impl EditorPilotState {
                 self.inspector_scroll_y = 0.0;
             }
             InspectorControlAction::ToggleCaptions => {
-                self.captions_enabled = !self.captions_enabled;
-                self.dirty = true;
-                self.scene_dirty = true;
+                self.caption_settings.enabled = !self.caption_settings.enabled;
+                self.sync_caption_settings_to_doc();
             }
             InspectorControlAction::CycleCaptionStyle => {
                 self.caption_style_idx = (self.caption_style_idx + 1) % CAPTION_STYLES.len();
-                self.dirty = true;
-                self.scene_dirty = true;
+                let name = openscreen_core::captions::CAPTION_STYLE_NAMES[self.caption_style_idx];
+                openscreen_core::captions::apply_named_caption_style(&mut self.caption_settings, name);
+                self.sync_caption_settings_to_doc();
             }
             InspectorControlAction::SelectCaptionStyle(idx) => {
                 self.caption_style_idx = idx % CAPTION_STYLES.len();
-                self.dirty = true;
-                self.scene_dirty = true;
+                let name = openscreen_core::captions::CAPTION_STYLE_NAMES[self.caption_style_idx];
+                openscreen_core::captions::apply_named_caption_style(&mut self.caption_settings, name);
+                self.sync_caption_settings_to_doc();
             }
             InspectorControlAction::CycleCaptionLanguage => {
-                const CAP_LANGS: &[&str] = &["Original", "English", "Français", "Español", "Deutsch", "日本語"];
-                let pos = CAP_LANGS
+                let translations = openscreen_core::captions::read_caption_translations(&self.doc);
+                let mut langs: Vec<Option<String>> = vec![None];
+                for code in translations.keys() {
+                    langs.push(Some(code.clone()));
+                }
+                let cur = self.caption_settings.language.as_deref();
+                let pos = langs
                     .iter()
-                    .position(|l| *l == self.caption_language)
+                    .position(|l| l.as_deref() == cur)
                     .unwrap_or(0);
-                self.caption_language = CAP_LANGS[(pos + 1) % CAP_LANGS.len()].to_string();
-                self.dirty = true;
-                self.scene_dirty = true;
+                self.caption_settings.language = langs[(pos + 1) % langs.len()].clone();
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionFont(font) => {
+                self.caption_settings.font_family = font.to_string();
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::ToggleCaptionBold => {
+                self.caption_settings.font_weight = if self.caption_settings.font_weight == "bold" {
+                    "normal".into()
+                } else {
+                    "bold".into()
+                };
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionFontSize(sz) => {
+                self.caption_settings.font_size = sz;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionColor(hex) => {
+                self.caption_settings.color = hex.to_string();
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionPlate(plate) => {
+                match plate {
+                    "none" => self.caption_settings.background_enabled = false,
+                    "light" => {
+                        self.caption_settings.background_enabled = true;
+                        self.caption_settings.background_color = "#ffffff".into();
+                        if self.caption_settings.color.eq_ignore_ascii_case("#ffffff") {
+                            self.caption_settings.color = "#111111".into();
+                        }
+                    }
+                    _ => {
+                        self.caption_settings.background_enabled = true;
+                        self.caption_settings.background_color = "#000000".into();
+                        if self.caption_settings.color.eq_ignore_ascii_case("#111111") {
+                            self.caption_settings.color = "#ffffff".into();
+                        }
+                    }
+                }
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionPlateOpacity(op) => {
+                self.caption_settings.background_opacity = op;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionAnchor(v, h) => {
+                self.caption_settings.anchor_v = v.to_string();
+                self.caption_settings.anchor_h = h.to_string();
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionInsetY(v) => {
+                self.caption_settings.inset_y = v;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionInsetX(v) => {
+                self.caption_settings.inset_x = v;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionMinWords(n) => {
+                self.caption_settings.min_words_per_line =
+                    n.min(self.caption_settings.max_words_per_line.max(1));
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SetCaptionMaxWords(n) => {
+                self.caption_settings.max_words_per_line =
+                    n.max(self.caption_settings.min_words_per_line);
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::SelectCaptionDisplayLang(lang) => {
+                self.caption_settings.language = lang;
+                self.sync_caption_settings_to_doc();
+            }
+            InspectorControlAction::CycleCaptionTargetLang => {
+                const TARGETS: &[&str] = &["fr", "en", "es", "de", "it", "pt", "ja", "ko", "zh"];
+                let pos = TARGETS
+                    .iter()
+                    .position(|c| *c == self.caption_target_lang)
+                    .unwrap_or(0);
+                self.caption_target_lang = TARGETS[(pos + 1) % TARGETS.len()].to_string();
+            }
+            InspectorControlAction::DeleteCaptionTranslation => {
+                if let Some(code) = self.caption_settings.language.clone() {
+                    let prev = self.doc.clone();
+                    openscreen_core::captions::delete_caption_translation(&mut self.doc, &code);
+                    self.history.push_snapshot("Delete caption translation", prev);
+                    self.caption_settings.language = None;
+                    self.sync_caption_settings_to_doc();
+                    self.status_banner = Some(format!("Deleted translation `{code}`"));
+                }
+            }
+            InspectorControlAction::SetCaptionLane(lane) => {
+                self.caption_settings.caption_lane = lane.to_string();
+                self.sync_caption_settings_to_doc();
+                self.inspector_scroll_y = 0.0;
             }
             InspectorControlAction::TranslateCaptions => {
-                self.status_banner = Some(format!("Captions ready ({})", self.caption_language));
+                // Async LLM translation handled cleanly in win_shell::handle_ui_hit.
+                self.status_banner = Some(format!("Translating captions -> {}...", self.caption_target_lang));
             }
             InspectorControlAction::SeekTranscriptWord(sec) => {
                 let max_t = edited_timeline_duration_sec(&self.doc).max(1.0);
                 self.timeline_sec = sec.clamp(0.0, max_t);
+            }
+            InspectorControlAction::SelectTranscriptWord(word_id, sec) => {
+                let max_t = edited_timeline_duration_sec(&self.doc).max(1.0);
+                self.timeline_sec = sec.clamp(0.0, max_t);
+                let lane = self.caption_settings.caption_lane.clone();
+                let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                if let Some(w) = words.iter().find(|item| item.word_id == word_id) {
+                    self.transcript_word_edit_draft = w.text.clone();
+                }
+                self.selected_transcript_word_id = Some(word_id);
+            }
+            InspectorControlAction::ToggleTrimSelectedWord => {
+                if let Some(wid) = self.selected_transcript_word_id.clone() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    if let Some(item) = words.into_iter().find(|w| w.word_id == wid) {
+                        let prev = self.doc.clone();
+                        if crate::transcript_ops::toggle_trim_for_word(&mut self.doc, &item) {
+                            self.history.push_snapshot("Toggle transcript trim", prev);
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::StartEditSelectedWord => {
+                if let Some(wid) = self.selected_transcript_word_id.clone() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    if let Some(item) = words.into_iter().find(|w| w.word_id == wid) {
+                        self.transcript_word_edit_draft = item.text;
+                        self.focused_input = Some(InputFocusTarget::TranscriptWordEdit);
+                    }
+                }
+            }
+            InspectorControlAction::CommitEditSelectedWord => {
+                if let Some(wid) = self.selected_transcript_word_id.clone() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    if let Some(item) = words.into_iter().find(|w| w.word_id == wid) {
+                        let prev = self.doc.clone();
+                        if crate::transcript_ops::set_word_text(
+                            &mut self.doc,
+                            &item.asset_id,
+                            &wid,
+                            &self.transcript_word_edit_draft,
+                        ) {
+                            self.history.push_snapshot("Edit transcript word", prev);
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                            self.status_banner = Some("Word updated".into());
+                        }
+                    }
+                }
+                if self.focused_input == Some(InputFocusTarget::TranscriptWordEdit) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::InsertSynthWord => {
+                let asset_id = self
+                    .doc
+                    .timeline
+                    .clips
+                    .first()
+                    .map(|c| c.asset_id.clone())
+                    .or_else(|| self.doc.transcripts.first().map(|t| t.asset_id.clone()))
+                    .or_else(|| self.doc.transcript.as_ref().map(|t| t.asset_id.clone()));
+                if let Some(aid) = asset_id {
+                    let prev = self.doc.clone();
+                    if let Some(new_id) = crate::transcript_ops::insert_synth_word(
+                        &mut self.doc,
+                        &aid,
+                        self.selected_transcript_word_id.as_deref(),
+                        "[note]",
+                    ) {
+                        self.history.push_snapshot("Insert transcript word", prev);
+                        self.selected_transcript_word_id = Some(new_id);
+                        self.transcript_word_edit_draft = "[note]".into();
+                        self.focused_input = Some(InputFocusTarget::TranscriptWordEdit);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::CutTranscriptSilences => {
+                let prev = self.doc.clone();
+                let count = crate::transcript_ops::cut_silences(&mut self.doc, 0.7);
+                if count > 0 {
+                    self.history.push_snapshot("Cut silences", prev);
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.status_banner = Some(format!("Cut {count} silence gap(s)"));
+                } else {
+                    self.status_banner = Some("No long silences detected".into());
+                }
+            }
+            InspectorControlAction::CutTranscriptFillers => {
+                let prev = self.doc.clone();
+                let count = crate::transcript_ops::cut_fillers(&mut self.doc);
+                if count > 0 {
+                    self.history.push_snapshot("Cut filler words", prev);
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.status_banner = Some(format!("Cut {count} filler word(s)"));
+                } else {
+                    self.status_banner = Some("No filler words found".into());
+                }
             }
             InspectorControlAction::SetZoomDepth(depth) => {
                 if let Some(sel) = self.selected_id.clone() {
@@ -3095,12 +3541,25 @@ impl EditorPilotState {
             }
             InspectorControlAction::ToggleMcpServer => {
                 self.mcp_server_enabled = !self.mcp_server_enabled;
+                self.mcp_status.enabled = self.mcp_server_enabled;
                 self.settings_status_line = if self.mcp_server_enabled {
-                    "MCP local stdio + HTTP tools active".into()
+                    "Starting MCP HTTP server...".into()
                 } else {
-                    "MCP server paused".into()
+                    "MCP server stopped".into()
                 };
             }
+            InspectorControlAction::ToggleMcpAllowEdits => {
+                self.mcp_status.allow_edits = !self.mcp_status.allow_edits;
+                self.allow_agent_edits = self.mcp_status.allow_edits;
+            }
+            InspectorControlAction::ToggleMcpShowToken => {
+                self.mcp_show_token = !self.mcp_show_token;
+            }
+            InspectorControlAction::ApplyMcpPort
+            | InspectorControlAction::CopyMcpToken
+            | InspectorControlAction::RegenerateMcpToken
+            | InspectorControlAction::CopyMcpClaudeCmd
+            | InspectorControlAction::CopyMcpCodexCmd => {}
             InspectorControlAction::ShortcutsResetDefaults => {
                 self.status_banner = Some("Shortcuts reset to defaults".into());
             }
@@ -3108,18 +3567,190 @@ impl EditorPilotState {
                 self.dialog = ActiveDialog::Settings;
             }
             InspectorControlAction::ChatNewConversation => {
+                let rec_title = self.chat_sessions.create_session().title.clone();
+                let _ = self.chat_sessions.save(&self.settings_dir);
                 self.chat_history.clear();
-                self.chat_messages = vec![self
-                    .tr_bi(
+                self.chat_messages = vec![format!(
+                    "[{rec_title}] {}",
+                    self.tr_bi(
                         "editor.chat.welcome",
                         "Ask AI Editor to add zooms, cut pauses, or polish captions.",
                         "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
                     )
-                    .to_string()];
+                )];
+            }
+            InspectorControlAction::ChatSelectSession(id) => {
+                if self.chat_sessions.select_session(&id) {
+                    let _ = self.chat_sessions.save(&self.settings_dir);
+                    self.chat_history = self.chat_sessions.active_session().messages.clone();
+                    self.chat_messages = if self.chat_history.is_empty() {
+                        vec![self
+                            .tr_bi(
+                                "editor.chat.welcome",
+                                "Ask AI Editor to add zooms, cut pauses, or polish captions.",
+                                "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
+                            )
+                            .to_string()]
+                    } else {
+                        self.chat_history
+                            .iter()
+                            .map(|m| {
+                                let p = match m.role {
+                                    openscreen_core::ai::ChatRole::User => "User: ",
+                                    openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
+                                    openscreen_core::ai::ChatRole::Tool => "Tool: ",
+                                    openscreen_core::ai::ChatRole::System => "System: ",
+                                };
+                                format!("{p}{}", m.content)
+                            })
+                            .collect()
+                    };
+                }
+            }
+            InspectorControlAction::ChatDeleteSession(id) => {
+                if self.chat_sessions.delete_session(&id) {
+                    let active_id = self.chat_sessions.active_session_id.clone();
+                    self.apply_panel_action(InspectorControlAction::ChatSelectSession(active_id));
+                }
+            }
+            InspectorControlAction::ChatCancelTurn => {
+                self.status_banner = Some("Cancelling AI turn...".into());
+            }
+            InspectorControlAction::ChatUndoBatch => {
+                if let Some(prev) = self.chat_undo_batch_doc.take() {
+                    let current = self.doc.clone();
+                    self.doc = prev;
+                    self.history.push_snapshot("Undo AI batch", current);
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.status_banner = Some("Reverted last AI edit batch".into());
+                }
             }
             InspectorControlAction::ChatSummarize => {
-                self.status_banner = Some("Context compacted".into());
+                self.chat_sessions.active_session_mut().messages = self.chat_history.clone();
+                let (reduced, before, after) = self.chat_sessions.compact_active_session();
+                self.chat_history = self.chat_sessions.active_session().messages.clone();
+                let _ = self.chat_sessions.save(&self.settings_dir);
+                if reduced {
+                    self.chat_messages.push(format!(
+                        "Assistant: Context compacted (~{before} -> ~{after} tok)."
+                    ));
+                    self.status_banner = Some(format!("Compacted ~{before} -> ~{after} tokens"));
+                } else {
+                    self.status_banner = Some(format!("Context ready (~{before} tokens)"));
+                }
             }
+            InspectorControlAction::RefreshLlmModels => {
+                self.status_banner = Some("Refreshing model list...".into());
+            }
+            InspectorControlAction::SelectLlmModel(model) => {
+                self.model_id = model;
+            }
+            InspectorControlAction::ApplyStylePresetById(id) => {
+                if let Some(entry) = self.style_presets.iter().find(|p| p.id == id).cloned() {
+                    self.apply_style_preset_entry(&entry);
+                }
+            }
+            InspectorControlAction::PresetStartCreate => {
+                self.preset_inline_mode = crate::presets_store::PresetInlineMode::Create;
+                self.preset_name_draft.clear();
+                self.focused_input = Some(InputFocusTarget::PresetNameInput);
+            }
+            InspectorControlAction::PresetCancelInline => {
+                self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
+                self.preset_name_draft.clear();
+                if self.focused_input == Some(InputFocusTarget::PresetNameInput) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::PresetExpandRow(id) => {
+                self.preset_expanded_id = if self.preset_expanded_id.as_deref() == Some(id.as_str()) {
+                    None
+                } else {
+                    Some(id)
+                };
+            }
+            InspectorControlAction::PresetSubmitCreate => {
+                let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                let app = crate::presets_store::StylePresetAppearance::from_state(self);
+                match store.create(&self.preset_name_draft, app) {
+                    Ok(created) => {
+                        self.style_presets = store.list();
+                        self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
+                        self.preset_name_draft.clear();
+                        self.focused_input = None;
+                        self.status_banner = Some(format!("Preset saved: {}", created.name));
+                    }
+                    Err(err) => {
+                        self.status_banner = Some(format!("{err}"));
+                    }
+                }
+            }
+            InspectorControlAction::PresetStartRename(id) => {
+                if let Some(entry) = self.style_presets.iter().find(|p| p.id == id) {
+                    self.preset_name_draft = entry.name.clone();
+                    self.preset_inline_mode = crate::presets_store::PresetInlineMode::Rename(id);
+                    self.focused_input = Some(InputFocusTarget::PresetNameInput);
+                }
+            }
+            InspectorControlAction::PresetSubmitRename => {
+                if let crate::presets_store::PresetInlineMode::Rename(id) =
+                    self.preset_inline_mode.clone()
+                {
+                    let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                    match store.rename(&id, &self.preset_name_draft) {
+                        Ok(renamed) => {
+                            self.style_presets = store.list();
+                            self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
+                            self.preset_name_draft.clear();
+                            self.focused_input = None;
+                            self.status_banner = Some(format!("Renamed preset: {}", renamed.name));
+                        }
+                        Err(err) => self.status_banner = Some(format!("{err}")),
+                    }
+                }
+            }
+            InspectorControlAction::PresetUpdate(id) => {
+                let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                let app = crate::presets_store::StylePresetAppearance::from_state(self);
+                if let Err(err) = store.update(&id, app) {
+                    self.status_banner = Some(format!("{err}"));
+                } else {
+                    self.style_presets = store.list();
+                    self.status_banner = Some("Preset updated from current composition".into());
+                }
+            }
+            InspectorControlAction::PresetDelete(id) => {
+                let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                if let Err(err) = store.delete(&id) {
+                    self.status_banner = Some(format!("{err}"));
+                } else {
+                    self.style_presets = store.list();
+                    self.preset_expanded_id = None;
+                    self.status_banner = Some("Preset deleted".into());
+                }
+            }
+            InspectorControlAction::PresetSetDefault(id) => {
+                let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
+                let next = if store.default_preset_id().as_deref() == Some(id.as_str()) {
+                    None
+                } else {
+                    Some(id.as_str())
+                };
+                if let Err(err) = store.set_default_for_new(next) {
+                    self.status_banner = Some(format!("{err}"));
+                } else {
+                    self.style_presets = store.list();
+                    self.status_banner = Some(if next.is_some() {
+                        "Default preset set for new projects".into()
+                    } else {
+                        "Cleared default preset for new projects".into()
+                    });
+                }
+            }
+            InspectorControlAction::PresetRevealFolder
+            | InspectorControlAction::CancelExport
+            | InspectorControlAction::RevealExportFile => {}
             InspectorControlAction::SaveLlmApiKey
             | InspectorControlAction::ClearLlmApiKey
             | InspectorControlAction::TestLlmConnection
@@ -3284,6 +3915,17 @@ impl EditorPilotState {
         self.timeline_sec = 0.0;
         self.playing = false;
         self.waveform_peaks.clear();
+        self.selected_transcript_word_id = None;
+        self.caption_settings = openscreen_core::captions::CaptionSettings::default();
+        self.captions_enabled = false;
+        self.caption_language = "Original".into();
+        if let Some(def_id) =
+            crate::presets_store::StylePresetStore::new(&self.settings_dir).default_preset_id()
+        {
+            if let Some(entry) = self.style_presets.iter().find(|p| p.id == def_id).cloned() {
+                self.apply_style_preset_entry(&entry);
+            }
+        }
         self.dirty = false;
         self.scene_dirty = true;
         self.status_banner = Some("New project created".into());
@@ -3982,10 +4624,82 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     };
     let chat_messages_rect = RectF {
         x: chat_panel_rect.x + 12.0,
-        y: chat_panel_rect.y + 42.0,
+        y: chat_panel_rect.y + 72.0,
         width: (chat_panel_rect.width - 24.0).max(0.0),
-        height: (chat_panel_rect.height - 134.0).max(0.0),
+        height: (chat_panel_rect.height - 164.0).max(0.0),
     };
+    let mut chat_controls = Vec::new();
+    if state.chat_open && chat_panel_rect.width > 120.0 {
+        let sx0 = chat_panel_rect.x + 12.0;
+        let sw = (chat_panel_rect.width - 24.0).max(80.0);
+        let sy = chat_panel_rect.y + 40.0;
+        let n_sess = state.chat_sessions.sessions.len().clamp(1, 3);
+        let tab_w = ((sw - 98.0) / (n_sess as f32)).max(44.0);
+        for (si, sess) in state.chat_sessions.sessions.iter().take(3).enumerate() {
+            let active = sess.id == state.chat_sessions.active_session_id;
+            let short: String = sess.title.chars().take(10).collect();
+            chat_controls.push(PanelControl {
+                id: format!("chat.sess.{si}"),
+                rect: RectF {
+                    x: sx0 + (si as f32) * (tab_w + 3.0),
+                    y: sy,
+                    width: tab_w,
+                    height: 22.0,
+                },
+                kind: PanelControlKind::SegmentedTab,
+                label: short,
+                value_label: String::new(),
+                active,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ChatSelectSession(sess.id.clone()),
+            });
+        }
+        chat_controls.push(PanelControl {
+            id: "chat.tok".into(),
+            rect: RectF {
+                x: sx0 + sw - 92.0,
+                y: sy,
+                width: 44.0,
+                height: 22.0,
+            },
+            kind: PanelControlKind::SectionHeader,
+            label: state.chat_sessions.active_budget_label(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::None,
+        });
+        let right_action = if state.chat_undo_batch_doc.is_some() {
+            InspectorControlAction::ChatUndoBatch
+        } else {
+            InspectorControlAction::ChatCancelTurn
+        };
+        chat_controls.push(PanelControl {
+            id: "chat.undoOrStop".into(),
+            rect: RectF {
+                x: sx0 + sw - 45.0,
+                y: sy,
+                width: 45.0,
+                height: 22.0,
+            },
+            kind: PanelControlKind::PillButton,
+            label: if state.chat_undo_batch_doc.is_some() {
+                "Undo AI".into()
+            } else {
+                "Stop".into()
+            },
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: right_action,
+        });
+    }
     let chat_onboarding_btn = RectF {
         x: chat_messages_rect.x + 14.0,
         y: chat_messages_rect.y + 114.0,
@@ -4714,37 +5428,192 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     };
 
     // ── Style Presets Popover ───────────────────────────────────────────────
-    let (presets_menu_panel, presets_menu_items) = if state.presets_menu_open {
-        let pmw = 238.0_f32;
+    let (presets_menu_panel, presets_menu_items, presets_controls) = if state.presets_menu_open {
+        let pmw = 278.0_f32;
         let pmx = (presets_btn.x + presets_btn.width - pmw).clamp(8.0, w - pmw - 8.0);
         let pmy = tokens.topbar_h + 6.0;
-        let mut pcy = pmy + 52.0; // space for "Style presets" + "Built-in" headers
-        let mut pitems = Vec::with_capacity(STUDIO_PRESETS.len() + 1);
-        for (i, spec) in STUDIO_PRESETS.iter().enumerate() {
-            pitems.push((
-                i,
-                spec.label.to_string(),
-                RectF {
-                    x: pmx + 8.0,
-                    y: pcy,
-                    width: pmw - 16.0,
-                    height: 30.0,
-                },
-            ));
-            pcy += 32.0;
-        }
-        pcy += 6.0;
-        pitems.push((
-            STUDIO_PRESETS.len(),
-            state.tr("settings.stylePresets.createNew", "Create new preset...").to_string(),
-            RectF {
+        let mut pcy = pmy + 52.0;
+        let mut pitems = Vec::new();
+        let mut pctrls = Vec::new();
+        for (i, entry) in state.style_presets.iter().enumerate() {
+            let row_w = pmw - 46.0;
+            let r = RectF {
                 x: pmx + 8.0,
                 y: pcy,
-                width: pmw - 16.0,
-                height: 30.0,
-            },
-        ));
-        pcy += 32.0;
+                width: row_w,
+                height: 28.0,
+            };
+            let suffix = if entry.default_for_new { " ★" } else { "" };
+            let lbl = format!("{}{}", entry.name, suffix);
+            if i < STUDIO_PRESETS.len() && entry.builtin {
+                pitems.push((i, lbl.clone(), r));
+            }
+            pctrls.push(PanelControl {
+                id: format!("preset.row.{}", entry.id),
+                rect: r,
+                kind: PanelControlKind::PillButton,
+                label: lbl,
+                value_label: if entry.builtin { "Built-in" } else { "Saved" }.into(),
+                active: i == state.bg_preset_idx && entry.builtin,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ApplyStylePresetById(entry.id.clone()),
+            });
+            pctrls.push(PanelControl {
+                id: format!("preset.more.{}", entry.id),
+                rect: RectF {
+                    x: pmx + pmw - 34.0,
+                    y: pcy,
+                    width: 26.0,
+                    height: 28.0,
+                },
+                kind: PanelControlKind::PillButton,
+                label: "⋯".into(),
+                value_label: String::new(),
+                active: state.preset_expanded_id.as_deref() == Some(entry.id.as_str()),
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::PresetExpandRow(entry.id.clone()),
+            });
+            pcy += 31.0;
+
+            if state.preset_expanded_id.as_deref() == Some(entry.id.as_str()) {
+                if entry.builtin {
+                    pctrls.push(PanelControl {
+                        id: format!("preset.def.{}", entry.id),
+                        rect: RectF { x: pmx + 12.0, y: pcy, width: pmw - 24.0, height: 24.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: if entry.default_for_new {
+                            "Default for new ✓".into()
+                        } else {
+                            "Set default for new".into()
+                        },
+                        value_label: String::new(),
+                        active: entry.default_for_new,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::PresetSetDefault(entry.id.clone()),
+                    });
+                    pcy += 28.0;
+                } else {
+                    let bw = (pmw - 30.0) / 4.0;
+                    for (bi, (bid, blbl, act)) in [
+                        ("upd", "Update", InspectorControlAction::PresetUpdate(entry.id.clone())),
+                        ("ren", "Rename", InspectorControlAction::PresetStartRename(entry.id.clone())),
+                        (
+                            "def",
+                            if entry.default_for_new { "Def ✓" } else { "Default" },
+                            InspectorControlAction::PresetSetDefault(entry.id.clone()),
+                        ),
+                        ("del", "Delete", InspectorControlAction::PresetDelete(entry.id.clone())),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        pctrls.push(PanelControl {
+                            id: format!("preset.{bid}.{}", entry.id),
+                            rect: RectF {
+                                x: pmx + 12.0 + (bi as f32) * (bw + 2.0),
+                                y: pcy,
+                                width: bw,
+                                height: 24.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: blbl.into(),
+                            value_label: String::new(),
+                            active: bid == "def" && entry.default_for_new,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: act,
+                        });
+                    }
+                    pcy += 28.0;
+                }
+            }
+        }
+        pcy += 4.0;
+        if state.preset_inline_mode != crate::presets_store::PresetInlineMode::Idle {
+            let is_ren = matches!(
+                state.preset_inline_mode,
+                crate::presets_store::PresetInlineMode::Rename(_)
+            );
+            pctrls.push(PanelControl {
+                id: "preset.nameInput".into(),
+                rect: RectF { x: pmx + 8.0, y: pcy, width: pmw - 16.0, height: 28.0 },
+                kind: PanelControlKind::TextInput,
+                label: if is_ren { "Name".into() } else { "New".into() },
+                value_label: state.preset_name_draft.clone(),
+                active: state.focused_input == Some(InputFocusTarget::PresetNameInput),
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::FocusSettingsField(InputFocusTarget::PresetNameInput),
+            });
+            pcy += 32.0;
+            let hw = (pmw - 20.0) * 0.5;
+            pctrls.push(PanelControl {
+                id: "preset.inlineCancel".into(),
+                rect: RectF { x: pmx + 8.0, y: pcy, width: hw, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Cancel".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::PresetCancelInline,
+            });
+            pctrls.push(PanelControl {
+                id: "preset.inlineSave".into(),
+                rect: RectF { x: pmx + 12.0 + hw, y: pcy, width: hw, height: 26.0 },
+                kind: PanelControlKind::ActionButton,
+                label: "Save".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: if is_ren {
+                    InspectorControlAction::PresetSubmitRename
+                } else {
+                    InspectorControlAction::PresetSubmitCreate
+                },
+            });
+            pcy += 30.0;
+        } else {
+            let bw = (pmw - 20.0) * 0.5;
+            pctrls.push(PanelControl {
+                id: "preset.create".into(),
+                rect: RectF { x: pmx + 8.0, y: pcy, width: bw + 26.0, height: 28.0 },
+                kind: PanelControlKind::ActionButton,
+                label: state
+                    .tr("settings.stylePresets.createNew", "+ New preset")
+                    .to_string(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::PresetStartCreate,
+            });
+            pctrls.push(PanelControl {
+                id: "preset.folder".into(),
+                rect: RectF { x: pmx + bw + 38.0, y: pcy, width: bw - 26.0, height: 28.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Folder".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::PresetRevealFolder,
+            });
+            pcy += 32.0;
+        }
         (
             Some(RectF {
                 x: pmx,
@@ -4753,9 +5622,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 height: (pcy - pmy) + 6.0,
             }),
             pitems,
+            pctrls,
         )
     } else {
-        (None, Vec::new())
+        (None, Vec::new(), Vec::new())
     };
 
     // ── Export, Settings, EditClip, Shortcuts & About Modals ─────────────────
@@ -4892,6 +5762,8 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         app_menu_items,
         presets_menu_panel,
         presets_menu_items,
+        presets_controls,
+        chat_controls,
         dialog_panel,
         dialog_controls,
         edit_clip_preview_rect,
@@ -6348,6 +7220,19 @@ fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::ToggleCursor3d,
             });
+            y += 40.0;
+            controls.push(PanelControl {
+                id: "cur.impact".into(),
+                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                kind: PanelControlKind::ToggleRow,
+                label: state.tr("settings.cursor.clickImpact", "Click impact").to_string(),
+                value_label: if state.click_impact { "On" } else { "Off" }.into(),
+                active: state.click_impact,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ToggleClickImpact,
+            });
             y += 42.0;
             controls.push(PanelControl {
                 id: "cur.blur".into(),
@@ -6405,65 +7290,248 @@ fn build_inspector_controls(
 
             match state.transcript_subtab {
                 TranscriptSubtab::Transcript => {
+                    if crate::transcript_ops::has_voiceover_lane(&state.doc) {
+                        let lw = (iw - 6.0) * 0.5;
+                        controls.push(PanelControl {
+                            id: "tr.lane.rec".into(),
+                            rect: RectF { x: ix, y, width: lw, height: 26.0 },
+                            kind: PanelControlKind::SegmentedTab,
+                            label: "Recording".into(),
+                            value_label: String::new(),
+                            active: state.caption_settings.caption_lane != "voiceover",
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetCaptionLane("recording"),
+                        });
+                        controls.push(PanelControl {
+                            id: "tr.lane.vo".into(),
+                            rect: RectF { x: ix + lw + 6.0, y, width: lw, height: 26.0 },
+                            kind: PanelControlKind::SegmentedTab,
+                            label: "Voiceover".into(),
+                            value_label: String::new(),
+                            active: state.caption_settings.caption_lane == "voiceover",
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetCaptionLane("voiceover"),
+                        });
+                        y += 32.0;
+                    }
+
+                    let bw = (iw - 6.0) * 0.5;
                     controls.push(PanelControl {
-                        id: "tr.genVoiceover".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        id: "tr.transcribeNow".into(),
+                        rect: RectF { x: ix, y, width: bw, height: 30.0 },
                         kind: PanelControlKind::ActionButton,
-                        label: format!(
-                            "Generate {} voiceover",
-                            TTS_PROVIDERS[state.tts_provider_idx]
-                        ),
+                        label: state.tr("settings.transcript.transcribeNow", "Transcribe").to_string(),
                         value_label: String::new(),
                         active: true,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
+                        action: InspectorControlAction::TranscribeActiveClip,
+                    });
+                    controls.push(PanelControl {
+                        id: "tr.genVoiceover".into(),
+                        rect: RectF { x: ix + bw + 6.0, y, width: bw, height: 30.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: format!("TTS ({})", TTS_PROVIDERS[state.tts_provider_idx]),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
                         action: InspectorControlAction::GenerateVoiceover,
                     });
-                    y += 42.0;
+                    y += 36.0;
 
-                    if let Some(tr) = state
-                        .doc
-                        .transcript
-                        .as_ref()
-                        .or_else(|| state.doc.transcripts.first())
-                    {
+                    let tw = (iw - 12.0) / 3.0;
+                    controls.push(PanelControl {
+                        id: "tr.cutSilences".into(),
+                        rect: RectF { x: ix, y, width: tw, height: 26.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Cut pauses".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CutTranscriptSilences,
+                    });
+                    controls.push(PanelControl {
+                        id: "tr.cutFillers".into(),
+                        rect: RectF { x: ix + tw + 6.0, y, width: tw, height: 26.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Cut fillers".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CutTranscriptFillers,
+                    });
+                    controls.push(PanelControl {
+                        id: "tr.insertWord".into(),
+                        rect: RectF { x: ix + (tw + 6.0) * 2.0, y, width: tw, height: 26.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "+ Word".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::InsertSynthWord,
+                    });
+                    y += 32.0;
+
+                    let words = crate::transcript_ops::build_transcript_words(
+                        &state.doc,
+                        &state.caption_settings.caption_lane,
+                    );
+                    if let Some(sel_id) = state.selected_transcript_word_id.as_deref() {
+                        let is_trimmed = words
+                            .iter()
+                            .find(|w| w.word_id == sel_id)
+                            .is_some_and(|w| w.trimmed);
+                        controls.push(PanelControl {
+                            id: "tr.sel.cutRestore".into(),
+                            rect: RectF { x: ix, y, width: bw, height: 26.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: if is_trimmed { "Restore word" } else { "Cut word (Del)" }.into(),
+                            value_label: String::new(),
+                            active: is_trimmed,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ToggleTrimSelectedWord,
+                        });
+                        controls.push(PanelControl {
+                            id: "tr.sel.editWord".into(),
+                            rect: RectF { x: ix + bw + 6.0, y, width: bw, height: 26.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Edit word".into(),
+                            value_label: String::new(),
+                            active: state.focused_input == Some(InputFocusTarget::TranscriptWordEdit),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::StartEditSelectedWord,
+                        });
+                        y += 32.0;
+                    }
+
+                    if state.focused_input == Some(InputFocusTarget::TranscriptWordEdit) {
+                        controls.push(PanelControl {
+                            id: "tr.wordEdit".into(),
+                            rect: RectF { x: ix, y, width: iw - 56.0, height: 28.0 },
+                            kind: PanelControlKind::TextInput,
+                            label: "Word".into(),
+                            value_label: state.transcript_word_edit_draft.clone(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::FocusSettingsField(InputFocusTarget::TranscriptWordEdit),
+                        });
+                        controls.push(PanelControl {
+                            id: "tr.wordEdit.ok".into(),
+                            rect: RectF { x: ix + iw - 50.0, y, width: 50.0, height: 28.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: "Save".into(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::CommitEditSelectedWord,
+                        });
+                        y += 34.0;
+                    }
+
+                    if words.is_empty() {
+                        controls.push(PanelControl {
+                            id: "tr.empty".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 24.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: state
+                                .tr("settings.transcript.noTranscript", "No transcript yet — click Transcribe")
+                                .to_string(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 30.0;
+                    } else {
+                        controls.push(PanelControl {
+                            id: "tr.hint".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: "Click word to seek · Del cuts · Double-click/Edit edits".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 22.0;
                         let mut cx = ix;
                         let mut cy = y;
-                        for word in &tr.words {
+                        let active_cue = crate::transcript_ops::active_cue_word_id(&words, state.timeline_sec);
+                        for w in &words {
                             let chip_w =
-                                ((word.text.chars().count() as f32) * 8.2 + 16.0).clamp(38.0, iw);
+                                ((w.text.chars().count() as f32) * 7.8 + 14.0).clamp(32.0, iw);
                             if cx + chip_w > ix + iw {
                                 cx = ix;
-                                cy += 30.0;
+                                cy += 28.0;
                             }
-                            let is_now = state.timeline_sec >= word.start_sec
-                                && state.timeline_sec <= word.end_sec;
+                            let is_now = active_cue == Some(w.word_id.as_str());
+                            let is_sel =
+                                state.selected_transcript_word_id.as_deref() == Some(w.word_id.as_str());
+                            let tag = match (w.trimmed, w.is_synth, is_sel) {
+                                (true, _, _) => "TRIM",
+                                (false, true, _) => "SYNTH",
+                                (false, false, true) => "SEL",
+                                _ => "OK",
+                            };
                             controls.push(PanelControl {
-                                id: format!("tr.word.{}", word.id),
-                                rect: RectF { x: cx, y: cy, width: chip_w, height: 24.0 },
+                                id: format!("tr.word.{}", w.word_id),
+                                rect: RectF { x: cx, y: cy, width: chip_w, height: 23.0 },
                                 kind: PanelControlKind::WordChip,
-                                label: word.text.clone(),
-                                value_label: format!("{:.1}s", word.start_sec),
+                                label: w.text.clone(),
+                                value_label: format!("{tag}|{:.1}s", w.start_sec),
                                 active: is_now,
                                 slider_frac: 0.0,
                                 swatch_colors: None,
                                 visual: ControlVisual::Default,
-                                action: InspectorControlAction::SeekTranscriptWord(word.start_sec),
+                                action: InspectorControlAction::SelectTranscriptWord(
+                                    w.word_id.clone(),
+                                    w.start_sec,
+                                ),
                             });
-                            cx += chip_w + 5.0;
+                            cx += chip_w + 4.0;
                         }
                         y = cy + 32.0;
                     }
                 }
                 TranscriptSubtab::Captions => {
+                    let cap = &state.caption_settings;
+                    let cues = openscreen_core::captions::derive_caption_cues(&state.doc, cap);
                     controls.push(PanelControl {
                         id: "tr.captions".into(),
                         rect: RectF { x: ix, y, width: iw, height: 34.0 },
                         kind: PanelControlKind::ToggleRow,
                         label: state.tr("settings.captions.show", "Show captions").to_string(),
-                        value_label: if state.captions_enabled { "On" } else { "Off" }.into(),
-                        active: state.captions_enabled,
+                        value_label: if cap.enabled {
+                            format!("On · {} cues", cues.len())
+                        } else {
+                            "Off".into()
+                        },
+                        active: cap.enabled,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
@@ -6475,7 +7543,10 @@ fn build_inspector_controls(
                         rect: RectF { x: ix, y, width: iw, height: 18.0 },
                         kind: PanelControlKind::SectionHeader,
                         label: state.tr("settings.captions.style", "Style").to_string(),
-                        value_label: CAPTION_STYLES[state.caption_style_idx].into(),
+                        value_label: cap
+                            .active_style_id()
+                            .unwrap_or("custom")
+                            .to_string(),
                         active: false,
                         slider_frac: 0.0,
                         swatch_colors: None,
@@ -6491,37 +7562,56 @@ fn build_inspector_controls(
                             id: format!("cap.style.{style_name}"),
                             rect: RectF {
                                 x: ix + (col as f32) * (sw + 6.0),
-                                y: y + (row as f32) * 38.0,
+                                y: y + (row as f32) * 34.0,
                                 width: sw,
-                                height: 32.0,
+                                height: 29.0,
                             },
                             kind: PanelControlKind::PillButton,
                             label: style_name.into(),
                             value_label: String::new(),
-                            active: state.caption_style_idx == si,
+                            active: cap
+                                .active_style_id()
+                                .is_some_and(|s| s.eq_ignore_ascii_case(style_name)),
                             slider_frac: 0.0,
                             swatch_colors: None,
                             visual: ControlVisual::Default,
                             action: InspectorControlAction::SelectCaptionStyle(si),
                         });
                     }
-                    y += 82.0;
+                    y += 74.0;
+
+                    // Language & Translation row
                     controls.push(PanelControl {
                         id: "cap.lang".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                        rect: RectF { x: ix, y, width: iw, height: 28.0 },
                         kind: PanelControlKind::PillButton,
-                        label: state.tr("settings.captions.language", "Language").to_string(),
-                        value_label: format!("{} ▾", state.caption_language),
-                        active: false,
+                        label: state.tr("settings.captions.displayLanguage", "Display language").to_string(),
+                        value_label: format!(
+                            "{} ▾",
+                            cap.language.as_deref().unwrap_or("Original")
+                        ),
+                        active: cap.language.is_some(),
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
                         action: InspectorControlAction::CycleCaptionLanguage,
                     });
-                    y += 40.0;
+                    y += 34.0;
+                    controls.push(PanelControl {
+                        id: "cap.targetLang".into(),
+                        rect: RectF { x: ix, y, width: iw * 0.42, height: 30.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: format!("-> {}", state.caption_target_lang.to_ascii_uppercase()),
+                        value_label: "Target".into(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CycleCaptionTargetLang,
+                    });
                     controls.push(PanelControl {
                         id: "cap.translate".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        rect: RectF { x: ix + iw * 0.42 + 6.0, y, width: iw * 0.58 - 6.0, height: 30.0 },
                         kind: PanelControlKind::ActionButton,
                         label: state.tr("settings.captions.translate", "Translate captions").to_string(),
                         value_label: String::new(),
@@ -6530,6 +7620,264 @@ fn build_inspector_controls(
                         swatch_colors: None,
                         visual: ControlVisual::Default,
                         action: InspectorControlAction::TranslateCaptions,
+                    });
+                    y += 36.0;
+                    if cap.language.is_some() {
+                        controls.push(PanelControl {
+                            id: "cap.delTrans".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 26.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Delete selected translation".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::DeleteCaptionTranslation,
+                        });
+                        y += 32.0;
+                    }
+
+                    // Typography & Plate customization
+                    controls.push(PanelControl {
+                        id: "cap.font.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "Typography & Plate".into(),
+                        value_label: cap.font_family.clone(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    const CAP_FONTS: &[&str] = &["Inter", "Geist", "Oswald", "Georgia"];
+                    let fw = (iw - 6.0) * 0.5;
+                    for (fi, &fname) in CAP_FONTS.iter().enumerate() {
+                        controls.push(PanelControl {
+                            id: format!("cap.font.{fname}"),
+                            rect: RectF {
+                                x: ix + ((fi % 2) as f32) * (fw + 6.0),
+                                y: y + ((fi / 2) as f32) * 28.0,
+                                width: fw,
+                                height: 24.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: fname.into(),
+                            value_label: String::new(),
+                            active: cap.font_family.eq_ignore_ascii_case(fname),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetCaptionFont(fname),
+                        });
+                    }
+                    y += 58.0;
+                    controls.push(PanelControl {
+                        id: "cap.bold".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 30.0 },
+                        kind: PanelControlKind::ToggleRow,
+                        label: state.tr("settings.captions.bold", "Bold text").to_string(),
+                        value_label: if cap.font_weight == "bold" { "Bold" } else { "Regular" }.into(),
+                        active: cap.font_weight == "bold",
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ToggleCaptionBold,
+                    });
+                    y += 36.0;
+                    controls.push(PanelControl {
+                        id: "cap.fontSize".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::Slider,
+                        label: state.tr("settings.captions.fontSize", "Font size").to_string(),
+                        value_label: format!("{}px", cap.font_size.round() as i32),
+                        active: false,
+                        slider_frac: ((cap.font_size - openscreen_core::captions::CAPTION_FONT_SIZE_MIN)
+                            / (openscreen_core::captions::CAPTION_FONT_SIZE_MAX
+                                - openscreen_core::captions::CAPTION_FONT_SIZE_MIN))
+                            .clamp(0.0, 1.0),
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetCaptionFontSize(cap.font_size),
+                    });
+                    y += 40.0;
+                    let pw3 = (iw - 12.0) / 3.0;
+                    for (pi, (pid, plbl)) in [("none", "None"), ("dark", "Dark plate"), ("light", "Light plate")]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let active = if pid == "none" {
+                            !cap.background_enabled
+                        } else if pid == "light" {
+                            cap.background_enabled && cap.background_color.eq_ignore_ascii_case("#ffffff")
+                        } else {
+                            cap.background_enabled && cap.background_color.eq_ignore_ascii_case("#000000")
+                        };
+                        controls.push(PanelControl {
+                            id: format!("cap.plate.{pid}"),
+                            rect: RectF { x: ix + (pi as f32) * (pw3 + 6.0), y, width: pw3, height: 26.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: plbl.into(),
+                            value_label: String::new(),
+                            active,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetCaptionPlate(pid),
+                        });
+                    }
+                    y += 32.0;
+                    if cap.background_enabled {
+                        controls.push(PanelControl {
+                            id: "cap.plateOpacity".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::Slider,
+                            label: state.tr("settings.captions.backgroundOpacity", "Plate opacity").to_string(),
+                            value_label: format!("{}%", (cap.background_opacity * 100.0).round() as i32),
+                            active: false,
+                            slider_frac: ((cap.background_opacity
+                                - openscreen_core::captions::CAPTION_PLATE_OPACITY_MIN)
+                                / (openscreen_core::captions::CAPTION_PLATE_OPACITY_MAX
+                                    - openscreen_core::captions::CAPTION_PLATE_OPACITY_MIN))
+                                .clamp(0.0, 1.0),
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetCaptionPlateOpacity(cap.background_opacity),
+                        });
+                        y += 40.0;
+                    }
+                    const CAP_COLORS: &[(&str, u32)] = &[
+                        ("#ffffff", 0xffffff),
+                        ("#fde047", 0xfde047),
+                        ("#34d399", 0x34d399),
+                        ("#38bdf8", 0x38bdf8),
+                        ("#111111", 0x111111),
+                    ];
+                    let cw = (iw - 20.0) / 5.0;
+                    for (ci, &(chex, hex_u32)) in CAP_COLORS.iter().enumerate() {
+                        controls.push(PanelControl {
+                            id: format!("cap.color.{ci}"),
+                            rect: RectF { x: ix + (ci as f32) * (cw + 5.0), y, width: cw, height: 22.0 },
+                            kind: PanelControlKind::Swatch,
+                            label: String::new(),
+                            value_label: chex.into(),
+                            active: cap.color.eq_ignore_ascii_case(chex),
+                            slider_frac: 0.0,
+                            swatch_colors: Some([hex_u32, hex_u32]),
+                            visual: ControlVisual::SolidSwatch(hex_u32),
+                            action: InspectorControlAction::SetCaptionColor(chex),
+                        });
+                    }
+                    y += 30.0;
+
+                    // 6-anchor Position Grid + Insets + Line Length
+                    controls.push(PanelControl {
+                        id: "cap.pos.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("settings.captions.position", "Position & Line length").to_string(),
+                        value_label: format!("{}-{}", cap.anchor_v, cap.anchor_h),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    const ANCHORS: &[(&str, &str, &str)] = &[
+                        ("top", "left", "↖ Top-L"),
+                        ("top", "center", "↑ Top"),
+                        ("top", "right", "↗ Top-R"),
+                        ("bottom", "left", "↙ Bot-L"),
+                        ("bottom", "center", "↓ Bottom"),
+                        ("bottom", "right", "↘ Bot-R"),
+                    ];
+                    for (ai, &(av, ah, albl)) in ANCHORS.iter().enumerate() {
+                        controls.push(PanelControl {
+                            id: format!("cap.anchor.{av}.{ah}"),
+                            rect: RectF {
+                                x: ix + ((ai % 3) as f32) * (pw3 + 6.0),
+                                y: y + ((ai / 3) as f32) * 30.0,
+                                width: pw3,
+                                height: 26.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: albl.into(),
+                            value_label: String::new(),
+                            active: cap.anchor_v == av && cap.anchor_h == ah,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetCaptionAnchor(av, ah),
+                        });
+                    }
+                    y += 64.0;
+                    controls.push(PanelControl {
+                        id: "cap.insetY".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::Slider,
+                        label: if cap.anchor_v == "bottom" {
+                            "Distance from bottom"
+                        } else {
+                            "Distance from top"
+                        }
+                        .into(),
+                        value_label: format!("{:.1}%", cap.inset_y),
+                        active: false,
+                        slider_frac: (cap.inset_y / openscreen_core::captions::CAPTION_INSET_Y_MAX)
+                            .clamp(0.0, 1.0),
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetCaptionInsetY(cap.inset_y),
+                    });
+                    y += 38.0;
+                    if cap.anchor_h != "center" {
+                        controls.push(PanelControl {
+                            id: "cap.insetX".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::Slider,
+                            label: if cap.anchor_h == "left" {
+                                "Distance from left"
+                            } else {
+                                "Distance from right"
+                            }
+                            .into(),
+                            value_label: format!("{:.1}%", cap.inset_x),
+                            active: false,
+                            slider_frac: (cap.inset_x / openscreen_core::captions::CAPTION_INSET_X_MAX)
+                                .clamp(0.0, 1.0),
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetCaptionInsetX(cap.inset_x),
+                        });
+                        y += 38.0;
+                    }
+                    controls.push(PanelControl {
+                        id: "cap.minWords".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::Slider,
+                        label: state.tr("settings.captions.minWords", "Min words").to_string(),
+                        value_label: format!("{}", cap.min_words_per_line),
+                        active: false,
+                        slider_frac: ((cap.min_words_per_line as f32 - 1.0) / 11.0).clamp(0.0, 1.0),
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetCaptionMinWords(cap.min_words_per_line),
+                    });
+                    y += 38.0;
+                    controls.push(PanelControl {
+                        id: "cap.maxWords".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::Slider,
+                        label: state.tr("settings.captions.maxWords", "Max words").to_string(),
+                        value_label: format!("{}", cap.max_words_per_line),
+                        active: false,
+                        slider_frac: ((cap.max_words_per_line as f32 - 1.0) / 11.0).clamp(0.0, 1.0),
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetCaptionMaxWords(cap.max_words_per_line),
                     });
                     y += 42.0;
                 }
@@ -6813,21 +8161,50 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                 });
             }
             y = panel.y + panel.height - 54.0;
-            ctrls.push(PanelControl {
-                id: "dlg.cancel".into(),
-                rect: RectF { x: ix, y, width: 120.0, height: 36.0 },
-                kind: PanelControlKind::PillButton,
-                label: state.tr("common.actions.cancel", "Cancel").to_string(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::DialogCancel,
-            });
+            if state.export_running {
+                ctrls.push(PanelControl {
+                    id: "dlg.cancelExport".into(),
+                    rect: RectF { x: ix, y, width: 136.0, height: 36.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: "Cancel export".into(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::CancelExport,
+                });
+            } else {
+                ctrls.push(PanelControl {
+                    id: "dlg.cancel".into(),
+                    rect: RectF { x: ix, y, width: 100.0, height: 36.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: state.tr("common.actions.cancel", "Cancel").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::DialogCancel,
+                });
+                if state.export_last_output_path.is_some() {
+                    ctrls.push(PanelControl {
+                        id: "dlg.exportReveal".into(),
+                        rect: RectF { x: ix + 108.0, y, width: 118.0, height: 36.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Show file".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::RevealExportFile,
+                    });
+                }
+            }
             ctrls.push(PanelControl {
                 id: "dlg.confirm".into(),
-                rect: RectF { x: ix + iw - 170.0, y, width: 170.0, height: 36.0 },
+                rect: RectF { x: ix + iw - 154.0, y, width: 154.0, height: 36.0 },
                 kind: PanelControlKind::ActionButton,
                 label: state.tr("editor.topbar.export", "Export").to_string(),
                 value_label: String::new(),
@@ -6861,11 +8238,12 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                 action: InspectorControlAction::DialogCancel,
             });
             let mut y = panel.y + 54.0;
-            let tw = (iw - 12.0) / 4.0;
+            let tw = (iw - 16.0) / 5.0;
             for (i, (tab, lbl)) in [
                 (SettingsTab::Llm, "AI / LLM"),
                 (SettingsTab::AudioStt, "Transcription"),
                 (SettingsTab::TtsHeygen, "TTS & HeyGen"),
+                (SettingsTab::Mcp, "MCP Server"),
                 (SettingsTab::SafeStorageMigration, "Migration"),
             ]
             .iter()
@@ -6925,7 +8303,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
 
                     ctrls.push(PanelControl {
                         id: "dlg.set.llmModel".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                        rect: RectF { x: ix, y, width: iw - 94.0, height: 32.0 },
                         kind: PanelControlKind::TextInput,
                         label: "Model".into(),
                         value_label: state.model_id.clone(),
@@ -6935,7 +8313,38 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                         visual: ControlVisual::Default,
                         action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SettingsModel),
                     });
-                    y += 38.0;
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.refreshModels".into(),
+                        rect: RectF { x: ix + iw - 88.0, y, width: 88.0, height: 32.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Models ↻".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::RefreshLlmModels,
+                    });
+                    y += 36.0;
+                    if !state.available_llm_models.is_empty() {
+                        let mw3 = (iw - 12.0) / 3.0;
+                        for (mi, mname) in state.available_llm_models.iter().take(3).enumerate() {
+                            let short: String = mname.chars().take(20).collect();
+                            ctrls.push(PanelControl {
+                                id: format!("dlg.set.modelPick.{mi}"),
+                                rect: RectF { x: ix + (mi as f32) * (mw3 + 6.0), y, width: mw3, height: 22.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: short,
+                                value_label: String::new(),
+                                active: state.model_id == *mname,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::SelectLlmModel(mname.clone()),
+                            });
+                        }
+                        y += 26.0;
+                    }
 
                     ctrls.push(PanelControl {
                         id: "dlg.set.llmBaseUrl".into(),
@@ -7297,6 +8706,157 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                         });
                     }
                 }
+                SettingsTab::Mcp => {
+                    let st = &state.mcp_status;
+                    let badge = if st.running {
+                        format!("Running on {}", st.url)
+                    } else if let Some(err) = &st.error {
+                        format!("Error: {err}")
+                    } else {
+                        "Stopped (off)".into()
+                    };
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("settings.mcp.title", "Local MCP HTTP Server").to_string(),
+                        value_label: if st.running { "Running" } else if st.error.is_some() { "Error" } else { "Off" }.into(),
+                        active: st.running,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 24.0;
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.enable".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                        kind: PanelControlKind::ToggleRow,
+                        label: "Enable local MCP server".into(),
+                        value_label: if st.enabled { "On" } else { "Off" }.into(),
+                        active: st.enabled,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ToggleMcpServer,
+                    });
+                    y += 38.0;
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.edits".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                        kind: PanelControlKind::ToggleRow,
+                        label: "Allow MCP project edits".into(),
+                        value_label: if st.allow_edits { "Allowed" } else { "Read-only" }.into(),
+                        active: st.allow_edits,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ToggleMcpAllowEdits,
+                    });
+                    y += 38.0;
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.port".into(),
+                        rect: RectF { x: ix, y, width: iw - 94.0, height: 32.0 },
+                        kind: PanelControlKind::TextInput,
+                        label: "Port".into(),
+                        value_label: state.mcp_port_draft.clone(),
+                        active: state.focused_input == Some(InputFocusTarget::McpPortInput),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::FocusSettingsField(InputFocusTarget::McpPortInput),
+                    });
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.portApply".into(),
+                        rect: RectF { x: ix + iw - 88.0, y, width: 88.0, height: 32.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: "Apply".into(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ApplyMcpPort,
+                    });
+                    y += 38.0;
+                    let tok_disp = if state.mcp_show_token && !st.token.is_empty() {
+                        st.token.clone()
+                    } else {
+                        crate::mcp_runtime::mask_token(&st.token).to_owned()
+                    };
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.tok".into(),
+                        rect: RectF { x: ix, y, width: iw - 196.0, height: 30.0 },
+                        kind: PanelControlKind::TextInput,
+                        label: "Token".into(),
+                        value_label: tok_disp,
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ToggleMcpShowToken,
+                    });
+                    for (bi, (bid, blbl, act)) in [
+                        ("show", if state.mcp_show_token { "Hide" } else { "Show" }, InspectorControlAction::ToggleMcpShowToken),
+                        ("copy", "Copy", InspectorControlAction::CopyMcpToken),
+                        ("regen", "Regen", InspectorControlAction::RegenerateMcpToken),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        ctrls.push(PanelControl {
+                            id: format!("dlg.set.mcp.tok.{bid}"),
+                            rect: RectF { x: ix + iw - 190.0 + (bi as f32) * 64.0, y, width: 60.0, height: 30.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: blbl.into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: act,
+                        });
+                    }
+                    y += 36.0;
+                    let hw = (iw - 8.0) * 0.5;
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.copyClaude".into(),
+                        rect: RectF { x: ix, y, width: hw, height: 30.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Copy Claude Code cmd".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CopyMcpClaudeCmd,
+                    });
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.copyCodex".into(),
+                        rect: RectF { x: ix + hw + 8.0, y, width: hw, height: 30.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Copy Codex CLI cmd".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CopyMcpCodexCmd,
+                    });
+                    y += 36.0;
+                    ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.status".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: badge,
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                }
                 SettingsTab::SafeStorageMigration => {
                     ctrls.push(PanelControl {
                         id: "dlg.set.mig.hdr".into(),
@@ -7366,16 +8926,24 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             }
             let close_y = panel.y + panel.height - 48.0;
             ctrls.push(PanelControl {
-                id: "dlg.set.mcpServer".into(),
+                id: "dlg.set.mcpQuickStatus".into(),
                 rect: RectF { x: ix, y: close_y, width: iw - 134.0, height: 34.0 },
-                kind: PanelControlKind::ToggleRow,
-                label: state.tr("settings.mcp.title", "MCP server").to_string(),
-                value_label: if state.mcp_server_enabled { "On" } else { "Off" }.into(),
-                active: state.mcp_server_enabled,
+                kind: PanelControlKind::SectionHeader,
+                label: if state.mcp_status.running {
+                    format!("MCP: {}", state.mcp_status.url)
+                } else {
+                    "MCP server off".into()
+                },
+                value_label: if state.mcp_status.allow_edits {
+                    "Edits On".into()
+                } else {
+                    "Read-only".into()
+                },
+                active: state.mcp_status.running,
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
-                action: InspectorControlAction::ToggleMcpServer,
+                action: InspectorControlAction::None,
             });
             ctrls.push(PanelControl {
                 id: "dlg.set.close".into(),
@@ -7871,6 +9439,30 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
         InspectorControlAction::SetCursorMotionBlur(_) => {
             Some(InspectorControlAction::SetCursorMotionBlur(frac * 100.0))
         }
+        InspectorControlAction::SetCaptionFontSize(_) => {
+            let min = openscreen_core::captions::CAPTION_FONT_SIZE_MIN;
+            let max = openscreen_core::captions::CAPTION_FONT_SIZE_MAX;
+            Some(InspectorControlAction::SetCaptionFontSize(min + frac * (max - min)))
+        }
+        InspectorControlAction::SetCaptionPlateOpacity(_) => {
+            let min = openscreen_core::captions::CAPTION_PLATE_OPACITY_MIN;
+            let max = openscreen_core::captions::CAPTION_PLATE_OPACITY_MAX;
+            Some(InspectorControlAction::SetCaptionPlateOpacity(min + frac * (max - min)))
+        }
+        InspectorControlAction::SetCaptionInsetY(_) => Some(InspectorControlAction::SetCaptionInsetY(
+            frac * openscreen_core::captions::CAPTION_INSET_Y_MAX,
+        )),
+        InspectorControlAction::SetCaptionInsetX(_) => Some(InspectorControlAction::SetCaptionInsetX(
+            frac * openscreen_core::captions::CAPTION_INSET_X_MAX,
+        )),
+        InspectorControlAction::SetCaptionMinWords(_) => {
+            let n = (1.0 + frac * 11.0).round() as usize;
+            Some(InspectorControlAction::SetCaptionMinWords(n.clamp(1, 12)))
+        }
+        InspectorControlAction::SetCaptionMaxWords(_) => {
+            let n = (1.0 + frac * 11.0).round() as usize;
+            Some(InspectorControlAction::SetCaptionMaxWords(n.clamp(1, 12)))
+        }
         InspectorControlAction::EditClipSetCropX(_) => Some(InspectorControlAction::EditClipSetCropX(frac * 0.9)),
         InspectorControlAction::EditClipSetCropY(_) => Some(InspectorControlAction::EditClipSetCropY(frac * 0.9)),
         InspectorControlAction::EditClipSetCropW(_) => Some(InspectorControlAction::EditClipSetCropW(0.1 + frac * 0.9)),
@@ -7944,6 +9536,11 @@ pub fn hit_test_editor_ui(
         }
     }
     if let Some(pm_rect) = layout.presets_menu_panel {
+        for ctrl in &layout.presets_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
         for (idx, _, rect) in &layout.presets_menu_items {
             if rect.contains(px, py) {
                 return Some(UiControlHit::ApplyPreset(*idx));
@@ -8019,6 +9616,11 @@ pub fn hit_test_editor_ui(
             && layout.chat_onboarding_btn.contains(px, py)
         {
             return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
+        }
+        for ctrl in &layout.chat_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
         }
         if layout.chat_send_btn.contains(px, py) {
             return Some(UiControlHit::SendChat);
@@ -8205,6 +9807,14 @@ pub fn resolve_editor_cursor(
     }
 
     if let Some(pm_rect) = layout.presets_menu_panel {
+        for ctrl in &layout.presets_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return match ctrl.kind {
+                    PanelControlKind::TextInput => NativeCursorKind::TextIbeam,
+                    _ => NativeCursorKind::Hand,
+                };
+            }
+        }
         for (_, _, rect) in &layout.presets_menu_items {
             if rect.contains(px, py) {
                 return NativeCursorKind::Hand;
@@ -8619,10 +10229,37 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         });
     }
 
+    let uia_node_from_ctrl = |ctrl: &PanelControl| {
+        let role = match ctrl.kind {
+            PanelControlKind::Slider => UiaRole::Slider,
+            PanelControlKind::SectionHeader => UiaRole::Text,
+            PanelControlKind::SegmentedTab => UiaRole::Tab,
+            PanelControlKind::TextInput => UiaRole::TextInput,
+            _ => UiaRole::Button,
+        };
+        UiAutomationNode {
+            automation_id: format!("ctrl.{}", ctrl.id),
+            role,
+            name: ctrl.label.clone(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: ctrl.rect,
+            value: if ctrl.kind == PanelControlKind::ToggleRow {
+                Some(ctrl.active.to_string())
+            } else if !ctrl.value_label.is_empty() {
+                Some(ctrl.value_label.clone())
+            } else {
+                None
+            },
+            children: Vec::new(),
+        }
+    };
+
     if let Some(pm_bounds) = layout.presets_menu_panel {
-        let mut pm_children = Vec::new();
-        for (i, lbl, rect) in &layout.presets_menu_items {
-            pm_children.push(UiAutomationNode {
+        let mut pm_children: Vec<UiAutomationNode> = layout
+            .presets_menu_items
+            .iter()
+            .map(|(i, lbl, rect)| UiAutomationNode {
                 automation_id: format!("preset.{i}"),
                 role: UiaRole::Button,
                 name: lbl.clone(),
@@ -8631,7 +10268,10 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 bounds: *rect,
                 value: None,
                 children: Vec::new(),
-            });
+            })
+            .collect();
+        for ctrl in &layout.presets_controls {
+            pm_children.push(uia_node_from_ctrl(ctrl));
         }
         root_children.push(UiAutomationNode {
             automation_id: "openscreen.presetsMenu".into(),
@@ -8642,6 +10282,21 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             bounds: pm_bounds,
             value: None,
             children: pm_children,
+        });
+    }
+
+    if let Some(chat_bounds) = layout.chat_panel {
+        let chat_children: Vec<UiAutomationNode> =
+            layout.chat_controls.iter().map(uia_node_from_ctrl).collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.chat".into(),
+            role: UiaRole::Pane,
+            name: "AI Editor".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: chat_bounds,
+            value: Some(state.chat_sessions.active_budget_label()),
+            children: chat_children,
         });
     }
 

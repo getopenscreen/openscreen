@@ -77,7 +77,7 @@ use crate::ui_model::{
     CropHandleKind, EditClipTrimHandle, EditorLayout, EditorPilotState, EditorWorkspaceMode,
     FrameStyleKind, HudPilotState, InputFocusTarget, InspectorFacet, PanelControlKind, PillEdge,
     RectF, ShadowLevelKind, TimelinePillKind, TimelineToolKind,
-    ZoomTrailKind, BG_PRESETS, STUDIO_PRESETS,
+    ZoomTrailKind, BG_PRESETS,
 };
 
 /// Zero-copy HLSL canvas & Studio gradient backdrop shader compiled at runtime via `D3DCompile`.
@@ -1231,66 +1231,7 @@ impl ZeroCopyGpuPipeline {
                 tokens.fg_emphasis,
                 &state.locale,
             )?;
-            self.draw_text(
-                state.tr("settings.stylePresets.builtIn", "Built-in"),
-                RectF {
-                    x: pm_rect.x + 14.0,
-                    y: pm_rect.y + 28.0,
-                    width: pm_rect.width - 28.0,
-                    height: 16.0,
-                },
-                10.5,
-                DWRITE_FONT_WEIGHT_MEDIUM,
-                FontFamilyKind::Ui,
-                TextAlignKind::Natural,
-                tokens.muted,
-                &state.locale,
-            )?;
-            for (idx, lbl, r) in &layout.presets_menu_items {
-                let is_create = *idx >= STUDIO_PRESETS.len();
-                if is_create {
-                    self.d2d_context.DrawLine(
-                        D2D_POINT_2F { x: pm_rect.x + 10.0, y: r.y - 3.0 },
-                        D2D_POINT_2F { x: pm_rect.x + pm_rect.width - 10.0, y: r.y - 3.0 },
-                        &border_b,
-                        1.0,
-                        None,
-                    );
-                }
-                if is_hov(*r) || (!is_create && *idx == state.bg_preset_idx) {
-                    self.fill_round(*r, 7.0, &surface2_b);
-                }
-                self.draw_vec_icon(
-                    if is_create {
-                        VectorIcon::Plus
-                    } else {
-                        VectorIcon::SwatchBook
-                    },
-                    r.x + 14.0,
-                    r.y + r.height * 0.5,
-                    14.0,
-                    if !is_create && *idx == state.bg_preset_idx {
-                        tokens.brand
-                    } else {
-                        tokens.muted
-                    },
-                );
-                self.draw_text(
-                    lbl,
-                    RectF {
-                        x: r.x + 30.0,
-                        y: r.y,
-                        width: r.width - 38.0,
-                        height: r.height,
-                    },
-                    12.5,
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    if is_create { tokens.fg_2 } else { tokens.fg },
-                    &state.locale,
-                )?;
-            }
+            self.draw_panel_controls(state, &layout.presets_controls)?;
         }
 
         if let Some(dialog_rect) = layout.dialog_panel {
@@ -1814,41 +1755,67 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        // Live Caption overlay from transcript word at `timeline_sec`
-        if state.captions_enabled {
-            if let Some(tr) = &state.doc.transcript {
-                let words_window: Vec<&str> = tr
-                    .words
-                    .iter()
-                    .filter(|w| {
-                        (w.start_sec <= state.timeline_sec + 1.4)
-                            && (w.end_sec >= state.timeline_sec - 0.8)
-                    })
-                    .take(5)
-                    .map(|w| w.text.as_str())
-                    .collect();
-                if !words_window.is_empty() {
-                    let cap_txt = words_window.join(" ");
-                    let cap_w = (cap_txt.len() as f32 * 8.6 + 28.0).clamp(160.0, win_rect.width - 40.0);
-                    let cap_r = RectF {
-                        x: win_rect.x + (win_rect.width - cap_w) * 0.5,
-                        y: win_rect.y + win_rect.height - 44.0,
-                        width: cap_w,
-                        height: 28.0,
-                    };
-                    let cap_bg = self.make_brush(RgbaColor::from_hex(0x05070a, 0.84))?;
-                    self.fill_round(cap_r, 8.0, &cap_bg);
-                    self.draw_text(
-                        &cap_txt,
-                        cap_r,
-                        13.0,
-                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                        FontFamilyKind::Ui,
-                        TextAlignKind::Center,
-                        RgbaColor::from_hex(0xffffff, 1.0),
-                        &state.locale,
-                    )?;
+        // Live Caption overlay derived via SSOT `openscreen_core::captions`
+        if state.caption_settings.enabled || state.captions_enabled {
+            let mut cap_cfg = state.caption_settings.clone();
+            cap_cfg.enabled = true;
+            let cues = openscreen_core::captions::derive_caption_cues(&state.doc, &cap_cfg);
+            if let Some(cue) =
+                openscreen_core::captions::active_caption_cue_at(&cues, state.timeline_sec)
+            {
+                let aspect = win_rect.width / win_rect.height.max(1.0);
+                let cbox = openscreen_core::captions::caption_box_rect(&cap_cfg, aspect);
+                let box_r = RectF {
+                    x: win_rect.x + (cbox.x / 100.0) * win_rect.width,
+                    y: win_rect.y + (cbox.y / 100.0) * win_rect.height,
+                    width: ((cbox.width / 100.0) * win_rect.width).clamp(120.0, win_rect.width - 16.0),
+                    height: ((cbox.height / 100.0) * win_rect.height).clamp(24.0, win_rect.height * 0.45),
+                };
+                if cap_cfg.background_enabled {
+                    let bg_rgba = parse_hex_color_token(&cap_cfg.background_color)
+                        .unwrap_or([0.02, 0.03, 0.04, 1.0]);
+                    let cap_bg = self.make_brush(RgbaColor {
+                        r: bg_rgba[0],
+                        g: bg_rgba[1],
+                        b: bg_rgba[2],
+                        a: cap_cfg.background_opacity.clamp(0.1, 0.98),
+                    })?;
+                    self.fill_round(box_r, 8.0, &cap_bg);
                 }
+                let fg_rgba =
+                    parse_hex_color_token(&cap_cfg.color).unwrap_or([1.0, 1.0, 1.0, 1.0]);
+                let fg_col = RgbaColor {
+                    r: fg_rgba[0],
+                    g: fg_rgba[1],
+                    b: fg_rgba[2],
+                    a: 1.0,
+                };
+                let font_px = ((cap_cfg.font_size / 48.0) * 14.0).clamp(11.0, 32.0);
+                let weight = if cap_cfg.font_weight.eq_ignore_ascii_case("bold") {
+                    DWRITE_FONT_WEIGHT_BOLD
+                } else {
+                    DWRITE_FONT_WEIGHT_MEDIUM
+                };
+                let align = match cap_cfg.anchor_h.as_str() {
+                    "left" => TextAlignKind::Natural,
+                    "right" => TextAlignKind::Trailing,
+                    _ => TextAlignKind::Center,
+                };
+                self.draw_text(
+                    &cue.text,
+                    RectF {
+                        x: box_r.x + 10.0,
+                        y: box_r.y + 4.0,
+                        width: (box_r.width - 20.0).max(40.0),
+                        height: (box_r.height - 8.0).max(16.0),
+                    },
+                    font_px,
+                    weight,
+                    FontFamilyKind::Ui,
+                    align,
+                    fg_col,
+                    &state.locale,
+                )?;
             }
         }
 
@@ -1906,12 +1873,11 @@ impl ZeroCopyGpuPipeline {
             None,
         );
 
-        // Header (`AI Editor` + `0% context` pill + toolbar icons)
-        let ctx_pct = ((state.chat_history.len() as f32) * 4.5).min(100.0).round() as i32;
+        // Header (Context budget pill + toolbar icons + session strip)
         let hdr_pill = RectF {
             x: box_rect.x + 12.0,
             y: box_rect.y + 8.0,
-            width: 82.0,
+            width: 112.0,
             height: 22.0,
         };
         let s2_b = self.make_brush(tokens.surface_2)?;
@@ -1919,7 +1885,7 @@ impl ZeroCopyGpuPipeline {
         let is_chat_hov = |r: RectF| hov_pt.is_some_and(|(hx, hy)| r.contains(hx, hy));
         self.fill_round(hdr_pill, 11.0, &s2_b);
         self.draw_text(
-            &format!("{ctx_pct}% context"),
+            &state.chat_sessions.active_budget_label(),
             hdr_pill,
             10.5,
             DWRITE_FONT_WEIGHT_MEDIUM,
@@ -1946,6 +1912,7 @@ impl ZeroCopyGpuPipeline {
                 tokens.muted,
             );
         }
+        self.draw_panel_controls(state, &layout.chat_controls)?;
 
         // Onboarding card when no provider key is set yet (`Bring your own AI`)
         if state.settings_api_key_status == "Not set" && state.chat_history.is_empty() {
@@ -2809,10 +2776,18 @@ impl ZeroCopyGpuPipeline {
                 }
                 PanelControlKind::WordChip => {
                     let hov = is_hov(ctrl.rect);
+                    let trimmed = ctrl.value_label.contains("TRIM|");
+                    let synth = ctrl.value_label.contains("SYNTH|");
+                    let selected = ctrl.value_label.contains("SEL|") || ctrl.active;
+                    let trim_bg = self.make_brush(RgbaColor::from_hex(0x7f1d1d, 0.35))?;
+                    let trim_brd = self.make_brush(RgbaColor::from_hex(0xef4444, 0.55))?;
+                    let synth_brd = self.make_brush(RgbaColor::from_hex(0xf59e0b, 0.85))?;
                     self.fill_round(
                         ctrl.rect,
                         6.0,
-                        if ctrl.active {
+                        if trimmed {
+                            &trim_bg
+                        } else if selected {
                             &accent_soft_b
                         } else if hov {
                             &s2_b
@@ -2823,27 +2798,50 @@ impl ZeroCopyGpuPipeline {
                     self.stroke_round(
                         ctrl.rect,
                         6.0,
-                        if ctrl.active { &brand_b } else { &border_b },
-                        1.0,
+                        if selected {
+                            &brand_b
+                        } else if trimmed {
+                            &trim_brd
+                        } else if synth {
+                            &synth_brd
+                        } else {
+                            &border_b
+                        },
+                        if selected { 1.6 } else { 1.0 },
                     );
+                    let txt_col = if trimmed {
+                        RgbaColor::from_hex(0xfca5a5, 0.88)
+                    } else if synth {
+                        RgbaColor::from_hex(0xfcd34d, 1.0)
+                    } else if selected {
+                        tokens.fg_emphasis
+                    } else {
+                        tokens.fg
+                    };
                     self.draw_text(
                         &ctrl.label,
                         ctrl.rect,
                         11.5,
-                        if ctrl.active {
+                        if selected {
                             DWRITE_FONT_WEIGHT_SEMI_BOLD
                         } else {
                             DWRITE_FONT_WEIGHT_NORMAL
                         },
                         FontFamilyKind::Ui,
                         TextAlignKind::Center,
-                        if ctrl.active {
-                            tokens.fg_emphasis
-                        } else {
-                            tokens.fg
-                        },
+                        txt_col,
                         &state.locale,
                     )?;
+                    if trimmed {
+                        let strike_y = ctrl.rect.y + ctrl.rect.height * 0.5;
+                        self.d2d_context.DrawLine(
+                            D2D_POINT_2F { x: ctrl.rect.x + 4.0, y: strike_y },
+                            D2D_POINT_2F { x: ctrl.rect.x + ctrl.rect.width - 4.0, y: strike_y },
+                            &trim_brd,
+                            1.2,
+                            None,
+                        );
+                    }
                 }
                 PanelControlKind::TextInput => {
                     let hov = is_hov(ctrl.rect);
@@ -4401,7 +4399,7 @@ impl ZeroCopyGpuPipeline {
 
         // Lane backgrounds & subtle localized empty hints (Edit mode)
         if state.mode == EditorWorkspaceMode::Edit {
-            let ann_hint = state.tr_hint("timeline.hints.pressAnnotation", "A", "Press A to add annotation", "Appuyez sur A pour ajouter une annotation");
+            let ann_hint = state.tr_hint("timeline.hints.pressAnnotation", "C", "Press C to add annotation", "Appuyez sur C pour ajouter une annotation");
             let spd_hint = state.tr_hint("timeline.hints.pressSpeed", "S", "Press S to add speed", "Appuyez sur S pour ajouter une vitesse");
             let trm_hint = state.tr_hint("timeline.hints.pressTrim", "T", "Press T to add trim", "Appuyez sur T pour ajouter une coupe");
             let zom_hint = state.tr_hint("timeline.hints.pressZoom", "Z", "Press Z to add zoom", "Appuyez sur Z pour ajouter un zoom");

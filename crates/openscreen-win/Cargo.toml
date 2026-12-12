@@ -18,6 +18,7 @@ compositor-bridge = ["dep:openscreen-compositor"]
 anyhow.workspace = true
 image.workspace = true
 openscreen-core.workspace = true
+openscreen-mcp.workspace = true
 openscreen-compositor = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

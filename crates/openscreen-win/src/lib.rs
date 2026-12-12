@@ -7,10 +7,14 @@
 pub mod audio_wasapi;
 pub mod bitmap_cache;
 pub mod capture;
+pub mod chat_store;
 pub mod icons;
 pub mod lucide_data;
+pub mod mcp_runtime;
+pub mod presets_store;
 pub mod settings_store;
 pub mod theme;
+pub mod transcript_ops;
 pub mod uia;
 pub mod ui_model;
 pub mod vault;

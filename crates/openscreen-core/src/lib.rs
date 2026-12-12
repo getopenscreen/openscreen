@@ -9,6 +9,7 @@
 pub mod ai;
 pub mod ai_http;
 pub mod audio_live;
+pub mod captions;
 pub mod commands;
 pub mod document;
 pub mod export;

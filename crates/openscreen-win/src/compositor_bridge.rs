@@ -13,10 +13,11 @@ use openscreen_compositor::compositor::Compositor;
 use openscreen_compositor::config::Cfg;
 use openscreen_compositor::cursor::CursorTrack;
 use openscreen_compositor::d3d::{Backend, Gpu};
+use openscreen_compositor::export_control::ExportControl;
 use openscreen_compositor::frame_geometry::{live_params_from_scene, webcam_is_real};
-use openscreen_compositor::gif_export::{export_gif, GifExportParams};
+use openscreen_compositor::gif_export::{export_gif_cancellable, GifExportParams};
 use openscreen_compositor::pipeline_windows::{
-    run_composited_multi, ClipSource, Decoder, ExportCodec, ExportParams,
+    run_composited_multi_cancellable, ClipSource, Decoder, ExportCodec, ExportParams,
 };
 use openscreen_compositor::scene::Scene;
 use openscreen_compositor::surface_target::{
@@ -390,8 +391,32 @@ pub fn export_project_video(
     height: u32,
     fps: u32,
     out_path: &Path,
+    progress: impl FnMut(u64),
+) -> Result<String> {
+    export_project_video_cancellable(
+        doc,
+        format,
+        width,
+        height,
+        fps,
+        out_path,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_project_video_cancellable(
+    doc: &AxcutDocument,
+    format: &str,
+    width: u32,
+    height: u32,
+    fps: u32,
+    out_path: &Path,
+    cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     mut progress: impl FnMut(u64),
 ) -> Result<String> {
+    use std::sync::atomic::Ordering;
     let _ = ensure_onnx_runtime_env();
     let gpu = Gpu::create_backend(Backend::Hardware, false)
         .or_else(|_| Gpu::create_backend(Backend::Cpu, false))?;
@@ -450,6 +475,14 @@ pub fn export_project_video(
         }
     }
 
+    let export_ctrl = ExportControl::default();
+    let mut progress_with_cancel = |frames: u64| {
+        if cancel_flag.load(Ordering::Relaxed) {
+            let _ = export_ctrl.cancel();
+        }
+        progress(frames);
+    };
+
     let out_str = out_path.to_string_lossy().into_owned();
     if format.eq_ignore_ascii_case("gif") {
         let params = GifExportParams {
@@ -459,7 +492,16 @@ pub fn export_project_video(
             loop_count: None,
             dither: true,
         };
-        let stats = export_gif(&clips, out_path, &gpu, &comp, &cfg, &params, &mut progress)?;
+        let stats = export_gif_cancellable(
+            &clips,
+            out_path,
+            &gpu,
+            &comp,
+            &cfg,
+            &params,
+            &mut progress_with_cancel,
+            &export_ctrl,
+        )?;
         Ok(format!(
             "Exported {} GIF frames ({:.1}s) -> {}",
             stats.frames, stats.video_duration_s, out_str
@@ -472,7 +514,16 @@ pub fn export_project_video(
             codec: ExportCodec::H264,
             bit_rate: None,
         };
-        let stats = run_composited_multi(&clips, &out_str, &gpu, &comp, &cfg, &params, &mut progress)?;
+        let stats = run_composited_multi_cancellable(
+            &clips,
+            &out_str,
+            &gpu,
+            &comp,
+            &cfg,
+            &params,
+            &mut progress_with_cancel,
+            &export_ctrl,
+        )?;
         Ok(format!(
             "Exported {} frames ({:.1}s @ {:.1} fps) -> {}",
             stats.frames, stats.video_duration_s, stats.fps, out_str

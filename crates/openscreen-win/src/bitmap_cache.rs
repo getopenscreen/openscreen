@@ -168,18 +168,18 @@ mod win_impl {
         }
         let raw = rgba.into_raw();
         let mut bgra = Vec::with_capacity(raw.len());
-        for px in raw.chunks_exact(4) {
-            let r = px[0] as u16;
-            let g = px[1] as u16;
-            let b = px[2] as u16;
-            let a = px[3] as u16;
+        for &[rc, gc, bc, ac] in raw.as_chunks::<4>().0 {
+            let r = rc as u16;
+            let g = gc as u16;
+            let b = bc as u16;
+            let a = ac as u16;
             let pr = ((r * a + 127) / 255) as u8;
             let pg = ((g * a + 127) / 255) as u8;
             let pb = ((b * a + 127) / 255) as u8;
             bgra.push(pb);
             bgra.push(pg);
             bgra.push(pr);
-            bgra.push(a as u8);
+            bgra.push(ac);
         }
 
         let props = D2D1_BITMAP_PROPERTIES1 {

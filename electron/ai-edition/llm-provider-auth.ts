@@ -67,7 +67,14 @@ export async function listOpenAiCompatibleModels(
 	baseUrl: string,
 	apiKey?: string,
 ): Promise<string[]> {
-	return fetchModelIds(`${baseUrl.replace(/\/+$/, "")}/models`, apiKey);
+	const isOpencode = /opencode\.ai/i.test(baseUrl);
+	const extraHeaders = isOpencode
+		? {
+				"x-opencode-session": `openscreen-discovery-${Date.now()}`,
+				"x-opencode-client": "openscreen",
+			}
+		: undefined;
+	return fetchModelIds(`${baseUrl.replace(/\/+$/, "")}/models`, apiKey, extraHeaders);
 }
 
 const MINIMAX_DISCOVERY_CANDIDATE_MODELS = [

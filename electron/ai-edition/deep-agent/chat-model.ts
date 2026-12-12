@@ -12,6 +12,7 @@
 // (./service.ts) stays separate because it owns a different concern — the
 // LangGraph thread + tool graph, not the chat-model factory.
 
+import { randomUUID } from "node:crypto";
 import { ChatAnthropic } from "@langchain/anthropic";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { ChatMistralAI } from "@langchain/mistralai";
@@ -80,7 +81,10 @@ export function getReasoningCapability(provider: string, model?: string): Reason
 	const normalizedModel = normalizeModelName(model);
 
 	if (
-		(provider === "openai" || provider === "openai-compatible") &&
+		(provider === "openai" ||
+			provider === "openai-compatible" ||
+			provider === "opencode-go" ||
+			provider === "opencode-zen") &&
 		isOpenAIReasoningModel(normalizedModel)
 	) {
 		return {
@@ -283,6 +287,10 @@ export interface OpenScreenChatModelConfig {
 	apiKey?: string;
 	baseUrl?: string;
 	reasoningEffort?: string;
+	/** Stable id for the conversation, used as the `x-opencode-session` header
+	 * when talking to an OpenCode gateway (Go or Zen). Falls back to a fresh
+	 * random id per model instance when omitted. */
+	sessionId?: string;
 	/** Runtime-only retry override, read on the OpenAI-compatible path only (the workbench's).
 	 *  Omitted callers keep LangChain's default. */
 	maxRetries?: number;
@@ -417,8 +425,22 @@ export async function createOpenScreenChatModel(
 			? config.baseUrl || "https://openrouter.ai/api/v1"
 			: config.provider === "google"
 				? config.baseUrl || "https://generativelanguage.googleapis.com/v1beta/openai"
-				: config.baseUrl;
+				: config.provider === "opencode-go"
+					? config.baseUrl || "https://opencode.ai/inference/go/openai/v1"
+					: config.provider === "opencode-zen"
+						? config.baseUrl || "https://opencode.ai/inference/openai/v1"
+						: config.baseUrl;
 	const apiKey = resolveOpenAIChatApiKey(config.provider, config.apiKey);
+	// OpenCode's gateways (Go and Zen) require an `x-opencode-session` header
+	// on chat requests; detect them by URL so both first-class providers and a
+	// user-supplied OpenAI-compatible base URL work. Mirrors rakazo's handling.
+	const isOpenCodeGateway = /opencode\.ai/i.test(baseURL ?? "");
+	const openCodeHeaders = isOpenCodeGateway
+		? {
+				"x-opencode-session": config.sessionId ?? randomUUID(),
+				"x-opencode-client": "openscreen",
+			}
+		: undefined;
 	return new ChatOpenAI({
 		...(apiKey ? { apiKey } : {}),
 		model: config.model,
@@ -432,7 +454,14 @@ export async function createOpenScreenChatModel(
 		...(shouldDisableModelStreamingForToolCalling(config.provider, config.model)
 			? { disableStreaming: true }
 			: {}),
-		...(baseURL ? { configuration: { baseURL } } : {}),
+		...(baseURL
+			? {
+					configuration: {
+						baseURL,
+						...(openCodeHeaders ? { defaultHeaders: openCodeHeaders } : {}),
+					},
+				}
+			: {}),
 	});
 }
 

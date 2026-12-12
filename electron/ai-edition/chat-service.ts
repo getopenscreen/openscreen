@@ -518,6 +518,7 @@ export async function runChat(
 			baseUrl: config.baseUrl,
 			reasoningEffort: config.reasoningEffort,
 			maxRetries: env.maxRetries,
+			sessionId,
 		},
 		history,
 		userMessage: message,
@@ -773,6 +774,7 @@ export async function compactSessionNow(
 		model: config.model,
 		baseUrl: config.baseUrl,
 		reasoningEffort: config.reasoningEffort,
+		sessionId,
 		throwOnError: true,
 	});
 	if (!ok) return null;
@@ -874,6 +876,7 @@ export async function compactSession(
 		model: config.model,
 		baseUrl: config.baseUrl,
 		reasoningEffort: config.reasoningEffort,
+		sessionId,
 	});
 	if (ok) persistProject(projectId);
 	return ok;
@@ -919,9 +922,10 @@ async function tryCompactSession(opts: {
 	model: string;
 	baseUrl?: string;
 	reasoningEffort?: string;
+	sessionId?: string;
 	throwOnError?: boolean;
 }): Promise<{ summaryMessageId: string | null; summary: string } | null> {
-	const { session, plan, apiKey, provider, model, baseUrl, reasoningEffort } = opts;
+	const { session, plan, apiKey, provider, model, baseUrl, reasoningEffort, sessionId } = opts;
 	const oldMessages = plan.payload.slice(0, plan.splitIndex);
 	if (oldMessages.length === 0) return null;
 
@@ -937,6 +941,7 @@ async function tryCompactSession(opts: {
 			apiKey,
 			baseUrl,
 			reasoningEffort,
+			sessionId,
 		});
 		const result = await chatModel.invoke([
 			new SystemMessage(COMPACTION_SYSTEM_PROMPT),

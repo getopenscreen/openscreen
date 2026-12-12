@@ -118,6 +118,54 @@ describe("createOpenScreenChatModel — runtime retry override", () => {
 	});
 });
 
+describe("createOpenScreenChatModel — OpenCode gateway headers", () => {
+	it("injects x-opencode-session and x-opencode-client for opencode.ai base URLs", async () => {
+		const model = await createOpenScreenChatModel({
+			provider: "openai-compatible",
+			model: "minimax-m3",
+			apiKey: "test-key",
+			baseUrl: "https://opencode.ai/inference/go/openai/v1",
+			sessionId: "ses_test_123",
+		});
+		const headers = clientConfig(model).defaultHeaders as Record<string, string> | undefined;
+		expect(headers?.["x-opencode-session"]).toBe("ses_test_123");
+		expect(headers?.["x-opencode-client"]).toBe("openscreen");
+	});
+
+	it("injects headers for the opencode-go provider", async () => {
+		const model = await createOpenScreenChatModel({
+			provider: "opencode-go",
+			model: "minimax-m3",
+			apiKey: "test-key",
+		});
+		const headers = clientConfig(model).defaultHeaders as Record<string, string> | undefined;
+		expect(headers?.["x-opencode-session"]).toBeTruthy();
+		expect(headers?.["x-opencode-client"]).toBe("openscreen");
+	});
+
+	it("does not inject headers for non-OpenCode base URLs", async () => {
+		const model = await createOpenScreenChatModel({
+			provider: "openai-compatible",
+			model: "gpt-5-test",
+			apiKey: "test-key",
+			baseUrl: "https://api.openai.com/v1",
+		});
+		expect(clientConfig(model).defaultHeaders).toBeUndefined();
+	});
+
+	it("generates a session id when none is provided", async () => {
+		const model = await createOpenScreenChatModel({
+			provider: "openai-compatible",
+			model: "minimax-m3",
+			apiKey: "test-key",
+			baseUrl: "https://opencode.ai/inference/openai/v1",
+		});
+		const headers = clientConfig(model).defaultHeaders as Record<string, string> | undefined;
+		expect(typeof headers?.["x-opencode-session"]).toBe("string");
+		expect((headers?.["x-opencode-session"] ?? "").length).toBeGreaterThan(0);
+	});
+});
+
 describe("messageContentToText", () => {
 	it("passes a plain string through", () => {
 		expect(messageContentToText("hello")).toBe("hello");

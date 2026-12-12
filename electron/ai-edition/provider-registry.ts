@@ -125,6 +125,30 @@ export const PROVIDER_DEFINITIONS: ProviderDefinition[] = [
 		setupHint: "Use MINIMAX_TOKEN_PLAN_API_KEY or paste a MiniMax token-plan API key.",
 	},
 	{
+		id: "opencode-go",
+		label: "OpenCode Go",
+		defaultModel: "minimax-m3",
+		authKind: "api-key",
+		supportsReasoningEffort: true,
+		baseUrl: "https://opencode.ai/inference/go/openai/v1",
+		envKeys: ["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"],
+		setupHint:
+			"OpenCode Go subscription key. Base URL defaults to the Go gateway; override only if needed. " +
+			"Contributor models (e.g. beam-contributor) require enabling 'Allow paid endpoints that " +
+			"train on request data' in Console → Settings → Privacy; prompts/completions are retained " +
+			"for 30 days.",
+	},
+	{
+		id: "opencode-zen",
+		label: "OpenCode Zen",
+		defaultModel: "minimax-m3",
+		authKind: "api-key",
+		supportsReasoningEffort: true,
+		baseUrl: "https://opencode.ai/inference/openai/v1",
+		envKeys: ["OPENCODE_API_KEY", "OPENCODE_ZEN_API_KEY"],
+		setupHint: "OpenCode Zen pay-as-you-go Console API key. Base URL defaults to the Zen gateway.",
+	},
+	{
 		id: "openai-compatible",
 		label: "OpenAI Compatible",
 		defaultModel: "",

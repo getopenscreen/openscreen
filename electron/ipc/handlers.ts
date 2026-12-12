@@ -5742,6 +5742,7 @@ export function registerIpcHandlers(
 	return {
 		mcpController,
 		mcpAppChannel: { deps: mcpToolDeps, runTool: mcpRunTool },
+		recordingCompletion,
 		agentServices: {
 			mcpToolDeps,
 			documents: aiEditionDocuments,

@@ -2,6 +2,7 @@
 //! normalise tout en f32 planaire 48 kHz stéréo, WSOLA applique les speed regions, puis un
 //! unique encodeur AAC alimente le même muxer que la vidéo.
 
+use crate::export_control::{ExportCancelled, ExportControl};
 use crate::ffi::*;
 
 use crate::regions::SpeedSegment;
@@ -547,10 +548,21 @@ const LOUDNESS_MAX_WINDOWS: usize = 24 * 60;
 /// Integrated loudness of every audio track in `path`, mixed exactly as the export mixes
 /// them (`decode_clip_audio`), over the whole file. `Ok(None)`: no audio, or only silence.
 pub fn measure_file_loudness(path: &str) -> Result<Option<f64>> {
+    measure_file_loudness_inner(path, None)
+}
+
+fn measure_file_loudness_inner(
+    path: &str,
+    control: Option<&ExportControl>,
+) -> Result<Option<f64>> {
     let mut meter = LoudnessMeter::new();
     for window in 0..LOUDNESS_MAX_WINDOWS {
+        if let Some(ctrl) = control {
+            ctrl.check()?;
+        }
         let start = window as f64 * LOUDNESS_WINDOW_SEC;
-        let Some((pcm, more)) = decode_audio_window(path, start, start + LOUDNESS_WINDOW_SEC)?
+        let Some((pcm, more)) =
+            decode_audio_window(path, start, start + LOUDNESS_WINDOW_SEC, control)?
         else {
             return Ok(None);
         };
@@ -584,10 +596,23 @@ fn loudness_gain_for(loudness: Option<f64>) -> f32 {
 /// every export job of every clip cut from the same file share one measurement. A file that
 /// cannot be read measures as 0 dB, the same degradation a clip without audio gets.
 pub fn loudness_gain_db(path: &str) -> f32 {
+    loudness_gain_db_inner(path, None).unwrap_or(0.0)
+}
+
+/// Cancellable variant of [`loudness_gain_db`]: aborts promptly when `control` is cancelled
+/// without caching a partial or aborted measurement.
+pub fn loudness_gain_db_cancellable(path: &str, control: &ExportControl) -> Result<f32> {
+    loudness_gain_db_inner(path, Some(control))
+}
+
+fn loudness_gain_db_inner(path: &str, control: Option<&ExportControl>) -> Result<f32> {
+    if let Some(ctrl) = control {
+        ctrl.check()?;
+    }
     type Key = (String, u64, Option<SystemTime>);
-    static CACHE: OnceLock<Mutex<HashMap<Key, Arc<OnceLock<f32>>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<Key, Arc<Mutex<Option<f32>>>>>> = OnceLock::new();
     let Ok(metadata) = std::fs::metadata(path) else {
-        return 0.0;
+        return Ok(0.0);
     };
     let key = (path.to_owned(), metadata.len(), metadata.modified().ok());
     let cell = CACHE
@@ -599,13 +624,28 @@ pub fn loudness_gain_db(path: &str) -> f32 {
         .clone();
     // Measured outside the map's lock: another file never waits on this one, and a second
     // request for the same file waits for the first measurement instead of repeating it.
-    *cell.get_or_init(|| match measure_file_loudness(path) {
-        Ok(loudness) => loudness_gain_for(loudness),
+    let mut slot = cell
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(cached) = *slot {
+        return Ok(cached);
+    }
+    if let Some(ctrl) = control {
+        ctrl.check()?;
+    }
+    match measure_file_loudness_inner(path, control) {
+        Ok(loudness) => {
+            let gain = loudness_gain_for(loudness);
+            *slot = Some(gain);
+            Ok(gain)
+        }
+        Err(error) if error.downcast_ref::<ExportCancelled>().is_some() => Err(error),
         Err(error) => {
             eprintln!("[audio] loudness of {path} not measured ({error:#}); left as recorded");
-            0.0
+            *slot = Some(0.0);
+            Ok(0.0)
         }
-    })
+    }
 }
 
 /// Multiply every sample by the gain `gain_db` stands for. A no-op at 0 dB.
@@ -786,7 +826,17 @@ impl Drop for AudioTrackDecoder {
 /// défaut dans l'exporteur navigateur ; l'app n'emprunte plus ce chemin, d'où la même correction
 /// ici, dans le chemin natif.
 pub fn decode_clip_audio(path: &str, source_start_sec: f64, source_end_sec: f64) -> Result<Option<PlanarPcm>> {
-    Ok(decode_audio_window(path, source_start_sec, source_end_sec)?.map(|(pcm, _)| pcm))
+    Ok(decode_audio_window(path, source_start_sec, source_end_sec, None)?.map(|(pcm, _)| pcm))
+}
+
+/// Cancellable variant of [`decode_clip_audio`] that aborts demuxing/decoding when `control` is cancelled.
+pub fn decode_clip_audio_cancellable(
+    path: &str,
+    source_start_sec: f64,
+    source_end_sec: f64,
+    control: &ExportControl,
+) -> Result<Option<PlanarPcm>> {
+    Ok(decode_audio_window(path, source_start_sec, source_end_sec, Some(control))?.map(|(pcm, _)| pcm))
 }
 
 /// `decode_clip_audio`, plus whether the file still has audio past `source_end_sec`: what a
@@ -795,15 +845,20 @@ fn decode_audio_window(
     path: &str,
     source_start_sec: f64,
     source_end_sec: f64,
+    control: Option<&ExportControl>,
 ) -> Result<Option<(PlanarPcm, bool)>> {
-    unsafe { decode_clip_audio_inner(path, source_start_sec, source_end_sec) }
+    unsafe { decode_clip_audio_inner(path, source_start_sec, source_end_sec, control) }
 }
 
 unsafe fn decode_clip_audio_inner(
     path: &str,
     source_start_sec: f64,
     source_end_sec: f64,
+    control: Option<&ExportControl>,
 ) -> Result<Option<(PlanarPcm, bool)>> {
+    if let Some(ctrl) = control {
+        ctrl.check()?;
+    }
     let mut fmt: *mut AVFormatContext = ptr::null_mut();
     let cpath = CString::new(path)?;
     averr(
@@ -882,11 +937,18 @@ unsafe fn decode_clip_audio_inner(
     let mut packet = av_packet_alloc();
     let mut frame = av_frame_alloc();
     let mut input_eof = false;
+    let mut cancelled = false;
 
     // Une seule passe de démux alimente tous les décodeurs : chaque paquet est routé vers la
     // piste dont il porte l'index. On continue tant qu'AU MOINS une piste a encore quelque
     // chose à produire.
     while tracks.iter().any(|t| !t.reached_end && !t.decoder_eof) {
+        if let Some(ctrl) = control {
+            if ctrl.check().is_err() {
+                cancelled = true;
+                break;
+            }
+        }
         if !input_eof {
             let read = av_read_frame(fmt, packet);
             if read == AVERROR_EOF {
@@ -952,15 +1014,21 @@ unsafe fn decode_clip_audio_inner(
         }
     }
 
-    for track in tracks.iter_mut() {
-        if let Some(r) = track.resampler.as_mut() {
-            r.flush(&mut track.decoded)?;
+    if !cancelled {
+        for track in tracks.iter_mut() {
+            if let Some(r) = track.resampler.as_mut() {
+                r.flush(&mut track.decoded)?;
+            }
         }
     }
 
     av_frame_free(&mut frame);
     av_packet_free(&mut packet);
     avformat_close_input(&mut fmt);
+
+    if cancelled {
+        return Err(ExportCancelled.into());
+    }
 
     let target_samples = (((source_end_sec - source_start_sec).max(0.0)
         * AUDIO_OUTPUT_SAMPLE_RATE as f64)
@@ -3167,9 +3235,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("openscreen-loudness-{}.wav", std::process::id()));
         write_wav(&path, &tone_segments(&[(-23.0, 5.0), (-29.0, 115.0), (-23.0, 5.0)]));
         let file = path.to_str().unwrap();
-        let (_, more) = decode_audio_window(file, 60.0, 120.0).unwrap().unwrap();
+        let (_, more) = decode_audio_window(file, 60.0, 120.0, None).unwrap().unwrap();
         assert!(more, "audio continues past 120 s");
-        let (_, more) = decode_audio_window(file, 120.0, 180.0).unwrap().unwrap();
+        let (_, more) = decode_audio_window(file, 120.0, 180.0, None).unwrap().unwrap();
         assert!(!more, "the file ends at 125 s");
         let measured = measure_file_loudness(file).unwrap();
         let expected = loudness_of(&tone_segments(&[(-23.0, 5.0), (-29.0, 115.0), (-23.0, 5.0)]));
@@ -3177,6 +3245,29 @@ mod tests {
         assert!(
             (measured.unwrap() - expected.unwrap()).abs() < 0.05,
             "file walk {measured:?} vs whole signal {expected:?}"
+        );
+    }
+
+    #[test]
+    fn cancelling_loudness_measurement_does_not_poison_cache() {
+        let path = std::env::temp_dir().join(format!(
+            "openscreen-loudness-cancel-{}.wav",
+            std::process::id()
+        ));
+        write_wav(&path, &tone_segments(&[(-24.0, 1.5)]));
+        let file = path.to_str().unwrap();
+
+        let control = ExportControl::default();
+        control.cancel();
+        let err = loudness_gain_db_cancellable(file, &control)
+            .expect_err("cancelled control should abort loudness measurement");
+        assert!(err.downcast_ref::<ExportCancelled>().is_some());
+
+        let uncancelled_gain = loudness_gain_db(file);
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            uncancelled_gain > 1.0,
+            "cache must remain unpoisoned after cancellation (got {uncancelled_gain} dB)"
         );
     }
 

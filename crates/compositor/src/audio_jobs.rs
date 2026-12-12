@@ -22,8 +22,10 @@
 //! sur le même chemin, en lecture seule lui aussi.
 
 use crate::audio::{
-    apply_gain_db, conform_owned_clip_pcm, decode_clip_audio, loudness_gain_db, PlanarPcm,
+    apply_gain_db, conform_owned_clip_pcm, decode_clip_audio_cancellable,
+    loudness_gain_db_cancellable, PlanarPcm,
 };
+use crate::export_control::{ExportCancelled, ExportControl};
 use crate::regions::SpeedSegment;
 use std::collections::VecDeque;
 use std::thread::JoinHandle;
@@ -51,12 +53,27 @@ pub fn decode_and_stretch_clip_audio(
     source_end_sec: f64,
     speed_segments: &[SpeedSegment],
     out_fps: f64,
+    control: &ExportControl,
 ) -> Option<PlanarPcm> {
-    match decode_clip_audio(screen_path, source_start_sec, source_end_sec) {
+    if control.check().is_err() {
+        return None;
+    }
+    match decode_clip_audio_cancellable(screen_path, source_start_sec, source_end_sec, control) {
         Ok(Some(pcm)) => {
+            if control.check().is_err() {
+                return None;
+            }
             let mut pcm = conform_owned_clip_pcm(pcm, speed_segments, out_fps);
-            apply_gain_db(&mut pcm, loudness_gain_db(screen_path));
-            Some(pcm)
+            if control.check().is_err() {
+                return None;
+            }
+            match loudness_gain_db_cancellable(screen_path, control) {
+                Ok(gain_db) => {
+                    apply_gain_db(&mut pcm, gain_db);
+                    Some(pcm)
+                }
+                Err(_) => None,
+            }
         }
         Ok(None) => {
             eprintln!(
@@ -64,6 +81,7 @@ pub fn decode_and_stretch_clip_audio(
             );
             None
         }
+        Err(error) if error.downcast_ref::<ExportCancelled>().is_some() => None,
         Err(error) => {
             eprintln!(
                 "[pipeline] warning: audio decode of clip #{clip_index} failed ({error:#}); keeping silence"
@@ -136,11 +154,9 @@ impl<T: Send + 'static> ClipAudioJobs<T> {
 /// dans un addon natif que l'hôte peut décharger. On joint donc à la destruction : rien ne
 /// survit à la portée, chemin d'erreur compris.
 ///
-/// Ce n'est pas une annulation : `decode_clip_audio` est un appel opaque et long, et
-/// l'interrompre demanderait de lui passer un `AVIOInterruptCB` — un autre changement, dans
-/// un autre fichier. L'attente est bornée par le plus lent des quatre, soit quelques
-/// secondes depuis que le stretch passe par atempo, et elle ne coûte que sur un export qui
-/// a déjà échoué.
+/// Les jobs audio interrogent `ExportControl` de manière coopérative pendant le démux et la
+/// mesure de loudness, ce qui leur permet de s'arrêter rapidement en cas d'annulation avant la
+/// jonction ci-dessous.
 impl<T> Drop for ClipAudioJobs<T> {
     fn drop(&mut self) {
         for (clip_index, handle) in std::mem::take(&mut self.inflight) {
@@ -244,5 +260,21 @@ mod tests {
         jobs.spawn(0, || panic!("décodage impossible"));
         jobs.spawn(1, || 42u32);
         assert_eq!(jobs.into_results(), vec![None, Some(42)]);
+    }
+
+    #[test]
+    fn cancelled_control_skips_audio_decode_immediately() {
+        let control = ExportControl::default();
+        control.cancel();
+        let pcm = decode_and_stretch_clip_audio(
+            0,
+            "/nonexistent/cancelled-clip.mp4",
+            0.0,
+            60.0,
+            &[],
+            60.0,
+            &control,
+        );
+        assert!(pcm.is_none());
     }
 }

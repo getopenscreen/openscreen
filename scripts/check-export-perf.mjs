@@ -10,6 +10,24 @@ function defaultEncoder() {
 	return "h264_vaapi";
 }
 
+function parsePositiveInt(flag, raw) {
+	const trimmed = raw.trim();
+	const n = Number(trimmed);
+	if (!trimmed || !Number.isInteger(n) || n < 1) {
+		throw new Error(`${flag} must be an integer >= 1 (got ${JSON.stringify(raw)})`);
+	}
+	return n;
+}
+
+function parsePositiveNumber(flag, raw) {
+	const trimmed = raw.trim();
+	const n = Number(trimmed);
+	if (!trimmed || !Number.isFinite(n) || n <= 0) {
+		throw new Error(`${flag} must be a positive finite number (got ${JSON.stringify(raw)})`);
+	}
+	return n;
+}
+
 function parseArgs(argv) {
 	const opts = {
 		bin: null,
@@ -54,13 +72,13 @@ function parseArgs(argv) {
 				opts.encoder = next();
 				break;
 			case "--reps":
-				opts.reps = Number.parseInt(next(), 10);
+				opts.reps = parsePositiveInt("--reps", next());
 				break;
 			case "--max-ratio":
-				opts.maxRatio = Number.parseFloat(next());
+				opts.maxRatio = parsePositiveNumber("--max-ratio", next());
 				break;
 			case "--max-tail-sec":
-				opts.maxTailSec = Number.parseFloat(next());
+				opts.maxTailSec = parsePositiveNumber("--max-tail-sec", next());
 				break;
 			case "--json":
 				opts.json = true;
@@ -126,6 +144,10 @@ function runFfmpegFloor(ffmpeg, screenPath, encoder, workDir, tag) {
 		);
 		const child = spawn(ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"] });
 		let stderr = "";
+		child.on("error", (err) => {
+			rmSync(outPath, { force: true });
+			reject(err);
+		});
 		child.stderr.on("data", (d) => {
 			stderr = (stderr + d.toString()).slice(-1200);
 		});
@@ -170,6 +192,11 @@ function runOpenscreenExport(bin, ffmpeg, projectPath, workDir, userDataDir, tag
 			},
 		);
 
+		child.on("error", (err) => {
+			rmSync(outPath, { force: true });
+			reject(err);
+		});
+
 		let outBuf = "";
 		child.stdout.on("data", (chunk) => {
 			outBuf += chunk.toString();
@@ -181,7 +208,12 @@ function runOpenscreenExport(bin, ffmpeg, projectPath, workDir, userDataDir, tag
 					try {
 						const ev = JSON.parse(line);
 						const now = performance.now();
-						if (tStarted === null) tStarted = now;
+						if (
+							tStarted === null &&
+							(ev.event === "started" || ev.type === "started" || ev.percentage === 0)
+						) {
+							tStarted = now;
+						}
 						if (typeof ev.percentage === "number") tLastPct = now;
 					} catch {
 						// ignore non-json stdout
@@ -207,6 +239,7 @@ function runOpenscreenExport(bin, ffmpeg, projectPath, workDir, userDataDir, tag
 			const tClose = performance.now();
 			const startRef = tStarted ?? tSpawn;
 			const commitWallSec = +((tClose - startRef) / 1000).toFixed(3);
+			const totalWallSec = +((tClose - tSpawn) / 1000).toFixed(3);
 			const tailSec = tLastPct !== null ? +((tClose - tLastPct) / 1000).toFixed(3) : 0;
 			const exists = existsSync(outPath);
 			const sizeBytes = exists ? statSync(outPath).size : 0;
@@ -223,6 +256,7 @@ function runOpenscreenExport(bin, ffmpeg, projectPath, workDir, userDataDir, tag
 			resolve({
 				tag,
 				commitWallSec,
+				totalWallSec,
 				tailSec,
 				sizeBytes,
 				duration: durMatch[1],
@@ -279,6 +313,15 @@ async function main() {
 	}
 	if (!Number.isInteger(opts.reps) || opts.reps < 1) {
 		throw new Error("--reps must be an integer >= 1");
+	}
+	if (opts.maxRatio !== null && (!Number.isFinite(opts.maxRatio) || opts.maxRatio <= 0)) {
+		throw new Error("--max-ratio must be a positive finite number");
+	}
+	if (opts.maxTailSec !== null && (!Number.isFinite(opts.maxTailSec) || opts.maxTailSec <= 0)) {
+		throw new Error("--max-tail-sec must be a positive finite number");
+	}
+	if (opts.maxRatio !== null && !opts.screen) {
+		throw new Error("--max-ratio requires --screen to compute the FFmpeg floor");
 	}
 
 	const workDir = path.join(os.tmpdir(), `openscreen-perf-check-${process.pid}`);
@@ -351,7 +394,7 @@ async function main() {
 			}
 		}
 
-		if (violations.length > 0) process.exit(1);
+		if (violations.length > 0) process.exitCode = 1;
 	} finally {
 		rmSync(workDir, { recursive: true, force: true });
 	}

@@ -3,6 +3,10 @@ import OpenScreenAppKit
 
 @MainActor
 final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
+    nonisolated override init() {
+        super.init()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
 

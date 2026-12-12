@@ -1,0 +1,77 @@
+name: Native macOS App (Swift + openscreen-core)
+
+on:
+  pull_request:
+    paths:
+      - "native/macos/**"
+      - "crates/openscreen-core/**"
+      - ".github/workflows/native-macos.yml"
+  push:
+    branches:
+      - main
+      - "feat/native-*"
+    paths:
+      - "native/macos/**"
+      - "crates/openscreen-core/**"
+      - ".github/workflows/native-macos.yml"
+  workflow_dispatch:
+
+jobs:
+  native-macos-swift:
+    name: Swift Build & Test (macos-15)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Show toolchains
+        run: |
+          swift --version
+          xcodebuild -version || true
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          else
+            rustc --version
+            cargo --version
+          fi
+
+      - name: Cache Cargo dependencies & target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target
+          key: cargo-macos-15-core-${{ hashFiles('crates/Cargo.lock', 'crates/openscreen-core/**') }}
+          restore-keys: |
+            cargo-macos-15-core-
+
+      - name: Build openscreen-core staticlib
+        run: |
+          cd crates
+          cargo build --release -p openscreen-core
+          ls -lh target/release/libopenscreen_core.a
+
+      - name: Build & test OpenScreenCoreBridge
+        run: |
+          cd native/macos/OpenScreenCoreBridge
+          swift build
+          swift test
+
+      - name: Build & test OpenScreenApp
+        run: |
+          cd native/macos/OpenScreenApp
+          swift build
+          swift test
+
+      - name: Smoke package OpenScreen.app and .dmg
+        run: |
+          chmod +x native/macos/scripts/package-macos-native.sh
+          bash native/macos/scripts/package-macos-native.sh --skip-rust --out-dir "${RUNNER_TEMP}/macos-native-dist"
+          test -x "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/MacOS/OpenScreenApp"
+          test -f "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/Info.plist"
+          test -f "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/Resources/AppIcon.icns"
+          hdiutil verify "${RUNNER_TEMP}/macos-native-dist/OpenScreen-macOS-native.dmg"

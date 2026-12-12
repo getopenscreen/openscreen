@@ -8,7 +8,6 @@ on:
   push:
     branches:
       - "main"
-      - "feat/native-*"
     paths:
       - "crates/**"
       - ".github/workflows/native-windows.yml"

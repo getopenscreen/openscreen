@@ -15,7 +15,7 @@ use openscreen_core::secrets::{
 };
 use serde::{Deserialize, Serialize};
 use zbus::blocking::Connection;
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 pub const TTS_PROVIDER_SECRET_PREFIX: &str = "openscreen.tts.";
 pub const HEYGEN_SECRET_ACCOUNT: &str = "openscreen.avatar.heygen";
@@ -153,7 +153,7 @@ impl LinuxSecretServiceStore {
             "/org/freedesktop/secrets",
             "org.freedesktop.Secret.Service",
         )?;
-        let (_out, session): (Value<'_>, OwnedObjectPath) =
+        let (_out, session): (OwnedValue, OwnedObjectPath) =
             proxy.call("OpenSession", &("plain", Value::from("")))?;
 
         let mut attrs = HashMap::new();
@@ -182,7 +182,7 @@ impl LinuxSecretServiceStore {
             "/org/freedesktop/secrets",
             "org.freedesktop.Secret.Service",
         )?;
-        let (_out, session): (Value<'_>, OwnedObjectPath) =
+        let (_out, session): (OwnedValue, OwnedObjectPath) =
             service.call("OpenSession", &("plain", Value::from("")))?;
 
         let collection = zbus::blocking::Proxy::new(

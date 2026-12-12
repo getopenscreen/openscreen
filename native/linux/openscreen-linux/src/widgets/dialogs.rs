@@ -103,7 +103,7 @@ pub fn build_export_dialog(
                 "Prepared {}x{} @ {}fps ({} clips) -> {}",
                 scene.output.width,
                 scene.output.height,
-                scene.output.fps,
+                scene.output.fps.unwrap_or(st.fps as f64),
                 scene.clips.len(),
                 st.output_path
             ));

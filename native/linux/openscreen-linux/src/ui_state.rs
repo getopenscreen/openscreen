@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use openscreen_core::ai::{
     apply_compaction, budget_snapshot, compaction_split_index, run_agent_loop, AgentLoopConfig,
-    AgentRunResult, AgentTransport, ChatMessage, ChatRole, CompactionBudget, DEFAULT_BUDGET_TOKENS,
+    AgentRunResult, AgentTransport, ChatMessage, CompactionBudget, DEFAULT_BUDGET_TOKENS,
 };
 use openscreen_core::audio_live::{
     edited_timeline_duration_sec, resolve_audio_mix, AudioMixerPlan, MasterAvClock,
@@ -201,14 +201,14 @@ impl V4TimelineModel {
         }
 
         // Lane 2: Trim (y = 102)
-        for tr in coalesced_trim_groups(&doc.timeline.trim_ranges, 0.001) {
-            let (x, w) = make_span_x(tr.start_sec, tr.end_sec);
+        for tr in coalesced_trim_groups(&doc.timeline.trim_ranges, &doc.timeline.clips, 0.001) {
+            let (x, w) = make_span_x(tr.start, tr.end);
             pills.push(TimelinePill {
-                id: tr.id.clone(),
+                id: tr.ids.first().cloned().unwrap_or_else(|| "trim".to_string()),
                 lane: TimelineTrackLane::Trim,
                 label: "Trim".to_string(),
-                start_sec: tr.start_sec,
-                end_sec: tr.end_sec,
+                start_sec: tr.start,
+                end_sec: tr.end,
                 x,
                 y: 102.0,
                 width: w,
@@ -627,12 +627,7 @@ impl ExportDialogState {
         let output = SceneOutput {
             width: w,
             height: h,
-            fps: self.fps as f64,
-            crf: match self.quality {
-                ExportQuality::P720 => 22,
-                ExportQuality::P1080 => 18,
-                ExportQuality::Source => 14,
-            },
+            fps: Some(self.fps as f64),
         };
         build_scene_description(doc, output)
     }

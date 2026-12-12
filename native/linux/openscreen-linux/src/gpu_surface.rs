@@ -513,8 +513,10 @@ mod tests {
             blur_data: None,
         });
 
-        let mut model = InteractiveStageModel::default();
-        model.timeline_sec = 2.0;
+        let model = InteractiveStageModel {
+            timeline_sec: 2.0,
+            ..Default::default()
+        };
         let vp = model.viewport();
         let hit_zoom = model
             .hit_test(&doc, vp.x + vp.width * 0.5, vp.y + vp.height * 0.5)

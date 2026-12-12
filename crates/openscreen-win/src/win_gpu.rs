@@ -68,10 +68,11 @@ use crate::icons::{
 use crate::lucide_data::VectorIcon;
 use crate::theme::{is_rtl_locale, RgbaColor, ThemeMode};
 use crate::ui_model::{
-    compute_editor_layout, format_timecode, format_timecode_pair, ActiveDialog, AppMenuAction,
-    CamCornerKind, ControlVisual, EditorLayout, EditorPilotState, EditorWorkspaceMode,
-    FrameStyleKind, HudPilotState, InputFocusTarget, InspectorFacet, PanelControlKind, RectF,
-    ShadowLevelKind, TimelinePillKind, TimelineToolKind, BG_PRESETS,
+    clip_edit_badge_rect, compute_editor_layout, format_timecode, format_timecode_pair,
+    pill_resize_edge_hit, ActiveDialog, ActiveDrag, AppMenuAction, CamCornerKind, ControlVisual,
+    EditorLayout, EditorPilotState, EditorWorkspaceMode, FrameStyleKind, HudPilotState,
+    InputFocusTarget, InspectorFacet, PanelControlKind, PillEdge, RectF, ShadowLevelKind,
+    TimelinePillKind, TimelineToolKind, ZoomTrailKind, BG_PRESETS,
 };
 
 /// Zero-copy HLSL canvas & Studio gradient backdrop shader compiled at runtime via `D3DCompile`.
@@ -1114,6 +1115,9 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
                 ActiveDialog::Settings => state.tr("editor.providerSettings.title", "Settings"),
+                ActiveDialog::EditClip => {
+                    state.tr_bi("editor.editClipDialog.title", "Edit clip", "Éditer le clip")
+                }
                 ActiveDialog::Shortcuts => state.tr("common.actions.shortcuts", "Keyboard Shortcuts"),
                 ActiveDialog::About => state.tr("common.actions.about", "About OpenScreen"),
                 ActiveDialog::None => "",
@@ -1160,8 +1164,51 @@ impl ZeroCopyGpuPipeline {
             .map(|z| z.custom_scale.unwrap_or(1.0 + (z.depth as f64) * 0.4) as f32)
             .unwrap_or(1.0);
 
-        let win_w = ((vp.width - pad_x * 2.0) * (0.94 + (zoom_scale - 1.0) * 0.14)).min(vp.width - 12.0);
-        let win_h = ((vp.height - pad_y * 2.0) * (0.94 + (zoom_scale - 1.0) * 0.14)).min(vp.height - 12.0);
+        let active_clip = state
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| {
+                state.timeline_sec >= c.timeline_start_sec
+                    && state.timeline_sec <= c.timeline_end_sec
+            })
+            .or_else(|| state.doc.timeline.clips.first());
+        let eff_crop = if state.dialog == ActiveDialog::EditClip {
+            Some((
+                state.edit_clip_crop_x,
+                state.edit_clip_crop_y,
+                state.edit_clip_crop_w,
+                state.edit_clip_crop_h,
+            ))
+        } else {
+            active_clip.and_then(|c| {
+                c.crop_region.as_ref().map(|r| {
+                    (
+                        r.x as f32,
+                        r.y as f32,
+                        r.width as f32,
+                        r.height as f32,
+                    )
+                })
+            })
+        };
+        let eff_rot = if state.dialog == ActiveDialog::EditClip {
+            state.edit_clip_rotation_deg
+        } else {
+            active_clip.and_then(|c| c.rotation).unwrap_or(0)
+        };
+
+        let mut win_w =
+            ((vp.width - pad_x * 2.0) * (0.94 + (zoom_scale - 1.0) * 0.14)).min(vp.width - 12.0);
+        let mut win_h =
+            ((vp.height - pad_y * 2.0) * (0.94 + (zoom_scale - 1.0) * 0.14)).min(vp.height - 12.0);
+        if eff_rot == 90 || eff_rot == 270 {
+            let swapped_w = (win_h * 0.92).min(vp.width - 20.0);
+            let swapped_h = (win_w * 0.72).min(vp.height - 20.0);
+            win_w = swapped_w.max(180.0);
+            win_h = swapped_h.max(140.0);
+        }
         let win_rect = RectF {
             x: vp.x + (vp.width - win_w) * 0.5,
             y: vp.y + (vp.height - win_h) * 0.5,
@@ -1251,10 +1298,22 @@ impl ZeroCopyGpuPipeline {
         self.fill_round(inner, 10.0, &app_card);
         self.stroke_round(inner, 10.0, &app_border, 1.0);
 
-        let badge_lbl = format!(
-            "{}  ·  {}  ·  {:.2}×",
-            state.doc.project.title, state.aspect_ratio, zoom_scale
-        );
+        let badge_lbl = match (eff_crop, eff_rot) {
+            (Some((cx, cy, cw, ch)), deg) if cw < 0.998 || ch < 0.998 || cx > 0.002 || cy > 0.002 || deg != 0 => {
+                format!(
+                    "{}  ·  {}  ·  {:.2}×  ·  Crop {:.0}%  ·  {}°",
+                    state.doc.project.title,
+                    state.aspect_ratio,
+                    zoom_scale,
+                    cw * ch * 100.0,
+                    deg
+                )
+            }
+            _ => format!(
+                "{}  ·  {}  ·  {:.2}×",
+                state.doc.project.title, state.aspect_ratio, zoom_scale
+            ),
+        };
         self.draw_text(
             &badge_lbl,
             RectF {
@@ -1609,11 +1668,22 @@ impl ZeroCopyGpuPipeline {
             1.0,
             None,
         );
+        let edit_clip_active = state.dialog == ActiveDialog::EditClip;
+        if edit_clip_active {
+            self.fill_round(layout.rail_edit_clip_btn, 9.0, &accent_soft_b);
+            self.stroke_round(layout.rail_edit_clip_btn, 9.0, &accent_border_b, 1.0);
+        } else if is_hov(layout.rail_edit_clip_btn) {
+            self.fill_round(layout.rail_edit_clip_btn, 9.0, &surface2_b);
+        }
         self.draw_vec_icon(VectorIcon::Pencil,
             layout.rail_edit_clip_btn.x + layout.rail_edit_clip_btn.width * 0.5,
             layout.rail_edit_clip_btn.y + layout.rail_edit_clip_btn.height * 0.5,
             15.0,
-            tokens.muted,
+            if edit_clip_active || is_hov(layout.rail_edit_clip_btn) {
+                tokens.brand
+            } else {
+                tokens.muted
+            },
         );
 
         // Adjacent 300px Floating Inspector Card
@@ -2148,6 +2218,60 @@ impl ZeroCopyGpuPipeline {
                         },
                         FontFamilyKind::Ui,
                         TextAlignKind::Center,
+                        if ctrl.active {
+                            tokens.fg_emphasis
+                        } else {
+                            tokens.fg
+                        },
+                        &state.locale,
+                    )?;
+                }
+                PanelControlKind::TextInput => {
+                    let hov = is_hov(ctrl.rect);
+                    self.fill_round(
+                        ctrl.rect,
+                        8.0,
+                        if ctrl.active || hov { &s2_b } else { &s1_b },
+                    );
+                    self.stroke_round(
+                        ctrl.rect,
+                        8.0,
+                        if ctrl.active { &brand_b } else { &border_b },
+                        if ctrl.active { 1.5 } else { 1.0 },
+                    );
+                    let lbl_w = 112.0_f32.min(ctrl.rect.width * 0.36);
+                    self.draw_text(
+                        &ctrl.label,
+                        RectF {
+                            x: ctrl.rect.x + 10.0,
+                            y: ctrl.rect.y,
+                            width: lbl_w - 8.0,
+                            height: ctrl.rect.height,
+                        },
+                        11.5,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.muted,
+                        &state.locale,
+                    )?;
+                    let val_txt = if ctrl.active {
+                        format!("{}|", ctrl.value_label)
+                    } else {
+                        ctrl.value_label.clone()
+                    };
+                    self.draw_text(
+                        &val_txt,
+                        RectF {
+                            x: ctrl.rect.x + lbl_w + 4.0,
+                            y: ctrl.rect.y,
+                            width: (ctrl.rect.width - lbl_w - 14.0).max(20.0),
+                            height: ctrl.rect.height,
+                        },
+                        11.5,
+                        DWRITE_FONT_WEIGHT_MEDIUM,
+                        FontFamilyKind::Mono,
+                        TextAlignKind::Natural,
                         if ctrl.active {
                             tokens.fg_emphasis
                         } else {
@@ -2722,46 +2846,104 @@ impl ZeroCopyGpuPipeline {
         }
         self.fill_round(layout.lane_clip_rect, 8.0, &s1_b);
 
-        // Candy Pills & Video Clips with Fade Wings, Pencil Badge, and Audio Waveform
+        // Optical Zoom Transition & Chained-Pan Trails (aligned with V4Timeline.tsx .zoomTrail)
+        let trail_edge_b = self.make_brush(tokens.zoom.with_alpha(0.32))?;
+        let cut_fill_b = self.make_brush(tokens.danger.with_alpha(0.28))?;
+        let cut_hatch_b = self.make_brush(tokens.danger.with_alpha(0.55))?;
+        for trail in &layout.zoom_trails {
+            let bar_h = 10.0_f32.min((trail.rect.height - 4.0).max(4.0));
+            let bar_r = RectF {
+                x: trail.rect.x,
+                y: trail.rect.y + (trail.rect.height - bar_h) * 0.5,
+                width: trail.rect.width,
+                height: bar_h,
+            };
+            if bar_r.width > 3.0 {
+                let stops = match trail.kind {
+                    ZoomTrailKind::ZoomIn => [
+                        (0.0_f32, tokens.zoom.with_alpha(0.0)),
+                        (0.45, tokens.zoom.with_alpha(0.20)),
+                        (1.0, tokens.zoom.with_alpha(0.50)),
+                    ],
+                    ZoomTrailKind::ZoomOut => [
+                        (0.0_f32, tokens.zoom.with_alpha(0.50)),
+                        (0.55, tokens.zoom.with_alpha(0.20)),
+                        (1.0, tokens.zoom.with_alpha(0.0)),
+                    ],
+                    ZoomTrailKind::Pan => [
+                        (0.0_f32, tokens.zoom.with_alpha(0.36)),
+                        (0.50, tokens.zoom.with_alpha(0.46)),
+                        (1.0, tokens.zoom.with_alpha(0.36)),
+                    ],
+                };
+                if let Some(brush) = self.make_multi_gradient_brush(
+                    D2D_POINT_2F {
+                        x: bar_r.x,
+                        y: bar_r.y,
+                    },
+                    D2D_POINT_2F {
+                        x: bar_r.x + bar_r.width,
+                        y: bar_r.y,
+                    },
+                    &stops,
+                ) {
+                    self.d2d_context.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(bar_r),
+                            radiusX: 5.0,
+                            radiusY: 5.0,
+                        },
+                        &brush,
+                    );
+                }
+                self.stroke_round(bar_r, 5.0, &trail_edge_b, 1.0);
+            }
+
+            if let Some(cut) = trail.cut_rect {
+                let cut_bar = RectF {
+                    x: cut.x,
+                    y: bar_r.y,
+                    width: cut.width,
+                    height: bar_r.height,
+                };
+                self.d2d_context.PushAxisAlignedClip(
+                    &d2d_rect(cut_bar),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+                self.d2d_context.FillRectangle(&d2d_rect(cut_bar), &cut_fill_b);
+                let mut hx = cut_bar.x - cut_bar.height;
+                while hx < cut_bar.x + cut_bar.width + cut_bar.height {
+                    self.d2d_context.DrawLine(
+                        D2D_POINT_2F {
+                            x: hx,
+                            y: cut_bar.y + cut_bar.height,
+                        },
+                        D2D_POINT_2F {
+                            x: hx + cut_bar.height,
+                            y: cut_bar.y,
+                        },
+                        &cut_hatch_b,
+                        1.0,
+                        None,
+                    );
+                    hx += 5.0;
+                }
+                self.d2d_context.PopAxisAlignedClip();
+            }
+        }
+
+        // Candy Pills & Video Clips with Pencil Badge, Resize Handles, and Audio Waveform
         let sel_ring_b = self.make_brush(tokens.fg_emphasis)?;
         let clip_green = RgbaColor::from_hex(0x34d399, 1.0);
         let clip_green_b = self.make_brush(clip_green)?;
         let clip_badge_b = self.make_brush(RgbaColor::from_hex(0x0b1612, 0.86))?;
+        let clip_badge_hov_b = self.make_brush(tokens.brand)?;
         let wave_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.24))?;
         let audio_pill_b = self.make_brush(RgbaColor::from_hex(0xa855f7, 0.90))?;
+        let handle_rest_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.44))?;
+        let handle_hot_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.96))?;
+        let handle_band_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.24))?;
         for pill in &layout.pills {
-            if pill.kind == TimelinePillKind::Zoom {
-                // Soft translucent linear-gradient zoom-in / zoom-out wings around Zoom pill
-                let wing_w = 54.0_f32;
-                let left_wing = RectF {
-                    x: (pill.rect.x - wing_w).max(layout.lane_zoom_rect.x),
-                    y: pill.rect.y,
-                    width: pill.rect.x - (pill.rect.x - wing_w).max(layout.lane_zoom_rect.x),
-                    height: pill.rect.height,
-                };
-                if left_wing.width > 4.0 {
-                    self.draw_horizontal_fade(
-                        left_wing,
-                        tokens.zoom.with_alpha(0.0),
-                        tokens.zoom.with_alpha(0.32),
-                    );
-                }
-                let right_end = (pill.rect.x + pill.rect.width + wing_w)
-                    .min(layout.lane_zoom_rect.x + layout.lane_zoom_rect.width);
-                let right_wing = RectF {
-                    x: pill.rect.x + pill.rect.width,
-                    y: pill.rect.y,
-                    width: (right_end - (pill.rect.x + pill.rect.width)).max(0.0),
-                    height: pill.rect.height,
-                };
-                if right_wing.width > 4.0 {
-                    self.draw_horizontal_fade(
-                        right_wing,
-                        tokens.zoom.with_alpha(0.32),
-                        tokens.zoom.with_alpha(0.0),
-                    );
-                }
-            }
 
             let (fill_b, ink_col) = match pill.kind {
                 TimelinePillKind::Clip => (&clip_green_b, RgbaColor::from_hex(0x041d15, 1.0)),
@@ -2778,23 +2960,28 @@ impl ZeroCopyGpuPipeline {
 
             if pill.kind == TimelinePillKind::Clip {
                 // Dark circular Pencil badge + clean timecode + waveform silhouette
-                let badge_cx = pill.rect.x + 18.0;
-                let badge_cy = pill.rect.y + 18.0;
-                if pill.rect.width > 42.0 {
+                if let Some(badge_rect) = clip_edit_badge_rect(pill.rect) {
+                    let badge_cx = badge_rect.x + badge_rect.width * 0.5;
+                    let badge_cy = badge_rect.y + badge_rect.height * 0.5;
+                    let badge_hov = is_hov(badge_rect);
                     self.d2d_context.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F { x: badge_cx, y: badge_cy },
                             radiusX: 11.0,
                             radiusY: 11.0,
                         },
-                        &clip_badge_b,
+                        if badge_hov { &clip_badge_hov_b } else { &clip_badge_b },
                     );
                     self.draw_vec_icon(
                         VectorIcon::Pencil,
                         badge_cx,
                         badge_cy,
                         11.5,
-                        RgbaColor::from_hex(0xf8fafc, 0.92),
+                        if badge_hov {
+                            RgbaColor::from_hex(0x041d15, 1.0)
+                        } else {
+                            RgbaColor::from_hex(0xf8fafc, 0.94)
+                        },
                     );
                     self.draw_text(
                         &pill.label,
@@ -2897,6 +3084,92 @@ impl ZeroCopyGpuPipeline {
                     &state.locale,
                 )?;
             }
+
+            if pill.kind != TimelinePillKind::Clip {
+                let hovered_edge = hover.and_then(|(hx, hy)| {
+                    pill_resize_edge_hit(pill.rect, pill.kind, hx, hy)
+                });
+                let pill_hovered = is_hov(pill.rect) || hovered_edge.is_some();
+                let drag_left = matches!(
+                    &state.active_drag,
+                    Some(ActiveDrag::TimelinePillResizeLeft { id, kind, .. })
+                        if id == &pill.id && *kind == pill.kind
+                );
+                let drag_right = matches!(
+                    &state.active_drag,
+                    Some(ActiveDrag::TimelinePillResizeRight { id, kind, .. })
+                        if id == &pill.id && *kind == pill.kind
+                );
+                let left_hot = drag_left || hovered_edge == Some(PillEdge::Left);
+                let right_hot = drag_right || hovered_edge == Some(PillEdge::Right);
+                let roomy = pill.rect.width >= 20.0;
+
+                if roomy || pill_hovered || pill.selected || left_hot || right_hot {
+                    let grip_h = if left_hot || right_hot {
+                        (pill.rect.height - 8.0).clamp(10.0, 16.0)
+                    } else {
+                        (pill.rect.height - 12.0).clamp(8.0, 12.0)
+                    };
+                    let gy = pill.rect.y + (pill.rect.height - grip_h) * 0.5;
+                    let (lx, rx) = if roomy {
+                        (pill.rect.x + 3.5, pill.rect.x + pill.rect.width - 6.0)
+                    } else {
+                        (pill.rect.x - 5.5, pill.rect.x + pill.rect.width + 3.0)
+                    };
+                    if left_hot && roomy {
+                        self.fill_round(
+                            RectF {
+                                x: pill.rect.x,
+                                y: pill.rect.y,
+                                width: 8.0,
+                                height: pill.rect.height,
+                            },
+                            4.0,
+                            &handle_band_b,
+                        );
+                    }
+                    if right_hot && roomy {
+                        self.fill_round(
+                            RectF {
+                                x: pill.rect.x + pill.rect.width - 8.0,
+                                y: pill.rect.y,
+                                width: 8.0,
+                                height: pill.rect.height,
+                            },
+                            4.0,
+                            &handle_band_b,
+                        );
+                    }
+                    self.fill_round(
+                        RectF {
+                            x: lx,
+                            y: gy,
+                            width: if left_hot { 3.0 } else { 2.0 },
+                            height: grip_h,
+                        },
+                        1.5,
+                        if left_hot || pill_hovered || pill.selected {
+                            &handle_hot_b
+                        } else {
+                            &handle_rest_b
+                        },
+                    );
+                    self.fill_round(
+                        RectF {
+                            x: rx,
+                            y: gy,
+                            width: if right_hot { 3.0 } else { 2.0 },
+                            height: grip_h,
+                        },
+                        1.5,
+                        if right_hot || pill_hovered || pill.selected {
+                            &handle_hot_b
+                        } else {
+                            &handle_rest_b
+                        },
+                    );
+                }
+            }
         }
 
         // Bottom horizontal timeline scrollbar track (matching ref_electron_edit.png)
@@ -2958,27 +3231,28 @@ impl ZeroCopyGpuPipeline {
         left_col: RgbaColor,
         right_col: RgbaColor,
     ) -> Option<ID2D1LinearGradientBrush> {
+        self.make_multi_gradient_brush(start, end, &[(0.0, left_col), (1.0, right_col)])
+    }
+
+    unsafe fn make_multi_gradient_brush(
+        &self,
+        start: D2D_POINT_2F,
+        end: D2D_POINT_2F,
+        stops_in: &[(f32, RgbaColor)],
+    ) -> Option<ID2D1LinearGradientBrush> {
         let rt: ID2D1RenderTarget = self.d2d_context.cast().ok()?;
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
+        let stops: Vec<D2D1_GRADIENT_STOP> = stops_in
+            .iter()
+            .map(|(pos, col)| D2D1_GRADIENT_STOP {
+                position: *pos,
                 color: D2D1_COLOR_F {
-                    r: left_col.r,
-                    g: left_col.g,
-                    b: left_col.b,
-                    a: left_col.a,
+                    r: col.r,
+                    g: col.g,
+                    b: col.b,
+                    a: col.a,
                 },
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: D2D1_COLOR_F {
-                    r: right_col.r,
-                    g: right_col.g,
-                    b: right_col.b,
-                    a: right_col.a,
-                },
-            },
-        ];
+            })
+            .collect();
         let stop_col = rt
             .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
             .ok()?;
@@ -2987,25 +3261,6 @@ impl ZeroCopyGpuPipeline {
             endPoint: end,
         };
         rt.CreateLinearGradientBrush(&props, None, &stop_col).ok()
-    }
-
-    unsafe fn draw_horizontal_fade(
-        &self,
-        rect: RectF,
-        left_col: RgbaColor,
-        right_col: RgbaColor,
-    ) {
-        if let Some(brush) = self.make_linear_gradient_brush(
-            D2D_POINT_2F { x: rect.x, y: rect.y },
-            D2D_POINT_2F {
-                x: rect.x + rect.width,
-                y: rect.y,
-            },
-            left_col,
-            right_col,
-        ) {
-            self.d2d_context.FillRectangle(&d2d_rect(rect), &brush);
-        }
     }
 
     unsafe fn draw_vec_icon(

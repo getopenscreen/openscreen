@@ -203,6 +203,18 @@ impl CommandHistory {
         })
     }
 
+    /// Record a pre-mutation `snapshot` on the undo stack for direct modal edits (e.g. `EditClip`).
+    pub fn push_snapshot(&mut self, label: impl Into<String>, snapshot: AxcutDocument) {
+        while self.undo_stack.len() >= self.capacity {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(HistoryFrame {
+            label: label.into(),
+            snapshot,
+        });
+        self.redo_stack.clear();
+    }
+
     /// Undo the latest command, returning its label if successful.
     pub fn undo(&mut self, doc: &mut AxcutDocument) -> Option<String> {
         let frame = self.undo_stack.pop_back()?;

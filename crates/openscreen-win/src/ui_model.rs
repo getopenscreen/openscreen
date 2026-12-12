@@ -491,6 +491,7 @@ pub enum ActiveDialog {
     Export,
     Settings,
     EditClip,
+    ManageRecordings,
     Shortcuts,
     About,
 }
@@ -680,6 +681,7 @@ pub enum AppMenuAction {
     SaveProject,
     OpenShortcuts,
     OpenSettings,
+    ToggleNotes,
     ToggleTheme,
     CycleLocale,
     ShowAbout,
@@ -890,6 +892,20 @@ pub enum InspectorControlAction {
     EditClipReset,
     EditClipSplitAtPlayhead,
     EditClipApply,
+    UploadCustomCamBg,
+    RecordVoiceoverToggle,
+    ToggleNotesWindow,
+    RecSetSourceFilter(&'static str),
+    RecCycleSource,
+    RecToggleCountdown,
+    RecChangeFolder,
+    RecResetFolder,
+    RecOpenFolder,
+    ManageRecRefresh,
+    ManageRecOpen(PathBuf),
+    ManageRecReveal(PathBuf),
+    ManageRecDelete(PathBuf),
+    ShortcutBeginCapture(crate::shortcuts_store::ShortcutActionId),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1304,9 +1320,15 @@ pub const TTS_PROVIDERS: &[&str] =
     &["Gemini", "ElevenLabs", "Kokoro (Local)", "Piper (Local)", "HeyGen"];
 pub const CAPTION_STYLES: &[&str] = &["Classic", "Bold", "Minimal", "Light"];
 
+fn default_display_source_type() -> String {
+    "display".to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplaySourceOption {
     pub id: String,
+    #[serde(default = "default_display_source_type")]
+    pub source_type: String,
     pub label: String,
     pub width: u32,
     pub height: u32,
@@ -1503,6 +1525,16 @@ pub struct EditorPilotState {
     pub rec_hide_icons: bool,
     pub rec_sources: Vec<DisplaySourceOption>,
     pub rec_source_idx: usize,
+    pub rec_source_filter: String,
+    pub rec_countdown_sec: u8,
+    pub rec_countdown_remaining: Option<u8>,
+    pub rec_mic_level: f32,
+    pub voiceover_recording: bool,
+    pub notes_window_open: bool,
+    pub shortcuts: crate::shortcuts_store::ShortcutMap,
+    pub capturing_shortcut: Option<crate::shortcuts_store::ShortcutActionId>,
+    pub recordings_dir_override: Option<PathBuf>,
+    pub recordings_entries: Vec<crate::recordings_store::RecordingFolderEntry>,
     pub export_format: String,
     pub export_fps: u32,
     pub export_quality: String,
@@ -1905,11 +1937,22 @@ impl EditorPilotState {
             rec_hide_icons: false,
             rec_sources: vec![DisplaySourceOption {
                 id: "0".into(),
+                source_type: "display".into(),
                 label: "Display 1 · 1920×1080".into(),
                 width: 1920,
                 height: 1080,
             }],
             rec_source_idx: 0,
+            rec_source_filter: "display".into(),
+            rec_countdown_sec: 0,
+            rec_countdown_remaining: None,
+            rec_mic_level: 0.0,
+            voiceover_recording: false,
+            notes_window_open: false,
+            shortcuts: crate::shortcuts_store::ShortcutMap::default_bindings(),
+            capturing_shortcut: None,
+            recordings_dir_override: None,
+            recordings_entries: Vec::new(),
             export_format: "mp4".into(),
             export_fps: 60,
             export_quality: "1080p".into(),
@@ -2111,7 +2154,26 @@ impl EditorPilotState {
         }
         self.available_llm_models =
             crate::chat_store::curated_models_for_provider(&self.provider_id);
+        self.shortcuts = crate::shortcuts_store::ShortcutMap::load(&config_dir);
+        self.recordings_dir_override = loaded
+            .recordings_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        self.rec_countdown_sec = if loaded.rec_countdown_sec >= 3 { 3 } else { 0 };
         self.refresh_credential_statuses(vault);
+    }
+
+    pub fn effective_recordings_dir(&self) -> PathBuf {
+        self.recordings_dir_override
+            .clone()
+            .unwrap_or_else(|| crate::recordings_store::default_recordings_dir(&self.settings_dir))
+    }
+
+    pub fn refresh_recordings_entries(&mut self) {
+        let dir = self.effective_recordings_dir();
+        self.recordings_entries = crate::recordings_store::scan_recordings_dir(&dir);
     }
 
     pub fn refresh_credential_statuses(&mut self, vault: &dyn openscreen_core::secrets::SecretStore) {
@@ -2177,6 +2239,11 @@ impl EditorPilotState {
                 voice_enhance_enabled: self.voice_enhance_enabled,
                 mute_recording: self.mute_recording,
             },
+            recordings_dir: self
+                .recordings_dir_override
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            rec_countdown_sec: self.rec_countdown_sec,
         }
     }
 
@@ -2541,6 +2608,11 @@ impl EditorPilotState {
         set_legacy_editor_field(
             &mut self.doc,
             "webcamWallpaper",
+            serde_json::json!(self.cam_custom_bg),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cameraBackgroundImage",
             serde_json::json!(self.cam_custom_bg),
         );
         set_legacy_editor_field(
@@ -3561,8 +3633,67 @@ impl EditorPilotState {
             | InspectorControlAction::CopyMcpClaudeCmd
             | InspectorControlAction::CopyMcpCodexCmd => {}
             InspectorControlAction::ShortcutsResetDefaults => {
+                self.shortcuts.reset_defaults();
+                if let Err(err) = self.shortcuts.save(&self.settings_dir) {
+                    eprintln!("[ui_model] shortcuts save failed: {err:#}");
+                }
+                self.capturing_shortcut = None;
                 self.status_banner = Some("Shortcuts reset to defaults".into());
             }
+            InspectorControlAction::ShortcutBeginCapture(act) => {
+                self.capturing_shortcut = if self.capturing_shortcut == Some(act) {
+                    None
+                } else {
+                    Some(act)
+                };
+            }
+            InspectorControlAction::RecSetSourceFilter(filter) => {
+                self.rec_source_filter = filter.to_string();
+                if let Some(idx) = self
+                    .rec_sources
+                    .iter()
+                    .position(|s| s.source_type == filter)
+                {
+                    self.rec_source_idx = idx;
+                }
+            }
+            InspectorControlAction::RecCycleSource => {
+                let matching: Vec<usize> = self
+                    .rec_sources
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.source_type == self.rec_source_filter)
+                    .map(|(i, _)| i)
+                    .collect();
+                let pool = if matching.is_empty() {
+                    (0..self.rec_sources.len()).collect::<Vec<_>>()
+                } else {
+                    matching
+                };
+                if !pool.is_empty() {
+                    let pos = pool
+                        .iter()
+                        .position(|&i| i == self.rec_source_idx)
+                        .map(|p| (p + 1) % pool.len())
+                        .unwrap_or(0);
+                    self.rec_source_idx = pool[pos];
+                }
+            }
+            InspectorControlAction::RecToggleCountdown => {
+                self.rec_countdown_sec = if self.rec_countdown_sec == 0 { 3 } else { 0 };
+            }
+            InspectorControlAction::ToggleNotesWindow => {
+                self.notes_window_open = !self.notes_window_open;
+            }
+            InspectorControlAction::UploadCustomCamBg
+            | InspectorControlAction::RecordVoiceoverToggle
+            | InspectorControlAction::RecChangeFolder
+            | InspectorControlAction::RecResetFolder
+            | InspectorControlAction::RecOpenFolder
+            | InspectorControlAction::ManageRecRefresh
+            | InspectorControlAction::ManageRecOpen(_)
+            | InspectorControlAction::ManageRecReveal(_)
+            | InspectorControlAction::ManageRecDelete(_) => {}
             InspectorControlAction::OpenSettingsFromChat => {
                 self.dialog = ActiveDialog::Settings;
             }
@@ -5343,6 +5474,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 false,
             ),
             (
+                AppMenuAction::ToggleNotes,
+                state.tr("hud.notes", "Floating notes").to_string(),
+                false,
+            ),
+            (
                 AppMenuAction::ToggleTheme,
                 if state.theme == ThemeMode::Dark {
                     state.tr("editor.topbar.switchToLightTheme", "Switch to light theme").to_string()
@@ -6809,7 +6945,30 @@ fn build_inspector_controls(
                             action: InspectorControlAction::SetCamCustomBg(hex_str.to_string()),
                         });
                     }
-                    y += 30.0;
+                    y += 28.0;
+                    let img_lbl = if !state.cam_custom_bg.is_empty() && !state.cam_custom_bg.starts_with('#') {
+                        state
+                            .cam_custom_bg
+                            .rsplit(['\\', '/'])
+                            .next()
+                            .unwrap_or("Custom image")
+                            .to_string()
+                    } else {
+                        String::new()
+                    };
+                    controls.push(PanelControl {
+                        id: "lay.bg.chooseImg".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 26.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: state.tr_bi("settings.layout.chooseBgImage", "Choose image...", "Choisir une image...").to_string(),
+                        value_label: img_lbl,
+                        active: !state.cam_custom_bg.is_empty() && !state.cam_custom_bg.starts_with('#'),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::UploadPlus,
+                        action: InspectorControlAction::UploadCustomCamBg,
+                    });
+                    y += 32.0;
                 }
 
                 // 5. PiP-specific properties: Shadow (hidden on Transparent cutout), Shape, Roundness, Size, 3x3 Anchor Grid
@@ -7084,7 +7243,32 @@ fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::GenerateVoiceover,
             });
-            y += 42.0;
+            y += 40.0;
+            controls.push(PanelControl {
+                id: "aud.vo.rec".into(),
+                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: if state.voiceover_recording {
+                    state
+                        .tr_bi("timeline.audio.stopVoiceover", "Stop mic recording ●", "Arrêter micro ●")
+                        .to_string()
+                } else {
+                    state
+                        .tr_bi("timeline.audio.recordVoiceover", "Record voiceover (V)", "Enregistrer voix off (V)")
+                        .to_string()
+                },
+                value_label: if state.voiceover_recording {
+                    "REC".into()
+                } else {
+                    "WAV".into()
+                },
+                active: state.voiceover_recording,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::RecordVoiceoverToggle,
+            });
+            y += 38.0;
         }
         InspectorFacet::Cursor => {
             controls.push(PanelControl {
@@ -7901,6 +8085,32 @@ fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<PanelControl
     let iw = (card.width - 28.0).max(160.0);
     let mut y = card.y + 14.0;
     let mut out = Vec::new();
+    let half_w = (iw - 6.0) * 0.5;
+    out.push(PanelControl {
+        id: "rec.flt.display".into(),
+        rect: RectF { x: ix, y, width: half_w, height: 26.0 },
+        kind: PanelControlKind::SegmentedTab,
+        label: state.tr_bi("editor.rec.screen", "Screen", "Écran").to_string(),
+        value_label: String::new(),
+        active: state.rec_source_filter != "window",
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::RecSetSourceFilter("display"),
+    });
+    out.push(PanelControl {
+        id: "rec.flt.window".into(),
+        rect: RectF { x: ix + half_w + 6.0, y, width: half_w, height: 26.0 },
+        kind: PanelControlKind::SegmentedTab,
+        label: state.tr_bi("editor.rec.window", "Window", "Fenêtre").to_string(),
+        value_label: String::new(),
+        active: state.rec_source_filter == "window",
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::RecSetSourceFilter("window"),
+    });
+    y += 32.0;
     let src_lbl = state
         .rec_sources
         .get(state.rec_source_idx)
@@ -7908,7 +8118,7 @@ fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<PanelControl
         .unwrap_or_else(|| "Display 1 · 1920×1080".into());
     out.push(PanelControl {
         id: "rec.source.row".into(),
-        rect: RectF { x: ix, y, width: iw, height: 32.0 },
+        rect: RectF { x: ix, y, width: iw, height: 30.0 },
         kind: PanelControlKind::PillButton,
         label: state.tr("editor.rec.source", "Source").to_string(),
         value_label: src_lbl,
@@ -7916,9 +8126,9 @@ fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<PanelControl
         slider_frac: 0.0,
         swatch_colors: None,
         visual: ControlVisual::Default,
-        action: InspectorControlAction::None,
+        action: InspectorControlAction::RecCycleSource,
     });
-    y += 38.0;
+    y += 35.0;
     let items = [
         (
             "rec.sys",
@@ -7961,38 +8171,88 @@ fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<PanelControl
         if y + 72.0 > card.y + card.height {
             break;
         }
+        let val = if id == "rec.mic" && active {
+            format!("On · {}%", (state.rec_mic_level * 100.0).round() as i32)
+        } else if active {
+            state.tr("editor.rec.on", "On").to_string()
+        } else {
+            state.tr("editor.rec.off", "Off").to_string()
+        };
         out.push(PanelControl {
             id: id.into(),
-            rect: RectF { x: ix, y, width: iw, height: 36.0 },
+            rect: RectF { x: ix, y, width: iw, height: 32.0 },
             kind: PanelControlKind::ToggleRow,
             label: lbl.to_string(),
-            value_label: if active {
-                state.tr("editor.rec.on", "On")
-            } else {
-                state.tr("editor.rec.off", "Off")
-            }
-            .to_string(),
+            value_label: val,
             active,
             slider_frac: 0.0,
             swatch_colors: None,
             visual: ControlVisual::Default,
             action,
         });
-        y += 40.0;
+        y += 35.0;
     }
-    if y + 48.0 <= card.y + card.height {
-        let rec_dir = state.settings_dir.join("recordings").display().to_string();
+    if y + 68.0 <= card.y + card.height {
+        out.push(PanelControl {
+            id: "rec.countdown".into(),
+            rect: RectF { x: ix, y, width: iw, height: 30.0 },
+            kind: PanelControlKind::ToggleRow,
+            label: state.tr_bi("editor.rec.countdown", "3s countdown", "Compte à rebours 3s").to_string(),
+            value_label: if state.rec_countdown_sec > 0 { "3s".into() } else { "Off".into() },
+            active: state.rec_countdown_sec > 0,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::RecToggleCountdown,
+        });
+        y += 34.0;
+    }
+    if y + 36.0 <= card.y + card.height {
+        let rec_dir = state.effective_recordings_dir().display().to_string();
+        let short_dir: String = rec_dir
+            .chars()
+            .rev()
+            .take(20)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        let fw = (iw - 116.0).max(90.0);
         out.push(PanelControl {
             id: "rec.folder.row".into(),
-            rect: RectF { x: ix, y, width: iw, height: 30.0 },
+            rect: RectF { x: ix, y, width: fw, height: 28.0 },
             kind: PanelControlKind::PillButton,
-            label: state.tr("editor.rec.recordingsFolder", "Recordings folder").to_string(),
-            value_label: rec_dir.chars().rev().take(24).collect::<String>().chars().rev().collect(),
+            label: state.tr("editor.rec.recordingsFolder", "Folder").to_string(),
+            value_label: short_dir,
             active: false,
             slider_frac: 0.0,
             swatch_colors: None,
             visual: ControlVisual::Default,
-            action: InspectorControlAction::None,
+            action: InspectorControlAction::RecChangeFolder,
+        });
+        out.push(PanelControl {
+            id: "rec.folder.open".into(),
+            rect: RectF { x: ix + fw + 6.0, y, width: 52.0, height: 28.0 },
+            kind: PanelControlKind::PillButton,
+            label: "Open".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::RecOpenFolder,
+        });
+        out.push(PanelControl {
+            id: "rec.folder.reset".into(),
+            rect: RectF { x: ix + fw + 62.0, y, width: 54.0, height: 28.0 },
+            kind: PanelControlKind::PillButton,
+            label: "Reset".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::RecResetFolder,
         });
     }
     out
@@ -9225,6 +9485,173 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                 trim_track_rect: Some(trim_track_rect),
             }
         }
+        ActiveDialog::ManageRecordings => {
+            let panel = RectF {
+                x: (w - 640.0) * 0.5,
+                y: (h - 500.0) * 0.5,
+                width: 640.0,
+                height: 500.0,
+            };
+            let ix = panel.x + 22.0;
+            let iw = panel.width - 44.0;
+            ctrls.push(PanelControl {
+                id: "dlg.closeX".into(),
+                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 12.0, width: 26.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            let mut y = panel.y + 46.0;
+            let dir_str = state.effective_recordings_dir().display().to_string();
+            let short_dir: String = dir_str
+                .chars()
+                .rev()
+                .take(40)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            ctrls.push(PanelControl {
+                id: "dlg.mr.dir".into(),
+                rect: RectF { x: ix, y, width: iw - 230.0, height: 28.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Folder".into(),
+                value_label: short_dir,
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::RecChangeFolder,
+            });
+            let bx0 = ix + iw - 224.0;
+            for (bi, (bid, lbl, act)) in [
+                ("chg", "Change", InspectorControlAction::RecChangeFolder),
+                ("opn", "Open", InspectorControlAction::RecOpenFolder),
+                ("ref", "Refresh", InspectorControlAction::ManageRecRefresh),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ctrls.push(PanelControl {
+                    id: format!("dlg.mr.{bid}"),
+                    rect: RectF { x: bx0 + (bi as f32) * 76.0, y, width: 70.0, height: 28.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: lbl.into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: act,
+                });
+            }
+            y += 38.0;
+            if state.recordings_entries.is_empty() {
+                ctrls.push(PanelControl {
+                    id: "dlg.mr.empty".into(),
+                    rect: RectF { x: ix, y: y + 18.0, width: iw, height: 34.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: state
+                        .tr_bi(
+                            "editor.recordingsDialog.empty",
+                            "No recordings or projects found in folder",
+                            "Aucun enregistrement trouvé dans le dossier",
+                        )
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ManageRecRefresh,
+                });
+            } else {
+                for (ri, entry) in state.recordings_entries.iter().take(8).enumerate() {
+                    let size_lbl = crate::recordings_store::format_bytes_human(entry.size_bytes);
+                    let row_w = iw - 208.0;
+                    ctrls.push(PanelControl {
+                        id: format!("dlg.mr.item.{ri}"),
+                        rect: RectF { x: ix, y, width: row_w, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: entry.name.clone(),
+                        value_label: size_lbl,
+                        active: entry.is_project,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ManageRecOpen(entry.path.clone()),
+                    });
+                    ctrls.push(PanelControl {
+                        id: format!("dlg.mr.open.{ri}"),
+                        rect: RectF { x: ix + row_w + 6.0, y, width: 62.0, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Open".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ManageRecOpen(entry.path.clone()),
+                    });
+                    ctrls.push(PanelControl {
+                        id: format!("dlg.mr.rev.{ri}"),
+                        rect: RectF { x: ix + row_w + 74.0, y, width: 62.0, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Reveal".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ManageRecReveal(entry.path.clone()),
+                    });
+                    ctrls.push(PanelControl {
+                        id: format!("dlg.mr.del.{ri}"),
+                        rect: RectF { x: ix + row_w + 142.0, y, width: 64.0, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Trash".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ManageRecDelete(entry.path.clone()),
+                    });
+                    y += 40.0;
+                }
+            }
+            let fy = panel.y + panel.height - 48.0;
+            ctrls.push(PanelControl {
+                id: "dlg.mr.reset".into(),
+                rect: RectF { x: ix, y: fy, width: 156.0, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Reset folder".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::RecResetFolder,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.mr.close".into(),
+                rect: RectF { x: ix + iw - 108.0, y: fy, width: 108.0, height: 32.0 },
+                kind: PanelControlKind::ActionButton,
+                label: state.tr("common.actions.close", "Close").to_string(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            DialogLayoutResult::simple(Some(panel), ctrls)
+        }
         ActiveDialog::Shortcuts => {
             let panel_h = (h - 40.0).clamp(520.0, 620.0);
             let panel = RectF {
@@ -9252,7 +9679,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                 id: "dlg.sc.cfgHdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 18.0 },
                 kind: PanelControlKind::SectionHeader,
-                label: state.tr("shortcuts.configurable", "Configurable").to_string(),
+                label: state.tr("shortcuts.configurable", "Configurable (click row to rebind)").to_string(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
@@ -9261,34 +9688,24 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                 action: InspectorControlAction::None,
             });
             y += 22.0;
-            for (i, (desc, k)) in [
-                ("Toggle recording", "Ctrl + Shift + O"),
-                ("Add zoom", "Z"),
-                ("Add trim", "T"),
-                ("Add speed", "S"),
-                ("Add annotation", "C"),
-                ("Add audio", "A"),
-                ("Split clip", "M"),
-                ("Record voiceover", "V"),
-                ("Duplicate", "Ctrl + D"),
-                ("Play / Pause", "Space"),
-                ("Copy", "Ctrl + C"),
-                ("Paste", "Ctrl + V"),
-            ]
-            .iter()
-            .enumerate()
-            {
+            for (i, &sc_act) in crate::shortcuts_store::ShortcutActionId::all().iter().enumerate() {
+                let capturing = state.capturing_shortcut == Some(sc_act);
+                let keycap = if capturing {
+                    "Press key...".to_owned()
+                } else {
+                    state.shortcuts.binding_for(sc_act).format_keycap()
+                };
                 ctrls.push(PanelControl {
                     id: format!("dlg.sc.{i}"),
                     rect: RectF { x: ix, y, width: iw, height: 26.0 },
                     kind: PanelControlKind::KeycapRow,
-                    label: (*desc).into(),
-                    value_label: (*k).into(),
-                    active: false,
+                    label: sc_act.label().into(),
+                    value_label: keycap,
+                    active: capturing,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
+                    action: InspectorControlAction::ShortcutBeginCapture(sc_act),
                 });
                 y += 28.0;
             }
@@ -10332,6 +10749,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 ActiveDialog::Export => state.tr("editor.topbar.export", "Export").into(),
                 ActiveDialog::Settings => state.tr("editor.providerSettings.title", "Settings").into(),
                 ActiveDialog::EditClip => state.tr("editor.editClipDialog.title", "Edit clip").into(),
+                ActiveDialog::ManageRecordings => state.tr("editor.recordingsDialog.title", "Manage recordings").into(),
                 ActiveDialog::Shortcuts => state.tr("common.actions.shortcuts", "Keyboard Shortcuts").into(),
                 ActiveDialog::About => state.tr("common.actions.about", "About OpenScreen").into(),
                 ActiveDialog::None => "Dialog".into(),

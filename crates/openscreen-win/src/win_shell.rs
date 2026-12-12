@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -32,28 +32,30 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_CONTROL,
-    MOD_SHIFT, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    MOD_SHIFT, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    ShellExecuteW, Shell_NotifyIconW, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, IsWindowVisible,
-    IsZoomed, LoadCursorW, LoadIconW, PeekMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetCursor, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, GWL_EXSTYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
-    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, MSG, NCCALCSIZE_PARAMS,
-    PM_REMOVE, SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SWP_FRAMECHANGED,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_OVERLAPPEDWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, IsWindowVisible, IsZoomed, LoadCursorW, LoadIconW, MoveWindow, PeekMessageW,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+    IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, MSG, NCCALCSIZE_PARAMS, PM_REMOVE,
+    SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNORMAL, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_STYLE, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_DESTROY, WM_DPICHANGED, WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 
 use openscreen_core::ai::{get_provider_definition, run_agent_loop, AgentLoopConfig};
@@ -73,7 +75,7 @@ use openscreen_core::stt::{normalize_whisper_inference, parse_backend, SttTiming
 
 use crate::audio_wasapi::SharedAudioMixerState;
 use crate::capture::{
-    append_capture_to_document, enumerate_win32_displays, resolve_wgc_capture_exe,
+    append_capture_to_document, enumerate_capture_sources, resolve_wgc_capture_exe,
     WgcCaptureConfig, WgcCaptureProcess,
 };
 use crate::settings_store::{
@@ -273,6 +275,13 @@ struct EditorWindowCtx {
     whisper_child: Option<std::process::Child>,
     chat_cancel: Arc<AtomicBool>,
     export_cancel: Arc<AtomicBool>,
+    voiceover_rec: Option<crate::audio_wasapi::wasapi::VoiceoverRecorder>,
+    rec_countdown_pending: Option<(RecTargetMode, Instant)>,
+    notes_hwnd: Option<HWND>,
+    notes_edit_hwnd: Option<HWND>,
+    last_mic_probe: Instant,
+    mic_probe_running: Arc<AtomicBool>,
+    mic_probe_level_bits: Arc<AtomicU32>,
 }
 
 fn paint_hud_window(
@@ -306,7 +315,7 @@ impl Win32PilotSession {
 
         let _ = crate::settings_store::ensure_onnx_runtime_env();
         state.onnx_ready = crate::settings_store::onnx_segmentation_ready();
-        state.rec_sources = enumerate_win32_displays();
+        state.rec_sources = enumerate_capture_sources();
         state.hydrate_settings(default_app_config_dir(), open_native_vault().as_ref());
         let projects_dir = state
             .project_path
@@ -462,6 +471,13 @@ impl Win32PilotSession {
             whisper_child: None,
             chat_cancel: Arc::new(AtomicBool::new(false)),
             export_cancel: Arc::new(AtomicBool::new(false)),
+            voiceover_rec: None,
+            rec_countdown_pending: None,
+            notes_hwnd: None,
+            notes_edit_hwnd: None,
+            last_mic_probe: Instant::now(),
+            mic_probe_running: Arc::new(AtomicBool::new(false)),
+            mic_probe_level_bits: Arc::new(AtomicU32::new(0)),
         });
 
         unsafe {
@@ -660,8 +676,47 @@ impl Win32PilotSession {
             }
         }
 
-        // Advance playback clock smoothly when playing.
+        // Advance playback clock smoothly when playing & update rec countdown/mic meter.
         let now = Instant::now();
+        if let Some((target_mode, deadline)) = self.ctx.rec_countdown_pending {
+            if now >= deadline {
+                self.ctx.rec_countdown_pending = None;
+                self.ctx.state.rec_countdown_remaining = None;
+                start_wgc_recording_now(self.editor_hwnd, &mut self.ctx, target_mode);
+            } else {
+                let rem = deadline
+                    .saturating_duration_since(now)
+                    .as_secs_f32()
+                    .ceil()
+                    .clamp(1.0, 9.0) as u8;
+                if self.ctx.state.rec_countdown_remaining != Some(rem) {
+                    self.ctx.state.rec_countdown_remaining = Some(rem);
+                    self.ctx.needs_render = true;
+                }
+            }
+        }
+        let sampled_bits = self.ctx.mic_probe_level_bits.load(Ordering::Relaxed);
+        let sampled_lvl = f32::from_bits(sampled_bits);
+        if (sampled_lvl - self.ctx.state.rec_mic_level).abs() > 0.01 {
+            self.ctx.state.rec_mic_level = sampled_lvl;
+            if self.ctx.state.mode == EditorWorkspaceMode::Rec {
+                self.ctx.needs_render = true;
+            }
+        }
+        if self.ctx.state.mode == EditorWorkspaceMode::Rec
+            && self.ctx.state.rec_mic
+            && now.saturating_duration_since(self.ctx.last_mic_probe).as_millis() >= 350
+            && !self.ctx.mic_probe_running.swap(true, Ordering::AcqRel)
+        {
+            self.ctx.last_mic_probe = now;
+            let running_flag = Arc::clone(&self.ctx.mic_probe_running);
+            let bits_out = Arc::clone(&self.ctx.mic_probe_level_bits);
+            std::thread::spawn(move || {
+                let lvl = crate::audio_wasapi::probe_mic_peak_level();
+                bits_out.store(lvl.to_bits(), Ordering::Relaxed);
+                running_flag.store(false, Ordering::Release);
+            });
+        }
         let dt = now
             .saturating_duration_since(self.ctx.last_tick)
             .as_secs_f64()
@@ -744,6 +799,13 @@ impl Win32PilotSession {
 
 impl Drop for Win32PilotSession {
     fn drop(&mut self) {
+        save_notes_window_text(&self.ctx);
+        if let Some(nh) = self.ctx.notes_hwnd.take() {
+            unsafe {
+                let _ = DestroyWindow(nh);
+            }
+        }
+        let _ = self.ctx.voiceover_rec.take();
         self.ctx.mcp_runtime.stop();
         if let Some(mut child) = self.ctx.whisper_child.take() {
             let _ = child.kill();
@@ -1099,8 +1161,32 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_KEYDOWN => {
                 let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
                 let vk = wparam.0 as u16;
                 ctx.needs_render = true;
+                if ctx.state.dialog == ActiveDialog::Shortcuts {
+                    if let Some(cap_act) = ctx.state.capturing_shortcut {
+                        if matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C) {
+                            return LRESULT(0);
+                        }
+                        if vk == VK_ESCAPE.0 {
+                            ctx.state.capturing_shortcut = None;
+                            return LRESULT(0);
+                        }
+                        let binding = crate::shortcuts_store::ShortcutBinding { vk, ctrl, shift, alt };
+                        ctx.state.shortcuts.rebind(cap_act, binding);
+                        if let Err(err) = ctx.state.shortcuts.save(&ctx.state.settings_dir) {
+                            eprintln!("[win_shell] shortcuts save failed: {err:#}");
+                        }
+                        ctx.state.status_banner = Some(format!(
+                            "Shortcut `{}` -> {}",
+                            cap_act.label(),
+                            binding.format_keycap()
+                        ));
+                        ctx.state.capturing_shortcut = None;
+                        return LRESULT(0);
+                    }
+                }
                 if ctrl && vk == 0x56 /* V paste */ {
                     if let Ok(mut cb) = arboard::Clipboard::new() {
                         if let Ok(pasted) = cb.get_text() {
@@ -1227,23 +1313,73 @@ unsafe extern "system" fn editor_wnd_proc(
                             .apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
                     }
                     return LRESULT(0);
-                } else if !ctrl && ctx.state.focused_input.is_none() && !ctx.state.chat_open && matches!(vk, 0x41 | 0x43 | 0x4D | 0x53 | 0x54 | 0x56 | 0x5A) {
-                    match vk {
-                        0x41 => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddAudio)),
-                        0x43 => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddAnnotation)),
-                        0x4D => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::SplitClip)),
-                        0x53 => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddSpeed)),
-                        0x54 => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddTrim)),
-                        0x56 => spawn_tts_synthesis(ctx),
-                        _ => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddZoom)),
+                } else if ctx.state.focused_input.is_none()
+                    && !ctx.state.chat_open
+                    && ctx.state.dialog == ActiveDialog::None
+                {
+                    if let Some(matched) = ctx.state.shortcuts.match_keydown(vk, ctrl, shift, alt) {
+                        use crate::shortcuts_store::ShortcutActionId;
+                        match matched {
+                            ShortcutActionId::ToggleRecording => {
+                                if ctx.capture.is_some() {
+                                    finish_wgc_recording(hwnd, ctx);
+                                } else {
+                                    start_wgc_recording(hwnd, ctx, RecTargetMode::AddToCurrentProject);
+                                }
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::AddZoom => {
+                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddZoom));
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::AddTrim => {
+                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddTrim));
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::AddSpeed => {
+                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddSpeed));
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::AddAnnotation => {
+                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddAnnotation));
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::AddAudio => {
+                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddAudio));
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::SplitClip => {
+                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::SplitClip));
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::RecordVoiceover => {
+                                toggle_voiceover_recording(ctx);
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::Duplicate => {
+                                let _ = ctx.state.duplicate_selected_region();
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::PlayPause => {
+                                ctx.state.playing = !ctx.state.playing;
+                                if let Ok(mut g) = ctx.audio.lock() {
+                                    g.clock.playing = ctx.state.playing;
+                                }
+                                return LRESULT(0);
+                            }
+                            ShortcutActionId::Copy | ShortcutActionId::Paste => {}
+                        }
                     }
-                    return LRESULT(0);
-                } else if vk == VK_SPACE.0 && !ctx.state.chat_open && ctx.state.focused_input.is_none() {
-                    ctx.state.playing = !ctx.state.playing;
-                    if let Ok(mut g) = ctx.audio.lock() {
-                        g.clock.playing = ctx.state.playing;
+                    if vk == VK_LEFT.0 || vk == VK_RIGHT.0 {
+                        let delta = if vk == VK_RIGHT.0 { 0.2 } else { -0.2 };
+                        let dur = edited_timeline_duration_sec(&ctx.state.doc).max(1.0);
+                        let next = (ctx.state.timeline_sec + delta).clamp(0.0, dur);
+                        ctx.state.timeline_sec = next;
+                        if let Ok(mut g) = ctx.audio.lock() {
+                            g.clock.seek(next, &ctx.state.doc);
+                        }
+                        return LRESULT(0);
                     }
-                    return LRESULT(0);
                 } else if vk == VK_LEFT.0 || vk == VK_RIGHT.0 {
                     let delta = if vk == VK_RIGHT.0 { 0.2 } else { -0.2 };
                     let dur = edited_timeline_duration_sec(&ctx.state.doc).max(1.0);
@@ -1712,6 +1848,13 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
             }
             WM_DESTROY => {
+                save_notes_window_text(ctx);
+                if let Some(nh) = ctx.notes_hwnd.take() {
+                    unsafe {
+                        let _ = DestroyWindow(nh);
+                    }
+                }
+                let _ = ctx.voiceover_rec.take();
                 ctx.mcp_runtime.stop();
                 if let Some(mut child) = ctx.whisper_child.take() {
                     let _ = child.kill();
@@ -1764,7 +1907,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     open_project_from_dialog(ctx);
                 }
                 AppMenuAction::ManageRecordings => {
-                    ctx.state.mode = EditorWorkspaceMode::Media;
+                    ctx.state.refresh_recordings_entries();
+                    ctx.state.dialog = ActiveDialog::ManageRecordings;
                 }
                 AppMenuAction::SaveProject => {
                     let target = ctx.state.project_path.clone().or_else(|| {
@@ -1787,6 +1931,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 AppMenuAction::OpenSettings => {
                     ctx.state.dialog = ActiveDialog::Settings;
+                }
+                AppMenuAction::ToggleNotes => {
+                    toggle_notes_window(hwnd, ctx);
                 }
                 AppMenuAction::ToggleTheme => {
                     ctx.state.theme = match ctx.state.theme {
@@ -1811,16 +1958,20 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.status_banner = Some(msg);
                 }
                 AppMenuAction::StarOnGithub => {
-                    use std::os::windows::process::CommandExt;
-                    let url = "https://github.com/getopenscreen/openscreen";
-                    if let Err(err) = std::process::Command::new("cmd")
-                        .args(["/C", "start", "", url])
-                        .creation_flags(0x0800_0000)
-                        .spawn()
-                    {
-                        ctx.state.status_banner = Some(format!("Open URL failed: {err}"));
-                    } else {
-                        ctx.state.status_banner = Some("Opened GitHub repository".into());
+                    unsafe {
+                        let rc = ShellExecuteW(
+                            hwnd,
+                            w!("open"),
+                            w!("https://github.com/getopenscreen/openscreen"),
+                            PCWSTR::null(),
+                            PCWSTR::null(),
+                            SW_SHOWNORMAL,
+                        );
+                        if (rc.0 as isize) <= 32 {
+                            ctx.state.status_banner = Some("Failed to open browser URL".into());
+                        } else {
+                            ctx.state.status_banner = Some("Opened GitHub repository".into());
+                        }
                     }
                 }
                 AppMenuAction::OpenExport => {
@@ -2338,6 +2489,89 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::RunMigrationApply => {
                     run_vault_migration_into_ui(ctx, false);
                 }
+                InspectorControlAction::UploadCustomCamBg => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Background Image", &["png", "jpg", "jpeg", "webp"])
+                        .pick_file()
+                    {
+                        let s = path.to_string_lossy().into_owned();
+                        ctx.state
+                            .apply_panel_action(InspectorControlAction::SetCamCustomBg(s));
+                        ctx.state.status_banner = Some("Updated camera custom background".into());
+                    }
+                }
+                InspectorControlAction::RecordVoiceoverToggle => {
+                    toggle_voiceover_recording(ctx);
+                }
+                InspectorControlAction::ToggleNotesWindow => {
+                    toggle_notes_window(hwnd, ctx);
+                }
+                InspectorControlAction::RecChangeFolder => {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        ctx.state.recordings_dir_override = Some(dir.clone());
+                        ctx.state.refresh_recordings_entries();
+                        if let Err(err) = save_persisted_settings(
+                            &ctx.state.settings_dir,
+                            &ctx.state.to_persisted_settings(),
+                        ) {
+                            eprintln!("[win_shell] save_persisted_settings failed: {err:#}");
+                        }
+                        ctx.state.status_banner = Some(format!("Folder: {}", dir.display()));
+                    }
+                }
+                InspectorControlAction::RecResetFolder => {
+                    ctx.state.recordings_dir_override = None;
+                    ctx.state.refresh_recordings_entries();
+                    if let Err(err) = save_persisted_settings(
+                        &ctx.state.settings_dir,
+                        &ctx.state.to_persisted_settings(),
+                    ) {
+                        eprintln!("[win_shell] save_persisted_settings failed: {err:#}");
+                    }
+                    ctx.state.status_banner = Some("Reset recordings folder to default".into());
+                }
+                InspectorControlAction::RecOpenFolder => {
+                    use std::os::windows::process::CommandExt;
+                    let dir = ctx.state.effective_recordings_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(&dir)
+                        .creation_flags(0x0800_0000)
+                        .spawn();
+                }
+                InspectorControlAction::ManageRecRefresh => {
+                    ctx.state.refresh_recordings_entries();
+                }
+                InspectorControlAction::ManageRecOpen(path) => {
+                    if path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("openscreen"))
+                    {
+                        open_project_file_path(ctx, path);
+                    } else {
+                        import_media_file_path(ctx, path);
+                    }
+                }
+                InspectorControlAction::ManageRecReveal(path) => {
+                    use std::os::windows::process::CommandExt;
+                    let arg = format!("/select,{}", path.display());
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(arg)
+                        .creation_flags(0x0800_0000)
+                        .spawn();
+                }
+                InspectorControlAction::ManageRecDelete(path) => {
+                    match crate::recordings_store::move_to_recycle_bin(&path) {
+                        Ok(()) => {
+                            ctx.state.refresh_recordings_entries();
+                            ctx.state.status_banner = Some("Moved recording to Recycle Bin".into());
+                        }
+                        Err(err) => {
+                            ctx.state.status_banner = Some(format!("Delete failed: {err:#}"));
+                        }
+                    }
+                }
                 other => {
                     let is_mcp_runtime_change = matches!(
                         other,
@@ -2359,6 +2593,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::ToggleMuteRecording
                             | InspectorControlAction::ToggleMcpServer
                             | InspectorControlAction::ToggleMcpAllowEdits
+                            | InspectorControlAction::RecToggleCountdown
                     );
                     ctx.state.apply_panel_action(other.clone());
                     if is_mcp_runtime_change {
@@ -2465,8 +2700,82 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             let t_ms = (ctx.state.timeline_sec * 1000.0).max(0.0);
             match tool {
                 TimelineToolKind::AutoEnhance => {
-                    ctx.state.chat_open = true;
-                    ctx.state.status_banner = Some("AI smart cuts suggested".into());
+                    let has_words = ctx
+                        .state
+                        .doc
+                        .transcript
+                        .as_ref()
+                        .is_some_and(|t| !t.words.is_empty());
+                    if has_words {
+                        let prev = ctx.state.doc.clone();
+                        let cuts = crate::transcript_ops::cut_silences(&mut ctx.state.doc, 0.75);
+                        let mut added_zooms = 0usize;
+                        let speech_spans: Vec<(f64, f64)> = ctx
+                            .state
+                            .doc
+                            .transcript
+                            .as_ref()
+                            .map(|tr| {
+                                tr.segments
+                                    .iter()
+                                    .filter(|s| {
+                                        s.kind == TranscriptSegmentKind::Speech
+                                            && s.end_sec > s.start_sec + 0.6
+                                    })
+                                    .map(|s| (s.start_sec, s.end_sec))
+                                    .take(3)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for (s0, s1) in speech_spans {
+                            let start_ms = s0 * 1000.0;
+                            let end_ms = (s1 * 1000.0).min(start_ms + 3000.0);
+                            let overlaps = ctx
+                                .state
+                                .doc
+                                .zoom_ranges
+                                .iter()
+                                .any(|z| z.end_ms > start_ms && z.start_ms < end_ms);
+                            if !overlaps {
+                                let clip_id = ctx
+                                    .state
+                                    .doc
+                                    .timeline
+                                    .clips
+                                    .first()
+                                    .map(|c| c.id.clone());
+                                if ctx
+                                    .state
+                                    .apply_command(DocumentCommand::AddZoomRegion {
+                                        start_ms,
+                                        end_ms,
+                                        depth: 2,
+                                        cx: 0.5,
+                                        cy: 0.45,
+                                        clip_id,
+                                    })
+                                    .is_ok()
+                                {
+                                    added_zooms += 1;
+                                }
+                            }
+                        }
+                        if cuts > 0 || added_zooms > 0 {
+                            ctx.state.history.push_snapshot("Auto-Enhance", prev);
+                            ctx.state.dirty = true;
+                            ctx.state.scene_dirty = true;
+                        }
+                        ctx.state.status_banner = Some(format!(
+                            "Auto-Enhance: {cuts} silence cuts, {added_zooms} smart zooms"
+                        ));
+                    } else {
+                        ctx.state.chat_open = true;
+                        ctx.state.focused_input = Some(InputFocusTarget::ChatInput);
+                        ctx.state.ime.committed =
+                            "Auto-enhance this recording: cut silences and add focus zooms.".into();
+                        ctx.state.status_banner =
+                            Some("Transcribe first or send AI Auto-Enhance prompt".into());
+                    }
                 }
                 TimelineToolKind::AddZoom => {
                     let clip_id = ctx.state.doc.timeline.clips.first().map(|c| c.id.clone());
@@ -2522,7 +2831,22 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.inspector_open = true;
                 }
                 TimelineToolKind::AutoFocusAll => {
-                    ctx.state.auto_focus_all = !ctx.state.auto_focus_all;
+                    if ctx.state.doc.zoom_ranges.is_empty() {
+                        ctx.state.auto_focus_all = !ctx.state.auto_focus_all;
+                        ctx.state.status_banner = Some("Add zoom regions to apply auto-focus".into());
+                    } else {
+                        let prev = ctx.state.doc.clone();
+                        for z in &mut ctx.state.doc.zoom_ranges {
+                            z.focus_mode = Some(openscreen_core::document::ZoomFocusMode::Auto);
+                        }
+                        ctx.state.auto_focus_all = true;
+                        let count = ctx.state.doc.zoom_ranges.len();
+                        ctx.state.history.push_snapshot("Auto-focus all zooms", prev);
+                        ctx.state.dirty = true;
+                        ctx.state.scene_dirty = true;
+                        ctx.state.status_banner =
+                            Some(format!("Auto-focus enabled on {count} zoom regions"));
+                    }
                 }
                 TimelineToolKind::SplitClip => {
                     let t_sec = ctx.state.timeline_sec;
@@ -3124,6 +3448,23 @@ fn apply_pill_span(
 }
 
 fn start_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx, target_mode: RecTargetMode) {
+    if ctx.capture.is_some() || ctx.rec_countdown_pending.is_some() {
+        return;
+    }
+    if ctx.state.rec_countdown_sec > 0 {
+        let secs = ctx.state.rec_countdown_sec;
+        ctx.rec_countdown_pending = Some((
+            target_mode,
+            Instant::now() + std::time::Duration::from_secs(secs as u64),
+        ));
+        ctx.state.rec_countdown_remaining = Some(secs);
+        ctx.needs_render = true;
+        return;
+    }
+    start_wgc_recording_now(editor_hwnd, ctx, target_mode);
+}
+
+fn start_wgc_recording_now(editor_hwnd: HWND, ctx: &mut EditorWindowCtx, target_mode: RecTargetMode) {
     if ctx.capture.is_some() {
         return;
     }
@@ -3133,8 +3474,10 @@ fn start_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx, target_mode
         ctx.needs_render = true;
         return;
     };
-    let rec_dir = std::env::temp_dir().join("openscreen_recordings");
-    let _ = std::fs::create_dir_all(&rec_dir);
+    let rec_dir = ctx.state.effective_recordings_dir();
+    if let Err(err) = std::fs::create_dir_all(&rec_dir) {
+        eprintln!("[win_shell] failed creating recordings dir {}: {err}", rec_dir.display());
+    }
     let take_id = next_unique_id("take");
     let out_path: PathBuf = rec_dir.join(format!("{take_id}.mp4"));
     let cam_path = if ctx.state.rec_camera || ctx.hud.camera_enabled {
@@ -3142,15 +3485,16 @@ fn start_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx, target_mode
     } else {
         None
     };
-    let src_id = ctx
-        .state
-        .rec_sources
-        .get(ctx.state.rec_source_idx)
+    let selected_src = ctx.state.rec_sources.get(ctx.state.rec_source_idx);
+    let src_type = selected_src
+        .map(|s| s.source_type.clone())
+        .unwrap_or_else(|| "display".into());
+    let src_id = selected_src
         .map(|s| s.id.clone())
         .unwrap_or_else(|| "0".into());
     let cfg = WgcCaptureConfig {
         schema_version: 1,
-        source_type: "display".into(),
+        source_type: src_type,
         source_id: src_id,
         output_path: out_path,
         webcam_output_path: cam_path,
@@ -3317,6 +3661,7 @@ unsafe extern "system" fn hud_wnd_proc(
                             ctx.hud_needs_paint = true;
                         }
                         HudHitAction::ToggleNotes => {
+                            toggle_notes_window(ctx.editor_hwnd, ctx);
                             ctx.hud_needs_paint = true;
                         }
                         HudHitAction::CycleLocale => {
@@ -3495,6 +3840,10 @@ fn open_project_from_dialog(ctx: &mut EditorWindowCtx) {
     else {
         return;
     };
+    open_project_file_path(ctx, path);
+}
+
+fn open_project_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
     let raw = match std::fs::read_to_string(&path) {
         Ok(s) => s,
         Err(err) => {
@@ -3514,6 +3863,7 @@ fn open_project_from_dialog(ctx: &mut EditorWindowCtx) {
                 ctx.state.locale_bundle.clone(),
             );
             fresh.hydrate_settings(ctx.state.settings_dir.clone(), open_native_vault().as_ref());
+            fresh.rec_sources = ctx.state.rec_sources.clone();
             fresh.project_path = Some(path);
             fresh.scene_dirty = true;
             fresh.status_banner = Some(format!("Opened: {}", fresh.doc.project.title));
@@ -3526,33 +3876,268 @@ fn open_project_from_dialog(ctx: &mut EditorWindowCtx) {
     }
 }
 
+fn import_media_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
+    let label = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("clip.mp4")
+        .to_string();
+    let asset_id = next_unique_id("asset");
+    let clip_id = next_unique_id("clip");
+    let prev = ctx.state.doc.clone();
+    ctx.state.doc.assets.push(AxcutAsset {
+        id: asset_id.clone(),
+        kind: AssetKind::Video,
+        label: label.clone(),
+        original_path: path.to_string_lossy().into_owned(),
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(12.0),
+        size_bytes: std::fs::metadata(&path).ok().map(|m| m.len()),
+        video: None,
+        audio: None,
+        transcription_failure: None,
+        camera_track: None,
+    });
+    let start_sec = edited_timeline_duration_sec(&ctx.state.doc);
+    ctx.state.doc.timeline.clips.push(AxcutClip {
+        id: clip_id.clone(),
+        asset_id,
+        source_start_sec: 0.0,
+        source_end_sec: Some(12.0),
+        timeline_start_sec: start_sec,
+        timeline_end_sec: start_sec + 12.0,
+        word_refs: Vec::new(),
+        origin: RegionOrigin::System,
+        reason: "imported".into(),
+        crop_region: None,
+        rotation: None,
+    });
+    ctx.state.history.push_snapshot(format!("Import {label}"), prev);
+    ctx.state.dialog = ActiveDialog::None;
+    ctx.state.mode = EditorWorkspaceMode::Edit;
+    ctx.state.selected_id = Some(clip_id);
+    ctx.state.dirty = true;
+    ctx.state.scene_dirty = true;
+    ctx.state.status_banner = Some(format!("Imported: {label}"));
+}
+
+fn toggle_voiceover_recording(ctx: &mut EditorWindowCtx) {
+    if let Some(rec) = ctx.voiceover_rec.take() {
+        ctx.state.voiceover_recording = false;
+        let dir = ctx.state.effective_recordings_dir();
+        let out_path = dir.join(format!("{}.wav", next_unique_id("voiceover")));
+        match rec.stop_to_wav(&out_path) {
+            Ok(dur) => {
+                let prev = ctx.state.doc.clone();
+                let asset_id = next_unique_id("vo_asset");
+                let track_id = next_unique_id("voiceover");
+                let start_sec = ctx.state.timeline_sec.max(0.0);
+                ctx.state.doc.assets.push(AxcutAsset {
+                    id: asset_id.clone(),
+                    kind: AssetKind::Audio,
+                    label: "Mic voiceover".into(),
+                    original_path: out_path.to_string_lossy().into_owned(),
+                    proxy_path: None,
+                    waveform_path: None,
+                    duration_sec: Some(dur),
+                    size_bytes: std::fs::metadata(&out_path).ok().map(|m| m.len()),
+                    video: None,
+                    audio: None,
+                    transcription_failure: None,
+                    camera_track: None,
+                });
+                ctx.state.doc.audio_tracks.push(AxcutAudioTrack {
+                    id: track_id.clone(),
+                    track_id: Some("voiceover".into()),
+                    start_ms: start_sec * 1000.0,
+                    end_ms: (start_sec + dur) * 1000.0,
+                    clip_id: None,
+                    source_start_sec: Some(0.0),
+                    source_end_sec: Some(dur),
+                    asset_id,
+                    kind: AudioTrackKind::Voiceover,
+                    duration_sec: dur,
+                    offset_ms: 0,
+                    gain_db: 0.0,
+                    loop_enabled: false,
+                    fade_in_ms: 25,
+                    fade_out_ms: 40,
+                    end_overflow_ms: None,
+                    muted: false,
+                    label: "Mic voiceover".into(),
+                    origin: RegionOrigin::System,
+                });
+                ctx.state.history.push_snapshot("Mic voiceover WAV", prev);
+                ctx.state.selected_id = Some(track_id);
+                ctx.state.dirty = true;
+                ctx.state.scene_dirty = true;
+                ctx.state.status_banner = Some(format!("Saved voiceover ({dur:.1}s WAV)"));
+            }
+            Err(err) => {
+                ctx.state.status_banner = Some(format!("Voiceover save failed: {err:#}"));
+            }
+        }
+    } else {
+        match crate::audio_wasapi::wasapi::VoiceoverRecorder::start() {
+            Ok(rec) => {
+                ctx.voiceover_rec = Some(rec);
+                ctx.state.voiceover_recording = true;
+                ctx.state.status_banner = Some("Recording mic voiceover (press V to stop)...".into());
+            }
+            Err(err) => {
+                ctx.state.status_banner = Some(format!("Mic capture failed: {err:#}"));
+            }
+        }
+    }
+}
+
+fn notes_file_path(settings_dir: &std::path::Path) -> PathBuf {
+    settings_dir.join("notes.txt")
+}
+
+fn save_notes_window_text(ctx: &EditorWindowCtx) {
+    if let Some(edit_h) = ctx.notes_edit_hwnd {
+        unsafe {
+            let len = GetWindowTextLengthW(edit_h);
+            if len >= 0 {
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let copied = GetWindowTextW(edit_h, &mut buf);
+                let text = String::from_utf16_lossy(&buf[..copied.max(0) as usize]);
+                if let Err(err) = std::fs::create_dir_all(&ctx.state.settings_dir) {
+                    eprintln!("[win_shell] create settings dir for notes failed: {err}");
+                }
+                if let Err(err) = std::fs::write(notes_file_path(&ctx.state.settings_dir), text) {
+                    eprintln!("[win_shell] write notes.txt failed: {err}");
+                }
+            }
+        }
+    }
+}
+
+fn toggle_notes_window(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
+    if let Some(nh) = ctx.notes_hwnd {
+        unsafe {
+            if IsWindowVisible(nh).as_bool() {
+                save_notes_window_text(ctx);
+                let _ = ShowWindow(nh, SW_HIDE);
+                ctx.state.notes_window_open = false;
+            } else {
+                let _ = ShowWindow(nh, SW_SHOW);
+                let _ = SetForegroundWindow(nh);
+                ctx.state.notes_window_open = true;
+            }
+        }
+        return;
+    }
+
+    let cls = w!("OpenScreenNativeNotes");
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(notes_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: cls,
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+        let Ok(nh) = CreateWindowExW(
+            WS_EX_TOPMOST,
+            cls,
+            w!("Speaker Notes"),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+            120,
+            120,
+            340,
+            260,
+            editor_hwnd,
+            None,
+            hinst,
+            None,
+        ) else {
+            return;
+        };
+        let _ = apply_hud_content_protection(nh, ctx.hud.content_protection_enabled);
+        let edit_style = WINDOW_STYLE(
+            WS_CHILD.0
+                | WS_VISIBLE.0
+                | 0x0020_0000 /* WS_VSCROLL */
+                | 0x0004 /* ES_MULTILINE */
+                | 0x0040 /* ES_AUTOVSCROLL */
+                | 0x1000, /* ES_WANTRETURN */
+        );
+        if let Ok(eh) = CreateWindowExW(
+            Default::default(),
+            w!("EDIT"),
+            w!(""),
+            edit_style,
+            0,
+            0,
+            324,
+            222,
+            nh,
+            None,
+            hinst,
+            None,
+        ) {
+            SetWindowLongPtrW(nh, GWLP_USERDATA, eh.0 as isize);
+            if let Ok(saved) = std::fs::read_to_string(notes_file_path(&ctx.state.settings_dir)) {
+                let mut wide: Vec<u16> = saved.encode_utf16().collect();
+                wide.push(0);
+                let _ = SetWindowTextW(eh, PCWSTR(wide.as_ptr()));
+            }
+            ctx.notes_edit_hwnd = Some(eh);
+        }
+        ctx.notes_hwnd = Some(nh);
+        ctx.state.notes_window_open = true;
+        let _ = ShowWindow(nh, SW_SHOW);
+    }
+}
+
+unsafe extern "system" fn notes_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            let eh_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as isize;
+            if eh_ptr != 0 {
+                let mut rc = RECT::default();
+                if unsafe { GetClientRect(hwnd, &mut rc) }.is_ok() {
+                    let _ = unsafe {
+                        MoveWindow(
+                            HWND(eh_ptr as *mut c_void),
+                            0,
+                            0,
+                            (rc.right - rc.left).max(1),
+                            (rc.bottom - rc.top).max(1),
+                            true,
+                        )
+                    };
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
 fn write_diagnostics_bundle(state: &EditorPilotState) -> String {
     let out_path = std::env::temp_dir().join(format!(
-        "openscreen-diagnostics-{}.json",
+        "openscreen-diagnostics-{}.zip",
         next_unique_id("diag")
     ));
-    let payload = serde_json::json!({
-        "appVersion": "2.5.0-native-win",
-        "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
-        "projectTitle": state.doc.project.title,
-        "projectPath": state.project_path,
-        "clips": state.doc.timeline.clips.len(),
-        "assets": state.doc.assets.len(),
-        "zoomRanges": state.doc.zoom_ranges.len(),
-        "annotations": state.doc.annotations.len(),
-        "audioTracks": state.doc.audio_tracks.len(),
-        "wallpaper": state.wallpaper_value,
-        "onnxReady": state.onnx_ready,
-        "wgcCaptureFound": resolve_wgc_capture_exe().map(|p| p.to_string_lossy().into_owned()),
-        "ffmpegFound": crate::settings_store::resolve_ffmpeg_executable().map(|p| p.to_string_lossy().into_owned()),
-        "settingsDir": state.settings_dir,
-    });
-    match serde_json::to_string_pretty(&payload)
-        .ok()
-        .and_then(|s| std::fs::write(&out_path, s).ok())
-    {
-        Some(()) => format!("Diagnostics saved: {}", out_path.display()),
-        None => "Failed to write diagnostics bundle".into(),
+    let zip_bytes = crate::recordings_store::build_diagnostics_zip_bytes(state);
+    match std::fs::write(&out_path, zip_bytes) {
+        Ok(()) => format!("Diagnostics saved: {}", out_path.display()),
+        Err(err) => format!("Failed to write diagnostics ZIP: {err}"),
     }
 }

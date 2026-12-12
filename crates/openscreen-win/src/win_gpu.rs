@@ -1160,6 +1160,7 @@ impl ZeroCopyGpuPipeline {
                     AppMenuAction::SaveProject => VectorIcon::Save,
                     AppMenuAction::OpenShortcuts => VectorIcon::Keyboard,
                     AppMenuAction::OpenSettings => VectorIcon::Sparkles,
+                    AppMenuAction::ToggleNotes => VectorIcon::FileText,
                     AppMenuAction::ToggleTheme => {
                         if state.theme == ThemeMode::Dark {
                             VectorIcon::Sun
@@ -1260,6 +1261,9 @@ impl ZeroCopyGpuPipeline {
                 ActiveDialog::Settings => state.tr("editor.providerSettings.title", "Settings"),
                 ActiveDialog::EditClip => {
                     state.tr_bi("editor.editClipDialog.title", "Edit clip", "Éditer le clip")
+                }
+                ActiveDialog::ManageRecordings => {
+                    state.tr("editor.recordingsDialog.title", "Manage recordings")
                 }
                 ActiveDialog::Shortcuts => state.tr("common.actions.shortcuts", "Keyboard Shortcuts"),
                 ActiveDialog::About => state.tr("common.actions.about", "About OpenScreen"),
@@ -2937,8 +2941,17 @@ impl ZeroCopyGpuPipeline {
                             width: kw,
                             height: ctrl.rect.height - 4.0,
                         };
-                        self.fill_round(kr, 5.0, &s2_b);
-                        self.stroke_round(kr, 5.0, &border_b, 1.0);
+                        self.fill_round(
+                            kr,
+                            5.0,
+                            if ctrl.active { &accent_soft_b } else { &s2_b },
+                        );
+                        self.stroke_round(
+                            kr,
+                            5.0,
+                            if ctrl.active { &brand_b } else { &border_b },
+                            1.0,
+                        );
                         self.draw_text(
                             part,
                             kr,
@@ -4083,6 +4096,45 @@ impl ZeroCopyGpuPipeline {
             tokens.muted,
             &state.locale,
         )?;
+        if state.rec_mic {
+            let meter_w = (layout.rec_preview_rect.width * 0.44).clamp(120.0, 240.0);
+            let meter_bg = RectF {
+                x: layout.rec_preview_rect.x + (layout.rec_preview_rect.width - meter_w) * 0.5,
+                y: layout.rec_preview_rect.y + layout.rec_preview_rect.height - 24.0,
+                width: meter_w,
+                height: 7.0,
+            };
+            self.fill_round(meter_bg, 3.5, &s2_b);
+            let fill_w = (meter_w * state.rec_mic_level.clamp(0.0, 1.0)).max(0.0);
+            if fill_w > 1.0 {
+                self.fill_round(
+                    RectF { x: meter_bg.x, y: meter_bg.y, width: fill_w, height: meter_bg.height },
+                    3.5,
+                    &brand_b,
+                );
+            }
+        }
+        if let Some(rem) = state.rec_countdown_remaining {
+            let badge = RectF {
+                x: layout.rec_preview_rect.x + (layout.rec_preview_rect.width - 78.0) * 0.5,
+                y: layout.rec_preview_rect.y + (layout.rec_preview_rect.height - 78.0) * 0.5,
+                width: 78.0,
+                height: 78.0,
+            };
+            let bg = self.make_brush(RgbaColor::from_hex(0x05070a, 0.85))?;
+            self.fill_round(badge, 39.0, &bg);
+            self.stroke_round(badge, 39.0, &brand_b, 2.0);
+            self.draw_text(
+                &rem.to_string(),
+                badge,
+                32.0,
+                DWRITE_FONT_WEIGHT_BOLD,
+                FontFamilyKind::Mono,
+                TextAlignKind::Center,
+                tokens.fg_emphasis,
+                &state.locale,
+            )?;
+        }
 
         // Right pre-flight settings card
         self.fill_round(layout.rec_settings_card, 14.0, &surface_b);

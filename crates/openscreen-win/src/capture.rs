@@ -397,6 +397,7 @@ pub fn enumerate_win32_displays() -> Vec<DisplaySourceOption> {
             let idx = out.len();
             out.push(DisplaySourceOption {
                 id: idx.to_string(),
+                source_type: "display".into(),
                 label: format!("Display {} · {w}×{h}", idx + 1),
                 width: w,
                 height: h,
@@ -417,6 +418,7 @@ pub fn enumerate_win32_displays() -> Vec<DisplaySourceOption> {
     if list.is_empty() {
         list.push(DisplaySourceOption {
             id: "0".into(),
+            source_type: "display".into(),
             label: "Display 1 · 1920×1080".into(),
             width: 1920,
             height: 1080,
@@ -425,14 +427,86 @@ pub fn enumerate_win32_displays() -> Vec<DisplaySourceOption> {
     list
 }
 
+#[cfg(windows)]
+pub fn enumerate_win32_windows() -> Vec<DisplaySourceOption> {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
+        IsWindowVisible,
+    };
+
+    unsafe extern "system" fn win_cb(hwnd: HWND, data: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL::from(true);
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return BOOL::from(true);
+        }
+        let mut buf = vec![0u16; (len as usize) + 1];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        if copied <= 0 {
+            return BOOL::from(true);
+        }
+        let title = String::from_utf16_lossy(&buf[..copied as usize]).trim().to_owned();
+        if title.is_empty()
+            || title.starts_with("OpenScreen")
+            || title == "Program Manager"
+            || title == "Windows Input Experience"
+        {
+            return BOOL::from(true);
+        }
+        let mut rc = RECT::default();
+        if GetWindowRect(hwnd, &mut rc).is_err() {
+            return BOOL::from(true);
+        }
+        let w = (rc.right - rc.left).max(0) as u32;
+        let h = (rc.bottom - rc.top).max(0) as u32;
+        if w < 120 || h < 80 {
+            return BOOL::from(true);
+        }
+        let short_title: String = title.chars().take(36).collect();
+        let out = &mut *(data.0 as *mut Vec<DisplaySourceOption>);
+        out.push(DisplaySourceOption {
+            id: (hwnd.0 as usize).to_string(),
+            source_type: "window".into(),
+            label: format!("{short_title} · {w}×{h}"),
+            width: w,
+            height: h,
+        });
+        BOOL::from(true)
+    }
+
+    let mut list = Vec::new();
+    unsafe {
+        let _ = EnumWindows(
+            Some(win_cb),
+            LPARAM((&mut list as *mut Vec<DisplaySourceOption>) as isize),
+        );
+    }
+    list
+}
+
 #[cfg(not(windows))]
 pub fn enumerate_win32_displays() -> Vec<DisplaySourceOption> {
     vec![DisplaySourceOption {
         id: "0".into(),
+        source_type: "display".into(),
         label: "Display 1 · 1920×1080".into(),
         width: 1920,
         height: 1080,
     }]
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_win32_windows() -> Vec<DisplaySourceOption> {
+    Vec::new()
+}
+
+pub fn enumerate_capture_sources() -> Vec<DisplaySourceOption> {
+    let mut sources = enumerate_win32_displays();
+    sources.extend(enumerate_win32_windows());
+    sources
 }
 
 #[cfg(test)]

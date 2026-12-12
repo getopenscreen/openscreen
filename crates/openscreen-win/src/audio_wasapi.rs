@@ -177,6 +177,55 @@ impl SharedAudioMixerState {
     }
 }
 
+/// Write interleaved float PCM (`-1.0..=1.0`) to a standard 16-bit PCM WAV file.
+pub fn write_wav_pcm16(
+    path: &std::path::Path,
+    sample_rate: u32,
+    channels: u16,
+    samples_f32: &[f32],
+) -> Result<()> {
+    use std::io::Write;
+    let ch = channels.max(1);
+    let sr = sample_rate.max(8_000);
+    let data_bytes = (samples_f32.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let byte_rate = sr * (ch as u32) * 2;
+    let block_align = ch * 2;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(b"RIFF")?;
+    f.write_all(&riff_size.to_le_bytes())?;
+    f.write_all(b"WAVEfmt ")?;
+    f.write_all(&16u32.to_le_bytes())?;
+    f.write_all(&1u16.to_le_bytes())?; // PCM
+    f.write_all(&ch.to_le_bytes())?;
+    f.write_all(&sr.to_le_bytes())?;
+    f.write_all(&byte_rate.to_le_bytes())?;
+    f.write_all(&block_align.to_le_bytes())?;
+    f.write_all(&16u16.to_le_bytes())?;
+    f.write_all(b"data")?;
+    f.write_all(&data_bytes.to_le_bytes())?;
+    for &s in samples_f32 {
+        let clamped = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        f.write_all(&clamped.to_le_bytes())?;
+    }
+    f.flush()?;
+    Ok(())
+}
+
+pub fn probe_mic_peak_level() -> f32 {
+    #[cfg(windows)]
+    {
+        wasapi::probe_mic_peak_level()
+    }
+    #[cfg(not(windows))]
+    {
+        0.0
+    }
+}
+
 #[cfg(windows)]
 pub mod wasapi {
     use super::*;
@@ -184,7 +233,8 @@ pub mod wasapi {
     use std::thread::JoinHandle;
     use std::time::Duration;
     use windows::Win32::Media::Audio::{
-        eConsole, eRender, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+        eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IAudioRenderClient,
+        IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
         AUDCLNT_SHAREMODE_SHARED, WAVEFORMATEX,
     };
     use windows::Win32::System::Com::{
@@ -328,6 +378,167 @@ pub mod wasapi {
             }
         }
     }
+
+    pub fn probe_mic_peak_level() -> f32 {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let res: Result<f32> = (|| {
+                let enumerator: IMMDeviceEnumerator =
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                let device = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?;
+                let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+                let mix_ptr = client.GetMixFormat()?;
+                let fmt = *mix_ptr;
+                let sr = fmt.nSamplesPerSec.max(16_000);
+                let req_fmt = WAVEFORMATEX {
+                    wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
+                    nChannels: 1,
+                    nSamplesPerSec: sr,
+                    nAvgBytesPerSec: sr * 4,
+                    nBlockAlign: 4,
+                    wBitsPerSample: 32,
+                    cbSize: 0,
+                };
+                client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 250_000, 0, &req_fmt, None)?;
+                CoTaskMemFree(Some(mix_ptr.cast()));
+                let cap_client: IAudioCaptureClient = client.GetService()?;
+                client.Start()?;
+                std::thread::sleep(Duration::from_millis(20));
+                let mut peak = 0.0_f32;
+                while cap_client.GetNextPacketSize().unwrap_or(0) > 0 {
+                    let mut data: *mut u8 = std::ptr::null_mut();
+                    let mut frames: u32 = 0;
+                    let mut flags: u32 = 0;
+                    if cap_client
+                        .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                        .is_ok()
+                    {
+                        if !data.is_null() && (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) == 0 {
+                            let slice = std::slice::from_raw_parts(data as *const f32, frames as usize);
+                            for &s in slice {
+                                peak = peak.max(s.abs());
+                            }
+                        }
+                        let _ = cap_client.ReleaseBuffer(frames);
+                    } else {
+                        break;
+                    }
+                }
+                let _ = client.Stop();
+                Ok(peak.clamp(0.0, 1.0))
+            })();
+            CoUninitialize();
+            res.unwrap_or(0.0)
+        }
+    }
+
+    pub struct VoiceoverRecorder {
+        stop: Arc<AtomicBool>,
+        join: Option<JoinHandle<()>>,
+        samples: Arc<Mutex<(Vec<f32>, u32, u16)>>,
+    }
+
+    impl VoiceoverRecorder {
+        pub fn start() -> Result<Self> {
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_flag = Arc::clone(&stop);
+            let samples = Arc::new(Mutex::new((Vec::<f32>::new(), 48_000u32, 1u16)));
+            let samples_clone = Arc::clone(&samples);
+
+            let join = std::thread::Builder::new()
+                .name("openscreen-voiceover-cap".to_string())
+                .spawn(move || unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    let run_res: Result<()> = (|| {
+                        let enumerator: IMMDeviceEnumerator =
+                            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                        let device = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?;
+                        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+                        let mix_ptr = client.GetMixFormat()?;
+                        let fmt = *mix_ptr;
+                        let sr = fmt.nSamplesPerSec.max(16_000);
+                        let ch = fmt.nChannels.clamp(1, 2);
+                        let req_fmt = WAVEFORMATEX {
+                            wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
+                            nChannels: ch,
+                            nSamplesPerSec: sr,
+                            nAvgBytesPerSec: sr * (ch as u32) * 4,
+                            nBlockAlign: ch * 4,
+                            wBitsPerSample: 32,
+                            cbSize: 0,
+                        };
+                        client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 500_000, 0, &req_fmt, None)?;
+                        CoTaskMemFree(Some(mix_ptr.cast()));
+                        if let Ok(mut g) = samples_clone.lock() {
+                            g.1 = sr;
+                            g.2 = ch;
+                        }
+                        let cap_client: IAudioCaptureClient = client.GetService()?;
+                        client.Start()?;
+                        while !stop_flag.load(Ordering::Relaxed) {
+                            while cap_client.GetNextPacketSize().unwrap_or(0) > 0 {
+                                let mut data: *mut u8 = std::ptr::null_mut();
+                                let mut frames: u32 = 0;
+                                let mut flags: u32 = 0;
+                                if cap_client
+                                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                                    .is_ok()
+                                {
+                                    let count = (frames as usize) * (ch as usize);
+                                    if let Ok(mut g) = samples_clone.lock() {
+                                        if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0
+                                            || data.is_null()
+                                        {
+                                            let new_len = g.0.len() + count;
+                                            g.0.resize(new_len, 0.0);
+                                        } else {
+                                            let slice =
+                                                std::slice::from_raw_parts(data as *const f32, count);
+                                            g.0.extend_from_slice(slice);
+                                        }
+                                    }
+                                    let _ = cap_client.ReleaseBuffer(frames);
+                                } else {
+                                    break;
+                                }
+                            }
+                            std::thread::sleep(Duration::from_millis(12));
+                        }
+                        let _ = client.Stop();
+                        Ok(())
+                    })();
+                    if let Err(err) = run_res {
+                        eprintln!("[wasapi] voiceover capture stopped cleanly with error: {err:#}");
+                    }
+                    CoUninitialize();
+                })?;
+            Ok(Self {
+                stop,
+                join: Some(join),
+                samples,
+            })
+        }
+
+        pub fn stop_to_wav(mut self, out_path: &std::path::Path) -> Result<f64> {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(j) = self.join.take() {
+                let _ = j.join();
+            }
+            let (pcm, sr, ch) = match self.samples.lock() {
+                Ok(g) => (g.0.clone(), g.1, g.2),
+                Err(_) => anyhow::bail!("voiceover buffer poisoned"),
+            };
+            let frames = pcm.len() / (ch.max(1) as usize);
+            let dur = (frames as f64 / sr.max(1) as f64).max(0.25);
+            let samples_out = if pcm.is_empty() {
+                vec![0.0_f32; (sr as usize / 4) * (ch as usize)]
+            } else {
+                pcm
+            };
+            write_wav_pcm16(out_path, sr, ch, &samples_out)?;
+            Ok(dur)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -393,5 +604,21 @@ mod tests {
     fn windows_wasapi_endpoint_probe_does_not_panic() {
         // CI Windows runners may have no audio device; verify either clean Ok or clean Err without panic.
         let _probe = wasapi::probe_default_render_endpoint();
+    }
+
+    #[test]
+    fn wav_writer_writes_valid_riff_wave_pcm16() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_wav_test_{}",
+            openscreen_core::store::next_unique_id("w")
+        ));
+        let path = dir.join("voice.wav");
+        let pcm = vec![0.25_f32; 4800];
+        write_wav_pcm16(&path, 48_000, 1, &pcm).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(bytes.len(), 44 + pcm.len() * 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

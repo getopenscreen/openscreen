@@ -70,7 +70,22 @@ pub struct PersistedNativeSettings {
     pub mcp_settings: McpSettings,
     pub audio_config: AudioConfig,
     pub tts_audio_config: NativeTtsAudioConfig,
+    #[serde(default)]
+    pub recordings_dir: Option<String>,
+    #[serde(default)]
+    pub rec_countdown_sec: u8,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedRecordingSettings {
+    #[serde(default)]
+    recordings_dir: Option<String>,
+    #[serde(default)]
+    rec_countdown_sec: u8,
+}
+
+const RECORDING_CONFIG_FILE: &str = "recording-settings.json";
 
 impl Default for PersistedNativeSettings {
     fn default() -> Self {
@@ -92,6 +107,8 @@ impl Default for PersistedNativeSettings {
             },
             audio_config: AudioConfig::default(),
             tts_audio_config: NativeTtsAudioConfig::default(),
+            recordings_dir: None,
+            rec_countdown_sec: 0,
         }
     }
 }
@@ -218,6 +235,12 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
             out.tts_audio_config = parsed;
         }
     }
+    if let Ok(raw) = fs::read_to_string(config_dir.join(RECORDING_CONFIG_FILE)) {
+        if let Ok(parsed) = serde_json::from_str::<PersistedRecordingSettings>(&raw) {
+            out.recordings_dir = parsed.recordings_dir;
+            out.rec_countdown_sec = parsed.rec_countdown_sec;
+        }
+    }
     out
 }
 
@@ -239,6 +262,13 @@ pub fn save_persisted_settings(config_dir: &Path, settings: &PersistedNativeSett
     fs::write(
         config_dir.join(TTS_CONFIG_FILE),
         serde_json::to_string_pretty(&settings.tts_audio_config)?,
+    )?;
+    fs::write(
+        config_dir.join(RECORDING_CONFIG_FILE),
+        serde_json::to_string_pretty(&PersistedRecordingSettings {
+            recordings_dir: settings.recordings_dir.clone(),
+            rec_countdown_sec: settings.rec_countdown_sec,
+        })?,
     )?;
     Ok(())
 }

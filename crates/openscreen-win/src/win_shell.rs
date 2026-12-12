@@ -15,11 +15,12 @@ use anyhow::Result;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_ROUND,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -37,17 +38,20 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetCursorPos,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, IsWindowVisible,
-    LoadCursorW, LoadIconW, PeekMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    IsZoomed, LoadCursorW, LoadIconW, PeekMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
     SetCursor, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowLongW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
-    GWL_EXSTYLE, HTCAPTION, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW,
-    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, MSG, PM_REMOVE, SM_CXSCREEN,
-    SM_CYSCREEN, SW_HIDE, SW_SHOW,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_GETOBJECT,
-    WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_VSCROLL,
-    WNDCLASSEXW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
+    GWLP_USERDATA, GWL_EXSTYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
+    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, MSG, NCCALCSIZE_PARAMS,
+    PM_REMOVE, SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SWP_FRAMECHANGED,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
 use openscreen_core::ai::{get_provider_definition, run_agent_loop, AgentLoopConfig};
@@ -80,11 +84,11 @@ use crate::uia::WindowsAccessKitHost;
 use crate::ui_model::{
     apply_crop_drag, apply_webcam_framing_drag, clip_edit_badge_rect, compute_editor_layout,
     hit_test_crop_handles, hit_test_edit_clip_trim, hit_test_editor_ui, pill_expanded_hit,
-    pill_resize_edge_hit, resolve_editor_cursor, resolve_hud_cursor, scrub_sec_from_x,
-    slider_action_for_state, ActiveDialog, ActiveDrag, AppMenuAction, EditClipTrimHandle,
-    EditorPilotState, EditorWorkspaceMode, HudHitAction, HudPilotState, InputFocusTarget,
-    InspectorControlAction, InspectorFacet, NativeCursorKind, PanelControlKind, PillEdge,
-    TimelinePillKind, TimelineToolKind, UiControlHit, BG_PRESETS,
+    pill_resize_edge_hit, raw_timeline_duration_sec, resolve_editor_cursor, resolve_hud_cursor,
+    scrub_sec_from_x, slider_action_for_state, ActiveDialog, ActiveDrag, AppMenuAction,
+    EditClipTrimHandle, EditorPilotState, EditorWorkspaceMode, HudHitAction, HudPilotState,
+    InputFocusTarget, InspectorControlAction, InspectorFacet, NativeCursorKind, PanelControlKind,
+    PillEdge, TimelinePillKind, TimelineToolKind, UiControlHit, WindowCaptionAction, BG_PRESETS,
 };
 use crate::vault::{open_native_vault, run_safestorage_migration_to_vault};
 use crate::win_gpu::{DirectCompositionPresenter, ZeroCopyGpuPipeline};
@@ -342,6 +346,31 @@ impl Win32PilotSession {
             )?
         };
         apply_dwm_theme(editor_hwnd, state.theme);
+        unsafe {
+            let pref = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                editor_hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&pref as *const _) as *const c_void,
+                std::mem::size_of_val(&pref) as u32,
+            );
+            let margins = MARGINS {
+                cxLeftWidth: 0,
+                cxRightWidth: 0,
+                cyTopHeight: 1,
+                cyBottomHeight: 0,
+            };
+            let _ = DwmExtendFrameIntoClientArea(editor_hwnd, &margins);
+            let _ = SetWindowPos(
+                editor_hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        }
 
         let mut client_rect = RECT::default();
         unsafe {
@@ -649,6 +678,66 @@ unsafe extern "system" fn editor_wnd_proc(
     if !ptr.is_null() {
         let ctx = unsafe { &mut *ptr };
         match msg {
+            WM_NCCALCSIZE if wparam.0 != 0 && lparam.0 != 0 => {
+                if unsafe { IsZoomed(hwnd) }.as_bool() {
+                    let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
+                    let pad = unsafe {
+                        GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER)
+                    };
+                    params.rgrc[0].left += pad;
+                    params.rgrc[0].top += pad;
+                    params.rgrc[0].right -= pad;
+                    params.rgrc[0].bottom -= pad;
+                }
+                return LRESULT(0);
+            }
+            WM_NCHITTEST => {
+                let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+                let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                if !unsafe { IsZoomed(hwnd) }.as_bool() {
+                    let mut wr = RECT::default();
+                    if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
+                        let border = ((6.0 * window_dpi(hwnd) / 96.0).round() as i32).max(5);
+                        let left = sx >= wr.left && sx < wr.left + border;
+                        let right = sx <= wr.right && sx >= wr.right - border;
+                        let top = sy >= wr.top && sy < wr.top + border;
+                        let bottom = sy <= wr.bottom && sy >= wr.bottom - border;
+                        let edge = match (left, top, right, bottom) {
+                            (true, true, _, _) => Some(HTTOPLEFT),
+                            (_, true, true, _) => Some(HTTOPRIGHT),
+                            (true, _, _, true) => Some(HTBOTTOMLEFT),
+                            (_, _, true, true) => Some(HTBOTTOMRIGHT),
+                            (true, _, _, _) => Some(HTLEFT),
+                            (_, true, _, _) => Some(HTTOP),
+                            (_, _, true, _) => Some(HTRIGHT),
+                            (_, _, _, true) => Some(HTBOTTOM),
+                            _ => None,
+                        };
+                        if let Some(hit_edge) = edge {
+                            return LRESULT(hit_edge as isize);
+                        }
+                    }
+                }
+                let mut pt = POINT { x: sx, y: sy };
+                unsafe {
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                }
+                let scale = window_dpi(hwnd) / 96.0;
+                let (lx, ly) = (pt.x as f32 / scale, pt.y as f32 / scale);
+                let layout = current_layout(ctx, hwnd);
+                let tokens = ctx.state.tokens();
+                let blocked_by_overlay = layout.dialog_panel.is_some_and(|r| r.contains(lx, ly))
+                    || layout.app_menu_panel.is_some_and(|r| r.contains(lx, ly))
+                    || layout.presets_menu_panel.is_some_and(|r| r.contains(lx, ly));
+                if ly >= 0.0
+                    && ly < tokens.topbar_h
+                    && !blocked_by_overlay
+                    && hit_test_editor_ui(&ctx.state, &layout, lx, ly).is_none()
+                {
+                    return LRESULT(HTCAPTION as isize);
+                }
+                return LRESULT(HTCLIENT as isize);
+            }
             WM_GETOBJECT => {
                 let layout = current_layout(ctx, hwnd);
                 let scale = window_dpi(hwnd) / 96.0;
@@ -664,6 +753,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
             }
             WM_SIZE | WM_DPICHANGED => {
+                ctx.state.window_maximized = unsafe { IsZoomed(hwnd) }.as_bool();
                 let mut rc = RECT::default();
                 unsafe {
                     let _ = GetClientRect(hwnd, &mut rc);
@@ -1021,7 +1111,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 ctx.current_cursor = next_cur;
                 apply_native_cursor(next_cur);
                 if let Some(drag) = ctx.state.active_drag.clone() {
-                    let dur = edited_timeline_duration_sec(&ctx.state.doc).max(1.0);
+                    let dur = raw_timeline_duration_sec(&ctx.state.doc).max(1.0);
                     let vis_span = (dur / (ctx.state.timeline_zoom.max(1.0) as f64)).max(0.25);
                     let track_w = layout.scrub_track.width.max(1.0);
                     let dir = if layout.rtl { -1.0_f64 } else { 1.0_f64 };
@@ -1143,6 +1233,23 @@ unsafe extern "system" fn editor_wnd_proc(
                             ctx.state.cam_crop_pan_y = next_pan[1];
                             ctx.state.sync_camera_to_doc();
                         }
+                        ActiveDrag::ZoomFocus {
+                            ref id,
+                            viewport_rect,
+                        } => {
+                            let cx = ((x - viewport_rect.x) / viewport_rect.width.max(1.0))
+                                .clamp(0.05, 0.95) as f64;
+                            let cy = ((y - viewport_rect.y) / viewport_rect.height.max(1.0))
+                                .clamp(0.05, 0.95) as f64;
+                            if let Some(z) =
+                                ctx.state.doc.zoom_ranges.iter_mut().find(|z| z.id == *id)
+                            {
+                                z.focus.cx = cx;
+                                z.focus.cy = cy;
+                                ctx.state.dirty = true;
+                                ctx.state.scene_dirty = true;
+                            }
+                        }
                     }
                     ctx.needs_render = true;
                 }
@@ -1170,7 +1277,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 } else if layout.timeline_dock.contains(x, y) {
                     let ctrl_down = (low_flags & 0x0008) != 0 || unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                     let shift_down = (low_flags & 0x0004) != 0 || unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                    let dur = edited_timeline_duration_sec(&ctx.state.doc).max(1.0);
+                    let dur = raw_timeline_duration_sec(&ctx.state.doc).max(1.0);
                     if ctrl_down {
                         let factor = if delta_lines > 0.0 { 1.15 } else { 1.0 / 1.15 };
                         ctx.state.timeline_zoom = (ctx.state.timeline_zoom * factor).clamp(1.0, 12.0);
@@ -1308,6 +1415,41 @@ unsafe extern "system" fn editor_wnd_proc(
                                 });
                                 unsafe { SetCapture(hwnd) };
                                 started_direct_drag = true;
+                            }
+                        }
+                    }
+                    if !started_direct_drag
+                        && layout.zoom_focus_box_rect.is_some()
+                        && hit_test_editor_ui(&ctx.state, &layout, x, y).is_none()
+                    {
+                        let vp_rect = crate::ui_model::RectF {
+                            x: layout.viewport.x,
+                            y: layout.viewport.y,
+                            width: layout.viewport.width,
+                            height: layout.viewport.height,
+                        };
+                        let in_focus = layout.zoom_focus_box_rect.is_some_and(|r| r.contains(x, y))
+                            || vp_rect.contains(x, y);
+                        if in_focus {
+                            if let Some(sel_id) = ctx.state.selected_id.clone() {
+                                let cx = ((x - vp_rect.x) / vp_rect.width.max(1.0))
+                                    .clamp(0.05, 0.95) as f64;
+                                let cy = ((y - vp_rect.y) / vp_rect.height.max(1.0))
+                                    .clamp(0.05, 0.95) as f64;
+                                if let Some(z) =
+                                    ctx.state.doc.zoom_ranges.iter_mut().find(|z| z.id == sel_id)
+                                {
+                                    z.focus.cx = cx;
+                                    z.focus.cy = cy;
+                                    ctx.state.dirty = true;
+                                    ctx.state.scene_dirty = true;
+                                    ctx.state.active_drag = Some(ActiveDrag::ZoomFocus {
+                                        id: sel_id,
+                                        viewport_rect: vp_rect,
+                                    });
+                                    unsafe { SetCapture(hwnd) };
+                                    started_direct_drag = true;
+                                }
                             }
                         }
                     }
@@ -1561,11 +1703,29 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.state.dialog = dlg;
             ctx.state.app_menu_open = false;
         }
+        UiControlHit::WindowCaption(act) => match act {
+            WindowCaptionAction::Minimize => {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                }
+            }
+            WindowCaptionAction::MaximizeToggle => {
+                let zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
+                unsafe {
+                    let _ = ShowWindow(hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+                }
+            }
+            WindowCaptionAction::Close => {
+                unsafe {
+                    let _ = SendMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+        },
         UiControlHit::SelectFacet(f) => {
-            ctx.state.selected_id = None;
+            let had_selection = ctx.state.selected_id.take().is_some();
             ctx.state.help_popover_open = false;
             ctx.state.inspector_scroll_y = 0.0;
-            if ctx.state.facet == f {
+            if !had_selection && ctx.state.facet == f {
                 ctx.state.inspector_open = !ctx.state.inspector_open;
             } else {
                 ctx.state.facet = f;
@@ -2652,6 +2812,10 @@ unsafe extern "system" fn hud_wnd_proc(
                             let _ = ReleaseCapture();
                             let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
                         },
+                        HudHitAction::ToggleLayout => {
+                            ctx.hud.vertical_layout = !ctx.hud.vertical_layout;
+                            ctx.hud_needs_paint = true;
+                        }
                         HudHitAction::CycleSource => {
                             if !ctx.state.rec_sources.is_empty() {
                                 ctx.state.rec_source_idx =
@@ -2675,11 +2839,40 @@ unsafe extern "system" fn hud_wnd_proc(
                             ctx.state.rec_camera = ctx.hud.camera_enabled;
                             ctx.hud_needs_paint = true;
                         }
+                        HudHitAction::OpenDeviceSettings => {
+                            ctx.state.dialog = ActiveDialog::Settings;
+                            unsafe {
+                                let _ = ShowWindow(hwnd, SW_HIDE);
+                                let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+                                let _ = SetForegroundWindow(ctx.editor_hwnd);
+                            }
+                            ctx.needs_render = true;
+                        }
                         HudHitAction::ToggleCursor => {
                             ctx.hud.editable_cursor = !ctx.hud.editable_cursor;
                             ctx.state.rec_editable_cursor = ctx.hud.editable_cursor;
                             ctx.hud_needs_paint = true;
                         }
+                        HudHitAction::ToggleNotes => {
+                            ctx.hud_needs_paint = true;
+                        }
+                        HudHitAction::CycleLocale => {
+                            let idx = SUPPORTED_LOCALES
+                                .iter()
+                                .position(|&l| l == ctx.state.locale)
+                                .unwrap_or(0);
+                            let next = SUPPORTED_LOCALES[(idx + 1) % SUPPORTED_LOCALES.len()];
+                            ctx.state.set_locale(next);
+                            ctx.hud.locale_label = next
+                                .split('-')
+                                .next()
+                                .unwrap_or("en")
+                                .to_ascii_uppercase();
+                            ctx.hud_needs_paint = true;
+                        }
+                        HudHitAction::HideHud => unsafe {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        },
                         HudHitAction::ToggleRecord => {
                             if ctx.capture.is_some() {
                                 finish_wgc_recording(ctx.editor_hwnd, ctx);
@@ -2740,14 +2933,20 @@ unsafe extern "system" fn hud_wnd_proc(
                         for r in [
                             &mut ctx.hud.bounds,
                             &mut ctx.hud.drag_btn,
+                            &mut ctx.hud.layout_toggle_btn,
                             &mut ctx.hud.source_btn,
                             &mut ctx.hud.sys_audio_btn,
+                            &mut ctx.hud.device_group_rect,
                             &mut ctx.hud.mic_btn,
                             &mut ctx.hud.camera_btn,
+                            &mut ctx.hud.device_settings_btn,
                             &mut ctx.hud.cursor_btn,
                             &mut ctx.hud.record_btn,
                             &mut ctx.hud.studio_btn,
                             &mut ctx.hud.cancel_btn,
+                            &mut ctx.hud.notes_btn,
+                            &mut ctx.hud.locale_btn,
+                            &mut ctx.hud.hide_btn,
                             &mut ctx.hud.close_btn,
                         ] {
                             r.x += dx;

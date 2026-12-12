@@ -154,6 +154,52 @@ mod win_impl {
             let fallback = public_dir.join(format!("cursors/default/{sprite}.png"));
             self.get_file_bitmap(d2d, &fallback)
         }
+
+        pub fn get_video_frame_bitmap(
+            &mut self,
+            d2d: &ID2D1DeviceContext,
+            video_path: &str,
+            time_sec: f64,
+            max_w: u32,
+            max_h: u32,
+        ) -> Option<&ID2D1Bitmap1> {
+            let bucket_ms = ((time_sec.max(0.0) * 1000.0) / 250.0).round() as u64 * 250;
+            let key = format!("vframe:{video_path}@{bucket_ms}@{max_w}x{max_h}");
+            if !self.bitmaps.contains_key(&key) && !self.failed_keys.contains(&key) {
+                // Evict stale video frame bitmaps so long scrubbing stays bounded.
+                if self
+                    .bitmaps
+                    .keys()
+                    .filter(|k| k.starts_with("vframe:"))
+                    .count()
+                    >= 12
+                {
+                    let stale: Vec<String> = self
+                        .bitmaps
+                        .keys()
+                        .filter(|k| k.starts_with("vframe:"))
+                        .take(4)
+                        .cloned()
+                        .collect();
+                    for s in stale {
+                        self.bitmaps.remove(&s);
+                    }
+                }
+                let sample_sec = bucket_ms as f64 / 1000.0;
+                if let Some(png) =
+                    crate::settings_store::decode_video_frame_png(video_path, sample_sec, max_w, max_h)
+                {
+                    if let Some(bmp) = decode_to_d2d_bitmap(d2d, &png) {
+                        self.bitmaps.insert(key.clone(), bmp);
+                    } else {
+                        self.failed_keys.insert(key.clone());
+                    }
+                } else {
+                    self.failed_keys.insert(key.clone());
+                }
+            }
+            self.bitmaps.get(&key)
+        }
     }
 
     pub fn decode_to_d2d_bitmap(
@@ -272,7 +318,94 @@ mod win_impl {
             d2d.FillRectangle(&d2d_r, &brush);
         }
     }
+
+    /// Draw a decoded frame bitmap fitted inside `rect` with optional rotation (`0|90|180|270`)
+    /// and horizontal mirroring, clipped cleanly to a rounded rectangle.
+    ///
+    /// # Safety
+    /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside a `BeginDraw`/`EndDraw` pair.
+    pub unsafe fn draw_fitted_frame_bitmap(
+        d2d: &ID2D1DeviceContext,
+        bitmap: &ID2D1Bitmap1,
+        rect: RectF,
+        radius: f32,
+        rotation_deg: i32,
+        mirror_x: bool,
+        cover: bool,
+    ) {
+        let bmp_size = bitmap.GetSize();
+        if bmp_size.width <= 0.0 || bmp_size.height <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0
+        {
+            return;
+        }
+        let deg = rotation_deg.rem_euclid(360);
+        let swapped = deg == 90 || deg == 270;
+        let eff_w = if swapped { bmp_size.height } else { bmp_size.width };
+        let eff_h = if swapped { bmp_size.width } else { bmp_size.height };
+        let scale = if cover {
+            (rect.width / eff_w).max(rect.height / eff_h)
+        } else {
+            (rect.width / eff_w).min(rect.height / eff_h)
+        };
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        let Ok(brush): windows_core::Result<ID2D1BitmapBrush1> =
+            d2d.CreateBitmapBrush(bitmap, Some(&props), None)
+        else {
+            return;
+        };
+        let brush_base: windows::Win32::Graphics::Direct2D::ID2D1Brush = match brush.cast() {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+        let cx_src = bmp_size.width * 0.5;
+        let cy_src = bmp_size.height * 0.5;
+        let cx_dst = rect.x + rect.width * 0.5;
+        let cy_dst = rect.y + rect.height * 0.5;
+        let sx = if mirror_x { -scale } else { scale };
+        let sy = scale;
+        let (m11, m12, m21, m22) = match deg {
+            90 => (0.0, sx, -sy, 0.0),
+            180 => (-sx, 0.0, 0.0, -sy),
+            270 => (0.0, -sx, sy, 0.0),
+            _ => (sx, 0.0, 0.0, sy),
+        };
+        let tx = cx_dst - (cx_src * m11 + cy_src * m21);
+        let ty = cy_dst - (cx_src * m12 + cy_src * m22);
+        let mat = windows::Foundation::Numerics::Matrix3x2 {
+            M11: m11,
+            M12: m12,
+            M21: m21,
+            M22: m22,
+            M31: tx,
+            M32: ty,
+        };
+        brush_base.SetTransform(&mat);
+        let d2d_r = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+            left: rect.x,
+            top: rect.y,
+            right: rect.x + rect.width,
+            bottom: rect.y + rect.height,
+        };
+        if radius > 0.2 {
+            d2d.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: d2d_r,
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &brush,
+            );
+        } else {
+            d2d.FillRectangle(&d2d_r, &brush);
+        }
+    }
 }
 
 #[cfg(windows)]
-pub use win_impl::{decode_to_d2d_bitmap, draw_rounded_cover_bitmap, BitmapCache};
+pub use win_impl::{
+    decode_to_d2d_bitmap, draw_fitted_frame_bitmap, draw_rounded_cover_bitmap, BitmapCache,
+};

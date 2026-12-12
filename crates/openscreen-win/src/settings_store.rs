@@ -930,4 +930,188 @@ pub fn onnx_segmentation_ready() -> bool {
     resolve_onnx_runtime_dll().is_some() && resolve_selfie_segmentation_model().is_some()
 }
 
+/// Resolved compositor cursor sprite contract matching `src/lib/cursor/cursorThemes.ts`.
+#[derive(Debug, Clone)]
+pub struct ResolvedCursorSprite {
+    pub state: &'static str,
+    pub path: String,
+    pub hotspot_x: f32,
+    pub hotspot_y: f32,
+    pub sculpt: Option<String>,
+    pub glass: Option<String>,
+}
+
+const DEFAULT_CURSOR_SPRITE_SPECS: &[(&str, &str, f32, f32)] = &[
+    ("arrow", "cursors/default/arrow.png", 0.1205, 0.0881),
+    ("text", "cursors/default/text.png", 0.4355, 0.5369),
+    ("pointer", "cursors/default/pointer.png", 0.3874, 0.0032),
+    ("crosshair", "cursors/default/crosshair.png", 0.4667, 0.4667),
+    ("open-hand", "cursors/default/open-hand.png", 0.4375, 0.1724),
+    ("closed-hand", "cursors/default/closed-hand.png", 0.3889, 0.4455),
+    ("resize-ew", "cursors/default/resize-ew.png", 0.485, 0.4706),
+    ("resize-ns", "cursors/default/resize-ns.png", 0.5, 0.5),
+    ("resize-nesw", "cursors/default/resize-nesw.png", 0.5, 0.5),
+    ("resize-nwse", "cursors/default/resize-nwse.png", 0.5, 0.5),
+    ("move", "cursors/default/move.png", 0.4437, 0.4437),
+    ("not-allowed", "cursors/default/not-allowed.png", 0.5, 0.5),
+    ("wait", "cursors/default/wait.png", 0.5, 0.5),
+    ("app-starting", "cursors/default/app-starting.png", 0.05, 0.0537),
+    ("help", "cursors/default/help.png", 0.0515, 0.0572),
+    ("up-arrow", "cursors/default/up-arrow.png", 0.5, 0.069),
+];
+
+/// Canonical bundled cursor themes matching `CURSOR_THEMES` in `cursorThemes.ts`.
+pub const CURSOR_THEME_IDS: &[(&str, &str)] = &[
+    ("default", "Default"),
+    ("studio-ink", "Studio Ink"),
+    ("prism-glow", "Prism Glow"),
+    ("pop-coral", "Pop Coral"),
+    ("pixel-candy", "Pixel Candy"),
+    ("star-sprout", "Star Sprout"),
+    ("glass-lens", "Glass Lens"),
+];
+
+/// Resolve cursor sprites for `theme` (`default` + optional theme arrow/pointer override).
+pub fn resolve_cursor_sprite_entries(theme: &str) -> Vec<ResolvedCursorSprite> {
+    let mut out: Vec<ResolvedCursorSprite> = DEFAULT_CURSOR_SPRITE_SPECS
+        .iter()
+        .filter_map(|&(state, rel, hx, hy)| {
+            let abs = resolve_bundled_asset_path(rel);
+            Path::new(&abs).is_file().then_some(ResolvedCursorSprite {
+                state,
+                path: abs,
+                hotspot_x: hx,
+                hotspot_y: hy,
+                sculpt: None,
+                glass: None,
+            })
+        })
+        .collect();
+
+    let override_specs: Option<[(&str, f32, f32, bool); 2]> = match theme.trim() {
+        "studio-ink" => Some([
+            ("arrow", 6.2304 / 32.0, 2.0992 / 32.0, false),
+            ("pointer", 12.848 / 32.0, 2.0704 / 32.0, false),
+        ]),
+        "prism-glow" => Some([
+            ("arrow", 6.3456 / 32.0, 2.0672 / 32.0, false),
+            ("pointer", 11.968 / 32.0, 2.0352 / 32.0, false),
+        ]),
+        "pop-coral" => Some([
+            ("arrow", 10.4768 / 32.0, 2.1792 / 32.0, false),
+            ("pointer", 12.3456 / 32.0, 2.0 / 32.0, false),
+        ]),
+        "pixel-candy" => Some([
+            ("arrow", 6.5 / 32.0, 2.0 / 32.0, false),
+            ("pointer", 10.75 / 32.0, 2.0 / 32.0, false),
+        ]),
+        "star-sprout" => Some([
+            ("arrow", 4.7232 / 32.0, 2.1152 / 32.0, false),
+            ("pointer", 13.1712 / 32.0, 2.0384 / 32.0, false),
+        ]),
+        "glass-lens" => Some([
+            ("arrow", 9.744 / 32.0, 0.816 / 32.0, true),
+            ("pointer", 12.872 / 32.0, 0.816 / 32.0, true),
+        ]),
+        _ => None,
+    };
+
+    if let Some(specs) = override_specs {
+        let theme_id = theme.trim();
+        for (state, hx, hy, is_glass) in specs {
+            let rel = format!("cursors/{theme_id}/{state}.png");
+            let abs = resolve_bundled_asset_path(&rel);
+            if Path::new(&abs).is_file() {
+                if let Some(slot) = out.iter_mut().find(|e| e.state == state) {
+                    slot.path = abs;
+                    slot.hotspot_x = hx;
+                    slot.hotspot_y = hy;
+                    slot.sculpt = Some(format!("{theme_id}/{state}"));
+                    slot.glass = is_glass.then(|| format!("{theme_id}/{state}"));
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Locate an FFmpeg CLI binary (`ffmpeg-shared.exe` or `ffmpeg.exe`) without spawning a console window.
+pub fn resolve_ffmpeg_executable() -> Option<PathBuf> {
+    if let Some(found) = find_binary_candidate(&["ffmpeg-shared.exe", "ffmpeg.exe", "ffmpeg"]) {
+        return Some(found);
+    }
+    if let Some(ort) = resolve_onnx_runtime_dll() {
+        if let Some(dir) = ort.parent() {
+            for name in ["ffmpeg-shared.exe", "ffmpeg.exe"] {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
+        let cand = anc
+            .join("electron")
+            .join("native")
+            .join("bin")
+            .join("win32-x64")
+            .join("ffmpeg-shared.exe");
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Decode one video frame at `time_sec` into PNG bytes via bundled FFmpeg (`CREATE_NO_WINDOW`).
+pub fn decode_video_frame_png(
+    video_path: &str,
+    time_sec: f64,
+    max_w: u32,
+    max_h: u32,
+) -> Option<Vec<u8>> {
+    let resolved = resolve_bundled_asset_path(video_path);
+    if !Path::new(&resolved).is_file() {
+        return None;
+    }
+    let ffmpeg = resolve_ffmpeg_executable()?;
+    let t = time_sec.max(0.0);
+    let vf = format!(
+        "scale='min({},iw)':'min({},ih)':force_original_aspect_ratio=decrease",
+        max_w.max(32),
+        max_h.max(32)
+    );
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.args([
+        "-hide_banner",
+        "-v",
+        "error",
+        "-ss",
+        &format!("{t:.3}"),
+        "-i",
+        &resolved,
+        "-frames:v",
+        "1",
+        "-vf",
+        &vf,
+        "-c:v",
+        "png",
+        "-f",
+        "image2pipe",
+        "-",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return None;
+    }
+    Some(output.stdout)
+}
+
 

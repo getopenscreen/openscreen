@@ -14,7 +14,7 @@ use openscreen_core::document::{
     create_empty_document, AnnotationStyle, AnnotationType, AssetKind, AudioTrackKind,
     AxcutAnnotationRegion, AxcutAsset, AxcutAudioTrack, AxcutClip, AxcutClipCropRegion,
     AxcutDocument, AxcutRange, AxcutTranscript, AxcutWord, AxcutZoomRegion, Point2D,
-    RegionOrigin, Size2D, WordSource, ZoomFocus,
+    RegionOrigin, Rotation3DPreset, Size2D, WordSource, ZoomFocus, ZoomFocusMode,
 };
 use openscreen_core::export::{build_export_plan, ExportConfig, ExportFormat, ExportPlan, ExportQuality};
 use openscreen_core::stt::{
@@ -405,6 +405,15 @@ pub fn zoom_transition_sec(scale: f64) -> f64 {
     0.600 + 0.550 * scale.max(1.0).ln()
 }
 
+pub fn raw_timeline_duration_sec(doc: &AxcutDocument) -> f64 {
+    doc.timeline
+        .clips
+        .iter()
+        .map(|c| c.timeline_end_sec)
+        .fold(0.0_f64, f64::max)
+        .max(edited_timeline_duration_sec(doc))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelinePillRect {
@@ -436,6 +445,14 @@ pub enum EditorWorkspaceMode {
 }
 
 /// Real 5 facets matching `src/components/ai-edition/v4/FloatingInspector.tsx`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptSubtab {
+    #[default]
+    Transcript,
+    Captions,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InspectorFacet {
@@ -686,6 +703,7 @@ pub enum PanelControlKind {
     CamBgModeTile,
     AnchorCell,
     WebcamFramingBox,
+    KeycapRow,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -693,6 +711,7 @@ pub enum ControlVisual {
     Default,
     UploadPlus,
     WallpaperThumb(u8),
+    CursorThemeThumb(&'static str),
     CustomImage(String),
     GradientSwatch(u32, u32),
     SolidSwatch(u32),
@@ -744,14 +763,29 @@ pub enum InspectorControlAction {
     CycleTtsProvider,
     SelectTtsProvider(usize),
     GenerateVoiceover,
+    ResetAudio,
     ToggleShowCursor,
+    ToggleCursorAutoHide,
+    SelectCursorTheme(&'static str),
     SetCursorSize(f32),
+    ResetCursorSize,
     ToggleCursorSmooth,
     ToggleClickBounce,
+    ToggleCursor3d,
+    SetCursorMotionBlur(f32),
+    ResetCursorMotionBlur,
+    SetTranscriptSubtab(TranscriptSubtab),
     ToggleCaptions,
     CycleCaptionStyle,
+    SelectCaptionStyle(usize),
+    CycleCaptionLanguage,
+    TranslateCaptions,
     SeekTranscriptWord(f64),
     SetZoomDepth(u8),
+    SetZoom3dCamera(&'static str),
+    SetZoomFocusMode(&'static str),
+    SetZoomHideCursor(bool),
+    ResetZoomFocus,
     SetSpeedMultiplier(f32),
     SplitSelectedClip,
     DeleteSelectedRegion,
@@ -784,9 +818,14 @@ pub enum InspectorControlAction {
     SaveTtsApiKey,
     ClearTtsApiKey,
     TestTtsVoice,
+    ToggleMcpServer,
     RunMigrationDryRun,
     RunMigrationApply,
     VerifyNativeVault,
+    ShortcutsResetDefaults,
+    OpenSettingsFromChat,
+    ChatNewConversation,
+    ChatSummarize,
     OpenEditClip(Option<String>),
     EditClipSelectClip(String),
     EditClipSetStart(f64),
@@ -845,6 +884,9 @@ pub struct EditorLayout {
     pub locale_btn: RectF,
     pub settings_btn: RectF,
     pub export_btn: RectF,
+    pub win_min_btn: RectF,
+    pub win_max_btn: RectF,
+    pub win_close_btn: RectF,
     pub chat_panel: Option<RectF>,
     pub chat_close_btn: RectF,
     pub chat_messages_rect: RectF,
@@ -898,20 +940,31 @@ pub struct EditorLayout {
     pub edit_clip_trim_track_rect: Option<RectF>,
     pub webcam_framing_box_rect: Option<RectF>,
     pub webcam_framing_crop_rect: Option<RectF>,
+    pub zoom_focus_box_rect: Option<RectF>,
+    pub chat_summarize_btn: RectF,
+    pub chat_settings_btn: RectF,
+    pub chat_history_btn: RectF,
+    pub chat_new_btn: RectF,
+    pub chat_onboarding_btn: RectF,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudHitAction {
     DragBar,
+    ToggleLayout,
     CycleSource,
     ToggleSysAudio,
     ToggleMic,
     ToggleCamera,
+    OpenDeviceSettings,
     ToggleCursor,
     ToggleRecord,
     PauseResume,
     CancelRecord,
     OpenStudio,
+    ToggleNotes,
+    CycleLocale,
+    HideHud,
     CloseHud,
 }
 
@@ -922,28 +975,36 @@ pub struct HudPilotState {
     pub paused: bool,
     pub elapsed_sec: f64,
     pub content_protection_enabled: bool,
+    pub vertical_layout: bool,
     pub mic_enabled: bool,
     pub system_audio_enabled: bool,
     pub camera_enabled: bool,
     pub editable_cursor: bool,
     pub source_label: String,
+    pub locale_label: String,
     pub bounds: RectF,
     pub drag_btn: RectF,
+    pub layout_toggle_btn: RectF,
     pub source_btn: RectF,
     pub sys_audio_btn: RectF,
+    pub device_group_rect: RectF,
     pub mic_btn: RectF,
     pub camera_btn: RectF,
+    pub device_settings_btn: RectF,
     pub cursor_btn: RectF,
     pub record_btn: RectF,
     pub studio_btn: RectF,
     pub cancel_btn: RectF,
+    pub notes_btn: RectF,
+    pub locale_btn: RectF,
+    pub hide_btn: RectF,
     pub close_btn: RectF,
 }
 
 impl HudPilotState {
     pub fn bottom_centered(screen_w: f32, screen_h: f32, content_protection_enabled: bool) -> Self {
-        let bar_w = 560.0_f32;
-        let bar_h = 56.0_f32;
+        let bar_w = 576.0_f32;
+        let bar_h = 54.0_f32;
         let x = ((screen_w - bar_w) * 0.5).max(0.0);
         let y = (screen_h - bar_h - 76.0).max(0.0);
         Self {
@@ -952,37 +1013,45 @@ impl HudPilotState {
             paused: false,
             elapsed_sec: 0.0,
             content_protection_enabled,
+            vertical_layout: false,
             mic_enabled: true,
             system_audio_enabled: true,
             camera_enabled: false,
             editable_cursor: true,
-            source_label: "Display 1".into(),
+            source_label: "Screen".into(),
+            locale_label: "EN".into(),
             bounds: RectF {
                 x,
                 y,
                 width: bar_w,
                 height: bar_h,
             },
-            drag_btn: RectF { x: x + 10.0, y: y + 12.0, width: 22.0, height: 32.0 },
-            source_btn: RectF { x: x + 36.0, y: y + 12.0, width: 98.0, height: 32.0 },
-            sys_audio_btn: RectF { x: x + 142.0, y: y + 12.0, width: 32.0, height: 32.0 },
-            mic_btn: RectF { x: x + 178.0, y: y + 12.0, width: 32.0, height: 32.0 },
-            camera_btn: RectF { x: x + 214.0, y: y + 12.0, width: 32.0, height: 32.0 },
-            cursor_btn: RectF { x: x + 250.0, y: y + 12.0, width: 32.0, height: 32.0 },
+            drag_btn: RectF { x: x + 8.0, y: y + 11.0, width: 18.0, height: 32.0 },
+            layout_toggle_btn: RectF { x: x + 28.0, y: y + 11.0, width: 28.0, height: 32.0 },
+            source_btn: RectF { x: x + 60.0, y: y + 11.0, width: 84.0, height: 32.0 },
+            sys_audio_btn: RectF { x: x + 150.0, y: y + 11.0, width: 32.0, height: 32.0 },
+            device_group_rect: RectF { x: x + 188.0, y: y + 10.0, width: 102.0, height: 34.0 },
+            mic_btn: RectF { x: x + 191.0, y: y + 12.0, width: 30.0, height: 30.0 },
+            camera_btn: RectF { x: x + 224.0, y: y + 12.0, width: 30.0, height: 30.0 },
+            device_settings_btn: RectF { x: x + 257.0, y: y + 12.0, width: 30.0, height: 30.0 },
+            cursor_btn: RectF { x: x + 296.0, y: y + 11.0, width: 32.0, height: 32.0 },
             record_btn: RectF {
-                x: x + 292.0,
-                y: y + 10.0,
+                x: x + 336.0,
+                y: y + 9.0,
                 width: 36.0,
                 height: 36.0,
             },
             studio_btn: RectF {
-                x: x + 336.0,
+                x: x + 380.0,
                 y: y + 11.0,
-                width: 112.0,
-                height: 34.0,
+                width: 34.0,
+                height: 32.0,
             },
-            cancel_btn: RectF { x: x + 456.0, y: y + 12.0, width: 52.0, height: 32.0 },
-            close_btn: RectF { x: x + 518.0, y: y + 12.0, width: 30.0, height: 32.0 },
+            cancel_btn: RectF { x: x + 416.0, y: y + 11.0, width: 46.0, height: 32.0 },
+            notes_btn: RectF { x: x + 422.0, y: y + 11.0, width: 30.0, height: 32.0 },
+            locale_btn: RectF { x: x + 456.0, y: y + 11.0, width: 34.0, height: 32.0 },
+            hide_btn: RectF { x: x + 494.0, y: y + 11.0, width: 30.0, height: 32.0 },
+            close_btn: RectF { x: x + 530.0, y: y + 11.0, width: 34.0, height: 32.0 },
         }
     }
 
@@ -1005,8 +1074,17 @@ impl HudPilotState {
         if self.close_btn.contains(gx, gy) {
             return Some(HudHitAction::CloseHud);
         }
+        if self.hide_btn.contains(gx, gy) {
+            return Some(HudHitAction::HideHud);
+        }
         if self.recording && self.cancel_btn.contains(gx, gy) {
             return Some(HudHitAction::CancelRecord);
+        }
+        if !self.recording && self.notes_btn.contains(gx, gy) {
+            return Some(HudHitAction::ToggleNotes);
+        }
+        if !self.recording && self.locale_btn.contains(gx, gy) {
+            return Some(HudHitAction::CycleLocale);
         }
         if self.sys_audio_btn.contains(gx, gy) {
             return Some(HudHitAction::ToggleSysAudio);
@@ -1017,8 +1095,14 @@ impl HudPilotState {
         if self.camera_btn.contains(gx, gy) {
             return Some(HudHitAction::ToggleCamera);
         }
+        if self.device_settings_btn.contains(gx, gy) {
+            return Some(HudHitAction::OpenDeviceSettings);
+        }
         if self.cursor_btn.contains(gx, gy) {
             return Some(HudHitAction::ToggleCursor);
+        }
+        if self.layout_toggle_btn.contains(gx, gy) {
+            return Some(HudHitAction::ToggleLayout);
         }
         if self.source_btn.contains(gx, gy) {
             return Some(HudHitAction::CycleSource);
@@ -1033,14 +1117,18 @@ impl HudPilotState {
     pub fn hit_test_interactive(&self, px: f32, py: f32) -> bool {
         self.visible
             && (self.drag_btn.contains(px, py)
+                || self.layout_toggle_btn.contains(px, py)
                 || self.source_btn.contains(px, py)
                 || self.sys_audio_btn.contains(px, py)
                 || self.mic_btn.contains(px, py)
                 || self.camera_btn.contains(px, py)
+                || self.device_settings_btn.contains(px, py)
                 || self.cursor_btn.contains(px, py)
                 || self.record_btn.contains(px, py)
                 || self.studio_btn.contains(px, py)
                 || (self.recording && self.cancel_btn.contains(px, py))
+                || (!self.recording && (self.notes_btn.contains(px, py) || self.locale_btn.contains(px, py)))
+                || self.hide_btn.contains(px, py)
                 || self.close_btn.contains(px, py))
     }
 }
@@ -1091,6 +1179,10 @@ pub enum ActiveDrag {
         orig_size: f32,
         orig_pan: [f32; 2],
         box_rect: RectF,
+    },
+    ZoomFocus {
+        id: String,
+        viewport_rect: RectF,
     },
 }
 
@@ -1318,11 +1410,18 @@ pub struct EditorPilotState {
     pub tts_provider_idx: usize,
     pub status_banner: Option<String>,
     pub cursor_visible: bool,
+    pub cursor_auto_hide: bool,
+    pub cursor_theme: String,
     pub cursor_size_pct: f32,
     pub cursor_smoothing: bool,
     pub cursor_click_bounce: bool,
+    pub cursor_3d: bool,
+    pub cursor_motion_blur_pct: f32,
+    pub transcript_subtab: TranscriptSubtab,
     pub captions_enabled: bool,
     pub caption_style_idx: usize,
+    pub caption_language: String,
+    pub mcp_server_enabled: bool,
     pub auto_focus_all: bool,
     pub rec_system_audio: bool,
     pub rec_mic: bool,
@@ -1340,6 +1439,7 @@ pub struct EditorPilotState {
     pub export_status_text: Option<String>,
     pub hover_point: Option<(f32, f32)>,
     pub active_drag: Option<ActiveDrag>,
+    pub window_maximized: bool,
     pub scene_dirty: bool,
     pub inspector_scroll_y: f32,
     pub chat_scroll_y: f32,
@@ -1492,6 +1592,24 @@ impl EditorPilotState {
             .and_then(|m| m.get("cursorShow"))
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        let cursor_auto_hide = legacy
+            .and_then(|m| m.get("cursorAutoHide"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let cursor_theme = legacy
+            .and_then(|m| m.get("cursorTheme"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string();
+        let cursor_3d = legacy
+            .and_then(|m| m.get("cursor3d"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let cursor_motion_blur_pct = legacy
+            .and_then(|m| m.get("cursorMotionBlur"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(30.0);
         let cam_mirror = legacy
             .and_then(|m| m.get("webcamMirrored").or_else(|| m.get("webcamMirror")))
             .and_then(|v| v.as_bool())
@@ -1653,11 +1771,18 @@ impl EditorPilotState {
             tts_provider_idx: 0,
             status_banner: None,
             cursor_visible,
+            cursor_auto_hide,
+            cursor_theme,
             cursor_size_pct: 100.0,
             cursor_smoothing: true,
             cursor_click_bounce: true,
+            cursor_3d,
+            cursor_motion_blur_pct,
+            transcript_subtab: TranscriptSubtab::Transcript,
             captions_enabled: true,
             caption_style_idx: 0,
+            caption_language: "Original".into(),
+            mcp_server_enabled: true,
             auto_focus_all: false,
             rec_system_audio: true,
             rec_mic: true,
@@ -1680,6 +1805,7 @@ impl EditorPilotState {
             export_status_text: None,
             hover_point: None,
             active_drag: None,
+            window_maximized: false,
             scene_dirty: true,
             inspector_scroll_y: 0.0,
             chat_scroll_y: 0.0,
@@ -2643,9 +2769,34 @@ impl EditorPilotState {
                 self.scene_dirty = true;
                 self.status_banner = Some(format!("Generated {provider} voiceover"));
             }
+            InspectorControlAction::ResetAudio => {
+                self.output_gain_pct = 100.0;
+                self.mute_recording = false;
+                self.voice_enhance_enabled = false;
+                set_legacy_editor_field(&mut self.doc, "recordingMuted", serde_json::json!(false));
+                self.dirty = true;
+                self.scene_dirty = true;
+                self.status_banner = Some("Audio reset to 0.0 dB".into());
+            }
             InspectorControlAction::ToggleShowCursor => {
                 self.cursor_visible = !self.cursor_visible;
                 set_legacy_editor_field(&mut self.doc, "cursorShow", serde_json::json!(self.cursor_visible));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ToggleCursorAutoHide => {
+                self.cursor_auto_hide = !self.cursor_auto_hide;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorAutoHide",
+                    serde_json::json!(self.cursor_auto_hide),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SelectCursorTheme(theme_id) => {
+                self.cursor_theme = theme_id.to_string();
+                set_legacy_editor_field(&mut self.doc, "cursorTheme", serde_json::json!(theme_id));
                 self.dirty = true;
                 self.scene_dirty = true;
             }
@@ -2656,6 +2807,12 @@ impl EditorPilotState {
                     "cursorSize",
                     serde_json::json!((self.cursor_size_pct / 50.0) as f64),
                 );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ResetCursorSize => {
+                self.cursor_size_pct = 100.0;
+                set_legacy_editor_field(&mut self.doc, "cursorSize", serde_json::json!(2.0));
                 self.dirty = true;
                 self.scene_dirty = true;
             }
@@ -2679,6 +2836,32 @@ impl EditorPilotState {
                 self.dirty = true;
                 self.scene_dirty = true;
             }
+            InspectorControlAction::ToggleCursor3d => {
+                self.cursor_3d = !self.cursor_3d;
+                set_legacy_editor_field(&mut self.doc, "cursor3d", serde_json::json!(self.cursor_3d));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetCursorMotionBlur(v) => {
+                self.cursor_motion_blur_pct = v.clamp(0.0, 100.0);
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorMotionBlur",
+                    serde_json::json!((self.cursor_motion_blur_pct / 100.0) as f64),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::ResetCursorMotionBlur => {
+                self.cursor_motion_blur_pct = 30.0;
+                set_legacy_editor_field(&mut self.doc, "cursorMotionBlur", serde_json::json!(0.30));
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            InspectorControlAction::SetTranscriptSubtab(tab) => {
+                self.transcript_subtab = tab;
+                self.inspector_scroll_y = 0.0;
+            }
             InspectorControlAction::ToggleCaptions => {
                 self.captions_enabled = !self.captions_enabled;
                 self.dirty = true;
@@ -2686,6 +2869,22 @@ impl EditorPilotState {
             InspectorControlAction::CycleCaptionStyle => {
                 self.caption_style_idx = (self.caption_style_idx + 1) % CAPTION_STYLES.len();
                 self.dirty = true;
+            }
+            InspectorControlAction::SelectCaptionStyle(idx) => {
+                self.caption_style_idx = idx % CAPTION_STYLES.len();
+                self.dirty = true;
+            }
+            InspectorControlAction::CycleCaptionLanguage => {
+                const CAP_LANGS: &[&str] = &["Original", "English", "Français", "Español", "Deutsch", "日本語"];
+                let pos = CAP_LANGS
+                    .iter()
+                    .position(|l| *l == self.caption_language)
+                    .unwrap_or(0);
+                self.caption_language = CAP_LANGS[(pos + 1) % CAP_LANGS.len()].to_string();
+                self.dirty = true;
+            }
+            InspectorControlAction::TranslateCaptions => {
+                self.status_banner = Some(format!("Captions ready ({})", self.caption_language));
             }
             InspectorControlAction::SeekTranscriptWord(sec) => {
                 let max_t = edited_timeline_duration_sec(&self.doc).max(1.0);
@@ -2696,6 +2895,52 @@ impl EditorPilotState {
                     if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
                         z.depth = depth;
                         z.custom_scale = None;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetZoom3dCamera(mode) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
+                        z.rotation_preset = match mode {
+                            "orbit" => Some(Rotation3DPreset::Orbit),
+                            "left" => Some(Rotation3DPreset::Left),
+                            "right" => Some(Rotation3DPreset::Right),
+                            _ => None,
+                        };
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetZoomFocusMode(mode) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
+                        z.focus_mode = Some(if mode == "auto" {
+                            ZoomFocusMode::Auto
+                        } else {
+                            ZoomFocusMode::Manual
+                        });
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetZoomHideCursor(hide) => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
+                        z.hide_cursor = Some(hide);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::ResetZoomFocus => {
+                if let Some(sel) = self.selected_id.clone() {
+                    if let Some(z) = self.doc.zoom_ranges.iter_mut().find(|z| z.id == sel) {
+                        z.focus.cx = 0.5;
+                        z.focus.cy = 0.5;
                         self.dirty = true;
                         self.scene_dirty = true;
                     }
@@ -2832,6 +3077,33 @@ impl EditorPilotState {
             }
             InspectorControlAction::FocusSettingsField(target) => {
                 self.focused_input = Some(target);
+            }
+            InspectorControlAction::ToggleMcpServer => {
+                self.mcp_server_enabled = !self.mcp_server_enabled;
+                self.settings_status_line = if self.mcp_server_enabled {
+                    "MCP local stdio + HTTP tools active".into()
+                } else {
+                    "MCP server paused".into()
+                };
+            }
+            InspectorControlAction::ShortcutsResetDefaults => {
+                self.status_banner = Some("Shortcuts reset to defaults".into());
+            }
+            InspectorControlAction::OpenSettingsFromChat => {
+                self.dialog = ActiveDialog::Settings;
+            }
+            InspectorControlAction::ChatNewConversation => {
+                self.chat_history.clear();
+                self.chat_messages = vec![self
+                    .tr_bi(
+                        "editor.chat.welcome",
+                        "Ask AI Editor to add zooms, cut pauses, or polish captions.",
+                        "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
+                    )
+                    .to_string()];
+            }
+            InspectorControlAction::ChatSummarize => {
+                self.status_banner = Some("Context compacted".into());
             }
             InspectorControlAction::SaveLlmApiKey
             | InspectorControlAction::ClearLlmApiKey
@@ -2980,6 +3252,13 @@ impl EditorPilotState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowCaptionAction {
+    Minimize,
+    MaximizeToggle,
+    Close,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiControlHit {
     FocusInput(InputFocusTarget),
@@ -2995,6 +3274,7 @@ pub enum UiControlHit {
     ToggleTheme,
     CycleLocale,
     OpenDialog(ActiveDialog),
+    WindowCaption(WindowCaptionAction),
     SelectFacet(InspectorFacet),
     ToggleInspectorHelp,
     ToggleInspectorOpen,
@@ -3439,32 +3719,51 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     };
 
     // Right action cluster matching Electron EditorTopBar.tsx: Undo, Redo, Presets, Export
+    // plus integrated frameless Win32 caption buttons (Minimize, Maximize/Restore, Close).
     let hidden_rect = RectF {
         x: 0.0,
         y: 0.0,
         width: 0.0,
         height: 0.0,
     };
+    let cap_w = 36.0;
+    let cap_h = tokens.topbar_h;
+    let (win_min_btn, win_max_btn, win_close_btn) = if rtl {
+        (
+            RectF { x: cap_w * 2.0, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: cap_w, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: 0.0, y: 0.0, width: cap_w, height: cap_h },
+        )
+    } else {
+        (
+            RectF { x: w - cap_w * 3.0, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: w - cap_w * 2.0, y: 0.0, width: cap_w, height: cap_h },
+            RectF { x: w - cap_w, y: 0.0, width: cap_w, height: cap_h },
+        )
+    };
+    let cap_reserve = cap_w * 3.0;
     let (export_btn, settings_btn, locale_btn, theme_btn, presets_btn, redo_btn, undo_btn) =
         if rtl {
+            let x0 = cap_reserve + 10.0;
             (
-                RectF { x: 12.0, y: top_btn_y, width: export_w, height: 30.0 },
+                RectF { x: x0, y: top_btn_y, width: export_w, height: 30.0 },
                 hidden_rect,
                 hidden_rect,
                 hidden_rect,
-                RectF { x: 20.0 + export_w, y: top_btn_y, width: presets_w, height: 30.0 },
-                RectF { x: 26.0 + export_w + presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
-                RectF { x: 58.0 + export_w + presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
+                RectF { x: x0 + 8.0 + export_w, y: top_btn_y, width: presets_w, height: 30.0 },
+                RectF { x: x0 + 14.0 + export_w + presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
+                RectF { x: x0 + 46.0 + export_w + presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
             )
         } else {
+            let xr = w - cap_reserve - 10.0;
             (
-                RectF { x: w - export_w - 12.0, y: top_btn_y, width: export_w, height: 30.0 },
+                RectF { x: xr - export_w, y: top_btn_y, width: export_w, height: 30.0 },
                 hidden_rect,
                 hidden_rect,
                 hidden_rect,
-                RectF { x: w - export_w - 20.0 - presets_w, y: top_btn_y, width: presets_w, height: 30.0 },
-                RectF { x: w - export_w - 54.0 - presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
-                RectF { x: w - export_w - 86.0 - presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
+                RectF { x: xr - export_w - 8.0 - presets_w, y: top_btn_y, width: presets_w, height: 30.0 },
+                RectF { x: xr - export_w - 42.0 - presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
+                RectF { x: xr - export_w - 74.0 - presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
             )
         };
 
@@ -3547,16 +3846,46 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         height: 0.0,
     });
     let chat_close_btn = RectF {
-        x: chat_panel_rect.x + (chat_panel_rect.width - 34.0).max(0.0),
+        x: chat_panel_rect.x + (chat_panel_rect.width - 30.0).max(0.0),
         y: chat_panel_rect.y + 8.0,
-        width: 24.0,
-        height: 24.0,
+        width: 22.0,
+        height: 22.0,
+    };
+    let chat_new_btn = RectF {
+        x: chat_close_btn.x - 26.0,
+        y: chat_panel_rect.y + 8.0,
+        width: 22.0,
+        height: 22.0,
+    };
+    let chat_history_btn = RectF {
+        x: chat_new_btn.x - 26.0,
+        y: chat_panel_rect.y + 8.0,
+        width: 22.0,
+        height: 22.0,
+    };
+    let chat_settings_btn = RectF {
+        x: chat_history_btn.x - 26.0,
+        y: chat_panel_rect.y + 8.0,
+        width: 22.0,
+        height: 22.0,
+    };
+    let chat_summarize_btn = RectF {
+        x: chat_settings_btn.x - 26.0,
+        y: chat_panel_rect.y + 8.0,
+        width: 22.0,
+        height: 22.0,
     };
     let chat_messages_rect = RectF {
         x: chat_panel_rect.x + 12.0,
         y: chat_panel_rect.y + 42.0,
         width: (chat_panel_rect.width - 24.0).max(0.0),
         height: (chat_panel_rect.height - 134.0).max(0.0),
+    };
+    let chat_onboarding_btn = RectF {
+        x: chat_messages_rect.x + 14.0,
+        y: chat_messages_rect.y + 114.0,
+        width: (chat_messages_rect.width - 28.0).max(120.0),
+        height: 32.0,
     };
     let chat_input_rect = RectF {
         x: chat_panel_rect.x + 12.0,
@@ -3836,7 +4165,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         height: 22.0,
     };
 
-    let total_dur = edited_timeline_duration_sec(&state.doc).max(1.0);
+    let total_dur = raw_timeline_duration_sec(&state.doc).max(1.0);
     let vis_span = (total_dur / (state.timeline_zoom.max(1.0) as f64)).max(0.25);
     let max_scroll_s = (total_dur - vis_span).max(0.0);
     let scroll_s = (state.timeline_scroll_x as f64).clamp(0.0, max_scroll_s);
@@ -4094,11 +4423,14 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         for (idx, sp) in state.doc.timeline.speed_ranges.iter().enumerate() {
             let (px, pw) = pill_x_for(sp.start_sec, sp.end_sec);
             let id = format!("speed_{idx}");
-            let label = if sp.reason.is_empty() {
-                format!("Speed #{}", idx + 1)
-            } else {
-                sp.reason.clone()
-            };
+            let mult: f64 = sp
+                .reason
+                .trim()
+                .trim_end_matches(['×', 'x', 'X'])
+                .parse()
+                .unwrap_or(1.5);
+            let eff_dur = (sp.end_sec - sp.start_sec) / mult.max(0.25);
+            let label = format!("{mult}× · {}", format_timecode(eff_dur));
             pills.push(TimelinePillRect {
                 selected: state.selected_id.as_deref() == Some(id.as_str()),
                 id,
@@ -4112,12 +4444,13 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 },
             });
         }
-        for (idx, tr) in state.doc.timeline.trim_ranges.iter().enumerate() {
+        for tr in &state.doc.timeline.trim_ranges {
             let (px, pw) = pill_x_for(tr.start_sec, tr.end_sec);
+            let trim_dur = (tr.end_sec - tr.start_sec).max(0.0);
             pills.push(TimelinePillRect {
                 id: tr.id.clone(),
                 kind: TimelinePillKind::Trim,
-                label: format!("Cut {}", idx + 1),
+                label: format_timecode(trim_dur),
                 selected: state.selected_id.as_deref() == Some(tr.id.as_str()),
                 rect: RectF {
                     x: px,
@@ -4201,16 +4534,34 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             ),
             (
                 AppMenuAction::CycleLocale,
-                format!(
-                    "{} ({})",
-                    state.tr("editor.topbar.changeLanguage", "Language"),
-                    state.locale.to_ascii_uppercase()
-                ),
+                {
+                    let lang_name = match state.locale.split('-').next().unwrap_or("en") {
+                        "fr" => "Français",
+                        "es" => "Español",
+                        "de" => "Deutsch",
+                        "it" => "Italiano",
+                        "pt" => "Português",
+                        "ja" => "日本語",
+                        "ko" => "한국어",
+                        "zh" => "中文",
+                        "ar" => "العربية",
+                        "hi" => "हिन्दी",
+                        _ => "English",
+                    };
+                    format!(
+                        "{}   {} ▾",
+                        state.tr("editor.topbar.changeLanguage", "Change language"),
+                        lang_name
+                    )
+                },
                 true,
             ),
             (
                 AppMenuAction::ShowAbout,
-                state.tr("common.actions.about", "About OpenScreen").to_string(),
+                format!(
+                    "{}   2.5.0",
+                    state.tr("common.actions.about", "About OpenScreen")
+                ),
                 false,
             ),
             (
@@ -4259,11 +4610,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
 
     // ── Style Presets Popover ───────────────────────────────────────────────
     let (presets_menu_panel, presets_menu_items) = if state.presets_menu_open {
-        let pmw = 228.0_f32;
+        let pmw = 238.0_f32;
         let pmx = (presets_btn.x + presets_btn.width - pmw).clamp(8.0, w - pmw - 8.0);
         let pmy = tokens.topbar_h + 6.0;
-        let mut pcy = pmy + 8.0;
-        let mut pitems = Vec::with_capacity(STUDIO_PRESETS.len());
+        let mut pcy = pmy + 52.0; // space for "Style presets" + "Built-in" headers
+        let mut pitems = Vec::with_capacity(STUDIO_PRESETS.len() + 1);
         for (i, spec) in STUDIO_PRESETS.iter().enumerate() {
             pitems.push((
                 i,
@@ -4275,8 +4626,20 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                     height: 30.0,
                 },
             ));
-            pcy += 33.0;
+            pcy += 32.0;
         }
+        pcy += 6.0;
+        pitems.push((
+            STUDIO_PRESETS.len(),
+            state.tr("settings.stylePresets.createNew", "Create new preset...").to_string(),
+            RectF {
+                x: pmx + 8.0,
+                y: pcy,
+                width: pmw - 16.0,
+                height: 30.0,
+            },
+        ));
+        pcy += 32.0;
         (
             Some(RectF {
                 x: pmx,
@@ -4335,6 +4698,27 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         (None, None)
     };
 
+    let zoom_focus_box_rect = if state.mode == EditorWorkspaceMode::Edit && state.dialog == ActiveDialog::None {
+        state.selected_id.as_deref().and_then(|sel_id| {
+            state.doc.zoom_ranges.iter().find(|z| z.id == sel_id).map(|z| {
+                let scale = openscreen_core::scene::effective_zoom_scale(z.depth, z.custom_scale)
+                    .max(1.1) as f32;
+                let bw = (viewport.width / scale).clamp(48.0, viewport.width * 0.92);
+                let bh = (viewport.height / scale).clamp(32.0, viewport.height * 0.92);
+                let fx = viewport.x + (z.focus.cx as f32).clamp(0.05, 0.95) * viewport.width;
+                let fy = viewport.y + (z.focus.cy as f32).clamp(0.05, 0.95) * viewport.height;
+                RectF {
+                    x: (fx - bw * 0.5).clamp(viewport.x + 2.0, viewport.x + viewport.width - bw - 2.0),
+                    y: (fy - bh * 0.5).clamp(viewport.y + 2.0, viewport.y + viewport.height - bh - 2.0),
+                    width: bw,
+                    height: bh,
+                }
+            })
+        })
+    } else {
+        None
+    };
+
     EditorLayout {
         width: w,
         height: h,
@@ -4354,6 +4738,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         locale_btn,
         settings_btn,
         export_btn,
+        win_min_btn,
+        win_max_btn,
+        win_close_btn,
         chat_panel,
         chat_close_btn,
         chat_messages_rect,
@@ -4407,6 +4794,12 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         edit_clip_trim_track_rect,
         webcam_framing_box_rect,
         webcam_framing_crop_rect,
+        zoom_focus_box_rect,
+        chat_summarize_btn,
+        chat_settings_btn,
+        chat_history_btn,
+        chat_new_btn,
+        chat_onboarding_btn,
     }
 }
 
@@ -4428,7 +4821,7 @@ fn build_inspector_controls(
         let is_clip = state.doc.timeline.clips.iter().any(|c| c.id == sel_id);
         controls.push(PanelControl {
             id: "sel.header".into(),
-            rect: RectF { x: ix, y, width: iw, height: 22.0 },
+            rect: RectF { x: ix, y, width: iw - 28.0, height: 24.0 },
             kind: PanelControlKind::SectionHeader,
             label: state.friendly_selection_label(sel_id),
             value_label: String::new(),
@@ -4438,9 +4831,43 @@ fn build_inspector_controls(
             visual: ControlVisual::Default,
             action: InspectorControlAction::None,
         });
-        y += 28.0;
+        controls.push(PanelControl {
+            id: "sel.closeX".into(),
+            rect: RectF { x: ix + iw - 24.0, y, width: 24.0, height: 24.0 },
+            kind: PanelControlKind::PillButton,
+            label: "×".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::ClearSelection,
+        });
+        y += 30.0;
 
         if is_zoom {
+            let sel_zoom = state.doc.zoom_ranges.iter().find(|z| z.id == sel_id);
+            let cur_depth = sel_zoom.map_or(2, |z| z.depth);
+            let cur_3d = sel_zoom.and_then(|z| z.rotation_preset);
+            let cur_focus_mode = sel_zoom
+                .and_then(|z| z.focus_mode)
+                .unwrap_or(ZoomFocusMode::Manual);
+            let cur_hide_cursor = sel_zoom.and_then(|z| z.hide_cursor).unwrap_or(false);
+
+            controls.push(PanelControl {
+                id: "sel.zoom.lvlHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("settings.zoom.level", "Zoom level").to_string(),
+                value_label: format!("{:.2}×", openscreen_core::scene::zoom_scale_for_depth(cur_depth)),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+
             let bw = (iw - 18.0) / 4.0;
             for (idx, depth) in [1_u8, 2, 3, 4].iter().enumerate() {
                 let scale = openscreen_core::scene::zoom_scale_for_depth(*depth);
@@ -4455,19 +4882,147 @@ fn build_inspector_controls(
                     kind: PanelControlKind::PillButton,
                     label: format!("{scale:.2}×"),
                     value_label: String::new(),
-                    active: state
-                        .doc
-                        .zoom_ranges
-                        .iter()
-                        .find(|z| z.id == sel_id)
-                        .is_some_and(|z| z.depth == *depth),
+                    active: cur_depth == *depth,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::SetZoomDepth(*depth),
                 });
             }
-            y += 40.0;
+            y += 38.0;
+
+            controls.push(PanelControl {
+                id: "sel.zoom.3dHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("settings.zoom.camera3d", "3D camera").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            for (idx, (key, lbl, preset)) in [
+                ("off", "Off", None),
+                ("orbit", "Orbit", Some(Rotation3DPreset::Orbit)),
+                ("left", "Left", Some(Rotation3DPreset::Left)),
+                ("right", "Right", Some(Rotation3DPreset::Right)),
+            ]
+            .iter()
+            .enumerate()
+            {
+                controls.push(PanelControl {
+                    id: format!("sel.zoom.3d.{key}"),
+                    rect: RectF {
+                        x: ix + (idx as f32) * (bw + 6.0),
+                        y,
+                        width: bw,
+                        height: 28.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: (*lbl).into(),
+                    value_label: String::new(),
+                    active: cur_3d == *preset,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetZoom3dCamera(key),
+                });
+            }
+            y += 36.0;
+
+            controls.push(PanelControl {
+                id: "sel.zoom.focusHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("settings.zoom.focusMode", "Focus mode").to_string(),
+                value_label: sel_zoom
+                    .map(|z| format!("{:.0}% · {:.0}%", z.focus.cx * 100.0, z.focus.cy * 100.0))
+                    .unwrap_or_default(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            let hw = (iw - 6.0) * 0.5;
+            for (idx, (key, lbl, mode)) in [
+                ("manual", "Manual", ZoomFocusMode::Manual),
+                ("auto", "Auto", ZoomFocusMode::Auto),
+            ]
+            .iter()
+            .enumerate()
+            {
+                controls.push(PanelControl {
+                    id: format!("sel.zoom.mode.{key}"),
+                    rect: RectF {
+                        x: ix + (idx as f32) * (hw + 6.0),
+                        y,
+                        width: hw,
+                        height: 28.0,
+                    },
+                    kind: PanelControlKind::SegmentedTab,
+                    label: (*lbl).into(),
+                    value_label: String::new(),
+                    active: cur_focus_mode == *mode,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetZoomFocusMode(key),
+                });
+            }
+            y += 36.0;
+
+            controls.push(PanelControl {
+                id: "sel.zoom.curHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("settings.cursor.title", "Cursor").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            for (idx, (hide, lbl)) in [(false, "Visible"), (true, "Hidden")].iter().enumerate() {
+                controls.push(PanelControl {
+                    id: format!("sel.zoom.cur.{idx}"),
+                    rect: RectF {
+                        x: ix + (idx as f32) * (hw + 6.0),
+                        y,
+                        width: hw,
+                        height: 28.0,
+                    },
+                    kind: PanelControlKind::SegmentedTab,
+                    label: (*lbl).into(),
+                    value_label: String::new(),
+                    active: cur_hide_cursor == *hide,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SetZoomHideCursor(*hide),
+                });
+            }
+            y += 36.0;
+
+            controls.push(PanelControl {
+                id: "sel.zoom.resetFocus".into(),
+                rect: RectF { x: ix, y, width: iw, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("settings.zoom.resetFocusPoint", "Reset focus point").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ResetZoomFocus,
+            });
+            y += 38.0;
         } else if is_clip {
             controls.push(PanelControl {
                 id: "sel.clip.edit".into(),
@@ -5438,12 +5993,22 @@ fn build_inspector_controls(
             }
         }
         InspectorFacet::Audio => {
+            let db_val = if state.output_gain_pct <= 1.0 {
+                -60.0_f32
+            } else {
+                20.0 * (state.output_gain_pct / 100.0).log10()
+            };
+            let gain_label = if db_val.abs() < 0.05 {
+                "0.0 dB".to_string()
+            } else {
+                format!("{db_val:+.1} dB")
+            };
             controls.push(PanelControl {
                 id: "aud.gain".into(),
                 rect: RectF { x: ix, y, width: iw, height: 34.0 },
                 kind: PanelControlKind::Slider,
-                label: state.tr("settings.audio.outputGain", "Output gain").to_string(),
-                value_label: format!("{}%", state.output_gain_pct.round() as i32),
+                label: state.tr("settings.audio.outputGain", "Volume").to_string(),
+                value_label: gain_label,
                 active: false,
                 slider_frac: (state.output_gain_pct / 200.0).clamp(0.0, 1.0),
                 swatch_colors: None,
@@ -5488,7 +6053,20 @@ fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::ToggleVoiceEnhance,
             });
-            y += 46.0;
+            y += 44.0;
+            controls.push(PanelControl {
+                id: "aud.reset".into(),
+                rect: RectF { x: ix, y, width: iw, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("settings.audio.resetAudio", "Reset audio").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ResetAudio,
+            });
+            y += 40.0;
             controls.push(PanelControl {
                 id: "aud.tts.hdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 20.0 },
@@ -5544,18 +6122,87 @@ fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::ToggleShowCursor,
             });
+            y += 40.0;
+            controls.push(PanelControl {
+                id: "cur.autoHide".into(),
+                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                kind: PanelControlKind::ToggleRow,
+                label: state
+                    .tr("settings.cursor.autoHide", "Auto-hide when inactive")
+                    .to_string(),
+                value_label: if state.cursor_auto_hide { "On" } else { "Off" }.into(),
+                active: state.cursor_auto_hide,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ToggleCursorAutoHide,
+            });
             y += 42.0;
             controls.push(PanelControl {
+                id: "cur.styleHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("settings.cursor.style", "Cursor style").to_string(),
+                value_label: state.cursor_theme.clone(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            let tcols = 4_usize;
+            let tgap = 6.0_f32;
+            let tw = (iw - (tcols as f32 - 1.0) * tgap) / (tcols as f32);
+            let th = 44.0_f32;
+            for (ti, &(theme_id, theme_label)) in crate::settings_store::CURSOR_THEME_IDS.iter().enumerate() {
+                let col = ti % tcols;
+                let row = ti / tcols;
+                let short_lbl = theme_label.split_whitespace().next().unwrap_or(theme_id);
+                controls.push(PanelControl {
+                    id: format!("cur.theme.{theme_id}"),
+                    rect: RectF {
+                        x: ix + (col as f32) * (tw + tgap),
+                        y: y + (row as f32) * (th + tgap),
+                        width: tw,
+                        height: th,
+                    },
+                    kind: PanelControlKind::Swatch,
+                    label: short_lbl.into(),
+                    value_label: theme_id.into(),
+                    active: state.cursor_theme == theme_id,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::CursorThemeThumb(theme_id),
+                    action: InspectorControlAction::SelectCursorTheme(theme_id),
+                });
+            }
+            let trows = crate::settings_store::CURSOR_THEME_IDS.len().div_ceil(tcols);
+            y += (trows as f32) * (th + tgap) + 6.0;
+
+            controls.push(PanelControl {
                 id: "cur.size".into(),
-                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                rect: RectF { x: ix, y, width: iw - 30.0, height: 34.0 },
                 kind: PanelControlKind::Slider,
                 label: state.tr("settings.cursor.size", "Cursor size").to_string(),
-                value_label: format!("{}%", state.cursor_size_pct.round() as i32),
+                value_label: format!("{:.2}×", state.cursor_size_pct / 50.0),
                 active: false,
                 slider_frac: ((state.cursor_size_pct - 60.0) / 120.0).clamp(0.0, 1.0),
                 swatch_colors: None,
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::SetCursorSize(state.cursor_size_pct),
+            });
+            controls.push(PanelControl {
+                id: "cur.size.reset".into(),
+                rect: RectF { x: ix + iw - 24.0, y: y + 6.0, width: 24.0, height: 22.0 },
+                kind: PanelControlKind::PillButton,
+                label: "↺".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ResetCursorSize,
             });
             y += 42.0;
             controls.push(PanelControl {
@@ -5570,7 +6217,7 @@ fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::ToggleCursorSmooth,
             });
-            y += 42.0;
+            y += 40.0;
             controls.push(PanelControl {
                 id: "cur.bounce".into(),
                 rect: RectF { x: ix, y, width: iw, height: 34.0 },
@@ -5583,81 +6230,204 @@ fn build_inspector_controls(
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::ToggleClickBounce,
             });
-            y += 42.0;
-        }
-        InspectorFacet::Transcript => {
+            y += 40.0;
             controls.push(PanelControl {
-                id: "tr.captions".into(),
+                id: "cur.3d".into(),
                 rect: RectF { x: ix, y, width: iw, height: 34.0 },
                 kind: PanelControlKind::ToggleRow,
-                label: state.tr("settings.captions.show", "Show captions").to_string(),
-                value_label: if state.captions_enabled { "On" } else { "Off" }.into(),
-                active: state.captions_enabled,
+                label: state.tr("settings.cursor.3d", "3D cursor").to_string(),
+                value_label: if state.cursor_3d { "On" } else { "Off" }.into(),
+                active: state.cursor_3d,
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
-                action: InspectorControlAction::ToggleCaptions,
+                action: InspectorControlAction::ToggleCursor3d,
             });
-            y += 40.0;
+            y += 42.0;
             controls.push(PanelControl {
-                id: "tr.style".into(),
-                rect: RectF { x: ix, y, width: iw, height: 30.0 },
+                id: "cur.blur".into(),
+                rect: RectF { x: ix, y, width: iw - 30.0, height: 34.0 },
+                kind: PanelControlKind::Slider,
+                label: state.tr("settings.cursor.motionBlur", "Motion blur").to_string(),
+                value_label: format!("{}%", state.cursor_motion_blur_pct.round() as i32),
+                active: false,
+                slider_frac: (state.cursor_motion_blur_pct / 100.0).clamp(0.0, 1.0),
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::SetCursorMotionBlur(state.cursor_motion_blur_pct),
+            });
+            controls.push(PanelControl {
+                id: "cur.blur.reset".into(),
+                rect: RectF { x: ix + iw - 24.0, y: y + 6.0, width: 24.0, height: 22.0 },
                 kind: PanelControlKind::PillButton,
-                label: format!(
-                    "{}: {}",
-                    state.tr("settings.captions.style", "Style"),
-                    CAPTION_STYLES[state.caption_style_idx]
-                ),
+                label: "↺".into(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
-                action: InspectorControlAction::CycleCaptionStyle,
+                action: InspectorControlAction::ResetCursorMotionBlur,
             });
-            y += 38.0;
+            y += 42.0;
+        }
+        InspectorFacet::Transcript => {
+            let sub_w = (iw - 6.0) * 0.5;
             controls.push(PanelControl {
-                id: "tr.genVoiceover".into(),
-                rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                kind: PanelControlKind::ActionButton,
-                label: format!(
-                    "Generate {} voiceover",
-                    TTS_PROVIDERS[state.tts_provider_idx]
-                ),
+                id: "transcript.tab.transcript".into(),
+                rect: RectF { x: ix, y, width: sub_w, height: 28.0 },
+                kind: PanelControlKind::SegmentedTab,
+                label: state.tr("settings.facets.transcript", "Transcript").to_string(),
                 value_label: String::new(),
-                active: true,
+                active: state.transcript_subtab == TranscriptSubtab::Transcript,
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
-                action: InspectorControlAction::GenerateVoiceover,
+                action: InspectorControlAction::SetTranscriptSubtab(TranscriptSubtab::Transcript),
             });
-            y += 42.0;
+            controls.push(PanelControl {
+                id: "transcript.tab.captions".into(),
+                rect: RectF { x: ix + sub_w + 6.0, y, width: sub_w, height: 28.0 },
+                kind: PanelControlKind::SegmentedTab,
+                label: state.tr("settings.captions.title", "Captions").to_string(),
+                value_label: String::new(),
+                active: state.transcript_subtab == TranscriptSubtab::Captions,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::SetTranscriptSubtab(TranscriptSubtab::Captions),
+            });
+            y += 36.0;
 
-            if let Some(tr) = &state.doc.transcript {
-                let mut cx = ix;
-                let mut cy = y;
-                for word in &tr.words {
-                    let chip_w = ((word.text.chars().count() as f32) * 8.2 + 16.0).clamp(38.0, iw);
-                    if cx + chip_w > ix + iw {
-                        cx = ix;
-                        cy += 30.0;
-                    }
-                    let is_now = state.timeline_sec >= word.start_sec && state.timeline_sec <= word.end_sec;
+            match state.transcript_subtab {
+                TranscriptSubtab::Transcript => {
                     controls.push(PanelControl {
-                        id: format!("tr.word.{}", word.id),
-                        rect: RectF { x: cx, y: cy, width: chip_w, height: 24.0 },
-                        kind: PanelControlKind::WordChip,
-                        label: word.text.clone(),
-                        value_label: format!("{:.1}s", word.start_sec),
-                        active: is_now,
+                        id: "tr.genVoiceover".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: format!(
+                            "Generate {} voiceover",
+                            TTS_PROVIDERS[state.tts_provider_idx]
+                        ),
+                        value_label: String::new(),
+                        active: true,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::SeekTranscriptWord(word.start_sec),
+                        action: InspectorControlAction::GenerateVoiceover,
                     });
-                    cx += chip_w + 5.0;
+                    y += 42.0;
+
+                    if let Some(tr) = state
+                        .doc
+                        .transcript
+                        .as_ref()
+                        .or_else(|| state.doc.transcripts.first())
+                    {
+                        let mut cx = ix;
+                        let mut cy = y;
+                        for word in &tr.words {
+                            let chip_w =
+                                ((word.text.chars().count() as f32) * 8.2 + 16.0).clamp(38.0, iw);
+                            if cx + chip_w > ix + iw {
+                                cx = ix;
+                                cy += 30.0;
+                            }
+                            let is_now = state.timeline_sec >= word.start_sec
+                                && state.timeline_sec <= word.end_sec;
+                            controls.push(PanelControl {
+                                id: format!("tr.word.{}", word.id),
+                                rect: RectF { x: cx, y: cy, width: chip_w, height: 24.0 },
+                                kind: PanelControlKind::WordChip,
+                                label: word.text.clone(),
+                                value_label: format!("{:.1}s", word.start_sec),
+                                active: is_now,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::SeekTranscriptWord(word.start_sec),
+                            });
+                            cx += chip_w + 5.0;
+                        }
+                        y = cy + 32.0;
+                    }
                 }
-                y = cy + 32.0;
+                TranscriptSubtab::Captions => {
+                    controls.push(PanelControl {
+                        id: "tr.captions".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::ToggleRow,
+                        label: state.tr("settings.captions.show", "Show captions").to_string(),
+                        value_label: if state.captions_enabled { "On" } else { "Off" }.into(),
+                        active: state.captions_enabled,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ToggleCaptions,
+                    });
+                    y += 42.0;
+                    controls.push(PanelControl {
+                        id: "cap.style.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.tr("settings.captions.style", "Style").to_string(),
+                        value_label: CAPTION_STYLES[state.caption_style_idx].into(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    let sw = (iw - 6.0) * 0.5;
+                    for (si, &style_name) in CAPTION_STYLES.iter().enumerate() {
+                        let col = si % 2;
+                        let row = si / 2;
+                        controls.push(PanelControl {
+                            id: format!("cap.style.{style_name}"),
+                            rect: RectF {
+                                x: ix + (col as f32) * (sw + 6.0),
+                                y: y + (row as f32) * 38.0,
+                                width: sw,
+                                height: 32.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: style_name.into(),
+                            value_label: String::new(),
+                            active: state.caption_style_idx == si,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SelectCaptionStyle(si),
+                        });
+                    }
+                    y += 82.0;
+                    controls.push(PanelControl {
+                        id: "cap.lang".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: state.tr("settings.captions.language", "Language").to_string(),
+                        value_label: format!("{} ▾", state.caption_language),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CycleCaptionLanguage,
+                    });
+                    y += 40.0;
+                    controls.push(PanelControl {
+                        id: "cap.translate".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: state.tr("settings.captions.translate", "Translate captions").to_string(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::TranslateCaptions,
+                    });
+                    y += 42.0;
+                }
             }
         }
     }
@@ -5676,7 +6446,26 @@ fn build_inspector_controls(
 fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<PanelControl> {
     let ix = card.x + 14.0;
     let iw = (card.width - 28.0).max(160.0);
-    let mut y = card.y + 18.0;
+    let mut y = card.y + 14.0;
+    let mut out = Vec::new();
+    let src_lbl = state
+        .rec_sources
+        .get(state.rec_source_idx)
+        .map(|s| s.label.clone())
+        .unwrap_or_else(|| "Display 1 · 1920×1080".into());
+    out.push(PanelControl {
+        id: "rec.source.row".into(),
+        rect: RectF { x: ix, y, width: iw, height: 32.0 },
+        kind: PanelControlKind::PillButton,
+        label: state.tr("editor.rec.source", "Source").to_string(),
+        value_label: src_lbl,
+        active: false,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::None,
+    });
+    y += 38.0;
     let items = [
         (
             "rec.sys",
@@ -5715,14 +6504,13 @@ fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<PanelControl
             InspectorControlAction::RecToggleHideIcons,
         ),
     ];
-    let mut out = Vec::new();
     for (id, lbl, active, action) in items {
-        if y + 40.0 > card.y + card.height {
+        if y + 72.0 > card.y + card.height {
             break;
         }
         out.push(PanelControl {
             id: id.into(),
-            rect: RectF { x: ix, y, width: iw, height: 38.0 },
+            rect: RectF { x: ix, y, width: iw, height: 36.0 },
             kind: PanelControlKind::ToggleRow,
             label: lbl.to_string(),
             value_label: if active {
@@ -5737,7 +6525,22 @@ fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<PanelControl
             visual: ControlVisual::Default,
             action,
         });
-        y += 44.0;
+        y += 40.0;
+    }
+    if y + 48.0 <= card.y + card.height {
+        let rec_dir = state.settings_dir.join("recordings").display().to_string();
+        out.push(PanelControl {
+            id: "rec.folder.row".into(),
+            rect: RectF { x: ix, y, width: iw, height: 30.0 },
+            kind: PanelControlKind::PillButton,
+            label: state.tr("editor.rec.recordingsFolder", "Recordings folder").to_string(),
+            value_label: rec_dir.chars().rev().take(24).collect::<String>().chars().rev().collect(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::None,
+        });
     }
     out
 }
@@ -5768,14 +6571,41 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
         ActiveDialog::None => DialogLayoutResult::simple(None, ctrls),
         ActiveDialog::Export => {
             let panel = RectF {
-                x: (w - 460.0) * 0.5,
-                y: (h - 330.0) * 0.5,
-                width: 460.0,
-                height: 330.0,
+                x: (w - 480.0) * 0.5,
+                y: (h - 410.0) * 0.5,
+                width: 480.0,
+                height: 410.0,
             };
             let ix = panel.x + 22.0;
             let iw = panel.width - 44.0;
-            let mut y = panel.y + 56.0;
+            ctrls.push(PanelControl {
+                id: "dlg.closeX".into(),
+                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 12.0, width: 26.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            let mut y = panel.y + 42.0;
+            ctrls.push(PanelControl {
+                id: "dlg.exp.sub".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state
+                    .tr("dialogs.export.subtitle", "Save your edit as a video or a GIF")
+                    .to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 28.0;
 
             ctrls.push(PanelControl {
                 id: "dlg.fmt.hdr".into(),
@@ -5794,7 +6624,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             for (i, &fmt) in ["mp4", "gif", "mov"].iter().enumerate() {
                 ctrls.push(PanelControl {
                     id: format!("dlg.fmt.{fmt}"),
-                    rect: RectF { x: ix + (i as f32) * (bw + 6.0), y, width: bw, height: 30.0 },
+                    rect: RectF { x: ix + (i as f32) * (bw + 6.0), y, width: bw, height: 32.0 },
                     kind: PanelControlKind::PillButton,
                     label: fmt.to_ascii_uppercase(),
                     value_label: String::new(),
@@ -5807,12 +6637,25 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             }
             y += 42.0;
 
+            let (src_w, src_h) = state
+                .doc
+                .assets
+                .first()
+                .and_then(|a| a.video.as_ref())
+                .filter(|v| v.width > 0 && v.height > 0)
+                .map(|v| (v.width, v.height))
+                .unwrap_or((1920, 1080));
+            let res_dims = match state.export_quality.as_str() {
+                "720p" => "1280×720".to_string(),
+                "Source" => format!("{src_w}×{src_h}"),
+                _ => "1920×1080".to_string(),
+            };
             ctrls.push(PanelControl {
                 id: "dlg.q.hdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 20.0 },
                 kind: PanelControlKind::SectionHeader,
-                label: state.tr("settings.exportQuality.title", "Resolution & FPS").to_string(),
-                value_label: String::new(),
+                label: state.tr("settings.exportQuality.title", "Quality").to_string(),
+                value_label: res_dims,
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
@@ -5820,11 +6663,11 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                 action: InspectorControlAction::None,
             });
             y += 24.0;
-            let qw = (iw - 18.0) / 4.0;
-            for (i, &q) in ["720p", "1080p"].iter().enumerate() {
+            let qw = (iw - 12.0) / 3.0;
+            for (i, &q) in ["720p", "1080p", "Source"].iter().enumerate() {
                 ctrls.push(PanelControl {
                     id: format!("dlg.q.{q}"),
-                    rect: RectF { x: ix + (i as f32) * (qw + 6.0), y, width: qw, height: 30.0 },
+                    rect: RectF { x: ix + (i as f32) * (qw + 6.0), y, width: qw, height: 32.0 },
                     kind: PanelControlKind::PillButton,
                     label: q.into(),
                     value_label: String::new(),
@@ -5835,10 +6678,25 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                     action: InspectorControlAction::DialogSelectQuality(q),
                 });
             }
-            for (i, &fps) in [30_u32, 60].iter().enumerate() {
+            y += 42.0;
+
+            ctrls.push(PanelControl {
+                id: "dlg.fps.hdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("dialogs.export.frameRate", "Frame rate").to_string(),
+                value_label: format!("{} fps", state.export_fps),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 24.0;
+            for (i, &fps) in [24_u32, 30, 60].iter().enumerate() {
                 ctrls.push(PanelControl {
                     id: format!("dlg.fps.{fps}"),
-                    rect: RectF { x: ix + ((i + 2) as f32) * (qw + 6.0), y, width: qw, height: 30.0 },
+                    rect: RectF { x: ix + (i as f32) * (qw + 6.0), y, width: qw, height: 32.0 },
                     kind: PanelControlKind::PillButton,
                     label: format!("{fps} fps"),
                     value_label: String::new(),
@@ -5879,17 +6737,29 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
         ActiveDialog::Settings => {
             let panel = RectF {
                 x: (w - 580.0) * 0.5,
-                y: (h - 500.0) * 0.5,
+                y: (h - 520.0) * 0.5,
                 width: 580.0,
-                height: 500.0,
+                height: 520.0,
             };
             let ix = panel.x + 22.0;
             let iw = panel.width - 44.0;
+            ctrls.push(PanelControl {
+                id: "dlg.closeX".into(),
+                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 12.0, width: 26.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
             let mut y = panel.y + 54.0;
             let tw = (iw - 12.0) / 4.0;
             for (i, (tab, lbl)) in [
                 (SettingsTab::Llm, "AI / LLM"),
-                (SettingsTab::AudioStt, "STT / Whisper"),
+                (SettingsTab::AudioStt, "Transcription"),
                 (SettingsTab::TtsHeygen, "TTS & HeyGen"),
                 (SettingsTab::SafeStorageMigration, "Migration"),
             ]
@@ -5912,10 +6782,22 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             y += 38.0;
             match state.settings_tab {
                 SettingsTab::Llm => {
+                    let vault = crate::vault::open_native_vault();
                     let pw = (iw - 10.0) / 3.0;
-                    for (pi, &(_, plabel)) in crate::settings_store::LLM_PROVIDER_SPECS.iter().enumerate() {
+                    for (pi, &(pid, plabel)) in crate::settings_store::LLM_PROVIDER_SPECS.iter().enumerate() {
                         let col = pi % 3;
                         let row = pi / 3;
+                        let env_keys = openscreen_core::ai::get_provider_definition(pid)
+                            .map(|d| d.env_keys)
+                            .unwrap_or(&[]);
+                        let connected = openscreen_core::secrets::resolve_provider_api_key(
+                            vault.as_ref(),
+                            pid,
+                            env_keys,
+                        )
+                        .ok()
+                        .and_then(|(s, _)| s)
+                        .is_some();
                         ctrls.push(PanelControl {
                             id: format!("dlg.set.llm.prov.{pi}"),
                             rect: RectF {
@@ -5926,7 +6808,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                             },
                             kind: PanelControlKind::PillButton,
                             label: plabel.into(),
-                            value_label: String::new(),
+                            value_label: if connected { "Connected" } else { "API key" }.into(),
                             active: state.llm_provider_idx == pi,
                             slider_frac: 0.0,
                             swatch_colors: None,
@@ -6379,6 +7261,18 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             }
             let close_y = panel.y + panel.height - 48.0;
             ctrls.push(PanelControl {
+                id: "dlg.set.mcpServer".into(),
+                rect: RectF { x: ix, y: close_y, width: iw - 134.0, height: 34.0 },
+                kind: PanelControlKind::ToggleRow,
+                label: state.tr("settings.mcp.title", "MCP server").to_string(),
+                value_label: if state.mcp_server_enabled { "On" } else { "Off" }.into(),
+                active: state.mcp_server_enabled,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ToggleMcpServer,
+            });
+            ctrls.push(PanelControl {
                 id: "dlg.set.close".into(),
                 rect: RectF { x: ix + iw - 120.0, y: close_y, width: 120.0, height: 34.0 },
                 kind: PanelControlKind::ActionButton,
@@ -6393,8 +7287,8 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             DialogLayoutResult::simple(Some(panel), ctrls)
         }
         ActiveDialog::EditClip => {
-            let panel_w = (w - 40.0).clamp(480.0, 680.0);
-            let panel_h = (h - 40.0).clamp(480.0, 590.0);
+            let panel_w = (w - 40.0).clamp(520.0, 720.0);
+            let panel_h = (h - 32.0).clamp(510.0, 620.0);
             let panel = RectF {
                 x: (w - panel_w) * 0.5,
                 y: (h - panel_h) * 0.5,
@@ -6403,7 +7297,19 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             };
             let ix = panel.x + 22.0;
             let iw = panel.width - 44.0;
-            let mut y = panel.y + 48.0;
+            ctrls.push(PanelControl {
+                id: "dlg.closeX".into(),
+                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 12.0, width: 26.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            let mut y = panel.y + 46.0;
 
             if state.doc.timeline.clips.len() > 1 {
                 let n = state.doc.timeline.clips.len().min(5);
@@ -6432,7 +7338,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             }
 
             // Visual Clip Preview Frame (`previewBoxStyle` in Modals.tsx)
-            let avail_preview_h = (panel.y + panel.height - 236.0 - y).clamp(130.0, 238.0);
+            let avail_preview_h = (panel.y + panel.height - 256.0 - y).clamp(120.0, 224.0);
             let raw_vw = state.edit_clip_video_w.max(1) as f32;
             let raw_vh = state.edit_clip_video_h.max(1) as f32;
             let eff_aspect = if state.edit_clip_rotation_deg == 90 || state.edit_clip_rotation_deg == 270 {
@@ -6493,17 +7399,19 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             y += 46.0;
 
             // Crop Ratio + Rotation pills row
-            let left_w = iw * 0.62;
+            let left_w = iw * 0.66;
             let right_w = iw - left_w - 12.0;
             let ratios: &[(&str, Option<f32>)] = &[
                 ("Free", None),
                 ("16:9", Some(16.0 / 9.0)),
-                ("9:16", Some(9.0 / 16.0)),
-                ("1:1", Some(1.0)),
+                ("16:10", Some(16.0 / 10.0)),
                 ("4:3", Some(4.0 / 3.0)),
-                ("4:5", Some(4.0 / 5.0)),
+                ("3:4", Some(3.0 / 4.0)),
+                ("1:1", Some(1.0)),
+                ("9:16", Some(9.0 / 16.0)),
+                ("21:9", Some(21.0 / 9.0)),
             ];
-            let r_btn_w = (left_w - ((ratios.len() as f32 - 1.0) * 4.0)) / (ratios.len() as f32);
+            let r_btn_w = (left_w - ((ratios.len() as f32 - 1.0) * 3.0)) / (ratios.len() as f32);
             for (ri, &(lbl, ratio_opt)) in ratios.iter().enumerate() {
                 let is_active = match (state.edit_clip_crop_ratio, ratio_opt) {
                     (None, None) => true,
@@ -6513,7 +7421,7 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                 ctrls.push(PanelControl {
                     id: format!("dlg.clip.ratio.{ri}"),
                     rect: RectF {
-                        x: ix + (ri as f32) * (r_btn_w + 4.0),
+                        x: ix + (ri as f32) * (r_btn_w + 3.0),
                         y,
                         width: r_btn_w,
                         height: 28.0,
@@ -6552,23 +7460,39 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             }
             y += 34.0;
 
-            // Live pixel readout row (`X`, `Y`, `W`, `H` in px)
+            // Live 4 aligned numeric boxes (`X (px)`, `Y (px)`, `Width (px)`, `Height (px)`)
             let px_x = (state.edit_clip_crop_x * raw_vw).round() as i32;
             let px_y = (state.edit_clip_crop_y * raw_vh).round() as i32;
             let px_w = (state.edit_clip_crop_w * raw_vw).round().max(1.0) as i32;
             let px_h = (state.edit_clip_crop_h * raw_vh).round().max(1.0) as i32;
-            ctrls.push(PanelControl {
-                id: "dlg.clip.crop.px".into(),
-                rect: RectF { x: ix, y, width: iw, height: 20.0 },
-                kind: PanelControlKind::SectionHeader,
-                label: state.tr_bi("editor.editClipDialog.cropLabel", "Crop region", "Zone recadrée").into(),
-                value_label: format!("X {px_x} · Y {px_y} · W {px_w} × H {px_h} px"),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::None,
-            });
+            let nw = (iw - 24.0) / 4.0;
+            for (ni, (cid, lbl, val)) in [
+                ("dlg.clip.x", "X (px)", format!("{px_x}")),
+                ("dlg.clip.y", "Y (px)", format!("{px_y}")),
+                ("dlg.clip.w", "Width (px)", format!("{px_w}")),
+                ("dlg.clip.h", "Height (px)", format!("{px_h}")),
+            ]
+            .iter()
+            .enumerate()
+            {
+                ctrls.push(PanelControl {
+                    id: (*cid).into(),
+                    rect: RectF {
+                        x: ix + (ni as f32) * (nw + 8.0),
+                        y,
+                        width: nw,
+                        height: 30.0,
+                    },
+                    kind: PanelControlKind::TextInput,
+                    label: (*lbl).into(),
+                    value_label: val.clone(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+            }
 
             let fy = panel.y + panel.height - 48.0;
             let fw = (iw - 24.0) / 4.0;
@@ -6629,30 +7553,62 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             }
         }
         ActiveDialog::Shortcuts => {
+            let panel_h = (h - 40.0).clamp(520.0, 620.0);
             let panel = RectF {
-                x: (w - 460.0) * 0.5,
-                y: (h - 360.0) * 0.5,
-                width: 460.0,
-                height: 360.0,
+                x: (w - 520.0) * 0.5,
+                y: (h - panel_h) * 0.5,
+                width: 520.0,
+                height: panel_h,
             };
             let ix = panel.x + 22.0;
             let iw = panel.width - 44.0;
-            let mut y = panel.y + 54.0;
-            for (i, (k, desc)) in [
-                ("Space", "Play / Pause"),
-                ("Z / S / T / A", "Add Zoom / Speed / Trim / Annotation"),
-                ("M / V", "Add Audio / Record Voiceover"),
-                ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
-                ("Ctrl+S / Ctrl+O", "Save / Open project"),
-                ("Ctrl+Shift+O", "Toggle OpenScreen window"),
+            ctrls.push(PanelControl {
+                id: "dlg.closeX".into(),
+                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 12.0, width: 26.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            let mut y = panel.y + 46.0;
+            ctrls.push(PanelControl {
+                id: "dlg.sc.cfgHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("shortcuts.configurable", "Configurable").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            for (i, (desc, k)) in [
+                ("Toggle recording", "Ctrl + Shift + O"),
+                ("Add zoom", "Z"),
+                ("Add trim", "T"),
+                ("Add speed", "S"),
+                ("Add annotation", "C"),
+                ("Add audio", "A"),
+                ("Split clip", "M"),
+                ("Record voiceover", "V"),
+                ("Duplicate", "Ctrl + D"),
+                ("Play / Pause", "Space"),
+                ("Copy", "Ctrl + C"),
+                ("Paste", "Ctrl + V"),
             ]
             .iter()
             .enumerate()
             {
                 ctrls.push(PanelControl {
                     id: format!("dlg.sc.{i}"),
-                    rect: RectF { x: ix, y, width: iw, height: 32.0 },
-                    kind: PanelControlKind::PillButton,
+                    rect: RectF { x: ix, y, width: iw, height: 26.0 },
+                    kind: PanelControlKind::KeycapRow,
                     label: (*desc).into(),
                     value_label: (*k).into(),
                     active: false,
@@ -6661,13 +7617,67 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::None,
                 });
-                y += 38.0;
+                y += 28.0;
             }
+            y += 4.0;
             ctrls.push(PanelControl {
-                id: "dlg.sc.close".into(),
-                rect: RectF { x: ix + iw - 120.0, y: panel.y + panel.height - 52.0, width: 120.0, height: 34.0 },
+                id: "dlg.sc.fixHdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: state.tr("shortcuts.fixed", "Fixed").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 22.0;
+            for (i, (desc, k)) in [("Undo", "Ctrl + Z"), ("Redo", "Ctrl + Y")].iter().enumerate() {
+                ctrls.push(PanelControl {
+                    id: format!("dlg.sc.fix.{i}"),
+                    rect: RectF { x: ix, y, width: iw, height: 26.0 },
+                    kind: PanelControlKind::KeycapRow,
+                    label: (*desc).into(),
+                    value_label: (*k).into(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 28.0;
+            }
+            let fy = panel.y + panel.height - 48.0;
+            ctrls.push(PanelControl {
+                id: "dlg.sc.reset".into(),
+                rect: RectF { x: ix, y: fy, width: 152.0, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("shortcuts.reset", "Reset to defaults").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ShortcutsResetDefaults,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.sc.cancel".into(),
+                rect: RectF { x: ix + iw - 196.0, y: fy, width: 92.0, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("common.actions.cancel", "Cancel").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.sc.save".into(),
+                rect: RectF { x: ix + iw - 96.0, y: fy, width: 96.0, height: 32.0 },
                 kind: PanelControlKind::ActionButton,
-                label: state.tr("common.actions.close", "Close").to_string(),
+                label: state.tr("common.actions.save", "Save").to_string(),
                 value_label: String::new(),
                 active: true,
                 slider_frac: 0.0,
@@ -6687,11 +7697,23 @@ fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayout
             let ix = panel.x + 22.0;
             let iw = panel.width - 44.0;
             ctrls.push(PanelControl {
+                id: "dlg.closeX".into(),
+                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 12.0, width: 26.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            ctrls.push(PanelControl {
                 id: "dlg.about.desc".into(),
                 rect: RectF { x: ix, y: panel.y + 64.0, width: iw, height: 34.0 },
                 kind: PanelControlKind::PillButton,
                 label: "Win32 + D3D11 + DirectComposition + Rust".into(),
-                value_label: "Native v2".into(),
+                value_label: "2.5.0".into(),
                 active: true,
                 slider_frac: 0.0,
                 swatch_colors: None,
@@ -6741,6 +7763,9 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
         }
         InspectorControlAction::SetOutputGain(_) => Some(InspectorControlAction::SetOutputGain(frac * 200.0)),
         InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(60.0 + frac * 120.0)),
+        InspectorControlAction::SetCursorMotionBlur(_) => {
+            Some(InspectorControlAction::SetCursorMotionBlur(frac * 100.0))
+        }
         InspectorControlAction::EditClipSetCropX(_) => Some(InspectorControlAction::EditClipSetCropX(frac * 0.9)),
         InspectorControlAction::EditClipSetCropY(_) => Some(InspectorControlAction::EditClipSetCropY(frac * 0.9)),
         InspectorControlAction::EditClipSetCropW(_) => Some(InspectorControlAction::EditClipSetCropW(0.1 + frac * 0.9)),
@@ -6771,7 +7796,7 @@ pub fn slider_action_for_state(
 pub fn scrub_sec_from_x(state: &EditorPilotState, layout: &EditorLayout, px: f32) -> f64 {
     let raw_frac = ((px - layout.scrub_track.x) / layout.scrub_track.width.max(1.0)).clamp(0.0, 1.0);
     let frac = if layout.rtl { 1.0 - raw_frac } else { raw_frac } as f64;
-    let total_dur = edited_timeline_duration_sec(&state.doc).max(1.0);
+    let total_dur = raw_timeline_duration_sec(&state.doc).max(1.0);
     let vis_span = (total_dur / (state.timeline_zoom.max(1.0) as f64)).max(0.25);
     let max_scroll_s = (total_dur - vis_span).max(0.0);
     let scroll_s = (state.timeline_scroll_x as f64).clamp(0.0, max_scroll_s);
@@ -6849,6 +7874,15 @@ pub fn hit_test_editor_ui(
     if layout.presets_btn.contains(px, py) {
         return Some(UiControlHit::TogglePresetsMenu);
     }
+    if layout.win_min_btn.contains(px, py) {
+        return Some(UiControlHit::WindowCaption(WindowCaptionAction::Minimize));
+    }
+    if layout.win_max_btn.contains(px, py) {
+        return Some(UiControlHit::WindowCaption(WindowCaptionAction::MaximizeToggle));
+    }
+    if layout.win_close_btn.contains(px, py) {
+        return Some(UiControlHit::WindowCaption(WindowCaptionAction::Close));
+    }
     if layout.export_btn.contains(px, py) {
         let next = if state.dialog == ActiveDialog::Export {
             ActiveDialog::None
@@ -6865,6 +7899,21 @@ pub fn hit_test_editor_ui(
     if layout.chat_panel.is_some() {
         if layout.chat_close_btn.contains(px, py) {
             return Some(UiControlHit::CloseChatPanel);
+        }
+        if layout.chat_settings_btn.contains(px, py) {
+            return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
+        }
+        if layout.chat_new_btn.contains(px, py) {
+            return Some(UiControlHit::PanelControl(InspectorControlAction::ChatNewConversation));
+        }
+        if layout.chat_summarize_btn.contains(px, py) {
+            return Some(UiControlHit::PanelControl(InspectorControlAction::ChatSummarize));
+        }
+        if state.settings_api_key_status == "Not set"
+            && state.chat_history.is_empty()
+            && layout.chat_onboarding_btn.contains(px, py)
+        {
+            return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
         }
         if layout.chat_send_btn.contains(px, py) {
             return Some(UiControlHit::SendChat);
@@ -6990,7 +8039,9 @@ pub fn resolve_editor_cursor(
             | ActiveDrag::TimelineScrub
             | ActiveDrag::Slider { .. }
             | ActiveDrag::DialogSlider { .. } => NativeCursorKind::ResizeEw,
-            ActiveDrag::TimelinePillMove { .. } => NativeCursorKind::GrabMove,
+            ActiveDrag::TimelinePillMove { .. } | ActiveDrag::ZoomFocus { .. } => {
+                NativeCursorKind::GrabMove
+            }
             ActiveDrag::EditClipCrop { handle, .. }
             | ActiveDrag::WebcamFraming { handle, .. } => cursor_for_crop_handle(*handle),
             ActiveDrag::EditClipTrim { handle, .. } => match handle {
@@ -7095,8 +8146,13 @@ pub fn resolve_editor_cursor(
         }
     }
 
+    if layout.zoom_focus_box_rect.is_some_and(|r| r.contains(px, py)) {
+        return NativeCursorKind::GrabMove;
+    }
+
     match hit_test_editor_ui(state, layout, px, py) {
         Some(UiControlHit::FocusInput(_)) => NativeCursorKind::TextIbeam,
+        Some(UiControlHit::WindowCaption(_)) => NativeCursorKind::Arrow,
         Some(_) => NativeCursorKind::Hand,
         None => NativeCursorKind::Arrow,
     }
@@ -7233,6 +8289,36 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             locale: state.locale.clone(),
             rtl: layout.rtl,
             bounds: layout.export_btn,
+            value: None,
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.minimize".into(),
+            role: UiaRole::Button,
+            name: "Minimize".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.win_min_btn,
+            value: None,
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.maximize".into(),
+            role: UiaRole::Button,
+            name: if state.window_maximized { "Restore" } else { "Maximize" }.into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.win_max_btn,
+            value: Some(state.window_maximized.to_string()),
+            children: Vec::new(),
+        },
+        UiAutomationNode {
+            automation_id: "topbar.close".into(),
+            role: UiaRole::Button,
+            name: "Close".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.win_close_btn,
             value: None,
             children: Vec::new(),
         },

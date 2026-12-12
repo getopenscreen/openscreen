@@ -167,3 +167,164 @@ public struct SafeStorageMigrationReportDTO: Codable, Equatable, Sendable {
     public let migratedMcpToken: Bool
     public let warnings: [String]
 }
+
+// MARK: - Jalon 3 Shared Command History, Export Plan, AI Turn & STT DTOs
+
+public struct CommandOutcomeDTO: Codable, Equatable, Sendable {
+    public let label: String
+    public let createdId: String?
+    public let canUndo: Bool
+    public let canRedo: Bool
+}
+
+public enum ExportFormatDTO: String, Codable, Sendable {
+    case mp4
+    case mov
+    case gif
+}
+
+public enum ExportQualityDTO: String, Codable, Sendable {
+    case draft
+    case balanced
+    case high
+    case master
+}
+
+public struct ExportConfigDTO: Codable, Equatable, Sendable {
+    public var width: UInt32
+    public var height: UInt32
+    public var fps: Double
+    public var format: ExportFormatDTO
+    public var quality: ExportQualityDTO
+    public var outputPath: String
+    public var muteRecording: Bool
+    public var ffmpegBinary: String?
+
+    public init(
+        width: UInt32 = 1920,
+        height: UInt32 = 1080,
+        fps: Double = 60.0,
+        format: ExportFormatDTO = .mp4,
+        quality: ExportQualityDTO = .balanced,
+        outputPath: String,
+        muteRecording: Bool = false,
+        ffmpegBinary: String? = nil
+    ) {
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.format = format
+        self.quality = quality
+        self.outputPath = outputPath
+        self.muteRecording = muteRecording
+        self.ffmpegBinary = ffmpegBinary
+    }
+}
+
+public struct ExportPlanDTO: Codable, Equatable, Sendable {
+    public let outputPath: String
+    public let ffmpegBinary: String
+    public let ffmpegArgs: [String]
+    public let totalDurationSec: Double
+    public let totalFrames: UInt64
+    public let initialAudioMix: AudioMixerPlanDTO
+}
+
+public struct AiChatMessageDTO: Codable, Equatable, Sendable {
+    public let role: String
+    public let content: String
+
+    public init(role: String, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
+public struct AiChatTurnRequestDTO: Codable, Equatable, Sendable {
+    public var provider: String
+    public var model: String
+    public var apiKey: String
+    public var baseUrl: String?
+    public var prompt: String
+    public var allowAgentEdits: Bool
+    public var history: [AiChatMessageDTO]
+    public var maxTurns: Int
+
+    public init(
+        provider: String,
+        model: String,
+        apiKey: String = "",
+        baseUrl: String? = nil,
+        prompt: String,
+        allowAgentEdits: Bool = true,
+        history: [AiChatMessageDTO] = [],
+        maxTurns: Int = 8
+    ) {
+        self.provider = provider
+        self.model = model
+        self.apiKey = apiKey
+        self.baseUrl = baseUrl
+        self.prompt = prompt
+        self.allowAgentEdits = allowAgentEdits
+        self.history = history
+        self.maxTurns = maxTurns
+    }
+}
+
+public struct AiChatTurnResultDTO: Codable, Equatable, Sendable {
+    public let answer: String
+    public let mutated: Bool
+    public let wireCalls: Int
+    public let turns: Int
+}
+
+public struct SttTranscribeRequestDTO: Codable, Equatable, Sendable {
+    public var wavPath: String
+    public var host: String
+    public var port: UInt16
+    public var language: String?
+    public var prompt: String?
+    public var backend: String?
+    public var durationSec: Double?
+
+    public init(
+        wavPath: String,
+        host: String = "127.0.0.1",
+        port: UInt16,
+        language: String? = nil,
+        prompt: String? = nil,
+        backend: String? = "whispercpp-metal",
+        durationSec: Double? = nil
+    ) {
+        self.wavPath = wavPath
+        self.host = host
+        self.port = port
+        self.language = language
+        self.prompt = prompt
+        self.backend = backend
+        self.durationSec = durationSec
+    }
+}
+
+public struct SttWordSegmentDTO: Codable, Equatable, Sendable {
+    public let id: String
+    public let text: String
+    public let startSec: Double
+    public let endSec: Double
+    public let confidence: Double?
+}
+
+public struct SttPhraseSegmentDTO: Codable, Equatable, Sendable {
+    public let id: String
+    public let startSec: Double
+    public let endSec: Double
+    public let text: String
+    public let words: [SttWordSegmentDTO]
+    public let confidence: Double?
+}
+
+public struct SttTranscribeResponseDTO: Codable, Equatable, Sendable {
+    public let assetPath: String
+    public let detectedLanguage: String?
+    public let segments: [SttPhraseSegmentDTO]
+}

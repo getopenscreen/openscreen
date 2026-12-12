@@ -3,6 +3,7 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
+import OpenScreenCoreBridge
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -36,6 +37,7 @@ public final class NativeExportCoordinator: ObservableObject {
     @Published public var progress: Double = 0.0
     @Published public var statusText: String = ""
     @Published public var exportedURL: URL?
+    @Published public var lastExportPlan: ExportPlanDTO?
     @Published public var errorMessage: String?
 
     private var exportTask: Task<Void, Never>?
@@ -65,16 +67,32 @@ public final class NativeExportCoordinator: ObservableObject {
         progress = 0
         errorMessage = nil
         exportedURL = nil
-        statusText = "Building SceneDescription via openscreen-core…"
+        statusText = "Compiling ExportPlan via openscreen-core…"
 
         let dims = quality.dimensions
-        let sceneJSON = controller.buildSceneJSON(width: dims.width, height: dims.height, fps: Double(fps))
+        let dtoFormat: ExportFormatDTO = (format == .gif) ? .gif : .mp4
+        let dtoQuality: ExportQualityDTO = {
+            switch quality {
+            case .p2160: return .master
+            case .p1080, .matchRecording: return .high
+            case .p720: return .balanced
+            }
+        }()
+        let plan = controller.buildExportPlan(
+            format: dtoFormat,
+            quality: dtoQuality,
+            width: dims.width,
+            height: dims.height,
+            fps: Double(fps),
+            outputPath: destinationURL.path
+        )
+        self.lastExportPlan = plan
         let sourcePath = controller.document.assets.first(where: { $0.kind == .video })?.originalPath
 
         exportTask = Task {
             do {
-                if sceneJSON == nil {
-                    throw NSError(domain: "OpenScreenExport", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to build SceneDescription JSON."])
+                if plan == nil {
+                    throw NSError(domain: "OpenScreenExport", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to build ExportPlan via os_export_plan_json."])
                 }
 
                 switch format {

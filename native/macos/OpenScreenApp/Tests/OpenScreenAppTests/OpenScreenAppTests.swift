@@ -115,12 +115,30 @@ final class OpenScreenAppTests: XCTestCase {
         controller.redo()
         XCTAssertEqual(controller.document.zoomRanges.count, initialZoomCount + 1)
 
-        // Mute recording syncs with openscreen-core audio mix
+        // Mute recording range + playback mute sync with openscreen-core audio mix
+        controller.toggleMuteRecordingRange(startSec: 0.0, endSec: 2.0)
+        XCTAssertEqual(controller.document.timeline.muteRanges.count, 1)
+        controller.undo()
+        XCTAssertEqual(controller.document.timeline.muteRanges.count, 0)
+        controller.redo()
+        XCTAssertEqual(controller.document.timeline.muteRanges.count, 1)
+
         controller.muteRecording = true
         controller.refreshAudioMix()
         XCTAssertEqual(controller.latestAudioPlan?.primaryMuted, true)
         controller.muteRecording = false
         controller.refreshAudioMix()
+
+        let plan = controller.buildExportPlan(
+            format: .mp4,
+            quality: .high,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            outputPath: tmpDir.appendingPathComponent("plan.mp4").path
+        )
+        XCTAssertNotNil(plan)
+        XCTAssertGreaterThan(plan?.totalFrames ?? 0, 0)
 
         // Capture session -> real persisted .openscreen project + cursor telemetry
         let session = CapturedSessionResult(

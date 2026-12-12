@@ -256,8 +256,56 @@ public struct TranscriptEditorView: View {
         defer { isTranscribing = false }
 
         let port = UInt16(whisperPortText) ?? 8178
-        let client = WhisperSTTLoopbackClient(port: port)
         let url = URL(fileURLWithPath: asset.originalPath)
+
+        // Prefer shared Rust C-ABI `os_stt_transcribe_json` when WAV audio is on disk.
+        if url.pathExtension.lowercased() == "wav", FileManager.default.fileExists(atPath: url.path) {
+            let req = SttTranscribeRequestDTO(
+                wavPath: url.path,
+                host: "127.0.0.1",
+                port: port,
+                language: selectedLanguage,
+                prompt: controller.document.project.vocabulary,
+                backend: "whispercpp-metal",
+                durationSec: asset.durationSec
+            )
+            if let coreResp = controller.transcribeCoreLoopback(request: req) {
+                let segments = coreResp.segments.map { seg in
+                    AxcutTranscriptSegmentModel(
+                        id: seg.id,
+                        kind: .speech,
+                        startSec: seg.startSec,
+                        endSec: seg.endSec,
+                        text: seg.text,
+                        wordIds: seg.words.map(\.id)
+                    )
+                }
+                let words = coreResp.segments.flatMap { seg in
+                    seg.words.map { w in
+                        AxcutWordModel(
+                            id: w.id,
+                            segmentId: seg.id,
+                            startSec: w.startSec,
+                            endSec: w.endSec,
+                            text: w.text,
+                            originalText: nil,
+                            source: .asr
+                        )
+                    }
+                }
+                controller.mutate { doc in
+                    doc.transcript = AxcutTranscriptModel(
+                        assetId: asset.id,
+                        language: coreResp.detectedLanguage ?? (selectedLanguage == "auto" ? "en" : selectedLanguage),
+                        segments: segments,
+                        words: words
+                    )
+                }
+                return
+            }
+        }
+
+        let client = WhisperSTTLoopbackClient(port: port)
         let mediaData = (try? Data(contentsOf: url)) ?? Data()
         do {
             let response = try await client.infer(

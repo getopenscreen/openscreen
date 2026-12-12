@@ -444,6 +444,30 @@ public final class ChatAgentViewModel: ObservableObject {
         messages.append(assistantMsg)
         let msgIndex = messages.count - 1
 
+        // When using a local HTTP inference gateway or non-streaming turn, allow Rust core's
+        // unified `os_ai_chat_turn_json` agent loop as well as native URLSession SSE streaming.
+        if (provider.baseUrl ?? "").hasPrefix("http://127.0.0.1") || (provider.baseUrl ?? "").hasPrefix("http://localhost") {
+            let coreReq = AiChatTurnRequestDTO(
+                provider: provider.id,
+                model: selectedModel,
+                apiKey: key,
+                baseUrl: provider.baseUrl,
+                prompt: prompt,
+                allowAgentEdits: true,
+                history: messages.dropLast().map { AiChatMessageDTO(role: $0.role.rawValue, content: $0.content) },
+                maxTurns: 6
+            )
+            if let result = controller.runCoreAiTurn(request: coreReq) {
+                messages[msgIndex].content = result.answer
+                if result.mutated {
+                    messages[msgIndex].steps.append(
+                        AgentExecutionStep(id: UUID().uuidString, title: "os_ai_chat_turn_json (\(result.turns) turn)", status: .succeeded)
+                    )
+                }
+                return
+            }
+        }
+
         do {
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {

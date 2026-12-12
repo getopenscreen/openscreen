@@ -18,6 +18,7 @@ use openscreen_core::surface::{
 };
 
 use crate::theme::ThemeTokens;
+use crate::ui_state::{move_annotation_pct, move_zoom_focus};
 
 /// Common DRM fourcc constants (`drm_fourcc.h`).
 pub const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
@@ -219,6 +220,72 @@ impl InteractiveStageModel {
         let boxes = self.overlays(doc);
         hit_test_overlays(&boxes, px, py).cloned()
     }
+
+    pub fn pick_drag_target(&self, doc: &AxcutDocument, px: f32, py: f32) -> Option<StageDragTarget> {
+        if let Some(hit) = self.hit_test(doc, px, py) {
+            return Some(match hit.kind {
+                OverlayKind::ZoomFocusBadge => StageDragTarget::ZoomFocus(hit.id),
+                _ => StageDragTarget::Annotation(hit.id),
+            });
+        }
+        if let Some((nx, ny, nw, nh)) = self.pip_rect_norm {
+            let vp = self.viewport();
+            let rx = vp.x + nx * vp.width;
+            let ry = vp.y + ny * vp.height;
+            let rw = nw * vp.width;
+            let rh = nh * vp.height;
+            if px >= rx && px <= rx + rw && py >= ry && py <= ry + rh {
+                return Some(StageDragTarget::Pip);
+            }
+        }
+        None
+    }
+
+    pub fn apply_drag(
+        &mut self,
+        doc: &mut AxcutDocument,
+        target: &StageDragTarget,
+        dx_px: f32,
+        dy_px: f32,
+    ) -> bool {
+        let vp = self.viewport();
+        let dx_norm = dx_px / vp.width.max(1.0);
+        let dy_norm = dy_px / vp.height.max(1.0);
+        match target {
+            StageDragTarget::Pip => {
+                if let Some((x, y, w, h)) = self.pip_rect_norm {
+                    let nx = (x + dx_norm).clamp(0.0, (1.0 - w).max(0.0));
+                    let ny = (y + dy_norm).clamp(0.0, (1.0 - h).max(0.0));
+                    self.pip_rect_norm = Some((nx, ny, w, h));
+                    return true;
+                }
+                false
+            }
+            StageDragTarget::ZoomFocus(id) => {
+                if let Some(z) = doc.zoom_ranges.iter().find(|z| z.id == *id) {
+                    let cx = z.focus.cx + dx_norm as f64;
+                    let cy = z.focus.cy + dy_norm as f64;
+                    return move_zoom_focus(doc, id, cx, cy);
+                }
+                false
+            }
+            StageDragTarget::Annotation(id) => {
+                if let Some(a) = doc.annotations.iter().find(|a| a.id == *id) {
+                    let nx = a.position.x + (dx_norm as f64) * 100.0;
+                    let ny = a.position.y + (dy_norm as f64) * 100.0;
+                    return move_annotation_pct(doc, id, nx, ny);
+                }
+                false
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageDragTarget {
+    Pip,
+    ZoomFocus(String),
+    Annotation(String),
 }
 
 /// Interactive GTK4 preview host combining `GtkPicture` (for zero-copy DMA-BUF `gdk4::Texture`),
@@ -239,6 +306,7 @@ impl InteractivePreviewStage {
         doc: Rc<RefCell<AxcutDocument>>,
         tokens: Rc<RefCell<ThemeTokens>>,
         on_select: Rc<dyn Fn(Option<String>)>,
+        on_stage_mutated: Rc<dyn Fn(bool)>,
     ) -> Self {
         let root = gtk4::Overlay::new();
         root.add_css_class("openscreen-stage");
@@ -371,6 +439,62 @@ impl InteractivePreviewStage {
             });
         }
         overlay_canvas.add_controller(click);
+
+        // Interactive drag gesture for PiP webcam / zoom focus / annotations
+        let drag = gtk4::GestureDrag::new();
+        let active_drag: Rc<RefCell<Option<(StageDragTarget, f64, f64)>>> =
+            Rc::new(RefCell::new(None));
+        {
+            let model_ref = Rc::clone(&model);
+            let doc_ref = Rc::clone(&doc);
+            let drag_ref = Rc::clone(&active_drag);
+            let mut_cb = Rc::clone(&on_stage_mutated);
+            drag.connect_drag_begin(move |_g, start_x, start_y| {
+                let target = {
+                    let m = model_ref.borrow();
+                    let d = doc_ref.borrow();
+                    m.pick_drag_target(&d, start_x as f32, start_y as f32)
+                };
+                if let Some(t) = target {
+                    if !matches!(t, StageDragTarget::Pip) {
+                        mut_cb(false); // push undo snapshot before mutating document
+                    }
+                    *drag_ref.borrow_mut() = Some((t, 0.0, 0.0));
+                }
+            });
+        }
+        {
+            let model_ref = Rc::clone(&model);
+            let doc_ref = Rc::clone(&doc);
+            let drag_ref = Rc::clone(&active_drag);
+            let canvas_ref = overlay_canvas.clone();
+            drag.connect_drag_update(move |_g, offset_x, offset_y| {
+                let mut guard = drag_ref.borrow_mut();
+                if let Some((target, last_x, last_y)) = guard.as_mut() {
+                    let dx = (offset_x - *last_x) as f32;
+                    let dy = (offset_y - *last_y) as f32;
+                    *last_x = offset_x;
+                    *last_y = offset_y;
+                    let mut m = model_ref.borrow_mut();
+                    let mut d = doc_ref.borrow_mut();
+                    if m.apply_drag(&mut d, target, dx, dy) {
+                        canvas_ref.queue_draw();
+                    }
+                }
+            });
+        }
+        {
+            let drag_ref = Rc::clone(&active_drag);
+            let mut_cb = Rc::clone(&on_stage_mutated);
+            drag.connect_drag_end(move |_g, _ox, _oy| {
+                if let Some((target, _, _)) = drag_ref.borrow_mut().take() {
+                    if !matches!(target, StageDragTarget::Pip) {
+                        mut_cb(true); // mark document dirty after drag completes
+                    }
+                }
+            });
+        }
+        overlay_canvas.add_controller(drag);
 
         Self {
             root,
@@ -513,7 +637,7 @@ mod tests {
             blur_data: None,
         });
 
-        let model = InteractiveStageModel {
+        let mut model = InteractiveStageModel {
             timeline_sec: 2.0,
             ..Default::default()
         };
@@ -523,5 +647,22 @@ mod tests {
             .expect("zoom badge hit");
         assert_eq!(hit_zoom.id, "zoom_focus_1");
         assert_eq!(hit_zoom.kind, OverlayKind::ZoomFocusBadge);
+
+        // Drag zoom focus and PiP webcam rect
+        let target_zoom = model
+            .pick_drag_target(&doc, vp.x + vp.width * 0.5, vp.y + vp.height * 0.5)
+            .expect("zoom drag target");
+        assert!(model.apply_drag(&mut doc, &target_zoom, vp.width * 0.1, 0.0));
+        assert!((doc.zoom_ranges[0].focus.cx - 0.6).abs() < 1e-4);
+
+        let pip = model.pip_rect_norm.unwrap();
+        let pip_px = vp.x + (pip.0 + pip.2 * 0.5) * vp.width;
+        let pip_py = vp.y + (pip.1 + pip.3 * 0.5) * vp.height;
+        let target_pip = model
+            .pick_drag_target(&doc, pip_px, pip_py)
+            .expect("pip drag target");
+        assert_eq!(target_pip, StageDragTarget::Pip);
+        assert!(model.apply_drag(&mut doc, &target_pip, -vp.width * 0.1, -vp.height * 0.1));
+        assert!(model.pip_rect_norm.unwrap().0 < pip.0);
     }
 }

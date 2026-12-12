@@ -1,26 +1,35 @@
 //! `ChatStripPanel`: Markdown-rendered conversation feed (via Pango markup),
-//! context token budget bar, manual compaction, and `openscreen_core::ai` agent loop hook.
+//! context token budget bar, manual compaction, and live `openscreen_core::ai_http::HttpsSseTransport`
+//! + `run_agent_loop` backed by `LinuxSecretServiceStore`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use gtk4::prelude::*;
 use openscreen_core::ai::{
-    apply_compaction, budget_snapshot, compaction_split_index, run_agent_loop, AgentLoopConfig,
-    AgentTransport, ChatMessage, ChatRole, ModelTurnOutput, MockWireTransport,
-    DEFAULT_BUDGET_TOKENS, PROVIDER_DEFINITIONS,
+    apply_compaction, budget_snapshot, compaction_split_index, AgentRunResult, ChatMessage,
+    ChatRole, DEFAULT_BUDGET_TOKENS, PROVIDER_DEFINITIONS,
 };
 use openscreen_core::document::AxcutDocument;
-use openscreen_core::store::now_iso8601;
+use openscreen_core::store::{next_unique_id, now_iso8601};
 
+use crate::ai_client::{resolve_provider_auth, run_live_https_agent_turn};
 use crate::i18n::{configure_widget_pango_locale, LocaleCatalog};
+use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
 use crate::ui_state::markdown_to_pango_markup;
+
+enum ChatWorkerEvent {
+    Done(anyhow::Result<AgentRunResult>),
+}
 
 pub struct ChatStripPanelWidget {
     pub root: gtk4::Box,
     pub messages_box: gtk4::Box,
     pub budget_bar: gtk4::ProgressBar,
     pub budget_label: gtk4::Label,
+    pub status_label: gtk4::Label,
     pub provider_dropdown: gtk4::DropDown,
     pub composer: gtk4::Entry,
     pub send_btn: gtk4::Button,
@@ -32,6 +41,9 @@ impl ChatStripPanelWidget {
     pub fn new(
         doc: Rc<RefCell<AxcutDocument>>,
         catalog: Rc<RefCell<LocaleCatalog>>,
+        vault: Rc<LinuxSecretServiceStore>,
+        prefs: Rc<RefCell<LinuxPreferencesBundle>>,
+        on_push_undo: Rc<dyn Fn()>,
         on_doc_mutated: Rc<dyn Fn()>,
     ) -> Self {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
@@ -66,8 +78,14 @@ impl ChatStripPanelWidget {
         budget_label.add_css_class("caption");
         budget_label.add_css_class("openscreen-muted");
         budget_label.set_xalign(0.0);
+        let status_label = gtk4::Label::new(None);
+        status_label.add_css_class("caption");
+        status_label.add_css_class("openscreen-muted");
+        status_label.set_xalign(0.0);
+        status_label.set_wrap(true);
         budget_box.append(&budget_bar);
         budget_box.append(&budget_label);
+        budget_box.append(&status_label);
         root.append(&budget_box);
 
         // Scrollable message list
@@ -100,6 +118,7 @@ impl ChatStripPanelWidget {
             messages_box,
             budget_bar,
             budget_label,
+            status_label,
             provider_dropdown,
             composer,
             send_btn,
@@ -134,9 +153,14 @@ impl ChatStripPanelWidget {
             let mbox_ref = panel.messages_box.clone();
             let bar_ref = panel.budget_bar.clone();
             let lbl_ref = panel.budget_label.clone();
+            let st_ref = panel.status_label.clone();
             let cat_ref = Rc::clone(&catalog);
             let comp_ref = panel.composer.clone();
+            let send_ref = panel.send_btn.clone();
             let prov_ref = panel.provider_dropdown.clone();
+            let vault_ref = Rc::clone(&vault);
+            let prefs_ref = Rc::clone(&prefs);
+            let undo_cb = Rc::clone(&on_push_undo);
             let mut_cb = Rc::clone(&on_doc_mutated);
 
             let submit = Rc::new(move || {
@@ -144,52 +168,129 @@ impl ChatStripPanelWidget {
                 if prompt.trim().is_empty() {
                     return;
                 }
-                comp_ref.set_text("");
-
                 let def = PROVIDER_DEFINITIONS
                     .get(prov_ref.selected() as usize)
                     .copied()
                     .unwrap_or(PROVIDER_DEFINITIONS[0]);
-                let cfg = AgentLoopConfig {
-                    provider_id: def.id.to_string(),
-                    model: def.default_model.to_string(),
-                    allow_agent_edits: true,
-                    reasoning_effort: None,
-                    max_turns: 4,
-                };
 
-                // Local offline deterministic transport preview when no API key is configured;
-                // real wire requests plug into `AgentTransport`.
-                let mut preview_transport = MockWireTransport::from_turns([ModelTurnOutput {
-                    text: format!(
-                        "### Plan ({})\n- Reviewed prompt: `{}`\n- Ready to apply edits via `openscreen_core::ai`.",
-                        def.label,
-                        prompt.trim()
-                    ),
-                    tool_calls: Vec::new(),
-                    usage: None,
-                    raw_sse: None,
-                }]);
+                let prefs_borrow = prefs_ref.borrow();
+                let llm_cfg = prefs_borrow.llm_config.as_ref();
+                let model_override = llm_cfg
+                    .filter(|c| c.provider == def.id)
+                    .map(|c| c.model.as_str());
+                let base_url_override = llm_cfg
+                    .filter(|c| c.provider == def.id)
+                    .and_then(|c| c.base_url.as_deref());
+                let allow_edits = llm_cfg.and_then(|c| c.allow_agent_edits).unwrap_or(true);
 
-                let res = run_agent_with_transport(
-                    &mut doc_ref.borrow_mut(),
-                    &mut msgs_ref.borrow_mut(),
-                    &prompt,
-                    &cfg,
-                    &mut preview_transport,
-                );
-                if let Ok(mutated) = res {
-                    if mutated {
-                        mut_cb();
+                let auth = match resolve_provider_auth(
+                    vault_ref.as_ref(),
+                    def.id,
+                    model_override,
+                    base_url_override,
+                ) {
+                    Ok(a) => a,
+                    Err(err) => {
+                        st_ref.set_text(&format!("Provider error: {err}"));
+                        return;
                     }
-                    refresh_chat_view(
-                        &mbox_ref,
-                        &bar_ref,
-                        &lbl_ref,
-                        &msgs_ref.borrow(),
-                        &cat_ref.borrow(),
+                };
+                drop(prefs_borrow);
+
+                comp_ref.set_text("");
+                send_ref.set_sensitive(false);
+                st_ref.set_text(&format!("Streaming via {} ({})…", def.label, auth.model));
+
+                let doc_snapshot = doc_ref.borrow().clone();
+                let history_snapshot = msgs_ref.borrow().clone();
+                let prompt_owned = prompt.trim().to_string();
+                let (tx, rx) = mpsc::channel::<ChatWorkerEvent>();
+
+                std::thread::spawn(move || {
+                    let result = run_live_https_agent_turn(
+                        &doc_snapshot,
+                        &history_snapshot,
+                        &prompt_owned,
+                        &auth,
+                        allow_edits,
+                        None,
                     );
-                }
+                    let _ = tx.send(ChatWorkerEvent::Done(result));
+                });
+
+                let doc_poll = Rc::clone(&doc_ref);
+                let msgs_poll = Rc::clone(&msgs_ref);
+                let mbox_poll = mbox_ref.clone();
+                let bar_poll = bar_ref.clone();
+                let lbl_poll = lbl_ref.clone();
+                let st_poll = st_ref.clone();
+                let send_poll = send_ref.clone();
+                let cat_poll = Rc::clone(&cat_ref);
+                let undo_poll = Rc::clone(&undo_cb);
+                let mut_poll = Rc::clone(&mut_cb);
+                let prompt_err_copy = prompt.trim().to_string();
+
+                gtk4::glib::timeout_add_local(Duration::from_millis(50), move || {
+                    match rx.try_recv() {
+                        Ok(ChatWorkerEvent::Done(Ok(res))) => {
+                            if res.mutated {
+                                undo_poll();
+                                *doc_poll.borrow_mut() = res.after;
+                                mut_poll();
+                            }
+                            *msgs_poll.borrow_mut() = res.final_history;
+                            refresh_chat_view(
+                                &mbox_poll,
+                                &bar_poll,
+                                &lbl_poll,
+                                &msgs_poll.borrow(),
+                                &cat_poll.borrow(),
+                            );
+                            st_poll.set_text(&format!(
+                                "Completed ({} turn(s), {} tool call(s))",
+                                res.turns,
+                                res.wire_calls.len()
+                            ));
+                            send_poll.set_sensitive(true);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Ok(ChatWorkerEvent::Done(Err(err))) => {
+                            let mut guard = msgs_poll.borrow_mut();
+                            guard.push(ChatMessage {
+                                id: next_unique_id("msg"),
+                                role: ChatRole::User,
+                                content: prompt_err_copy.clone(),
+                                created_at: now_iso8601(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            });
+                            guard.push(ChatMessage {
+                                id: next_unique_id("msg"),
+                                role: ChatRole::Assistant,
+                                content: format!("**AI connection note**: `{err}`"),
+                                created_at: now_iso8601(),
+                                tool_calls: Vec::new(),
+                                tool_call_id: None,
+                            });
+                            drop(guard);
+                            refresh_chat_view(
+                                &mbox_poll,
+                                &bar_poll,
+                                &lbl_poll,
+                                &msgs_poll.borrow(),
+                                &cat_poll.borrow(),
+                            );
+                            st_poll.set_text(&format!("AI error: {err}"));
+                            send_poll.set_sensitive(true);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            send_poll.set_sensitive(true);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                    }
+                });
             });
 
             let submit_click = Rc::clone(&submit);
@@ -215,19 +316,6 @@ impl ChatStripPanelWidget {
             catalog,
         );
     }
-}
-
-fn run_agent_with_transport(
-    doc: &mut AxcutDocument,
-    history: &mut Vec<ChatMessage>,
-    prompt: &str,
-    config: &AgentLoopConfig,
-    transport: &mut dyn AgentTransport,
-) -> anyhow::Result<bool> {
-    let result = run_agent_loop(doc, history, prompt, config, transport)?;
-    *doc = result.after;
-    *history = result.final_history;
-    Ok(result.mutated)
 }
 
 fn refresh_chat_view(

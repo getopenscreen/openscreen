@@ -1,5 +1,6 @@
-//! Multi-track `V4Timeline` rendered via `GtkDrawingArea` / `GtkSnapshot` Cairo context
-//! and driven directly by `openscreen_core::timeline` via `V4TimelineModel`.
+//! Multi-track `V4Timeline` rendered via `GtkDrawingArea` / `GtkSnapshot` Cairo context,
+//! driven directly by `openscreen_core::timeline` via `V4TimelineModel`, with mouse scrubbing,
+//! clip split, trim, zoom, annotation, and `muteRecording` controls.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,7 +15,11 @@ pub struct TimelineCallbacks {
     pub on_seek: Rc<dyn Fn(f64)>,
     pub on_select: Rc<dyn Fn(Option<TimelineSelection>)>,
     pub on_toggle_play: Rc<dyn Fn()>,
-    pub on_toggle_mute: Rc<dyn Fn(bool)>,
+    pub on_toggle_mute: Rc<dyn Fn()>,
+    pub on_split_at: Rc<dyn Fn(f64)>,
+    pub on_add_trim: Rc<dyn Fn(f64)>,
+    pub on_add_zoom: Rc<dyn Fn(f64)>,
+    pub on_add_annotation: Rc<dyn Fn(f64)>,
 }
 
 pub struct V4TimelineWidget {
@@ -23,6 +28,10 @@ pub struct V4TimelineWidget {
     pub timecode_label: gtk4::Label,
     pub play_btn: gtk4::Button,
     pub mute_btn: gtk4::ToggleButton,
+    pub split_btn: gtk4::Button,
+    pub trim_btn: gtk4::Button,
+    pub zoom_btn: gtk4::Button,
+    pub annotate_btn: gtk4::Button,
 }
 
 impl V4TimelineWidget {
@@ -37,11 +46,16 @@ impl V4TimelineWidget {
         let on_select = callbacks.on_select;
         let on_toggle_play = callbacks.on_toggle_play;
         let on_toggle_mute = callbacks.on_toggle_mute;
+        let on_split_at = callbacks.on_split_at;
+        let on_add_trim = callbacks.on_add_trim;
+        let on_add_zoom = callbacks.on_add_zoom;
+        let on_add_annotation = callbacks.on_add_annotation;
+
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         root.add_css_class("openscreen-timeline");
         root.set_height_request(248);
 
-        // Transport bar
+        // Transport & editing toolbar
         let transport = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         transport.set_margin_start(12);
         transport.set_margin_end(12);
@@ -54,16 +68,50 @@ impl V4TimelineWidget {
         }
         let mute_btn = gtk4::ToggleButton::new();
         mute_btn.set_icon_name("audio-volume-muted-symbolic");
+        mute_btn.set_tooltip_text(Some("Mute Recording"));
         {
             let cb = Rc::clone(&on_toggle_mute);
-            mute_btn.connect_toggled(move |b| cb(b.is_active()));
+            mute_btn.connect_clicked(move |_| cb());
         }
         let timecode_label = gtk4::Label::new(Some("00:00.00"));
         timecode_label.add_css_class("monospace");
 
+        let split_btn = gtk4::Button::with_label("Split");
+        split_btn.set_tooltip_text(Some("Split clip at playhead"));
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let cb = Rc::clone(&on_split_at);
+            split_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
+        }
+
+        let trim_btn = gtk4::Button::with_label("+Trim");
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let cb = Rc::clone(&on_add_trim);
+            trim_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
+        }
+
+        let zoom_btn = gtk4::Button::with_label("+Zoom");
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let cb = Rc::clone(&on_add_zoom);
+            zoom_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
+        }
+
+        let annotate_btn = gtk4::Button::with_label("+Text");
+        {
+            let sec_ref = Rc::clone(&timeline_sec);
+            let cb = Rc::clone(&on_add_annotation);
+            annotate_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
+        }
+
         transport.append(&play_btn);
         transport.append(&mute_btn);
         transport.append(&timecode_label);
+        transport.append(&split_btn);
+        transport.append(&trim_btn);
+        transport.append(&zoom_btn);
+        transport.append(&annotate_btn);
         root.append(&transport);
 
         let drawing_area = gtk4::DrawingArea::new();
@@ -97,6 +145,7 @@ impl V4TimelineWidget {
             let rtl_ref = Rc::clone(&rtl);
             let area_ref = drawing_area.clone();
             let tc_ref = timecode_label.clone();
+            let seek_cb = Rc::clone(&on_seek);
             click.connect_pressed(move |_gesture, _n, x, y| {
                 let width = area_ref.width() as f64;
                 let model = V4TimelineModel::build(
@@ -128,12 +177,49 @@ impl V4TimelineWidget {
                     *sec_ref.borrow_mut() = next_sec;
                     tc_ref.set_text(&format_timecode(next_sec));
                     on_select(None);
-                    on_seek(next_sec);
+                    seek_cb(next_sec);
                 }
                 area_ref.queue_draw();
             });
         }
         drawing_area.add_controller(click);
+
+        // Drag gesture for continuous playhead scrubbing
+        let drag = gtk4::GestureDrag::new();
+        let drag_start_x = Rc::new(RefCell::new(0.0_f64));
+        {
+            let sx = Rc::clone(&drag_start_x);
+            drag.connect_drag_begin(move |_g, start_x, _start_y| {
+                *sx.borrow_mut() = start_x;
+            });
+        }
+        {
+            let sx = Rc::clone(&drag_start_x);
+            let doc_ref = Rc::clone(&doc);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let rtl_ref = Rc::clone(&rtl);
+            let area_ref = drawing_area.clone();
+            let tc_ref = timecode_label.clone();
+            let seek_cb = Rc::clone(&on_seek);
+            drag.connect_drag_update(move |_g, offset_x, _offset_y| {
+                let width = area_ref.width() as f64;
+                let cur_x = *sx.borrow() + offset_x;
+                let model = V4TimelineModel::build(
+                    &doc_ref.borrow(),
+                    *sec_ref.borrow(),
+                    width,
+                    *rtl_ref.borrow(),
+                    1.0,
+                );
+                let next_sec = model.sec_from_x(cur_x, width);
+                *sec_ref.borrow_mut() = next_sec;
+                tc_ref.set_text(&format_timecode(next_sec));
+                seek_cb(next_sec);
+                area_ref.queue_draw();
+            });
+        }
+        drawing_area.add_controller(drag);
+
         root.append(&drawing_area);
 
         Self {
@@ -142,6 +228,10 @@ impl V4TimelineWidget {
             timecode_label,
             play_btn,
             mute_btn,
+            split_btn,
+            trim_btn,
+            zoom_btn,
+            annotate_btn,
         }
     }
 

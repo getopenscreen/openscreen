@@ -4,6 +4,9 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
 use adw::prelude::*;
 use libadwaita as adw;
@@ -14,6 +17,7 @@ use openscreen_core::secrets::{
     SecretString, MCP_TOKEN_ACCOUNT,
 };
 
+use crate::exporter::{build_ffmpeg_export_plan, run_ffmpeg_export};
 use crate::i18n::LocaleCatalog;
 use crate::secrets_linux::{
     LinuxPreferencesBundle, LinuxSecretServiceStore, TtsProviderKind, HEYGEN_SECRET_ACCOUNT,
@@ -72,8 +76,23 @@ pub fn build_export_dialog(
     let progress = gtk4::ProgressBar::new();
     progress.set_fraction(0.0);
 
+    let actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let start_btn = gtk4::Button::with_label(&catalog.t("editor.exportDialog.exportMp4"));
     start_btn.add_css_class("suggested-action");
+    start_btn.set_hexpand(true);
+    let cancel_btn = gtk4::Button::with_label("Cancel");
+    cancel_btn.set_sensitive(false);
+    actions_row.append(&start_btn);
+    actions_row.append(&cancel_btn);
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+
+    {
+        let c_flag = Arc::clone(&cancel_flag);
+        cancel_btn.connect_clicked(move |_| {
+            c_flag.store(true, Ordering::Relaxed);
+        });
+    }
 
     {
         let st_ref = Rc::clone(&export_state);
@@ -83,30 +102,101 @@ pub fn build_export_dialog(
         let path_ref = path_row.clone();
         let sum_ref = summary_label.clone();
         let prog_ref = progress.clone();
+        let start_ref = start_btn.clone();
+        let cancel_ref = cancel_btn.clone();
+        let c_flag = Arc::clone(&cancel_flag);
+
         start_btn.connect_clicked(move |_| {
-            let mut st = st_ref.borrow_mut();
-            st.format = if fmt_ref.selected() == 1 {
-                ExportFormat::Gif
-            } else {
-                ExportFormat::Mp4
+            let plan = {
+                let mut st = st_ref.borrow_mut();
+                st.format = if fmt_ref.selected() == 1 {
+                    ExportFormat::Gif
+                } else {
+                    ExportFormat::Mp4
+                };
+                st.quality = match qual_ref.selected() {
+                    0 => ExportQuality::P720,
+                    2 => ExportQuality::Source,
+                    _ => ExportQuality::P1080,
+                };
+                st.output_path = path_ref.text().to_string();
+                st.exporting = true;
+                st.progress_pct = 0;
+                build_ffmpeg_export_plan(&st, &doc_ref.borrow())
             };
-            st.quality = match qual_ref.selected() {
-                0 => ExportQuality::P720,
-                2 => ExportQuality::Source,
-                _ => ExportQuality::P1080,
+            let plan = match plan {
+                Ok(p) => p,
+                Err(err) => {
+                    sum_ref.set_text(&format!("Export blocked: {err}"));
+                    st_ref.borrow_mut().exporting = false;
+                    return;
+                }
             };
-            st.output_path = path_ref.text().to_string();
-            let scene = st.build_scene_for_export(&doc_ref.borrow());
-            st.progress_pct = 100;
-            prog_ref.set_fraction(1.0);
+
+            c_flag.store(false, Ordering::Relaxed);
+            start_ref.set_sensitive(false);
+            cancel_ref.set_sensitive(true);
+            prog_ref.set_fraction(0.05);
             sum_ref.set_text(&format!(
-                "Prepared {}x{} @ {}fps ({} clips) -> {}",
-                scene.output.width,
-                scene.output.height,
-                scene.output.fps.unwrap_or(st.fps as f64),
-                scene.clips.len(),
-                st.output_path
+                "Exporting {}x{} @ {}fps ({} clips) -> {}",
+                plan.scene.output.width,
+                plan.scene.output.height,
+                plan.scene.output.fps.unwrap_or(60.0),
+                plan.scene.clips.len(),
+                st_ref.borrow().output_path
             ));
+
+            enum ExportMsg {
+                Progress(u8),
+                Finished(anyhow::Result<()>),
+            }
+
+            let (tx, rx) = mpsc::channel::<ExportMsg>();
+            let worker_cancel = Arc::clone(&c_flag);
+            std::thread::spawn(move || {
+                let tx_prog = tx.clone();
+                let res = run_ffmpeg_export(&plan, &worker_cancel, move |pct| {
+                    let _ = tx_prog.send(ExportMsg::Progress(pct));
+                });
+                let _ = tx.send(ExportMsg::Finished(res));
+            });
+
+            let st_poll = Rc::clone(&st_ref);
+            let sum_poll = sum_ref.clone();
+            let prog_poll = prog_ref.clone();
+            let start_poll = start_ref.clone();
+            let cancel_poll = cancel_ref.clone();
+
+            gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
+                while let Ok(msg) = rx.try_recv() {
+                    match msg {
+                        ExportMsg::Progress(pct) => {
+                            st_poll.borrow_mut().progress_pct = pct;
+                            prog_poll.set_fraction(pct as f64 / 100.0);
+                        }
+                        ExportMsg::Finished(Ok(())) => {
+                            st_poll.borrow_mut().exporting = false;
+                            st_poll.borrow_mut().progress_pct = 100;
+                            prog_poll.set_fraction(1.0);
+                            sum_poll.set_text(&format!(
+                                "Export complete: {}",
+                                st_poll.borrow().output_path
+                            ));
+                            start_poll.set_sensitive(true);
+                            cancel_poll.set_sensitive(false);
+                            return gtk4::glib::ControlFlow::Break;
+                        }
+                        ExportMsg::Finished(Err(err)) => {
+                            st_poll.borrow_mut().exporting = false;
+                            sum_poll.set_text(&format!("Export stopped: {err}"));
+                            start_poll.set_sensitive(true);
+                            cancel_poll.set_sensitive(false);
+                            return gtk4::glib::ControlFlow::Break;
+                        }
+                    }
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
         });
     }
 
@@ -116,7 +206,7 @@ pub fn build_export_dialog(
     content.append(&group);
     content.append(&progress);
     content.append(&summary_label);
-    content.append(&start_btn);
+    content.append(&actions_row);
 
     toolbar_view.set_content(Some(&content));
     dialog.set_child(Some(&toolbar_view));

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.getopenscreen.OpenScreen</id>
+
+  <name>OpenScreen</name>
+  <summary>Native GTK4 screen recorder and video editor</summary>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <developer id="com.getopenscreen">
+    <name>Etienne Lescot</name>
+  </developer>
+
+  <description>
+    <p>
+      OpenScreen Native for Linux is a pure-Rust GTK4 and Libadwaita screen
+      recorder and non-linear video editor powered by openscreen-core with
+      zero Electron or Chromium runtime overhead.
+    </p>
+    <ul>
+      <li>Zero-copy Vulkan DMA-BUF preview surface with interactive GtkOverlay annotations and PiP webcam</li>
+      <li>Wayland ScreenCast portal and PipeWire capture orchestration with HUD and StatusNotifierItem tray</li>
+      <li>Multi-track timeline, word-level Pango transcript editor, local Whisper STT, and AI assistant</li>
+      <li>Native Secret Service credential storage and FFmpeg MP4/GIF export</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">com.getopenscreen.OpenScreen.desktop</launchable>
+
+  <url type="homepage">https://getopenscreen.com/</url>
+  <url type="bugtracker">https://github.com/getopenscreen/openscreen/issues</url>
+  <url type="vcs-browser">https://github.com/getopenscreen/openscreen</url>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.3.0" date="2026-12-12">
+      <description>
+        <p>Initial native Linux GTK4 and Libadwaita release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

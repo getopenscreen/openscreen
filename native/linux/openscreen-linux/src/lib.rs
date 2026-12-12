@@ -2,12 +2,15 @@
 //!
 //! Linked directly in-memory against `openscreen-core` (zero FFI).
 
+pub mod ai_client;
 pub mod audio;
 pub mod capture;
 pub mod desktop;
+pub mod exporter;
 pub mod gpu_surface;
 pub mod i18n;
 pub mod secrets_linux;
+pub mod stt_client;
 pub mod theme;
 pub mod ui_state;
 pub mod webcam;

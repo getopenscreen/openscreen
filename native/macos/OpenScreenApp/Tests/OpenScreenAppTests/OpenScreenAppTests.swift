@@ -282,7 +282,11 @@ final class OpenScreenAppTests: XCTestCase {
         let coordinator = NativeExportCoordinator()
         try await coordinator.exportGIF(sourcePath: nil, destinationURL: gifURL, fps: 15, loop: true)
         let gifData = try Data(contentsOf: gifURL)
-        XCTAssertTrue(gifData.starts(with: Data("GIF89a".utf8)))
+        XCTAssertGreaterThan(gifData.count, 100)
+        XCTAssertTrue(
+            gifData.starts(with: Data("GIF89a".utf8)) || gifData.starts(with: Data("GIF87a".utf8)),
+            "Expected valid GIF header"
+        )
     }
 
     @MainActor

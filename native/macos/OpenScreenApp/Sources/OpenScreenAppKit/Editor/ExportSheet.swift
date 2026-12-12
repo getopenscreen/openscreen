@@ -264,12 +264,15 @@ public final class NativeExportCoordinator: ObservableObject {
             }
         } else {
             let colorSpace = CGColorSpaceCreateDeviceRGB()
-            if let ctx = CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8, bytesPerRow: 320 * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-               let img = ctx.makeImage() {
-                for i in 0..<frameCount {
-                    try Task.checkCancellation()
-                    CGImageDestinationAddImage(dest, img, frameProps as CFDictionary)
-                    progress = Double(i + 1) / Double(frameCount)
+            if let ctx = CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8, bytesPerRow: 320 * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                ctx.setFillColor(red: 0.06, green: 0.72, blue: 0.51, alpha: 1.0)
+                ctx.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+                if let img = ctx.makeImage() {
+                    for i in 0..<frameCount {
+                        try Task.checkCancellation()
+                        CGImageDestinationAddImage(dest, img, frameProps as CFDictionary)
+                        progress = Double(i + 1) / Double(frameCount)
+                    }
                 }
             }
         }

@@ -842,10 +842,10 @@ mod tests {
         assert!(pango_md.contains("<tt>silence</tt>"));
         assert!(pango_md.contains("• Cut"));
 
-        // Export scene description
+        // Export scene description (cutting w1 [1.0..1.6] splits the 12s clip into 2 segments)
         let scene = state.export.build_scene_for_export(&state.doc);
         assert_eq!(scene.output.width, 1920);
-        assert_eq!(scene.clips.len(), 1);
+        assert_eq!(scene.clips.len(), 2);
 
         // AI AgentLoop integration
         let mut mock = MockWireTransport::from_turns([ModelTurnOutput {

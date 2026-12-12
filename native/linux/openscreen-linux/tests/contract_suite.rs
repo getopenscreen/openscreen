@@ -134,8 +134,9 @@ fn end_to_end_linux_headless_contracts() {
         .unwrap();
     assert!(markdown_to_pango_markup(&ai_res.answer).contains("<tt>openscreen-core</tt>"));
 
+    // Cutting word w1 [0.5..1.2] inside [0.0..10.0] yields 2 exported segments
     let scene = ed.export.build_scene_for_export(&ed.doc);
-    assert_eq!(scene.clips.len(), 1);
+    assert_eq!(scene.clips.len(), 2);
 
     // 4. Audio live mixer
     let mut audio = LiveAudioEngine::new(Box::new(CaptureRingSink::default()));

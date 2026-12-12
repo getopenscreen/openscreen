@@ -382,6 +382,7 @@ mod tests {
             .application_id("com.getopenscreen.OpenScreen.Test")
             .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
             .build();
+        let _ = app.register(gtk4::gio::Cancellable::NONE);
         let projects_root = std::env::temp_dir().join(format!("os_gtk_test_{}", next_unique_id("g")));
         let mut doc = create_empty_document("gtk_smoke", "GTK Smoke", "2026-01-01T00:00:00Z");
         doc.assets.push(AxcutAsset {

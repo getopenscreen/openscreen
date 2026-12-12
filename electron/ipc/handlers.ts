@@ -5488,6 +5488,43 @@ export function registerIpcHandlers(
 		approveDocumentMedia,
 		() => stylePresets.newProjectAppearance(),
 	);
+	ipcMain.handle(
+		"ai-edit-handoff:project-path",
+		async (_event, projectId: string): Promise<string | null> => {
+			try {
+				const primaryPath = aiEditionDocuments.filePathFor(projectId);
+				if (
+					await fs.stat(primaryPath).then(
+						(s) => s.isFile(),
+						() => false,
+					)
+				) {
+					return primaryPath;
+				}
+				const legacyPath = primaryPath.endsWith(".openscreen")
+					? `${primaryPath.slice(0, -".openscreen".length)}.axcut`
+					: null;
+				if (
+					legacyPath &&
+					(await fs.stat(legacyPath).then(
+						(s) => s.isFile(),
+						() => false,
+					))
+				) {
+					return legacyPath;
+				}
+				return null;
+			} catch {
+				return null;
+			}
+		},
+	);
+	ipcMain.handle("ai-edit-handoff:choose-delivery-folder", async (event) => {
+		const result = await showOpenDialogOver(BrowserWindow.fromWebContents(event.sender), {
+			properties: ["openDirectory", "createDirectory"],
+		});
+		return result.canceled ? null : (result.filePaths[0] ?? null);
+	});
 
 	// LlmConfigStore is single-instance for a duller reason — its constructor does
 	// two sync readFileSync plus a safeStorage decrypt, and it was running on every

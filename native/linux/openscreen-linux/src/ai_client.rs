@@ -5,7 +5,7 @@ use anyhow::Result;
 use openscreen_core::ai::{
     get_provider_definition, run_agent_loop, AgentLoopConfig, AgentRunResult, ChatMessage,
 };
-use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
+use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig, TextDeltaCallback};
 use openscreen_core::document::AxcutDocument;
 use openscreen_core::secrets::{resolve_provider_api_key, CredentialSource, SecretStore, SecretString};
 
@@ -53,7 +53,7 @@ pub fn run_live_https_agent_turn(
     user_prompt: &str,
     auth: &ResolvedProviderAuth,
     allow_agent_edits: bool,
-    on_delta: Option<Box<dyn FnMut(&str) + Send>>,
+    on_delta: Option<TextDeltaCallback>,
 ) -> Result<AgentRunResult> {
     let key = auth.api_key.clone().unwrap_or_default();
     if key.is_empty() && auth.base_url.is_none() {

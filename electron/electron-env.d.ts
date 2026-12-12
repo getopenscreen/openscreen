@@ -245,6 +245,12 @@ interface Window {
 			message?: string;
 			error?: string;
 		}>;
+		/** Adds the renderer's microphone to a macOS take as one more audio track (#1653). */
+		attachNativeMacMicrophoneRecording: (payload: {
+			screenVideoPath: string;
+			microphone: import("../src/lib/recordingSession").RecordedVideoAssetInput;
+			offsetMs: number;
+		}) => Promise<{ success: boolean; error?: string }>;
 		isNativeLinuxCaptureAvailable: () => Promise<{
 			success: boolean;
 			available: boolean;

@@ -148,6 +148,7 @@ import {
 	resetLinuxCaptureBackendProbe,
 	resolveX11CaptureSource,
 } from "../recording/linuxCaptureBackend";
+import { muxMicrophoneTrack } from "../recording/muxMicrophoneTrack";
 import {
 	describeSalvagedTake,
 	formatDuration,
@@ -4326,6 +4327,53 @@ export function registerIpcHandlers(
 				return { success: false, error: "Native macOS webcam attachment requires macOS." };
 			}
 			return attachNativeWebcamRecording("macOS", payload);
+		},
+	);
+
+	// Before macOS 15 the helper records no microphone: the renderer does (#1653).
+	ipcMain.handle(
+		"attach-native-mac-microphone-recording",
+		async (
+			_,
+			payload: {
+				screenVideoPath: string;
+				microphone: RecordedVideoAssetInput;
+				offsetMs: number;
+			},
+		) => {
+			try {
+				const screenVideoPath = normalizeVideoSourcePath(payload.screenVideoPath);
+				if (!screenVideoPath || !isPathWithinDir(screenVideoPath, RECORDINGS_DIR)) {
+					return { success: false, error: "The microphone needs a recording output path." };
+				}
+				const microphonePath = resolveRecordingOutputPath(payload.microphone.fileName);
+				// Lowercased: the default macOS volume ignores case.
+				const micKey = path.resolve(microphonePath).toLowerCase();
+				const screenKey = path.resolve(screenVideoPath).toLowerCase();
+				if (micKey === screenKey || micKey === `${screenKey}.mic.tmp.mp4`) {
+					return { success: false, error: "The microphone needs its own recording file." };
+				}
+				await finalizeRecordingFile(
+					recordingStreams,
+					payload.microphone.fileName,
+					microphonePath,
+					payload.microphone.videoData,
+				);
+				await muxMicrophoneTrack(
+					screenVideoPath,
+					microphonePath,
+					Number.isFinite(payload.offsetMs) ? payload.offsetMs : 0,
+				);
+				// The screen file already holds the microphone: a leftover file is not a failure.
+				await fs.rm(microphonePath, { force: true }).catch((error) => {
+					console.warn("Could not remove the merged microphone file:", microphonePath, error);
+				});
+				return { success: true };
+			} catch (error) {
+				// The microphone file stays on disk: the take's voice is not lost.
+				console.error("Failed to add the microphone to the macOS recording:", error);
+				return { success: false, error: error instanceof Error ? error.message : String(error) };
+			}
 		},
 	);
 

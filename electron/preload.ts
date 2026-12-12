@@ -374,6 +374,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	}) => {
 		return ipcRenderer.invoke("attach-native-mac-webcam-recording", payload);
 	},
+	attachNativeMacMicrophoneRecording: (payload: {
+		screenVideoPath: string;
+		microphone: { fileName: string; videoData: ArrayBuffer };
+		offsetMs: number;
+	}) => {
+		return ipcRenderer.invoke("attach-native-mac-microphone-recording", payload);
+	},
 	getCursorTelemetry: (videoPath?: string) => {
 		return ipcRenderer.invoke("get-cursor-telemetry", videoPath);
 	},

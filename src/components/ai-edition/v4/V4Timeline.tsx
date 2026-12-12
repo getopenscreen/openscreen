@@ -358,6 +358,45 @@ function waveformPaths(heights: readonly number[]): { area: string; line: string
 	};
 }
 
+/** Screen pixels per waveform sample once the timeline is zoomed in far enough to
+ *  afford it: fine enough that the dips between words show, coarse enough that the
+ *  line still reads as a shape rather than noise. */
+const WAVE_PX_PER_SAMPLE = 3;
+/** Ceiling on samples per waveform, whatever the zoom, so a long clip at a deep zoom
+ *  cannot build a path of tens of thousands of points. */
+const MAX_WAVE_SAMPLES = 4000;
+
+/**
+ * The timeline scale the waveforms are built at: `pxPerSec` rounded UP to a power of
+ * two, or 0 while unmeasured. Rounded so a wheel zoom only rebuilds the waveforms
+ * each time it doubles, not on every tick; up, so the detail is never coarser than
+ * what is on screen.
+ */
+export function waveformDetailScale(pxPerSec: number): number {
+	if (!Number.isFinite(pxPerSec) || pxPerSec <= 0) return 0;
+	return 2 ** Math.ceil(Math.log2(pxPerSec));
+}
+
+/**
+ * How many samples to draw for `spanSec` of source covering `rangeBlocks` peak blocks.
+ *
+ * Never fewer than the zoom-independent rule (one per ~125ms, floored at 20, capped at
+ * 400), so a zoomed-out timeline looks as it always has. Zoomed in, it follows the
+ * clip's width on screen — one sample per `WAVE_PX_PER_SAMPLE` px — up to the peak
+ * data's own resolution, so word boundaries and short pauses become visible instead of
+ * being folded into one bump (issue #1628).
+ */
+export function waveformSampleCount(
+	spanSec: number,
+	detailPxPerSec: number,
+	rangeBlocks: number,
+): number {
+	const base = Math.min(400, Math.max(20, Math.round(spanSec * 8)));
+	if (!(detailPxPerSec > 0)) return base;
+	const onScreen = Math.round((spanSec * detailPxPerSec) / WAVE_PX_PER_SAMPLE);
+	return Math.max(base, Math.min(onScreen, rangeBlocks, MAX_WAVE_SAMPLES));
+}
+
 // The waveform inside a timeline clip. Derived from peaks data; each asset only
 // decodes once. Renders nothing while decoding or if the source has no audio
 // track, so the clip pill just shows its label until peaks arrive.
@@ -367,11 +406,14 @@ const ClipWaveform = memo(function ClipWaveform({
 	sourceStartSec,
 	sourceEndSec,
 	gain,
+	detailPxPerSec,
 }: {
 	videoUrl: string | undefined;
 	assetDurationSec: number | undefined;
 	sourceStartSec: number;
 	sourceEndSec: number;
+	/** `waveformDetailScale(pxPerSec)` — how much detail the current zoom can show. */
+	detailPxPerSec: number;
 	/** Linear output gain — `audioGainScalar(settings.audioGainDb)`, not the dB.
 	 *  Passed in rather than read from the settings store here: this component is
 	 *  memoised per clip, and subscribing each one to the document would re-render
@@ -390,12 +432,12 @@ const ClipWaveform = memo(function ClipWaveform({
 		const startBlock = Math.max(0, Math.floor(sourceStartSec * blocksPerSec));
 		const endBlock = Math.min(totalBlocks, Math.ceil(sourceEndSec * blocksPerSec));
 		const rangeBlocks = Math.max(1, endBlock - startBlock);
-		// One sample per ~120ms of clip duration — dense enough to follow speech —
-		// but capped so a long recording doesn't build a path of thousands of
-		// points for a clip that is at most ~the timeline width on screen.
-		const sampleCount = Math.min(
-			400,
-			Math.max(20, Math.round((sourceEndSec - sourceStartSec) * 8)),
+		// Detail follows the zoom: one sample per few pixels of the clip on screen,
+		// never coarser than the peaks allow nor finer than they hold.
+		const sampleCount = waveformSampleCount(
+			sourceEndSec - sourceStartSec,
+			detailPxPerSec,
+			rangeBlocks,
 		);
 		const result: number[] = [];
 		for (let i = 0; i < sampleCount; i++) {
@@ -413,7 +455,7 @@ const ClipWaveform = memo(function ClipWaveform({
 			result.push(amp);
 		}
 		return result;
-	}, [peaks, assetDurationSec, sourceStartSec, sourceEndSec]);
+	}, [peaks, assetDurationSec, sourceStartSec, sourceEndSec, detailPxPerSec]);
 
 	if (!levels) return null;
 	// Gain is applied HERE and not inside the memo above, which scans the whole
@@ -470,6 +512,7 @@ const AudioLanePill = memo(function AudioLanePill({
 	slipHint,
 	slipArmed,
 	outputGain,
+	detailPxPerSec,
 	ghost,
 }: {
 	track: AxcutAudioTrack;
@@ -503,6 +546,8 @@ const AudioLanePill = memo(function AudioLanePill({
 	/** Linear project output gain, applied on top of the track gain — the mixer
 	 *  applies both, so the bars must too or they under-read the exported level. */
 	outputGain: number;
+	/** `waveformDetailScale(pxPerSec)`, passed through to the waveforms. */
+	detailPxPerSec: number;
 	/** Where the rest of the file sits around the pill, as percentages of the canvas
 	 *  and the source window it covers. Absent when there is nothing to show. */
 	ghost?: {
@@ -536,6 +581,7 @@ const AudioLanePill = memo(function AudioLanePill({
 						sourceStartSec={ghost.sourceStartSec}
 						sourceEndSec={ghost.sourceEndSec}
 						gain={audioGainScalar(track.gainDb) * outputGain}
+						detailPxPerSec={detailPxPerSec}
 					/>
 				</div>
 			) : null}
@@ -578,6 +624,7 @@ const AudioLanePill = memo(function AudioLanePill({
 					// Track gain AND the project output gain — `finish_audio` applies both and
 					// clamps, so scaling by the track gain alone under-read a boosted output.
 					gain={audioGainScalar(track.gainDb) * outputGain}
+					detailPxPerSec={detailPxPerSec}
 				/>
 				{/* Where the file starts over, so a looping bed reads as one deliberate
 			    repeat rather than a mystery. Only drawn when the pill actually
@@ -786,6 +833,8 @@ export function V4Timeline({
 	// `total`, which is a duration in disguise and so scales with the recording.
 	const navSpan = Math.max(0.02, nav.end - nav.start);
 	const pxPerSec = viewportWidthPx / navSpan / total;
+	// Bucketed so the memoised waveforms rebuild when the zoom doubles, not per tick.
+	const waveDetailPxPerSec = waveformDetailScale(pxPerSec);
 	// Publish the scale so the keyboard shortcuts (NewEditorShell) size a new
 	// region exactly like the buttons below do — `nav` never leaves this
 	// component, so without this they fall back to a flat default and a pill
@@ -2556,6 +2605,7 @@ export function V4Timeline({
 													})}
 													slipArmed={slipArmed}
 													outputGain={audioGainScalar(settings.audioGainDb)}
+													detailPxPerSec={waveDetailPxPerSec}
 													ghost={((g) =>
 														g
 															? {
@@ -2691,6 +2741,7 @@ export function V4Timeline({
 											sourceStartSec={c.sourceStartSec}
 											sourceEndSec={c.sourceEndSec ?? c.sourceStartSec + dur}
 											gain={settings.recordingMuted ? 0 : audioGainScalar(settings.audioGainDb)}
+											detailPxPerSec={waveDetailPxPerSec}
 										/>
 										<div className={styles.tlClipLabel}>
 											<button

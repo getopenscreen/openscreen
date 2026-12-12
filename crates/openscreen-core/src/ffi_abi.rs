@@ -12,16 +12,22 @@ use std::path::PathBuf;
 use std::ptr;
 use std::slice;
 
-use crate::ai::PROVIDER_DEFINITIONS;
+use crate::ai::{run_agent_loop, AgentLoopConfig, ChatMessage, PROVIDER_DEFINITIONS};
+use crate::ai_http::{HttpsSseTransport, HttpsTransportConfig};
 use crate::audio_live::resolve_audio_mix;
-use crate::document::{parse_document_file, AxcutDocument};
+use crate::commands::{apply_command_raw, CommandHistory, CommandOutcome, DocumentCommand};
+use crate::document::{parse_document_file, validate_document, AxcutDocument};
+use crate::export::{build_export_plan, ExportConfig};
 use crate::scene::{build_scene_description, SceneOutput};
 use crate::secrets::{
     migrate_electron_safestorage, InMemorySecretStore, NativeSafeStorageDecryptor,
-    SafeStorageHandoffPayload,
+    SafeStorageHandoffPayload, SecretString,
 };
 use crate::store::ProjectStore;
-use crate::stt::model_manifest_json;
+use crate::stt::{
+    model_manifest_json, normalize_whisper_inference, parse_backend, SttTiming, SttTransport,
+    TcpWhisperTransport,
+};
 use crate::surface::{compute_preview_viewport, validate_zero_copy_surface};
 use crate::timeline::{resolve_native_position, resolve_playback_segments};
 
@@ -656,5 +662,323 @@ pub unsafe extern "C" fn os_surface_validate_zero_copy(desc: *const OsGpuSurface
     match validate_zero_copy_surface(surface) {
         Ok(()) => OsStatus::ok(),
         Err(msg) => OsStatus::err(OsStatusCode::ValidationError, msg),
+    }
+}
+
+/// Opaque Undo/Redo [`CommandHistory`] handle for Swift/C consumers.
+pub struct OsHistory {
+    history: CommandHistory,
+}
+
+#[no_mangle]
+pub extern "C" fn os_history_create() -> *mut OsHistory {
+    Box::into_raw(Box::new(OsHistory {
+        history: CommandHistory::default(),
+    }))
+}
+
+/// # Safety
+/// `history` must be null or a pointer previously returned by [`os_history_create`].
+#[no_mangle]
+pub unsafe extern "C" fn os_history_destroy(history: *mut OsHistory) {
+    if !history.is_null() {
+        drop(unsafe { Box::from_raw(history) });
+    }
+}
+
+/// Apply a [`DocumentCommand`] JSON onto `doc` (optionally recording Undo/Redo in `history`).
+///
+/// # Safety
+/// - `doc`, `cmd_json_ptr`, and `out_result_json` must be valid non-null pointers.
+/// - `history` may be null if Undo/Redo tracking is not requested.
+#[no_mangle]
+pub unsafe extern "C" fn os_command_apply_json(
+    doc: *mut OsDocument,
+    history: *mut OsHistory,
+    cmd_json_ptr: *const c_char,
+    cmd_json_len: usize,
+    out_result_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_result_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_command_apply_json");
+    }
+    let Some(cmd_str) = (unsafe { slice_to_utf8(cmd_json_ptr, cmd_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 command JSON");
+    };
+    let cmd: DocumentCommand = match serde_json::from_str(cmd_str) {
+        Ok(c) => c,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid command JSON: {err}"))
+        }
+    };
+
+    let doc_handle = unsafe { &mut *doc };
+    let outcome_res = if history.is_null() {
+        let mut next = doc_handle.doc.clone();
+        apply_command_raw(&mut next, cmd).and_then(|(label, created_id)| {
+            validate_document(&next)?;
+            doc_handle.doc = next;
+            Ok(CommandOutcome {
+                label,
+                created_id,
+                can_undo: false,
+                can_redo: false,
+            })
+        })
+    } else {
+        let hist_handle = unsafe { &mut *history };
+        hist_handle.history.apply(&mut doc_handle.doc, cmd)
+    };
+
+    match outcome_res.and_then(|o| Ok(serde_json::to_string(&o)?)) {
+        Ok(json) => {
+            unsafe { *out_result_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::ValidationError, format!("{err:#}")),
+    }
+}
+
+/// Undo the latest command recorded in `history`, restoring `doc`.
+///
+/// # Safety
+/// `doc`, `history`, and `out_label` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_undo(
+    doc: *mut OsDocument,
+    history: *mut OsHistory,
+    out_label: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || history.is_null() || out_label.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_undo");
+    }
+    let doc_handle = unsafe { &mut *doc };
+    let hist_handle = unsafe { &mut *history };
+    match hist_handle.history.undo(&mut doc_handle.doc) {
+        Some(label) => {
+            unsafe { *out_label = OsOwnedStr::from_string(label) };
+            OsStatus::ok()
+        }
+        None => OsStatus::err(OsStatusCode::NotFound, "nothing to undo"),
+    }
+}
+
+/// Redo the last undone command recorded in `history`, updating `doc`.
+///
+/// # Safety
+/// `doc`, `history`, and `out_label` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_redo(
+    doc: *mut OsDocument,
+    history: *mut OsHistory,
+    out_label: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || history.is_null() || out_label.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_redo");
+    }
+    let doc_handle = unsafe { &mut *doc };
+    let hist_handle = unsafe { &mut *history };
+    match hist_handle.history.redo(&mut doc_handle.doc) {
+        Some(label) => {
+            unsafe { *out_label = OsOwnedStr::from_string(label) };
+            OsStatus::ok()
+        }
+        None => OsStatus::err(OsStatusCode::NotFound, "nothing to redo"),
+    }
+}
+
+/// Execute an AI editing/chat turn over [`HttpsSseTransport`] + [`run_agent_loop`], updating
+/// `doc` when edits are permitted and returning a JSON summary `{ answer, mutated, wireCalls, turns, usage }`.
+///
+/// # Safety
+/// `doc`, `req_json_ptr`, and `out_result_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_ai_chat_turn_json(
+    doc: *mut OsDocument,
+    req_json_ptr: *const c_char,
+    req_json_len: usize,
+    out_result_json: *mut OsOwnedStr,
+) -> OsStatus {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct AiTurnReq {
+        provider: String,
+        model: String,
+        #[serde(default)]
+        api_key: String,
+        #[serde(default)]
+        base_url: Option<String>,
+        prompt: String,
+        #[serde(default = "default_true")]
+        allow_agent_edits: bool,
+        #[serde(default)]
+        history: Vec<ChatMessage>,
+        #[serde(default = "default_max_turns")]
+        max_turns: usize,
+    }
+    fn default_true() -> bool {
+        true
+    }
+    fn default_max_turns() -> usize {
+        8
+    }
+
+    if doc.is_null() || out_result_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_ai_chat_turn_json");
+    }
+    let Some(req_str) = (unsafe { slice_to_utf8(req_json_ptr, req_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 AI request JSON");
+    };
+    let req: AiTurnReq = match serde_json::from_str(req_str) {
+        Ok(r) => r,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid AI request JSON: {err}"))
+        }
+    };
+
+    let cfg = match HttpsTransportConfig::for_provider(
+        &req.provider,
+        SecretString::new(req.api_key),
+        req.base_url.as_deref(),
+    ) {
+        Ok(c) => c,
+        Err(err) => return OsStatus::err(OsStatusCode::InvalidArgument, format!("{err:#}")),
+    };
+    let mut transport = HttpsSseTransport::new(cfg);
+    let doc_handle = unsafe { &mut *doc };
+    let loop_cfg = AgentLoopConfig {
+        provider_id: req.provider,
+        model: req.model,
+        allow_agent_edits: req.allow_agent_edits,
+        reasoning_effort: None,
+        max_turns: req.max_turns,
+    };
+
+    match run_agent_loop(&doc_handle.doc, &req.history, &req.prompt, &loop_cfg, &mut transport) {
+        Ok(res) => {
+            if res.mutated {
+                doc_handle.doc = res.after;
+            }
+            let payload = serde_json::json!({
+                "answer": res.answer,
+                "mutated": res.mutated,
+                "wireCalls": res.wire_calls,
+                "turns": res.turns,
+                "usage": res.usage,
+            });
+            unsafe { *out_result_json = OsOwnedStr::from_string(payload.to_string()) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Execute STT transcription against a running loopback `whisper-stt-server` (`/inference`),
+/// returning aligned [`SttTranscribeResponse`] JSON.
+///
+/// # Safety
+/// `req_json_ptr` and `out_result_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_stt_transcribe_json(
+    req_json_ptr: *const c_char,
+    req_json_len: usize,
+    out_result_json: *mut OsOwnedStr,
+) -> OsStatus {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SttReq {
+        wav_path: PathBuf,
+        #[serde(default = "default_host")]
+        host: String,
+        port: u16,
+        #[serde(default)]
+        language: Option<String>,
+        #[serde(default)]
+        prompt: Option<String>,
+        #[serde(default)]
+        backend: Option<String>,
+        #[serde(default)]
+        duration_sec: Option<f64>,
+    }
+    fn default_host() -> String {
+        "127.0.0.1".to_string()
+    }
+
+    if out_result_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_result_json");
+    }
+    let Some(req_str) = (unsafe { slice_to_utf8(req_json_ptr, req_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 STT request JSON");
+    };
+    let req: SttReq = match serde_json::from_str(req_str) {
+        Ok(r) => r,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid STT request JSON: {err}"))
+        }
+    };
+    let wav_bytes = match std::fs::read(&req.wav_path) {
+        Ok(b) => b,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::IoError, format!("failed to read WAV: {err}"))
+        }
+    };
+    let fname = req
+        .wav_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("audio.wav");
+    let client = TcpWhisperTransport::new(req.host, req.port);
+    match client.infer(&wav_bytes, fname, req.language.as_deref(), req.prompt.as_deref()) {
+        Ok(raw) => {
+            let normalized = normalize_whisper_inference(
+                req.wav_path,
+                parse_backend(req.backend.as_deref()),
+                raw,
+                None,
+                req.duration_sec,
+                SttTiming::default(),
+            );
+            match serde_json::to_string(&normalized) {
+                Ok(json) => {
+                    unsafe { *out_result_json = OsOwnedStr::from_string(json) };
+                    OsStatus::ok()
+                }
+                Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+            }
+        }
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Compile an [`ExportPlan`] JSON from `doc` and an [`ExportConfig`] JSON payload.
+///
+/// # Safety
+/// `doc`, `cfg_json_ptr`, and `out_plan_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_export_plan_json(
+    doc: *const OsDocument,
+    cfg_json_ptr: *const c_char,
+    cfg_json_len: usize,
+    out_plan_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_plan_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_export_plan_json");
+    }
+    let Some(cfg_str) = (unsafe { slice_to_utf8(cfg_json_ptr, cfg_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid UTF-8 ExportConfig JSON");
+    };
+    let cfg: ExportConfig = match serde_json::from_str(cfg_str) {
+        Ok(c) => c,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid ExportConfig JSON: {err}"))
+        }
+    };
+    let handle = unsafe { &*doc };
+    match build_export_plan(&handle.doc, &cfg).and_then(|p| Ok(serde_json::to_string(&p)?)) {
+        Ok(json) => {
+            unsafe { *out_plan_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::ValidationError, format!("{err:#}")),
     }
 }

@@ -1,20 +1,33 @@
 //! Native Windows desktop application (`openscreen-win.exe`).
 //!
 //! Usage:
-//! - `openscreen-win` — launches the Win32 + DirectComposition + Direct2D + DirectWrite + WASAPI editor
+//! - `openscreen-win [project.openscreen]` — launches the Win32 + DirectComposition + Direct2D + DirectWrite + WASAPI editor
+//! - `openscreen-win --hud` — launches in click-through HUD recording bar mode (`Ctrl+Shift+O` / tray opens Editor)
 //! - `openscreen-win --smoke-offscreen [--theme dark|light] [--locale ar]` — runs the GPU/UIA/Audio
 //!   offscreen verification pass and prints JSON diagnostics without opening a GUI window.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use openscreen_core::document::{create_empty_document, AxcutDocument};
+use openscreen_core::document::{create_empty_document, parse_document_file, AxcutDocument};
 use openscreen_core::store::ProjectStore;
 use openscreen_win::theme::{LocaleBundle, ThemeMode};
 use openscreen_win::ui_model::{build_uia_tree, compute_editor_layout, EditorPilotState};
 
-fn parse_args() -> (bool, Option<PathBuf>, Option<PathBuf>, ThemeMode, String) {
+struct CliArgs {
+    smoke_offscreen: bool,
+    start_hud_only: bool,
+    project_file: Option<PathBuf>,
+    projects_dir: Option<PathBuf>,
+    locales_dir: Option<PathBuf>,
+    theme: ThemeMode,
+    locale: String,
+}
+
+fn parse_args() -> CliArgs {
     let mut smoke_offscreen = false;
+    let mut start_hud_only = false;
+    let mut project_file: Option<PathBuf> = None;
     let mut projects_dir: Option<PathBuf> = None;
     let mut locales_dir: Option<PathBuf> = None;
     let mut theme = ThemeMode::Dark;
@@ -24,6 +37,7 @@ fn parse_args() -> (bool, Option<PathBuf>, Option<PathBuf>, ThemeMode, String) {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--smoke-offscreen" => smoke_offscreen = true,
+            "--hud" => start_hud_only = true,
             "--projects-dir" => projects_dir = it.next().map(PathBuf::from),
             "--locales-dir" => locales_dir = it.next().map(PathBuf::from),
             "--theme" => {
@@ -40,13 +54,34 @@ fn parse_args() -> (bool, Option<PathBuf>, Option<PathBuf>, ThemeMode, String) {
                     locale = l;
                 }
             }
+            other if !other.starts_with('-') && project_file.is_none() => {
+                project_file = Some(PathBuf::from(other));
+            }
             _ => {}
         }
     }
-    (smoke_offscreen, projects_dir, locales_dir, theme, locale)
+    CliArgs {
+        smoke_offscreen,
+        start_hud_only,
+        project_file,
+        projects_dir,
+        locales_dir,
+        theme,
+        locale,
+    }
 }
 
-fn load_initial_document(projects_dir: Option<&PathBuf>) -> AxcutDocument {
+fn load_initial_document(
+    project_file: Option<&PathBuf>,
+    projects_dir: Option<&PathBuf>,
+) -> AxcutDocument {
+    if let Some(file) = project_file {
+        if let Ok(raw) = std::fs::read_to_string(file) {
+            if let Ok(doc) = parse_document_file(&raw) {
+                return doc;
+            }
+        }
+    }
     if let Some(dir) = projects_dir {
         let store = ProjectStore::new(dir);
         if let Ok(list) = store.list_projects() {
@@ -67,15 +102,15 @@ fn run_windows_app() -> anyhow::Result<()> {
     use openscreen_win::win_gpu::ZeroCopyGpuPipeline;
     use openscreen_win::win_shell::Win32PilotSession;
 
-    let (smoke_offscreen, projects_dir, locales_dir, theme, locale) = parse_args();
-    let doc = load_initial_document(projects_dir.as_ref());
-    if let Some(loc_dir) = locales_dir {
-        let _bundle = LocaleBundle::load_from_dir(&loc_dir, &locale);
+    let args = parse_args();
+    let doc = load_initial_document(args.project_file.as_ref(), args.projects_dir.as_ref());
+    if let Some(loc_dir) = args.locales_dir {
+        let _bundle = LocaleBundle::load_from_dir(&loc_dir, &args.locale);
     }
 
-    let state = EditorPilotState::new(doc.clone(), theme, locale.clone());
+    let state = EditorPilotState::new(doc.clone(), args.theme, args.locale.clone());
 
-    if smoke_offscreen {
+    if args.smoke_offscreen {
         let gpu = ZeroCopyGpuPipeline::new()?;
         let summary = gpu.run_offscreen_smoke(&state)?;
         let layout = compute_editor_layout(&state, 1280.0, 720.0);
@@ -89,7 +124,7 @@ fn run_windows_app() -> anyhow::Result<()> {
                 "zeroCopyValid": summary.zero_copy_valid,
                 "usedWarpFallback": summary.used_warp_fallback,
                 "uiaRoot": uia.automation_id,
-                "locale": locale,
+                "locale": args.locale,
             })
         );
         return Ok(());
@@ -97,18 +132,19 @@ fn run_windows_app() -> anyhow::Result<()> {
 
     let audio_state = Arc::new(Mutex::new(SharedAudioMixerState::new(doc, 48_000)));
     let _wasapi = WasapiOutputEngine::start(Arc::clone(&audio_state)).ok();
-    let mut session = Win32PilotSession::create(state, audio_state, 1280, 720)?;
+    let mut session =
+        Win32PilotSession::create(state, audio_state, 1280, 720, args.start_hud_only)?;
     session.run_event_loop()
 }
 
 #[cfg(not(windows))]
 fn run_windows_app() -> anyhow::Result<()> {
-    let (_smoke, projects_dir, locales_dir, theme, locale) = parse_args();
-    let doc = load_initial_document(projects_dir.as_ref());
-    if let Some(loc_dir) = locales_dir {
-        let _bundle = LocaleBundle::load_from_dir(&loc_dir, &locale);
+    let args = parse_args();
+    let doc = load_initial_document(args.project_file.as_ref(), args.projects_dir.as_ref());
+    if let Some(loc_dir) = args.locales_dir {
+        let _bundle = LocaleBundle::load_from_dir(&loc_dir, &args.locale);
     }
-    let state = EditorPilotState::new(doc, theme, locale);
+    let state = EditorPilotState::new(doc, args.theme, args.locale);
     let layout = compute_editor_layout(&state, 1280.0, 720.0);
     let uia = build_uia_tree(&state, &layout);
     eprintln!(

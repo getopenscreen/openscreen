@@ -1,9 +1,18 @@
 //! Pure-Rust editor & HUD UI layout, hit-testing, UIA accessibility tree, and IME composition state.
 
+use std::path::PathBuf;
+
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use openscreen_core::ai::{run_agent_loop, AgentLoopConfig, AgentTransport, ChatMessage};
 use openscreen_core::audio_live::{edited_timeline_duration_sec, resolve_audio_mix, AudioMixerPlan};
+use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::AxcutDocument;
+use openscreen_core::export::{build_export_plan, ExportConfig, ExportFormat, ExportPlan, ExportQuality};
+use openscreen_core::stt::{
+    normalize_whisper_inference, parse_backend, SttTiming, SttTranscribeResponse, SttTransport,
+};
 use openscreen_core::surface::{
     compute_preview_viewport, hit_test_overlays, project_overlays_at_time, OverlayHitBox,
     ViewportRect,
@@ -181,6 +190,7 @@ impl HudPilotState {
 
 pub struct EditorPilotState {
     pub doc: AxcutDocument,
+    pub history: CommandHistory,
     pub theme: ThemeMode,
     pub locale: String,
     pub mode: EditorWorkspaceMode,
@@ -191,6 +201,10 @@ pub struct EditorPilotState {
     pub playing: bool,
     pub mute_recording: bool,
     pub selected_id: Option<String>,
+    pub provider_id: String,
+    pub model_id: String,
+    pub allow_agent_edits: bool,
+    pub chat_history: Vec<ChatMessage>,
     pub chat_messages: Vec<String>,
     pub export_format: String,
     pub export_fps: u32,
@@ -201,6 +215,7 @@ impl EditorPilotState {
     pub fn new(doc: AxcutDocument, theme: ThemeMode, locale: impl Into<String>) -> Self {
         Self {
             doc,
+            history: CommandHistory::default(),
             theme,
             locale: locale.into(),
             mode: EditorWorkspaceMode::Edit,
@@ -211,6 +226,10 @@ impl EditorPilotState {
             playing: false,
             mute_recording: false,
             selected_id: None,
+            provider_id: "openai".into(),
+            model_id: "gpt-4o".into(),
+            allow_agent_edits: true,
+            chat_history: Vec::new(),
             chat_messages: vec!["Assistant ready (openscreen-core AI + DirectWrite).".into()],
             export_format: "mp4".into(),
             export_fps: 60,
@@ -224,6 +243,93 @@ impl EditorPilotState {
 
     pub fn audio_plan(&self) -> AudioMixerPlan {
         resolve_audio_mix(&self.doc, self.timeline_sec, self.mute_recording)
+    }
+
+    pub fn apply_command(&mut self, cmd: DocumentCommand) -> Result<CommandOutcome> {
+        self.history.apply(&mut self.doc, cmd)
+    }
+
+    pub fn undo(&mut self) -> Option<String> {
+        self.history.undo(&mut self.doc)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        self.history.redo(&mut self.doc)
+    }
+
+    /// Execute one chat/agent turn over any [`AgentTransport`] (`HttpsSseTransport` or mock),
+    /// updating `doc`, `chat_history`, and `chat_messages`.
+    pub fn trigger_chat_turn(
+        &mut self,
+        prompt: &str,
+        transport: &mut dyn AgentTransport,
+    ) -> Result<String> {
+        self.chat_messages.push(format!("User: {prompt}"));
+        let cfg = AgentLoopConfig {
+            provider_id: self.provider_id.clone(),
+            model: self.model_id.clone(),
+            allow_agent_edits: self.allow_agent_edits,
+            reasoning_effort: None,
+            max_turns: 8,
+        };
+        let res = run_agent_loop(&self.doc, &self.chat_history, prompt, &cfg, transport)?;
+        if res.mutated {
+            self.doc = res.after;
+        }
+        self.chat_history = res.final_history;
+        let reply = res.answer;
+        self.chat_messages.push(format!("Assistant: {reply}"));
+        Ok(reply)
+    }
+
+    /// Build the active FFmpeg export plan for the `ExportDialog` state.
+    pub fn build_current_export_plan(&self, output_path: PathBuf) -> Result<ExportPlan> {
+        let format = match self.export_format.to_ascii_lowercase().as_str() {
+            "gif" => ExportFormat::Gif,
+            "mov" => ExportFormat::Mov,
+            _ => ExportFormat::Mp4,
+        };
+        build_export_plan(
+            &self.doc,
+            &ExportConfig {
+                width: 1920,
+                height: 1080,
+                fps: self.export_fps.max(1) as f64,
+                format,
+                quality: ExportQuality::High,
+                output_path,
+                mute_recording: self.mute_recording,
+                ffmpeg_binary: None,
+            },
+        )
+    }
+
+    /// Transcribe an audio/WAV file via [`SttTransport`] (`TcpWhisperTransport`) and align with VAD.
+    pub fn transcribe_via_stt(
+        &self,
+        wav_path: PathBuf,
+        wav_bytes: &[u8],
+        language: Option<&str>,
+        transport: &dyn SttTransport,
+    ) -> Result<SttTranscribeResponse> {
+        let fname = wav_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("audio.wav");
+        let raw = transport.infer(
+            wav_bytes,
+            fname,
+            language,
+            self.doc.project.vocabulary.as_deref(),
+        )?;
+        Ok(normalize_whisper_inference(
+            wav_path,
+            parse_backend(None),
+            raw,
+            None,
+            self.doc.assets.first().and_then(|a| a.duration_sec),
+            SttTiming::default(),
+        ))
     }
 }
 

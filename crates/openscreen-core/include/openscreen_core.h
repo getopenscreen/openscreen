@@ -32,6 +32,7 @@ typedef enum OsStatusCode {
 typedef struct OsEngine OsEngine;
 typedef struct OsDocument OsDocument;
 typedef struct OsStore OsStore;
+typedef struct OsHistory OsHistory;
 
 typedef struct OsGpuSurfaceDesc {
     enum OsGpuBackend backend;
@@ -144,6 +145,37 @@ struct OsStatus os_surface_compute_viewport(
     float padding_px,
     struct OsViewportRect *out_rect);
 struct OsStatus os_surface_validate_zero_copy(const struct OsGpuSurfaceDesc *desc);
+
+struct OsHistory *os_history_create(void);
+void os_history_destroy(struct OsHistory *history);
+struct OsStatus os_command_apply_json(
+    struct OsDocument *doc,
+    struct OsHistory *history,
+    const char *cmd_json_ptr,
+    size_t cmd_json_len,
+    struct OsOwnedStr *out_result_json);
+struct OsStatus os_undo(
+    struct OsDocument *doc,
+    struct OsHistory *history,
+    struct OsOwnedStr *out_label);
+struct OsStatus os_redo(
+    struct OsDocument *doc,
+    struct OsHistory *history,
+    struct OsOwnedStr *out_label);
+struct OsStatus os_ai_chat_turn_json(
+    struct OsDocument *doc,
+    const char *req_json_ptr,
+    size_t req_json_len,
+    struct OsOwnedStr *out_result_json);
+struct OsStatus os_stt_transcribe_json(
+    const char *req_json_ptr,
+    size_t req_json_len,
+    struct OsOwnedStr *out_result_json);
+struct OsStatus os_export_plan_json(
+    const struct OsDocument *doc,
+    const char *cfg_json_ptr,
+    size_t cfg_json_len,
+    struct OsOwnedStr *out_plan_json);
 
 #ifdef __cplusplus
 }

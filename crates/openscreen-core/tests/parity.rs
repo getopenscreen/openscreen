@@ -8,13 +8,14 @@ use openscreen_core::document::{
     LayoutPreset, RegionOrigin, Rotation3DPreset, AXCUT_SCHEMA_VERSION,
 };
 use openscreen_core::ffi_abi::{
-    os_ai_providers_json, os_audio_resolve_mix_json, os_core_version,
+    os_ai_providers_json, os_audio_resolve_mix_json, os_command_apply_json, os_core_version,
     os_document_build_scene_json, os_document_destroy, os_document_parse,
     os_document_resolve_native_position, os_document_to_json, os_engine_create, os_engine_destroy,
-    os_migrate_safestorage_json, os_store_create_project, os_store_destroy,
-    os_store_list_projects_json, os_store_open, os_str_free, os_stt_model_manifest_json,
-    os_surface_compute_viewport, os_surface_validate_zero_copy, OsGpuBackend, OsGpuSurfaceDesc,
-    OsOwnedStr, OsStatusCode, OsViewportRect,
+    os_export_plan_json, os_history_create, os_history_destroy, os_migrate_safestorage_json,
+    os_redo, os_store_create_project, os_store_destroy, os_store_list_projects_json,
+    os_store_open, os_str_free, os_stt_model_manifest_json, os_surface_compute_viewport,
+    os_surface_validate_zero_copy, os_undo, OsGpuBackend, OsGpuSurfaceDesc, OsOwnedStr,
+    OsStatusCode, OsViewportRect,
 };
 use openscreen_core::scene::{
     build_scene_description, SceneBackground, SceneDescription, SceneOutput, WallpaperMotion,
@@ -796,6 +797,57 @@ fn scene_builder_and_c_abi_roundtrip() {
         os_document_destroy(doc_handle);
         os_store_destroy(store_handle);
         let _ = std::fs::remove_dir_all(&ffi_dir);
+
+        // Exercise C-ABI commands + Undo/Redo + ExportPlan
+        let mut cmd_doc = ptr::null_mut();
+        let st_p = os_document_parse(
+            json_bytes.as_ptr() as *const std::ffi::c_char,
+            json_bytes.len(),
+            &mut cmd_doc,
+        );
+        assert_eq!(st_p.code, OsStatusCode::Ok);
+        os_str_free(st_p.message);
+
+        let hist = os_history_create();
+        let zoom_cmd = r#"{"type":"addZoomRegion","startMs":1000,"endMs":3000,"depth":3}"#;
+        let mut cmd_out = OsOwnedStr::empty();
+        let st_cmd = os_command_apply_json(
+            cmd_doc,
+            hist,
+            zoom_cmd.as_ptr() as *const std::ffi::c_char,
+            zoom_cmd.len(),
+            &mut cmd_out,
+        );
+        assert_eq!(st_cmd.code, OsStatusCode::Ok);
+        os_str_free(cmd_out);
+        os_str_free(st_cmd.message);
+
+        let mut undo_lbl = OsOwnedStr::empty();
+        let st_undo = os_undo(cmd_doc, hist, &mut undo_lbl);
+        assert_eq!(st_undo.code, OsStatusCode::Ok);
+        os_str_free(undo_lbl);
+        os_str_free(st_undo.message);
+
+        let mut redo_lbl = OsOwnedStr::empty();
+        let st_redo = os_redo(cmd_doc, hist, &mut redo_lbl);
+        assert_eq!(st_redo.code, OsStatusCode::Ok);
+        os_str_free(redo_lbl);
+        os_str_free(st_redo.message);
+
+        let exp_cfg = r#"{"width":1280,"height":720,"fps":60,"format":"mp4","quality":"balanced","outputPath":"out.mp4"}"#;
+        let mut exp_json = OsOwnedStr::empty();
+        let st_exp = os_export_plan_json(
+            cmd_doc,
+            exp_cfg.as_ptr() as *const std::ffi::c_char,
+            exp_cfg.len(),
+            &mut exp_json,
+        );
+        assert_eq!(st_exp.code, OsStatusCode::Ok);
+        os_str_free(exp_json);
+        os_str_free(st_exp.message);
+
+        os_history_destroy(hist);
+        os_document_destroy(cmd_doc);
 
         os_engine_destroy(engine);
     }

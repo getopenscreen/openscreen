@@ -9,6 +9,7 @@ pub mod capture;
 pub mod theme;
 pub mod uia;
 pub mod ui_model;
+pub mod vault;
 
 #[cfg(windows)]
 pub mod win_gpu;
@@ -213,6 +214,35 @@ mod tests {
         assert_eq!(ime.display_text(), "日本");
         ime.push_char('語');
         assert_eq!(ime.display_text(), "日本語");
+
+        // Undo/Redo commands + ExportPlan + AgentLoop wiring on EditorPilotState
+        state
+            .apply_command(openscreen_core::commands::DocumentCommand::SplitClip {
+                clip_id: "clip_1".into(),
+                at_timeline_sec: 10.0,
+            })
+            .unwrap();
+        assert_eq!(state.doc.timeline.clips.len(), 2);
+        assert_eq!(state.undo().as_deref(), Some("Split clip"));
+        assert_eq!(state.doc.timeline.clips.len(), 1);
+        assert_eq!(state.redo().as_deref(), Some("Split clip"));
+        assert_eq!(state.doc.timeline.clips.len(), 2);
+
+        let plan = state
+            .build_current_export_plan(std::path::PathBuf::from("render.mp4"))
+            .unwrap();
+        assert_eq!(plan.total_frames, 1200);
+
+        let mut mock = openscreen_core::ai::MockWireTransport::from_turns([
+            openscreen_core::ai::ModelTurnOutput {
+                text: "Done inspecting project.".into(),
+                tool_calls: Vec::new(),
+                usage: None,
+                raw_sse: None,
+            },
+        ]);
+        let reply = state.trigger_chat_turn("Status?", &mut mock).unwrap();
+        assert_eq!(reply, "Done inspecting project.");
     }
 
     #[cfg(windows)]

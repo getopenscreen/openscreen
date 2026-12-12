@@ -9,7 +9,9 @@
 pub mod ai;
 pub mod ai_http;
 pub mod audio_live;
+pub mod commands;
 pub mod document;
+pub mod export;
 pub mod ffi_abi;
 pub mod scene;
 pub mod secrets;

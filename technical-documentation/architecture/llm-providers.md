@@ -138,3 +138,15 @@ Everything returns `{models, error?}` rather than throwing, so the settings UI c
 - **MiniMax discovery spends the user's key.** Nine probe requests per discovery click, uncached, at `max_tokens: 1`. Cache per key if it ever moves to a hot path.
 - **No reasoning-effort validation at the IPC boundary.** `LlmConfig.reasoningEffort` is a bare `string` in `llm-config-store.ts` and is cast with `as never` into `buildLangChainReasoningOptions`; an unrecognised value falls through to the capability default rather than being rejected.
 - **The agent is stateless per turn.** `invokeOpenScreenAgent` builds a fresh `createDeepAgent` for every message; conversation continuity comes from replaying `history`. Passing a `checkpointer` would make langgraph threads stateful — noted in the code as a later step.
+
+## Voice, TTS, and HeyGen Avatar providers
+
+Voice Studio enhancement, Text-to-Speech, and HeyGen Avatar configuration extend the same BYOK `safeStorage` vault (`LlmConfigStore` / `llm-credentials.enc`) while keeping chat-LLM selection separate in `<userData>/audio-config.json`:
+
+| File | Role |
+|---|---|
+| [`electron/ai-edition/audio-provider-registry.ts`](../../electron/ai-edition/audio-provider-registry.ts) | Declarative registry for `google` (Gemini TTS), `elevenlabs` (TTS + Audio Isolation), `heygen` (Avatar v3), and offline `sherpa-onnx` models (`kokoro`, `piper`). |
+| [`electron/ai-edition/audio-config-store.ts`](../../electron/ai-edition/audio-config-store.ts) | `AudioConfigStore` persisting active TTS provider/model/voice, local model ids, voice enhancement backend, and HeyGen defaults. |
+| [`electron/ai-edition/tts-providers.ts`](../../electron/ai-edition/tts-providers.ts) | Typed `fetch` REST clients for Gemini (`POST /v1beta/interactions`, `GET /v1beta/voices`), ElevenLabs (`/v1/voices`, `/v1/text-to-speech`, `/v1/audio-isolation`), and HeyGen (`/v2/avatars`, `/v2/voices`, `/v3/videos`) — no `@google/genai` SDK dependency. |
+| [`electron/media/ttsModelManager.ts`](../../electron/media/ttsModelManager.ts) | Downloads and extracts offline `sherpa-onnx` Kokoro/Piper models into `<userData>/models/tts/`. |
+| [`src/components/ai-edition/VoiceProviderSettings.tsx`](../../src/components/ai-edition/VoiceProviderSettings.tsx) | Settings section mounted inside `ProviderSettings.tsx`; manages API keys (sharing `google` with LLM without exposing `elevenlabs`/`heygen` to chat LLMs), connection tests, local model downloads, and HeyGen defaults. |

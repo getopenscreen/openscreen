@@ -50,12 +50,20 @@ import {
 	TRANSCRIBE_TOOL,
 } from "./openscreen-mcp-server";
 import { PROJECT_EDIT_TOOLS } from "./project-tools";
+import {
+	ENHANCE_VOICE_TOOL,
+	GENERATE_SPEECH_TOOL,
+	LIST_VOICE_PROVIDERS_TOOL,
+	VOICE_EDIT_TOOLS,
+} from "./voice-tools";
 
 const DISCOVERY_FILE = "mcp-app.json";
 /** Connect, token and MCP handshake: the app answers in milliseconds when it is alive. */
 const CONNECT_TIMEOUT_MS = 3_000;
 // Above the editor's own 30 s for a snapshot plus 30 s for an apply.
 const CALL_TIMEOUT_MS = 90_000;
+// Cloud voice isolation, TTS + HeyGen avatar polling can take several minutes.
+const VOICE_TOOL_TIMEOUT_MS = 10 * 60_000;
 // Whisper over a whole recording: above the editor's own hour for it.
 const TRANSCRIBE_TIMEOUT_MS = 65 * 60_000;
 const MAX_TOKEN_LINE_BYTES = 256;
@@ -273,11 +281,11 @@ export async function connectToApp(
 
 /** A call that changes nothing, so running it again here after a lost answer is safe. */
 function isReadOnly(name: string): boolean {
-	if (name === LIST_PROJECTS_TOOL) return true;
+	if (name === LIST_PROJECTS_TOOL || name === LIST_VOICE_PROVIDERS_TOOL) return true;
 	if (name === "createCheckpoint" || name === "restoreCheckpoint" || name === TRANSCRIBE_TOOL) {
 		return false;
 	}
-	return !isMutatingTool(name) && !PROJECT_EDIT_TOOLS.has(name);
+	return !isMutatingTool(name) && !PROJECT_EDIT_TOOLS.has(name) && !VOICE_EDIT_TOOLS.has(name);
 }
 
 /**
@@ -313,7 +321,14 @@ export function routeToApp(options: {
 			return (await connection.client.callTool(
 				{ name, arguments: (args ?? {}) as Record<string, unknown> },
 				undefined,
-				{ timeout: name === TRANSCRIBE_TOOL ? TRANSCRIBE_TIMEOUT_MS : CALL_TIMEOUT_MS },
+				{
+					timeout:
+						name === TRANSCRIBE_TOOL
+							? TRANSCRIBE_TIMEOUT_MS
+							: name === ENHANCE_VOICE_TOOL || name === GENERATE_SPEECH_TOOL
+								? VOICE_TOOL_TIMEOUT_MS
+								: CALL_TIMEOUT_MS,
+				},
 			)) as CallToolResult;
 		} catch {
 			// Closed or timed out: a hung app must not hold every later call too.

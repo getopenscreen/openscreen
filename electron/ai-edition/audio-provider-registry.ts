@@ -308,6 +308,8 @@ export const CLOUD_AUDIO_PROVIDER_IDS: readonly CloudAudioProviderId[] = [
 	"heygen",
 ];
 
+export const AUDIO_PROVIDER_IDS = ["google", "elevenlabs", "kokoro", "piper", "heygen"] as const;
+
 export const TTS_PROVIDER_IDS: readonly TtsProviderId[] = [
 	"kokoro",
 	"piper",

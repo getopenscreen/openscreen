@@ -306,3 +306,11 @@ runner checks mutation consent with `isMutatingTool` before executing a write. T
 HTTP tests exercise a real client/server add/move/set/read/remove cycle, compare the
 document and native scene with the UI's shared mutations, verify the preset enum and
 mutation annotations, and refuse all three layout writes when MCP edits are disabled.
+
+## Voice Studio, TTS, and HeyGen Avatar tools
+
+[`electron/mcp/voice-tools.ts`](../../electron/mcp/voice-tools.ts) adds three audio-generation and voice-treatment tools when `McpToolDeps.voiceTools` is wired in `registerIpcHandlers`:
+
+- **`listVoiceProviders({ provider?, language?, search? })`** (`readOnlyHint: true`): inspects local and cloud enhancement modes (`fast`, `quality`, `enhance`, `elevenlabs-isolation`), TTS providers (`google`, `elevenlabs`, local `sherpa-onnx` `kokoro`/`piper` with model download status), HeyGen avatar availability, and active defaults — never exposing raw API keys.
+- **`enhanceVoice({ assetId?, mode, confirmMixedAudio?, confirmCloudUpload? })`**: applies or removes non-destructive studio voice treatment (`asset.voiceTreatment`). Enforces `MCP edits`, closed-project checkpoints, mixed-audio confirmation on video assets, and explicit `confirmCloudUpload` before uploading to ElevenLabs Audio Isolation.
+- **`generateSpeech({ text, mode?, startSec?, anchorAssetId?, anchorWordId?, side?, provider?, model?, voiceId?, avatarId?, visualMode?, style?, gainDb?, fadeInMs?, fadeOutMs?, muteRecording? })`**: synthesizes TTS audio (`ttsService.ts`) and/or HeyGen avatar video (`heygenService.ts`), placing a `"voiceover"` track (`audioTracks[]`, supporting `muteRecording` aligned with `#1732`) or inserting/replacing an `ext:<wordId>` clip in the transcript (`freeze-frame` or `heygen-avatar`), and reminding callers to verify loudness and silences with `getAudioReport`. Both `enhanceVoice` and `generateSpeech` use `VOICE_TOOL_TIMEOUT_MS` (10 min) over [`app-channel.ts`](../../electron/mcp/app-channel.ts).

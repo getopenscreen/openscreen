@@ -147,9 +147,16 @@ const DECLARED: WritePath[] = [
 	// Ctrl+S / File > Save.
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleSave", "save", "gesture"),
 	w("src/components/ai-edition/NewEditorShell.tsx", "runVoiceTreatmentWrite", "save", "gesture"),
-	// A word typed into the transcript pane, and the deletion of one. Both are the user's
-	// own edits to the transcript; neither touches the timeline.
+	// A word typed into the transcript pane (including spoken TTS / HeyGen avatar insertion)
+	// and explicit regeneration/deletion. All are direct user edits in the transcript pane.
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleInsertWord", "save", "gesture"),
+	w("src/components/ai-edition/NewEditorShell.tsx", "handleInsertWord", "save", "gesture"),
+	w(
+		"src/components/ai-edition/NewEditorShell.tsx",
+		"handleRegenerateSpeechWord",
+		"save",
+		"gesture",
+	),
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleRemoveWords", "save", "gesture"),
 	// The transcript lane, chosen in the pane and stored on the document because it decides
 	// the captions burnt into the export (#560). Written through `useCaptions.set`, which
@@ -159,8 +166,8 @@ const DECLARED: WritePath[] = [
 	// between the read and the save can no longer overwrite the cut.
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleRemoveTrimRanges", "save", "gesture"),
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleTrimTimelineSpan", "save", "gesture"),
-	// A word rewritten in the transcript pane. A correction, not a cut: it writes
-	// `transcript.words[].text` and leaves the timeline alone.
+	// A word rewritten in the transcript pane (or re-synthesized for an existing ext: word).
+	w("src/components/ai-edition/NewEditorShell.tsx", "handleSetWordText", "save", "gesture"),
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleSetWordText", "save", "gesture"),
 	// Ctrl+V of a copied region: an audio track, zoom, annotation, or a legacy span.
 	w("src/components/ai-edition/NewEditorShell.tsx", "pasteRegion", "save", "gesture"),
@@ -173,6 +180,8 @@ const DECLARED: WritePath[] = [
 	w("src/components/ai-edition/NewEditorShell.tsx", "unsubSaveBeforeClose", "save", "gesture"),
 	// Changing a passage from the Layout pane is an explicit edit.
 	w("src/components/ai-edition/RightPanes.tsx", "LayoutPane", "save", "gesture"),
+	// Synthesizing and placing a TTS voiceover track from the Audio pane is an explicit user action.
+	w("src/components/ai-edition/RightPanes.tsx", "handleGenerateVoiceover", "save", "gesture"),
 	// Drag previews and rollbacks never record; only release commits the gesture.
 	w("src/components/ai-edition/v4/LayoutLane.tsx", "cancel", "set", "automatic"),
 	w("src/components/ai-edition/v4/LayoutLane.tsx", "finish", "save", "gesture"),

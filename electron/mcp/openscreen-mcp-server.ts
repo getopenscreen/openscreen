@@ -102,6 +102,17 @@ import {
 	SET_PROJECT_INFO_TOOL,
 	setProjectInfo,
 } from "./project-tools";
+import {
+	ENHANCE_VOICE_TOOL,
+	GENERATE_SPEECH_TOOL,
+	LIST_VOICE_PROVIDERS_TOOL,
+	runEnhanceVoice,
+	runGenerateSpeech,
+	runListVoiceProviders,
+	VOICE_EDIT_TOOLS,
+	VOICE_TOOL_DEFS,
+	type VoiceMcpDeps,
+} from "./voice-tools";
 
 export const MCP_SERVER_NAME = "openscreen";
 export const MCP_ENDPOINT_PATH = "/mcp";
@@ -185,6 +196,8 @@ export interface McpToolDeps extends ImportMediaDeps {
 	stylePresets?: () => Promise<StylePreset[]>;
 	/** The main process's on-device Whisper (`SttManager.transcribe`). Absent: no transcribe tool. */
 	transcribe?(request: SttTranscribeRequest): Promise<SttTranscribeResponse>;
+	/** Studio voice enhancement, TTS, and HeyGen avatar tools. Absent in bare unit fixtures. */
+	voiceTools?: VoiceMcpDeps;
 	version: string;
 	/** `openscreen mcp` only: a newer OpenScreen to tell the user about, for the user who never
 	 *  opens the app and so never sees its update button. */
@@ -576,6 +589,17 @@ export function createToolRunner(deps: McpToolDeps): McpToolRunner {
 		args: unknown,
 		call: CallOptions,
 	): Promise<CallToolResult> {
+		if (VOICE_EDIT_TOOLS.has(name)) {
+			if (!call.editsAllowed) {
+				return textResult(consentRequired(name, args, MCP_EDITS_SETTING).resultJson, true);
+			}
+			if ((await deps.projects.projectOpenInEditor()) === projectId) {
+				return textResult(new ProjectOpenInEditorError(projectId).message, true);
+			}
+			if (!hasCheckpoint(projectId)) {
+				return textResult(CHECKPOINT_REQUIRED_MESSAGES[deps.transport], true);
+			}
+		}
 		const execution = await execute(read.document, name, args, call);
 		if (execution.document) {
 			// An editor this server cannot reach (the app, beside `openscreen mcp`) holds
@@ -611,12 +635,40 @@ export function createToolRunner(deps: McpToolDeps): McpToolRunner {
 		if (name === "restoreCheckpoint") return restoreCheckpoint(document, args, editsAllowed);
 		if (name === READ_CHECKPOINT_TOOL) return readCheckpoint(document, args);
 		// This server's own switch, so the refusal names it rather than the in-app agent's.
-		if ((edit || isMutatingTool(name) || PROJECT_EDIT_TOOLS.has(name)) && !editsAllowed) {
+		if (
+			(edit ||
+				isMutatingTool(name) ||
+				PROJECT_EDIT_TOOLS.has(name) ||
+				VOICE_EDIT_TOOLS.has(name)) &&
+			!editsAllowed
+		) {
 			return consentRequired(name, args, MCP_EDITS_SETTING);
 		}
 		if (edit) return edit(document);
 		if (name === SET_PROJECT_INFO_TOOL) return setProjectInfo(document, args);
 		if (name === REMOVE_MEDIA_TOOL) return removeMedia(document, args);
+		if (name === ENHANCE_VOICE_TOOL) {
+			if (!deps.voiceTools) {
+				return {
+					ok: false,
+					resultJson: JSON.stringify({
+						error: "Voice tools are not configured in this environment.",
+					}),
+				};
+			}
+			return runEnhanceVoice(document, deps.voiceTools, args);
+		}
+		if (name === GENERATE_SPEECH_TOOL) {
+			if (!deps.voiceTools) {
+				return {
+					ok: false,
+					resultJson: JSON.stringify({
+						error: "Voice tools are not configured in this environment.",
+					}),
+				};
+			}
+			return runGenerateSpeech(document, deps.voiceTools, args);
+		}
 		const availableByAssetId = await probeCursorTelemetry(document, deps.cursor);
 		return runDocumentTool(document, name, args, editsAllowed, {
 			cursor: deps.cursor,
@@ -630,6 +682,13 @@ export function createToolRunner(deps: McpToolDeps): McpToolRunner {
 
 	async function run(name: string, rawArgs: unknown, call: CallOptions): Promise<CallToolResult> {
 		if (name === LIST_PROJECTS_TOOL) return listProjects();
+		if (name === LIST_VOICE_PROVIDERS_TOOL) {
+			if (!deps.voiceTools) {
+				return textResult(JSON.stringify({ error: "Voice providers are not configured." }), true);
+			}
+			const res = await runListVoiceProviders(deps.voiceTools, splitProjectId(rawArgs).args);
+			return textResult(res.resultJson, !res.ok);
+		}
 		const { projectId, args } = splitProjectId(rawArgs);
 		if (projectId === undefined) {
 			const snapshot = await deps.host.snapshot();
@@ -985,6 +1044,25 @@ export function createOpenScreenMcpServer(
 			},
 			(args: unknown) => runTool(TRANSCRIBE_TOOL, args),
 		);
+	}
+	if (deps.voiceTools) {
+		for (const tool of VOICE_TOOL_DEFS) {
+			server.registerTool(
+				tool.name,
+				{
+					description: tool.description,
+					inputSchema: tool.readOnly
+						? tool.inputSchema
+						: tool.inputSchema.extend({ projectId: projectIdArg }),
+					annotations: {
+						readOnlyHint: tool.readOnly,
+						destructiveHint: tool.destructive,
+						openWorldHint: false,
+					},
+				},
+				(args: unknown) => runTool(tool.name, args),
+			);
+		}
 	}
 	for (const tool of checkpointTools(media !== undefined)) {
 		server.registerTool(

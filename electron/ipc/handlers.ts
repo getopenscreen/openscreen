@@ -101,6 +101,7 @@ import { McpSettingsStore } from "../mcp/mcp-settings-store";
 import { createMediaTools, type MediaToolDeps, type RecordRequest } from "../mcp/media-tools";
 import { createToolRunner, type McpToolDeps } from "../mcp/openscreen-mcp-server";
 import { RecordingCompletion } from "../mcp/recording-completion";
+import { createVoiceMcpDeps } from "../mcp/voice-tools";
 import { type AudioPeaksResult, getAudioPeaks, resolveFfmpeg } from "../media/audioPeaks";
 import {
 	readCursorRecordingFile as readCursorRecordingFileFrom,
@@ -5037,30 +5038,34 @@ export function registerIpcHandlers(
 		}
 	});
 
+	const hasElevenLabsKey = () => {
+		const def = getAudioProviderDefinition("elevenlabs");
+		return getAiEditionLlmConfig().hasCredential("elevenlabs", [...(def?.envKeys ?? [])]);
+	};
+
+	const isolateWithElevenLabs = async (audioBuffer: Buffer, signal: AbortSignal) => {
+		const def = getAudioProviderDefinition("elevenlabs");
+		const apiKey = getAiEditionLlmConfig().getApiKey("elevenlabs", [...(def?.envKeys ?? [])]);
+		if (!apiKey) {
+			throw new Error("ElevenLabs API key is not configured.");
+		}
+		const result = await isolateAudioWithElevenLabs({
+			apiKey,
+			audioBuffer,
+			fileName: "voice.wav",
+			mimeType: "audio/wav",
+			signal,
+		});
+		return result.audioBuffer;
+	};
+
 	registerVoiceTreatment({
 		approveFilePath,
 		readableApprovedPath,
 		outputRoot: () => path.join(RECORDINGS_DIR, "voice-treatment"),
 		measurePreviewGain: (source) => loudnessService.loudnessGainDb(source),
-		hasElevenLabsKey: () => {
-			const def = getAudioProviderDefinition("elevenlabs");
-			return getAiEditionLlmConfig().hasCredential("elevenlabs", [...(def?.envKeys ?? [])]);
-		},
-		isolateWithElevenLabs: async (audioBuffer, signal) => {
-			const def = getAudioProviderDefinition("elevenlabs");
-			const apiKey = getAiEditionLlmConfig().getApiKey("elevenlabs", [...(def?.envKeys ?? [])]);
-			if (!apiKey) {
-				throw new Error("ElevenLabs API key is not configured.");
-			}
-			const result = await isolateAudioWithElevenLabs({
-				apiKey,
-				audioBuffer,
-				fileName: "voice.wav",
-				mimeType: "audio/wav",
-				signal,
-			});
-			return result.audioBuffer;
-		},
+		hasElevenLabsKey,
+		isolateWithElevenLabs,
 	});
 
 	ipcMain.handle(
@@ -5570,6 +5575,15 @@ export function registerIpcHandlers(
 		stylePresets: () => stylePresets.list(),
 		// The editor's own engine, in this process: `openscreen mcp` transcribes without the app.
 		transcribe: (request) => getSttManager().transcribe(request),
+		voiceTools: createVoiceMcpDeps({
+			getAudioConfig: getAiEditionAudioConfig,
+			getLlmConfig: getAiEditionLlmConfig,
+			userDataPath: () => app.getPath("userData"),
+			voiceTreatmentOutputRoot: () => path.join(RECORDINGS_DIR, "voice-treatment"),
+			hasElevenLabsKey,
+			isolateWithElevenLabs,
+			approveMedia: approveFilePath,
+		}),
 		version: app.getVersion(),
 		// importMedia: the editor's own probe, and the grant a picked file gets, so the editor
 		// can play a file a client imported into the project it has open.

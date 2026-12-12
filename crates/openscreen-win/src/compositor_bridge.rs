@@ -102,6 +102,7 @@ pub struct CompositorLiveSession {
     webcam_decoder: Option<Decoder>,
     scene_synced: bool,
     has_composed_frame: bool,
+    anim_time_override_sec: Option<f64>,
 }
 
 impl CompositorLiveSession {
@@ -134,6 +135,7 @@ impl CompositorLiveSession {
             webcam_decoder: None,
             scene_synced: false,
             has_composed_frame: false,
+            anim_time_override_sec: None,
         })
     }
 
@@ -220,6 +222,10 @@ impl CompositorLiveSession {
         self.apply_clock_to_compositor(doc);
     }
 
+    pub fn set_anim_time_override(&mut self, anim_sec: Option<f64>) {
+        self.anim_time_override_sec = anim_sec;
+    }
+
     pub fn present_to_rtv(
         &mut self,
         doc: &AxcutDocument,
@@ -230,7 +236,9 @@ impl CompositorLiveSession {
     ) -> Result<(SurfacePresentOutcome, AudioMixerPlan)> {
         let audio_plan = self.clock.advance(dt_sec, doc);
         if !self.scene_synced {
-            let _ = self.sync_document(doc, 60.0);
+            if let Err(err) = self.sync_document(doc, 60.0) {
+                eprintln!("[compositor-bridge] sync_document failed: {err:#}");
+            }
         }
         let _ = self.compose_active_frame(doc);
         let Some(comp) = self.compositor.as_ref() else {
@@ -366,8 +374,9 @@ impl CompositorLiveSession {
         let visible = resolve_playback_segments(&doc.timeline.clips, &doc.timeline.trim_ranges);
         let source_t = resolve_native_position(t, &visible, &doc.timeline.clips)
             .map(|p| p.source_time_sec as f32);
+        let programme_t = self.anim_time_override_sec.unwrap_or(t);
         comp.set_timeline_time(Some(t as f32));
-        comp.set_programme_time(Some(t as f32));
+        comp.set_programme_time(Some(programme_t as f32));
         comp.set_cursor_time(source_t.or(Some(t as f32)));
     }
 }

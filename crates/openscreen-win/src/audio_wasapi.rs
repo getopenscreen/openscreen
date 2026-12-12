@@ -25,6 +25,7 @@ pub struct SharedAudioMixerState {
     pub sample_rate: u32,
     pub channels: u16,
     pub phase: f64,
+    pub output_gain_linear: f32,
     pub decoded_pcm: Option<(Vec<f32>, Vec<f32>)>,
     pub waveform_peaks: Option<Vec<f32>>,
     pub synthesize_test_tone: bool,
@@ -68,6 +69,7 @@ impl SharedAudioMixerState {
             sample_rate: sample_rate.max(8_000),
             channels: 2,
             phase: 0.0,
+            output_gain_linear: 1.0,
             decoded_pcm: None,
             waveform_peaks: None,
             synthesize_test_tone: false,
@@ -98,7 +100,7 @@ impl SharedAudioMixerState {
             let gain = if plan.primary_muted {
                 0.0
             } else {
-                plan.primary_gain
+                plan.primary_gain * self.output_gain_linear.clamp(0.0, 4.0)
             };
             let rate = plan.playback_rate.max(0.1);
             let sr = self.sample_rate as f64;
@@ -154,10 +156,11 @@ impl SharedAudioMixerState {
         self.phase += dt_sec;
 
         let aux_gain: f32 = plan.tracks.iter().map(|t| t.gain).sum();
+        let master_gain = self.output_gain_linear.clamp(0.0, 4.0);
         let mixed = mix_pcm_buffers(
             &[
-                (&primary_buf, plan.primary_gain),
-                (&track_buf, aux_gain),
+                (&primary_buf, plan.primary_gain * master_gain),
+                (&track_buf, aux_gain * master_gain),
             ],
             out_pcm.len(),
         );

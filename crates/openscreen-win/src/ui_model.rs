@@ -1441,6 +1441,7 @@ pub struct EditorPilotState {
     pub active_drag: Option<ActiveDrag>,
     pub window_maximized: bool,
     pub scene_dirty: bool,
+    pub wallpaper_anim_sec: f64,
     pub inspector_scroll_y: f32,
     pub chat_scroll_y: f32,
     pub media_search_query: String,
@@ -1602,7 +1603,7 @@ impl EditorPilotState {
             .unwrap_or("default")
             .to_string();
         let cursor_3d = legacy
-            .and_then(|m| m.get("cursor3d"))
+            .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let cursor_motion_blur_pct = legacy
@@ -1807,6 +1808,7 @@ impl EditorPilotState {
             active_drag: None,
             window_maximized: false,
             scene_dirty: true,
+            wallpaper_anim_sec: 0.0,
             inspector_scroll_y: 0.0,
             chat_scroll_y: 0.0,
             media_search_query: String::new(),
@@ -2716,11 +2718,15 @@ impl EditorPilotState {
             }
             InspectorControlAction::SetOutputGain(v) => {
                 self.output_gain_pct = v.clamp(0.0, 200.0);
+                let db = ((self.output_gain_pct - 100.0) / 100.0) * 12.0;
+                set_legacy_editor_field(&mut self.doc, "outputGainDb", serde_json::json!(db));
                 self.dirty = true;
+                self.scene_dirty = true;
             }
             InspectorControlAction::ToggleVoiceEnhance => {
                 self.voice_enhance_enabled = !self.voice_enhance_enabled;
                 self.dirty = true;
+                self.scene_dirty = true;
             }
             InspectorControlAction::CycleTtsProvider => {
                 let next = (self.tts_provider_idx + 1) % crate::settings_store::TTS_PROVIDER_SPECS.len();
@@ -2774,6 +2780,7 @@ impl EditorPilotState {
                 self.mute_recording = false;
                 self.voice_enhance_enabled = false;
                 set_legacy_editor_field(&mut self.doc, "recordingMuted", serde_json::json!(false));
+                set_legacy_editor_field(&mut self.doc, "outputGainDb", serde_json::json!(0.0));
                 self.dirty = true;
                 self.scene_dirty = true;
                 self.status_banner = Some("Audio reset to 0.0 dB".into());
@@ -2838,7 +2845,11 @@ impl EditorPilotState {
             }
             InspectorControlAction::ToggleCursor3d => {
                 self.cursor_3d = !self.cursor_3d;
-                set_legacy_editor_field(&mut self.doc, "cursor3d", serde_json::json!(self.cursor_3d));
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "cursorModel3d",
+                    serde_json::json!(self.cursor_3d),
+                );
                 self.dirty = true;
                 self.scene_dirty = true;
             }
@@ -2865,14 +2876,17 @@ impl EditorPilotState {
             InspectorControlAction::ToggleCaptions => {
                 self.captions_enabled = !self.captions_enabled;
                 self.dirty = true;
+                self.scene_dirty = true;
             }
             InspectorControlAction::CycleCaptionStyle => {
                 self.caption_style_idx = (self.caption_style_idx + 1) % CAPTION_STYLES.len();
                 self.dirty = true;
+                self.scene_dirty = true;
             }
             InspectorControlAction::SelectCaptionStyle(idx) => {
                 self.caption_style_idx = idx % CAPTION_STYLES.len();
                 self.dirty = true;
+                self.scene_dirty = true;
             }
             InspectorControlAction::CycleCaptionLanguage => {
                 const CAP_LANGS: &[&str] = &["Original", "English", "Français", "Español", "Deutsch", "日本語"];
@@ -2882,6 +2896,7 @@ impl EditorPilotState {
                     .unwrap_or(0);
                 self.caption_language = CAP_LANGS[(pos + 1) % CAP_LANGS.len()].to_string();
                 self.dirty = true;
+                self.scene_dirty = true;
             }
             InspectorControlAction::TranslateCaptions => {
                 self.status_banner = Some(format!("Captions ready ({})", self.caption_language));
@@ -3250,6 +3265,96 @@ impl EditorPilotState {
             }
         }
     }
+
+    /// Reset the editor state to a fresh, empty project while preserving UI theme, locale, and settings.
+    pub fn reset_to_new_project(&mut self) {
+        let fresh_doc = create_empty_document(
+            openscreen_core::store::next_unique_id("proj"),
+            "Untitled Project",
+            "2026-12-12T00:00:00Z",
+        );
+        self.doc = fresh_doc;
+        self.history = CommandHistory::default();
+        self.project_path = None;
+        self.selected_id = None;
+        self.editing_clip_id = None;
+        self.dialog = ActiveDialog::None;
+        self.app_menu_open = false;
+        self.presets_menu_open = false;
+        self.timeline_sec = 0.0;
+        self.playing = false;
+        self.waveform_peaks.clear();
+        self.dirty = false;
+        self.scene_dirty = true;
+        self.status_banner = Some("New project created".into());
+    }
+
+    /// Duplicate the currently selected zoom, annotation, speed, or trim region (`Ctrl+D`).
+    pub fn duplicate_selected_region(&mut self) -> bool {
+        let Some(sel_id) = self.selected_id.clone() else {
+            return false;
+        };
+        let prev = self.doc.clone();
+        if let Some(z) = self.doc.zoom_ranges.iter().find(|z| z.id == sel_id).cloned() {
+            let mut copy = z;
+            let new_id = openscreen_core::store::next_unique_id("zoom");
+            copy.id = new_id.clone();
+            copy.start_ms += 500.0;
+            copy.end_ms += 500.0;
+            copy.source_start_sec = copy.source_start_sec.map(|s| s + 0.5);
+            copy.source_end_sec = copy.source_end_sec.map(|s| s + 0.5);
+            self.doc.zoom_ranges.push(copy);
+            self.selected_id = Some(new_id);
+        } else if let Some(a) = self.doc.annotations.iter().find(|a| a.id == sel_id).cloned() {
+            let mut copy = a;
+            let new_id = openscreen_core::store::next_unique_id("ann");
+            copy.id = new_id.clone();
+            copy.start_ms += 500.0;
+            copy.end_ms += 500.0;
+            copy.source_start_sec = copy.source_start_sec.map(|s| s + 0.5);
+            copy.source_end_sec = copy.source_end_sec.map(|s| s + 0.5);
+            self.doc.annotations.push(copy);
+            self.selected_id = Some(new_id);
+        } else if let Some(idx) = sel_id.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(sp) = self.doc.timeline.speed_ranges.get(idx).cloned() {
+                let mut copy = sp;
+                copy.start_sec += 0.5;
+                copy.end_sec += 0.5;
+                let new_idx = self.doc.timeline.speed_ranges.len();
+                self.doc.timeline.speed_ranges.push(copy);
+                self.selected_id = Some(format!("speed_{new_idx}"));
+            } else {
+                return false;
+            }
+        } else if let Some(tr) = self.doc.timeline.trim_ranges.iter().find(|t| t.id == sel_id).cloned() {
+            let mut copy = tr;
+            let new_id = openscreen_core::store::next_unique_id("trim");
+            copy.id = new_id.clone();
+            copy.start_sec += 0.5;
+            copy.end_sec += 0.5;
+            self.doc.timeline.trim_ranges.push(copy);
+            self.selected_id = Some(new_id);
+        } else {
+            return false;
+        }
+        self.history.push_snapshot("Duplicate region", prev);
+        self.dirty = true;
+        self.scene_dirty = true;
+        true
+    }
+}
+
+/// Parse an OpenScreen project JSON file supporting both v9 `AxcutDocument` and legacy Electron v2 files.
+pub fn load_document_any_version(raw_json: &str, fallback_title: &str) -> anyhow::Result<AxcutDocument> {
+    if let Ok(doc) = openscreen_core::document::parse_document_file(raw_json) {
+        return Ok(doc);
+    }
+    openscreen_core::document::migrate_v2_project_to_axcut_document(
+        raw_json,
+        &openscreen_core::store::next_unique_id("proj_v2"),
+        fallback_title,
+        "2026-12-12T00:00:00Z",
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

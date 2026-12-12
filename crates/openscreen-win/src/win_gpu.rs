@@ -76,8 +76,8 @@ use crate::ui_model::{
     AppMenuAction, CamBackgroundMode, CamLayoutPreset, CamMaskShape, ControlVisual,
     CropHandleKind, EditClipTrimHandle, EditorLayout, EditorPilotState, EditorWorkspaceMode,
     FrameStyleKind, HudPilotState, InputFocusTarget, InspectorFacet, PanelControlKind, PillEdge,
-    RectF, ShadowLevelKind, TimelinePillKind, TimelineToolKind, ZoomTrailKind, BG_PRESETS,
-    STUDIO_PRESETS,
+    RectF, ShadowLevelKind, TimelinePillKind, TimelineToolKind,
+    ZoomTrailKind, BG_PRESETS, STUDIO_PRESETS,
 };
 
 /// Zero-copy HLSL canvas & Studio gradient backdrop shader compiled at runtime via `D3DCompile`.
@@ -500,9 +500,20 @@ impl ZeroCopyGpuPipeline {
                 }
             }
             if let Some(session) = guard.as_mut() {
-                let _ = session.resize(vp_w, vp_h);
+                if let Err(err) = session.resize(vp_w, vp_h) {
+                    eprintln!("[compositor-bridge] resize({vp_w}x{vp_h}) failed: {err:#}");
+                }
                 if state.scene_dirty || !session.is_scene_synced() {
-                    let _ = session.sync_document(&state.doc, 60.0);
+                    if let Err(err) = session.sync_document(&state.doc, 60.0) {
+                        eprintln!("[compositor-bridge] sync_document failed: {err:#}");
+                    }
+                }
+                if !state.playing
+                    && state.wallpaper_motion != crate::ui_model::WallpaperMotionKind::None
+                {
+                    session.set_anim_time_override(Some(state.wallpaper_anim_sec));
+                } else {
+                    session.set_anim_time_override(None);
                 }
                 session.seek(&state.doc, state.timeline_sec);
                 let vp = openscreen_core::surface::ViewportRect {
@@ -517,10 +528,13 @@ impl ZeroCopyGpuPipeline {
                     let c = tokens.bg.to_array();
                     self.d3d_context.ClearRenderTargetView(&rtv, &c);
                 }
-                let ok = session
-                    .present_to_rtv(&state.doc, 0.0, vp, rtv.clone(), None)
-                    .is_ok()
-                    && session.has_composed_frame();
+                let ok = match session.present_to_rtv(&state.doc, 0.0, vp, rtv.clone(), None) {
+                    Ok(_) => session.has_composed_frame(),
+                    Err(err) => {
+                        eprintln!("[compositor-bridge] present_to_rtv failed: {err:#}");
+                        false
+                    }
+                };
                 unsafe {
                     self.d3d_context.OMSetRenderTargets(None, None);
                 }
@@ -535,9 +549,14 @@ impl ZeroCopyGpuPipeline {
         let composited_via_bridge = false;
 
         if !composited_via_bridge {
-            let (c1, c2, _) = BG_PRESETS[state.bg_preset_idx % BG_PRESETS.len()];
-            let grad_a = RgbaColor::from_hex(c1, 1.0).to_array();
-            let grad_b = RgbaColor::from_hex(c2, 1.0).to_array();
+            let (def_a, def_b, _) = BG_PRESETS[state.bg_preset_idx % BG_PRESETS.len()];
+            let (grad_a, grad_b) = parse_wallpaper_gradient_colors(&state.wallpaper_value)
+                .unwrap_or_else(|| {
+                    (
+                        RgbaColor::from_hex(def_a, 1.0).to_array(),
+                        RgbaColor::from_hex(def_b, 1.0).to_array(),
+                    )
+                });
             let vp_norm = if state.mode == EditorWorkspaceMode::Edit {
                 [
                     layout.viewport.x / logical_w.max(1.0),
@@ -1337,6 +1356,70 @@ impl ZeroCopyGpuPipeline {
     ) -> Result<()> {
         let tokens = state.tokens();
         let vp = layout.viewport;
+        let vp_r = RectF {
+            x: vp.x,
+            y: vp.y,
+            width: vp.width,
+            height: vp.height,
+        };
+
+        // Always render the user's selected wallpaper (Image, Gradient, or Solid Color) even when no video is active.
+        let wp_trimmed = state.wallpaper_value.trim();
+        if let Some((col_a, col_b)) = parse_wallpaper_gradient_colors(wp_trimmed) {
+            if wp_trimmed.starts_with('#') {
+                let b = self.make_brush(RgbaColor {
+                    r: col_a[0],
+                    g: col_a[1],
+                    b: col_a[2],
+                    a: 1.0,
+                })?;
+                self.fill_round(vp_r, 10.0, &b);
+            } else if let Some(lg_brush) = self.make_linear_gradient_brush(
+                D2D_POINT_2F { x: vp_r.x, y: vp_r.y },
+                D2D_POINT_2F {
+                    x: vp_r.x + vp_r.width,
+                    y: vp_r.y + vp_r.height,
+                },
+                RgbaColor {
+                    r: col_a[0],
+                    g: col_a[1],
+                    b: col_a[2],
+                    a: 1.0,
+                },
+                RgbaColor {
+                    r: col_b[0],
+                    g: col_b[1],
+                    b: col_b[2],
+                    a: 1.0,
+                },
+            ) {
+                self.d2d_context.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(vp_r),
+                        radiusX: 10.0,
+                        radiusY: 10.0,
+                    },
+                    &lg_brush,
+                );
+            }
+        } else if !wp_trimmed.is_empty() {
+            let resolved = crate::settings_store::resolve_bundled_asset_path(wp_trimmed);
+            let mut cache = self.bitmap_cache.borrow_mut();
+            if let Some(bmp) =
+                cache.get_file_bitmap(&self.d2d_context, std::path::Path::new(&resolved))
+            {
+                draw_rounded_cover_bitmap(&self.d2d_context, bmp, vp_r, 10.0);
+            }
+        }
+        if state.bg_blur_pct > 1.0 {
+            let wash = self.make_brush(
+                tokens
+                    .surface
+                    .with_alpha((state.bg_blur_pct / 100.0 * 0.45).clamp(0.05, 0.5)),
+            )?;
+            self.fill_round(vp_r, 10.0, &wash);
+        }
+
         let pad_frac = (state.padding_pct / 100.0).clamp(0.02, 0.24);
         let pad_x = vp.width * pad_frac;
         let pad_y = vp.height * pad_frac;
@@ -5149,6 +5232,80 @@ impl ZeroCopyGpuPipeline {
         })
     }
 
+    /// Render the editor frame offscreen and read back BGRA8 pixels (`width * height * 4`)
+    /// for automated GPU pixel-diff verification tests.
+    pub fn render_to_bgra_pixels(
+        &self,
+        width: u32,
+        height: u32,
+        dpi: f32,
+        state: &EditorPilotState,
+    ) -> Result<(Vec<u8>, EditorLayout)> {
+        let w = width.max(2);
+        let h = height.max(2);
+        let rt_desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut rt_tex = None;
+        unsafe {
+            self.d3d_device
+                .CreateTexture2D(&rt_desc, None, Some(&mut rt_tex))?;
+        }
+        let rt_tex = rt_tex.context("missing offscreen render texture")?;
+        let layout = self.render_to_texture(&rt_tex, w, h, dpi, state)?;
+
+        let staging_desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut staging = None;
+        unsafe {
+            self.d3d_device
+                .CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+        }
+        let staging = staging.context("missing staging texture")?;
+
+        let row_bytes = (w as usize) * 4;
+        let mut out = vec![0_u8; row_bytes * (h as usize)];
+        unsafe {
+            self.d3d_context.CopyResource(&staging, &rt_tex);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.d3d_context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let pitch = mapped.RowPitch as usize;
+            let src = mapped.pData as *const u8;
+            for y in 0..(h as usize) {
+                let src_row = std::slice::from_raw_parts(src.add(y * pitch), row_bytes);
+                out[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(src_row);
+            }
+            self.d3d_context.Unmap(&staging, 0);
+        }
+        Ok((out, layout))
+    }
+
     /// Render the floating HUD directly into a `DirectCompositionPresenter` swapchain
     /// with DWM rounded corners (0 CPU readback, crisp hardware D2D + DirectWrite + `openscreen-mark.png`).
     pub fn render_hud_to_presenter(
@@ -5572,6 +5729,46 @@ fn d2d_rect(r: RectF) -> D2D_RECT_F {
         right: r.x + r.width,
         bottom: r.y + r.height,
     }
+}
+
+fn parse_hex_color_token(tok: &str) -> Option<[f32; 4]> {
+    let hex = tok.trim().strip_prefix('#')?;
+    let val = if hex.len() == 3 {
+        let mut expanded = String::with_capacity(6);
+        for ch in hex.chars() {
+            expanded.push(ch);
+            expanded.push(ch);
+        }
+        u32::from_str_radix(&expanded, 16).ok()?
+    } else if hex.len() >= 6 {
+        u32::from_str_radix(&hex[..6], 16).ok()?
+    } else {
+        return None;
+    };
+    Some(RgbaColor::from_hex(val, 1.0).to_array())
+}
+
+fn parse_wallpaper_gradient_colors(raw: &str) -> Option<([f32; 4], [f32; 4])> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('#') {
+        let c = parse_hex_color_token(trimmed)?;
+        return Some((c, c));
+    }
+    if trimmed.starts_with("linear-gradient(") {
+        let mut cols = Vec::new();
+        for part in trimmed.split([',', '(', ')']) {
+            let tok = part.split_whitespace().next().unwrap_or("");
+            if let Some(c) = parse_hex_color_token(tok) {
+                cols.push(c);
+            }
+        }
+        if !cols.is_empty() {
+            let first = cols[0];
+            let last = *cols.last().unwrap_or(&first);
+            return Some((first, last));
+        }
+    }
+    None
 }
 
 fn compile_hlsl(entry_nul: &str, target_nul: &str) -> Result<ID3DBlob> {

@@ -9,11 +9,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use openscreen_core::document::{parse_document_file, AxcutDocument};
+use openscreen_core::document::AxcutDocument;
 use openscreen_core::store::ProjectStore;
 use openscreen_win::theme::{resolve_locale_bundle, ThemeMode};
 use openscreen_win::ui_model::{
-    build_uia_tree, compute_editor_layout, create_demo_project_document, EditorPilotState,
+    build_uia_tree, compute_editor_layout, create_demo_project_document,
+    load_document_any_version, EditorPilotState,
 };
 
 struct CliArgs {
@@ -87,8 +88,15 @@ fn load_initial_document(
 ) -> AxcutDocument {
     if let Some(file) = project_file {
         if let Ok(raw) = std::fs::read_to_string(file) {
-            if let Ok(doc) = parse_document_file(&raw) {
-                return doc;
+            let fallback_title = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Opened Project");
+            match load_document_any_version(&raw, fallback_title) {
+                Ok(doc) => return doc,
+                Err(err) => {
+                    eprintln!("[openscreen-win] failed to load {}: {err:#}", file.display());
+                }
             }
         }
     }

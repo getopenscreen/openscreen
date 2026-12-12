@@ -59,9 +59,8 @@ use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
 use openscreen_core::audio_live::edited_timeline_duration_sec;
 use openscreen_core::commands::DocumentCommand;
 use openscreen_core::document::{
-    create_empty_document, parse_document_file, AnnotationType, AssetKind, AudioTrackKind,
-    AxcutAsset, AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange, AxcutTranscript,
-    RegionOrigin,
+    create_empty_document, AnnotationType, AssetKind, AudioTrackKind, AxcutAsset,
+    AxcutAudioTrack, AxcutClip, AxcutDocument, AxcutRange, AxcutTranscript, RegionOrigin,
 };
 use openscreen_core::secrets::{
     llm_secret_account, resolve_provider_api_key, SecretString,
@@ -83,12 +82,13 @@ use crate::theme::{ThemeMode, SUPPORTED_LOCALES};
 use crate::uia::WindowsAccessKitHost;
 use crate::ui_model::{
     apply_crop_drag, apply_webcam_framing_drag, clip_edit_badge_rect, compute_editor_layout,
-    hit_test_crop_handles, hit_test_edit_clip_trim, hit_test_editor_ui, pill_expanded_hit,
-    pill_resize_edge_hit, raw_timeline_duration_sec, resolve_editor_cursor, resolve_hud_cursor,
-    scrub_sec_from_x, slider_action_for_state, ActiveDialog, ActiveDrag, AppMenuAction,
-    EditClipTrimHandle, EditorPilotState, EditorWorkspaceMode, HudHitAction, HudPilotState,
-    InputFocusTarget, InspectorControlAction, InspectorFacet, NativeCursorKind, PanelControlKind,
-    PillEdge, TimelinePillKind, TimelineToolKind, UiControlHit, WindowCaptionAction, BG_PRESETS,
+    hit_test_crop_handles, hit_test_edit_clip_trim, hit_test_editor_ui, load_document_any_version,
+    pill_expanded_hit, pill_resize_edge_hit, raw_timeline_duration_sec, resolve_editor_cursor,
+    resolve_hud_cursor, scrub_sec_from_x, slider_action_for_state, ActiveDialog, ActiveDrag,
+    AppMenuAction, EditClipTrimHandle, EditorPilotState, EditorWorkspaceMode, HudHitAction,
+    HudPilotState, InputFocusTarget, InspectorControlAction, InspectorFacet, NativeCursorKind,
+    PanelControlKind, PillEdge, TimelinePillKind, TimelineToolKind, UiControlHit,
+    WallpaperMotionKind, WindowCaptionAction, BG_PRESETS,
 };
 use crate::vault::{open_native_vault, run_safestorage_migration_to_vault};
 use crate::win_gpu::{DirectCompositionPresenter, ZeroCopyGpuPipeline};
@@ -361,15 +361,6 @@ impl Win32PilotSession {
                 cyBottomHeight: 0,
             };
             let _ = DwmExtendFrameIntoClientArea(editor_hwnd, &margins);
-            let _ = SetWindowPos(
-                editor_hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
-            );
         }
 
         let mut client_rect = RECT::default();
@@ -430,7 +421,7 @@ impl Win32PilotSession {
             client_screen_origin(editor_hwnd),
             scale,
         );
-        let ctx = Box::new(EditorWindowCtx {
+        let mut ctx = Box::new(EditorWindowCtx {
             editor_hwnd,
             state,
             hud,
@@ -461,6 +452,38 @@ impl Win32PilotSession {
                 GWLP_USERDATA,
                 (&*ctx as *const EditorWindowCtx) as isize,
             );
+            // Trigger initial WM_NCCALCSIZE after GWLP_USERDATA is set so the window starts frameless.
+            let _ = SetWindowPos(
+                editor_hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+            let mut post_rc = RECT::default();
+            if GetClientRect(editor_hwnd, &mut post_rc).is_ok() {
+                let nw = (post_rc.right - post_rc.left).max(2) as u32;
+                let nh = (post_rc.bottom - post_rc.top).max(2) as u32;
+                if nw != ctx.presenter.width || nh != ctx.presenter.height {
+                    if let Err(err) = ctx.presenter.resize(&ctx.gpu, nw, nh) {
+                        eprintln!("[win_shell] initial presenter resize failed: {err:#}");
+                    }
+                    let post_scale = window_dpi(editor_hwnd) / 96.0;
+                    let post_layout = compute_editor_layout(
+                        &ctx.state,
+                        nw as f32 / post_scale,
+                        nh as f32 / post_scale,
+                    );
+                    ctx.uia.sync_tree(
+                        &ctx.state,
+                        &post_layout,
+                        client_screen_origin(editor_hwnd),
+                        post_scale,
+                    );
+                }
+            }
             paint_hud_window(hud_hwnd, &ctx.gpu, &ctx.hud_presenter, &ctx.hud);
             let _ = RegisterHotKey(editor_hwnd, HOTKEY_TOGGLE_ID, MOD_CONTROL | MOD_SHIFT, 0x4F);
             register_tray_icon(editor_hwnd, "OpenScreen");
@@ -603,6 +626,14 @@ impl Win32PilotSession {
             self.ctx.state.playing = guard.clock.playing;
         }
 
+        if !self.ctx.state.playing
+            && self.ctx.state.mode == EditorWorkspaceMode::Edit
+            && self.ctx.state.wallpaper_motion != WallpaperMotionKind::None
+            && self.ctx.state.dialog == ActiveDialog::None
+        {
+            self.ctx.state.wallpaper_anim_sec += dt;
+            self.ctx.needs_render = true;
+        }
         let dpi = window_dpi(self.editor_hwnd);
         if unsafe { IsWindowVisible(self.hud_hwnd) }.as_bool() {
             if let Some(cap) = &self.ctx.capture {
@@ -761,13 +792,21 @@ unsafe extern "system" fn editor_wnd_proc(
                 let w = (rc.right - rc.left).max(2) as u32;
                 let h = (rc.bottom - rc.top).max(2) as u32;
                 if w != ctx.presenter.width || h != ctx.presenter.height {
-                    let _ = ctx.presenter.resize(&ctx.gpu, w, h);
+                    if let Err(err) = ctx.presenter.resize(&ctx.gpu, w, h) {
+                        eprintln!("[win_shell] presenter resize failed: {err:#}");
+                    }
                 }
                 ctx.needs_render = true;
                 let dpi = window_dpi(hwnd);
-                let _ = ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi);
-                ctx.state.scene_dirty = false;
-                ctx.needs_render = false;
+                match ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi) {
+                    Ok(_) => {
+                        ctx.state.scene_dirty = false;
+                        ctx.needs_render = false;
+                    }
+                    Err(err) => {
+                        eprintln!("[win_shell] render_to_presenter (WM_SIZE) failed: {err:#}");
+                    }
+                }
                 return LRESULT(0);
             }
             WM_HOTKEY if wparam.0 as i32 == HOTKEY_TOGGLE_ID => {
@@ -1034,26 +1073,10 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     return LRESULT(0);
                 } else if ctrl && vk == 0x4F /* O open */ {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("OpenScreen Project", &["openscreen", "json"])
-                        .pick_file()
-                    {
-                        if let Ok(raw) = std::fs::read_to_string(&path) {
-                            if let Ok(doc) = parse_document_file(&raw) {
-                                let fresh = EditorPilotState::with_bundle(
-                                    doc.clone(),
-                                    ctx.state.theme,
-                                    ctx.state.locale_bundle.clone(),
-                                );
-                                ctx.state = fresh;
-                                ctx.state.project_path = Some(path);
-                                if let Ok(mut g) = ctx.audio.lock() {
-                                    g.doc = doc;
-                                    g.clock.seek(0.0, &ctx.state.doc);
-                                }
-                            }
-                        }
-                    }
+                    open_project_from_dialog(ctx);
+                    return LRESULT(0);
+                } else if ctrl && vk == 0x44 /* D duplicate */ {
+                    let _ = ctx.state.duplicate_selected_region();
                     return LRESULT(0);
                 } else if ctrl && vk == 0x5A /* Z */ {
                     if shift {
@@ -1077,14 +1100,16 @@ unsafe extern "system" fn editor_wnd_proc(
                 } else if (vk == VK_DELETE.0 || vk == VK_BACK.0) && ctx.state.focused_input.is_none() {
                     ctx.state.apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
                     return LRESULT(0);
-                } else if !ctrl && ctx.state.focused_input.is_none() && !ctx.state.chat_open && matches!(vk, 0x41 | 0x53 | 0x54 | 0x5A) {
-                    let tool = match vk {
-                        0x41 => TimelineToolKind::AddAnnotation,
-                        0x53 => TimelineToolKind::AddSpeed,
-                        0x54 => TimelineToolKind::AddTrim,
-                        _ => TimelineToolKind::AddZoom,
-                    };
-                    handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(tool));
+                } else if !ctrl && ctx.state.focused_input.is_none() && !ctx.state.chat_open && matches!(vk, 0x41 | 0x43 | 0x4D | 0x53 | 0x54 | 0x56 | 0x5A) {
+                    match vk {
+                        0x41 => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddAudio)),
+                        0x43 => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddAnnotation)),
+                        0x4D => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::SplitClip)),
+                        0x53 => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddSpeed)),
+                        0x54 => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddTrim)),
+                        0x56 => spawn_tts_synthesis(ctx),
+                        _ => handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::AddZoom)),
+                    }
                     return LRESULT(0);
                 } else if vk == VK_SPACE.0 && !ctx.state.chat_open && ctx.state.focused_input.is_none() {
                     ctx.state.playing = !ctx.state.playing;
@@ -1128,7 +1153,13 @@ unsafe extern "system" fn editor_wnd_proc(
                                 if let Some(act) =
                                     slider_action_for_state(&ctx.state, ctrl.rect, x, &ctrl.action)
                                 {
-                                    ctx.state.apply_panel_action(act);
+                                    ctx.state.apply_panel_action(act.clone());
+                                    if matches!(act, InspectorControlAction::SetOutputGain(_)) {
+                                        if let Ok(mut g) = ctx.audio.lock() {
+                                            g.output_gain_linear =
+                                                (ctx.state.output_gain_pct / 100.0).clamp(0.0, 4.0);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1530,16 +1561,28 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
                 ctx.needs_render = true;
                 let dpi = window_dpi(hwnd);
-                let _ = ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi);
-                ctx.state.scene_dirty = false;
-                ctx.needs_render = false;
+                match ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi) {
+                    Ok(_) => {
+                        ctx.state.scene_dirty = false;
+                        ctx.needs_render = false;
+                    }
+                    Err(err) => {
+                        eprintln!("[win_shell] render_to_presenter (WM_LBUTTONDOWN) failed: {err:#}");
+                    }
+                }
                 return LRESULT(0);
             }
             WM_PAINT => {
                 let dpi = window_dpi(hwnd);
-                let _ = ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi);
-                ctx.state.scene_dirty = false;
-                ctx.needs_render = false;
+                match ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi) {
+                    Ok(_) => {
+                        ctx.state.scene_dirty = false;
+                        ctx.needs_render = false;
+                    }
+                    Err(err) => {
+                        eprintln!("[win_shell] render_to_presenter (WM_PAINT) failed: {err:#}");
+                    }
+                }
             }
             WM_DESTROY => {
                 remove_tray_icon(hwnd);
@@ -1577,30 +1620,17 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.state.app_menu_open = false;
             match act {
                 AppMenuAction::NewProject => {
-                    ctx.state.doc.project.title = "Untitled Project".into();
-                    ctx.state.dirty = false;
+                    ctx.state.reset_to_new_project();
+                    if let Ok(mut g) = ctx.audio.lock() {
+                        g.doc = ctx.state.doc.clone();
+                        g.decoded_pcm = None;
+                        g.waveform_peaks = None;
+                        g.output_gain_linear = 1.0;
+                        g.clock.seek(0.0, &ctx.state.doc);
+                    }
                 }
                 AppMenuAction::OpenProject => {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("OpenScreen Project", &["openscreen", "json"])
-                        .pick_file()
-                    {
-                        if let Ok(raw) = std::fs::read_to_string(&path) {
-                            if let Ok(doc) = parse_document_file(&raw) {
-                                let fresh = EditorPilotState::with_bundle(
-                                    doc.clone(),
-                                    ctx.state.theme,
-                                    ctx.state.locale_bundle.clone(),
-                                );
-                                ctx.state = fresh;
-                                ctx.state.project_path = Some(path);
-                                if let Ok(mut g) = ctx.audio.lock() {
-                                    g.doc = doc;
-                                    g.clock.seek(0.0, &ctx.state.doc);
-                                }
-                            }
-                        }
-                    }
+                    open_project_from_dialog(ctx);
                 }
                 AppMenuAction::ManageRecordings => {
                     ctx.state.mode = EditorWorkspaceMode::Media;
@@ -1646,10 +1676,21 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.dialog = ActiveDialog::About;
                 }
                 AppMenuAction::SaveDiagnostics => {
-                    ctx.state.status_banner = Some("Diagnostics ready".into());
+                    let msg = write_diagnostics_bundle(&ctx.state);
+                    ctx.state.status_banner = Some(msg);
                 }
                 AppMenuAction::StarOnGithub => {
-                    ctx.state.status_banner = Some("github.com/siddharthvaddem/openscreen".into());
+                    use std::os::windows::process::CommandExt;
+                    let url = "https://github.com/getopenscreen/openscreen";
+                    if let Err(err) = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", url])
+                        .creation_flags(0x0800_0000)
+                        .spawn()
+                    {
+                        ctx.state.status_banner = Some(format!("Open URL failed: {err}"));
+                    } else {
+                        ctx.state.status_banner = Some("Opened GitHub repository".into());
+                    }
                 }
                 AppMenuAction::OpenExport => {
                     ctx.state.dialog = ActiveDialog::Export;
@@ -1973,14 +2014,24 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::SelectTtsProvider(_)
                             | InspectorControlAction::ToggleMuteRecording
                     );
-                    ctx.state.apply_panel_action(other);
+                    ctx.state.apply_panel_action(other.clone());
+                    if matches!(
+                        other,
+                        InspectorControlAction::SetOutputGain(_) | InspectorControlAction::ResetAudio
+                    ) {
+                        if let Ok(mut g) = ctx.audio.lock() {
+                            g.output_gain_linear = (ctx.state.output_gain_pct / 100.0).clamp(0.0, 4.0);
+                        }
+                    }
                     if is_setting_change {
                         let vault = open_native_vault();
                         ctx.state.refresh_credential_statuses(vault.as_ref());
-                        let _ = save_persisted_settings(
+                        if let Err(err) = save_persisted_settings(
                             &ctx.state.settings_dir,
                             &ctx.state.to_persisted_settings(),
-                        );
+                        ) {
+                            eprintln!("[win_shell] save_persisted_settings failed: {err:#}");
+                        }
                     }
                 }
             }
@@ -2058,28 +2109,32 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 TimelineToolKind::AddZoom => {
                     let clip_id = ctx.state.doc.timeline.clips.first().map(|c| c.id.clone());
-                    let _ = ctx.state.apply_command(DocumentCommand::AddZoomRegion {
+                    if let Err(err) = ctx.state.apply_command(DocumentCommand::AddZoomRegion {
                         start_ms: t_ms,
                         end_ms: t_ms + 2400.0,
                         depth: 2,
                         cx: 0.5,
                         cy: 0.5,
                         clip_id,
-                    });
+                    }) {
+                        eprintln!("[win_shell] AddZoomRegion failed: {err:#}");
+                    }
                 }
                 TimelineToolKind::AddTrim => {
                     let clip_id = ctx.state.doc.timeline.clips.first().map(|c| c.id.clone());
                     let asset_id = ctx.state.doc.assets.first().map(|a| a.id.clone());
-                    let _ = ctx.state.apply_command(DocumentCommand::TrimClip {
+                    if let Err(err) = ctx.state.apply_command(DocumentCommand::TrimClip {
                         asset_id,
                         clip_id,
                         start_sec: ctx.state.timeline_sec,
                         end_sec: ctx.state.timeline_sec + 1.2,
                         reason: Some("Trim".into()),
-                    });
+                    }) {
+                        eprintln!("[win_shell] TrimClip failed: {err:#}");
+                    }
                 }
                 TimelineToolKind::AddAnnotation => {
-                    let _ = ctx.state.apply_command(DocumentCommand::AddAnnotation {
+                    if let Err(err) = ctx.state.apply_command(DocumentCommand::AddAnnotation {
                         kind: AnnotationType::Text,
                         start_ms: t_ms,
                         end_ms: t_ms + 2000.0,
@@ -2088,7 +2143,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         y: 20.0,
                         width: 30.0,
                         height: 14.0,
-                    });
+                    }) {
+                        eprintln!("[win_shell] AddAnnotation failed: {err:#}");
+                    }
                 }
                 TimelineToolKind::AddSpeed => {
                     ctx.state.doc.timeline.speed_ranges.push(AxcutRange {
@@ -2097,6 +2154,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         reason: "1.50×".into(),
                     });
                     ctx.state.dirty = true;
+                    ctx.state.scene_dirty = true;
                 }
                 TimelineToolKind::AddAudio => {
                     ctx.state.facet = crate::ui_model::InspectorFacet::Audio;
@@ -2116,10 +2174,12 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         .find(|c| t_sec > c.timeline_start_sec && t_sec < c.timeline_end_sec)
                         .cloned()
                     {
-                        let _ = ctx.state.apply_command(DocumentCommand::SplitClip {
+                        if let Err(err) = ctx.state.apply_command(DocumentCommand::SplitClip {
                             clip_id: clip.id,
                             at_timeline_sec: t_sec,
-                        });
+                        }) {
+                            eprintln!("[win_shell] SplitClip failed: {err:#}");
+                        }
                     }
                 }
                 TimelineToolKind::ClearTimeline => {
@@ -2129,6 +2189,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.doc.timeline.trim_ranges.clear();
                     ctx.state.selected_id = None;
                     ctx.state.dirty = true;
+                    ctx.state.scene_dirty = true;
                 }
             }
         }
@@ -2984,4 +3045,112 @@ fn read_imm_wide_string(himc: windows::Win32::UI::Input::Ime::HIMC, flag_val: u3
         );
     }
     String::from_utf16_lossy(&buf)
+}
+
+fn spawn_decode_audio_for_doc(doc: &AxcutDocument, audio: &Arc<Mutex<SharedAudioMixerState>>) {
+    if let Ok(mut g) = audio.lock() {
+        g.doc = doc.clone();
+        g.decoded_pcm = None;
+        g.waveform_peaks = None;
+        g.clock.seek(0.0, doc);
+    }
+    #[cfg(feature = "compositor-bridge")]
+    if let Some(first_clip) = doc.timeline.clips.first() {
+        if let Some(asset) = doc.assets.iter().find(|a| a.id == first_clip.asset_id) {
+            let resolved =
+                crate::compositor_bridge::resolve_scene_asset_path(&asset.original_path);
+            if std::path::Path::new(&resolved).is_file() {
+                let dur = asset.duration_sec.unwrap_or(600.0).max(1.0);
+                let audio_clone = Arc::clone(audio);
+                std::thread::spawn(move || {
+                    if let Ok(Some(pcm)) =
+                        openscreen_compositor::audio::decode_clip_audio(&resolved, 0.0, dur)
+                    {
+                        if pcm.len() >= 2 {
+                            let peaks = crate::audio_wasapi::compute_waveform_peaks(&pcm[0], 120);
+                            if let Ok(mut guard) = audio_clone.lock() {
+                                guard.waveform_peaks = Some(peaks);
+                                guard.decoded_pcm = Some((pcm[0].clone(), pcm[1].clone()));
+                            }
+                        } else if let Some(mono) = pcm.first() {
+                            let peaks = crate::audio_wasapi::compute_waveform_peaks(mono, 120);
+                            if let Ok(mut guard) = audio_clone.lock() {
+                                guard.waveform_peaks = Some(peaks);
+                                guard.decoded_pcm = Some((mono.clone(), mono.clone()));
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn open_project_from_dialog(ctx: &mut EditorWindowCtx) {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("OpenScreen Project", &["openscreen", "json"])
+        .pick_file()
+    else {
+        return;
+    };
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(err) => {
+            ctx.state.status_banner = Some(format!("Open project failed: {err}"));
+            return;
+        }
+    };
+    let fallback_title = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Opened Project");
+    match load_document_any_version(&raw, fallback_title) {
+        Ok(doc) => {
+            let mut fresh = EditorPilotState::with_bundle(
+                doc.clone(),
+                ctx.state.theme,
+                ctx.state.locale_bundle.clone(),
+            );
+            fresh.hydrate_settings(ctx.state.settings_dir.clone(), open_native_vault().as_ref());
+            fresh.project_path = Some(path);
+            fresh.scene_dirty = true;
+            fresh.status_banner = Some(format!("Opened: {}", fresh.doc.project.title));
+            ctx.state = fresh;
+            spawn_decode_audio_for_doc(&doc, &ctx.audio);
+        }
+        Err(err) => {
+            ctx.state.status_banner = Some(format!("Invalid project file: {err:#}"));
+        }
+    }
+}
+
+fn write_diagnostics_bundle(state: &EditorPilotState) -> String {
+    let out_path = std::env::temp_dir().join(format!(
+        "openscreen-diagnostics-{}.json",
+        next_unique_id("diag")
+    ));
+    let payload = serde_json::json!({
+        "appVersion": "2.5.0-native-win",
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "projectTitle": state.doc.project.title,
+        "projectPath": state.project_path,
+        "clips": state.doc.timeline.clips.len(),
+        "assets": state.doc.assets.len(),
+        "zoomRanges": state.doc.zoom_ranges.len(),
+        "annotations": state.doc.annotations.len(),
+        "audioTracks": state.doc.audio_tracks.len(),
+        "wallpaper": state.wallpaper_value,
+        "onnxReady": state.onnx_ready,
+        "wgcCaptureFound": resolve_wgc_capture_exe().map(|p| p.to_string_lossy().into_owned()),
+        "ffmpegFound": crate::settings_store::resolve_ffmpeg_executable().map(|p| p.to_string_lossy().into_owned()),
+        "settingsDir": state.settings_dir,
+    });
+    match serde_json::to_string_pretty(&payload)
+        .ok()
+        .and_then(|s| std::fs::write(&out_path, s).ok())
+    {
+        Some(()) => format!("Diagnostics saved: {}", out_path.display()),
+        None => "Failed to write diagnostics bundle".into(),
+    }
 }

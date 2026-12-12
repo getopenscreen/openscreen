@@ -157,24 +157,40 @@ inline float3 yuv709_full(float y, float2 cbcr)
 // deux fonctions à constantes littérales, pour rendre ses frames à l'octet près comme avant.
 // `ten_bit` : un échantillon P010 lu en `R16Unorm` vaut code10 * 64 / 65535, pas code8 / 255 ;
 // on revient au code 10 bits pour appliquer ses bornes (64..940, chroma 512, pleine 0..1023).
-inline float3 yuv_matrix(float y, float2 cbcr, float4 m, bool full, bool ten_bit)
+static float3 yuv_matrix(float y, float2 cbcr, float4 m, bool full, bool ten_bit)
 {
+    const float INV_219 = 1.0 / 219.0;
+    const float INV_224 = 1.0 / 224.0;
+    const float INV_876 = 1.0 / 876.0;
+    const float INV_896 = 1.0 / 896.0;
+    const float INV_1023 = 1.0 / 1023.0;
+    const float CODE10 = 65535.0 / 64.0;
+    const float HALF_8 = 128.0 / 255.0;
     float Yf, Cb, Cr;
     if (ten_bit) {
-        float code = 65535.0 / 64.0;
-        Yf = full ? y * code / 1023.0 : (y * code - 64.0) / 876.0;
-        Cb = full ? (cbcr.x * code - 512.0) / 1023.0 : (cbcr.x * code - 512.0) / 896.0;
-        Cr = full ? (cbcr.y * code - 512.0) / 1023.0 : (cbcr.y * code - 512.0) / 896.0;
+        float y10 = y * CODE10;
+        float cb10 = cbcr.x * CODE10;
+        float cr10 = cbcr.y * CODE10;
+        Yf = full ? y10 * INV_1023 : (y10 - 64.0) * INV_876;
+        Cb = full ? (cb10 - 512.0) * INV_1023 : (cb10 - 512.0) * INV_896;
+        Cr = full ? (cr10 - 512.0) * INV_1023 : (cr10 - 512.0) * INV_896;
     } else {
-        Yf = full ? y : (y * 255.0 - 16.0) / 219.0;
-        Cb = full ? cbcr.x - 128.0 / 255.0 : (cbcr.x * 255.0 - 128.0) / 224.0;
-        Cr = full ? cbcr.y - 128.0 / 255.0 : (cbcr.y * 255.0 - 128.0) / 224.0;
+        Yf = full ? y : (y * 255.0 - 16.0) * INV_219;
+        Cb = full ? cbcr.x - HALF_8 : (cbcr.x * 255.0 - 128.0) * INV_224;
+        Cr = full ? cbcr.y - HALF_8 : (cbcr.y * 255.0 - 128.0) * INV_224;
     }
     float3 rgb;
     rgb.r = Yf + m.x * Cr;
     rgb.g = Yf - m.y * Cb - m.z * Cr;
     rgb.b = Yf + m.w * Cb;
     return clamp(rgb, 0.0, 1.0);
+}
+
+inline float3 sample_yuv_709_limited(float2 uv,
+                                     texture2d<float, access::sample> texY,
+                                     texture2d<float, access::sample> texUV)
+{
+    return yuv709_limited(texY.sample(samp, uv).r, texUV.sample(samp, uv).rg);
 }
 
 // `texture2d<float>::sample` rend TOUJOURS un `float4` en MSL, là où le HLSL
@@ -479,15 +495,36 @@ inline float3 blur_webcam_bg(float2 uv, float intensity, float2 qpx, float2 loca
     float angle = noise * 6.2831853;
     float s = sin(angle);
     float c = cos(angle);
-    float3 sum = float3(0.0);
-    float total = 0.0;
-    for (int k = 0; k < 21; k++)
+    float2 p0 = VOGEL_TAPS[0].xy;
+    float w0 = VOGEL_TAPS[0].z;
+    float2 rot0 = float2(p0.x * c - p0.y * s, p0.x * s + p0.y * c);
+    float2 uv0 = saturate(uv + rot0 * step);
+    float4 y0 = texY.sample(samp, uv0);
+    float4 c0 = texUV.sample(samp, uv0);
+    bool fast709 = (y0.g <= 0.5 && y0.b <= 0.5 && c0.b <= 0.5);
+    float3 sum = (fast709 ? yuv709_limited(y0.r, c0.rg) : sample_yuv(uv0, texY, texUV)) * w0;
+    float total = w0;
+    if (fast709)
     {
-        float2 p = VOGEL_TAPS[k].xy;
-        float w = VOGEL_TAPS[k].z;
-        float2 rot_p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
-        sum += sample_yuv(saturate(uv + rot_p * step), texY, texUV) * w;
-        total += w;
+        for (int k = 1; k < 21; k++)
+        {
+            float2 p = VOGEL_TAPS[k].xy;
+            float w = VOGEL_TAPS[k].z;
+            float2 rot_p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+            sum += sample_yuv_709_limited(saturate(uv + rot_p * step), texY, texUV) * w;
+            total += w;
+        }
+    }
+    else
+    {
+        for (int k = 1; k < 21; k++)
+        {
+            float2 p = VOGEL_TAPS[k].xy;
+            float w = VOGEL_TAPS[k].z;
+            float2 rot_p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+            sum += sample_yuv(saturate(uv + rot_p * step), texY, texUV) * w;
+            total += w;
+        }
     }
     return sum / max(total, 1e-4);
 }
@@ -3999,12 +4036,28 @@ fragment float4 ps_main(VSOut i [[stage_in]],
         }
         else
         {
-            float3 acc = float3(0.0);
-            for (int k = 0; k < 16; k++)
+            float2 uv0 = uv_now - duv_blur;
+            float4 y0 = texY.sample(samp, uv0);
+            float4 c0 = texUV.sample(samp, uv0);
+            bool fast709 = (y0.g <= 0.5 && y0.b <= 0.5 && c0.b <= 0.5);
+            float3 acc = fast709 ? yuv709_limited(y0.r, c0.rg) : sample_yuv(uv0, texY, texUV);
+            if (fast709)
             {
-                if (k >= taps) break;
-                float t = float(k) / float(taps - 1);
-                acc += sample_yuv(uv_now - duv_blur * (1.0 - t), texY, texUV);
+                for (int k = 1; k < 16; k++)
+                {
+                    if (k >= taps) break;
+                    float t = float(k) / float(taps - 1);
+                    acc += sample_yuv_709_limited(uv_now - duv_blur * (1.0 - t), texY, texUV);
+                }
+            }
+            else
+            {
+                for (int k = 1; k < 16; k++)
+                {
+                    if (k >= taps) break;
+                    float t = float(k) / float(taps - 1);
+                    acc += sample_yuv(uv_now - duv_blur * (1.0 - t), texY, texUV);
+                }
             }
             rgb = acc / float(taps);
         }

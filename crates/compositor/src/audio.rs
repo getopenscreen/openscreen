@@ -119,6 +119,8 @@ const TRUE_PEAK_OVERSAMPLING: usize = 4;
 const TRUE_PEAK_HALF_TAPS: usize = 6;
 /// Bound the interpolation scratch space for recordings of any length.
 const TRUE_PEAK_BLOCK_SAMPLES: usize = 16_384;
+/// Sub-block size for skipping envelope interpolation on quiet passages.
+const TRUE_PEAK_SUBBLOCK_SAMPLES: usize = 256;
 
 /// One windowed-sinc kernel per point between two samples, at 1/4, 2/4 and 3/4 of the way.
 /// Tap `j` weighs sample `n − (TRUE_PEAK_HALF_TAPS − 1) + j` for a point after sample `n`.
@@ -143,15 +145,46 @@ fn true_peak_kernels() -> [[f32; 2 * TRUE_PEAK_HALF_TAPS]; TRUE_PEAK_OVERSAMPLIN
     kernels
 }
 
+#[inline]
+fn true_peak_after_point(
+    kernels: &[[f32; 2 * TRUE_PEAK_HALF_TAPS]; TRUE_PEAK_OVERSAMPLING - 1],
+    window: &[f32; 2 * TRUE_PEAK_HALF_TAPS],
+) -> f32 {
+    let mut p0 = 0.0f32;
+    let mut p1 = 0.0f32;
+    let mut p2 = 0.0f32;
+    let k0 = &kernels[0];
+    let k1 = &kernels[1];
+    let k2 = &kernels[2];
+    for t in 0..(2 * TRUE_PEAK_HALF_TAPS) {
+        let x = window[t];
+        p0 += k0[t] * x;
+        p1 += k1[t] * x;
+        p2 += k2[t] * x;
+    }
+    p0.abs().max(p1.abs()).max(p2.abs())
+}
+
 /// The highest point the waveform reaches around each sample, across every channel: the
 /// sample itself and the interpolated points on both sides of it. The waveform between two
 /// samples is what a decoder and a DAC reproduce, so it is the peak the export must cap.
 fn true_peak_envelope(pcm: &[Vec<f32>]) -> Vec<f32> {
+    true_peak_envelope_with_skip(pcm, 0.0).0
+}
+
+/// Like `true_peak_envelope`, skipping windowed-sinc interpolation on sub-blocks where every
+/// sample in the stencil window has `abs() <= skip_below`. When the caller guarantees any
+/// point bounded by `skip_below * kernel_bound <= LIMITER_CEILING / max_makeup`, skipping the
+/// sinc pass leaves `limiter_gains` identical while avoiding work on quiet passages.
+/// Returns `(envelope, skipped_subblocks)`.
+fn true_peak_envelope_with_skip(pcm: &[Vec<f32>], skip_below: f32) -> (Vec<f32>, usize) {
     let len = pcm.first().map(Vec::len).unwrap_or(0);
     let kernels = true_peak_kernels();
     let mut envelope = vec![0.0f32; len];
     let half = TRUE_PEAK_HALF_TAPS;
-    let mut padded = vec![0.0f32; len.min(TRUE_PEAK_BLOCK_SAMPLES) + 2 * half];
+    let width = 2 * half;
+    let mut padded = vec![0.0f32; len.min(TRUE_PEAK_BLOCK_SAMPLES) + width];
+    let mut skipped = 0usize;
     for channel in pcm {
         let mut before = 0.0f32;
         for (block, peaks) in envelope.chunks_mut(TRUE_PEAK_BLOCK_SAMPLES).enumerate() {
@@ -164,32 +197,62 @@ fn true_peak_envelope(pcm: &[Vec<f32>]) -> Vec<f32> {
             let right = left + source.len();
             padded[..left].fill(0.0);
             padded[left..right].copy_from_slice(source);
-            padded[right..peaks.len() + 2 * half].fill(0.0);
+            padded[right..peaks.len() + width].fill(0.0);
 
-            for (index, peak) in peaks.iter_mut().enumerate() {
-                let window = &padded[index + 1..index + 1 + 2 * half];
-                let after = kernels.iter().fold(0.0f32, |highest, kernel| {
-                    let point: f32 = kernel.iter().zip(window).map(|(k, x)| k * x).sum();
-                    highest.max(point.abs())
-                });
-                *peak = peak.max(channel[start + index].abs()).max(before).max(after);
-                before = after;
+            for sub_start in (0..peaks.len()).step_by(TRUE_PEAK_SUBBLOCK_SAMPLES) {
+                let sub_end = (sub_start + TRUE_PEAK_SUBBLOCK_SAMPLES).min(peaks.len());
+                if skip_below > 0.0
+                    && padded[sub_start..sub_end + width]
+                        .iter()
+                        .all(|sample| sample.abs() <= skip_below)
+                {
+                    for index in sub_start..sub_end {
+                        let sample_abs = channel[start + index].abs();
+                        if sample_abs > peaks[index] {
+                            peaks[index] = sample_abs;
+                        }
+                    }
+                    // Keep `before` bit-exact at the entry of a non-skipped successor sub-block.
+                    let last = sub_end - 1;
+                    let tail: &[f32; 2 * TRUE_PEAK_HALF_TAPS] =
+                        padded[last + 1..last + 1 + width].try_into().unwrap();
+                    before = true_peak_after_point(&kernels, tail);
+                    skipped += 1;
+                    continue;
+                }
+
+                for index in sub_start..sub_end {
+                    let window: &[f32; 2 * TRUE_PEAK_HALF_TAPS] =
+                        padded[index + 1..index + 1 + width].try_into().unwrap();
+                    let after = true_peak_after_point(&kernels, window);
+                    peaks[index] = peaks[index]
+                        .max(channel[start + index].abs())
+                        .max(before)
+                        .max(after);
+                    before = after;
+                }
             }
         }
     }
-    envelope
+    (envelope, skipped)
 }
 
-/// Bound the interpolated points by the largest absolute sample times the kernel's L1 norm.
-/// If even that bound clears the ceiling, the limiter can skip building the full envelope.
-fn true_peak_is_bounded_below_ceiling(pcm: &[Vec<f32>]) -> bool {
+/// Largest absolute sample value guaranteed to stay at or below `LIMITER_CEILING` after
+/// 4x windowed-sinc interpolation, even under worst-case alternating sample signs.
+fn true_peak_sample_bound() -> f64 {
     let kernel_bound = true_peak_kernels()
         .iter()
         .map(|kernel| kernel.iter().map(|tap| f64::from(tap.abs())).sum::<f64>())
         .fold(1.0, f64::max);
     // Include the rounding of the f32 products and their sum in the bound.
     let rounding_margin = 1.0 + f64::from(f32::EPSILON) * (4 * TRUE_PEAK_HALF_TAPS) as f64;
-    let sample_bound = f64::from(LIMITER_CEILING) / (kernel_bound * rounding_margin);
+    f64::from(LIMITER_CEILING) / (kernel_bound * rounding_margin)
+}
+
+/// Bound the interpolated points by the largest absolute sample times the kernel's L1 norm.
+/// If even that bound clears the ceiling, the limiter can skip building the full envelope.
+fn true_peak_is_bounded_below_ceiling(pcm: &[Vec<f32>]) -> bool {
+    let sample_bound = true_peak_sample_bound();
     pcm.iter().flatten().all(|sample| f64::from(sample.abs()) <= sample_bound)
 }
 
@@ -254,9 +317,16 @@ fn limiter_gains(envelope: &[f32], makeup: f32, mut apply: impl FnMut(usize, f32
 }
 
 /// Integrated loudness of `pcm` once `limiter_gains(envelope, makeup)` has run on it, without
-/// writing the result anywhere: it is fed to the meter a block at a time.
+/// writing the result anywhere: it is fed directly to the K-weighted meter sample by sample.
 fn limited_loudness(pcm: &[Vec<f32>], envelope: &[f32], makeup: f32) -> Option<f64> {
     let mut meter = LoudnessMeter::new();
+    if pcm.len() == AUDIO_OUTPUT_CHANNELS {
+        let (left, right) = (&pcm[0], &pcm[1]);
+        limiter_gains(envelope, makeup, |sample, gain| {
+            meter.push_stereo_sample(left[sample] * gain, right[sample] * gain);
+        });
+        return meter.integrated();
+    }
     let mut block = vec![Vec::with_capacity(LOUDNESS_STEP); pcm.len()];
     limiter_gains(envelope, makeup, |sample, gain| {
         for (plane, channel) in block.iter_mut().zip(pcm) {
@@ -320,7 +390,12 @@ fn limit_peaks(pcm: &mut PlanarPcm) {
     if true_peak_is_bounded_below_ceiling(pcm) {
         return;
     }
-    let envelope = true_peak_envelope(pcm);
+    let sample_bound = true_peak_sample_bound();
+    // Pass 1 may apply up to LIMITER_MAX_MAKEUP_DB of makeup gain, so any skipped sub-block
+    // must stay below LIMITER_CEILING even at maximum makeup.
+    let max_makeup = 10.0f64.powf(LIMITER_MAX_MAKEUP_DB / 20.0);
+    let pass1_skip = (sample_bound / max_makeup) as f32;
+    let (envelope, _) = true_peak_envelope_with_skip(pcm, pass1_skip);
     if envelope.iter().all(|&peak| peak <= LIMITER_CEILING) {
         return;
     }
@@ -331,7 +406,7 @@ fn limit_peaks(pcm: &mut PlanarPcm) {
     // interpolated point is made of, so a sharp transient can come out a few thousandths of a
     // decibel over. One more pass on what was written catches it; its own gain is all but
     // flat, so what it leaves is smaller again by orders of magnitude.
-    let residual = true_peak_envelope(pcm);
+    let (residual, _) = true_peak_envelope_with_skip(pcm, sample_bound as f32);
     if residual.iter().any(|&peak| peak > LIMITER_CEILING) {
         apply_limiter(pcm, &residual, 1.0);
     }
@@ -388,6 +463,31 @@ impl LoudnessMeter {
             steps: Vec::new(),
             partial: 0.0,
             partial_len: 0,
+        }
+    }
+
+    #[inline]
+    fn push_stereo_sample(&mut self, left: f32, right: f32) {
+        let mut energy = 0.0f64;
+        for (sample, state) in [f64::from(left), f64::from(right)]
+            .into_iter()
+            .zip(self.state.iter_mut())
+        {
+            let mut x = sample;
+            for (c, z) in K_WEIGHTING.iter().zip(state.iter_mut()) {
+                let y = c[0] * x + z[0];
+                z[0] = c[1] * x - c[3] * y + z[1];
+                z[1] = c[2] * x - c[4] * y;
+                x = y;
+            }
+            energy += x * x;
+        }
+        self.partial += energy;
+        self.partial_len += 1;
+        if self.partial_len == LOUDNESS_STEP {
+            self.steps.push(self.partial / LOUDNESS_STEP as f64);
+            self.partial = 0.0;
+            self.partial_len = 0;
         }
     }
 
@@ -3476,5 +3576,68 @@ mod tests {
         assert!((ducked[0][24_000] - 0.5).abs() < 1e-6, "in the clear");
         let under = 0.5 * 10.0f32.powf(DUCK_DEPTH_DB / 20.0);
         assert!((ducked[0][72_000] - under).abs() < 1e-4, "under the voice: {}", ducked[0][72_000]);
+    }
+
+    #[test]
+    fn subblock_true_peak_skip_matches_full_limiter_and_skips_quiet_stretches() {
+        fn unskipped_limit_peaks(pcm: &mut PlanarPcm) {
+            if true_peak_is_bounded_below_ceiling(pcm) {
+                return;
+            }
+            let envelope = true_peak_envelope(pcm);
+            if envelope.iter().all(|&peak| peak <= LIMITER_CEILING) {
+                return;
+            }
+            let makeup = loudness_makeup(pcm, &envelope);
+            apply_limiter(pcm, &envelope, makeup);
+            let residual = true_peak_envelope(&*pcm);
+            if residual.iter().any(|&peak| peak > LIMITER_CEILING) {
+                apply_limiter(pcm, &residual, 1.0);
+            }
+        }
+
+        let len = 48_000usize;
+        let quiet: Vec<f32> = (0..len).map(|i| 0.25 * (i as f32 * 0.03).sin()).collect();
+
+        // Bursty speech + peaks sitting directly on 256-sample and 16_384-sample boundaries.
+        let mut bursty = quiet.clone();
+        for pos in [255usize, 256, 257, 16_383, 16_384, 16_385, 32_000] {
+            bursty[pos] = 0.99;
+            bursty[pos + 1] = -0.95;
+        }
+
+        // Clipped signal (+3 dBFS equivalent alternating waveform).
+        let clipped: Vec<f32> = (0..len)
+            .map(|i| if (i / 18) % 2 == 0 { 1.4 } else { -1.4 })
+            .collect();
+
+        for (label, signal) in [
+            ("quiet", quiet),
+            ("bursty_boundaries", bursty),
+            ("clipped", clipped),
+        ] {
+            let pcm_orig = vec![signal.clone(), signal.iter().map(|s| s * 0.92).collect()];
+            let mut actual = pcm_orig.clone();
+            let mut reference = pcm_orig;
+            limit_peaks(&mut actual);
+            unskipped_limit_peaks(&mut reference);
+            for (ch, (a, r)) in actual.iter().zip(&reference).enumerate() {
+                assert_eq!(a, r, "{label} channel {ch} diverged from unskipped reference");
+            }
+            let peak = true_peak_envelope(&actual).into_iter().fold(0.0f32, f32::max);
+            assert!(
+                peak <= LIMITER_CEILING * 1.000_01,
+                "{label} exceeded ceiling: {peak} > {LIMITER_CEILING}"
+            );
+        }
+
+        // Verify quiet sub-blocks are genuinely skipped while boundary spikes stay accurate.
+        let mut sparse = vec![vec![0.01f32; 32_768]; 2];
+        sparse[0][16_384] = 0.98;
+        let max_makeup = 10.0f64.powf(LIMITER_MAX_MAKEUP_DB / 20.0);
+        let pass1_skip = (true_peak_sample_bound() / max_makeup) as f32;
+        let (env, skipped) = true_peak_envelope_with_skip(&sparse, pass1_skip);
+        assert!(skipped > 200, "expected quiet sub-blocks skipped, got {skipped}");
+        assert!((env[16_384] - true_peak_envelope(&sparse)[16_384]).abs() < 1e-6);
     }
 }

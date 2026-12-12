@@ -163,6 +163,8 @@ pub(crate) unsafe fn advance_decoder_to(
 /// N" defined exactly once: a GIF driven by its own loop is how the slow-motion
 /// truncation bug happened.
 ///
+/// `on_clip_start` runs once per clip after its start frame seeks cleanly and
+/// before frame 0 is composed (so audio decode/stretch overlaps video rendering);
 /// `on_frame` runs after `compose_frame` with the running output index;
 /// `on_clip_end` runs once per clip with its clamped source window, the frames
 /// it produced, and the speed segments used (MP4 needs those for audio).
@@ -176,10 +178,24 @@ pub(crate) unsafe fn walk_composited_timeline(
     scene: &Option<Scene>,
     screen_decs: &mut HashMap<String, Decoder>,
     webcam_decs: &mut HashMap<String, Decoder>,
+    on_clip_start: &mut dyn FnMut(usize, f64, &[SpeedSegment]) -> Result<()>,
     on_frame: &mut dyn FnMut(u64) -> Result<()>,
     on_clip_end: &mut dyn FnMut(usize, f64, u64, &[SpeedSegment]) -> Result<()>,
 ) -> Result<u64> {
-    let frames = walk_timeline(clips, gpu, comp, cfg, out_fps, scene, screen_decs, webcam_decs, None, on_frame, on_clip_end)?;
+    let frames = walk_timeline(
+        clips,
+        gpu,
+        comp,
+        cfg,
+        out_fps,
+        scene,
+        screen_decs,
+        webcam_decs,
+        None,
+        on_clip_start,
+        on_frame,
+        on_clip_end,
+    )?;
     if frames == 0 {
         bail!("No video frames were exported. Check that the clips contain readable video before exporting again.");
     }
@@ -243,6 +259,7 @@ pub unsafe fn render_frames(
         &mut HashMap::new(),
         &mut HashMap::new(),
         Some(&only),
+        &mut |_, _, _| Ok(()),
         &mut |index| {
             let (width, height, rgba) = comp.readback_direct()?;
             out.push(RenderedFrame { index, width, height, rgba });
@@ -463,6 +480,44 @@ pub(crate) unsafe fn seek_before_gap(
     Ok(!first.is_null() && decoder.cur_time_sec() > target)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameWalk {
+    Continue,
+    EndClip,
+    StopTimeline,
+}
+
+/// Drive a single clip's lifecycle hooks (`on_clip_start` before frame 0, then
+/// `emit_frame` over `speed_segments`, then `on_clip_end` with produced frames).
+fn walk_clip_segments(
+    clip_index: usize,
+    source_end_sec: f64,
+    speed_segments: &[SpeedSegment],
+    frames: &mut u64,
+    on_clip_start: &mut dyn FnMut(usize, f64, &[SpeedSegment]) -> Result<()>,
+    mut emit_frame: impl FnMut(&mut u64, &SpeedSegment, u64) -> Result<FrameWalk>,
+    on_clip_end: &mut dyn FnMut(usize, f64, u64, &[SpeedSegment]) -> Result<()>,
+) -> Result<bool> {
+    on_clip_start(clip_index, source_end_sec, speed_segments)?;
+    let frames_before_clip = *frames;
+    'clip_frames: for segment in speed_segments {
+        for segment_frame in 0..segment.frame_count {
+            match emit_frame(frames, segment, segment_frame)? {
+                FrameWalk::Continue => *frames += 1,
+                FrameWalk::EndClip => break 'clip_frames,
+                FrameWalk::StopTimeline => return Ok(false),
+            }
+        }
+    }
+    on_clip_end(
+        clip_index,
+        source_end_sec,
+        *frames - frames_before_clip,
+        speed_segments,
+    )?;
+    Ok(true)
+}
+
 /// `walk_composited_timeline`, qui ne compose que les frames de sortie `only` (triées) quand il y
 /// en a : les autres avancent le compteur sans décoder ni composer, et la marche s'arrête après
 /// la dernière. Un flux sans pts fiable avance d'une frame par frame de sortie : sauter le rend
@@ -478,6 +533,7 @@ unsafe fn walk_timeline(
     screen_decs: &mut HashMap<String, Decoder>,
     webcam_decs: &mut HashMap<String, Decoder>,
     only: Option<&[u64]>,
+    on_clip_start: &mut dyn FnMut(usize, f64, &[SpeedSegment]) -> Result<()>,
     on_frame: &mut dyn FnMut(u64) -> Result<()>,
     on_clip_end: &mut dyn FnMut(usize, f64, u64, &[SpeedSegment]) -> Result<()>,
 ) -> Result<u64> {
@@ -701,19 +757,23 @@ unsafe fn walk_timeline(
         }
 
         let frames_before_clip = frames;
-        'clip_frames: for segment in &speed_segments {
-            for segment_frame in 0..segment.frame_count {
+        let keep_walking = walk_clip_segments(
+            clip_index,
+            source_end_sec,
+            &speed_segments,
+            &mut frames,
+            on_clip_start,
+            |frames, segment, segment_frame| {
                 // Drained every frame: the export runs on a thread macOS never drains (#1693).
                 // SAFETY: a local guard dropped at the end of this scope, so pools pop in LIFO order.
                 let _pool = unsafe { crate::autorelease::FramePool::new() };
                 let target_source_time = segment.source_time(segment_frame, out_fps as f64);
                 if let Some(only) = only {
-                    if only.last().is_none_or(|&last| frames > last) {
-                        break 'clips;
+                    if only.last().is_none_or(|&last| *frames > last) {
+                        return Ok(FrameWalk::StopTimeline);
                     }
-                    if only.binary_search(&frames).is_err() {
-                        frames += 1;
-                        continue;
+                    if only.binary_search(frames).is_err() {
+                        return Ok(FrameWalk::Continue);
                     }
                     catch_up(sdec, target_source_time, clip.source_start_sec)?;
                     catch_up(
@@ -725,36 +785,40 @@ unsafe fn walk_timeline(
                 {
                     let _p = crate::export_probe::scope(crate::export_probe::Stage::DecodeScreen);
                     if !advance_decoder_to(sdec, target_source_time, 0.0)? {
-                        break 'clip_frames;
+                        return Ok(FrameWalk::EndClip);
                     }
                 }
                 {
                     let _p = crate::export_probe::scope(crate::export_probe::Stage::DecodeWebcam);
                     if !advance_decoder_to(wdec, target_source_time, clip.webcam_offset_sec)? {
-                        break 'clip_frames;
+                        return Ok(FrameWalk::EndClip);
                     }
                 }
                 let sf = sdec.cur_frame();
                 let wf = wdec.cur_frame();
                 if sf.is_null() || wf.is_null() {
-                    break 'clip_frames;
+                    return Ok(FrameWalk::EndClip);
                 }
 
                 comp.set_timeline_time(Some(target_source_time as f32));
                 // Le temps de SORTIE, lui, ne saute ni aux coupes ni aux clips. Même
                 // arithmétique (f64 puis f32) que `ProgrammeClock::at` côté preview.
-                comp.set_programme_time(Some((frames as f64 / out_fps as f64) as f32));
+                comp.set_programme_time(Some((*frames as f64 / out_fps as f64) as f32));
                 if cursor_enabled && cursor_active_path.is_some() {
                     comp.set_cursor_time(Some(target_source_time as f32));
                 }
                 {
                     let _p = crate::export_probe::scope(crate::export_probe::Stage::Compose);
-                    comp.compose_frame(sf, wf, frames as f32, cfg)?;
+                    comp.compose_frame(sf, wf, *frames as f32, cfg)?;
                 }
 
-                on_frame(frames)?;
-                frames += 1;
-            }
+                on_frame(*frames)?;
+                Ok(FrameWalk::Continue)
+            },
+            on_clip_end,
+        )?;
+        if !keep_walking {
+            break 'clips;
         }
 
         let planned: u64 = speed_segments.iter().map(|s| s.frame_count).sum();
@@ -765,12 +829,6 @@ unsafe fn walk_timeline(
             Some(_) => frames as f64 / out_fps as f64,
             None => programme_sec,
         };
-        on_clip_end(
-            clip_index,
-            source_end_sec,
-            frames - frames_before_clip,
-            &speed_segments,
-        )?;
     }
 
     comp.set_cursor_time(None);
@@ -957,5 +1015,77 @@ mod tests {
         assert_eq!(frame(8, 4).to_jpeg(16).expect("jpeg").0, 8, "jamais agrandie");
         let short = RenderedFrame { index: 0, width: 8, height: 4, rgba: vec![0; 10] };
         assert!(short.to_jpeg(16).is_err(), "une relecture incomplète est une erreur");
+    }
+
+    #[test]
+    fn on_clip_start_fires_before_frame_zero_and_on_clip_end_reports_produced_frames() {
+        use super::{walk_clip_segments, FrameWalk};
+        use crate::regions::speed_segments_for_window;
+        use std::cell::RefCell;
+
+        let events: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let mut frames = 0u64;
+        let segs0 = speed_segments_for_window(&[], 0.0, 0.1, 0.0, 30.0);
+        let segs1 = speed_segments_for_window(&[], 0.0, 0.1, 0.1, 30.0);
+        assert_eq!(segs0.iter().map(|s| s.frame_count).sum::<u64>(), 3);
+
+        // Clip 0 renders all 3 frames; clip 1 truncates early after 1 frame.
+        walk_clip_segments(
+            0,
+            0.1,
+            &segs0,
+            &mut frames,
+            &mut |clip_idx, source_end, segs| {
+                events.borrow_mut().push(format!("start:{clip_idx}:{source_end:.1}:{}", segs.len()));
+                Ok(())
+            },
+            |f, _, _| {
+                events.borrow_mut().push(format!("frame:{}", *f));
+                Ok(FrameWalk::Continue)
+            },
+            &mut |clip_idx, _, count, _| {
+                events.borrow_mut().push(format!("end:{clip_idx}:{count}"));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        walk_clip_segments(
+            1,
+            0.1,
+            &segs1,
+            &mut frames,
+            &mut |clip_idx, source_end, segs| {
+                events.borrow_mut().push(format!("start:{clip_idx}:{source_end:.1}:{}", segs.len()));
+                Ok(())
+            },
+            |f, _, seg_frame| {
+                if seg_frame == 1 {
+                    return Ok(FrameWalk::EndClip);
+                }
+                events.borrow_mut().push(format!("frame:{}", *f));
+                Ok(FrameWalk::Continue)
+            },
+            &mut |clip_idx, _, count, _| {
+                events.borrow_mut().push(format!("end:{clip_idx}:{count}"));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                "start:0:0.1:1",
+                "frame:0",
+                "frame:1",
+                "frame:2",
+                "end:0:3",
+                "start:1:0.1:1",
+                "frame:3",
+                "end:1:1",
+            ]
+        );
+        assert_eq!(frames, 4);
     }
 }

@@ -9,8 +9,11 @@ let cratesTargetDir = packageDir
     .deletingLastPathComponent()
     .appendingPathComponent("crates/target")
 
-let releaseLibDir = cratesTargetDir.appendingPathComponent("release").path
-let debugLibDir = cratesTargetDir.appendingPathComponent("debug").path
+let releaseArchive = cratesTargetDir.appendingPathComponent("release/libopenscreen_core.a").path
+let debugArchive = cratesTargetDir.appendingPathComponent("debug/libopenscreen_core.a").path
+let staticLibFlags: [String] = FileManager.default.fileExists(atPath: releaseArchive)
+    ? [releaseArchive]
+    : (FileManager.default.fileExists(atPath: debugArchive) ? [debugArchive] : ["-L\(cratesTargetDir.appendingPathComponent("release").path)", "-lopenscreen_core"])
 
 let package = Package(
     name: "OpenScreenCoreBridge",
@@ -33,8 +36,7 @@ let package = Package(
             dependencies: ["COpenScreenCore"],
             path: "Sources/OpenScreenCoreBridge",
             linkerSettings: [
-                .unsafeFlags(["-L\(releaseLibDir)", "-L\(debugLibDir)"]),
-                .linkedLibrary("openscreen_core"),
+                .unsafeFlags(staticLibFlags),
                 .linkedFramework("AppKit"),
                 .linkedFramework("Metal"),
                 .linkedFramework("QuartzCore"),

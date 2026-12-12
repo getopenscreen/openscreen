@@ -271,10 +271,21 @@ public struct AiChatTurnRequestDTO: Codable, Equatable, Sendable {
     }
 }
 
+public struct WireToolCallRecordDTO: Codable, Equatable, Sendable {
+    public let turnIndex: Int
+    public let toolCallId: String
+    public let name: String
+    public let argsJson: String
+    public let mutating: Bool
+    public let ok: Bool
+    public let mutatedDocument: Bool
+    public let resultJson: String
+}
+
 public struct AiChatTurnResultDTO: Codable, Equatable, Sendable {
     public let answer: String
     public let mutated: Bool
-    public let wireCalls: Int
+    public let wireCalls: [WireToolCallRecordDTO]
     public let turns: Int
 }
 

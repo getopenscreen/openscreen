@@ -3724,6 +3724,18 @@ float4 device_frame(float2 local)
 
 float4 ps_main(VSOut i) : SV_Target
 {
+    // mode 20 : recopie d'un rendu 3D déjà prémultiplié en cache hors écran (curseur 3D ou
+    // appareil), modulée par color.a et bornée par le rect de clip dans `dst_prev`.
+    if (mode > 19.5)
+    {
+        if (i.pout.x < dst_prev.x || i.pout.x > dst_prev.x + dst_prev.z ||
+            i.pout.y < dst_prev.y || i.pout.y > dst_prev.y + dst_prev.w)
+        {
+            return float4(0.0, 0.0, 0.0, 0.0);
+        }
+        return texImg.Sample(samp, i.uv) * color.a;
+    }
+
     // mode 19 : VERRE À PLAT de Glass Lens (cf. `cursor_glass`). Testé avant le mode 18, dont la
     // branche n'a pas de borne haute. C'est un modèle, compilé avec les modes 15 à 17.
     if (mode > 18.5)

@@ -302,6 +302,20 @@ struct DofPyramid {
     height: u32,
 }
 
+struct DeviceModelCache {
+    key: crate::frame_geometry::DeviceModelCacheKey,
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    w: u32,
+    h: u32,
+}
+
+struct CursorModelCache {
+    spec: crate::frame_geometry::CursorModelCacheSpec,
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
 pub struct Compositor {
     gpu: Gpu,
     render_w: u32,
@@ -400,6 +414,9 @@ pub struct Compositor {
     /// Le dernier fond fixe compose. Un fond qui ne bouge pas est le meme a chaque frame : on le
     /// recopie au lieu de le redessiner (passe 1 de `compose_frame`).
     bg_cache: RefCell<Option<BgCache>>,
+    device_shadow_cache: RefCell<Option<DeviceModelCache>>,
+    device_frame_cache: RefCell<Option<DeviceModelCache>>,
+    cursor_model_cache: RefCell<Option<CursorModelCache>>,
     /// Champs de distance des sprites de curseur (mode 15), R16F, par chemin, avec leur forme.
     /// Pas d'eviction : seuls les sprites du theme en cours y passent (~2,6 Mo pour les seize).
     sdf_cache: RefCell<std::collections::HashMap<String, (wgpu::Texture, SpriteShape)>>,
@@ -849,6 +866,9 @@ impl Compositor {
             img_tick: std::cell::Cell::new(0),
             img_frame_start: std::cell::Cell::new(0),
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
             ann_copy,
             ann_copy_view,
             ann_copy_mips,
@@ -918,6 +938,9 @@ impl Compositor {
             ann_copy_view,
             ann_copy_mips,
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
             text_layer: RefCell::new(None),
             ..self
         })
@@ -1836,6 +1859,55 @@ impl Compositor {
         } else {
             rpass.draw(0..4, 0..1);
         }
+    }
+
+    fn make_cache_tex(&self, w: u32, h: u32, label: &str) -> (wgpu::Texture, wgpu::TextureView) {
+        let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        (tex, view)
+    }
+
+    fn ensure_device_model_bind(
+        &self,
+        slot: &RefCell<Option<DeviceModelCache>>,
+        cb: &LayerCB,
+        dummy: &wgpu::TextureView,
+        prerenders: &mut Vec<(wgpu::TextureView, LayerBind)>,
+    ) -> LayerBind {
+        let Some((key, render_cb, bw, bh)) = crate::frame_geometry::device_model_cache_spec(cb)
+        else {
+            return self.make_bind(cb, None, dummy);
+        };
+        if let Some(c) = slot.borrow().as_ref() {
+            if c.key == key && c.w == bw && c.h == bh {
+                return self.make_bind(
+                    &LayerCB::cached_premul_blit(cb.dst, [0.0, 0.0, 1.0, 1.0], cb.color[3]),
+                    Some((&c.view, dummy, dummy)),
+                    dummy,
+                );
+            }
+        }
+        let old = slot.borrow_mut().take();
+        let (tex, view) = match old {
+            Some(c) if c.w == bw && c.h == bh => (c.tex, c.view),
+            _ => self.make_cache_tex(bw, bh, "device-model-cache"),
+        };
+        prerenders.push((view.clone(), self.make_bind(&render_cb, None, dummy)));
+        *slot.borrow_mut() = Some(DeviceModelCache { key, tex, view: view.clone(), w: bw, h: bh });
+        self.make_bind(
+            &LayerCB::cached_premul_blit(cb.dst, [0.0, 0.0, 1.0, 1.0], cb.color[3]),
+            Some((&view, dummy, dummy)),
+            dummy,
+        )
     }
 
     /// Charge un PNG/JPEG (chemin fichier ou data URI) en texture RGBA8. Port
@@ -2780,22 +2852,29 @@ impl Compositor {
         // quand l'ecran est droit, quadrilatere projete (mode 12) quand il penche. Avec un
         // cadre de fenetre, c'est le CADRE qui la porte (`shadow_caster`), sinon la barre de
         // titre flotterait au-dessus de l'ombre.
+        let mut cache_prerenders: Vec<(wgpu::TextureView, LayerBind)> = Vec::new();
         let screen_shadow = cfg.shadow.then(|| {
             let spread = crate::frame_geometry::SCREEN_SHADOW_SPREAD_FRAC * g.screen_unit_px;
             let offset = g.screen_shadow_offset();
             let opacity = 0.45 * lp.shadow_scale;
             // Un appareil porte l'ombre de sa silhouette 3D (mode 17), pas celle d'un quad.
-            let cb = match g.device_shadow_cb([rw, rh], spread, offset, opacity) {
-                Some(cb) => cb,
-                None => match g.shadow_caster([rw, rh]) {
+            if let Some(cb) = g.device_shadow_cb([rw, rh], spread, offset, opacity) {
+                self.ensure_device_model_bind(
+                    &self.device_shadow_cache,
+                    &cb,
+                    &dummy,
+                    &mut cache_prerenders,
+                )
+            } else {
+                let cb = match g.shadow_caster([rw, rh]) {
                     ShadowCaster::Upright { dst, size_px, radius } => {
                         self.shadow_cb(dst, size_px, radius, spread, offset, opacity)
                     }
                     ShadowCaster::Tilted { corners, center_px, radius, mask } => self
                         .quad_shadow_cb(&corners, center_px, radius, mask, spread, offset, opacity),
-                },
-            };
-            self.make_bind(&cb, None, &dummy)
+                };
+                self.make_bind(&cb, None, &dummy)
+            }
         });
         // Le cadre (mode 14), dessine entre l'ombre et l'ecran : l'ecran le recouvre et ne
         // laisse voir que la barre de titre et le filet.
@@ -2803,7 +2882,14 @@ impl Compositor {
         // L'appareil modele (mode 17), lui, passe APRES l'ecran : son socle vient DEVANT le plan
         // du metrage et sa lunette mord dessus. Le shader s'arrete au plan du metrage dans
         // l'ouverture, donc il ne recouvre jamais l'image.
-        let device_frame = g.device_frame_cb([rw, rh]).map(|cb| self.make_bind(&cb, None, &dummy));
+        let device_frame = g.device_frame_cb([rw, rh]).map(|cb| {
+            self.ensure_device_model_bind(
+                &self.device_frame_cache,
+                &cb,
+                &dummy,
+                &mut cache_prerenders,
+            )
+        });
         // Flou de mouvement de l'ecran CADRE (`FrameGeometry::screen_trail`) : l'ombre, le cadre,
         // le metrage et l'appareil ci-dessus passent dans un rendu isole (`trail_view`), que le
         // mode 18 recompose sur le fond, droit ou incline ; binding 4 = ce rendu, les plans = le
@@ -3454,25 +3540,123 @@ impl Compositor {
                     Ok((sdf, shape)) => {
                         let shape = crate::frame_geometry::model_shape(sprite, shape);
                         let sdf_view = sdf.create_view(&wgpu::TextureViewDescriptor::default());
-                        for placement in placements {
-                            let Some(cb) = cursor_model_cb(
-                                placement,
-                                plan.size_px,
-                                pose,
-                                shape,
-                                plan.alpha,
-                                plan.clip,
-                            ) else {
-                                continue;
-                            };
-                            binds.push(self.make_bind_b4(
-                                &cb,
-                                Some((&self.ann_copy_view, &dummy, &dummy)),
-                                &dummy,
-                                Some(&sdf_view),
-                                Some(&view),
-                            ));
-                            grow(cb.dst);
+                        let cached = if !plan.glass {
+                            cursor_model_cb(plan.placement, plan.size_px, pose, shape, plan.alpha, plan.clip)
+                                .and_then(|cb0| {
+                                    let spec = crate::frame_geometry::cursor_model_cache_spec(
+                                        &cb0,
+                                        &sprite.path,
+                                        [rw, rh],
+                                    )?;
+                                    let hit = self
+                                        .cursor_model_cache
+                                        .borrow()
+                                        .as_ref()
+                                        .and_then(|c| {
+                                            c.spec
+                                                .match_blit_dst(&spec, [rw, rh])
+                                                .map(|dst| (c.view.clone(), dst, c.spec.clone()))
+                                        });
+                                    if let Some(hit) = hit {
+                                        Some(hit)
+                                    } else {
+                                        let old = self.cursor_model_cache.borrow_mut().take();
+                                        let (cache_tex, cache_view) = match old {
+                                            Some(c) if c.spec.bw == spec.bw && c.spec.bh == spec.bh => {
+                                                (c.tex, c.view)
+                                            }
+                                            _ => self.make_cache_tex(
+                                                spec.bw,
+                                                spec.bh,
+                                                "cursor-model-cache",
+                                            ),
+                                        };
+                                        cache_prerenders.push((
+                                            cache_view.clone(),
+                                            self.make_bind_b4(
+                                                &spec.render_cb,
+                                                Some((&dummy, &dummy, &dummy)),
+                                                &dummy,
+                                                Some(&sdf_view),
+                                                Some(&view),
+                                            ),
+                                        ));
+                                        *self.cursor_model_cache.borrow_mut() = Some(
+                                            CursorModelCache {
+                                                spec: spec.clone(),
+                                                tex: cache_tex,
+                                                view: cache_view.clone(),
+                                            },
+                                        );
+                                        Some((cache_view, cb0.dst, spec))
+                                    }
+                                })
+                        } else {
+                            None
+                        };
+                        if let Some((ref cache_view, blit_dst, ref cached_spec)) = cached {
+                            if placements.len() <= 1 {
+                                binds.push(self.make_bind(
+                                    &LayerCB::cached_premul_blit(blit_dst, plan.clip, plan.alpha),
+                                    Some((cache_view, &dummy, &dummy)),
+                                    &dummy,
+                                ));
+                                grow(blit_dst);
+                            } else {
+                                for placement in placements {
+                                    let Some(tap_cb) = cursor_model_cb(
+                                        placement,
+                                        plan.size_px,
+                                        pose,
+                                        shape,
+                                        plan.alpha,
+                                        plan.clip,
+                                    ) else {
+                                        continue;
+                                    };
+                                    if let Some(tap_dst) = cached_spec.tap_blit_dst(&tap_cb, [rw, rh])
+                                    {
+                                        binds.push(self.make_bind(
+                                            &LayerCB::cached_premul_blit(
+                                                tap_dst, plan.clip, plan.alpha,
+                                            ),
+                                            Some((cache_view, &dummy, &dummy)),
+                                            &dummy,
+                                        ));
+                                        grow(tap_dst);
+                                    } else {
+                                        binds.push(self.make_bind_b4(
+                                            &tap_cb,
+                                            Some((&self.ann_copy_view, &dummy, &dummy)),
+                                            &dummy,
+                                            Some(&sdf_view),
+                                            Some(&view),
+                                        ));
+                                        grow(tap_cb.dst);
+                                    }
+                                }
+                            }
+                        } else {
+                            for placement in placements {
+                                let Some(cb) = cursor_model_cb(
+                                    placement,
+                                    plan.size_px,
+                                    pose,
+                                    shape,
+                                    plan.alpha,
+                                    plan.clip,
+                                ) else {
+                                    continue;
+                                };
+                                binds.push(self.make_bind_b4(
+                                    &cb,
+                                    Some((&self.ann_copy_view, &dummy, &dummy)),
+                                    &dummy,
+                                    Some(&sdf_view),
+                                    Some(&view),
+                                ));
+                                grow(cb.dst);
+                            }
                         }
                         return (!binds.is_empty()).then_some(CursorDraw {
                             _tex: vec![(tex, view), (sdf, sdf_view)],
@@ -3569,6 +3753,24 @@ impl Compositor {
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("compose"),
         });
+        for (view, bind) in &cache_prerenders {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("model-cache-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(&self.pipeline);
+            self.draw_layer(&mut rpass, bind, false);
+        }
         // Passe 0 : pyramide de profondeur de champ, niveau 0 vide d'abord (le « over »
         // rend alors la source telle quelle), puis ses mips.
         if let (Some(p), Some(fill)) = (dof_pyramid, &dof_fill) {

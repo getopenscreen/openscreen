@@ -43,7 +43,7 @@ use crate::scene::{Scene, SceneCrop};
 /// (Le commentaire d'origine annonçait « 64 octets ». Il n'a jamais été juste : dix champs,
 /// trente-deux `f32`. Les trois derniers, le flou de mouvement de l'écran incliné, en font 176.)
 #[repr(C, align(16))]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct LayerCB {
     pub dst: [f32; 4],
     pub src: [f32; 4],
@@ -72,7 +72,274 @@ impl LayerCB {
     /// sur RADV) ; les trois backends décident donc du shader d'un calque par ce test, au moment de
     /// le dessiner (cf. le haut de `vk_shaders/layer.wgsl`).
     pub fn needs_models(&self) -> bool {
-        (self.mode > 14.5 && self.mode < 17.5) || self.mode > 18.5
+        (self.mode > 14.5 && self.mode < 17.5) || (self.mode > 18.5 && self.mode < 19.5)
+    }
+
+    /// Quad RGBA pré-multiplié mis en cache (mode 20) — curseur 3D ou cadre d'appareil 3D
+    /// déjà rendus dans une texture dédiée. `clip` est le rect de rognage en fractions de
+    /// sortie (`[0, 0, 1, 1]` sans rognage).
+    pub fn cached_premul_blit(dst: [f32; 4], clip: [f32; 4], alpha: f32) -> LayerCB {
+        LayerCB {
+            dst,
+            src: [0.0, 0.0, 1.0, 1.0],
+            mode: 20.0,
+            color: [1.0, 1.0, 1.0, alpha],
+            dst_prev: clip,
+            ..Default::default()
+        }
+    }
+}
+
+/// Groupe de spécialisation Metal pour un curseur 3D (`trail_a[0] = sculpt_id`):
+/// 0 = sprite extrudé (`sd_sprite2`), 1 = thèmes sculptés (`s_rimmed`),
+/// 2 = Prism Glow, 3 = Pixel Candy (voxels), 4 = Glass Lens.
+pub fn cursor_sculpt_group(sculpt_id: f32) -> usize {
+    let id = sculpt_id.round() as i32;
+    if id <= 0 {
+        return 0;
+    }
+    match (id - 1) / 2 {
+        1 => 2,
+        3 => 3,
+        5 => 4,
+        _ => 1,
+    }
+}
+
+/// Clé exacte d'un rendu de cadre d'appareil 3D ou de son ombre (mode 17), sans `dst` ni
+/// `color.a` (gérés au blit).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceModelCacheKey {
+    bits: [u32; 30],
+}
+
+/// Prépare le cache hors écran d'un `LayerCB` mode 17 (`device_frame` / `device_shadow`).
+pub fn device_model_cache_spec(cb: &LayerCB) -> Option<(DeviceModelCacheKey, LayerCB, u32, u32)> {
+    if cb.mode <= 16.5 || cb.mode >= 17.5 {
+        return None;
+    }
+    let bw = cb.quad_px[0].round().max(1.0) as u32;
+    let bh = cb.quad_px[1].round().max(1.0) as u32;
+    if bw > 8192 || bh > 8192 {
+        return None;
+    }
+    let key = DeviceModelCacheKey {
+        bits: [
+            cb.src[0].to_bits(),
+            cb.src[1].to_bits(),
+            cb.src[2].to_bits(),
+            cb.src[3].to_bits(),
+            bw,
+            bh,
+            cb.radius_px.to_bits(),
+            cb.mode.to_bits(),
+            cb.color[0].to_bits(),
+            cb.color[1].to_bits(),
+            cb.color[2].to_bits(),
+            cb.fx[0].to_bits(),
+            cb.fx[1].to_bits(),
+            cb.fx[2].to_bits(),
+            cb.fx[3].to_bits(),
+            cb.src_prev[0].to_bits(),
+            cb.src_prev[1].to_bits(),
+            cb.src_prev[2].to_bits(),
+            cb.src_prev[3].to_bits(),
+            cb.dst_prev[0].to_bits(),
+            cb.dst_prev[1].to_bits(),
+            cb.dst_prev[2].to_bits(),
+            cb.dst_prev[3].to_bits(),
+            cb.mb[0].to_bits(),
+            cb.mb[1].to_bits(),
+            cb.mb[2].to_bits(),
+            cb.mb[3].to_bits(),
+            0,
+            0,
+            0,
+        ],
+    };
+    let mut render_cb = *cb;
+    render_cb.dst = [0.0, 0.0, 1.0, 1.0];
+    render_cb.color[3] = 1.0;
+    Some((key, render_cb, bw, bh))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorModelPoseKey {
+    sprite_path: String,
+    bits: [u32; 22],
+}
+
+#[derive(Clone, Debug)]
+pub struct CursorModelCacheSpec {
+    pub pose_key: CursorModelPoseKey,
+    pub exact_src_xy: [u32; 2],
+    pub exact_quad_px: [u32; 2],
+    pub tip: [f32; 3],
+    pub origin_px: [f32; 2],
+    pub hotspot_in_tex_px: [f32; 2],
+    pub size_px: [f32; 2],
+    pub cb_dst: [f32; 4],
+    pub bw: u32,
+    pub bh: u32,
+    pub near_edge: bool,
+    pub flat: bool,
+    pub render_cb: LayerCB,
+}
+
+fn flat_cursor_hotspot_px(cb: &LayerCB, render_px: [f32; 2]) -> Option<[f32; 2]> {
+    let denom = 1.0 - cb.src_prev[2] / cb.src[2].max(1e-3);
+    if denom.abs() < 1e-4 {
+        return None;
+    }
+    Some([
+        cb.dst[0] * render_px[0] - cb.src[0] + (cb.src_prev[0] + cb.mb[2]) / denom,
+        cb.dst[1] * render_px[1] - cb.src[1] + (cb.src_prev[1] + cb.mb[3]) / denom,
+    ])
+}
+
+fn cursor_near_plane_edge(cb: &LayerCB, render_px: [f32; 2]) -> bool {
+    let bw = cb.quad_px[0];
+    let bh = cb.quad_px[1];
+    if let Some(hotspot_px) = flat_cursor_hotspot_px(cb, render_px) {
+        let hx = hotspot_px[0] - cb.dst[0] * render_px[0];
+        let hy = hotspot_px[1] - cb.dst[1] * render_px[1];
+        let min_x = cb.src_prev[0] - hx;
+        let max_x = cb.src_prev[0] + (bw - hx);
+        let min_y = cb.src_prev[1] - hy;
+        let max_y = cb.src_prev[1] + (bh - hy);
+        min_x <= -cb.mb[0] || max_x >= cb.mb[0] || min_y <= -cb.mb[1] || max_y >= cb.mb[1]
+    } else {
+        (cb.src_prev[0].abs() + bw * 0.5) >= cb.mb[0]
+            || (cb.src_prev[1].abs() + bh * 0.5) >= cb.mb[1]
+    }
+}
+
+pub fn cursor_model_cache_spec(
+    cb: &LayerCB,
+    sprite_path: &str,
+    render_px: [f32; 2],
+) -> Option<CursorModelCacheSpec> {
+    if cb.mode <= 14.5 || cb.mode >= 15.5 {
+        return None;
+    }
+    let bw = cb.quad_px[0].round().max(1.0) as u32;
+    let bh = cb.quad_px[1].round().max(1.0) as u32;
+    if bw > 2048 || bh > 2048 {
+        return None;
+    }
+    let flat = cb.fx[0] == 0.0 && cb.fx[1] == 0.0 && cb.fx[2] == 0.0;
+    let origin_px = [cb.dst[0] * render_px[0], cb.dst[1] * render_px[1]];
+    let hotspot_px = flat_cursor_hotspot_px(cb, render_px)?;
+    let hotspot_in_tex_px = [hotspot_px[0] - origin_px[0], hotspot_px[1] - origin_px[1]];
+    let near_edge = cursor_near_plane_edge(cb, render_px);
+    let pose_key = CursorModelPoseKey {
+        sprite_path: sprite_path.to_owned(),
+        bits: [
+            cb.color[0].to_bits(),
+            cb.color[1].to_bits(),
+            cb.color[2].to_bits(),
+            cb.fx[0].to_bits(),
+            cb.fx[1].to_bits(),
+            cb.fx[2].to_bits(),
+            cb.fx[3].to_bits(),
+            cb.src[2].to_bits(),
+            cb.src[3].to_bits(),
+            cb.src_prev[3].to_bits(),
+            cb.mb[0].to_bits(),
+            cb.mb[1].to_bits(),
+            cb.mb[2].to_bits(),
+            cb.mb[3].to_bits(),
+            cb.radius_px.to_bits(),
+            cb.trail_a[0].to_bits(),
+            cb.trail_a[1].to_bits(),
+            cb.trail_a[2].to_bits(),
+            cb.trail_a[3].to_bits(),
+            0,
+            0,
+            0,
+        ],
+    };
+    let mut render_cb = *cb;
+    render_cb.dst = [0.0, 0.0, 1.0, 1.0];
+    render_cb.dst_prev = [0.0, 0.0, 1.0, 1.0];
+    render_cb.color[3] = 1.0;
+    Some(CursorModelCacheSpec {
+        pose_key,
+        exact_src_xy: [cb.src[0].to_bits(), cb.src[1].to_bits()],
+        exact_quad_px: [cb.quad_px[0].to_bits(), cb.quad_px[1].to_bits()],
+        tip: [cb.src_prev[0], cb.src_prev[1], cb.src_prev[2]],
+        origin_px,
+        hotspot_in_tex_px,
+        size_px: [bw as f32, bh as f32],
+        cb_dst: cb.dst,
+        bw,
+        bh,
+        near_edge,
+        flat,
+        render_cb,
+    })
+}
+
+impl CursorModelCacheSpec {
+    pub fn match_blit_dst(
+        &self,
+        other: &CursorModelCacheSpec,
+        render_px: [f32; 2],
+    ) -> Option<[f32; 4]> {
+        if self.pose_key != other.pose_key {
+            return None;
+        }
+        if self.tip.map(f32::to_bits) == other.tip.map(f32::to_bits)
+            && self.exact_src_xy == other.exact_src_xy
+            && self.exact_quad_px == other.exact_quad_px
+        {
+            return Some(other.cb_dst);
+        }
+        if self.flat
+            && !self.near_edge
+            && !other.near_edge
+            && (other.tip[0] - self.tip[0]).abs() <= 4.0
+            && (other.tip[1] - self.tip[1]).abs() <= 4.0
+            && (other.tip[2] - self.tip[2]).abs() < 0.01
+        {
+            let other_hotspot = [
+                other.origin_px[0] + other.hotspot_in_tex_px[0],
+                other.origin_px[1] + other.hotspot_in_tex_px[1],
+            ];
+            let ox = other_hotspot[0] - self.hotspot_in_tex_px[0];
+            let oy = other_hotspot[1] - self.hotspot_in_tex_px[1];
+            return Some([
+                ox / render_px[0],
+                oy / render_px[1],
+                self.size_px[0] / render_px[0],
+                self.size_px[1] / render_px[1],
+            ]);
+        }
+        None
+    }
+
+    pub fn tap_blit_dst(&self, tap_cb: &LayerCB, render_px: [f32; 2]) -> Option<[f32; 4]> {
+        if self.near_edge || cursor_near_plane_edge(tap_cb, render_px) {
+            return None;
+        }
+        if self.flat && (tap_cb.src_prev[2] - self.tip[2]).abs() < 0.01 {
+            let tap_hotspot = flat_cursor_hotspot_px(tap_cb, render_px)?;
+            let ox = tap_hotspot[0] - self.hotspot_in_tex_px[0];
+            let oy = tap_hotspot[1] - self.hotspot_in_tex_px[1];
+            return Some([
+                ox / render_px[0],
+                oy / render_px[1],
+                self.size_px[0] / render_px[0],
+                self.size_px[1] / render_px[1],
+            ]);
+        }
+        if !self.flat
+            && (tap_cb.quad_px[0] - self.size_px[0]).abs() <= 4.0
+            && (tap_cb.quad_px[1] - self.size_px[1]).abs() <= 4.0
+        {
+            return Some(tap_cb.dst);
+        }
+        None
     }
 }
 
@@ -9916,5 +10183,101 @@ mod tests {
         let (near, far) = (size("left", 2.0, (0.43, 0.183)), size("left", 2.0, (0.18, 0.183)));
         println!("left ×2 : {:.3} côté proche, {:.3} côté lointain", near / at_focus, far / at_focus);
         assert!(near > 1.04 * at_focus && far < 0.96 * at_focus, "{near} {at_focus} {far}");
+    }
+
+    #[test]
+    fn mode20_cache_blit_runs_on_flat_pipeline_and_sculpt_groups_match_shaders() {
+        let blit = LayerCB::cached_premul_blit([0.1, 0.2, 0.3, 0.4], [0.0, 0.0, 1.0, 1.0], 0.75);
+        assert_eq!(blit.mode, 20.0);
+        assert!(!blit.needs_models(), "cached premul blit must stay on fast flat pipeline");
+        assert!(LayerCB { mode: 15.0, ..Default::default() }.needs_models());
+        assert!(LayerCB { mode: 17.0, ..Default::default() }.needs_models());
+        assert!(LayerCB { mode: 19.0, ..Default::default() }.needs_models());
+
+        assert_eq!(cursor_sculpt_group(0.0), 0);
+        assert_eq!(cursor_sculpt_group(1.0), 1); // classic
+        assert_eq!(cursor_sculpt_group(3.0), 2); // prism-glow
+        assert_eq!(cursor_sculpt_group(5.0), 1); // studio-ink
+        assert_eq!(cursor_sculpt_group(7.0), 3); // pixel-candy
+        assert_eq!(cursor_sculpt_group(9.0), 1); // star-sprout
+        assert_eq!(cursor_sculpt_group(11.0), 4); // glass-lens
+    }
+
+    #[test]
+    fn device_model_cache_key_ignores_dst_and_alpha_only() {
+        let cfg = crate::config::all().pop().expect("cfg");
+        let scene = Scene::from_json(&zoomed_golden_scene_json().replace(r#""rotation":"none""#, r#""rotation":"left""#))
+            .map(|mut s| {
+                s.effects.frame = crate::scene::SceneFrame::Monitor;
+                s.effects.frame_theme = crate::scene::SceneFrameTheme::Dark;
+                s
+            })
+            .expect("scene");
+        let fg = plan_frame(&golden_input(&scene, &cfg));
+        let cb1 = fg.device_frame_cb([1920.0, 1080.0]).expect("device_frame_cb");
+        let (k1, r1, bw1, bh1) = device_model_cache_spec(&cb1).expect("spec1");
+        assert!(bw1 > 10 && bh1 > 10);
+        assert_eq!(r1.dst, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(r1.color[3], 1.0);
+
+        let mut cb2 = cb1;
+        cb2.dst[0] += 0.05;
+        cb2.color[3] = 0.4;
+        let (k2, _, _, _) = device_model_cache_spec(&cb2).expect("spec2");
+        assert_eq!(k1, k2);
+
+        let mut cb3 = cb1;
+        cb3.fx[0] += 0.1;
+        let (k3, _, _, _) = device_model_cache_spec(&cb3).expect("spec3");
+        assert_ne!(k1, k3);
+    }
+
+    #[test]
+    fn cursor_model_cache_spec_handles_exact_subpixel_shift_and_edges() {
+        let shape = sprite_model("arrow").1;
+        let pose = CursorPose { pitch: 0.25, yaw: -0.1, clearance: 0.2 };
+        let quad = crate::regions::TiltedQuad {
+            corners: [(-860.0, -460.0), (860.0, -460.0), (860.0, 460.0), (-860.0, 460.0)],
+            scale: 1.0,
+            depth_k: (0.0, 0.0),
+            rot: [0.0, 0.0, 0.0],
+            perspective: 1800.0,
+            offset: [0.0, 0.0],
+            projective: false,
+            lamp: false,
+        };
+        let make_cb = |pt: [f32; 2]| {
+            let placement = CursorPlacement::Tilted {
+                plane_pt: pt,
+                quad: quad.clone(),
+                center_px: [960.0, 540.0],
+                screen_px: [1720.0, 920.0],
+                render_px: [1920.0, 1080.0],
+            };
+            cursor_model_cb(placement, 128.0, pose, shape, 0.8, [0.0, 0.0, 1.0, 1.0]).expect("cb")
+        };
+
+        let cb_center = make_cb([0.5, 0.5]);
+        let spec_center = cursor_model_cache_spec(&cb_center, "arrow.png", [1920.0, 1080.0]).expect("spec");
+        assert!(spec_center.flat && !spec_center.near_edge);
+        assert_eq!(
+            spec_center.match_blit_dst(&spec_center, [1920.0, 1080.0]),
+            Some(cb_center.dst)
+        );
+
+        let cb_small_shift = make_cb([0.5015, 0.501]);
+        let spec_small = cursor_model_cache_spec(&cb_small_shift, "arrow.png", [1920.0, 1080.0]).expect("spec");
+        let shifted = spec_center.match_blit_dst(&spec_small, [1920.0, 1080.0]).expect("small flat shift reuses cache");
+        assert!((shifted[0] - cb_small_shift.dst[0]).abs() < 0.005);
+
+        let cb_big_jump = make_cb([0.7, 0.7]);
+        let spec_big = cursor_model_cache_spec(&cb_big_jump, "arrow.png", [1920.0, 1080.0]).expect("spec");
+        assert!(spec_center.match_blit_dst(&spec_big, [1920.0, 1080.0]).is_none());
+        assert!(spec_center.tap_blit_dst(&cb_big_jump, [1920.0, 1080.0]).is_some());
+
+        let cb_edge = make_cb([0.99, 0.99]);
+        let spec_edge = cursor_model_cache_spec(&cb_edge, "arrow.png", [1920.0, 1080.0]).expect("spec");
+        assert!(spec_edge.near_edge);
+        assert!(spec_edge.tap_blit_dst(&cb_center, [1920.0, 1080.0]).is_none());
     }
 }

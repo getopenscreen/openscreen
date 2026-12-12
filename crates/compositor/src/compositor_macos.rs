@@ -382,6 +382,19 @@ pub struct Compositor {
     /// Le dernier fond fixe composé et sa clé (`BackgroundKey`) : recopié dans le RT tant
     /// que la clé tient, au lieu d'être redessiné.
     bg_cache: RefCell<Option<BgCache>>,
+    /// Cache hors écran de l'ombre 3D et du cadre d'appareil (mode 17) quand la caméra et
+    /// les proportions ne bougent pas d'une frame à l'autre.
+    device_shadow_cache: RefCell<Option<DeviceModelCache>>,
+    device_frame_cache: RefCell<Option<DeviceModelCache>>,
+    /// Cache hors écran du curseur 3D non-verre (mode 15, pose réutilisable entre frames et
+    /// entre taps de motion blur).
+    cursor_model_cache: RefCell<Option<CursorModelCache>>,
+    /// Pipelines spécialisés compilés à la demande : pas de branches mortes ni de registres
+    /// des autres familles de modèles 3D.
+    pipeline_device_frame: RefCell<Option<metal::RenderPipelineState>>,
+    cursor_model_lib: RefCell<Option<metal::Library>>,
+    pipelines_cursor_model:
+        RefCell<[Option<(metal::RenderPipelineState, metal::RenderPipelineState)>; 5]>,
     /// Buffer d'accumulation ISOLÉ (transparent) pour la traînée. Accumuler directement sur
     /// le RT reviendrait à AJOUTER du blanc à ce qui est déjà dessous : sur un fond clair,
     /// le curseur disparaît. Même raisonnement que côté D3D11.
@@ -678,6 +691,32 @@ fn msl_source_with_models() -> String {
     format!("#define LAYER_MODELS 1\n{}", include_str!("shaders.metal"))
 }
 
+fn msl_source_device_only() -> String {
+    format!("#define LAYER_MODELS 1\n#define DEVICE_FRAME_ONLY 1\n{}", include_str!("shaders.metal"))
+}
+
+fn msl_source_cursor_specialized() -> String {
+    format!(
+        "#define LAYER_MODELS 1\n#define CURSOR_MODEL_SPECIALIZED 1\n{}",
+        include_str!("shaders.metal")
+    )
+}
+
+/// Cache hors écran d'un rendu de cadre ou d'ombre d'appareil 3D (mode 17).
+struct DeviceModelCache {
+    key: crate::frame_geometry::DeviceModelCacheKey,
+    tex: metal::Texture,
+    w: u32,
+    h: u32,
+}
+
+/// Cache hors écran d'un curseur 3D non-verre (mode 15) : texture prémultipliée réutilisée
+/// d'une frame à l'autre et d'un tap de motion blur à l'autre.
+struct CursorModelCache {
+    spec: crate::frame_geometry::CursorModelCacheSpec,
+    tex: metal::Texture,
+}
+
 /// Le fond tel que la passe de fond (et son flou) l'a laissé dans le RT, et la clé qui le décrit.
 struct BgCache {
     key: crate::frame_geometry::BackgroundKey,
@@ -713,11 +752,23 @@ pub(crate) fn make_pipeline(
     format: metal::MTLPixelFormat,
     blend: Blend,
 ) -> Result<metal::RenderPipelineState> {
+    make_pipeline_with_constants(device, library, vs, fs, None, format, blend)
+}
+
+fn make_pipeline_with_constants(
+    device: &metal::Device,
+    library: &metal::Library,
+    vs: &str,
+    fs: &str,
+    constants: Option<&metal::FunctionConstantValues>,
+    format: metal::MTLPixelFormat,
+    blend: Blend,
+) -> Result<metal::RenderPipelineState> {
     let vs_fn = library
         .get_function(vs, None)
         .map_err(|e| anyhow!("MTLLibrary::get_function('{vs}') : {e}"))?;
     let fs_fn = library
-        .get_function(fs, None)
+        .get_function(fs, constants.cloned())
         .map_err(|e| anyhow!("MTLLibrary::get_function('{fs}') : {e}"))?;
 
     let desc = metal::RenderPipelineDescriptor::new();
@@ -894,6 +945,12 @@ impl Compositor {
             pipeline_add_models,
             layer_add: std::cell::Cell::new(false),
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
+            pipeline_device_frame: RefCell::new(None),
+            cursor_model_lib: RefCell::new(None),
+            pipelines_cursor_model: RefCell::new(std::array::from_fn(|_| None)),
             accum,
             trail,
             blur_half,
@@ -959,6 +1016,9 @@ impl Compositor {
             blur_eighth,
             ann_copy,
             bg_cache: RefCell::new(None),
+            device_shadow_cache: RefCell::new(None),
+            device_frame_cache: RefCell::new(None),
+            cursor_model_cache: RefCell::new(None),
             text_layer: RefCell::new(None),
             ..self
         })
@@ -1277,6 +1337,219 @@ impl Compositor {
     ///
     /// `ps_main` lit `LayerCB` au fragment ET `vs_main` le lit au vertex (il en tire le
     /// quad), donc les deux étages sont liés à chaque draw.
+    fn device_frame_pipeline(&self) -> Result<metal::RenderPipelineState> {
+        if let Some(p) = self.pipeline_device_frame.borrow().as_ref() {
+            return Ok(p.clone());
+        }
+        let lib = self
+            .gpu
+            .device
+            .new_library_with_source(&msl_source_device_only(), &metal::CompileOptions::new())
+            .map_err(|e| anyhow!("MTLDevice::new_library_with_source (device_frame) : {e}"))?;
+        let p = make_pipeline(
+            &self.gpu.device,
+            &lib,
+            "vs_main",
+            "ps_device_frame",
+            metal::MTLPixelFormat::RGBA8Unorm,
+            Blend::Over,
+        )?;
+        *self.pipeline_device_frame.borrow_mut() = Some(p.clone());
+        Ok(p)
+    }
+
+    fn cursor_model_pipeline(&self, group: usize, blend: Blend) -> Result<metal::RenderPipelineState> {
+        let idx = group.min(4);
+        {
+            let slots = self.pipelines_cursor_model.borrow();
+            if let Some((over, add)) = slots[idx].as_ref() {
+                return Ok(match blend {
+                    Blend::Add => add.clone(),
+                    Blend::Over | Blend::Replace => over.clone(),
+                });
+            }
+        }
+        let lib = {
+            let mut slot = self.cursor_model_lib.borrow_mut();
+            if let Some(l) = slot.as_ref() {
+                l.clone()
+            } else {
+                let l = self
+                    .gpu
+                    .device
+                    .new_library_with_source(
+                        &msl_source_cursor_specialized(),
+                        &metal::CompileOptions::new(),
+                    )
+                    .map_err(|e| anyhow!("MTLDevice::new_library_with_source (cursor_model) : {e}"))?;
+                *slot = Some(l.clone());
+                l
+            }
+        };
+        let fc = metal::FunctionConstantValues::new();
+        let val = idx as i32;
+        fc.set_constant_value_at_index(
+            &val as *const i32 as *const std::ffi::c_void,
+            metal::MTLDataType::Int,
+            0,
+        );
+        let over = make_pipeline_with_constants(
+            &self.gpu.device,
+            &lib,
+            "vs_main",
+            "ps_cursor_model",
+            Some(&fc),
+            metal::MTLPixelFormat::RGBA8Unorm,
+            Blend::Over,
+        )?;
+        let add = make_pipeline_with_constants(
+            &self.gpu.device,
+            &lib,
+            "vs_main",
+            "ps_cursor_model",
+            Some(&fc),
+            metal::MTLPixelFormat::RGBA8Unorm,
+            Blend::Add,
+        )?;
+        let out = match blend {
+            Blend::Add => add.clone(),
+            Blend::Over | Blend::Replace => over.clone(),
+        };
+        self.pipelines_cursor_model.borrow_mut()[idx] = Some((over, add));
+        Ok(out)
+    }
+
+    unsafe fn ensure_device_model_cache(
+        &self,
+        cmd_buf: &metal::CommandBufferRef,
+        slot: &RefCell<Option<DeviceModelCache>>,
+        cb: &LayerCB,
+    ) -> Result<Option<metal::Texture>> {
+        let Some((key, render_cb, bw, bh)) = crate::frame_geometry::device_model_cache_spec(cb)
+        else {
+            return Ok(None);
+        };
+        if let Some(c) = slot.borrow().as_ref() {
+            if c.key == key && c.w == bw && c.h == bh {
+                return Ok(Some(c.tex.clone()));
+            }
+        }
+        let old = slot.borrow_mut().take();
+        let tex = match old {
+            Some(c) if c.w == bw && c.h == bh => c.tex,
+            _ => make_texture(
+                &self.gpu.device,
+                metal::MTLPixelFormat::RGBA8Unorm,
+                bw,
+                bh,
+                metal::MTLStorageMode::Private,
+                metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead,
+            ),
+        };
+        let pipeline = self.device_frame_pipeline()?;
+        let enc = self.begin_pass(
+            cmd_buf,
+            &tex,
+            Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 0.0)),
+            &pipeline,
+        )?;
+        let bytes = std::mem::size_of::<LayerCB>() as u64;
+        let ptr = &render_cb as *const LayerCB as *const std::ffi::c_void;
+        enc.set_vertex_bytes(0, bytes, ptr);
+        enc.set_fragment_bytes(0, bytes, ptr);
+        enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
+        enc.end_encoding();
+        *slot.borrow_mut() = Some(DeviceModelCache { key, tex: tex.clone(), w: bw, h: bh });
+        Ok(Some(tex))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn ensure_cursor_model_cache(
+        &self,
+        cmd_buf: &metal::CommandBufferRef,
+        cb: &LayerCB,
+        sprite_path: &str,
+        sprite_tex: &metal::Texture,
+        sdf_tex: &metal::Texture,
+        render_px: [f32; 2],
+    ) -> Result<Option<(metal::Texture, [f32; 4], crate::frame_geometry::CursorModelCacheSpec)>>
+    {
+        let Some(spec) =
+            crate::frame_geometry::cursor_model_cache_spec(cb, sprite_path, render_px)
+        else {
+            return Ok(None);
+        };
+        if let Some(c) = self.cursor_model_cache.borrow().as_ref() {
+            if let Some(blit_dst) = c.spec.match_blit_dst(&spec, render_px) {
+                return Ok(Some((c.tex.clone(), blit_dst, c.spec.clone())));
+            }
+        }
+        let old = self.cursor_model_cache.borrow_mut().take();
+        let tex = match old {
+            Some(c) if c.spec.bw == spec.bw && c.spec.bh == spec.bh => c.tex,
+            _ => make_texture(
+                &self.gpu.device,
+                metal::MTLPixelFormat::RGBA8Unorm,
+                spec.bw,
+                spec.bh,
+                metal::MTLStorageMode::Private,
+                metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead,
+            ),
+        };
+        let group = crate::frame_geometry::cursor_sculpt_group(spec.render_cb.trail_a[0]);
+        let pipeline = self.cursor_model_pipeline(group, Blend::Over)?;
+        let enc = self.begin_pass(
+            cmd_buf,
+            &tex,
+            Some(metal::MTLClearColor::new(0.0, 0.0, 0.0, 0.0)),
+            &pipeline,
+        )?;
+        enc.set_fragment_texture(2, Some(sprite_tex));
+        enc.set_fragment_texture(4, Some(sdf_tex));
+        let bytes = std::mem::size_of::<LayerCB>() as u64;
+        let ptr = &spec.render_cb as *const LayerCB as *const std::ffi::c_void;
+        enc.set_vertex_bytes(0, bytes, ptr);
+        enc.set_fragment_bytes(0, bytes, ptr);
+        enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
+        enc.end_encoding();
+        *self.cursor_model_cache.borrow_mut() =
+            Some(CursorModelCache { spec: spec.clone(), tex: tex.clone() });
+        Ok(Some((tex, cb.dst, spec)))
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    unsafe fn prepare_cached_cursor_model(
+        &self,
+        cmd_buf: &metal::CommandBufferRef,
+        sprites: &std::collections::HashMap<String, crate::scene::SceneCursorSprite>,
+        cursor_type: Option<&str>,
+        placement: crate::frame_geometry::CursorPlacement,
+        size_px: f32,
+        a: f32,
+        clip: [f32; 4],
+        model: Option<crate::frame_geometry::CursorPose>,
+        render_px: [f32; 2],
+    ) -> Option<(
+        metal::Texture,
+        [f32; 4],
+        crate::frame_geometry::CursorModelCacheSpec,
+        crate::frame_geometry::CursorPose,
+        crate::frame_geometry::SpriteShape,
+        metal::Texture,
+        metal::Texture,
+    )> {
+        let pose = model?;
+        let sprite = cursor_type.and_then(|t| sprites.get(t)).or_else(|| sprites.get("arrow"))?;
+        let (tex, _, _) = self.cached_image(sprite.path.as_str()).ok()?;
+        let (sdf, shape) = self.cursor_sdf(sprite.path.as_str()).ok()?;
+        let shape = crate::frame_geometry::model_shape(sprite, shape);
+        let cb = crate::frame_geometry::cursor_model_cb(placement, size_px, pose, shape, a, clip)?;
+        let (cache_tex, blit_dst, cached_spec) = self
+            .ensure_cursor_model_cache(cmd_buf, &cb, sprite.path.as_str(), &tex, &sdf, render_px)
+            .ok()??;
+        Some((cache_tex, blit_dst, cached_spec, pose, shape, tex, sdf))
+    }
+
     unsafe fn draw_layer(
         &self,
         enc: &metal::RenderCommandEncoderRef,
@@ -1291,14 +1564,28 @@ impl Compositor {
             enc.set_fragment_texture(0, Some(y));
             enc.set_fragment_texture(1, Some(uv));
         }
-        // Un modèle 3D passe, le temps de son draw, par la variante « modèles » du pipeline de la
-        // passe, la seule à le compiler ; le pipeline plat reprend ensuite la main.
+        // Un modèle 3D passe, le temps de son draw, par la variante spécialisée (ou « modèles »)
+        // du pipeline de la passe, la seule à le compiler ; le pipeline plat reprend la main.
         if cb.needs_models() {
-            let (models, flat) = if self.layer_add.get() {
-                (&self.pipeline_add_models, &self.pipeline_add)
+            let flat = if self.layer_add.get() {
+                &self.pipeline_add
             } else {
-                (&self.pipeline_main_models, &self.pipeline_main)
+                &self.pipeline_main
             };
+            let blend = if self.layer_add.get() { Blend::Add } else { Blend::Over };
+            let specialized = if cb.mode > 14.5 && cb.mode < 15.5 {
+                let group = crate::frame_geometry::cursor_sculpt_group(cb.trail_a[0]);
+                self.cursor_model_pipeline(group, blend).ok()
+            } else if cb.mode > 16.5 && cb.mode < 17.5 && blend == Blend::Over {
+                self.device_frame_pipeline().ok()
+            } else {
+                None
+            };
+            let models = specialized.as_ref().unwrap_or(if self.layer_add.get() {
+                &self.pipeline_add_models
+            } else {
+                &self.pipeline_main_models
+            });
             enc.set_render_pipeline_state(models);
             enc.draw_primitives(metal::MTLPrimitiveType::TriangleStrip, 0, 4);
             enc.set_render_pipeline_state(flat);
@@ -2863,6 +3150,24 @@ impl Compositor {
             // métrage et appareil se dessinent dans un rendu isolé et transparent, que le mode 18
             // recompose ensuite sur le fond le long de la trajectoire de la boîte, ou du plan incliné.
             let trail = g.screen_trail([rw, rh]);
+            let dev_shadow_cb = cfg
+                .shadow
+                .then(|| {
+                    let spread = SCREEN_SHADOW_SPREAD_FRAC * g.screen_unit_px;
+                    let offset = g.screen_shadow_offset();
+                    let opacity = 0.45 * lp.shadow_scale;
+                    g.device_shadow_cb([rw, rh], spread, offset, opacity)
+                })
+                .flatten();
+            let dev_shadow_tex = match dev_shadow_cb.as_ref() {
+                Some(cb) => self.ensure_device_model_cache(cmd_buf, &self.device_shadow_cache, cb)?,
+                None => None,
+            };
+            let dev_frame_cb = g.device_frame_cb([rw, rh]);
+            let dev_frame_tex = match dev_frame_cb.as_ref() {
+                Some(cb) => self.ensure_device_model_cache(cmd_buf, &self.device_frame_cache, cb)?,
+                None => None,
+            };
             let mut enc = if trail {
                 self.begin_pass(
                     cmd_buf,
@@ -2888,8 +3193,20 @@ impl Compositor {
                 // incliné se lit comme une seconde surface, pas comme son ombre. Avec un cadre de
                 // fenêtre, c'est le CADRE qui la porte (`shadow_caster`) ; un appareil porte celle de
                 // sa silhouette 3D (mode 17), pas celle d'un quad.
-                if let Some(cb) = g.device_shadow_cb([rw, rh], spread, offset, opacity) {
-                    self.draw_solid(enc, &cb);
+                if let Some(cb) = dev_shadow_cb.as_ref() {
+                    if let Some(tex) = dev_shadow_tex.as_ref() {
+                        enc.set_fragment_texture(2, Some(tex));
+                        self.draw_solid(
+                            enc,
+                            &crate::frame_geometry::LayerCB::cached_premul_blit(
+                                cb.dst,
+                                [0.0, 0.0, 1.0, 1.0],
+                                cb.color[3],
+                            ),
+                        );
+                    } else {
+                        self.draw_solid(enc, cb);
+                    }
                 } else {
                     match g.shadow_caster([rw, rh]) {
                         ShadowCaster::Upright { dst, size_px, radius } => {
@@ -2949,8 +3266,20 @@ impl Compositor {
             // L'appareil modelé (mode 17) passe APRÈS l'écran, et non sous lui comme le chrome plat :
             // son socle vient DEVANT le plan du métrage et sa lunette mord dessus. Le shader s'arrête
             // au plan du métrage dans l'ouverture, donc il ne recouvre jamais l'image.
-            if let Some(cb) = g.device_frame_cb([rw, rh]) {
-                self.draw_solid(enc, &cb);
+            if let Some(cb) = dev_frame_cb.as_ref() {
+                if let Some(tex) = dev_frame_tex.as_ref() {
+                    enc.set_fragment_texture(2, Some(tex));
+                    self.draw_solid(
+                        enc,
+                        &crate::frame_geometry::LayerCB::cached_premul_blit(
+                            cb.dst,
+                            [0.0, 0.0, 1.0, 1.0],
+                            cb.color[3],
+                        ),
+                    );
+                } else {
+                    self.draw_solid(enc, cb);
+                }
             }
             if trail {
                 enc.end_encoding();
@@ -3003,6 +3332,21 @@ impl Compositor {
                 if plan.glass {
                     self.snapshot_rt(cmd_buf, false);
                 }
+                let cached_cursor = if !plan.glass {
+                    self.prepare_cached_cursor_model(
+                        cmd_buf,
+                        &sprites,
+                        kind,
+                        plan.placement,
+                        plan.size_px,
+                        plan.alpha,
+                        plan.clip,
+                        plan.model,
+                        [rw, rh],
+                    )
+                } else {
+                    None
+                };
                 // L'impact des clics (mode 16, sans texture), posé sur l'écran SOUS le curseur.
                 if !plan.impacts.is_empty() {
                     let e = self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?;
@@ -3013,19 +3357,31 @@ impl Compositor {
                 }
                 if plan.taps <= 1 {
                     let e = self.begin_pass(cmd_buf, &self.rt, None, &self.pipeline_main)?;
-                    if plan.glass {
-                        e.set_fragment_texture(5, Some(&self.ann_copy));
+                    if let Some((ref cache_tex, blit_dst, _, _, _, _, _)) = cached_cursor {
+                        e.set_fragment_texture(2, Some(cache_tex));
+                        self.draw_solid(
+                            e,
+                            &crate::frame_geometry::LayerCB::cached_premul_blit(
+                                blit_dst,
+                                plan.clip,
+                                plan.alpha,
+                            ),
+                        );
+                    } else {
+                        if plan.glass {
+                            e.set_fragment_texture(5, Some(&self.ann_copy));
+                        }
+                        self.draw_cur_themed(
+                            e,
+                            &sprites,
+                            kind,
+                            plan.placement,
+                            plan.size_px,
+                            plan.alpha,
+                            plan.clip,
+                            plan.model,
+                        );
                     }
-                    self.draw_cur_themed(
-                        e,
-                        &sprites,
-                        kind,
-                        plan.placement,
-                        plan.size_px,
-                        plan.alpha,
-                        plan.clip,
-                        plan.model,
-                    );
                     e.end_encoding();
                 } else {
                     // Flou RÉEL, pas des copies discrètes : les N échantillons s'accumulent dans
@@ -3041,6 +3397,9 @@ impl Compositor {
                     if plan.glass {
                         e.set_fragment_texture(5, Some(&self.ann_copy));
                     }
+                    if let Some((ref cache_tex, _, _, _, _, _, _)) = cached_cursor {
+                        e.set_fragment_texture(2, Some(cache_tex));
+                    }
                     // L'union des quads peints dans `accum` (x0, y0, x1, y1 en fractions de la
                     // sortie) : la seule région que la recopie doit relire.
                     let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
@@ -3048,16 +3407,58 @@ impl Compositor {
                         let f = k as f32 / (plan.taps - 1) as f32;
                         let w = crate::frame_geometry::cursor_tap_weight(k, plan.taps);
                         e.set_blend_color(w, w, w, w);
-                        let drawn = self.draw_cur_themed(
-                            e,
-                            &sprites,
-                            kind,
-                            plan.prev_placement.lerp(plan.placement, f),
-                            plan.size_px,
-                            plan.alpha,
-                            plan.clip,
-                            plan.model,
-                        );
+                        let tap_placement = plan.prev_placement.lerp(plan.placement, f);
+                        let drawn = if let Some((
+                            ref cache_tex,
+                            _,
+                            ref cached_spec,
+                            pose,
+                            shape,
+                            ref sprite_tex,
+                            ref sdf_tex,
+                        )) = cached_cursor
+                        {
+                            if let Some(tap_cb) = crate::frame_geometry::cursor_model_cb(
+                                tap_placement,
+                                plan.size_px,
+                                pose,
+                                shape,
+                                plan.alpha,
+                                plan.clip,
+                            ) {
+                                if let Some(tap_dst) = cached_spec.tap_blit_dst(&tap_cb, [rw, rh])
+                                {
+                                    self.draw_solid(
+                                        e,
+                                        &crate::frame_geometry::LayerCB::cached_premul_blit(
+                                            tap_dst,
+                                            plan.clip,
+                                            plan.alpha,
+                                        ),
+                                    );
+                                    Some(tap_dst)
+                                } else {
+                                    e.set_fragment_texture(2, Some(sprite_tex));
+                                    e.set_fragment_texture(4, Some(sdf_tex));
+                                    self.draw_solid(e, &tap_cb);
+                                    e.set_fragment_texture(2, Some(cache_tex));
+                                    Some(tap_cb.dst)
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            self.draw_cur_themed(
+                                e,
+                                &sprites,
+                                kind,
+                                tap_placement,
+                                plan.size_px,
+                                plan.alpha,
+                                plan.clip,
+                                plan.model,
+                            )
+                        };
                         if let Some(d) = drawn {
                             bounds = [
                                 bounds[0].min(d[0]),
@@ -5074,6 +5475,29 @@ mod tests {
             .expect("shaders.metal doit compiler avec LAYER_MODELS")
             .get_function("ps_main", None)
             .expect("ps_main absent de la variante LAYER_MODELS");
+        // Variantes spécialisées : appareil seul et curseur 3D spécialisé par groupe.
+        device
+            .new_library_with_source(&super::msl_source_device_only(), &metal::CompileOptions::new())
+            .expect("shaders.metal doit compiler avec DEVICE_FRAME_ONLY")
+            .get_function("ps_device_frame", None)
+            .expect("ps_device_frame absent de la variante DEVICE_FRAME_ONLY");
+        let cursor_lib = device
+            .new_library_with_source(
+                &super::msl_source_cursor_specialized(),
+                &metal::CompileOptions::new(),
+            )
+            .expect("shaders.metal doit compiler avec CURSOR_MODEL_SPECIALIZED");
+        for group in 0..=4i32 {
+            let fc = metal::FunctionConstantValues::new();
+            fc.set_constant_value_at_index(
+                &group as *const i32 as *const std::ffi::c_void,
+                metal::MTLDataType::Int,
+                0,
+            );
+            cursor_lib
+                .get_function("ps_cursor_model", Some(fc))
+                .unwrap_or_else(|e| panic!("ps_cursor_model (groupe {group}) : {e}"));
+        }
         for name in [
             "vs_main",
             "vs_fs",

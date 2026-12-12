@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CursorTelemetryPoint } from "@/components/video-editor/types";
 import {
 	documentAfterProbedDuration,
+	insertAssetClip,
 	PLACEHOLDER_DURATION_SEC,
 	replaceTimeline as replaceTimelineOp,
 } from "@/lib/ai-edition/document/timeline";
@@ -17,6 +18,7 @@ import {
 	applyPendingFreshRecordingAutoZooms,
 	consumeFreshRecordingAutoZoomPending,
 	importPendingRecording,
+	isSeedingNativeRecording,
 	markFreshRecordingAutoZoomPending,
 	maybeSaveFreshRecordingAutoZooms,
 } from "./recordingImport";
@@ -26,10 +28,15 @@ import {
 // to see what the import leaves on the undo stack.
 const bridge = vi.hoisted(() => ({
 	create: vi.fn(),
+	load: vi.fn(),
 	addAsset: vi.fn(),
 	save: vi.fn(),
 	getTelemetry: vi.fn(async () => []),
 }));
+vi.mock("./LeftPanel", () => ({
+	ChatStripPanel: () => null,
+}));
+
 vi.mock("@/native/client", () => ({
 	nativeBridgeClient: {
 		aiEdition: bridge,
@@ -69,8 +76,13 @@ function stubElectronApi(
 	screenVideoPath: string | null,
 	cursorCaptureMode: "editable-overlay" | "system" = "editable-overlay",
 	warning?: string,
-	screenDurationMs?: number,
+	options: {
+		screenDurationMs?: number;
+		/** The project the take was started from, handed back beside the session. */
+		targetProjectId?: string;
+	} = {},
 ) {
+	const { screenDurationMs, targetProjectId } = options;
 	let session = normalizeRecordingSession({
 		screenVideoPath,
 		createdAt: 0,
@@ -79,7 +91,14 @@ function stubElectronApi(
 	});
 	const api = {
 		getCurrentRecordingSession: vi.fn(async () =>
-			session ? { success: true, session, ...(warning ? { warning } : {}) } : { success: false },
+			session
+				? {
+						success: true,
+						session,
+						...(warning ? { warning } : {}),
+						...(targetProjectId ? { targetProjectId } : {}),
+					}
+				: { success: false },
 		),
 		setCurrentRecordingSession: vi.fn(async (next: typeof session) => {
 			session = next;
@@ -109,6 +128,9 @@ describe("importPendingRecording", () => {
 		vi.clearAllMocks();
 		consumeFreshRecordingAutoZoomPending();
 		useProjectStore.setState({
+			// The import only creates a project when none is open, so a project id left
+			// behind by an earlier test would silently skip the create it asserts on.
+			projectId: null,
 			document: null,
 			createProject,
 			addAsset,
@@ -171,6 +193,424 @@ describe("importPendingRecording", () => {
 
 		expect(createProject).toHaveBeenCalledTimes(1);
 		expect(addAsset).toHaveBeenCalledTimes(1);
+	});
+});
+
+// A take started from the editor's Rec tab belongs to the project that was open, not
+// to a new one. The editor window is destroyed for the take, so the project id travels
+// through the main process and comes back BESIDE the session — never inside it, since
+// `.session.json` manifests are read back as live sessions much later.
+describe("recording a take into the open project", () => {
+	const OPEN_PROJECT_ID = "project_open";
+	const NEW_PROJECT_ID = "project_new";
+	const SCREEN_PATH = "/recordings/take-2.mp4";
+
+	function videoAsset(id: string, path: string): AxcutDocument["assets"][number] {
+		return {
+			id,
+			kind: "video",
+			label: id,
+			originalPath: path,
+			cameraTrack: null,
+		};
+	}
+
+	function projectDocument(
+		projectId: string,
+		title: string,
+		assets: AxcutDocument["assets"] = [],
+	): AxcutDocument {
+		const document = createEmptyDocument({ projectId, title });
+		return {
+			...document,
+			assets,
+			project: {
+				...document.project,
+				primaryAssetId: assets[0]?.id ?? document.project.primaryAssetId,
+			},
+		};
+	}
+
+	/** The first take, already on the open project's timeline. */
+	function openProjectDocument(): AxcutDocument {
+		const asset = videoAsset("asset_1", "/recordings/take-1.mp4");
+		return insertAssetClip(projectDocument(OPEN_PROJECT_ID, "Open project", [asset]), 0, {
+			id: "clip_1",
+			assetId: asset.id,
+			sourceStartSec: 0,
+			sourceEndSec: 30,
+			origin: "user",
+			reason: "Take 1",
+		});
+	}
+
+	const loadProject = vi.fn(async (projectId: string) => {
+		useProjectStore.setState({
+			projectId,
+			document: openProjectDocument(),
+			status: "ready",
+			error: null,
+		});
+	});
+	const createProject = vi.fn(async (title: string) => {
+		const document = projectDocument(NEW_PROJECT_ID, title);
+		useProjectStore.setState({
+			projectId: NEW_PROJECT_ID,
+			document,
+			status: "ready",
+			error: null,
+		});
+		return document;
+	});
+	// Mirrors the real `addAsset`: the asset lands on the document, with no
+	// `durationSec` (the import never measures the file).
+	const addAsset = vi.fn(async (_path: string, label?: string) => {
+		const asset = videoAsset("asset_2", SCREEN_PATH);
+		const current = useProjectStore.getState().document;
+		if (!current) return null;
+		useProjectStore.setState({
+			document: {
+				...current,
+				assets: [...current.assets, { ...asset, label: label ?? asset.label }],
+			},
+		});
+		return asset;
+	});
+	const saveDocument = vi.fn(async (next: AxcutDocument) => {
+		useProjectStore.setState({ document: next });
+		return true;
+	});
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		consumeFreshRecordingAutoZoomPending();
+		useProjectStore.getState().clear();
+		useProjectStore.setState({
+			projectId: null,
+			document: null,
+			currentTimeSec: 0,
+			loadProject,
+			createProject,
+			addAsset,
+			replaceTimeline,
+			saveDocument,
+		});
+	});
+
+	it("appends the take after the last clip, and puts the playhead on it", async () => {
+		// What `useTimeline.appendTakeClip` does: insert at the end, then the probe.
+		const appendTakeClip = vi.fn(async (assetId: string, reason: string) => {
+			const current = useProjectStore.getState().document;
+			if (!current) return null;
+			const next = insertAssetClip(current, current.timeline.clips.length, {
+				id: "clip_2",
+				assetId,
+				sourceStartSec: 0,
+				sourceEndSec: 12,
+				origin: "user",
+				reason,
+			});
+			useProjectStore.setState({ document: next });
+			return "clip_2";
+		});
+		const onImported = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, { targetProjectId: OPEN_PROJECT_ID });
+
+		await expect(importPendingRecording(undefined, { appendTakeClip, onImported })).resolves.toBe(
+			true,
+		);
+
+		expect(loadProject).toHaveBeenCalledWith(OPEN_PROJECT_ID);
+		expect(createProject).not.toHaveBeenCalled();
+		expect(addAsset).toHaveBeenCalledWith(SCREEN_PATH, expect.stringMatching(/^Take 2 — /));
+		expect(appendTakeClip).toHaveBeenCalledWith("asset_2", "Take 2");
+		expect(useProjectStore.getState().currentTimeSec).toBe(30);
+		expect(onImported).toHaveBeenCalledWith({
+			projectTitle: "Open project",
+			takeNumber: 2,
+			appended: true,
+			projectCreated: false,
+		});
+	});
+
+	it("skips browser probing and passes native durationSec when screenDurationMs is set", async () => {
+		const appendTakeClip = vi.fn(
+			async (assetId: string, reason: string, opts?: { durationSec?: number }) => {
+				const current = useProjectStore.getState().document;
+				if (!current) return null;
+				const next = insertAssetClip(current, current.timeline.clips.length, {
+					id: "clip_2",
+					assetId,
+					sourceStartSec: 0,
+					sourceEndSec: opts?.durationSec ?? PLACEHOLDER_DURATION_SEC,
+					origin: "user",
+					reason,
+				});
+				useProjectStore.setState({ document: next });
+				return "clip_2";
+			},
+		);
+		stubElectronApi(SCREEN_PATH, "system", undefined, {
+			screenDurationMs: 14_500,
+			targetProjectId: OPEN_PROJECT_ID,
+		});
+
+		await expect(importPendingRecording(undefined, { appendTakeClip })).resolves.toBe(true);
+
+		expect(probeVideoDuration).not.toHaveBeenCalled();
+		expect(addAsset).toHaveBeenCalledWith(SCREEN_PATH, expect.stringMatching(/^Take 2 — /), {
+			skipDurationProbe: true,
+		});
+		expect(appendTakeClip).toHaveBeenCalledWith("asset_2", "Take 2", { durationSec: 14.5 });
+		expect(isSeedingNativeRecording(useProjectStore.getState().document, "asset_2")).toBe(false);
+	});
+
+	it("keeps the open project's primary asset, so the earlier take still owns the stage", async () => {
+		stubElectronApi(SCREEN_PATH, "system", undefined, { targetProjectId: OPEN_PROJECT_ID });
+
+		await importPendingRecording(undefined, { appendTakeClip: vi.fn(async () => "clip_2") });
+
+		expect(useProjectStore.getState().document?.project.primaryAssetId).toBe("asset_1");
+	});
+
+	// The project can be deleted while the take is being recorded. `loadProject` reports
+	// that by setting `status` and RETURNING, so the fallback has to ask the store, not
+	// a `try/catch`. Losing the take would be worse than the annotation: keep it, in a
+	// project of its own.
+	it("builds a new project when the target is gone, and says so", async () => {
+		loadProject.mockImplementationOnce(async () => {
+			useProjectStore.setState({
+				projectId: null,
+				document: null,
+				status: "error",
+				error: "Project not found",
+			});
+		});
+		const appendTakeClip = vi.fn(async () => "clip_2");
+		const onWarning = vi.fn();
+		const onTargetUnavailable = vi.fn();
+		const onImported = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, { targetProjectId: OPEN_PROJECT_ID });
+
+		await expect(
+			importPendingRecording(onWarning, {
+				appendTakeClip,
+				onTargetUnavailable,
+				onImported,
+			}),
+		).resolves.toBe(true);
+
+		expect(onTargetUnavailable).toHaveBeenCalledTimes(1);
+		expect(onWarning).not.toHaveBeenCalled();
+		expect(createProject).toHaveBeenCalledTimes(1);
+		expect(appendTakeClip).not.toHaveBeenCalled();
+		expect(addAsset).toHaveBeenCalledWith(SCREEN_PATH, "take-2.mp4");
+		expect(onImported).toHaveBeenCalledWith({
+			projectTitle: expect.any(String),
+			takeNumber: 1,
+			appended: false,
+			projectCreated: true,
+		});
+	});
+
+	// The warning says the take was saved to a new project. Said before that project
+	// exists, it would claim a save that a failed `createProject` never made; the
+	// import's own catch reports the failure instead.
+	it("does not say the take was saved when the fallback project cannot be created", async () => {
+		loadProject.mockImplementationOnce(async () => {
+			useProjectStore.setState({
+				projectId: null,
+				document: null,
+				status: "error",
+				error: "Project not found",
+			});
+		});
+		createProject.mockImplementationOnce(async () => {
+			throw new Error("Disk is full");
+		});
+		const onTargetUnavailable = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, { targetProjectId: OPEN_PROJECT_ID });
+
+		await expect(
+			importPendingRecording(vi.fn(), {
+				appendTakeClip: vi.fn(),
+				onTargetUnavailable,
+			}),
+		).rejects.toThrow("Disk is full");
+
+		expect(onTargetUnavailable).not.toHaveBeenCalled();
+	});
+
+	// A host that keeps the editor alive can hold a different project when the target
+	// fails to open. `loadProject` leaves that project in place, so the fallback has to
+	// replace it rather than appending the take into a project it was not recorded for.
+	it("does not append to the open project when the target is gone", async () => {
+		const otherAsset = videoAsset("asset_other", "/recordings/other.mp4");
+		useProjectStore.setState({
+			projectId: "project_other",
+			document: insertAssetClip(
+				projectDocument("project_other", "Other project", [otherAsset]),
+				0,
+				{
+					id: "clip_other",
+					assetId: otherAsset.id,
+					sourceStartSec: 0,
+					sourceEndSec: 30,
+					origin: "user",
+					reason: "Other",
+				},
+			),
+			status: "ready",
+			error: null,
+		});
+		loadProject.mockImplementationOnce(async () => {
+			useProjectStore.setState({ status: "error", error: "Project not found" });
+		});
+		const appendTakeClip = vi.fn(async () => "clip_2");
+		const onTargetUnavailable = vi.fn();
+		const onImported = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, { targetProjectId: OPEN_PROJECT_ID });
+
+		await importPendingRecording(undefined, {
+			appendTakeClip,
+			onTargetUnavailable,
+			onImported,
+		});
+
+		expect(onTargetUnavailable).toHaveBeenCalledTimes(1);
+		expect(createProject).toHaveBeenCalledTimes(1);
+		expect(appendTakeClip).not.toHaveBeenCalled();
+		expect(useProjectStore.getState().projectId).toBe(NEW_PROJECT_ID);
+		expect(useProjectStore.getState().document?.assets).toHaveLength(1);
+		expect(onImported).toHaveBeenCalledWith({
+			projectTitle: expect.any(String),
+			takeNumber: 1,
+			appended: false,
+			projectCreated: true,
+		});
+	});
+
+	it("creates a project when no target was armed", async () => {
+		const appendTakeClip = vi.fn(async () => "clip_2");
+		stubElectronApi(SCREEN_PATH, "system");
+
+		await importPendingRecording(undefined, { appendTakeClip });
+
+		expect(loadProject).not.toHaveBeenCalled();
+		expect(createProject).toHaveBeenCalledTimes(1);
+		expect(appendTakeClip).not.toHaveBeenCalled();
+	});
+
+	// `appendTakeClip` places the clip and saves; a failed save returns null, and the
+	// take must still be on the project as an asset rather than lost.
+	it("keeps the take as an asset when the append reports no clip", async () => {
+		const onImported = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, { targetProjectId: OPEN_PROJECT_ID });
+
+		await importPendingRecording(undefined, {
+			appendTakeClip: vi.fn(async () => null),
+			onImported,
+		});
+
+		expect(addAsset).toHaveBeenCalledWith(SCREEN_PATH, expect.stringMatching(/^Take 2 — /));
+		expect(useProjectStore.getState().document?.assets).toHaveLength(2);
+		expect(useProjectStore.getState().document?.timeline.clips).toHaveLength(1);
+		expect(useProjectStore.getState().currentTimeSec).toBe(0);
+		expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ appended: false }));
+	});
+
+	// No `appendTakeClip` at all: there is no correct length to place the clip at (see
+	// the deps doc), so the take stays in the media panel and the log says why.
+	it("places no clip and warns when no append was supplied", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		const onImported = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, { targetProjectId: OPEN_PROJECT_ID });
+
+		await importPendingRecording(undefined, { onImported });
+
+		expect(warn).toHaveBeenCalledWith(
+			"[recording] take added without a clip: no appendTakeClip supplied",
+		);
+		expect(useProjectStore.getState().document?.timeline.clips).toHaveLength(1);
+		expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ appended: false }));
+		warn.mockRestore();
+	});
+
+	it("appends into a target project that has no clips yet", async () => {
+		loadProject.mockImplementationOnce(async (projectId: string) => {
+			useProjectStore.setState({
+				projectId,
+				document: projectDocument(OPEN_PROJECT_ID, "Open project", [
+					videoAsset("asset_1", "/recordings/take-1.mp4"),
+				]),
+				status: "ready",
+				error: null,
+			});
+		});
+		const appendTakeClip = vi.fn(async () => {
+			const current = useProjectStore.getState().document;
+			if (!current) return null;
+			useProjectStore.setState({
+				document: insertAssetClip(current, 0, {
+					id: "clip_1",
+					assetId: "asset_2",
+					sourceStartSec: 0,
+					sourceEndSec: 60,
+					origin: "user",
+					reason: "Take 2",
+				}),
+			});
+			return "clip_1";
+		});
+		const onImported = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, { targetProjectId: OPEN_PROJECT_ID });
+
+		await importPendingRecording(undefined, { appendTakeClip, onImported });
+
+		expect(appendTakeClip).toHaveBeenCalledWith("asset_2", "Take 2");
+		expect(onImported).toHaveBeenCalledWith(
+			expect.objectContaining({ takeNumber: 2, appended: true }),
+		);
+	});
+
+	// Opening a project is not a take: whatever the editor armed before it is spent.
+	it("consumes the target once the take is on the project", async () => {
+		const api = stubElectronApi(SCREEN_PATH, "system", undefined, {
+			targetProjectId: OPEN_PROJECT_ID,
+		});
+
+		await importPendingRecording(undefined, { appendTakeClip: vi.fn(async () => "clip_2") });
+
+		expect(api.setCurrentRecordingSession).toHaveBeenCalledWith(null);
+	});
+
+	// The editor picks between "Take 2 added to …" and "added to a new project" from these
+	// two flags. A project the user opened that holds no takes and whose append failed is
+	// neither a new project nor an append — which `takeNumber === 1` could not tell apart.
+	it("reports no created project when the append fails in an existing empty project", async () => {
+		loadProject.mockImplementationOnce(async (projectId: string) => {
+			useProjectStore.setState({
+				projectId,
+				document: projectDocument(projectId, "Empty project"),
+				status: "ready",
+				error: null,
+			});
+		});
+		const onImported = vi.fn();
+		stubElectronApi(SCREEN_PATH, "system", undefined, { targetProjectId: OPEN_PROJECT_ID });
+
+		await importPendingRecording(undefined, {
+			appendTakeClip: async () => null,
+			onImported,
+		});
+
+		expect(createProject).not.toHaveBeenCalled();
+		expect(onImported).toHaveBeenCalledWith({
+			projectTitle: "Empty project",
+			takeNumber: 1,
+			appended: false,
+			projectCreated: false,
+		});
 	});
 });
 
@@ -278,7 +718,7 @@ describe("what the recording import leaves on the undo stack", () => {
 	it.each([
 		8.226667, 125.25,
 	])("seeds a %s-second native take without browser metadata", async (seconds) => {
-		stubElectronApi(SCREEN_PATH, "system", undefined, seconds * 1000);
+		stubElectronApi(SCREEN_PATH, "system", undefined, { screenDurationMs: seconds * 1000 });
 		await vi.mocked(probeVideoDuration).withImplementation(
 			() =>
 				new Promise<number | null>(() => {
@@ -305,7 +745,7 @@ describe("what the recording import leaves on the undo stack", () => {
 		metadata,
 		expected,
 	}) => {
-		const api = stubElectronApi(SCREEN_PATH, "system", undefined, 125_250);
+		const api = stubElectronApi(SCREEN_PATH, "system", undefined, { screenDurationMs: 125_250 });
 		api.setCurrentRecordingSession.mockImplementationOnce(async () => {
 			await runLoadedMetadataWrite(metadata, "asset_1", PROJECT_ID);
 			return { success: true };
@@ -342,7 +782,7 @@ describe("what the recording import leaves on the undo stack", () => {
 	});
 
 	it("reports failure when early unknown metadata is followed by a failed seed save", async () => {
-		const api = stubElectronApi(SCREEN_PATH, "system", undefined, 125_250);
+		const api = stubElectronApi(SCREEN_PATH, "system", undefined, { screenDurationMs: 125_250 });
 		const reportRecordingOutcome = vi.fn(async () => ({ success: true }));
 		Object.assign(window.electronAPI, { reportRecordingOutcome });
 		api.setCurrentRecordingSession.mockImplementationOnce(async () => {
@@ -415,6 +855,7 @@ describe("fresh-recording auto-zoom", () => {
 		// their own. Without this a stubbed "off" leaks into whatever runs next.
 		stubRecordingPrefs({ autoZoomEnabled: true });
 		useProjectStore.setState({
+			projectId: null,
 			document: null,
 			createProject,
 			addAsset,

@@ -848,3 +848,61 @@ describe("RecStage names and tooltips", () => {
 		expect(screen.queryByTestId("rec-auto-zoom-button")).toBeNull();
 	});
 });
+
+describe("RecStage open-project actions", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		recordingPrefsListeners = [];
+		selectedSourceListeners = [];
+		editableCursor.available = true;
+		vi.stubGlobal("ResizeObserver", StubResizeObserver);
+		stubRecordingPrefs({ micEnabled: false });
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		cleanup();
+		(window as unknown as { electronAPI?: unknown }).electronAPI = undefined;
+	});
+
+	it("shows a single start-recording button when no project is open", async () => {
+		const onStartRecording = vi.fn();
+		render(
+			<TooltipProvider>
+				<RecStage onStartRecording={onStartRecording} />
+			</TooltipProvider>,
+		);
+		await waitFor(() => expect(window.electronAPI?.getRecordingPrefs).toHaveBeenCalled());
+
+		expect(screen.getByRole("button", { name: "rec.startRecording" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "rec.addToCurrentProject" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "rec.newProjectRecording" })).toBeNull();
+		expect(screen.getByText("rec.startRecordingHint")).toBeInTheDocument();
+	});
+
+	it("offers both current-project and new-project buttons when a project is open", async () => {
+		const onStartRecording = vi.fn();
+		const onStartNewProjectRecording = vi.fn();
+		render(
+			<TooltipProvider>
+				<RecStage
+					currentProjectTitle="Product Demo"
+					onStartRecording={onStartRecording}
+					onStartNewProjectRecording={onStartNewProjectRecording}
+				/>
+			</TooltipProvider>,
+		);
+		await waitFor(() => expect(window.electronAPI?.getRecordingPrefs).toHaveBeenCalled());
+
+		expect(screen.queryByRole("button", { name: "rec.startRecording" })).toBeNull();
+		expect(screen.getByText("rec.startRecordingInProjectHint")).toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole("button", { name: "rec.addToCurrentProject" }));
+		expect(onStartRecording).toHaveBeenCalledTimes(1);
+		expect(onStartNewProjectRecording).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByRole("button", { name: "rec.newProjectRecording" }));
+		expect(onStartNewProjectRecording).toHaveBeenCalledTimes(1);
+		expect(onStartRecording).toHaveBeenCalledTimes(1);
+	});
+});

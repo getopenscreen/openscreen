@@ -169,8 +169,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	switchToHud: () => {
 		return ipcRenderer.invoke("switch-to-hud");
 	},
-	startNewRecording: () => {
-		return ipcRenderer.invoke("start-new-recording");
+	startNewRecording: (targetProjectId?: string) => {
+		return ipcRenderer.invoke("start-new-recording", { targetProjectId });
 	},
 	openSourceSelector: () => {
 		return ipcRenderer.invoke("open-source-selector");
@@ -276,6 +276,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	},
 	reportRecordingOutcome: (outcome: import("../src/lib/recordingSession").RecordingOutcome) =>
 		ipcRenderer.invoke("recording-outcome", outcome),
+	clearTakeTarget: () => ipcRenderer.invoke("clear-take-target"),
 
 	setRecordingState: (
 		recording: boolean,

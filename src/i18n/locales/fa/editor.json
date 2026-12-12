@@ -53,7 +53,10 @@
 		"permissionDenied": "مجوز ضبط داده نشد. اجازهٔ ضبط صفحه را فعال کنید.",
 		"accessibilityAllowAndRetry": "به OpenScreen مجوز دسترس‌پذیری بدهید، سپس دوباره دکمهٔ ضبط را بزنید تا شمارش معکوس شروع شود.",
 		"cursorAccessibilityUnavailable": "دسترس‌پذیری غیرفعال است. ضبط ادامه دارد، اما ممکن است جلوه‌های نشانگر محدود باشند. برای دسترسی به همهٔ جلوه‌ها، آن را در System Settings فعال کنید.",
-		"selectSource": "صفحه یا پنجره‌ای برای ضبط انتخاب کنید"
+		"selectSource": "صفحه یا پنجره‌ای برای ضبط انتخاب کنید",
+		"takeAdded": "برداشت {{number}} به {{project}} افزوده شد",
+		"addedToNewProject": "ضبط به یک پروژهٔ جدید افزوده شد",
+		"targetProjectUnavailable": "پروژه‌ای که این برداشت برای آن ضبط می‌شد باز نشد. این برداشت در یک پروژهٔ جدید ذخیره شد."
 	},
 	"emptyState": {
 		"title": "با یک ضبط شروع کنید",
@@ -64,7 +67,7 @@
 		"newProjectButton": "وارد کردن ویدیو",
 		"importVideoButton": "وارد کردن ویدیو",
 		"loadProjectButton": "باز کردن پروژه",
-		"supportedFormats": "\u2067قالب‌های پشتیبانی‌شده · MP4, MOV, WebM, MKV, AVI, M4V, WMV\u2069",
+		"supportedFormats": "⁧قالب‌های پشتیبانی‌شده · MP4, MOV, WebM, MKV, AVI, M4V, WMV⁩",
 		"dragDropHint": "یا پروژه‌ای ذخیره‌شده را اینجا رها کنید",
 		"dropOverlay": "فایل پروژه را رها کنید تا باز شود",
 		"dropErrors": {
@@ -134,7 +137,10 @@
 		"entireScreen": "تمام صفحه‌نمایش",
 		"cancel": "لغو",
 		"startRecording": "شروع ضبط",
+		"addToCurrentProject": "افزودن به این پروژه",
+		"newProjectRecording": "ضبط جدید (پروژهٔ جدید)",
 		"startRecordingHint": "نوار ضبط را باز می‌کند و پنجرهٔ ویرایشگر را می‌بندد.",
+		"startRecordingInProjectHint": "نوار ضبط را باز می‌کند و برداشت را به {{project}} می‌افزاید.",
 		"sourceModal": {
 			"screens": "صفحه‌ها ({{count}})",
 			"windows": "پنجره‌ها ({{count}})",

@@ -47,10 +47,18 @@ import { nativeBridgeClient } from "@/native/client";
 // The recording path is what scopes it: `importPendingRecording` always has one,
 // and it is what stops a flag left over from a take with nothing to zoom from
 // decorating the next document loaded in the same window. A successful save
-// records the project id so a later undo or delete cannot silently re-seed it.
+// records the take's asset path so a later undo or delete cannot silently re-seed it.
 let pendingFreshRecordingAutoZoom = false;
 let pendingFreshRecordingAutoZoomPath: string | null = null;
-let appliedFreshRecordingAutoZoomProjectId: string | null = null;
+/**
+ * The take that has already been decorated, held by ASSET path rather than project id.
+ *
+ * A project can hold several takes, and a take imports into a document that already
+ * carries the earlier takes' zooms — so "the project has zooms" says nothing about
+ * whether THIS take does. Kept after the hand-off is spent so a later undo or delete
+ * cannot silently re-seed the same take.
+ */
+let appliedFreshRecordingAutoZoomAssetPath: string | null = null;
 let freshRecordingAutoZoomSaveChain: Promise<void> = Promise.resolve();
 
 // Kept only for the HUD hand-off, never for ordinary media imports or reopened
@@ -107,7 +115,7 @@ async function reportReadyRecording(): Promise<void> {
 export function markFreshRecordingAutoZoomPending(assetPath: string): void {
 	pendingFreshRecordingAutoZoom = true;
 	pendingFreshRecordingAutoZoomPath = assetPath;
-	appliedFreshRecordingAutoZoomProjectId = null;
+	appliedFreshRecordingAutoZoomAssetPath = null;
 }
 
 function clearFreshRecordingAutoZoomPending(): void {
@@ -118,7 +126,7 @@ function clearFreshRecordingAutoZoomPending(): void {
 export function consumeFreshRecordingAutoZoomPending(): boolean {
 	const was = pendingFreshRecordingAutoZoom;
 	clearFreshRecordingAutoZoomPending();
-	appliedFreshRecordingAutoZoomProjectId = null;
+	appliedFreshRecordingAutoZoomAssetPath = null;
 	freshRecordingAutoZoomSaveChain = Promise.resolve();
 	return was;
 }
@@ -173,6 +181,24 @@ function pendingFreshRecordingAsset(document: AxcutDocument) {
 }
 
 /**
+ * Whether this take has already been decorated: some zoom is anchored to one of its
+ * clips.
+ *
+ * `clipId` is what makes the question answerable — `appendAutoZoomSuggestions` anchors
+ * every suggestion through `anchorRegionsWithDerivedMs`, so a generated zoom always
+ * names the clip it sits on. A legacy UNANCHORED region therefore does not read as
+ * "this take already has zooms", which is the behaviour we want: it was not created
+ * for any take in particular, and the wand remains the way to re-derive it.
+ */
+function hasZoomsForAsset(document: AxcutDocument, assetId: string): boolean {
+	const clipIds = new Set(
+		document.timeline.clips.filter((clip) => clip.assetId === assetId).map((clip) => clip.id),
+	);
+	if (clipIds.size === 0) return false;
+	return (document.zoomRanges ?? []).some((range) => range.clipId && clipIds.has(range.clipId));
+}
+
+/**
  * Whether the pending take's real length has landed yet.
  *
  * Not just `asset.durationSec != null`. A recording whose container reports no
@@ -201,19 +227,27 @@ function hasProbedDurationForPendingAsset(document: AxcutDocument): boolean {
 
 function canApplyFreshRecordingAutoZooms(document: AxcutDocument): boolean {
 	if (!pendingFreshRecordingAutoZoom) return false;
-	if (appliedFreshRecordingAutoZoomProjectId === document.project.id) return false;
-	if ((document.zoomRanges?.length ?? 0) > 0) return false;
+	if (
+		appliedFreshRecordingAutoZoomAssetPath !== null &&
+		appliedFreshRecordingAutoZoomAssetPath === pendingFreshRecordingAutoZoomPath
+	) {
+		return false;
+	}
+	const asset = pendingFreshRecordingAsset(document);
+	if (!asset) return false;
+	if (hasZoomsForAsset(document, asset.id)) return false;
 	if ((document.timeline?.clips?.length ?? 0) === 0) return false;
 	if (!hasProbedDurationForPendingAsset(document)) return false;
-	return document.assets.some(isPendingFreshRecordingAsset);
+	return true;
 }
 
-/** Zooms are on the document already -- the wand ran, or a redo brought them back.
- *  The take is decorated, so the hand-off is spent for this project. */
+/** Zooms are on this take already -- the wand ran for it, or a redo brought them back.
+ *  The take is decorated, so the hand-off is spent. */
 function markDecoratedIfZoomed(document: AxcutDocument): boolean {
-	if ((document.zoomRanges?.length ?? 0) === 0) return false;
+	const asset = pendingFreshRecordingAsset(document);
+	if (!asset || !hasZoomsForAsset(document, asset.id)) return false;
+	appliedFreshRecordingAutoZoomAssetPath = asset.originalPath;
 	clearFreshRecordingAutoZoomPending();
-	appliedFreshRecordingAutoZoomProjectId = document.project.id;
 	return true;
 }
 
@@ -226,7 +260,10 @@ export async function applyPendingFreshRecordingAutoZooms(
 	deps: ApplyFreshRecordingAutoZoomsDeps = {},
 ): Promise<AxcutDocument> {
 	if (!pendingFreshRecordingAutoZoom) return document;
-	if (appliedFreshRecordingAutoZoomProjectId === document.project.id) {
+	if (
+		appliedFreshRecordingAutoZoomAssetPath !== null &&
+		appliedFreshRecordingAutoZoomAssetPath === pendingFreshRecordingAutoZoomPath
+	) {
 		clearFreshRecordingAutoZoomPending();
 		return document;
 	}
@@ -309,8 +346,9 @@ export async function maybeSaveFreshRecordingAutoZooms(
 			if ((await waitForDocumentSaves(deps.waitTimeoutMs)) === "timeout") return false;
 			const current = liveDocument(document);
 			if (current.project.id !== latest.project.id) return false;
-			if ((current.zoomRanges?.length ?? 0) > 0) {
-				appliedFreshRecordingAutoZoomProjectId = current.project.id;
+			const decorated = pendingFreshRecordingAsset(current);
+			if (decorated && hasZoomsForAsset(current, decorated.id)) {
+				appliedFreshRecordingAutoZoomAssetPath = decorated.originalPath;
 				clearFreshRecordingAutoZoomPending();
 				return false;
 			}
@@ -338,8 +376,9 @@ export async function maybeSaveFreshRecordingAutoZooms(
 			// cannot tell what landed, so do not clear pending.
 			if ((await waitForDocumentSaves(deps.waitTimeoutMs)) === "timeout") return saved;
 			const stored = useProjectStore.getState().document;
-			if (saved && stored && (stored.zoomRanges?.length ?? 0) > 0) {
-				appliedFreshRecordingAutoZoomProjectId = stored.project.id;
+			const storedTake = stored ? pendingFreshRecordingAsset(stored) : undefined;
+			if (saved && stored && storedTake && hasZoomsForAsset(stored, storedTake.id)) {
+				appliedFreshRecordingAutoZoomAssetPath = storedTake.originalPath;
 				clearFreshRecordingAutoZoomPending();
 			}
 			return saved;
@@ -373,9 +412,81 @@ export async function maybeSaveFreshRecordingAutoZooms(
 	});
 }
 
+/** What the editor says once the take is on a project. */
+export type ImportedTake = {
+	projectTitle: string;
+	/** 1 for the first take in a project. */
+	takeNumber: number;
+	/** True when the clip was appended after an existing one. */
+	appended: boolean;
+	/**
+	 * True when this import created the project the take landed in, rather than adding it
+	 * to one that was already there. Not the same question as `takeNumber === 1`: an empty
+	 * project that the user opened has no takes either, and a take whose append failed is
+	 * still not "a new project".
+	 */
+	projectCreated: boolean;
+};
+
+export type ImportPendingRecordingDeps = {
+	/** Called once the take is on the project, with what the editor should report. */
+	onImported?: (take: ImportedTake) => void;
+	/**
+	 * Appends the take's clip after the last one, and kicks off the background
+	 * duration probe — `useTimeline.appendTakeClip`, injected because this module has
+	 * no hook access.
+	 *
+	 * The probe is not optional detail: `addAsset` never sets `durationSec`, and this
+	 * import only moves the store's `currentTime`, it does not seek — so nothing here
+	 * makes the preview mount the new take promptly. `Preview`'s `previewSources` does
+	 * list every clip-referenced source, and `VirtualPreview` mounts one at a time
+	 * following the playhead, so the take's `<video>` will eventually fire
+	 * `loadedmetadata` with a real length; "eventually" is the problem. Until then the
+	 * clip sits at the 60s placeholder and fresh-recording auto-zoom, which waits for
+	 * this take's measured length, refuses to decorate it. The probe measures the file
+	 * at once and persists that. So when this is absent there is no correct length to
+	 * place a clip at and none is placed: the take's asset is on the project, unplaced,
+	 * and the warning says so. One caller supplies it — the editor on mount.
+	 */
+	appendTakeClip?: (
+		assetId: string,
+		reason: string,
+		options?: { durationSec?: number },
+	) => Promise<string | null>;
+	/**
+	 * The project this take was armed for could not be opened, so the take became a
+	 * project of its own.
+	 *
+	 * Called only once the take is on that project: the caller's message says the take
+	 * was saved, so it must not run before the save that makes it true.
+	 *
+	 * A callback rather than a string for the same reason `appendTakeClip` is one: this
+	 * module has no hook access, and the message is user-facing, so the caller says it in
+	 * the user's language instead of this file carrying English into 17 locales.
+	 */
+	onTargetUnavailable?: () => void;
+};
+
 /**
- * Imports the recording the HUD handed over into a new project, and consumes the
- * hand-off so it is imported exactly once.
+ * How many takes a project already holds. Audio is an import, never a take.
+ *
+ * Counts every other asset, so a project that also holds imported B-roll greets the
+ * next recording as the one after the footage. Nothing renderer-side marks an asset
+ * as "recorded", and the number only feeds a label ("Take 3"), so it stays approximate
+ * on purpose rather than inventing a marker to make it exact.
+ */
+function takeCount(document: AxcutDocument | null): number {
+	return (document?.assets ?? []).filter((asset) => asset.kind !== "audio").length;
+}
+
+/**
+ * Imports the recording the HUD handed over, and consumes the hand-off so it is
+ * imported exactly once.
+ *
+ * With a target project (a take started from the editor's Rec tab) the recording is
+ * appended to that project: one new asset, one new clip after the last one, auto-zoom
+ * for this take only. Without one it builds a project around the take, as it always
+ * did.
  *
  * Returns false when there is nothing pending — the caller then falls back to
  * reopening the most recent project. Throws if the import itself fails, leaving
@@ -388,6 +499,7 @@ export async function importPendingRecording(
 	 * the editor is the only window left to say it.
 	 */
 	onWarning?: (message: string) => void,
+	deps: ImportPendingRecordingDeps = {},
 ): Promise<boolean> {
 	const api = window.electronAPI;
 	if (!api) return false;
@@ -395,6 +507,7 @@ export async function importPendingRecording(
 	const result = await api.getCurrentRecordingSession();
 	const screenPath = result.success ? result.session?.screenVideoPath : undefined;
 	if (!screenPath) return false;
+	const targetProjectId = result.success ? result.targetProjectId : undefined;
 	const pending: typeof pendingCompletion = result.session
 		? { session: result.session, projectId: null, seeding: true }
 		: null;
@@ -403,19 +516,67 @@ export async function importPendingRecording(
 		const cursorCaptureMode = result.success ? result.session?.cursorCaptureMode : undefined;
 		const warning = result.success ? result.warning : undefined;
 		const screenDurationMs = result.session?.screenDurationMs;
+		const store = () => useProjectStore.getState();
 
-		const label = screenPath.split(/[\\/]/).pop() || "Recording";
-		const created = await useProjectStore
-			.getState()
-			.createProject(`Recording ${new Date().toLocaleString()}`);
-		if (pending) pending.projectId = created.project.id;
-		const { addAsset } = useProjectStore.getState();
+		// Did this take start from an open project? Only then is it a take rather than
+		// the recording the project gets built around. Asked of the store AFTER the load,
+		// not of the returned promise: `loadProject` reports failure by setting `status`
+		// and RETURNING, so a target deleted since the editor closed has to be read back
+		// from the store — including the fact that it left a previous project in place.
+		let joinsOpenProject = false;
+		// A lost target must not hand the take to whatever project the window already
+		// holds, which is what `loadProject` leaves behind when it fails.
+		let targetLost = false;
+		// Whether this import made the project, as opposed to landing in an existing one
+		// that happens to hold no takes yet.
+		let createsProject = false;
+		if (targetProjectId) {
+			// Normally the window was destroyed for the take (`switchToHudWrapper`), so the
+			// project has to be read back from disk. `alreadyOpen` is defence for a host
+			// that keeps the editor alive across the take: reloading then would throw away
+			// whatever was edited while the take ran.
+			const alreadyOpen = store().projectId === targetProjectId && store().document != null;
+			if (!alreadyOpen) await store().loadProject(targetProjectId);
+			joinsOpenProject = store().projectId === targetProjectId && store().document != null;
+			if (!joinsOpenProject) targetLost = true;
+		}
+		if (targetLost || !store().projectId) {
+			createsProject = true;
+			await store().createProject(`Recording ${new Date().toLocaleString()}`);
+		}
+		// The store is the authority here: `reportReadyRecording` compares the document's
+		// id against this, and a project created just above and one loaded for the target
+		// both land in it.
+		if (pending && !pending.projectId) pending.projectId = store().projectId;
+		// Defence, not a live path: production always mounts this import on an empty
+		// store, because the editor window is torn down for the take. Should a host ever
+		// keep it alive, a project that already holds clips still appends rather than
+		// having its timeline replaced.
+		const hadClips = (store().document?.timeline.clips.length ?? 0) > 0;
+		joinsOpenProject = joinsOpenProject || hadClips;
+
+		const takeNumber = takeCount(store().document) + 1;
+		// A take added to an existing project names itself; a first take keeps the file
+		// name, which is what the media panel showed before this feature existed. Both the
+		// label and the clip reason stay untranslated: they are document content, not UI
+		// chrome, and "Auto-imported recording" is the existing precedent for that.
+		const label = joinsOpenProject
+			? `Take ${takeNumber} — ${new Date().toLocaleTimeString(undefined, {
+					hour: "2-digit",
+					minute: "2-digit",
+				})}`
+			: screenPath.split(/[\\/]/).pop() || "Recording";
 		// A native take already carries its duration. Waiting for the browser to
 		// probe it again delays the first clip on a cold editor launch.
-		const imported =
+		const added =
 			screenDurationMs === undefined
-				? await addAsset(screenPath, label)
-				: await addAsset(screenPath, label, { skipDurationProbe: true });
+				? await store().addAsset(screenPath, label)
+				: await store().addAsset(screenPath, label, { skipDurationProbe: true });
+		// "The take was saved to a new project" is only true once that project exists AND
+		// holds the take, so the warning waits until here: a `createProject` or `addAsset`
+		// that failed is reported by this function's own catch, and saying it earlier
+		// would tell the user the take was safe when nothing was saved.
+		if (added && targetLost) deps.onTargetUnavailable?.();
 		// Mark before the video element can fire `loadedmetadata`. The asset path is
 		// already on the document; waiting until the 60s seed finished let the first
 		// metadata pass consume nothing and the second never arrive.
@@ -429,45 +590,72 @@ export async function importPendingRecording(
 			markFreshRecordingAutoZoomPending(screenPath);
 		}
 		// Consumed: the recording now lives in a project. Cleared here rather than
-		// after the timeline seed below so a failure down there can't hand the same
-		// recording to the next editor window.
+		// after the timeline placement below so a failure down there can't hand the same
+		// recording to the next editor window. It also retires the target in main.
 		await api.setCurrentRecordingSession(null);
 
-		const { document: doc, saveDocument } = useProjectStore.getState();
-		const asset = doc?.assets.find((item) => item.id === imported?.id);
-		if (doc?.project.id === created.project.id && asset && doc.timeline.clips.length === 0) {
-			const nativeDurationSec =
-				screenDurationMs === undefined ? undefined : screenDurationMs / 1000;
-			const durationSec = asset.durationSec || nativeDurationSec;
-			const withDuration =
-				durationSec === undefined || asset.durationSec === durationSec
-					? doc
-					: {
-							...doc,
-							assets: doc.assets.map((item) =>
-								item.id === asset.id ? { ...item, durationSec } : item,
-							),
-						};
-			// Insert a provisional clip even if the browser did not report a duration.
-			// Later metadata can size it without turning the automatic import into an undo step.
-			const seeded = insertAssetClip(withDuration, 0, {
-				id: createId("clip"),
-				assetId: asset.id,
-				sourceStartSec: 0,
-				sourceEndSec: durationSec ?? PLACEHOLDER_DURATION_SEC,
-				origin: "system",
-				reason: "Auto-imported recording",
-			});
-			const saved = await saveDocument(seeded, { history: false, protectLiveEdits: true });
-			// A save superseded by an edit or project switch also returns false.
-			if (!saved && useProjectStore.getState().document === doc) {
-				throw new Error("Failed to save the recording timeline");
+		let appended = false;
+		const nativeDurationSec = screenDurationMs === undefined ? undefined : screenDurationMs / 1000;
+		if (added && joinsOpenProject) {
+			// A take joins the timeline at the end. With no `appendTakeClip` there is no
+			// correct length to place it at (see the deps doc above), so the take stays an
+			// asset in the media panel rather than becoming a clip nothing can correct.
+			if (!deps.appendTakeClip) {
+				console.warn("[recording] take added without a clip: no appendTakeClip supplied");
+			} else {
+				const clipId =
+					nativeDurationSec === undefined
+						? await deps.appendTakeClip(added.id, `Take ${takeNumber}`)
+						: await deps.appendTakeClip(added.id, `Take ${takeNumber}`, {
+								durationSec: nativeDurationSec,
+							});
+				const placed = clipId
+					? store().document?.timeline.clips.find((clip) => clip.id === clipId)
+					: undefined;
+				if (placed) store().setCurrentTime(placed.timelineStartSec);
+				appended = placed != null;
+			}
+		} else {
+			const { document: doc, saveDocument } = store();
+			const asset = doc?.assets.find((item) => item.id === added?.id);
+			if (doc?.project.id === store().projectId && asset && doc.timeline.clips.length === 0) {
+				const durationSec = asset.durationSec || nativeDurationSec;
+				const withDuration =
+					durationSec === undefined || asset.durationSec === durationSec
+						? doc
+						: {
+								...doc,
+								assets: doc.assets.map((item) =>
+									item.id === asset.id ? { ...item, durationSec } : item,
+								),
+							};
+				// Insert a provisional clip even if the browser did not report a duration.
+				// Later metadata can size it without turning the automatic import into an undo step.
+				const seeded = insertAssetClip(withDuration, 0, {
+					id: createId("clip"),
+					assetId: asset.id,
+					sourceStartSec: 0,
+					sourceEndSec: durationSec ?? PLACEHOLDER_DURATION_SEC,
+					origin: "system",
+					reason: "Auto-imported recording",
+				});
+				const saved = await saveDocument(seeded, { history: false, protectLiveEdits: true });
+				// A save superseded by an edit or project switch also returns false.
+				if (!saved && store().document === doc) {
+					throw new Error("Failed to save the recording timeline");
+				}
 			}
 		}
 		if (pending) pending.seeding = false;
-		const latest = useProjectStore.getState().document;
+		const latest = store().document;
 		if (latest) {
 			await maybeSaveFreshRecordingAutoZooms(latest);
+			deps.onImported?.({
+				projectTitle: latest.project.title,
+				takeNumber,
+				appended,
+				projectCreated: createsProject,
+			});
 		}
 		if (warning) {
 			onWarning?.(warning);

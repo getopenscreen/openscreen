@@ -43,7 +43,29 @@ export function archOf(url) {
 				"Apple-Silicon-named build to Intel clients",
 		);
 	}
-	return /arm64/.test(url) ? "arm64" : "x64";
+	const tags = url.split(/[-.]/).filter((part) => part === "arm64" || part === "x64");
+	if (tags.length !== 1) throw new Error("Expected one explicit arm64 or x64 tag in " + url);
+	return tags[0];
+}
+
+// Match build.yml and electron-builder.json5. A stale filename can pass a
+// comparison of the two sidecars' declared versions alone.
+function validateSidecar(entry) {
+	if (!entry || typeof entry.url !== "string") throw new Error("Missing update artifact filename");
+	const { version, url, size, sha512 } = entry;
+	if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version)) {
+		throw new Error("Invalid update version for " + url);
+	}
+	const arch = archOf(url);
+	const mac = "Openscreen-Mac-" + arch + "-" + version + ".zip";
+	const win = "Openscreen.Setup." + version + "-" + arch + ".exe";
+	if (url !== mac && url !== win)
+		throw new Error("Unexpected artifact for version " + version + ": " + url);
+	if (!Number.isSafeInteger(size) || size <= 0) throw new Error("Invalid artifact size for " + url);
+	const bytes = typeof sha512 === "string" ? Buffer.from(sha512, "base64") : null;
+	if (bytes?.length !== 64 || bytes.toString("base64") !== sha512)
+		throw new Error("Invalid base64 SHA-512 for " + url);
+	return { arch, platform: url === mac ? "mac" : "win" };
 }
 
 /** Pure: entries in, YAML out. The ordering and fallback rules live here so they are testable
@@ -52,11 +74,14 @@ export function buildFeedYml(entries, now = new Date()) {
 	if (entries.length !== 2) {
 		throw new Error(`expected exactly 2 architecture sidecars, got ${entries.length}`);
 	}
-	const versions = new Set(entries.map((entry) => entry.version));
+	const versions = new Set(entries.map((entry) => entry?.version));
 	if (versions.size !== 1) {
 		throw new Error(`architecture sidecars disagree on version: ${[...versions].join(", ")}`);
 	}
-	const arm64 = entries.filter((entry) => archOf(entry.url) === "arm64");
+	const artifacts = entries.map(validateSidecar);
+	if (artifacts[0].platform !== artifacts[1].platform)
+		throw new Error("Cannot mix Windows and macOS artifacts");
+	const arm64 = artifacts.filter((entry) => entry.arch === "arm64");
 	if (arm64.length !== 1) {
 		throw new Error(`expected exactly one arm64 and one x64 sidecar, got ${arm64.length} arm64`);
 	}
@@ -64,7 +89,7 @@ export function buildFeedYml(entries, now = new Date()) {
 	// `path`/`sha512` at the top level are what pre-arch-aware clients read. Point them at the
 	// x64 entry: an Apple Silicon Mac runs an Intel build under Rosetta, whereas an Intel Mac
 	// handed an arm64 build cannot run it at all. Degrade to slow, never to broken.
-	const fallback = entries.find((entry) => archOf(entry.url) === "x64");
+	const fallback = entries[artifacts.findIndex((entry) => entry.arch === "x64")];
 	// Sorted so the feed is byte-identical whichever arch job finishes first. electron-updater
 	// selects by filtering, never by position, so this costs nothing and makes the published
 	// artifact diffable between releases.
@@ -86,9 +111,9 @@ export function buildFeedYml(entries, now = new Date()) {
 function describe(zipPath, version, outPath) {
 	const url = path.basename(zipPath);
 	const info = { version, url, sha512: sha512Base64(zipPath), size: statSync(zipPath).size };
-	archOf(url); // throws on a marketing-named ZIP before it can reach a release
+	const { arch } = validateSidecar(info);
 	writeFileSync(outPath, `${JSON.stringify(info, null, 2)}\n`);
-	console.log(`${outPath}: ${url} (${info.size} bytes, ${archOf(url)})`);
+	console.log(`${outPath}: ${url} (${info.size} bytes, ${arch})`);
 }
 
 function merge(inputs, outPath) {

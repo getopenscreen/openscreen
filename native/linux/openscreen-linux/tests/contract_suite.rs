@@ -214,8 +214,7 @@ fn end_to_end_linux_headless_contracts() {
         0.5,
     )
     .unwrap();
-    assert!(!zoom_outcome.created_ids.is_empty());
-    let zoom_id = zoom_outcome.created_ids[0].clone();
+    let zoom_id = zoom_outcome.created_id.expect("zoom created_id");
     assert!(openscreen_linux::ui_state::move_zoom_focus(&mut ed.doc, &zoom_id, 0.7, 0.3));
     assert!(
         openscreen_linux::ui_state::toggle_mute_recording_with_history(&mut history, &mut ed.doc)

@@ -97,10 +97,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     public var onRecordingFinished: ((URL) -> Void)?
 
     private var stream: SCStream?
-    private var assetWriter: AVAssetWriter?
-    private var videoInput: AVAssetWriterInput?
-    private var audioInput: AVAssetWriterInput?
-    private var firstSamplePTS: CMTime?
+    private let writerSink = CaptureWriterSink()
     private var timer: Timer?
     private var recordingStartTime: Date?
     private var lastContent: SCShareableContent?
@@ -248,10 +245,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             }
 
             writer.startWriting()
-            self.assetWriter = writer
-            self.videoInput = vInput
-            self.audioInput = aInput
-            self.firstSamplePTS = nil
+            writerSink.configure(writer: writer, videoInput: vInput, audioInput: aInput)
             self.lastOutputURL = outputURL
 
             let scStream = SCStream(filter: filter, configuration: config, delegate: self)
@@ -297,26 +291,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         stream = nil
         pendingPickerFilter = nil
 
-        let writer = assetWriter
-        let vIn = videoInput
-        let aIn = audioInput
         let outURL = lastOutputURL
-
-        assetWriter = nil
-        videoInput = nil
-        audioInput = nil
-
-        if let writer {
-            await withCheckedContinuation { continuation in
-                writerQueue.async {
-                    vIn?.markAsFinished()
-                    aIn?.markAsFinished()
-                    writer.finishWriting {
-                        continuation.resume()
-                    }
-                }
-            }
-        }
+        await writerSink.finish(on: writerQueue)
 
         if let outURL {
             onRecordingFinished?(outURL)
@@ -378,27 +354,76 @@ extension NativeScreenCaptureManager: SCStreamDelegate, SCStreamOutput {
         didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of type: SCStreamOutputType
     ) {
+        writerSink.append(sampleBuffer: sampleBuffer, type: type)
+    }
+}
+
+private final class CaptureWriterSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var assetWriter: AVAssetWriter?
+    private var videoInput: AVAssetWriterInput?
+    private var audioInput: AVAssetWriterInput?
+    private var firstSamplePTS: CMTime?
+
+    func configure(writer: AVAssetWriter, videoInput: AVAssetWriterInput, audioInput: AVAssetWriterInput?) {
+        lock.lock()
+        self.assetWriter = writer
+        self.videoInput = videoInput
+        self.audioInput = audioInput
+        self.firstSamplePTS = nil
+        lock.unlock()
+    }
+
+    func append(sampleBuffer: CMSampleBuffer, type: SCStreamOutputType) {
         guard sampleBuffer.isValid else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 
+        lock.lock()
+        let writer = assetWriter
+        let vIn = videoInput
+        let aIn = audioInput
         if firstSamplePTS == nil {
             firstSamplePTS = pts
-            assetWriter?.startSession(atSourceTime: pts)
+            writer?.startSession(atSourceTime: pts)
         }
+        lock.unlock()
 
         switch type {
         case .screen:
-            if let vIn = videoInput, vIn.isReadyForMoreMediaData {
+            if let vIn, vIn.isReadyForMoreMediaData {
                 vIn.append(sampleBuffer)
             }
         case .audio:
-            if let aIn = audioInput, aIn.isReadyForMoreMediaData {
+            if let aIn, aIn.isReadyForMoreMediaData {
                 aIn.append(sampleBuffer)
             }
         case .microphone:
             break
         @unknown default:
             break
+        }
+    }
+
+    func finish(on queue: DispatchQueue) async {
+        lock.lock()
+        let writer = assetWriter
+        let vIn = videoInput
+        let aIn = audioInput
+        assetWriter = nil
+        videoInput = nil
+        audioInput = nil
+        firstSamplePTS = nil
+        lock.unlock()
+
+        guard let writer else { return }
+        await withCheckedContinuation { continuation in
+            queue.async {
+                vIn?.markAsFinished()
+                aIn?.markAsFinished()
+                writer.finishWriting {
+                    continuation.resume()
+                }
+            }
         }
     }
 }

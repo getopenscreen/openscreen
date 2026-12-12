@@ -62,4 +62,9 @@ jobs:
         shell: pwsh
         run: |
           npm run fetch:ffmpeg
-          cargo check --manifest-path crates/Cargo.toml -p openscreen-win --features compositor-bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location crates
+          cargo check -p openscreen-win --features compositor-bridge
+          $code = $LASTEXITCODE
+          Pop-Location
+          exit $code

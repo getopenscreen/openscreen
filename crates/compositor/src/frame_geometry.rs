@@ -226,24 +226,26 @@ fn cursor_pose_bits(cb: &LayerCB) -> [u32; 22] {
 
 fn cursor_near_plane_edge(cb: &LayerCB, render_px: [f32; 2]) -> bool {
     // Marge de 4 px pour couvrir le decallage maximal autorise par `match_blit_dst`
-    // et l'ombre qui s'etend dans la BBOX `quad_px` sans déplacer le bord du plan.
+    // et `tap_blit_dst` : `quad_px` couvre deja le modele et toute la portee de son ombre.
     const EDGE_PAD_PX: f32 = 4.0;
+    let _ = render_px;
     let bw = cb.quad_px[0];
     let bh = cb.quad_px[1];
-    if let Some(hotspot_px) = flat_cursor_hotspot_px(cb, render_px) {
-        let hx = hotspot_px[0] - cb.dst[0] * render_px[0];
-        let hy = hotspot_px[1] - cb.dst[1] * render_px[1];
-        let min_x = cb.src_prev[0] - hx;
-        let max_x = cb.src_prev[0] + (bw - hx);
-        let min_y = cb.src_prev[1] - hy;
-        let max_y = cb.src_prev[1] + (bh - hy);
-        min_x - EDGE_PAD_PX <= -cb.mb[0]
-            || max_x + EDGE_PAD_PX >= cb.mb[0]
-            || min_y - EDGE_PAD_PX <= -cb.mb[1]
-            || max_y + EDGE_PAD_PX >= cb.mb[1]
+    let flat = cb.fx[0] == 0.0 && cb.fx[1] == 0.0 && cb.fx[2] == 0.0;
+    if flat {
+        // Sur plan droit (rot == 0), la projection sur z = 0 est unitaire :
+        // gp = local + src.xy - mb.zw, pour local dans [0..bw, 0..bh].
+        let gmin_x = cb.src[0] - cb.mb[2];
+        let gmax_x = gmin_x + bw;
+        let gmin_y = cb.src[1] - cb.mb[3];
+        let gmax_y = gmin_y + bh;
+        gmin_x - EDGE_PAD_PX <= -cb.mb[0]
+            || gmax_x + EDGE_PAD_PX >= cb.mb[0]
+            || gmin_y - EDGE_PAD_PX <= -cb.mb[1]
+            || gmax_y + EDGE_PAD_PX >= cb.mb[1]
     } else {
-        (cb.src_prev[0].abs() + bw * 0.5 + EDGE_PAD_PX) >= cb.mb[0]
-            || (cb.src_prev[1].abs() + bh * 0.5 + EDGE_PAD_PX) >= cb.mb[1]
+        (cb.src_prev[0].abs() + bw + EDGE_PAD_PX) >= cb.mb[0]
+            || (cb.src_prev[1].abs() + bh + EDGE_PAD_PX) >= cb.mb[1]
     }
 }
 
@@ -338,7 +340,18 @@ impl CursorModelCacheSpec {
         {
             return None;
         }
-        if self.flat && (tap_cb.src_prev[2] - self.tip[2]).abs() < 0.01 {
+        if self.flat
+            && (tap_cb.src_prev[0] - self.tip[0]).abs() <= 4.0
+            && (tap_cb.src_prev[1] - self.tip[1]).abs() <= 4.0
+            && (tap_cb.src_prev[2] - self.tip[2]).abs() < 0.01
+        {
+            if self.tip.map(f32::to_bits)
+                == [tap_cb.src_prev[0], tap_cb.src_prev[1], tap_cb.src_prev[2]].map(f32::to_bits)
+                && self.exact_src_xy == [tap_cb.src[0].to_bits(), tap_cb.src[1].to_bits()]
+                && self.exact_quad_px == [tap_cb.quad_px[0].to_bits(), tap_cb.quad_px[1].to_bits()]
+            {
+                return Some(tap_cb.dst);
+            }
             let tap_hotspot = flat_cursor_hotspot_px(tap_cb, render_px)?;
             let ox = tap_hotspot[0] - self.hotspot_in_tex_px[0];
             let oy = tap_hotspot[1] - self.hotspot_in_tex_px[1];
@@ -10288,11 +10301,12 @@ mod tests {
         let spec_small = cursor_model_cache_spec(&cb_small_shift, "arrow.png", [1920.0, 1080.0]).expect("spec");
         let shifted = spec_center.match_blit_dst(&spec_small, [1920.0, 1080.0]).expect("small flat shift reuses cache");
         assert!((shifted[0] - cb_small_shift.dst[0]).abs() < 0.005);
+        assert!(spec_center.tap_blit_dst(&cb_small_shift, [1920.0, 1080.0]).is_some());
 
         let cb_big_jump = make_cb([0.7, 0.7]);
         let spec_big = cursor_model_cache_spec(&cb_big_jump, "arrow.png", [1920.0, 1080.0]).expect("spec");
         assert!(spec_center.match_blit_dst(&spec_big, [1920.0, 1080.0]).is_none());
-        assert!(spec_center.tap_blit_dst(&cb_big_jump, [1920.0, 1080.0]).is_some());
+        assert!(spec_center.tap_blit_dst(&cb_big_jump, [1920.0, 1080.0]).is_none());
 
         let mut cb_persp = cb_big_jump;
         cb_persp.src[2] += 120.0;

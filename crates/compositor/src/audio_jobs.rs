@@ -99,6 +99,7 @@ pub fn decode_and_stretch_clip_audio(
 pub struct ClipAudioJobs<T> {
     inflight: VecDeque<(usize, JoinHandle<T>)>,
     results: Vec<Option<T>>,
+    control: Option<ExportControl>,
 }
 
 impl<T: Send + 'static> ClipAudioJobs<T> {
@@ -106,6 +107,17 @@ impl<T: Send + 'static> ClipAudioJobs<T> {
         Self {
             inflight: VecDeque::new(),
             results: (0..clip_count).map(|_| None).collect(),
+            control: None,
+        }
+    }
+
+    /// Comme [`Self::new`], mais associe un [`ExportControl`] annulé automatiquement si la
+    /// collection est détruite avant [`Self::into_results`] (par ex. sur erreur de rendu).
+    pub fn with_control(clip_count: usize, control: ExportControl) -> Self {
+        Self {
+            inflight: VecDeque::new(),
+            results: (0..clip_count).map(|_| None).collect(),
+            control: Some(control),
         }
     }
 
@@ -159,6 +171,11 @@ impl<T: Send + 'static> ClipAudioJobs<T> {
 /// jonction ci-dessous.
 impl<T> Drop for ClipAudioJobs<T> {
     fn drop(&mut self) {
+        if !self.inflight.is_empty() {
+            if let Some(ctrl) = &self.control {
+                ctrl.cancel();
+            }
+        }
         for (clip_index, handle) in std::mem::take(&mut self.inflight) {
             if handle.join().is_err() {
                 eprintln!(
@@ -276,5 +293,21 @@ mod tests {
             &control,
         );
         assert!(pcm.is_none());
+    }
+
+    #[test]
+    fn dropping_uncollected_jobs_with_control_cancels_inflight_jobs() {
+        let control = ExportControl::default();
+        {
+            let mut jobs = ClipAudioJobs::with_control(1, control.clone());
+            let job_control = control.clone();
+            jobs.spawn(0, move || {
+                while job_control.check().is_ok() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            });
+            // Drop avant `into_results` : simule un `?` sur erreur d'encodage/rendu.
+        }
+        assert!(control.check().is_err());
     }
 }

@@ -14,8 +14,8 @@ use std::collections::{HashMap, VecDeque};
 use std::f32::consts::PI;
 use std::ffi::CString;
 use std::ptr;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::time::{Duration, SystemTime};
 
 pub const AUDIO_OUTPUT_SAMPLE_RATE: i32 = 48_000;
 pub const AUDIO_OUTPUT_CHANNELS: usize = 2;
@@ -624,14 +624,12 @@ fn loudness_gain_db_inner(path: &str, control: Option<&ExportControl>) -> Result
         .clone();
     // Measured outside the map's lock: another file never waits on this one, and a second
     // request for the same file waits for the first measurement instead of repeating it.
-    let mut slot = cell
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(cached) = *slot {
-        return Ok(cached);
-    }
+    let mut slot = acquire_loudness_slot(&cell, control)?;
     if let Some(ctrl) = control {
         ctrl.check()?;
+    }
+    if let Some(cached) = *slot {
+        return Ok(cached);
     }
     match measure_file_loudness_inner(path, control) {
         Ok(loudness) => {
@@ -644,6 +642,25 @@ fn loudness_gain_db_inner(path: &str, control: Option<&ExportControl>) -> Result
             eprintln!("[audio] loudness of {path} not measured ({error:#}); left as recorded");
             *slot = Some(0.0);
             Ok(0.0)
+        }
+    }
+}
+
+fn acquire_loudness_slot<'a>(
+    cell: &'a Mutex<Option<f32>>,
+    control: Option<&ExportControl>,
+) -> Result<MutexGuard<'a, Option<f32>>> {
+    let Some(ctrl) = control else {
+        return Ok(cell
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()));
+    };
+    loop {
+        ctrl.check()?;
+        match cell.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
 }

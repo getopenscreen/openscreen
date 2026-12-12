@@ -1819,7 +1819,8 @@ unsafe fn run_multi_inner(
     let opkt = av_packet_alloc();
     let _opkt = PacketGuard(opkt);
     let mut clip_frame_counts = vec![0u64; clips.len()];
-    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> = ClipAudioJobs::new(clips.len());
+    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> =
+        ClipAudioJobs::with_control(clips.len(), control.clone());
     crate::export_probe::reset();
     let t0 = Instant::now();
 

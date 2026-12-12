@@ -1310,7 +1310,8 @@ fn run_multi_inner(
     }
     // Un PCM par clip, assemblé après la marche vidéo : c'est elle qui dit combien de
     // frames chaque clip a réellement produit, donc combien d'audio lui revient.
-    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> = ClipAudioJobs::new(clips.len());
+    let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> =
+        ClipAudioJobs::with_control(clips.len(), control.clone());
     let mut clip_frame_counts: Vec<u64> = vec![0; clips.len()];
 
     let opkt = unsafe { crate::ffi::av_packet_alloc() };

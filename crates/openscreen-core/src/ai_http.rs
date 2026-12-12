@@ -196,8 +196,8 @@ impl HttpsSseTransport {
             req.push_str(&format!("{k}: {v}\r\n"));
         }
         req.push_str("\r\n");
+        req.push_str(body_json);
         stream.write_all(req.as_bytes())?;
-        stream.write_all(body_json.as_bytes())?;
         stream.flush()?;
 
         let mut raw = Vec::new();

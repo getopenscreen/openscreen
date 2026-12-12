@@ -1,0 +1,45 @@
+[package]
+name = "openscreen-win"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+description = "Windows native application (Win32 + D3D11 + DirectComposition + Direct2D + DirectWrite + WASAPI + UIA)"
+
+[[bin]]
+name = "openscreen-win"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enable direct linkage to openscreen-compositor when FFmpeg SDK (`FFMPEG_DIR`) is present.
+compositor-bridge = ["dep:openscreen-compositor"]
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+openscreen-core.workspace = true
+openscreen-compositor = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
+
+[target.'cfg(windows)'.dependencies]
+accesskit = "0.25"
+accesskit_windows = "0.35"
+arboard = { version = "3.7", default-features = false }
+rfd = "0.18"
+windows-core = "0.58"
+windows = { workspace = true, features = [
+    "implement",
+    "Foundation_Numerics",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dwm",
+    "Win32_Media_Audio",
+    "Win32_Security_Credentials",
+    "Win32_System_Com",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Shell",
+] }

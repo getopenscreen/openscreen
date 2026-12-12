@@ -1,0 +1,393 @@
+import COpenScreenCore
+import Foundation
+
+public enum OpenScreenCoreError: Error, LocalizedError {
+    case status(code: OsStatusCode, message: String)
+    case invalidUtf8
+
+    public var errorDescription: String? {
+        switch self {
+        case let .status(code, message):
+            return "OpenScreenCore(\(code.rawValue)): \(message)"
+        case .invalidUtf8:
+            return "OpenScreenCore returned invalid UTF-8"
+        }
+    }
+}
+
+@inline(__always)
+private func consumeOwnedString(_ owned: OsOwnedStr) -> String {
+    defer { os_str_free(owned) }
+    guard let ptr = owned.ptr, owned.len > 0 else { return "" }
+    let data = Data(bytes: ptr, count: owned.len)
+    return String(data: data, encoding: .utf8) ?? ""
+}
+
+@inline(__always)
+private func checkStatus(_ status: OsStatus) throws {
+    if status.code == Ok {
+        os_str_free(status.message)
+        return
+    }
+    let msg = consumeOwnedString(status.message)
+    throw OpenScreenCoreError.status(code: status.code, message: msg)
+}
+
+private let bridgeDecoder = JSONDecoder()
+private let bridgeEncoder = JSONEncoder()
+
+/// Bounded Undo/Redo command history handle backed by `openscreen_core::commands::CommandHistory`.
+public final class OpenScreenCommandHistory {
+    internal let handle: OpaquePointer
+
+    public init() {
+        self.handle = os_history_create()
+    }
+
+    deinit {
+        os_history_destroy(handle)
+    }
+}
+
+public final class OpenScreenEngine {
+    internal let handle: OpaquePointer
+
+    public static var coreVersion: String {
+        guard let cstr = os_core_version() else { return "unknown" }
+        return String(cString: cstr)
+    }
+
+    public init() {
+        self.handle = os_engine_create()
+    }
+
+    deinit {
+        os_engine_destroy(handle)
+    }
+
+    public static func computeViewport(
+        containerWidth: Float,
+        containerHeight: Float,
+        sceneWidth: Float,
+        sceneHeight: Float,
+        paddingPx: Float = 16
+    ) throws -> OsViewportRect {
+        var rect = OsViewportRect(x: 0, y: 0, width: 0, height: 0, scale: 1)
+        try checkStatus(
+            os_surface_compute_viewport(
+                containerWidth,
+                containerHeight,
+                sceneWidth,
+                sceneHeight,
+                paddingPx,
+                &rect
+            )
+        )
+        return rect
+    }
+
+    public static func validateZeroCopySurface(_ desc: OsGpuSurfaceDesc) throws {
+        var copy = desc
+        try checkStatus(os_surface_validate_zero_copy(&copy))
+    }
+
+    public static func sttModelManifestJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_stt_model_manifest_json(&owned))
+        return consumeOwnedString(owned)
+    }
+
+    public static func sttModelManifest() throws -> STTModelManifestDTO {
+        let json = try sttModelManifestJSON()
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(STTModelManifestDTO.self, from: data)
+    }
+
+    public static func aiProvidersJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_ai_providers_json(&owned))
+        return consumeOwnedString(owned)
+    }
+
+    public static func aiProviders() throws -> [AIProviderDefinitionDTO] {
+        let json = try aiProvidersJSON()
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode([AIProviderDefinitionDTO].self, from: data)
+    }
+
+    public static func migrateSafeStorageJSON(
+        userDataDirectory: URL,
+        handoffJSON: String? = nil,
+        dryRun: Bool = true
+    ) throws -> String {
+        let dirPath = userDataDirectory.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dirPath.withCString { dirPtr in
+            let dirLen = dirPath.utf8.count
+            if let handoffJSON, !handoffJSON.isEmpty {
+                try handoffJSON.withCString { handoffPtr in
+                    try checkStatus(
+                        os_migrate_safestorage_json(
+                            dirPtr,
+                            dirLen,
+                            handoffPtr,
+                            handoffJSON.utf8.count,
+                            dryRun,
+                            &owned
+                        )
+                    )
+                }
+            } else {
+                try checkStatus(
+                    os_migrate_safestorage_json(
+                        dirPtr,
+                        dirLen,
+                        nil,
+                        0,
+                        dryRun,
+                        &owned
+                    )
+                )
+            }
+        }
+        return consumeOwnedString(owned)
+    }
+
+    public static func migrateSafeStorage(
+        userDataDirectory: URL,
+        handoffJSON: String? = nil,
+        dryRun: Bool = true
+    ) throws -> SafeStorageMigrationReportDTO {
+        let json = try migrateSafeStorageJSON(
+            userDataDirectory: userDataDirectory,
+            handoffJSON: handoffJSON,
+            dryRun: dryRun
+        )
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(SafeStorageMigrationReportDTO.self, from: data)
+    }
+
+    public static func transcribeLoopbackJSON(_ reqJSON: String) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try reqJSON.withCString { cstr in
+            try checkStatus(os_stt_transcribe_json(cstr, reqJSON.utf8.count, &owned))
+        }
+        return consumeOwnedString(owned)
+    }
+
+    public static func transcribeLoopback(_ request: SttTranscribeRequestDTO) throws -> SttTranscribeResponseDTO {
+        let reqData = try bridgeEncoder.encode(request)
+        guard let reqJSON = String(data: reqData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        let respJSON = try transcribeLoopbackJSON(reqJSON)
+        guard let respData = respJSON.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(SttTranscribeResponseDTO.self, from: respData)
+    }
+}
+
+public final class OpenScreenDocument {
+    internal let handle: OpaquePointer
+
+    internal init(handle: OpaquePointer) {
+        self.handle = handle
+    }
+
+    public convenience init(json: String) throws {
+        var parsed: OpaquePointer?
+        try json.withCString { cstr in
+            let len = json.utf8.count
+            try checkStatus(os_document_parse(cstr, len, &parsed))
+        }
+        guard let valid = parsed else {
+            throw OpenScreenCoreError.status(code: Internal, message: "null OsDocument pointer")
+        }
+        self.init(handle: valid)
+    }
+
+    deinit {
+        os_document_destroy(handle)
+    }
+
+    public func toJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_document_to_json(handle, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public func buildSceneJSON(width: UInt32, height: UInt32, fps: Double = 60.0) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_document_build_scene_json(handle, width, height, fps, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public func resolveNativePosition(rawSec: Double) throws -> (clipIndex: Int32, sourceSec: Double) {
+        var clipIdx: Int32 = -1
+        var srcSec: Double = 0
+        try checkStatus(os_document_resolve_native_position(handle, rawSec, &clipIdx, &srcSec))
+        return (clipIdx, srcSec)
+    }
+
+    public func resolveAudioMixJSON(timelineSec: Double, muteRecording: Bool = false) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_audio_resolve_mix_json(handle, timelineSec, muteRecording, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public func resolveAudioMix(timelineSec: Double, muteRecording: Bool = false) throws -> AudioMixerPlanDTO {
+        let json = try resolveAudioMixJSON(timelineSec: timelineSec, muteRecording: muteRecording)
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(AudioMixerPlanDTO.self, from: data)
+    }
+
+    @discardableResult
+    public func applyCommandJSON(_ cmdJSON: String, history: OpenScreenCommandHistory? = nil) throws -> CommandOutcomeDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try cmdJSON.withCString { cstr in
+            try checkStatus(os_command_apply_json(handle, history?.handle, cstr, cmdJSON.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(CommandOutcomeDTO.self, from: data)
+    }
+
+    @discardableResult
+    public func undo(history: OpenScreenCommandHistory) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_undo(handle, history.handle, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    @discardableResult
+    public func redo(history: OpenScreenCommandHistory) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_redo(handle, history.handle, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public func runAiChatTurnJSON(_ reqJSON: String) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try reqJSON.withCString { cstr in
+            try checkStatus(os_ai_chat_turn_json(handle, cstr, reqJSON.utf8.count, &owned))
+        }
+        return consumeOwnedString(owned)
+    }
+
+    public func runAiChatTurn(_ request: AiChatTurnRequestDTO) throws -> AiChatTurnResultDTO {
+        let reqData = try bridgeEncoder.encode(request)
+        guard let reqJSON = String(data: reqData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        let respJSON = try runAiChatTurnJSON(reqJSON)
+        guard let respData = respJSON.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(AiChatTurnResultDTO.self, from: respData)
+    }
+
+    public func exportPlanJSON(configJSON: String) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try configJSON.withCString { cstr in
+            try checkStatus(os_export_plan_json(handle, cstr, configJSON.utf8.count, &owned))
+        }
+        return consumeOwnedString(owned)
+    }
+
+    public func exportPlan(_ config: ExportConfigDTO) throws -> ExportPlanDTO {
+        let cfgData = try bridgeEncoder.encode(config)
+        guard let cfgJSON = String(data: cfgData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        let planJSON = try exportPlanJSON(configJSON: cfgJSON)
+        guard let planData = planJSON.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(ExportPlanDTO.self, from: planData)
+    }
+}
+
+public final class OpenScreenProjectStore {
+    internal let handle: OpaquePointer
+
+    public init(projectsDirectory: URL) throws {
+        let path = projectsDirectory.path
+        var storePtr: OpaquePointer?
+        try path.withCString { cstr in
+            try checkStatus(os_store_open(cstr, path.utf8.count, &storePtr))
+        }
+        guard let valid = storePtr else {
+            throw OpenScreenCoreError.status(code: Internal, message: "null OsStore pointer")
+        }
+        self.handle = valid
+    }
+
+    deinit {
+        os_store_destroy(handle)
+    }
+
+    public func listProjectsJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_store_list_projects_json(handle, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public func listProjects() throws -> [ProjectSummaryDTO] {
+        let json = try listProjectsJSON()
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode([ProjectSummaryDTO].self, from: data)
+    }
+
+    public func createProject(title: String) throws -> OpenScreenDocument {
+        var docPtr: OpaquePointer?
+        try title.withCString { cstr in
+            try checkStatus(os_store_create_project(handle, cstr, title.utf8.count, &docPtr))
+        }
+        guard let valid = docPtr else {
+            throw OpenScreenCoreError.status(code: Internal, message: "null OsDocument pointer")
+        }
+        return OpenScreenDocument(handle: valid)
+    }
+
+    public func loadProject(id: String) throws -> OpenScreenDocument {
+        var docPtr: OpaquePointer?
+        try id.withCString { cstr in
+            try checkStatus(os_store_load_project(handle, cstr, id.utf8.count, &docPtr))
+        }
+        guard let valid = docPtr else {
+            throw OpenScreenCoreError.status(code: Internal, message: "null OsDocument pointer")
+        }
+        return OpenScreenDocument(handle: valid)
+    }
+
+    public func save(_ doc: OpenScreenDocument) throws {
+        try checkStatus(os_store_save_document(handle, doc.handle))
+    }
+
+    public func createCheckpointJSON(for doc: OpenScreenDocument) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_store_checkpoint_create_json(handle, doc.handle, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public func createCheckpoint(for doc: OpenScreenDocument) throws -> CheckpointSummaryDTO {
+        let json = try createCheckpointJSON(for: doc)
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(CheckpointSummaryDTO.self, from: data)
+    }
+}

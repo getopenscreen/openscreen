@@ -1,0 +1,737 @@
+#if os(macOS)
+import AppKit
+import COpenScreenCore
+import CoreVideo
+import Metal
+import QuartzCore
+
+/// Shared GPU context holding a single `MTLDevice`, `MTLCommandQueue`, and
+/// `CVMetalTextureCache` so capture, preview, and compositor bind textures zero-copy.
+public final class SharedMetalContext {
+    public static let shared = SharedMetalContext()
+
+    public let device: MTLDevice?
+    public let commandQueue: MTLCommandQueue?
+    public let textureCache: CVMetalTextureCache?
+
+    public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) {
+        self.device = device
+        self.commandQueue = device?.makeCommandQueue()
+        var cache: CVMetalTextureCache?
+        if let device {
+            CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
+        }
+        self.textureCache = cache
+    }
+
+    /// Binds a `CVPixelBuffer` (IOSurface-backed) directly as a `MTLTexture` with zero CPU copy.
+    public func makeZeroCopyTexture(
+        from pixelBuffer: CVPixelBuffer,
+        pixelFormat: MTLPixelFormat = .bgra8Unorm,
+        planeIndex: Int = 0
+    ) -> MTLTexture? {
+        guard let textureCache else { return nil }
+        let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, planeIndex)
+        let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, planeIndex)
+        guard width > 0, height > 0 else { return nil }
+
+        var cvTexture: CVMetalTexture?
+        let status = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            textureCache,
+            pixelBuffer,
+            nil,
+            pixelFormat,
+            width,
+            height,
+            planeIndex,
+            &cvTexture
+        )
+        guard status == kCVReturnSuccess, let cvTexture else {
+            return nil
+        }
+        return CVMetalTextureGetTexture(cvTexture)
+    }
+
+    /// Creates a minimal 1x1 fallback GPU texture when no video frame is bound yet.
+    public func makeSolidTexture(rgba: (UInt8, UInt8, UInt8, UInt8) = (18, 22, 31, 255)) -> MTLTexture? {
+        guard let device else { return nil }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: 2,
+            height: 2,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        let pixel: [UInt8] = [
+            rgba.2, rgba.1, rgba.0, rgba.3,
+            rgba.2, rgba.1, rgba.0, rgba.3,
+            rgba.2, rgba.1, rgba.0, rgba.3,
+            rgba.2, rgba.1, rgba.0, rgba.3,
+        ]
+        tex.replace(region: MTLRegionMake2D(0, 0, 2, 2), mipmapLevel: 0, withBytes: pixel, bytesPerRow: 8)
+        return tex
+    }
+}
+
+public struct MetalAnnotationVector: Equatable, Sendable {
+    public var xNorm: Float
+    public var yNorm: Float
+    public var wNorm: Float
+    public var hNorm: Float
+    public var kind: UInt32 // 0=text, 1=figure, 2=blur/mosaic, 3=image
+    public var fillColor: SIMD4<Float>
+    public var strokeColor: SIMD4<Float>
+    public var cornerPx: Float
+
+    public init(
+        xNorm: Float,
+        yNorm: Float,
+        wNorm: Float,
+        hNorm: Float,
+        kind: UInt32,
+        fillColor: SIMD4<Float> = SIMD4<Float>(0.06, 0.08, 0.12, 0.72),
+        strokeColor: SIMD4<Float> = SIMD4<Float>(0.06, 0.72, 0.51, 0.9),
+        cornerPx: Float = 10
+    ) {
+        self.xNorm = xNorm
+        self.yNorm = yNorm
+        self.wNorm = wNorm
+        self.hNorm = hNorm
+        self.kind = kind
+        self.fillColor = fillColor
+        self.strokeColor = strokeColor
+        self.cornerPx = cornerPx
+    }
+}
+
+public struct MetalSceneRenderParams: Equatable, Sendable {
+    public var bgColorTop: SIMD4<Float> = SIMD4<Float>(0.04, 0.05, 0.07, 1.0)
+    public var bgColorBottom: SIMD4<Float> = SIMD4<Float>(0.07, 0.10, 0.16, 1.0)
+    public var bgMotionKind: UInt32 = 0 // 0=none, 1=drift, 2=aurora, 3=waves
+    public var cornerRadiusPx: Float = 14
+    public var shadowIntensity: Float = 0.45
+    public var zoomScale: Float = 1.0
+    public var focusCenter: SIMD2<Float> = SIMD2<Float>(0.5, 0.5)
+    public var rotate180: Bool = false
+    public var webcamRectNorm: SIMD4<Float> = .zero // x, y, w, h relative to viewport; w=0 hidden
+    public var webcamShape: UInt32 = 1 // 0=circle, 1=rounded, 2=square
+    public var webcamMirror: Bool = true
+    public var cursorNorm: SIMD2<Float> = SIMD2<Float>(-1, -1) // <0 hides cursor
+    public var cursorScale: Float = 1.4
+    public var cursorClickPulse: Float = 0.0
+    public var annotations: [MetalAnnotationVector] = []
+
+    public init() {}
+}
+
+/// Compiled multi-stage Metal pipeline bundle (Background, Video/Shadow/Rounded, Webcam PiP,
+/// Vector Annotations & Cursor). Exposed publicly for unit verification on Apple Silicon / Intel GPUs.
+public final class MetalZeroCopyPipelines {
+    public let backgroundPipeline: MTLRenderPipelineState
+    public let screenPipeline: MTLRenderPipelineState
+    public let webcamPipeline: MTLRenderPipelineState
+    public let vectorOverlayPipeline: MTLRenderPipelineState
+    public let cursorPipeline: MTLRenderPipelineState
+    public let samplerState: MTLSamplerState
+
+    public static let mslShaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct SceneUniforms {
+        float4 viewportNorm;
+        float4 bgColorTop;
+        float4 bgColorBottom;
+        float4 webcamNorm;
+        float4 cursorState;
+        float2 canvasSize;
+        float2 focusCenter;
+        float zoomScale;
+        float cornerRadiusPx;
+        float shadowIntensity;
+        float timeSec;
+        uint bgMotionKind;
+        uint webcamShape;
+        uint webcamMirror;
+        uint rotate180;
+    };
+
+    struct AnnotationUniform {
+        float4 boxNorm;
+        float4 fillColor;
+        float4 strokeColor;
+        float2 canvasSize;
+        uint kind;
+        float cornerPx;
+    };
+
+    struct QuadOut {
+        float4 position [[position]];
+        float2 uv;
+    };
+
+    float sdRoundedBox(float2 p, float2 halfExtents, float radius) {
+        float2 q = abs(p) - halfExtents + radius;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    }
+
+    vertex QuadOut os_fullscreen_vertex(uint vid [[vertex_id]]) {
+        const float2 pos[4] = { float2(-1, 1), float2(1, 1), float2(-1, -1), float2(1, -1) };
+        const float2 uvs[4] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 1) };
+        QuadOut out;
+        out.position = float4(pos[vid], 0.0, 1.0);
+        out.uv = uvs[vid];
+        return out;
+    }
+
+    fragment float4 os_background_fragment(QuadOut in [[stage_in]], constant SceneUniforms &u [[buffer(0)]]) {
+        float t = clamp(in.uv.x * 0.35 + in.uv.y * 0.65, 0.0, 1.0);
+        float4 base = mix(u.bgColorTop, u.bgColorBottom, t);
+        if (u.bgMotionKind == 1u) {
+            float wave = 0.04 * sin(in.uv.x * 6.0 + u.timeSec * 0.7) * cos(in.uv.y * 5.0 - u.timeSec * 0.5);
+            base.rgb = clamp(base.rgb + wave, 0.0, 1.0);
+        } else if (u.bgMotionKind == 2u) {
+            float glow = 0.08 * sin(in.uv.x * 4.5 + u.timeSec * 0.9) + 0.05 * cos(in.uv.y * 3.5 + u.timeSec * 0.6);
+            base.rgb = clamp(base.rgb + float3(0.0, glow, glow * 0.8), 0.0, 1.0);
+        } else if (u.bgMotionKind == 3u) {
+            float band = 0.05 * sin((in.uv.x + in.uv.y) * 9.0 - u.timeSec * 1.1);
+            base.rgb = clamp(base.rgb + band, 0.0, 1.0);
+        }
+        // Soft drop-shadow halo under the screen viewport rect
+        if (u.shadowIntensity > 0.001) {
+            float2 vpCenter = (u.viewportNorm.xy + u.viewportNorm.zw * 0.5) * u.canvasSize;
+            float2 vpHalf = max(float2(1.0), u.viewportNorm.zw * u.canvasSize * 0.5);
+            float2 fragPx = in.uv * u.canvasSize - float2(0.0, 10.0);
+            float d = sdRoundedBox(fragPx - vpCenter, vpHalf, u.cornerRadiusPx);
+            float shadow = exp(-max(d, 0.0) * 0.045) * u.shadowIntensity * 0.75;
+            base.rgb = mix(base.rgb, float3(0.0), clamp(shadow, 0.0, 0.85));
+        }
+        return base;
+    }
+
+    vertex QuadOut os_screen_vertex(uint vid [[vertex_id]], constant SceneUniforms &u [[buffer(0)]]) {
+        const float2 corners[4] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 1) };
+        float2 c = corners[vid];
+        float2 pos01 = u.viewportNorm.xy + c * u.viewportNorm.zw;
+        float2 ndc = float2(pos01.x * 2.0 - 1.0, 1.0 - pos01.y * 2.0);
+        float invZoom = 1.0 / max(u.zoomScale, 1.0);
+        float2 oriented = u.rotate180 != 0u ? (1.0 - c) : c;
+        float2 zoomedUv = (oriented - 0.5) * invZoom + u.focusCenter;
+        QuadOut out;
+        out.position = float4(ndc, 0.0, 1.0);
+        out.uv = clamp(zoomedUv, float2(0.0), float2(1.0));
+        return out;
+    }
+
+    fragment float4 os_screen_fragment(QuadOut in [[stage_in]],
+                                       constant SceneUniforms &u [[buffer(0)]],
+                                       texture2d<float> tex [[texture(0)]],
+                                       sampler samp [[sampler(0)]]) {
+        float4 col = tex.sample(samp, in.uv);
+        float2 vpOrigin = u.viewportNorm.xy * u.canvasSize;
+        float2 vpSize = max(float2(1.0), u.viewportNorm.zw * u.canvasSize);
+        float2 localPx = in.position.xy - vpOrigin;
+        float d = sdRoundedBox(localPx - vpSize * 0.5, vpSize * 0.5, u.cornerRadiusPx);
+        float alpha = 1.0 - smoothstep(-1.0, 1.0, d);
+        return float4(col.rgb, col.a * alpha);
+    }
+
+    vertex QuadOut os_webcam_vertex(uint vid [[vertex_id]], constant SceneUniforms &u [[buffer(0)]]) {
+        const float2 corners[4] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 1) };
+        float2 c = corners[vid];
+        float2 vpRectPos = u.viewportNorm.xy + u.webcamNorm.xy * u.viewportNorm.zw;
+        float2 vpRectSize = u.webcamNorm.zw * u.viewportNorm.zw;
+        float2 pos01 = vpRectPos + c * vpRectSize;
+        float2 ndc = float2(pos01.x * 2.0 - 1.0, 1.0 - pos01.y * 2.0);
+        QuadOut out;
+        out.position = float4(ndc, 0.0, 1.0);
+        out.uv = float2(u.webcamMirror != 0u ? (1.0 - c.x) : c.x, c.y);
+        return out;
+    }
+
+    fragment float4 os_webcam_fragment(QuadOut in [[stage_in]],
+                                       constant SceneUniforms &u [[buffer(0)]],
+                                       texture2d<float> tex [[texture(0)]],
+                                       sampler samp [[sampler(0)]]) {
+        float4 col = tex.sample(samp, in.uv);
+        float2 pipOrigin = (u.viewportNorm.xy + u.webcamNorm.xy * u.viewportNorm.zw) * u.canvasSize;
+        float2 pipSize = max(float2(1.0), u.webcamNorm.zw * u.viewportNorm.zw * u.canvasSize);
+        float2 localPx = in.position.xy - pipOrigin;
+        float radius = (u.webcamShape == 0u) ? (min(pipSize.x, pipSize.y) * 0.5) : ((u.webcamShape == 1u) ? 14.0 : 4.0);
+        float d = sdRoundedBox(localPx - pipSize * 0.5, pipSize * 0.5, radius);
+        float mask = 1.0 - smoothstep(-1.0, 1.0, d);
+        float ring = smoothstep(-2.5, -1.0, d) * (1.0 - smoothstep(-1.0, 0.5, d));
+        float3 rgb = mix(col.rgb, float3(1.0), ring * 0.35);
+        return float4(rgb, mask);
+    }
+
+    vertex QuadOut os_annotation_vertex(uint vid [[vertex_id]], constant AnnotationUniform &a [[buffer(0)]]) {
+        const float2 corners[4] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 1) };
+        float2 c = corners[vid];
+        float2 pos01 = a.boxNorm.xy + c * a.boxNorm.zw;
+        float2 ndc = float2(pos01.x * 2.0 - 1.0, 1.0 - pos01.y * 2.0);
+        QuadOut out;
+        out.position = float4(ndc, 0.0, 1.0);
+        out.uv = c;
+        return out;
+    }
+
+    fragment float4 os_annotation_fragment(QuadOut in [[stage_in]], constant AnnotationUniform &a [[buffer(0)]]) {
+        float2 boxOrigin = a.boxNorm.xy * a.canvasSize;
+        float2 boxSize = max(float2(1.0), a.boxNorm.zw * a.canvasSize);
+        float2 localPx = in.position.xy - boxOrigin;
+        float d = sdRoundedBox(localPx - boxSize * 0.5, boxSize * 0.5, a.cornerPx);
+        float fillMask = 1.0 - smoothstep(-1.0, 1.0, d);
+        float borderMask = smoothstep(-2.5, -1.0, d) * (1.0 - smoothstep(-1.0, 0.5, d));
+        if (a.kind == 2u) {
+            float2 cell = floor(in.uv * 12.0);
+            float checker = fmod(cell.x + cell.y, 2.0) * 0.08;
+            return float4(a.fillColor.rgb + checker, a.fillColor.a * fillMask);
+        }
+        float4 col = mix(a.fillColor, a.strokeColor, borderMask);
+        return float4(col.rgb, col.a * fillMask);
+    }
+
+    vertex QuadOut os_cursor_vertex(uint vid [[vertex_id]], constant SceneUniforms &u [[buffer(0)]]) {
+        const float2 corners[4] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1) };
+        float2 c = corners[vid];
+        float2 center01 = u.viewportNorm.xy + u.cursorState.xy * u.viewportNorm.zw;
+        float radiusPx = 18.0 * max(0.5, u.cursorState.z);
+        float2 halfSize01 = float2(radiusPx) / max(float2(1.0), u.canvasSize);
+        float2 pos01 = center01 + c * halfSize01;
+        float2 ndc = float2(pos01.x * 2.0 - 1.0, 1.0 - pos01.y * 2.0);
+        QuadOut out;
+        out.position = float4(ndc, 0.0, 1.0);
+        out.uv = c;
+        return out;
+    }
+
+    fragment float4 os_cursor_fragment(QuadOut in [[stage_in]], constant SceneUniforms &u [[buffer(0)]]) {
+        float dist = length(in.uv);
+        float dotAlpha = 1.0 - smoothstep(0.22, 0.28, dist);
+        float ring = smoothstep(0.32, 0.36, dist) * (1.0 - smoothstep(0.42, 0.48, dist));
+        float pulseRing = smoothstep(0.55, 0.62, dist) * (1.0 - smoothstep(0.82, 0.92, dist)) * u.cursorState.w;
+        float3 col = mix(float3(1.0), float3(0.06, 0.72, 0.51), clamp(ring + pulseRing, 0.0, 1.0));
+        float alpha = clamp(dotAlpha + ring * 0.9 + pulseRing * 0.8, 0.0, 1.0);
+        return float4(col, alpha);
+    }
+    """
+
+    public init?(device: MTLDevice) {
+        guard let library = try? device.makeLibrary(source: Self.mslShaderSource, options: nil) else {
+            return nil
+        }
+
+        func makePipeline(vertex: String, fragment: String, blending: Bool) -> MTLRenderPipelineState? {
+            guard let vFn = library.makeFunction(name: vertex),
+                  let fFn = library.makeFunction(name: fragment) else {
+                return nil
+            }
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = vFn
+            desc.fragmentFunction = fFn
+            let att = desc.colorAttachments[0]!
+            att.pixelFormat = .bgra8Unorm
+            att.isBlendingEnabled = blending
+            if blending {
+                att.rgbBlendOperation = .add
+                att.alphaBlendOperation = .add
+                att.sourceRGBBlendFactor = .sourceAlpha
+                att.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                att.sourceAlphaBlendFactor = .one
+                att.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
+            return try? device.makeRenderPipelineState(descriptor: desc)
+        }
+
+        guard let bg = makePipeline(vertex: "os_fullscreen_vertex", fragment: "os_background_fragment", blending: false),
+              let screen = makePipeline(vertex: "os_screen_vertex", fragment: "os_screen_fragment", blending: true),
+              let webcam = makePipeline(vertex: "os_webcam_vertex", fragment: "os_webcam_fragment", blending: true),
+              let vector = makePipeline(vertex: "os_annotation_vertex", fragment: "os_annotation_fragment", blending: true),
+              let cursor = makePipeline(vertex: "os_cursor_vertex", fragment: "os_cursor_fragment", blending: true) else {
+            return nil
+        }
+
+        let sampDesc = MTLSamplerDescriptor()
+        sampDesc.minFilter = .linear
+        sampDesc.magFilter = .linear
+        sampDesc.sAddressMode = .clampToEdge
+        sampDesc.tAddressMode = .clampToEdge
+        guard let sampler = device.makeSamplerState(descriptor: sampDesc) else {
+            return nil
+        }
+
+        self.backgroundPipeline = bg
+        self.screenPipeline = screen
+        self.webcamPipeline = webcam
+        self.vectorOverlayPipeline = vector
+        self.cursorPipeline = cursor
+        self.samplerState = sampler
+    }
+}
+
+/// Zero-copy `CAMetalLayer` host view enforcing the 4 macOS Metal compositor invariants:
+/// 1. `wantsLayer = true` backed directly by `CAMetalLayer`
+/// 2. `framebufferOnly = true` + `.bgra8Unorm` (no CPU readback)
+/// 3. `presentsWithTransaction = false` (non-blocking CADisplayLink/CVDisplayLink presentation)
+/// 4. `drawableSize` synced to `NSScreen.backingScaleFactor` and validated via `os_surface_validate_zero_copy`
+public final class MetalZeroCopyHostView: NSView {
+    public let metalLayer = CAMetalLayer()
+    public let sharedContext: SharedMetalContext
+    public var device: MTLDevice? { sharedContext.device }
+    public private(set) var pipelines: MetalZeroCopyPipelines?
+
+    public var sceneWidth: Float = 1920 {
+        didSet { needsLayout = true }
+    }
+    public var sceneHeight: Float = 1080 {
+        didSet { needsLayout = true }
+    }
+    public var paddingPx: Float = 16 {
+        didSet { needsLayout = true }
+    }
+
+    public private(set) var lastSurfaceDesc: OsGpuSurfaceDesc?
+    public private(set) var lastViewportRect: OsViewportRect?
+
+    public var onFrameTick: ((CFTimeInterval) -> Void)?
+    public var onViewportChanged: ((OsViewportRect) -> Void)?
+
+    private var cvDisplayLink: CVDisplayLink?
+    private var caDisplayLinkObj: AnyObject?
+    private var currentScreenBuffer: CVPixelBuffer?
+    private var currentWebcamBuffer: CVPixelBuffer?
+    private var currentParams = MetalSceneRenderParams()
+    private var fallbackTexture: MTLTexture?
+    private var startTimestamp = CACurrentMediaTime()
+    private let bufferLock = NSLock()
+
+    public override init(frame frameRect: NSRect) {
+        self.sharedContext = SharedMetalContext.shared
+        super.init(frame: frameRect)
+        configureZeroCopyLayer()
+        configurePipelines()
+    }
+
+    public init(frame frameRect: NSRect, context: SharedMetalContext) {
+        self.sharedContext = context
+        super.init(frame: frameRect)
+        configureZeroCopyLayer()
+        configurePipelines()
+    }
+
+    public required init?(coder: NSCoder) {
+        self.sharedContext = SharedMetalContext.shared
+        super.init(coder: coder)
+        configureZeroCopyLayer()
+        configurePipelines()
+    }
+
+    deinit {
+        stopDisplayLink()
+    }
+
+    private func configureZeroCopyLayer() {
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
+        metalLayer.device = device
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        metalLayer.presentsWithTransaction = false
+        metalLayer.isOpaque = true
+        self.layer = metalLayer
+    }
+
+    private func configurePipelines() {
+        guard let device else { return }
+        self.pipelines = MetalZeroCopyPipelines(device: device)
+        self.fallbackTexture = sharedContext.makeSolidTexture()
+    }
+
+    public override func makeBackingLayer() -> CALayer {
+        metalLayer
+    }
+
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncDrawableSize()
+    }
+
+    public override func layout() {
+        super.layout()
+        syncDrawableSize()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncDrawableSize()
+        if window != nil {
+            startDisplayLink()
+        } else {
+            stopDisplayLink()
+        }
+    }
+
+    public func submitZeroCopyFrame(
+        _ pixelBuffer: CVPixelBuffer?,
+        zoomScale: Float = 1.0,
+        focusCenter: SIMD2<Float> = SIMD2<Float>(0.5, 0.5)
+    ) {
+        bufferLock.lock()
+        if let pixelBuffer {
+            currentScreenBuffer = pixelBuffer
+        }
+        currentParams.zoomScale = max(1.0, zoomScale)
+        currentParams.focusCenter = focusCenter
+        bufferLock.unlock()
+    }
+
+    /// Submits screen + webcam `CVPixelBuffer`s and full scene render uniforms without CPU copy.
+    public func submitZeroCopyScene(
+        screenBuffer: CVPixelBuffer?,
+        webcamBuffer: CVPixelBuffer?,
+        params: MetalSceneRenderParams
+    ) {
+        bufferLock.lock()
+        if let screenBuffer {
+            currentScreenBuffer = screenBuffer
+        }
+        if let webcamBuffer {
+            currentWebcamBuffer = webcamBuffer
+        }
+        currentParams = params
+        bufferLock.unlock()
+    }
+
+    @discardableResult
+    public func syncDrawableSize() -> OsGpuSurfaceDesc? {
+        let scale = Float(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let logicalW = max(1.0, Float(bounds.width))
+        let logicalH = max(1.0, Float(bounds.height))
+        let pxW = max(1, UInt32((CGFloat(logicalW) * CGFloat(scale)).rounded()))
+        let pxH = max(1, UInt32((CGFloat(logicalH) * CGFloat(scale)).rounded()))
+        metalLayer.contentsScale = CGFloat(scale)
+        metalLayer.drawableSize = CGSize(width: CGFloat(pxW), height: CGFloat(pxH))
+
+        let layerPtr = Unmanaged.passUnretained(metalLayer).toOpaque()
+        let devicePtr = device.map { Unmanaged.passUnretained($0 as AnyObject).toOpaque() }
+        let desc = OsGpuSurfaceDesc(
+            backend: Metal,
+            width: pxW,
+            height: pxH,
+            scale_factor: scale,
+            native_handle: layerPtr,
+            device_handle: devicePtr
+        )
+        do {
+            try OpenScreenEngine.validateZeroCopySurface(desc)
+            lastSurfaceDesc = desc
+        } catch {
+            lastSurfaceDesc = nil
+        }
+
+        if let vp = try? OpenScreenEngine.computeViewport(
+            containerWidth: logicalW,
+            containerHeight: logicalH,
+            sceneWidth: sceneWidth,
+            sceneHeight: sceneHeight,
+            paddingPx: paddingPx
+        ) {
+            lastViewportRect = vp
+            onViewportChanged?(vp)
+        }
+        return lastSurfaceDesc
+    }
+
+    public func renderCurrentFrame() {
+        guard let queue = sharedContext.commandQueue,
+              let pipelines,
+              let drawable = metalLayer.nextDrawable() else {
+            return
+        }
+
+        bufferLock.lock()
+        let screenBuffer = currentScreenBuffer
+        let webcamBuffer = currentWebcamBuffer
+        let params = currentParams
+        bufferLock.unlock()
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.04, green: 0.05, blue: 0.07, alpha: 1.0)
+
+        guard let cmd = queue.makeCommandBuffer(),
+              let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
+            return
+        }
+
+        let logicalW = max(1.0, Float(bounds.width))
+        let logicalH = max(1.0, Float(bounds.height))
+        let vp = lastViewportRect ?? OsViewportRect(x: 0, y: 0, width: logicalW, height: logicalH, scale: 1)
+        let canvasW = Float(drawable.texture.width)
+        let canvasH = Float(drawable.texture.height)
+        let scaleFactor = Float(metalLayer.contentsScale)
+
+        struct SceneUniforms {
+            var viewportNorm: SIMD4<Float>
+            var bgColorTop: SIMD4<Float>
+            var bgColorBottom: SIMD4<Float>
+            var webcamNorm: SIMD4<Float>
+            var cursorState: SIMD4<Float>
+            var canvasSize: SIMD2<Float>
+            var focusCenter: SIMD2<Float>
+            var zoomScale: Float
+            var cornerRadiusPx: Float
+            var shadowIntensity: Float
+            var timeSec: Float
+            var bgMotionKind: UInt32
+            var webcamShape: UInt32
+            var webcamMirror: UInt32
+            var rotate180: UInt32
+        }
+
+        let vpNorm = SIMD4<Float>(vp.x / logicalW, vp.y / logicalH, vp.width / logicalW, vp.height / logicalH)
+        var uniforms = SceneUniforms(
+            viewportNorm: vpNorm,
+            bgColorTop: params.bgColorTop,
+            bgColorBottom: params.bgColorBottom,
+            webcamNorm: params.webcamRectNorm,
+            cursorState: SIMD4<Float>(params.cursorNorm.x, params.cursorNorm.y, params.cursorScale, params.cursorClickPulse),
+            canvasSize: SIMD2<Float>(canvasW, canvasH),
+            focusCenter: params.focusCenter,
+            zoomScale: max(1.0, params.zoomScale),
+            cornerRadiusPx: params.cornerRadiusPx * scaleFactor,
+            shadowIntensity: params.shadowIntensity,
+            timeSec: Float(CACurrentMediaTime() - startTimestamp),
+            bgMotionKind: params.bgMotionKind,
+            webcamShape: params.webcamShape,
+            webcamMirror: params.webcamMirror ? 1 : 0,
+            rotate180: params.rotate180 ? 1 : 0
+        )
+
+        // 1. Background + Gradient + Motion + Drop Shadow pass
+        enc.setRenderPipelineState(pipelines.backgroundPipeline)
+        enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+        // 2. Screen Video Texture Zero-Copy pass (CVPixelBuffer -> CVMetalTextureCache -> MTLTexture)
+        let screenTex = screenBuffer.flatMap { sharedContext.makeZeroCopyTexture(from: $0) } ?? fallbackTexture
+        if let screenTex {
+            enc.setRenderPipelineState(pipelines.screenPipeline)
+            enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+            enc.setFragmentTexture(screenTex, index: 0)
+            enc.setFragmentSamplerState(pipelines.samplerState, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+
+        // 3. Webcam PiP pass (zero-copy CVPixelBuffer when active)
+        if params.webcamRectNorm.z > 0.001,
+           let webcamTex = webcamBuffer.flatMap({ sharedContext.makeZeroCopyTexture(from: $0) }) {
+            enc.setRenderPipelineState(pipelines.webcamPipeline)
+            enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+            enc.setFragmentTexture(webcamTex, index: 0)
+            enc.setFragmentSamplerState(pipelines.samplerState, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+
+        // 4. Vector Annotations pass
+        struct AnnotationUniform {
+            var boxNorm: SIMD4<Float>
+            var fillColor: SIMD4<Float>
+            var strokeColor: SIMD4<Float>
+            var canvasSize: SIMD2<Float>
+            var kind: UInt32
+            var cornerPx: Float
+        }
+
+        if !params.annotations.isEmpty {
+            enc.setRenderPipelineState(pipelines.vectorOverlayPipeline)
+            for ann in params.annotations {
+                var aUniform = AnnotationUniform(
+                    boxNorm: SIMD4<Float>(
+                        vpNorm.x + ann.xNorm * vpNorm.z,
+                        vpNorm.y + ann.yNorm * vpNorm.w,
+                        ann.wNorm * vpNorm.z,
+                        ann.hNorm * vpNorm.w
+                    ),
+                    fillColor: ann.fillColor,
+                    strokeColor: ann.strokeColor,
+                    canvasSize: SIMD2<Float>(canvasW, canvasH),
+                    kind: ann.kind,
+                    cornerPx: ann.cornerPx * scaleFactor
+                )
+                enc.setVertexBytes(&aUniform, length: MemoryLayout<AnnotationUniform>.stride, index: 0)
+                enc.setFragmentBytes(&aUniform, length: MemoryLayout<AnnotationUniform>.stride, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
+        }
+
+        // 5. Editable Vector Cursor pass
+        if params.cursorNorm.x >= 0 && params.cursorNorm.y >= 0 {
+            enc.setRenderPipelineState(pipelines.cursorPipeline)
+            enc.setVertexBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+            enc.setFragmentBytes(&uniforms, length: MemoryLayout<SceneUniforms>.stride, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+
+        enc.endEncoding()
+        cmd.present(drawable)
+        cmd.commit()
+    }
+
+    public func startDisplayLink() {
+        if #available(macOS 14.0, *) {
+            guard caDisplayLinkObj == nil else { return }
+            let link = self.displayLink(target: self, selector: #selector(handleCADisplayLink(_:)))
+            link.add(to: .main, forMode: .common)
+            caDisplayLinkObj = link
+        } else {
+            guard cvDisplayLink == nil else { return }
+            var link: CVDisplayLink?
+            CVDisplayLinkCreateWithActiveCGDisplays(&link)
+            guard let link else { return }
+            let userInfo = Unmanaged.passUnretained(self).toOpaque()
+            CVDisplayLinkSetOutputCallback(link, { _, inNow, _, _, _, ctx in
+                guard let ctx else { return kCVReturnSuccess }
+                let host = Unmanaged<MetalZeroCopyHostView>.fromOpaque(ctx).takeUnretainedValue()
+                let timestamp = CFTimeInterval(inNow.pointee.videoTime) / max(1.0, CFTimeInterval(inNow.pointee.videoTimeScale))
+                DispatchQueue.main.async { [weak host] in
+                    host?.tickFrame(timestamp: timestamp)
+                }
+                return kCVReturnSuccess
+            }, userInfo)
+            CVDisplayLinkStart(link)
+            cvDisplayLink = link
+        }
+    }
+
+    public func stopDisplayLink() {
+        if #available(macOS 14.0, *) {
+            if let link = caDisplayLinkObj as? CADisplayLink {
+                link.invalidate()
+            }
+            caDisplayLinkObj = nil
+        }
+        if let link = cvDisplayLink {
+            CVDisplayLinkStop(link)
+            cvDisplayLink = nil
+        }
+    }
+
+    @available(macOS 14.0, *)
+    @objc private func handleCADisplayLink(_ link: CADisplayLink) {
+        tickFrame(timestamp: link.targetTimestamp)
+    }
+
+    private func tickFrame(timestamp: CFTimeInterval) {
+        onFrameTick?(timestamp)
+        renderCurrentFrame()
+    }
+}
+#endif

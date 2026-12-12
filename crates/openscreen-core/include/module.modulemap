@@ -1,0 +1,4 @@
+module COpenScreenCore {
+    header "openscreen_core.h"
+    export *
+}

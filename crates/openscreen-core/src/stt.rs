@@ -1,0 +1,1091 @@
+//! Native Speech-to-Text (STT) catalog, SHA-256 verification, Silero VAD filtering,
+//! word boundary snapping, and `whisper-stt-server` HTTP client contract.
+//!
+//! Mirrors `electron/stt/modelManager.ts`, `electron/stt/snapWordBoundaries.ts`,
+//! `electron/stt/transcriptionContract.ts`, and `electron/stt/whisperServer.ts`.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
+pub const MIN_WORD_SEC: f64 = 0.02;
+pub const MAX_ANCHOR_SEC: f64 = 1.0;
+pub const TAIL_SEC: f64 = 0.1;
+pub const STT_MEDIA_UNREADABLE: &str = "stt:media-unreadable";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SttModelSpec {
+    pub id: &'static str,
+    pub cache_dir: &'static str,
+    pub file: &'static str,
+    pub url: &'static str,
+    pub expected_sha256: &'static str,
+    pub approximate_bytes: u64,
+}
+
+pub const WHISPER_MODEL: SttModelSpec = SttModelSpec {
+    id: "whisper-small-q8_0",
+    cache_dir: "whisper-ggml",
+    file: "ggml-small-q8_0.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q8_0.bin",
+    expected_sha256: "49c8fb02b65e6049d5fa6c04f81f53867b5ec9540406812c643f177317f779f",
+    approximate_bytes: 264_000_000,
+};
+
+pub const SILERO_VAD_MODEL: SttModelSpec = SttModelSpec {
+    id: "silero-vad-v6.2.0",
+    cache_dir: "whisper-ggml",
+    file: "ggml-silero-v6.2.0.bin",
+    url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin",
+    expected_sha256: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+    approximate_bytes: 885_098,
+};
+
+pub const CTC_ALIGNER_EN: SttModelSpec = SttModelSpec {
+    id: "ctc-aligner-en",
+    cache_dir: "ctc-aligner",
+    file: "w2v-en-base-q8_0.gguf",
+    url: "https://github.com/getopenscreen/openscreen/releases/download/v0.0.0-ctc-aligners-1/w2v-en-base-q8_0.gguf",
+    expected_sha256: "b7f21a97208f368d3505bd9a7bc9ff3795b1169d8e3b036028082eb25eb464ae",
+    approximate_bytes: 109_040_064,
+};
+
+pub const CTC_ALIGNER_FR: SttModelSpec = SttModelSpec {
+    id: "ctc-aligner-fr",
+    cache_dir: "ctc-aligner",
+    file: "w2v-fr-large-q8_0.gguf",
+    url: "https://github.com/getopenscreen/openscreen/releases/download/v0.0.0-ctc-aligners-1/w2v-fr-large-q8_0.gguf",
+    expected_sha256: "e3c284da3e27564db07ac226bf6402a4d7856b806455b3e0f5283f29f9495f48",
+    approximate_bytes: 348_037_120,
+};
+
+pub const STT_MODELS: &[SttModelSpec] = &[WHISPER_MODEL, SILERO_VAD_MODEL];
+pub const CTC_ALIGNERS: &[SttModelSpec] = &[CTC_ALIGNER_EN, CTC_ALIGNER_FR];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SttModelPaths {
+    pub whisper_path: PathBuf,
+    pub vad_path: PathBuf,
+}
+
+/// Resolve local filesystem paths for the Whisper and Silero VAD models under `models_dir`.
+pub fn resolve_model_paths(models_dir: &Path) -> SttModelPaths {
+    SttModelPaths {
+        whisper_path: models_dir
+            .join(WHISPER_MODEL.cache_dir)
+            .join(WHISPER_MODEL.file),
+        vad_path: models_dir
+            .join(SILERO_VAD_MODEL.cache_dir)
+            .join(SILERO_VAD_MODEL.file),
+    }
+}
+
+/// Resolve the CTC aligner path for an ISO 639-1 language code (`en`, `fr`, etc.).
+pub fn resolve_aligner_path(models_dir: &Path, language: &str) -> Option<PathBuf> {
+    let base = language.split(['-', '_']).next()?.to_ascii_lowercase();
+    let spec = match base.as_str() {
+        "en" => &CTC_ALIGNER_EN,
+        "fr" => &CTC_ALIGNER_FR,
+        _ => return None,
+    };
+    Some(models_dir.join(spec.cache_dir).join(spec.file))
+}
+
+/// Serialize the complete STT + CTC aligner model catalog as JSON (useful over C-ABI / CLI).
+pub fn model_manifest_json() -> Result<String> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Manifest<'a> {
+        models: &'a [SttModelSpec],
+        ctc_aligners: &'a [SttModelSpec],
+    }
+    Ok(serde_json::to_string_pretty(&Manifest {
+        models: STT_MODELS,
+        ctc_aligners: CTC_ALIGNERS,
+    })?)
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust FIPS 180-4 SHA-256 (zero external crate dependencies)
+// ---------------------------------------------------------------------------
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+struct Sha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffer_len: usize,
+    total_bits: u64,
+}
+
+impl Sha256 {
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buffer: [0u8; 64],
+            buffer_len: 0,
+            total_bits: 0,
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for (i, w_slot) in w[..16].iter_mut().enumerate() {
+            let o = i * 4;
+            *w_slot = u32::from_be_bytes([block[o], block[o + 1], block[o + 2], block[o + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+        self.state[5] = self.state[5].wrapping_add(f);
+        self.state[6] = self.state[6].wrapping_add(g);
+        self.state[7] = self.state[7].wrapping_add(h);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_bits = self.total_bits.wrapping_add((data.len() as u64) * 8);
+        if self.buffer_len > 0 {
+            let need = 64 - self.buffer_len;
+            if data.len() < need {
+                self.buffer[self.buffer_len..self.buffer_len + data.len()].copy_from_slice(data);
+                self.buffer_len += data.len();
+                return;
+            }
+            self.buffer[self.buffer_len..64].copy_from_slice(&data[..need]);
+            let block = self.buffer;
+            self.compress(&block);
+            self.buffer_len = 0;
+            data = &data[need..];
+        }
+        while data.len() >= 64 {
+            let block: &[u8; 64] = data[..64].try_into().expect("slice is 64 bytes");
+            self.compress(block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buffer[..data.len()].copy_from_slice(data);
+            self.buffer_len = data.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        self.buffer[self.buffer_len] = 0x80;
+        self.buffer_len += 1;
+        if self.buffer_len > 56 {
+            self.buffer[self.buffer_len..64].fill(0);
+            let block = self.buffer;
+            self.compress(&block);
+            self.buffer_len = 0;
+        }
+        self.buffer[self.buffer_len..56].fill(0);
+        self.buffer[56..64].copy_from_slice(&self.total_bits.to_be_bytes());
+        let block = self.buffer;
+        self.compress(&block);
+
+        let mut out = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+}
+
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finalize()
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest = sha256_bytes(data);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+pub fn sha256_file_hex(path: &Path) -> Result<String> {
+    let file =
+        File::open(path).with_context(|| format!("failed to open {} for SHA-256", path.display()))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    Ok(out)
+}
+
+pub fn verify_sha256_bytes(data: &[u8], expected_hex: &str) -> bool {
+    sha256_hex(data).eq_ignore_ascii_case(expected_hex.trim())
+}
+
+pub fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<bool> {
+    Ok(sha256_file_hex(path)?.eq_ignore_ascii_case(expected_hex.trim()))
+}
+
+// ---------------------------------------------------------------------------
+// Transcription Contracts (`electron/stt/transcriptionContract.ts`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SttBackend {
+    #[serde(rename = "whispercpp-metal")]
+    WhispercppMetal,
+    #[serde(rename = "whispercpp-vulkan")]
+    WhispercppVulkan,
+    #[serde(rename = "whispercpp-cuda")]
+    WhispercppCuda,
+    #[default]
+    #[serde(rename = "whispercpp-cpu")]
+    WhispercppCpu,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SttWordSegment {
+    pub id: String,
+    pub text: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SttPhraseSegment {
+    pub id: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<SttWordSegment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SttVadSegment {
+    pub start_sec: f64,
+    pub end_sec: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SttTiming {
+    pub total_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ffmpeg_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vad_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SttTranscribeRequest {
+    pub media_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SttTranscribeResponse {
+    pub asset_path: PathBuf,
+    pub backend: SttBackend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_language: Option<String>,
+    pub segments: Vec<SttPhraseSegment>,
+    #[serde(default)]
+    pub vad_segments: Vec<SttVadSegment>,
+    pub timing: SttTiming,
+}
+
+// ---------------------------------------------------------------------------
+// Silero VAD filtering & word boundary snapping (`snapWordBoundaries.ts`)
+// ---------------------------------------------------------------------------
+
+/// Keep only words whose intervals intersect at least one Silero VAD speech window
+/// (with optional symmetric tolerance `pad_sec`).
+pub fn filter_words_by_vad(
+    words: &[SttWordSegment],
+    vad_segments: &[SttVadSegment],
+    pad_sec: f64,
+) -> Vec<SttWordSegment> {
+    if vad_segments.is_empty() {
+        return words.to_vec();
+    }
+    let pad = pad_sec.max(0.0);
+    words
+        .iter()
+        .filter(|w| {
+            vad_segments
+                .iter()
+                .any(|v| w.end_sec >= v.start_sec - pad && w.start_sec <= v.end_sec + pad)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Filter phrase segments against Silero VAD windows and drop phrases left with no words.
+pub fn filter_segments_by_vad(
+    segments: &[SttPhraseSegment],
+    vad_segments: &[SttVadSegment],
+    pad_sec: f64,
+) -> Vec<SttPhraseSegment> {
+    if vad_segments.is_empty() {
+        return segments.to_vec();
+    }
+    let pad = pad_sec.max(0.0);
+    segments
+        .iter()
+        .filter_map(|seg| {
+            let kept_words = filter_words_by_vad(&seg.words, vad_segments, pad);
+            let seg_overlaps = vad_segments
+                .iter()
+                .any(|v| seg.end_sec >= v.start_sec - pad && seg.start_sec <= v.end_sec + pad);
+            if !seg_overlaps || (!seg.words.is_empty() && kept_words.is_empty()) {
+                return None;
+            }
+            let text = if kept_words.is_empty() {
+                seg.text.clone()
+            } else {
+                kept_words
+                    .iter()
+                    .map(|w| w.text.trim())
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let start_sec = kept_words
+                .first()
+                .map(|w| w.start_sec)
+                .unwrap_or(seg.start_sec);
+            let end_sec = kept_words.last().map(|w| w.end_sec).unwrap_or(seg.end_sec);
+            Some(SttPhraseSegment {
+                id: seg.id.clone(),
+                start_sec,
+                end_sec,
+                text,
+                words: kept_words,
+                confidence: seg.confidence,
+            })
+        })
+        .collect()
+}
+
+/// Clamp and monotonic-repair word timestamps (`ownWords` from `snapWordBoundaries.ts`).
+/// Guarantees each word sits within `[0, duration_sec]` (if known), preserves non-overlapping
+/// monotonicity, and enforces at least [`MIN_WORD_SEC`] duration when space permits.
+pub fn own_words(mut words: Vec<SttWordSegment>, duration_sec: Option<f64>) -> Vec<SttWordSegment> {
+    if words.is_empty() {
+        return words;
+    }
+    words.sort_by(|a, b| {
+        a.start_sec
+            .partial_cmp(&b.start_sec)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let max_end = duration_sec.filter(|d| d.is_finite() && *d > 0.0);
+    let mut prev_end = 0.0_f64;
+
+    for w in &mut words {
+        let mut start = if w.start_sec.is_finite() {
+            w.start_sec.max(0.0)
+        } else {
+            prev_end
+        };
+        if start < prev_end {
+            start = prev_end;
+        }
+        let mut end = if w.end_sec.is_finite() {
+            w.end_sec
+        } else {
+            start + MIN_WORD_SEC
+        };
+        if end < start + MIN_WORD_SEC {
+            end = start + MIN_WORD_SEC;
+        }
+        if let Some(limit) = max_end {
+            if start > limit {
+                start = (limit - MIN_WORD_SEC).max(prev_end).min(limit);
+            }
+            if end > limit {
+                end = limit.max(start);
+            }
+        }
+        w.start_sec = round_ms(start);
+        w.end_sec = round_ms(end);
+        prev_end = w.end_sec;
+    }
+    words
+}
+
+/// Snap word starts/ends onto nearby Silero VAD speech boundaries (`anchorWordsOnSpeech`),
+/// fixing Whisper's tendency to stretch leading/trailing silence into the first/last word.
+pub fn anchor_words_on_speech(
+    mut words: Vec<SttWordSegment>,
+    vad_segments: &[SttVadSegment],
+) -> Vec<SttWordSegment> {
+    if words.is_empty() || vad_segments.is_empty() {
+        return words;
+    }
+
+    let mut vad: Vec<SttVadSegment> = vad_segments
+        .iter()
+        .copied()
+        .filter(|v| v.start_sec.is_finite() && v.end_sec.is_finite() && v.end_sec > v.start_sec)
+        .collect();
+    if vad.is_empty() {
+        return words;
+    }
+    vad.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+
+    for w in &mut words {
+        // Find the VAD window with the greatest overlap, or the nearest one within MAX_ANCHOR_SEC.
+        let best = vad
+            .iter()
+            .filter_map(|v| {
+                let overlap = (w.end_sec.min(v.end_sec) - w.start_sec.max(v.start_sec)).max(0.0);
+                let dist = if overlap > 0.0 {
+                    0.0
+                } else if w.end_sec < v.start_sec {
+                    v.start_sec - w.end_sec
+                } else {
+                    w.start_sec - v.end_sec
+                };
+                if dist <= MAX_ANCHOR_SEC {
+                    Some((v, overlap, dist))
+                } else {
+                    None
+                }
+            })
+            .max_by(|a, b| {
+                a.1.total_cmp(&b.1)
+                    .then_with(|| b.2.total_cmp(&a.2))
+            });
+
+        if let Some((seg, _, _)) = best {
+            let (new_start, new_end) = anchor_edges(w.start_sec, w.end_sec, seg);
+            w.start_sec = round_ms(new_start);
+            w.end_sec = round_ms(new_end);
+        }
+    }
+
+    own_words(words, None)
+}
+
+fn anchor_edges(start: f64, end: f64, vad: &SttVadSegment) -> (f64, f64) {
+    let mut s = if start < vad.start_sec && (vad.start_sec - start) <= MAX_ANCHOR_SEC {
+        vad.start_sec
+    } else {
+        start
+    };
+    let mut e = if end > vad.end_sec + TAIL_SEC && (end - vad.end_sec) <= MAX_ANCHOR_SEC {
+        vad.end_sec + TAIL_SEC
+    } else {
+        end
+    };
+    if e < s + MIN_WORD_SEC {
+        if s + MIN_WORD_SEC <= vad.end_sec + TAIL_SEC {
+            e = s + MIN_WORD_SEC;
+        } else {
+            s = (vad.end_sec - MIN_WORD_SEC).max(vad.start_sec);
+            e = (s + MIN_WORD_SEC).max(e);
+        }
+    }
+    (s, e)
+}
+
+fn round_ms(sec: f64) -> f64 {
+    (sec * 1000.0).round() / 1000.0
+}
+
+// ---------------------------------------------------------------------------
+// `whisper-stt-server` HTTP & Process Client Contract (`whisperServer.ts`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperServerConfig {
+    pub binary_path: PathBuf,
+    pub model_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vad_model_path: Option<PathBuf>,
+    pub host: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads: Option<u32>,
+    #[serde(default)]
+    pub no_gpu: bool,
+}
+
+impl WhisperServerConfig {
+    pub fn base_url(&self) -> String {
+        format!("http://{}:{}", self.host, self.port)
+    }
+
+    /// CLI arguments matching `electron/stt/whisperServer.ts` server launch contract.
+    pub fn build_spawn_args(&self) -> Vec<String> {
+        let mut args = vec![
+            "--model".to_string(),
+            self.model_path.to_string_lossy().into_owned(),
+            "--host".to_string(),
+            self.host.clone(),
+            "--port".to_string(),
+            self.port.to_string(),
+        ];
+        if let Some(vad) = &self.vad_model_path {
+            args.push("--vad-model".to_string());
+            args.push(vad.to_string_lossy().into_owned());
+        }
+        if let Some(threads) = self.threads {
+            args.push("--threads".to_string());
+            args.push(threads.to_string());
+        }
+        if self.no_gpu {
+            args.push("--no-gpu".to_string());
+        }
+        args
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WhisperWordJson {
+    #[serde(default)]
+    pub word: String,
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default)]
+    pub end: f64,
+    #[serde(default, alias = "p")]
+    pub probability: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WhisperSegmentJson {
+    #[serde(default)]
+    pub id: Option<u64>,
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default)]
+    pub end: f64,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<WhisperWordJson>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WhisperInferenceJson {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub segments: Vec<WhisperSegmentJson>,
+    #[serde(default)]
+    pub vad_segments: Vec<SttVadSegment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmissionsRegionJson {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    #[serde(default)]
+    pub frame_stride_sec: f64,
+    #[serde(default)]
+    pub vocab: Vec<String>,
+    #[serde(default)]
+    pub log_probs: Vec<Vec<f32>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmissionsJson {
+    #[serde(default)]
+    pub regions: Vec<EmissionsRegionJson>,
+}
+
+/// Format glossary prompt per `#1023`: frame as `"Glossary: <terms>."` so Whisper
+/// does not treat bare vocabulary words as already-spoken prefix context.
+pub fn format_whisper_glossary_prompt(prompt: Option<&str>) -> Option<String> {
+    let trimmed = prompt?.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(format!("Glossary: {trimmed}."))
+    }
+}
+
+/// Transport abstraction for `whisper-stt-server` HTTP endpoints (`/inference`, `/emissions`).
+pub trait SttTransport {
+    fn infer(
+        &self,
+        wav_bytes: &[u8],
+        wav_filename: &str,
+        language: Option<&str>,
+        prompt: Option<&str>,
+    ) -> Result<WhisperInferenceJson>;
+
+    fn emissions(
+        &self,
+        wav_bytes: &[u8],
+        wav_filename: &str,
+        aligner_model_path: &Path,
+        regions: &[(f64, f64)],
+    ) -> Result<EmissionsJson>;
+}
+
+/// Loopback TCP HTTP/1.1 multipart client for `whisper-stt-server`.
+#[derive(Debug, Clone)]
+pub struct TcpWhisperTransport {
+    pub host: String,
+    pub port: u16,
+    pub timeout: Duration,
+}
+
+impl TcpWhisperTransport {
+    pub fn new(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            timeout: Duration::from_secs(120),
+        }
+    }
+
+    fn post_multipart(&self, path: &str, fields: &[(&str, &str)], file_field: (&str, &str, &[u8])) -> Result<String> {
+        let boundary = "----openscreen-stt-boundary-7f3a9c";
+        let mut body = Vec::new();
+        for (k, v) in fields {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        let (field_name, filename, file_bytes) = file_field;
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\nContent-Type: audio/wav\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(file_bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let addr = format!("{}:{}", self.host, self.port);
+        let mut stream = TcpStream::connect(&addr)
+            .with_context(|| format!("failed to connect to whisper-stt-server at {addr}"))?;
+        stream.set_read_timeout(Some(self.timeout))?;
+        stream.set_write_timeout(Some(self.timeout))?;
+
+        let header = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(header.as_bytes())?;
+        stream.write_all(&body)?;
+        stream.flush()?;
+
+        let mut raw_resp = Vec::new();
+        stream.read_to_end(&mut raw_resp)?;
+        let resp_text = String::from_utf8_lossy(&raw_resp);
+        let Some((head, resp_body)) = resp_text.split_once("\r\n\r\n") else {
+            bail!("malformed HTTP response from whisper-stt-server");
+        };
+        let status_line = head.lines().next().unwrap_or("");
+        let status_code: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if !(200..300).contains(&status_code) {
+            bail!("whisper-stt-server {path} HTTP {status_code}: {resp_body}");
+        }
+        let decoded = decode_http_body(head, resp_body)?;
+        Ok(decoded)
+    }
+}
+
+fn decode_http_body(head: &str, body: &str) -> Result<String> {
+    let is_chunked = head.lines().any(|line| {
+        let mut parts = line.splitn(2, ':');
+        matches!(
+            (parts.next(), parts.next()),
+            (Some(k), Some(v))
+                if k.trim().eq_ignore_ascii_case("transfer-encoding")
+                    && v.to_ascii_lowercase().contains("chunked")
+        )
+    });
+    if !is_chunked {
+        return Ok(body.to_string());
+    }
+    let mut out = String::new();
+    let mut rest = body;
+    while !rest.is_empty() {
+        let Some((size_line, after)) = rest.split_once("\r\n") else {
+            break;
+        };
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16)
+            .with_context(|| format!("invalid chunked hex size `{size_hex}`"))?;
+        if size == 0 {
+            break;
+        }
+        if after.len() < size {
+            bail!("truncated chunked HTTP response");
+        }
+        out.push_str(&after[..size]);
+        rest = after[size..].strip_prefix("\r\n").unwrap_or(&after[size..]);
+    }
+    Ok(out)
+}
+
+impl SttTransport for TcpWhisperTransport {
+    fn infer(
+        &self,
+        wav_bytes: &[u8],
+        wav_filename: &str,
+        language: Option<&str>,
+        prompt: Option<&str>,
+    ) -> Result<WhisperInferenceJson> {
+        let lang = match language {
+            Some(l) if !l.trim().is_empty() && l != "auto" => l,
+            _ => "auto",
+        };
+        let glossary = format_whisper_glossary_prompt(prompt);
+        let mut fields = vec![("response_format", "verbose_json"), ("language", lang)];
+        if let Some(ref g) = glossary {
+            fields.push(("prompt", g.as_str()));
+        }
+        let json = self.post_multipart("/inference", &fields, ("file", wav_filename, wav_bytes))?;
+        serde_json::from_str(&json).context("invalid /inference JSON from whisper-stt-server")
+    }
+
+    fn emissions(
+        &self,
+        wav_bytes: &[u8],
+        wav_filename: &str,
+        aligner_model_path: &Path,
+        regions: &[(f64, f64)],
+    ) -> Result<EmissionsJson> {
+        let model_str = aligner_model_path.to_string_lossy();
+        let regions_json = serde_json::to_string(regions)?;
+        let fields = vec![
+            ("model", model_str.as_ref()),
+            ("regions", regions_json.as_str()),
+        ];
+        let json =
+            self.post_multipart("/emissions", &fields, ("file", wav_filename, wav_bytes))?;
+        serde_json::from_str(&json).context("invalid /emissions JSON from whisper-stt-server")
+    }
+}
+
+/// Convert raw `WhisperInferenceJson` into aligned, VAD-filtered `SttTranscribeResponse`.
+pub fn normalize_whisper_inference(
+    asset_path: PathBuf,
+    backend: SttBackend,
+    raw: WhisperInferenceJson,
+    vad_override: Option<&[SttVadSegment]>,
+    duration_sec: Option<f64>,
+    timing: SttTiming,
+) -> SttTranscribeResponse {
+    let vad_segments = vad_override
+        .map(|v| v.to_vec())
+        .unwrap_or_else(|| raw.vad_segments.clone());
+
+    let mut phrase_segments = Vec::new();
+    let mut word_counter = 0usize;
+    let mut seg_counter = 0usize;
+
+    for seg in raw.segments {
+        seg_counter += 1;
+        let seg_id = format!("seg_{seg_counter}");
+        let mut words: Vec<SttWordSegment> = seg
+            .words
+            .into_iter()
+            .filter(|w| !w.word.trim().is_empty())
+            .map(|w| {
+                word_counter += 1;
+                SttWordSegment {
+                    id: format!("w_{word_counter}"),
+                    text: w.word.trim().to_string(),
+                    start_sec: w.start,
+                    end_sec: w.end,
+                    confidence: w.probability,
+                }
+            })
+            .collect();
+
+        words = own_words(words, duration_sec);
+        words = anchor_words_on_speech(words, &vad_segments);
+
+        phrase_segments.push(SttPhraseSegment {
+            id: seg_id,
+            start_sec: words.first().map(|w| w.start_sec).unwrap_or(seg.start),
+            end_sec: words.last().map(|w| w.end_sec).unwrap_or(seg.end),
+            text: seg.text.trim().to_string(),
+            words,
+            confidence: None,
+        });
+    }
+
+    let filtered = filter_segments_by_vad(&phrase_segments, &vad_segments, 0.15);
+
+    SttTranscribeResponse {
+        asset_path,
+        backend,
+        detected_language: raw.language,
+        segments: filtered,
+        vad_segments,
+        timing,
+    }
+}
+
+/// Build an index of `assetId -> hasTranscript` style status flags from transcription metadata.
+pub fn parse_backend(value: Option<&str>) -> SttBackend {
+    match value {
+        Some("whispercpp-metal") => SttBackend::WhispercppMetal,
+        Some("whispercpp-vulkan") => SttBackend::WhispercppVulkan,
+        Some("whispercpp-cuda") => SttBackend::WhispercppCuda,
+        _ => SttBackend::WhispercppCpu,
+    }
+}
+
+/// Validate that all required local model files exist and match their pinned SHA-256 digests.
+pub fn verify_installed_models(models_dir: &Path) -> Result<HashMap<&'static str, bool>> {
+    let mut status = HashMap::new();
+    for spec in STT_MODELS {
+        let p = models_dir.join(spec.cache_dir).join(spec.file);
+        let ok = p.is_file() && verify_sha256_file(&p, spec.expected_sha256)?;
+        status.insert(spec.id, ok);
+    }
+    Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    #[test]
+    fn fips_sha256_vectors_and_catalog_metadata() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(verify_sha256_bytes(
+            b"abc",
+            "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+        ));
+
+        let paths = resolve_model_paths(Path::new("/models"));
+        assert!(paths.whisper_path.ends_with("ggml-small-q8_0.bin"));
+        assert!(paths.vad_path.ends_with("ggml-silero-v6.2.0.bin"));
+        assert!(resolve_aligner_path(Path::new("/models"), "fr-FR")
+            .unwrap()
+            .ends_with("w2v-fr-large-q8_0.gguf"));
+        assert!(resolve_aligner_path(Path::new("/models"), "ja").is_none());
+
+        let manifest: serde_json::Value = serde_json::from_str(&model_manifest_json().unwrap()).unwrap();
+        assert_eq!(manifest["models"].as_array().unwrap().len(), 2);
+        assert_eq!(manifest["ctcAligners"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn vad_filtering_and_word_boundary_snapping() {
+        let vad = vec![SttVadSegment {
+            start_sec: 1.0,
+            end_sec: 2.5,
+        }];
+        let raw = WhisperInferenceJson {
+            text: "Hello world ghost".into(),
+            language: Some("en".into()),
+            segments: vec![
+                WhisperSegmentJson {
+                    id: Some(0),
+                    start: 0.4,
+                    end: 3.1,
+                    text: "Hello world".into(),
+                    words: vec![
+                        WhisperWordJson {
+                            word: "Hello".into(),
+                            start: 0.4,
+                            end: 1.4,
+                            probability: Some(0.95),
+                        },
+                        WhisperWordJson {
+                            word: "world".into(),
+                            start: 1.38,
+                            end: 3.1,
+                            probability: Some(0.91),
+                        },
+                    ],
+                },
+                WhisperSegmentJson {
+                    id: Some(1),
+                    start: 5.0,
+                    end: 5.4,
+                    text: "Thanks for watching".into(),
+                    words: vec![WhisperWordJson {
+                        word: "hallucination".into(),
+                        start: 5.0,
+                        end: 5.4,
+                        probability: Some(0.1),
+                    }],
+                },
+            ],
+            vad_segments: vad.clone(),
+        };
+
+        let resp = normalize_whisper_inference(
+            PathBuf::from("demo.mp4"),
+            SttBackend::WhispercppCpu,
+            raw,
+            None,
+            Some(6.0),
+            SttTiming::default(),
+        );
+        // Hallucinated segment at 5.0-5.4 outside VAD [1.0, 2.5] is dropped.
+        assert_eq!(resp.segments.len(), 1);
+        let words = &resp.segments[0].words;
+        assert_eq!(words.len(), 2);
+        // "Hello" leading silence (0.4 -> 1.0) snapped onto VAD start 1.0.
+        assert!((words[0].start_sec - 1.0).abs() < 1e-6);
+        // Overlapping start 1.38 clamped after words[0].end_sec = 1.4.
+        assert!(words[1].start_sec >= words[0].end_sec);
+        // Trailing silence 3.1 clamped near vad.end + TAIL_SEC = 2.6.
+        assert!((words[1].end_sec - 2.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn whisper_glossary_prompt_and_tcp_http_client() {
+        assert_eq!(
+            format_whisper_glossary_prompt(Some("  OpenScreen, WGSL.. ")).as_deref(),
+            Some("Glossary: OpenScreen, WGSL.")
+        );
+        assert_eq!(format_whisper_glossary_prompt(Some("   ")), None);
+
+        // Spin up a one-shot loopback server mocking `whisper-stt-server /inference`.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(sock.try_clone().unwrap());
+            let mut content_length = 0usize;
+            let mut req_head = String::new();
+            loop {
+                let mut line = String::new();
+                let n = std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+                if n == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        content_length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                req_head.push_str(&line);
+            }
+            let mut body_buf = vec![0u8; content_length];
+            reader.read_exact(&mut body_buf).unwrap();
+            let req_body = String::from_utf8_lossy(&body_buf);
+            assert!(req_head.starts_with("POST /inference HTTP/1.1"));
+            assert!(req_body.contains("Glossary: OpenScreen."));
+            let payload = r#"{"text":"Hello OpenScreen","language":"en","segments":[]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let client = TcpWhisperTransport::new("127.0.0.1", port);
+        let parsed = client
+            .infer(b"RIFFdemo", "sample.wav", Some("en"), Some("OpenScreen"))
+            .unwrap();
+        assert_eq!(parsed.language.as_deref(), Some("en"));
+        assert_eq!(parsed.text, "Hello OpenScreen");
+        handle.join().unwrap();
+    }
+}

@@ -1,0 +1,4 @@
+module COpenScreenCore {
+    header "../../../../../crates/openscreen-core/include/openscreen_core.h"
+    export *
+}

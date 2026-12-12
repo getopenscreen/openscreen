@@ -17,6 +17,8 @@ pub struct HeaderBarCallbacks {
     pub on_locale_change: Rc<dyn Fn(String)>,
     pub on_toggle_chat: Rc<dyn Fn(bool)>,
     pub on_save: Rc<dyn Fn()>,
+    pub on_undo: Rc<dyn Fn()>,
+    pub on_redo: Rc<dyn Fn()>,
     pub on_export: Rc<dyn Fn()>,
     pub on_open_preferences: Rc<dyn Fn()>,
 }
@@ -27,6 +29,8 @@ pub struct HeaderBarWidget {
     pub mode_edit_btn: gtk4::ToggleButton,
     pub mode_rec_btn: gtk4::ToggleButton,
     pub chat_toggle_btn: gtk4::ToggleButton,
+    pub undo_btn: gtk4::Button,
+    pub redo_btn: gtk4::Button,
     pub theme_btn: gtk4::Button,
     pub locale_dropdown: gtk4::DropDown,
     pub title_label: gtk4::Label,
@@ -62,6 +66,24 @@ impl HeaderBarWidget {
             save_btn.connect_clicked(move |_| cb());
         }
         bar.pack_start(&save_btn);
+
+        let undo_btn = gtk4::Button::from_icon_name("edit-undo-symbolic");
+        undo_btn.set_tooltip_text(Some("Undo (Ctrl+Z)"));
+        undo_btn.set_sensitive(false);
+        {
+            let cb = Rc::clone(&callbacks.on_undo);
+            undo_btn.connect_clicked(move |_| cb());
+        }
+        bar.pack_start(&undo_btn);
+
+        let redo_btn = gtk4::Button::from_icon_name("edit-redo-symbolic");
+        redo_btn.set_tooltip_text(Some("Redo (Ctrl+Shift+Z)"));
+        redo_btn.set_sensitive(false);
+        {
+            let cb = Rc::clone(&callbacks.on_redo);
+            redo_btn.connect_clicked(move |_| cb());
+        }
+        bar.pack_start(&redo_btn);
 
         let title_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let title_label = gtk4::Label::new(Some(title));
@@ -187,6 +209,8 @@ impl HeaderBarWidget {
             mode_edit_btn,
             mode_rec_btn,
             chat_toggle_btn,
+            undo_btn,
+            redo_btn,
             theme_btn,
             locale_dropdown,
             title_label,
@@ -194,6 +218,11 @@ impl HeaderBarWidget {
             export_btn,
             prefs_btn,
         }
+    }
+
+    pub fn set_undo_redo_state(&self, can_undo: bool, can_redo: bool) {
+        self.undo_btn.set_sensitive(can_undo);
+        self.redo_btn.set_sensitive(can_redo);
     }
 
     pub fn apply_locale(&self, catalog: &LocaleCatalog, dirty: bool) {

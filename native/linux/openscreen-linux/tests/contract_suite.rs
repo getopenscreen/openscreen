@@ -198,6 +198,21 @@ fn end_to_end_linux_headless_contracts() {
     let stage = InteractiveStageModel::default();
     assert!(stage.viewport().width > 0.0);
 
+    // 7. Jalon 2: Undo/Redo, timeline split/trim/zoom/annotation, export planner & stage drag
+    let mut undo = openscreen_linux::ui_state::UndoStack::new(20);
+    undo.push_snapshot(&ed.doc);
+    assert!(openscreen_linux::ui_state::split_clip_at(&mut ed.doc, 4.0));
+    assert_eq!(ed.doc.timeline.clips.len(), 2);
+    let zoom_id = openscreen_linux::ui_state::add_zoom_region_at(&mut ed.doc, 1.0, 3.0, 2, 0.5, 0.5);
+    assert!(openscreen_linux::ui_state::move_zoom_focus(&mut ed.doc, &zoom_id, 0.7, 0.3));
+    assert!(openscreen_linux::ui_state::toggle_mute_recording(&mut ed.doc));
+    let plan = openscreen_linux::exporter::build_ffmpeg_export_plan(&ed.export, &ed.doc).unwrap();
+    assert!(plan.audio_plan.primary_muted);
+    assert!(undo.undo(&mut ed.doc));
+    assert_eq!(ed.doc.timeline.clips.len(), 1);
+    assert!(undo.redo(&mut ed.doc));
+    assert_eq!(ed.doc.timeline.clips.len(), 2);
+
     let _ = PathBuf::from(&root);
     let _ = std::fs::remove_dir_all(&root);
 }

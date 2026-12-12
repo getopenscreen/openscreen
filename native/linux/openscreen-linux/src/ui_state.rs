@@ -13,7 +13,9 @@ use openscreen_core::audio_live::{
     edited_timeline_duration_sec, resolve_audio_mix, AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::{
-    AxcutDocument, AxcutTrimRange, AxcutWord, LayoutPreset, RegionOrigin, WordSource,
+    AnnotationStyle, AnnotationType, AxcutAnnotationRegion, AxcutClip, AxcutDocument,
+    AxcutTrimRange, AxcutWord, AxcutZoomRegion, LayoutPreset, Point2D, RegionOrigin, Size2D,
+    WordSource, ZoomFocus,
 };
 use openscreen_core::scene::{build_scene_description, SceneDescription, SceneOutput};
 use openscreen_core::store::{next_unique_id, now_iso8601};
@@ -633,6 +635,245 @@ impl ExportDialogState {
     }
 }
 
+/// Bounded document snapshot stack supporting `Ctrl+Z` (Undo) and `Ctrl+Shift+Z` (Redo).
+#[derive(Debug, Clone, Default)]
+pub struct UndoStack {
+    past: Vec<AxcutDocument>,
+    future: Vec<AxcutDocument>,
+    limit: usize,
+}
+
+impl UndoStack {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            past: Vec::new(),
+            future: Vec::new(),
+            limit: limit.max(1),
+        }
+    }
+
+    pub fn push_snapshot(&mut self, doc: &AxcutDocument) {
+        self.past.push(doc.clone());
+        if self.past.len() > self.limit {
+            self.past.remove(0);
+        }
+        self.future.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    pub fn undo(&mut self, current: &mut AxcutDocument) -> bool {
+        let Some(prev) = self.past.pop() else {
+            return false;
+        };
+        self.future.push(current.clone());
+        *current = prev;
+        true
+    }
+
+    pub fn redo(&mut self, current: &mut AxcutDocument) -> bool {
+        let Some(next) = self.future.pop() else {
+            return false;
+        };
+        self.past.push(current.clone());
+        *current = next;
+        true
+    }
+}
+
+pub fn is_recording_muted(doc: &AxcutDocument) -> bool {
+    doc.legacy_editor
+        .as_ref()
+        .and_then(|v| v.get("recordingMuted"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+pub fn toggle_mute_recording(doc: &mut AxcutDocument) -> bool {
+    let next = !is_recording_muted(doc);
+    let mut map = doc
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    map.insert("recordingMuted".to_string(), serde_json::Value::Bool(next));
+    doc.legacy_editor = Some(serde_json::Value::Object(map));
+    next
+}
+
+pub fn split_clip_at(doc: &mut AxcutDocument, timeline_sec: f64) -> bool {
+    let Some(idx) = doc.timeline.clips.iter().position(|c| {
+        timeline_sec > c.timeline_start_sec + 0.05 && timeline_sec < c.timeline_end_sec - 0.05
+    }) else {
+        return false;
+    };
+    let orig = doc.timeline.clips[idx].clone();
+    let tl_span = (orig.timeline_end_sec - orig.timeline_start_sec).max(1e-6);
+    let offset = timeline_sec - orig.timeline_start_sec;
+    let src_end = orig
+        .source_end_sec
+        .unwrap_or(orig.source_start_sec + tl_span);
+    let src_split = orig.source_start_sec + (offset / tl_span) * (src_end - orig.source_start_sec);
+
+    let left = AxcutClip {
+        id: orig.id.clone(),
+        asset_id: orig.asset_id.clone(),
+        source_start_sec: orig.source_start_sec,
+        source_end_sec: Some(src_split),
+        timeline_start_sec: orig.timeline_start_sec,
+        timeline_end_sec: timeline_sec,
+        word_refs: orig.word_refs.clone(),
+        origin: orig.origin,
+        reason: orig.reason.clone(),
+        crop_region: orig.crop_region,
+        rotation: orig.rotation,
+    };
+    let right = AxcutClip {
+        id: next_unique_id("clip"),
+        asset_id: orig.asset_id,
+        source_start_sec: src_split,
+        source_end_sec: Some(src_end),
+        timeline_start_sec: timeline_sec,
+        timeline_end_sec: orig.timeline_end_sec,
+        word_refs: Vec::new(),
+        origin: RegionOrigin::User,
+        reason: format!("{} (split)", orig.reason),
+        crop_region: orig.crop_region,
+        rotation: orig.rotation,
+    };
+    doc.timeline.clips.splice(idx..=idx, [left, right]);
+    true
+}
+
+pub fn add_trim_range_at(doc: &mut AxcutDocument, start_sec: f64, end_sec: f64) -> String {
+    let id = next_unique_id("trim");
+    let asset_id = doc
+        .assets
+        .first()
+        .map(|a| a.id.clone())
+        .unwrap_or_else(|| "primary".to_string());
+    let lo = start_sec.min(end_sec).max(0.0);
+    let hi = start_sec.max(end_sec).max(lo + 0.25);
+    doc.timeline.trim_ranges.push(AxcutTrimRange {
+        id: id.clone(),
+        asset_id,
+        clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
+        start_sec: lo,
+        end_sec: hi,
+        reason: "user-trim".to_string(),
+        origin: RegionOrigin::User,
+    });
+    id
+}
+
+pub fn add_zoom_region_at(
+    doc: &mut AxcutDocument,
+    start_sec: f64,
+    end_sec: f64,
+    depth: u8,
+    cx: f64,
+    cy: f64,
+) -> String {
+    let id = next_unique_id("zoom");
+    let lo = start_sec.min(end_sec).max(0.0);
+    let hi = start_sec.max(end_sec).max(lo + 0.5);
+    doc.zoom_ranges.push(AxcutZoomRegion {
+        id: id.clone(),
+        start_ms: lo * 1000.0,
+        end_ms: hi * 1000.0,
+        clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
+        source_start_sec: Some(lo),
+        source_end_sec: Some(hi),
+        depth: depth.clamp(1, 6),
+        focus: ZoomFocus {
+            cx: cx.clamp(0.0, 1.0),
+            cy: cy.clamp(0.0, 1.0),
+        },
+        focus_mode: None,
+        rotation_preset: None,
+        custom_scale: None,
+        source: None,
+        hide_cursor: None,
+    });
+    id
+}
+
+pub fn add_text_annotation_at(
+    doc: &mut AxcutDocument,
+    start_sec: f64,
+    end_sec: f64,
+    text: &str,
+    x_pct: f64,
+    y_pct: f64,
+) -> String {
+    let id = next_unique_id("ann");
+    let lo = start_sec.min(end_sec).max(0.0);
+    let hi = start_sec.max(end_sec).max(lo + 1.0);
+    doc.annotations.push(AxcutAnnotationRegion {
+        id: id.clone(),
+        start_ms: lo * 1000.0,
+        end_ms: hi * 1000.0,
+        clip_id: doc.timeline.clips.first().map(|c| c.id.clone()),
+        source_start_sec: Some(lo),
+        source_end_sec: Some(hi),
+        kind: AnnotationType::Text,
+        content: text.to_string(),
+        text_content: Some(text.to_string()),
+        image_content: None,
+        space: None,
+        position: Point2D {
+            x: x_pct.clamp(0.0, 90.0),
+            y: y_pct.clamp(0.0, 90.0),
+        },
+        size: Size2D {
+            width: 28.0,
+            height: 12.0,
+        },
+        style: AnnotationStyle {
+            color: "#ffffff".to_string(),
+            background_color: "#10b981".to_string(),
+            last_background_color: None,
+            font_size: 24.0,
+            font_family: "Geist".to_string(),
+            font_weight: Default::default(),
+            font_style: Default::default(),
+            text_decoration: Default::default(),
+            text_align: Default::default(),
+            text_animation: None,
+        },
+        z_index: (doc.annotations.len() as u32) + 1,
+        annotation_source: None,
+        figure_data: None,
+        blur_data: None,
+    });
+    id
+}
+
+pub fn move_zoom_focus(doc: &mut AxcutDocument, zoom_id: &str, cx: f64, cy: f64) -> bool {
+    if let Some(z) = doc.zoom_ranges.iter_mut().find(|z| z.id == zoom_id) {
+        z.focus.cx = cx.clamp(0.0, 1.0);
+        z.focus.cy = cy.clamp(0.0, 1.0);
+        return true;
+    }
+    false
+}
+
+pub fn move_annotation_pct(doc: &mut AxcutDocument, ann_id: &str, x_pct: f64, y_pct: f64) -> bool {
+    if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == ann_id) {
+        a.position.x = x_pct.clamp(0.0, 100.0 - a.size.width.min(95.0));
+        a.position.y = y_pct.clamp(0.0, 100.0 - a.size.height.min(95.0));
+        return true;
+    }
+    false
+}
+
 /// Complete Linux Editor state shared across HeaderBar, Preview, Inspector, Timeline,
 /// Transcript, Chat, and Dialogs.
 pub struct LinuxEditorState {
@@ -859,5 +1100,34 @@ mod tests {
             .unwrap();
         assert_eq!(res.answer, "Done!");
         assert_eq!(state.chat_messages.len(), 2);
+    }
+
+    #[test]
+    fn undo_redo_stack_and_timeline_edit_actions() {
+        let mut doc = sample_doc();
+        let mut undo = UndoStack::new(10);
+        assert!(!undo.can_undo());
+
+        // Split clip at 5.0s
+        undo.push_snapshot(&doc);
+        assert!(split_clip_at(&mut doc, 5.0));
+        assert_eq!(doc.timeline.clips.len(), 2);
+        assert!(undo.can_undo());
+
+        // Add trim, zoom, annotation, muteRecording
+        undo.push_snapshot(&doc);
+        add_trim_range_at(&mut doc, 1.0, 2.5);
+        add_zoom_region_at(&mut doc, 3.0, 6.0, 3, 0.25, 0.75);
+        add_text_annotation_at(&mut doc, 2.0, 4.0, "Tip", 20.0, 30.0);
+        assert!(toggle_mute_recording(&mut doc));
+        assert!(is_recording_muted(&doc));
+
+        // Undo restores pre-edit state, Redo reapplies
+        assert!(undo.undo(&mut doc));
+        assert!(!is_recording_muted(&doc));
+        assert_eq!(doc.zoom_ranges.len(), 1);
+        assert!(undo.redo(&mut doc));
+        assert!(is_recording_muted(&doc));
+        assert_eq!(doc.zoom_ranges.len(), 2);
     }
 }

@@ -21,14 +21,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install GTK4, Libadwaita, pkg-config, and Xvfb
+      - name: Install GTK4, Libadwaita, pkg-config, Xvfb, and packaging validators
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgtk-4-dev \
             libadwaita-1-dev \
             pkg-config \
-            xvfb
+            xvfb \
+            desktop-file-utils \
+            appstream
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -51,3 +53,6 @@ jobs:
 
       - name: Run unit & GTK4/Libadwaita Xvfb tests
         run: xvfb-run -a cargo test --manifest-path native/linux/openscreen-linux/Cargo.toml -- --nocapture
+
+      - name: Native Linux packaging & metadata smoke check
+        run: bash native/linux/scripts/package-linux-native.sh

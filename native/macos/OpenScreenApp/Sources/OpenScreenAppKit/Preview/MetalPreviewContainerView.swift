@@ -12,12 +12,14 @@ public final class ZeroCopyPreviewPlayer: ObservableObject {
     private var player: AVPlayer?
     private var videoOutput: AVPlayerItemVideoOutput?
     private var loadedPath: String?
+    private var lastPixelBuffer: CVPixelBuffer?
 
     public init() {}
 
     public func loadIfNeeded(path: String?) {
         guard let path, !path.isEmpty, path != loadedPath else { return }
         loadedPath = path
+        lastPixelBuffer = nil
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.fileExists(atPath: url.path) else {
             player = nil
@@ -43,8 +45,140 @@ public final class ZeroCopyPreviewPlayer: ObservableObject {
         if abs(CMTimeGetSeconds(player.currentTime()) - sourceSec) > 0.04 {
             player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
         }
-        guard output.hasNewPixelBuffer(forItemTime: target) else { return nil }
-        return output.copyPixelBuffer(forItemTime: target, itemTimeForDisplay: nil)
+        if output.hasNewPixelBuffer(forItemTime: target),
+           let fresh = output.copyPixelBuffer(forItemTime: target, itemTimeForDisplay: nil) {
+            lastPixelBuffer = fresh
+            return fresh
+        }
+        return lastPixelBuffer
+    }
+}
+
+/// Builds GPU `MetalSceneRenderParams` from `AppDocumentController` state without CPU readback.
+@MainActor
+public enum MetalSceneParamsBuilder {
+    public static func build(from controller: AppDocumentController) -> MetalSceneRenderParams {
+        var params = MetalSceneRenderParams()
+        let comp = controller.composition
+
+        let (top, bottom) = backdropColors(comp: comp)
+        params.bgColorTop = top
+        params.bgColorBottom = bottom
+        params.bgMotionKind = {
+            switch comp.backgroundMotion {
+            case .none: return 0
+            case .drift: return 1
+            case .aurora: return 2
+            case .waves: return 3
+            }
+        }()
+        params.cornerRadiusPx = Float(comp.cornerRadius)
+        params.shadowIntensity = Float(comp.shadowIntensity)
+
+        let activeZoom = controller.activeZoom(at: controller.timelineSec)
+        params.zoomScale = Float(activeZoom?.effectiveScale ?? 1.0)
+        params.focusCenter = SIMD2<Float>(
+            Float(activeZoom?.focus.cx ?? 0.5),
+            Float(activeZoom?.focus.cy ?? 0.5)
+        )
+
+        if let pos = controller.resolveNativePosition(rawSec: controller.timelineSec),
+           controller.document.timeline.clips.indices.contains(Int(pos.clipIndex)) {
+            let clip = controller.document.timeline.clips[Int(pos.clipIndex)]
+            params.rotate180 = (clip.rotation == 180)
+        }
+
+        if comp.layoutPreset == .pictureInPicture || comp.layoutPreset == .cameraOnly {
+            let s = Float(comp.webcamSize)
+            let cx = Float(comp.webcamNormalizedX)
+            let cy = Float(comp.webcamNormalizedY)
+            params.webcamRectNorm = SIMD4<Float>(cx - s * 0.5, cy - s * 0.5, s, s)
+        } else {
+            params.webcamRectNorm = .zero
+        }
+        params.webcamShape = {
+            switch comp.webcamShape {
+            case .circle: return 0
+            case .rounded: return 1
+            case .square: return 2
+            }
+        }()
+        params.webcamMirror = comp.webcamMirror
+
+        if comp.editableCursorEnabled {
+            let sample = controller.cursorSample(at: controller.timelineSec)
+            params.cursorNorm = SIMD2<Float>(Float(sample.x), Float(sample.y))
+            params.cursorScale = Float(comp.cursorScale)
+            params.cursorClickPulse = sample.clickPulse
+        } else {
+            params.cursorNorm = SIMD2<Float>(-1, -1)
+        }
+
+        params.annotations = controller.activeAnnotations(at: controller.timelineSec).map { ann in
+            let kind: UInt32
+            let fill: SIMD4<Float>
+            let stroke: SIMD4<Float>
+            switch ann.type {
+            case .text:
+                kind = 0
+                fill = SIMD4<Float>(0.06, 0.08, 0.12, 0.72)
+                stroke = SIMD4<Float>(0.06, 0.72, 0.51, 0.85)
+            case .figure:
+                kind = 1
+                fill = SIMD4<Float>(0.06, 0.72, 0.51, 0.20)
+                stroke = SIMD4<Float>(0.06, 0.72, 0.51, 0.95)
+            case .blur:
+                kind = 2
+                fill = SIMD4<Float>(0.12, 0.14, 0.18, 0.85)
+                stroke = SIMD4<Float>(0.9, 0.9, 0.95, 0.25)
+            case .image:
+                kind = 3
+                fill = SIMD4<Float>(0.10, 0.12, 0.16, 0.55)
+                stroke = SIMD4<Float>(0.9, 0.9, 0.95, 0.45)
+            }
+            return MetalAnnotationVector(
+                xNorm: Float(ann.position.x / 100.0),
+                yNorm: Float(ann.position.y / 100.0),
+                wNorm: Float(ann.size.width / 100.0),
+                hNorm: Float(ann.size.height / 100.0),
+                kind: kind,
+                fillColor: fill,
+                strokeColor: stroke,
+                cornerPx: 8
+            )
+        }
+
+        return params
+    }
+
+    private static func backdropColors(comp: EditorCompositionSettings) -> (SIMD4<Float>, SIMD4<Float>) {
+        if comp.backgroundKind == .solid {
+            let c = rgbaFloat(hex: comp.backgroundColorHex)
+            return (c, c)
+        }
+        switch comp.backgroundGradientIndex % 4 {
+        case 1:
+            return (SIMD4<Float>(0.06, 0.09, 0.16, 1), SIMD4<Float>(0.12, 0.23, 0.54, 1))
+        case 2:
+            return (SIMD4<Float>(0.02, 0.31, 0.23, 1), SIMD4<Float>(0.06, 0.09, 0.16, 1))
+        case 3:
+            return (SIMD4<Float>(0.23, 0.03, 0.39, 1), SIMD4<Float>(0.04, 0.05, 0.09, 1))
+        default:
+            return (SIMD4<Float>(0.04, 0.05, 0.07, 1), SIMD4<Float>(0.07, 0.09, 0.15, 1))
+        }
+    }
+
+    private static func rgbaFloat(hex: String) -> SIMD4<Float> {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var int: UInt64 = 0
+        Scanner(string: cleaned).scanHexInt64(&int)
+        guard cleaned.count == 6 else { return SIMD4<Float>(0.06, 0.09, 0.16, 1) }
+        return SIMD4<Float>(
+            Float((int >> 16) & 0xff) / 255.0,
+            Float((int >> 8) & 0xff) / 255.0,
+            Float(int & 0xff) / 255.0,
+            1.0
+        )
     }
 }
 
@@ -52,15 +186,18 @@ public final class ZeroCopyPreviewPlayer: ObservableObject {
 public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var previewPlayer: ZeroCopyPreviewPlayer
+    @ObservedObject var webcam: WebcamCaptureManager
     @Binding var viewportRect: OsViewportRect
 
     public init(
         controller: AppDocumentController,
         previewPlayer: ZeroCopyPreviewPlayer,
+        webcam: WebcamCaptureManager,
         viewportRect: Binding<OsViewportRect>
     ) {
         self.controller = controller
         self.previewPlayer = previewPlayer
+        self.webcam = webcam
         self._viewportRect = viewportRect
     }
 
@@ -83,14 +220,10 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
                 let assetPath = controller.document.assets.first(where: { $0.kind == .video })?.originalPath
                 previewPlayer.loadIfNeeded(path: assetPath)
                 let srcSec = controller.resolveNativePosition(rawSec: controller.timelineSec)?.sourceSec ?? controller.timelineSec
-                let pixelBuffer = previewPlayer.copyPixelBuffer(atSourceSec: srcSec)
-                let activeZoom = controller.activeZoom(at: controller.timelineSec)
-                let zoomScale = Float(activeZoom?.effectiveScale ?? 1.0)
-                let focus = SIMD2<Float>(
-                    Float(activeZoom?.focus.cx ?? 0.5),
-                    Float(activeZoom?.focus.cy ?? 0.5)
-                )
-                host.submitZeroCopyFrame(pixelBuffer, zoomScale: zoomScale, focusCenter: focus)
+                let screenBuffer = previewPlayer.copyPixelBuffer(atSourceSec: srcSec)
+                let webcamBuffer = webcam.latestPixelBuffer
+                let params = MetalSceneParamsBuilder.build(from: controller)
+                host.submitZeroCopyScene(screenBuffer: screenBuffer, webcamBuffer: webcamBuffer, params: params)
             }
         }
         return host
@@ -103,13 +236,8 @@ public struct MetalZeroCopyCanvasRepresentable: NSViewRepresentable {
             nsView.sceneWidth = Float(primaryVideo.width)
             nsView.sceneHeight = Float(primaryVideo.height)
         }
-        let activeZoom = controller.activeZoom(at: controller.timelineSec)
-        let zoomScale = Float(activeZoom?.effectiveScale ?? 1.0)
-        let focus = SIMD2<Float>(
-            Float(activeZoom?.focus.cx ?? 0.5),
-            Float(activeZoom?.focus.cy ?? 0.5)
-        )
-        nsView.submitZeroCopyFrame(nil, zoomScale: zoomScale, focusCenter: focus)
+        let params = MetalSceneParamsBuilder.build(from: controller)
+        nsView.submitZeroCopyScene(screenBuffer: nil, webcamBuffer: webcam.latestPixelBuffer, params: params)
         nsView.renderCurrentFrame()
     }
 }
@@ -130,39 +258,28 @@ public struct MetalPreviewContainerView: View {
     public var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
-                backgroundBackdrop
-                    .frame(width: geo.size.width, height: geo.size.height)
-
                 MetalZeroCopyCanvasRepresentable(
                     controller: controller,
                     previewPlayer: previewPlayer,
+                    webcam: webcam,
                     viewportRect: $viewportRect
                 )
                 .frame(width: geo.size.width, height: geo.size.height)
-                .clipShape(RoundedRectangle(cornerRadius: controller.composition.cornerRadius))
-                .shadow(
-                    color: .black.opacity(controller.composition.shadowIntensity * 0.7),
-                    radius: CGFloat(controller.composition.shadowIntensity * 26),
-                    y: 8
-                )
 
-                // Interactive Overlay Stage aligned to C-ABI OsViewportRect
+                // Interactive Overlay Handles aligned to C-ABI OsViewportRect
                 ZStack(alignment: .topLeading) {
                     if controller.document.assets.isEmpty {
                         emptyStageHint
                     }
 
-                    // Active annotations at playhead
                     ForEach(controller.activeAnnotations(at: controller.timelineSec)) { ann in
                         annotationOverlayView(ann)
                     }
 
-                    // Active or selected zoom focus target
                     if let zoom = selectedOrActiveZoom {
                         zoomFocusReticle(zoom)
                     }
 
-                    // Webcam PiP overlay
                     if controller.composition.layoutPreset == .pictureInPicture || controller.composition.layoutPreset == .cameraOnly {
                         webcamPiPOverlay
                     }
@@ -174,26 +291,6 @@ public struct MetalPreviewContainerView: View {
         .background(Color.black)
     }
 
-    @ViewBuilder
-    private var backgroundBackdrop: some View {
-        switch controller.composition.backgroundKind {
-        case .solid:
-            Color(hex: controller.composition.backgroundColorHex)
-        case .gradient:
-            LinearGradient(
-                colors: gradientPalette(controller.composition.backgroundGradientIndex),
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .image:
-            LinearGradient(
-                colors: [Color(red: 0.08, green: 0.12, blue: 0.18), Color(red: 0.04, green: 0.05, blue: 0.08)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-    }
-
     private var emptyStageHint: some View {
         VStack(spacing: 8) {
             Image(systemName: "sparkles.tv")
@@ -202,7 +299,7 @@ public struct MetalPreviewContainerView: View {
             Text("Metal Zero-Copy Stage Ready")
                 .font(.headline)
                 .foregroundStyle(.white)
-            Text("CAMetalLayer · bgra8Unorm · framebufferOnly · 60 fps")
+            Text("CAMetalLayer · 5-Pass MSL Shaders · CVMetalTextureCache · 60 fps")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -273,20 +370,16 @@ public struct MetalPreviewContainerView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .frame(width: boxW, height: boxH)
-                    .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
             case .figure:
                 Image(systemName: "arrow.right")
                     .font(.title.weight(.bold))
                     .foregroundStyle(Color(hex: ann.figureData?.color ?? "#10b981"))
                     .frame(width: boxW, height: boxH)
             case .blur:
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(.ultraThinMaterial)
-                    .frame(width: boxW, height: boxH)
+                Color.clear.frame(width: boxW, height: boxH)
             case .image:
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [4]))
-                    .overlay(Image(systemName: "photo").foregroundStyle(.white))
+                Image(systemName: "photo")
+                    .foregroundStyle(.white)
                     .frame(width: boxW, height: boxH)
             }
         }
@@ -319,50 +412,22 @@ public struct MetalPreviewContainerView: View {
         let size = max(64, min(w, h) * CGFloat(controller.composition.webcamSize))
         let px = CGFloat(controller.composition.webcamNormalizedX) * w
         let py = CGFloat(controller.composition.webcamNormalizedY) * h
-        let radius: CGFloat = {
-            switch controller.composition.webcamShape {
-            case .circle: return size * 0.5
-            case .rounded: return 14
-            case .square: return 4
-            }
-        }()
 
-        return ZStack {
-            if webcam.isRunning {
-                CameraPreviewLayerView(session: webcam.captureSession, mirrored: controller.composition.webcamMirror)
-            } else {
-                ZStack {
-                    Color(red: 0.1, green: 0.12, blue: 0.16)
-                    Image(systemName: "person.crop.circle.fill")
-                        .font(.system(size: size * 0.42))
-                        .foregroundStyle(.white.opacity(0.65))
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: radius))
-        .overlay(
-            RoundedRectangle(cornerRadius: radius)
-                .stroke(Color.white.opacity(0.28), lineWidth: 1.5)
-        )
-        .shadow(radius: 10)
-        .position(x: px, y: py)
-        .gesture(
-            DragGesture()
-                .onChanged { value in
-                    controller.composition.webcamNormalizedX = min(0.95, max(0.05, Double(value.location.x / w)))
-                    controller.composition.webcamNormalizedY = min(0.95, max(0.05, Double(value.location.y / h)))
-                }
-        )
-    }
-
-    private func gradientPalette(_ idx: Int) -> [Color] {
-        switch idx % 4 {
-        case 1: return [Color(hex: "#0f172a"), Color(hex: "#1e3a8a")]
-        case 2: return [Color(hex: "#064e3b"), Color(hex: "#0f172a")]
-        case 3: return [Color(hex: "#3b0764"), Color(hex: "#090d16")]
-        default: return [Color(hex: "#0a0d12"), Color(hex: "#111827")]
-        }
+        return Color.clear
+            .frame(width: size, height: size)
+            .contentShape(Rectangle())
+            .overlay(
+                RoundedRectangle(cornerRadius: controller.composition.webcamShape == .circle ? size * 0.5 : 14)
+                    .stroke(Color.white.opacity(0.22), lineWidth: 1)
+            )
+            .position(x: px, y: py)
+            .gesture(
+                DragGesture()
+                    .onChanged { value in
+                        controller.composition.webcamNormalizedX = min(0.95, max(0.05, Double(value.location.x / w)))
+                        controller.composition.webcamNormalizedY = min(0.95, max(0.05, Double(value.location.y / h)))
+                    }
+            )
     }
 }
 

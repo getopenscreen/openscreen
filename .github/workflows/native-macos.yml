@@ -66,3 +66,12 @@ jobs:
           cd native/macos/OpenScreenApp
           swift build
           swift test
+
+      - name: Smoke package OpenScreen.app and .dmg
+        run: |
+          chmod +x native/macos/scripts/package-macos-native.sh
+          bash native/macos/scripts/package-macos-native.sh --skip-rust --out-dir "${RUNNER_TEMP}/macos-native-dist"
+          test -x "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/MacOS/OpenScreenApp"
+          test -f "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/Info.plist"
+          test -f "${RUNNER_TEMP}/macos-native-dist/OpenScreen.app/Contents/Resources/AppIcon.icns"
+          hdiutil verify "${RUNNER_TEMP}/macos-native-dist/OpenScreen-macOS-native.dmg"

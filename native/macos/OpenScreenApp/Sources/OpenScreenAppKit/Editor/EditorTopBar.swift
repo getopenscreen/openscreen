@@ -92,6 +92,7 @@ public struct EditorTopBar: View {
                 } label: {
                     Image(systemName: "arrow.uturn.backward")
                 }
+                .keyboardShortcut("z", modifiers: .command)
                 .disabled(!controller.canUndo)
                 .help(i18n.string("topbar.undo"))
 
@@ -100,6 +101,7 @@ public struct EditorTopBar: View {
                 } label: {
                     Image(systemName: "arrow.uturn.forward")
                 }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(!controller.canRedo)
                 .help(i18n.string("topbar.redo"))
 

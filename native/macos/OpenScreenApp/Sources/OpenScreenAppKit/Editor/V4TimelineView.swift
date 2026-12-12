@@ -5,6 +5,7 @@ public struct V4TimelineView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @State private var pixelsPerSecond: Double = 42.0
+    @State private var dragStartOffsetSec: [String: Double] = [:]
 
     public init(controller: AppDocumentController, i18n: LocalizationManager) {
         self.controller = controller
@@ -48,7 +49,7 @@ public struct V4TimelineView: View {
     }
 
     private var transportToolbar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 controller.togglePlay()
             } label: {
@@ -75,6 +76,7 @@ public struct V4TimelineView: View {
                     .foregroundStyle(controller.muteRecording ? Color.red : .primary)
             }
             .buttonStyle(.bordered)
+            .help("Mute Recording Audio")
 
             Text("\(formatTimecode(controller.timelineSec)) / \(formatTimecode(timelineDuration))")
                 .font(.system(.caption, design: .monospaced))
@@ -86,6 +88,19 @@ public struct V4TimelineView: View {
             }
 
             Spacer()
+
+            Button("Split") {
+                controller.splitClip(atTimelineSec: controller.timelineSec)
+            }
+            .keyboardShortcut("b", modifiers: .command)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button("+ Trim") {
+                controller.addTrimRange(startSec: controller.timelineSec, endSec: controller.timelineSec + 1.0)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
 
             Button("+ Zoom") { controller.addZoomRegion() }
                 .buttonStyle(.bordered)
@@ -108,6 +123,7 @@ public struct V4TimelineView: View {
                 } label: {
                     Image(systemName: "trash")
                 }
+                .keyboardShortcut(.delete, modifiers: [])
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
@@ -191,14 +207,47 @@ public struct V4TimelineView: View {
             }
             ForEach(controller.document.timeline.trimRanges) { trim in
                 let x = CGFloat(trim.startSec * pixelsPerSecond)
-                let w = max(12, CGFloat((trim.endSec - trim.startSec) * pixelsPerSecond))
-                pillView(
-                    title: "Cut",
-                    color: .red,
-                    selected: controller.selection == .trim(id: trim.id),
-                    width: w,
-                    height: 30
-                )
+                let w = max(18, CGFloat((trim.endSec - trim.startSec) * pixelsPerSecond))
+                HStack(spacing: 0) {
+                    // Left trim handle
+                    Rectangle()
+                        .fill(Color.white.opacity(0.65))
+                        .frame(width: 4, height: 30)
+                        .gesture(
+                            DragGesture()
+                                .onChanged { val in
+                                    let deltaSec = Double(val.translation.width / CGFloat(pixelsPerSecond))
+                                    controller.resizeTrimRange(
+                                        id: trim.id,
+                                        newStartSec: max(0, trim.startSec + deltaSec),
+                                        newEndSec: trim.endSec
+                                    )
+                                }
+                        )
+
+                    Text("Cut")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    // Right trim handle
+                    Rectangle()
+                        .fill(Color.white.opacity(0.65))
+                        .frame(width: 4, height: 30)
+                        .gesture(
+                            DragGesture()
+                                .onChanged { val in
+                                    let deltaSec = Double(val.translation.width / CGFloat(pixelsPerSecond))
+                                    controller.resizeTrimRange(
+                                        id: trim.id,
+                                        newStartSec: trim.startSec,
+                                        newEndSec: max(trim.startSec + 0.1, trim.endSec + deltaSec)
+                                    )
+                                }
+                        )
+                }
+                .frame(width: w, height: 30)
+                .background(Color.red.opacity(controller.selection == .trim(id: trim.id) ? 0.95 : 0.75), in: RoundedRectangle(cornerRadius: 6))
                 .offset(x: x)
                 .onTapGesture {
                     controller.selection = .trim(id: trim.id)
@@ -223,6 +272,21 @@ public struct V4TimelineView: View {
                 .onTapGesture {
                     controller.selection = .zoom(id: zoom.id)
                 }
+                .gesture(
+                    DragGesture()
+                        .onChanged { val in
+                            let baseSec = dragStartOffsetSec[zoom.id] ?? (zoom.startMs / 1000.0)
+                            if dragStartOffsetSec[zoom.id] == nil {
+                                dragStartOffsetSec[zoom.id] = baseSec
+                            }
+                            let nextSec = max(0, baseSec + Double(val.translation.width / CGFloat(pixelsPerSecond)))
+                            controller.moveZoomRegion(id: zoom.id, newStartMs: nextSec * 1000.0)
+                            controller.selection = .zoom(id: zoom.id)
+                        }
+                        .onEnded { _ in
+                            dragStartOffsetSec.removeValue(forKey: zoom.id)
+                        }
+                )
             }
         }
     }
@@ -243,6 +307,21 @@ public struct V4TimelineView: View {
                 .onTapGesture {
                     controller.selection = .annotation(id: ann.id)
                 }
+                .gesture(
+                    DragGesture()
+                        .onChanged { val in
+                            let baseSec = dragStartOffsetSec[ann.id] ?? (ann.startMs / 1000.0)
+                            if dragStartOffsetSec[ann.id] == nil {
+                                dragStartOffsetSec[ann.id] = baseSec
+                            }
+                            let nextSec = max(0, baseSec + Double(val.translation.width / CGFloat(pixelsPerSecond)))
+                            controller.moveAnnotationRegion(id: ann.id, newStartMs: nextSec * 1000.0)
+                            controller.selection = .annotation(id: ann.id)
+                        }
+                        .onEnded { _ in
+                            dragStartOffsetSec.removeValue(forKey: ann.id)
+                        }
+                )
             }
         }
     }

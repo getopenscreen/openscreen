@@ -20,6 +20,7 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
     @Published public private(set) var isRunning: Bool = false
     @Published public private(set) var micInputLevel: Float = 0.0
     @Published public var lastError: String?
+    public private(set) var latestPixelBuffer: CVPixelBuffer?
 
     public nonisolated let captureSession = AVCaptureSession()
     private nonisolated(unsafe) var videoOutput: AVCaptureVideoDataOutput?
@@ -132,6 +133,7 @@ extension WebcamCaptureManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         Task { @MainActor [weak self] in
+            self?.latestPixelBuffer = pixelBuffer
             self?.onVideoSampleBuffer?(pixelBuffer, pts)
         }
     }

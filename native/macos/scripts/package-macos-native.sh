@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+OUT_DIR="${REPO_ROOT}/release/macos-native"
+SKIP_RUST=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out-dir)
+      OUT_DIR="$2"
+      shift 2
+      ;;
+    --skip-rust)
+      SKIP_RUST=1
+      shift
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
+
+if [[ "${SKIP_RUST}" -eq 0 ]]; then
+  echo "==> Building openscreen-core staticlib (release)"
+  cargo build --release -p openscreen-core --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
+fi
+
+STATIC_LIB="${REPO_ROOT}/crates/target/release/libopenscreen_core.a"
+if [[ ! -f "${STATIC_LIB}" ]]; then
+  echo "Error: missing static library ${STATIC_LIB}" >&2
+  exit 1
+fi
+
+echo "==> Building OpenScreenApp (release)"
+swift build -c release --package-path "${REPO_ROOT}/native/macos/OpenScreenApp"
+BIN_DIR="$(swift build -c release --package-path "${REPO_ROOT}/native/macos/OpenScreenApp" --show-bin-path)"
+BIN_PATH="${BIN_DIR}/OpenScreenApp"
+
+if [[ ! -x "${BIN_PATH}" ]]; then
+  echo "Error: missing release binary ${BIN_PATH}" >&2
+  exit 1
+fi
+
+APP_BUNDLE="${OUT_DIR}/OpenScreen.app"
+CONTENTS_DIR="${APP_BUNDLE}/Contents"
+MACOS_DIR="${CONTENTS_DIR}/MacOS"
+RESOURCES_DIR="${CONTENTS_DIR}/Resources"
+
+rm -rf "${APP_BUNDLE}"
+mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
+
+cp "${BIN_PATH}" "${MACOS_DIR}/OpenScreenApp"
+chmod +x "${MACOS_DIR}/OpenScreenApp"
+
+if [[ -f "${REPO_ROOT}/icons/icons/mac/icon.icns" ]]; then
+  cp "${REPO_ROOT}/icons/icons/mac/icon.icns" "${RESOURCES_DIR}/AppIcon.icns"
+elif [[ -f "${REPO_ROOT}/icons/icons/png/1024x1024.png" ]] && command -v iconutil >/dev/null 2>&1; then
+  ICONSET_DIR="${OUT_DIR}/AppIcon.iconset"
+  rm -rf "${ICONSET_DIR}"
+  mkdir -p "${ICONSET_DIR}"
+  sips -z 16 16     "${REPO_ROOT}/icons/icons/png/1024x1024.png" --out "${ICONSET_DIR}/icon_16x16.png" >/dev/null
+  sips -z 32 32     "${REPO_ROOT}/icons/icons/png/1024x1024.png" --out "${ICONSET_DIR}/icon_16x16@2x.png" >/dev/null
+  sips -z 128 128   "${REPO_ROOT}/icons/icons/png/1024x1024.png" --out "${ICONSET_DIR}/icon_128x128.png" >/dev/null
+  sips -z 256 256   "${REPO_ROOT}/icons/icons/png/1024x1024.png" --out "${ICONSET_DIR}/icon_256x256.png" >/dev/null
+  sips -z 512 512   "${REPO_ROOT}/icons/icons/png/1024x1024.png" --out "${ICONSET_DIR}/icon_512x512.png" >/dev/null
+  iconutil -c icns "${ICONSET_DIR}" -o "${RESOURCES_DIR}/AppIcon.icns"
+  rm -rf "${ICONSET_DIR}"
+fi
+
+printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
+
+cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>OpenScreen</string>
+  <key>CFBundleExecutable</key>
+  <string>OpenScreenApp</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.getopenscreen.OpenScreen</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>OpenScreen</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>2.0.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSCameraUsageDescription</key>
+  <string>OpenScreen captures your camera for picture-in-picture recordings.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>OpenScreen records your microphone for narration and voiceovers.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>OpenScreen captures screens and windows using ScreenCaptureKit.</string>
+</dict>
+</plist>
+PLIST
+
+echo "==> Verifying static linkage of openscreen_core"
+if otool -L "${MACOS_DIR}/OpenScreenApp" | grep -q "openscreen_core"; then
+  echo "Error: OpenScreenApp dynamically links openscreen_core instead of staticlib" >&2
+  exit 1
+fi
+
+echo "==> Ad-hoc signing OpenScreen.app"
+codesign --force --deep --sign - "${APP_BUNDLE}"
+codesign --verify --deep --strict "${APP_BUNDLE}"
+
+DMG_STAGE="${OUT_DIR}/dmg-staging"
+DMG_PATH="${OUT_DIR}/OpenScreen-macOS-native.dmg"
+rm -rf "${DMG_STAGE}" "${DMG_PATH}"
+mkdir -p "${DMG_STAGE}"
+cp -R "${APP_BUNDLE}" "${DMG_STAGE}/"
+ln -s /Applications "${DMG_STAGE}/Applications"
+
+echo "==> Creating DMG at ${DMG_PATH}"
+hdiutil create -volname "OpenScreen" -srcfolder "${DMG_STAGE}" -ov -format UDZO "${DMG_PATH}" >/dev/null
+rm -rf "${DMG_STAGE}"
+
+echo "==> Packaged successfully:"
+ls -lh "${APP_BUNDLE}/Contents/MacOS/OpenScreenApp" "${DMG_PATH}"

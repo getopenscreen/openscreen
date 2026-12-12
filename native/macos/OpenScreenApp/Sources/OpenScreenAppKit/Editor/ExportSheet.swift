@@ -39,12 +39,15 @@ public final class NativeExportCoordinator: ObservableObject {
     @Published public var errorMessage: String?
 
     private var exportTask: Task<Void, Never>?
+    private var activeWriter: AVAssetWriter?
 
     public init() {}
 
     public func cancel() {
         exportTask?.cancel()
         exportTask = nil
+        activeWriter?.cancelWriting()
+        activeWriter = nil
         isExporting = false
         statusText = "Cancelled"
     }
@@ -76,7 +79,13 @@ public final class NativeExportCoordinator: ObservableObject {
 
                 switch format {
                 case .mp4:
-                    try await exportMP4(sourcePath: sourcePath, destinationURL: destinationURL)
+                    try await exportMP4WithVideoToolbox(
+                        sourcePath: sourcePath,
+                        destinationURL: destinationURL,
+                        width: Int(dims.width),
+                        height: Int(dims.height),
+                        fps: fps
+                    )
                 case .gif:
                     try await exportGIF(sourcePath: sourcePath, destinationURL: destinationURL, fps: fps, loop: gifLoop)
                 }
@@ -97,39 +106,86 @@ public final class NativeExportCoordinator: ObservableObject {
         }
     }
 
-    private func exportMP4(sourcePath: String?, destinationURL: URL) async throws {
+    private func exportMP4WithVideoToolbox(
+        sourcePath: String?,
+        destinationURL: URL,
+        width: Int,
+        height: Int,
+        fps: Int
+    ) async throws {
         try? FileManager.default.removeItem(at: destinationURL)
         if let sourcePath, FileManager.default.fileExists(atPath: sourcePath) {
             let asset = AVURLAsset(url: URL(fileURLWithPath: sourcePath))
-            guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
-                throw NSError(domain: "OpenScreenExport", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unable to initialize AVAssetExportSession."])
-            }
-            session.outputURL = destinationURL
-            session.outputFileType = .mp4
-            statusText = "Encoding MP4 (VideoToolbox)…"
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            if let videoTrack = tracks.first {
+                let durationSec = max(0.1, CMTimeGetSeconds(try await asset.load(.duration)))
+                let reader = try AVAssetReader(asset: asset)
+                let readerOutput = AVAssetReaderTrackOutput(
+                    track: videoTrack,
+                    outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+                )
+                reader.add(readerOutput)
 
-            let progressPoller = Task {
-                while !Task.isCancelled && session.status == .exporting {
-                    await MainActor.run { self.progress = Double(session.progress) }
-                    try? await Task.sleep(nanoseconds: 100_000_000)
+                let writer = try AVAssetWriter(outputURL: destinationURL, fileType: .mp4)
+                self.activeWriter = writer
+                let videoSettings: [String: Any] = [
+                    AVVideoCodecKey: AVVideoCodecType.h264,
+                    AVVideoWidthKey: width,
+                    AVVideoHeightKey: height,
+                    AVVideoCompressionPropertiesKey: [
+                        AVVideoAverageBitRateKey: 12_000_000,
+                        AVVideoExpectedSourceFrameRateKey: fps,
+                    ],
+                ]
+                let writerInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+                writerInput.expectsMediaDataInRealTime = false
+                writer.add(writerInput)
+
+                guard reader.startReading() else {
+                    throw reader.error ?? NSError(domain: "OpenScreenExport", code: 2, userInfo: [NSLocalizedDescriptionKey: "AVAssetReader failed to start."])
                 }
-            }
-            await session.export()
-            progressPoller.cancel()
+                writer.startWriting()
+                writer.startSession(atSourceTime: .zero)
+                statusText = "Encoding MP4 (AVAssetWriter VideoToolbox)…"
 
-            if let err = session.error {
-                throw err
+                while !Task.isCancelled {
+                    if writerInput.isReadyForMoreMediaData {
+                        if let sample = readerOutput.copyNextSampleBuffer() {
+                            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                            writerInput.append(sample)
+                            progress = min(0.98, max(0.0, CMTimeGetSeconds(pts) / durationSec))
+                        } else {
+                            break
+                        }
+                    } else {
+                        try await Task.sleep(nanoseconds: 5_000_000)
+                    }
+                }
+                if Task.isCancelled {
+                    reader.cancelReading()
+                    writer.cancelWriting()
+                    return
+                }
+                writerInput.markAsFinished()
+                await writer.finishWriting()
+                self.activeWriter = nil
+                if let err = writer.error {
+                    throw err
+                }
+                return
             }
-        } else {
-            // Render a valid minimal VideoToolbox MP4 frame when no media file is attached (e.g. demo project).
-            statusText = "Writing placeholder VideoToolbox MP4…"
-            progress = 0.5
-            try await writeSingleFrameMP4(to: destinationURL, width: 1280, height: 720)
         }
+
+        // Render a valid minimal VideoToolbox H.264 MP4 when no media file is attached on disk.
+        statusText = "Writing VideoToolbox H.264 MP4…"
+        progress = 0.5
+        try await writeSyntheticMP4(to: destinationURL, width: width, height: height, frameCount: 4, fps: fps)
     }
 
-    private func writeSingleFrameMP4(to url: URL, width: Int, height: Int) async throws {
+    public func writeSyntheticMP4(to url: URL, width: Int, height: Int, frameCount: Int = 4, fps: Int = 30) async throws {
+        try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        self.activeWriter = writer
         let settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
@@ -147,19 +203,28 @@ public final class NativeExportCoordinator: ObservableObject {
         writer.add(input)
         writer.startWriting()
         writer.startSession(atSourceTime: .zero)
-        var pb: CVPixelBuffer?
-        CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
-        if let pb {
-            adaptor.append(pb, withPresentationTime: .zero)
+        for idx in 0..<max(1, frameCount) {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+            if let pb {
+                let pts = CMTime(value: CMTimeValue(idx), timescale: CMTimeScale(max(1, fps)))
+                adaptor.append(pb, withPresentationTime: pts)
+            }
+            progress = Double(idx + 1) / Double(max(1, frameCount))
         }
         input.markAsFinished()
         await writer.finishWriting()
+        self.activeWriter = nil
         if let err = writer.error {
             throw err
         }
     }
 
-    private func exportGIF(sourcePath: String?, destinationURL: URL, fps: Int, loop: Bool) async throws {
+    public func exportGIF(sourcePath: String?, destinationURL: URL, fps: Int, loop: Bool) async throws {
+        try? FileManager.default.removeItem(at: destinationURL)
         statusText = "Generating Animated GIF…"
         let frameCount = 12
         guard let dest = CGImageDestinationCreateWithURL(
@@ -202,6 +267,7 @@ public final class NativeExportCoordinator: ObservableObject {
             if let ctx = CGContext(data: nil, width: 320, height: 180, bitsPerComponent: 8, bytesPerRow: 320 * 4, space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
                let img = ctx.makeImage() {
                 for i in 0..<frameCount {
+                    try Task.checkCancellation()
                     CGImageDestinationAddImage(dest, img, frameProps as CFDictionary)
                     progress = Double(i + 1) / Double(frameCount)
                 }

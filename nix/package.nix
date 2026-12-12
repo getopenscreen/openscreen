@@ -91,7 +91,7 @@ buildNpmPackage {
       );
     };
 
-  npmDepsHash = "sha256-jf4niXIhU+Y2A5KMzSt5wQo4qwW98+0GKF3e4H8hEZo=";
+  npmDepsHash = "sha256-usRGyeG1ZtS8Zm7t/XPt+UfaM7+g8WgxwwBwZQ/qhh0=";
 
   env.ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
   env.OPENSCREEN_VOICE_TREATMENT_ARCHIVES = toString voiceArchives;

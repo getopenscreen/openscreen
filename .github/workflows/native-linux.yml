@@ -19,7 +19,7 @@ jobs:
     name: Rust GTK4 + Libadwaita (ubuntu-24.04)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install GTK4, Libadwaita, pkg-config, and Xvfb
         run: |
@@ -36,7 +36,7 @@ jobs:
           components: clippy
 
       - name: Cache Cargo registry and target
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry

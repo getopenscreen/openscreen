@@ -300,6 +300,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	isNativeLinuxCaptureAvailable: () => {
 		return ipcRenderer.invoke("is-native-linux-capture-available");
 	},
+	getKeystrokeOverlayAvailability: () => {
+		return ipcRenderer.invoke("get-keystroke-overlay-availability");
+	},
 	prepareNativeLinuxRecording: (request: NativeLinuxRecordingRequest) => {
 		return ipcRenderer.invoke("prepare-native-linux-recording", request);
 	},
@@ -629,6 +632,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	},
 	notifyCountdownOverlayCleared: (runId: number) => {
 		ipcRenderer.send("countdown-overlay-cleared", runId);
+	},
+	onKeystrokeKey: (callback: (vk: number, modifiers: number) => void) => {
+		const listener = (_event: unknown, vk: number, modifiers: number) => callback(vk, modifiers);
+		ipcRenderer.on("keystroke-overlay-key", listener);
+		return () => ipcRenderer.removeListener("keystroke-overlay-key", listener);
 	},
 	onRequestSaveBeforeClose: (callback: () => Promise<boolean> | boolean) => {
 		const listener = async () => {

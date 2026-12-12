@@ -116,34 +116,56 @@ const CONTENT_PROTECTION_BREAKS_CLICK_THROUGH = (() => {
 	return Number.isFinite(build) && build < 22621;
 })();
 
-function applyContentProtection(win: BrowserWindow, label: string, { clickThrough = false } = {}) {
-	if (CONTENT_PROTECTION_DISABLED) {
+/** Why content protection cannot be applied, or null when it can. */
+export type ContentProtectionBlocker = "env-disabled" | "macos-display" | "windows-click-through";
+
+/**
+ * Pure pre-flight check: the same conditions `applyContentProtection` uses, but
+ * callable before a window exists. The keystroke overlay needs this because it
+ * is click-through: on Windows before 11 22H2 protection is skipped, so its
+ * badges — including passwords typed during a take — would land in the video.
+ */
+export function contentProtectionBlocker(clickThrough = false): ContentProtectionBlocker | null {
+	if (CONTENT_PROTECTION_DISABLED) return "env-disabled";
+	if (CONTENT_PROTECTION_BREAKS_DISPLAY && !CONTENT_PROTECTION_FORCED) return "macos-display";
+	if (clickThrough && CONTENT_PROTECTION_BREAKS_CLICK_THROUGH && !CONTENT_PROTECTION_FORCED)
+		return "windows-click-through";
+	return null;
+}
+
+/** Returns whether protection was actually applied (false on every skip path). */
+export function applyContentProtection(
+	win: BrowserWindow,
+	label: string,
+	{ clickThrough = false } = {},
+): boolean {
+	const blocker = contentProtectionBlocker(clickThrough);
+	if (!blocker) {
+		win.setContentProtection(true);
+		return true;
+	}
+	if (blocker === "env-disabled") {
 		console.warn(
 			`[content-protection] OFF for the ${label} window ` +
 				"(OPENSCREEN_DISABLE_CONTENT_PROTECTION=1) — it will appear in screen captures, " +
 				"including recordings. Unset it for anything but automated testing.",
 		);
-		return;
-	}
-	if (CONTENT_PROTECTION_BREAKS_DISPLAY && !CONTENT_PROTECTION_FORCED) {
+	} else if (blocker === "macos-display") {
 		console.warn(
 			`[content-protection] OFF for the ${label} window — macOS ` +
 				`${process.getSystemVersion()} never displays a content-protected window, so ` +
 				"enabling it would make this window permanently invisible. It may therefore appear " +
 				"in screen captures. Set OPENSCREEN_FORCE_CONTENT_PROTECTION=1 to re-test.",
 		);
-		return;
-	}
-	if (clickThrough && CONTENT_PROTECTION_BREAKS_CLICK_THROUGH && !CONTENT_PROTECTION_FORCED) {
+	} else {
 		console.warn(
 			`[content-protection] OFF for the ${label} window — Windows ` +
 				`${process.getSystemVersion()} (before 11 22H2) never lets a content-protected ` +
 				"click-through window take a click. It will therefore appear in screen captures, " +
 				"including recordings. Set OPENSCREEN_FORCE_CONTENT_PROTECTION=1 to re-test.",
 		);
-		return;
 	}
-	win.setContentProtection(true);
+	return false;
 }
 
 // Asset base URL for renderer (wallpapers, etc.). Packaged: extraResources copies
@@ -947,6 +969,51 @@ export function createCountdownOverlayWindow(): BrowserWindow {
 	} else {
 		win.loadFile(path.join(RENDERER_DIST, "index.html"), {
 			query: { windowType: "countdown-overlay" },
+		});
+	}
+
+	markSheetless(win);
+	return win;
+}
+
+/**
+ * Transparent click-through window that shows the keys pressed while a take is live
+ * (`keystrokeOverlay.ts` owns the lifecycle). Unlike the countdown overlay this one is
+ * visible DURING the capture, so content protection is what keeps it out of the video —
+ * same trade as the HUD: on Windows before 11 22H2 the protection has to go, and the
+ * badges would land in the recording (see applyContentProtection).
+ */
+export function createKeystrokeOverlayWindow(): BrowserWindow {
+	const win = new BrowserWindow({
+		width: 480,
+		height: 200,
+		frame: false,
+		resizable: false,
+		alwaysOnTop: true,
+		skipTaskbar: true,
+		focusable: false,
+		transparent: true,
+		backgroundColor: "#00000000",
+		hasShadow: false,
+		show: false,
+		webPreferences: {
+			preload: path.join(__dirname, "preload.mjs"),
+			additionalArguments: [ASSET_BASE_URL_ARG],
+			nodeIntegration: false,
+			contextIsolation: true,
+			backgroundThrottling: false,
+		},
+	});
+
+	win.setIgnoreMouseEvents(true);
+	applyContentProtection(win, "keystroke overlay", { clickThrough: true });
+	keepAlwaysOnTop(win);
+
+	if (VITE_DEV_SERVER_URL) {
+		win.loadURL(VITE_DEV_SERVER_URL + "?windowType=keystroke-overlay");
+	} else {
+		win.loadFile(path.join(RENDERER_DIST, "index.html"), {
+			query: { windowType: "keystroke-overlay" },
 		});
 	}
 

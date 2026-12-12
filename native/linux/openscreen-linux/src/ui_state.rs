@@ -14,11 +14,11 @@ use openscreen_core::audio_live::{
 };
 use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::{
-    AnnotationType, AxcutDocument, AxcutWord, LayoutPreset, RegionOrigin, WordSource,
+    AnnotationType, AxcutDocument, AxcutWord, LayoutPreset, WordSource,
 };
 use openscreen_core::export::ExportFormat;
 use openscreen_core::scene::{build_scene_description, SceneDescription, SceneOutput};
-use openscreen_core::store::{next_unique_id, now_iso8601};
+use openscreen_core::store::now_iso8601;
 use openscreen_core::timeline::coalesced_trim_groups;
 use serde::{Deserialize, Serialize};
 
@@ -928,7 +928,7 @@ mod tests {
     use openscreen_core::ai::{ModelTurnOutput, MockWireTransport};
     use openscreen_core::document::{
         create_empty_document, AssetKind, AxcutAsset, AxcutClip, AxcutTranscript, AxcutZoomRegion,
-        ZoomFocus,
+        RegionOrigin, ZoomFocus,
     };
 
     fn sample_doc() -> AxcutDocument {

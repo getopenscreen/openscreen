@@ -29,12 +29,21 @@ async function fileExists(filePath: string): Promise<boolean> {
 	}
 }
 
+async function canInspect(filePath: string, allowedPath: (filePath: string) => boolean) {
+	if (!allowedPath(filePath)) return false;
+	const realPath = await fs.realpath(filePath).catch(() => null);
+	return realPath === null || allowedPath(realPath);
+}
+
 async function resolveAssetMedia(
 	asset: Record<string, unknown>,
 	baseDir: string,
+	allowedPath: (filePath: string) => boolean,
 ): Promise<Record<string, unknown>> {
 	const originalPath = asset.originalPath;
 	if (typeof originalPath !== "string" || !originalPath) return asset;
+	// A picked project is not authority to inspect arbitrary paths it declares.
+	if (!(await canInspect(originalPath, allowedPath))) return asset;
 
 	const cameraTrack = asset.cameraTrack;
 	const cameraPath =
@@ -42,7 +51,9 @@ async function resolveAssetMedia(
 			? cameraTrack.sourcePath
 			: null;
 	const screenExists = await fileExists(originalPath);
-	const cameraMissing = cameraPath !== null && !(await fileExists(cameraPath));
+	const cameraMissing =
+		cameraPath !== null &&
+		(!(await canInspect(cameraPath, allowedPath)) || !(await fileExists(cameraPath)));
 	// Nothing to repair, and this runs on every project open — don't fingerprint
 	// (i.e. open and read) every asset just to confirm what the stats already say.
 	if (screenExists && !cameraMissing) return asset;
@@ -56,7 +67,12 @@ async function resolveAssetMedia(
 			links = null;
 		}
 	} else if (typeof asset.sizeBytes === "number") {
-		links = await findRelocatedMediaByStoredPath(baseDir, originalPath, asset.sizeBytes);
+		links = await findRelocatedMediaByStoredPath(
+			baseDir,
+			originalPath,
+			asset.sizeBytes,
+			allowedPath,
+		);
 		if (links) {
 			console.log(`[media-relink] screen video ${originalPath} -> ${links.screenVideoPath}`);
 		}
@@ -68,13 +84,14 @@ async function resolveAssetMedia(
 			`[media-relink] ${originalPath} is missing and the project recorded no file size for it — refusing to guess a replacement`,
 		);
 	}
-	if (!links) return asset;
+	if (!links || !(await canInspect(links.screenVideoPath, allowedPath))) return asset;
 
 	let nextCameraTrack = cameraTrack;
 	if (
 		isRecord(cameraTrack) &&
 		cameraMissing &&
 		links.webcamVideoPath &&
+		(await canInspect(links.webcamVideoPath, allowedPath)) &&
 		(await fileExists(links.webcamVideoPath))
 	) {
 		console.log(`[media-relink] webcam video ${cameraPath} -> ${links.webcamVideoPath}`);
@@ -92,10 +109,16 @@ async function resolveAssetMedia(
  * Relink registry-known media in a loaded Axcut document without mutating the
  * parsed JSON. Unknown project shapes and unresolved assets pass through.
  */
-export async function relinkProjectMedia(project: unknown, baseDir: string): Promise<unknown> {
+export async function relinkProjectMedia(
+	project: unknown,
+	baseDir: string,
+	allowedPath: (filePath: string) => boolean = () => true,
+): Promise<unknown> {
 	if (!isRecord(project) || !Array.isArray(project.assets)) return project;
 	const assets = await Promise.all(
-		project.assets.map((asset) => (isRecord(asset) ? resolveAssetMedia(asset, baseDir) : asset)),
+		project.assets.map((asset) =>
+			isRecord(asset) ? resolveAssetMedia(asset, baseDir, allowedPath) : asset,
+		),
 	);
 	return { ...project, assets };
 }

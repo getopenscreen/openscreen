@@ -135,10 +135,34 @@ describe("documentAfterProbedDuration", () => {
 			assets: doc.assets.map((a) => ({ ...a, durationSec: 26.517 })),
 		};
 
-		const next = documentAfterProbedDuration(measured, "asset_1", 60, PROJECT);
+		const next = documentAfterProbedDuration(measured, "asset_1", 60, PROJECT, false);
 
 		expect(next?.assets[0].durationSec).toBe(26.517);
 		expect(next?.timeline.clips[0].timelineEndSec).toBeCloseTo(26.517, 3);
+	});
+
+	it("seeds the full measured length when the fallback is shorter", () => {
+		const doc = emptyTimeline("asset_1", ["asset_1"]);
+		const measured: AxcutDocument = {
+			...doc,
+			assets: doc.assets.map((asset) => ({ ...asset, durationSec: 120 })),
+		};
+		const seeded = documentAfterProbedDuration(measured, "asset_1", 60, PROJECT, false);
+		expect(seeded?.timeline.clips[0].sourceEndSec).toBe(120);
+		expect(seeded?.timeline.clips[0].timelineEndSec).toBe(120);
+		expect(documentAfterProbedDuration(seeded ?? null, "asset_1", 120, PROJECT)).toBeNull();
+	});
+
+	it("replaces a stored fallback when a finite event seeds a new clip", () => {
+		const doc = emptyTimeline("asset_1", ["asset_1"]);
+		const withFallback: AxcutDocument = {
+			...doc,
+			assets: doc.assets.map((asset) => ({ ...asset, durationSec: 60 })),
+		};
+		const seeded = documentAfterProbedDuration(withFallback, "asset_1", 30, PROJECT, true);
+		expect(seeded?.assets[0].durationSec).toBe(30);
+		expect(seeded?.timeline.clips[0].sourceEndSec).toBe(30);
+		expect(seeded?.timeline.clips[0].timelineEndSec).toBe(30);
 	});
 
 	it("writes nothing without a document or without assets", () => {

@@ -568,11 +568,18 @@ function rederiveAnchoredRegion<
  *  source extent at all (what `migrateProjectDataToAxcutDocument` produces — the
  *  migration is pure, so it cannot probe the file for a duration), or it still sits at
  *  the pre-probe placeholder length. Both mean "waiting for the real duration". */
-export function clipAwaitsProbedDuration(clip: AxcutClip, assetId: string): boolean {
+export function clipAwaitsProbedDuration(
+	clip: AxcutClip,
+	assetId: string,
+	assetDurationSec?: number,
+): boolean {
 	if (clip.assetId !== assetId || clip.sourceStartSec !== 0) return false;
 	const end = clip.sourceEndSec ?? 0;
 	if (end <= clip.sourceStartSec) return true; // no extent at all (v2 migration)
-	return Math.abs(end - PLACEHOLDER_DURATION_SEC) < 0.01; // still the placeholder
+	return (
+		Math.abs(end - PLACEHOLDER_DURATION_SEC) < 0.01 &&
+		(!assetDurationSec || assetDurationSec === PLACEHOLDER_DURATION_SEC)
+	); // still the placeholder, without a distinct measured duration
 }
 
 /**
@@ -603,7 +610,8 @@ export function applyProbedDuration(
 ): AxcutDocument {
 	if (!Number.isFinite(durationSec) || durationSec <= 0) return document;
 	const clips = document.timeline.clips;
-	if (!clips.some((clip) => clipAwaitsProbedDuration(clip, assetId))) {
+	const assetDurationSec = document.assets.find((asset) => asset.id === assetId)?.durationSec;
+	if (!clips.some((clip) => clipAwaitsProbedDuration(clip, assetId, assetDurationSec))) {
 		// A user may trim the placeholder before metadata arrives. Preserve that edit,
 		// but replace the asset's fallback so later timeline operations use real bounds.
 		const asset = document.assets.find((item) => item.id === assetId);
@@ -626,7 +634,7 @@ export function applyProbedDuration(
 			timelineStartSec: clip.timelineStartSec + shiftSec,
 			timelineEndSec: clip.timelineEndSec + shiftSec,
 		};
-		if (!clipAwaitsProbedDuration(clip, assetId)) return shifted;
+		if (!clipAwaitsProbedDuration(clip, assetId, assetDurationSec)) return shifted;
 		const previousLength = clip.timelineEndSec - clip.timelineStartSec;
 		shiftSec += durationSec - previousLength;
 		return {
@@ -672,12 +680,14 @@ export function applyProbedDuration(
  * `knownSec` came off the OLD video, so applying it to the new project is simply a wrong
  * number. `saveDocument`'s epoch check cannot catch that — the write is issued after the
  * switch rather than across it.
+ * `measured` distinguishes finite metadata from the temporary 60-second fallback.
  */
 export function documentAfterProbedDuration(
 	doc: AxcutDocument | null,
 	assetId: string,
 	knownSec: number,
 	originatingProjectId: string | undefined,
+	measured = true,
 ): AxcutDocument | null {
 	if (!doc || doc.assets.length === 0) return null;
 	if (doc.project.id !== originatingProjectId) return null;
@@ -689,32 +699,34 @@ export function documentAfterProbedDuration(
 			doc.assets.find((asset) => asset.id === doc.project.primaryAssetId) ?? doc.assets[0];
 		const primaryAssetId = primaryAsset.id;
 		// Only the asset that actually fired. `replaceTimeline` pins every clip it
-		// builds to the primary asset, and the seed sizes that clip from `knownSec` —
+		// builds to the primary asset, and the seed sizes that clip from this asset's duration —
 		// so seeding on an event from any OTHER asset writes one video's length under
 		// another's id. Not a lost seed: the primary's own event does its own seeding.
 		if (!primaryAssetId || primaryAssetId !== assetId) return null;
+		const seedDurationSec =
+			!measured && primaryAsset.durationSec && primaryAsset.durationSec > 0
+				? primaryAsset.durationSec
+				: knownSec;
 		const docWithDuration: AxcutDocument = {
 			...doc,
 			project: { ...doc.project, primaryAssetId },
-			// Only a length that was never measured, which is `applyProbedDuration`'s rule
-			// above widened to cover a stored 0 — the seed exists to give `replaceTimeline` a
-			// duration to clamp against, and a 0 defeats that exactly as a missing one does.
+			// Give `replaceTimeline` a nonzero duration to clamp against. A finite
+			// measurement replaces a prior fallback; an unmeasured fallback does not
+			// overwrite a duration the asset already carries.
 			//
 			// An empty timeline is NOT proof the asset is unmeasured: the user can delete
 			// their only clip. And `knownSec` is the 60 s fallback whenever a MediaRecorder
 			// WebM reports a non-finite duration, so writing it unconditionally traded a real
-			// 26.517 for 60 under `history: false`, with no undo to get it back. Left alone,
-			// the recorded length is what the clip below is clamped against, which is the
-			// right number either way.
+			// 26.517 for 60 under `history: false`, with no undo to get it back.
 			assets: doc.assets.map((a) =>
-				a.id === primaryAssetId && !(a.durationSec && a.durationSec > 0)
-					? { ...a, durationSec: knownSec }
+				a.id === primaryAssetId && (measured || !(a.durationSec && a.durationSec > 0))
+					? { ...a, durationSec: seedDurationSec }
 					: a,
 			),
 		};
 		return replaceTimeline(
 			docWithDuration,
-			[{ startSec: 0, endSec: knownSec }],
+			[{ startSec: 0, endSec: seedDurationSec }],
 			"Auto-created full-duration clip",
 		);
 	}

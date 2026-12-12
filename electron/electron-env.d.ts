@@ -456,6 +456,13 @@ interface Window {
 			canceled?: boolean;
 			error?: string;
 		}>;
+		readProjectForImport: () => Promise<{
+			success: boolean;
+			path?: string;
+			project?: unknown;
+			message?: string;
+			canceled?: boolean;
+		}>;
 		loadCurrentProjectFile: () => Promise<{
 			success: boolean;
 			path?: string;

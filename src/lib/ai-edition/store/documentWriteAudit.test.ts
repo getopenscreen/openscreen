@@ -30,7 +30,8 @@
 // and reads each one's trigger off the object literal at the call site. So the
 // table covers every `saveDocument` / `setDocument` written as such in shipped
 // renderer code, and the tests below it pin the names an entry can reach a stack
-// through -- `recordHistory`, called only by those two writers, then `pushHistory`,
+// through -- `recordHistory`, called by those writers and the new-project import,
+// then `pushHistory`,
 // plus undo/redo's own two pushes for the entries they step over.
 //
 // And the third writer, which neither of those names covers:
@@ -656,12 +657,13 @@ describe("every write that can reach the undo stack", () => {
 		expect(scanned.writes.map(sortKey).sort()).toEqual(DECLARED.map(sortKey).sort());
 	});
 
-	// The table stands in for the stack only while these two hold. `recordHistory` is
+	// The table stands in for the stack only while these call sites hold. `recordHistory` is
 	// module-private to `projectStore`, and `pushHistory` is reachable from anywhere
 	// that imports `undoStack` — so the stack grows one more entry point the moment
 	// somebody calls it directly, and the table would stop being the audit.
-	it("goes through `recordHistory`, which only `saveDocument` and `setDocument` call", () => {
+	it("goes through the three declared `recordHistory` call sites", () => {
 		expect(scanned.callsTo.get("recordHistory")).toEqual([
+			{ file: "src/lib/ai-edition/store/projectStore.ts", fn: "importProject" },
 			{ file: "src/lib/ai-edition/store/projectStore.ts", fn: "saveDocument" },
 			{ file: "src/lib/ai-edition/store/projectStore.ts", fn: "setDocument" },
 		]);

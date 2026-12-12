@@ -182,7 +182,7 @@ export async function runLoadedMetadataWrite(
 	// every metadata event for the same unmeasured take.
 	const next =
 		finite || state.document?.timeline.clips.length === 0
-			? documentAfterProbedDuration(state.document, assetId, knownSec, originatingProjectId)
+			? documentAfterProbedDuration(state.document, assetId, knownSec, originatingProjectId, finite)
 			: null;
 	if (next) {
 		// `history: false`: this is the probed duration being folded into the document

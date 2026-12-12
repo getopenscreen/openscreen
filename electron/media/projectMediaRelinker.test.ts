@@ -118,4 +118,49 @@ describe("relinkProjectMedia", () => {
 		expect(relinked.assets[0].cameraTrack.sourcePath).toBe("C:\\Users\\demo\\missing-webcam.mp4");
 		expect(project).toEqual(before);
 	});
+
+	it("does not inspect a declared path denied by the import policy", async () => {
+		const denied = path.join(tempDir, "private.mp4");
+		const stat = vi.spyOn(fs, "stat");
+		const project = { assets: [{ id: "asset-1", originalPath: denied, sizeBytes: 10 }] };
+		const result = await relinkProjectMedia(project, tempDir, () => false);
+		expect(result).toEqual(project);
+		expect(stat).not.toHaveBeenCalledWith(denied);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"does not follow an allowed symlink to forbidden media",
+		async () => {
+			const outside = await fs.mkdtemp(path.join(os.tmpdir(), "openscreen-private-media-"));
+			try {
+				const privateVideo = path.join(outside, "private.mp4");
+				const link = path.join(tempDir, "linked.mp4");
+				await fs.writeFile(privateVideo, "private synthetic bytes");
+				await fs.symlink(privateVideo, link);
+				const stat = vi.spyOn(fs, "stat");
+				const project = { assets: [{ id: "asset-1", originalPath: link }] };
+				const result = await relinkProjectMedia(project, tempDir, (candidate) =>
+					candidate.startsWith(tempDir),
+				);
+				expect(result).toEqual(project);
+				expect(stat).not.toHaveBeenCalledWith(link);
+			} finally {
+				await fs.rm(outside, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it("keeps verified relinking inside the import policy", async () => {
+		const current = path.join(tempDir, "recording-42.mp4");
+		const stale = path.join(tempDir, "old", "recording-42.mp4");
+		await fs.writeFile(current, "screen bytes");
+		await registerMediaLinks(tempDir, current, { webcamVideoPath: current });
+		const project = {
+			assets: [{ id: "asset-1", originalPath: stale, sizeBytes: 12 }],
+		};
+		const allowed = (candidate: string) => candidate !== current;
+		expect(await relinkProjectMedia(project, tempDir, allowed)).toEqual(project);
+		const relinked = (await relinkProjectMedia(project, tempDir, () => true)) as typeof project;
+		expect(relinked.assets[0].originalPath).toBe(current);
+	});
 });

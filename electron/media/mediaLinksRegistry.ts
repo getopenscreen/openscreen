@@ -304,6 +304,7 @@ export async function findRelocatedMediaByStoredPath(
 	baseDir: string,
 	stalePath: string,
 	sizeBytes: number,
+	allowedPath: (filePath: string) => boolean = () => true,
 ): Promise<RelocatedMediaLookup | null> {
 	const basename = portableBasename(stalePath).toLowerCase();
 	if (!basename) return null;
@@ -315,9 +316,12 @@ export async function findRelocatedMediaByStoredPath(
 	for (const entry of registry.entries) {
 		if (portableBasename(entry.lastKnownPath).toLowerCase() !== basename) continue;
 		if (entry.fingerprint.sizeBytes !== sizeBytes) continue;
+		if (!allowedPath(entry.lastKnownPath)) continue;
 		try {
-			const current = await fs.stat(entry.lastKnownPath);
-			if (current.isFile() && current.size === entry.fingerprint.sizeBytes) matches.push(entry);
+			const realPath = await fs.realpath(entry.lastKnownPath);
+			if (!allowedPath(realPath)) continue;
+			const current = await computeFingerprint(entry.lastKnownPath);
+			if (fingerprintsMatch(current, entry.fingerprint)) matches.push(entry);
 		} catch {
 			// A stale registry entry is not a usable relocation candidate.
 		}

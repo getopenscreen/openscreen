@@ -465,6 +465,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	loadProjectFile: (projectFolder?: string) => {
 		return ipcRenderer.invoke("load-project-file", projectFolder);
 	},
+	readProjectForImport: () => ipcRenderer.invoke("read-project-for-import"),
 	loadProjectFileFromPath: (filePath: string) => {
 		return ipcRenderer.invoke("load-project-file-from-path", filePath);
 	},

@@ -5,18 +5,22 @@ import { toastText } from "@/i18n/toastText";
 import { nativeBridgeClient } from "@/native/client";
 import { placeAudioTrackInDocument } from "../document/audioTracks";
 import { createId } from "../document/ids";
+import { mergeProject } from "../document/mergeProject";
 import { type Interval, replaceTimeline as replaceTimelineOp } from "../document/timeline";
 import { type AxcutAsset, type AxcutDocument, createAudioTrack, documentSchema } from "../schema";
 import { probeAudioDuration, probeVideoDimensions, probeVideoDuration } from "../timeline/duration";
 import { clearHistory, currentWriteEpoch, pushHistory } from "./undoStack";
 
 let documentSavesInFlight = 0;
+let documentSaveGeneration = 0;
 const documentSavesIdle: Array<() => void> = [];
 // Successful saves advance the public revision too. Only a newer live edit
 // supersedes a pending save; ordinary overlapping saves must still commit in order.
 let liveEditRevision = 0;
 // Native removals not returned yet: the store still holds the asset they are deleting.
 let assetRemovalsInFlight = 0;
+// A project switch must defeat an import even while its native load is pending.
+let navigationGeneration = 0;
 
 /** Outcome of `waitForDocumentSaves`: saves drained, or the wait gave up. */
 export type DocumentSavesWait = "idle" | "timeout";
@@ -25,6 +29,7 @@ export type DocumentSavesWait = "idle" | "timeout";
 export const DOCUMENT_SAVES_WAIT_TIMEOUT_MS = 10_000;
 
 function beginDocumentSave() {
+	documentSaveGeneration += 1;
 	documentSavesInFlight += 1;
 }
 
@@ -162,6 +167,8 @@ export interface ProjectState {
 
 	loadProject: (projectId: string) => Promise<void>;
 	createProject: (title: string) => Promise<AxcutDocument>;
+	/** Save an editable merge as a new project, preserving both source files and one undo step. */
+	importProject: (source: AxcutDocument) => Promise<AxcutDocument>;
 	refresh: () => Promise<void>;
 	addAsset: (
 		path: string,
@@ -292,6 +299,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	lastSavedAt: null,
 
 	async loadProject(projectId) {
+		navigationGeneration += 1;
 		set({ status: "loading", error: null });
 		try {
 			const result = await nativeBridgeClient.aiEdition.get(projectId);
@@ -319,6 +327,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	},
 
 	async createProject(title) {
+		navigationGeneration += 1;
 		set({ status: "loading", error: null });
 		try {
 			const result = await nativeBridgeClient.aiEdition.create(title);
@@ -342,6 +351,96 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 				status: "error",
 				error: error instanceof Error ? error.message : String(error),
 			});
+			throw error;
+		}
+	},
+
+	async importProject(source) {
+		const original = get().document;
+		const originalId = get().projectId;
+		const generation = navigationGeneration;
+		if (!original || !originalId || get().status !== "ready") {
+			throw new Error("No ready project is open");
+		}
+		if ((await waitForDocumentSaves()) === "timeout") {
+			throw new Error("A project save is still running");
+		}
+		const saveGeneration = documentSaveGeneration;
+		if (
+			navigationGeneration !== generation ||
+			documentSavesInFlight !== 0 ||
+			get().projectId !== originalId ||
+			get().document !== original
+		) {
+			throw new Error("The open project changed during import");
+		}
+
+		// The destination document is a snapshot in a NEW project. Undo restores that
+		// snapshot in the new file; it must never write over the original project.
+		const merged = mergeProject(original, source);
+		const newId = createId("proj");
+		const now = new Date().toISOString();
+		const base: AxcutDocument = {
+			...original,
+			project: {
+				...original.project,
+				id: newId,
+				title: `${original.project.title} + ${source.project.title}`,
+				createdAt: now,
+				updatedAt: now,
+			},
+		};
+		const next: AxcutDocument = {
+			...merged,
+			project: {
+				...merged.project,
+				id: newId,
+				title: base.project.title,
+				createdAt: now,
+				updatedAt: now,
+			},
+		};
+		try {
+			const result = await nativeBridgeClient.aiEdition.save(next);
+			// The native save may have written the file before returning an error from
+			// a derived-file step. Clean up the new id on every failed result.
+			if (!result.success || !result.document) {
+				throw new Error(result.error ?? "Failed to create merged project");
+			}
+			const parsed = parseDocument(result.document);
+			if (parsed.project.id !== newId) throw new Error("The merged project ID changed");
+			if (
+				navigationGeneration !== generation ||
+				documentSaveGeneration !== saveGeneration ||
+				documentSavesInFlight !== 0 ||
+				get().projectId !== originalId ||
+				get().document !== original
+			) {
+				throw new Error("The open project changed during import");
+			}
+			clearHistory();
+			set({
+				projectId: newId,
+				document: parsed,
+				revision: get().revision + 1,
+				status: "ready",
+				error: null,
+				dirty: false,
+				lastSavedAt: new Date(),
+				selectedAudioTrackId: null,
+				playing: false,
+			});
+			recordHistory(base, parsed, { history: true });
+			return parsed;
+		} catch (error) {
+			try {
+				const cleanup = await nativeBridgeClient.aiEdition.delete(newId, "keep");
+				if (!cleanup.success) throw new Error(cleanup.error ?? "Cleanup failed");
+			} catch (cleanupError) {
+				throw new Error(
+					`Import failed (${String(error)}) and the new project could not be removed: ${String(cleanupError)}`,
+				);
+			}
 			throw error;
 		}
 	},
@@ -716,6 +815,7 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	},
 
 	clear() {
+		navigationGeneration += 1;
 		// The epoch bump inside `clearHistory` is the load-bearing half, not the stack
 		// drop. `clear()`'s one production caller deletes the project that is open
 		// (`NewEditorShell`), and a background save issued a moment earlier -- a

@@ -130,7 +130,7 @@
 		"fromUntil": "Od {{start}} do {{end}}",
 		"noCamera": "K tomuto úseku není připojena kamera.",
 		"removeChange": "Odstranit změnu rozvržení",
-		"moveBoundary": "Přesunout změnu rozvržení",
+		"moveBoundary": "Přesunout změnu rozvržení ({{time}})",
 		"picture-in-picture": "Obraz v obraze",
 		"dual-frame": "Vedle sebe",
 		"vertical-stack": "Nahoře / dole",

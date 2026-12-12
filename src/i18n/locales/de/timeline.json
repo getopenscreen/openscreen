@@ -130,7 +130,7 @@
 		"fromUntil": "Von {{start}} bis {{end}}",
 		"noCamera": "In diesem Abschnitt ist keine Kamera verknüpft.",
 		"removeChange": "Layoutwechsel entfernen",
-		"moveBoundary": "Layoutwechsel verschieben",
+		"moveBoundary": "Layoutwechsel verschieben ({{time}})",
 		"picture-in-picture": "Bild im Bild",
 		"dual-frame": "Nebeneinander",
 		"vertical-stack": "Oben / unten",

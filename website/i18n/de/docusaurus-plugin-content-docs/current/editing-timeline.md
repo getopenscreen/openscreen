@@ -42,9 +42,10 @@ Wählst du auf der Zeitleiste einen Bereich aus (einen Zoom-, Schnitt-, Annotati
 
 ## Werkzeugleiste der Zeitleiste {#timeline-toolbar}
 
-- **Auto-enhance** (Zauberstab-Symbol): ein Menü mit zwei einmaligen Durchläufen:
-  - **Automatic zooms**: liest die aufgezeichneten Klicks und zoomt auf sie. Kein Netzwerk, kein Modell. Wie die Zooms gesetzt werden, erklärt [Auto zoom](/features/auto-zoom/).
-  - **Smart cuts** (mit *With AI* markiert): übergibt die Aufgabe stattdessen dem KI-Agenten, der einen [verbundenen Anbieter](./ai-editing.md) braucht.
+- **Automatisch verbessern** (Zauberstab-Symbol): ein Menü mit drei einmaligen Durchläufen:
+  - **Automatische Zooms**: liest die aufgezeichneten Klicks und zoomt auf sie. Kein Netzwerk, kein Modell. Wie die Zooms gesetzt werden, erklärt [Auto zoom](/features/auto-zoom/).
+  - **Stille schneiden**: liest den aufgezeichneten Ton und schneidet die Pausen von mindestens einer halben Sekunde als [Schnittbereiche](#trim-regions) heraus, außer dort, wo bestehende Schnitte oder der Rand eines Clips weniger als eine Fünftelsekunde einer Pause zum Schneiden übrig lassen. Eine Pause wird am eigenen Raumton der Aufnahme gemessen, und auf jeder Seite eines Schnitts, der auf Ton trifft, bleibt ein kurzes Stück Ton stehen. Bestehende Schnitte bleiben erhalten, ein zweiter Durchlauf fügt also nichts hinzu, und kein Clip wird je ganz herausgeschnitten. Kein Netzwerk, kein Modell. Der Eintrag erscheint nicht, wenn kein Clip aufgezeichneten Ton abspielt, und auch nicht, wenn die Zeitleiste ein Voiceover enthält, da die Pausen am eigenen Ton der Aufnahme gemessen werden und nicht an der Erzählung. Eine Aufnahme ohne Tonspur gilt erst dann als ohne Ton, wenn ihre Transkription das festgestellt hat: bis dahin erscheint der Eintrag weiterhin, und beim Ausführen meldet er, dass es keinen aufgezeichneten Ton gibt, aus dem sich Stille schneiden lässt.
+  - **Smarte Schnitte** (mit *Mit KI* markiert): übergibt die Aufgabe stattdessen dem KI-Agenten, der einen [verbundenen Anbieter](./ai-editing.md) braucht.
 - **Speed** (`S`): fügt am Abspielkopf einen Geschwindigkeitsbereich ein.
 - **Comment** (`A`): fügt am Abspielkopf eine Annotation ein.
 - **Trim** (`T`): setzt am Abspielkopf einen zwei Sekunden langen Schnitt („Schnittbereich“). Zieh an seinen Rändern, um die Größe zu ändern, wie bei jedem anderen Bereich.
@@ -64,11 +65,11 @@ Klicke auf einen Zoom-Block, um seinen Inspektor zu öffnen:
 - **Focus Mode**: Manual (die Fokusmarke in der Vorschau ziehen) oder Auto (folgt dem aufgezeichneten Cursor). Fest auf Auto, wenn der Schalter Auto-Focus in der Werkzeugleiste an ist.
 - **Reset focus point**: setzt den Fokus im manuellen Modus wieder in die Mitte.
 
-Zoombereiche aus **Auto-enhance → Automatic zooms** öffnen denselben Inspektor. Wie dieser Durchlauf arbeitet und wie er im Vergleich zu den automatischen Zooms anderer Rekorder abschneidet, steht unter [Auto zoom](/features/auto-zoom/).
+Zoombereiche aus **Automatisch verbessern → Automatische Zooms** öffnen denselben Inspektor. Wie dieser Durchlauf arbeitet und wie er im Vergleich zu den automatischen Zooms anderer Rekorder abschneidet, steht unter [Auto zoom](/features/auto-zoom/).
 
 ### Schnittbereiche {#trim-regions}
 
-Ein geschnittener Abschnitt fällt aus Wiedergabe und Export heraus. Der Inspektor zeigt, wie viel Quellmaterial er verbirgt, und bietet nur eine Aktion, **Bring this part back**, die den Schnitt löscht. Oder drücke `Del`. Dieselben Schnitte kannst du auch über den Text machen, im [Transkript](./captions.md#transcript-editing).
+Ein geschnittener Abschnitt fällt aus Wiedergabe und Export heraus. Der Inspektor zeigt, wie viel Quellmaterial er verbirgt, und bietet nur eine Aktion, **Bring this part back**, die den Schnitt löscht. Oder drücke `Del`. Dieselben Schnitte kannst du auch über den Text machen, im [Transkript](./captions.md#transcript-editing). **Automatisch verbessern → Stille schneiden** legt ebenfalls Schnittbereiche an: Zieh jeden davon auf die passende Größe oder lösche ihn, und mit einem einzigen Rückgängig verschwinden alle auf einmal.
 
 ### Geschwindigkeitsbereiche {#speed-regions}
 

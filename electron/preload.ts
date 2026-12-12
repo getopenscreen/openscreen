@@ -446,6 +446,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	getAudioPeaks: (filePath: string, durationSec: number) => {
 		return ipcRenderer.invoke("get-audio-peaks", filePath, durationSec);
 	},
+	/** Silent stretches of a clip's audio, streamed natively. See electron/media/silenceDetection.ts. */
+	detectSilences: (filePath: string) => {
+		return ipcRenderer.invoke("detect-silences", filePath);
+	},
 	readFileChunk: (filePath: string, offset: number, length: number) => {
 		return ipcRenderer.invoke("read-file-chunk", filePath, offset, length);
 	},

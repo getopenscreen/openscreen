@@ -33,7 +33,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipProvider } from "@/components/ui/tooltip";
 import { toFileUrl } from "@/components/video-editor/projectPersistence";
 import { ZOOM_DEPTH_SCALES } from "@/components/video-editor/types";
-import { useScopedT } from "@/contexts/I18nContext";
+import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { useShortcuts } from "@/contexts/ShortcutsContext";
 import { useAudioPeaks } from "@/hooks/useAudioPeaks";
 import {
@@ -71,6 +71,7 @@ import {
 	REGION_ROW_STEP_PX,
 	regionLaneHeight,
 } from "@/lib/ai-edition/timeline/regionTracks";
+import { collectSilences, offersSilenceCuts } from "@/lib/ai-edition/timeline/silence-cuts";
 import { speedOutputSec } from "@/lib/ai-edition/timeline/speed";
 import { coalesceRegionsForRuler } from "@/lib/ai-edition/timeline/timelineMap";
 import {
@@ -678,6 +679,7 @@ export function V4Timeline({
 	/** Exact rendered annotation row count, including the current drag preview. */
 	onAnnotationRowCountChange?: (rowCount: number) => void;
 }) {
+	const { locale } = useI18n();
 	const t = useScopedT("timeline");
 	const ts = useScopedT("settings");
 	// The live bindings, not the defaults: these keys are remappable, and a menu
@@ -764,6 +766,16 @@ export function V4Timeline({
 							: t("toolbar.smartCutsNeedsTranscript");
 
 	const clips = tl.clips;
+	// "Cut silences" reads the recorded audio through the main process, so it is not offered
+	// where there is no such process (the browser shim), nor where no clip plays a recording
+	// that can carry sound, nor on a timeline with a voiceover: the narration would slide under
+	// different picture (see `offersSilenceCuts`). A row that can do nothing is left out, not greyed.
+	const canCutSilences = useMemo(
+		() =>
+			typeof window.electronAPI?.detectSilences === "function" &&
+			offersSilenceCuts({ assets: tl.assets, clips, audioTracks: tl.audioTracks }),
+		[tl.assets, clips, tl.audioTracks],
+	);
 	// The pauses added words created, placed on the ruler. Everything below measures the
 	// EXPANDED ruler — stored clip geometry plus the time those pauses add — because that
 	// is the film's real length and the one the playhead runs along. Stored geometry is
@@ -1764,6 +1776,69 @@ export function V4Timeline({
 		}
 	}, [tl, t]);
 
+	// Auto-enhance option 1b — cut the silent stretches of the recorded audio. The detector
+	// answers in each recording's own seconds, which a reorder or a trim of the timeline cannot
+	// move, so unlike the zooms there is nothing to collect twice: the cuts are worked out
+	// against the document the store holds when they are written (`addSilenceCuts`).
+	const runSilenceCuts = useCallback(async () => {
+		setAutoEnhanceOpen(false);
+		const document = useProjectStore.getState().document;
+		if (!document || document.timeline.clips.length === 0) {
+			toast.error(t("toolbar.importRecordingFirst"));
+			return;
+		}
+		setAutoBusy(true);
+		try {
+			const silences = await collectSilences(document, (filePath) =>
+				window.electronAPI.detectSilences(filePath),
+			);
+			const added = await tl.addSilenceCuts(silences);
+			// Null is a write that did not happen (another project, a failed save that has
+			// already toasted): nothing to add to it.
+			if (added === null) return;
+			// A voiceover recording finished during the wait and the write refused it; the menu
+			// row's own check ran before that voiceover existed. Say why nothing was cut.
+			if (added === "voiceover") {
+				toast.info(t("toolbar.silenceCutsVoiceover"));
+				return;
+			}
+			// A recording was added during the wait, so it was never analysed; the click has to
+			// be run again to cover it.
+			if (added === "new-recording") {
+				toast.info(t("toolbar.silenceCutsNewRecording"));
+				return;
+			}
+			// Every recording came back with no audio track (a video-only capture the
+			// transcription pass has not marked yet): the cause, not "no silences".
+			if (added === "no-sound") {
+				toast.info(t("toolbar.noRecordedSound"));
+				return;
+			}
+			if (added.count === 0) {
+				toast.info(t("toolbar.noSilences"));
+				return;
+			}
+			// Both numbers written the way the UI language writes them (12,3 in German), so
+			// the count and the duration share one digit system (Persian digits in fa).
+			toast.success(
+				t(added.count === 1 ? "toolbar.cutSilence" : "toolbar.cutSilencePlural", {
+					count: new Intl.NumberFormat(locale).format(added.count),
+					// One decimal.
+					duration: new Intl.NumberFormat(locale, {
+						minimumFractionDigits: 1,
+						maximumFractionDigits: 1,
+					}).format(added.seconds),
+				}),
+			);
+		} catch (err) {
+			toast.error(t("toolbar.silenceDetectionFailed"), {
+				description: err instanceof Error ? err.message : String(err),
+			});
+		} finally {
+			setAutoBusy(false);
+		}
+	}, [tl, t, locale]);
+
 	// Auto-enhance option 2 — hand a generic prompt to the AI agent (smart
 	// zooms + cuts) via the chat prompt-bus. The chat panel owns the outcome
 	// toast: submitting is not the same as being accepted (no usable provider
@@ -2175,6 +2250,21 @@ export function V4Timeline({
 												</span>
 											</span>
 										</button>
+										{canCutSilences ? (
+											<button
+												type="button"
+												className={styles.recMenuRow}
+												onClick={() => void runSilenceCuts()}
+											>
+												<Scissors size={16} style={{ flexShrink: 0 }} />
+												<span style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+													<span style={{ fontWeight: 600 }}>{t("toolbar.cutSilences")}</span>
+													<span style={{ fontSize: 12, color: "var(--muted)" }}>
+														{t("toolbar.cutSilencesHint")}
+													</span>
+												</span>
+											</button>
+										) : null}
 										<button
 											type="button"
 											className={styles.recMenuRow}

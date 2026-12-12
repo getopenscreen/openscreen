@@ -163,8 +163,8 @@ impl CompositorLiveSession {
 mod tests {
     use super::*;
     use openscreen_core::document::{
-        create_empty_document, AssetKind, AxcutAsset, AxcutClip, AxcutZoomRegion, Point2D,
-        RegionOrigin, Size2D, ZoomFocus,
+        create_empty_document, AssetKind, AxcutAsset, AxcutClip, AxcutZoomRegion, RegionOrigin,
+        ZoomFocus,
     };
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
@@ -187,10 +187,7 @@ mod tests {
             waveform_path: None,
             duration_sec: Some(5.0),
             size_bytes: None,
-            video: Some(Size2D {
-                width: 1920.0,
-                height: 1080.0,
-            }),
+            video: None,
             audio: None,
             transcription_failure: None,
             camera_track: None,
@@ -208,18 +205,20 @@ mod tests {
             crop_region: None,
             rotation: None,
         });
-        doc.timeline.zoom_regions.push(AxcutZoomRegion {
+        doc.zoom_ranges.push(AxcutZoomRegion {
             id: "z1".into(),
+            start_ms: 200.0,
+            end_ms: 2000.0,
             clip_id: Some("c1".into()),
-            start_sec: 0.2,
-            end_sec: 2.0,
+            source_start_sec: Some(0.2),
+            source_end_sec: Some(2.0),
             depth: 2,
-            focus: Point2D { cx: 0.5, cy: 0.5 },
-            focus_mode: ZoomFocus::Center,
-            origin: RegionOrigin::User,
-            reason: "focus".into(),
-            transition_duration_ms: Some(300.0),
-            zoom_curve: None,
+            focus: ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: None,
+            rotation_preset: None,
+            custom_scale: None,
+            source: None,
+            hide_cursor: None,
         });
         doc
     }

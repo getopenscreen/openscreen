@@ -3,7 +3,11 @@ name = "openscreen-win"
 version.workspace = true
 edition.workspace = true
 license = "MIT"
-description = "Windows native pilot UI (Win32 + D3D11 + DirectComposition + Direct2D + DirectWrite) zero-copy host"
+description = "Windows native application (Win32 + D3D11 + DirectComposition + Direct2D + DirectWrite + WASAPI + UIA)"
+
+[[bin]]
+name = "openscreen-win"
+path = "src/main.rs"
 
 [features]
 default = []
@@ -18,7 +22,14 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows-core = "0.58"
 windows = { workspace = true, features = [
+    "implement",
     "Win32_Graphics_DirectComposition",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
     "Win32_UI_Input_Ime",
+    "Win32_UI_Shell",
 ] }

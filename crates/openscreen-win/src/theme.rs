@@ -114,10 +114,10 @@ impl ThemeTokens {
     }
 }
 
-/// The 18 locales supported by OpenScreen (matching `src/i18n/`).
+/// The 18 locales matching `src/i18n/locales/*`.
 pub const SUPPORTED_LOCALES: &[&str] = &[
-    "en", "fr", "es", "de", "it", "pt", "nl", "pl", "ru", "tr", "ar", "fa", "hi", "ja", "ko",
-    "zh-CN", "zh-TW", "vi",
+    "ar", "cs", "de", "en", "es", "fa", "fr", "it", "ja-JP", "ko-KR", "nl", "pl", "pt-BR", "ru",
+    "tr", "vi", "zh-CN", "zh-TW",
 ];
 
 pub fn is_rtl_locale(locale: &str) -> bool {
@@ -127,4 +127,67 @@ pub fn is_rtl_locale(locale: &str) -> bool {
         .unwrap_or("")
         .to_ascii_lowercase();
     matches!(base.as_str(), "ar" | "fa" | "he" | "ur")
+}
+
+/// Loaded i18n JSON namespaces from `src/i18n/locales/<locale>/*.json` with English fallback.
+#[derive(Debug, Clone, Default)]
+pub struct LocaleBundle {
+    pub locale: String,
+    pub rtl: bool,
+    pub strings: std::collections::HashMap<String, String>,
+}
+
+impl LocaleBundle {
+    pub fn load_from_dir(locales_root: &std::path::Path, locale: &str) -> Self {
+        let mut strings = std::collections::HashMap::new();
+        for lang in ["en", locale] {
+            let dir = locales_root.join(lang);
+            if !dir.is_dir() {
+                continue;
+            }
+            for ns in [
+                "common",
+                "dialogs",
+                "editor",
+                "launch",
+                "settings",
+                "shortcuts",
+                "timeline",
+            ] {
+                let path = dir.join(format!("{ns}.json"));
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        flatten_json_strings(ns, &val, &mut strings);
+                    }
+                }
+            }
+        }
+        Self {
+            locale: locale.to_string(),
+            rtl: is_rtl_locale(locale),
+            strings,
+        }
+    }
+
+    pub fn get<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
+        self.strings.get(key).map(String::as_str).unwrap_or(fallback)
+    }
+}
+
+fn flatten_json_strings(
+    prefix: &str,
+    val: &serde_json::Value,
+    out: &mut std::collections::HashMap<String, String>,
+) {
+    match val {
+        serde_json::Value::String(s) => {
+            out.insert(prefix.to_string(), s.clone());
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                flatten_json_strings(&format!("{prefix}.{k}"), v, out);
+            }
+        }
+        _ => {}
+    }
 }

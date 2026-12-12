@@ -7,6 +7,7 @@
 //! - [`ffi_abi`]: pure C-ABI (`cbindgen`-ready) opaque handles and zero-copy GPU surface descriptors
 
 pub mod ai;
+pub mod ai_http;
 pub mod audio_live;
 pub mod document;
 pub mod ffi_abi;

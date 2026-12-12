@@ -49,7 +49,10 @@ use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
 use openscreen_core::surface::validate_zero_copy_surface;
 
 use crate::theme::{is_rtl_locale, RgbaColor};
-use crate::ui_model::{compute_editor_layout, EditorLayout, EditorPilotState, TimelinePillKind};
+use crate::ui_model::{
+    compute_editor_layout, ActiveDialog, EditorLayout, EditorPilotState, EditorWorkspaceMode,
+    TimelinePillKind,
+};
 
 /// Zero-copy HLSL 3D perspective preview & focus-vignette shader compiled at runtime via `D3DCompile`.
 const PILOT_PREVIEW_HLSL: &str = r#"
@@ -349,41 +352,82 @@ impl ZeroCopyGpuPipeline {
         }
         let rtv = rtv.context("missing RTV")?;
 
-        let consts = PreviewConstants {
-            viewport_norm: [
-                layout.viewport.x / width.max(1) as f32,
-                layout.viewport.y / height.max(1) as f32,
-                layout.viewport.width / width.max(1) as f32,
-                layout.viewport.height / height.max(1) as f32,
-            ],
-            zoom_params: [0.5, 0.5, 1.25, state.timeline_sec as f32],
-            accent_color: tokens.brand.to_array(),
+        #[cfg(feature = "compositor-bridge")]
+        let composited_via_bridge = {
+            if let Ok(gpu) = openscreen_compositor::d3d::Gpu::from_existing(
+                self.d3d_device.clone(),
+                self.d3d_context.clone(),
+                if self.used_warp_fallback {
+                    openscreen_compositor::d3d::Backend::Cpu
+                } else {
+                    openscreen_compositor::d3d::Backend::Hardware
+                },
+            ) {
+                if let Ok(comp) = openscreen_compositor::compositor::Compositor::new_sized(
+                    &gpu,
+                    width.max(2),
+                    height.max(2),
+                ) {
+                    let target = openscreen_compositor::surface_target::LiveSurfaceTarget::SwapChain(
+                        openscreen_compositor::surface_target::SwapChainTarget {
+                            width,
+                            height,
+                            viewport_x: layout.viewport.x,
+                            viewport_y: layout.viewport.y,
+                            viewport_w: layout.viewport.width,
+                            viewport_h: layout.viewport.height,
+                            rtv: Some(rtv.clone()),
+                            swap_chain: None,
+                        },
+                    );
+                    comp.present_to_surface(&target).is_ok()
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
         };
+        #[cfg(not(feature = "compositor-bridge"))]
+        let composited_via_bridge = false;
 
-        unsafe {
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.d3d_context.Map(&self.cbuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
-            std::ptr::copy_nonoverlapping(&consts, mapped.pData as *mut PreviewConstants, 1);
-            self.d3d_context.Unmap(&self.cbuffer, 0);
-
-            let vp = D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: width as f32,
-                Height: height as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
+        if !composited_via_bridge {
+            let consts = PreviewConstants {
+                viewport_norm: [
+                    layout.viewport.x / width.max(1) as f32,
+                    layout.viewport.y / height.max(1) as f32,
+                    layout.viewport.width / width.max(1) as f32,
+                    layout.viewport.height / height.max(1) as f32,
+                ],
+                zoom_params: [0.5, 0.5, 1.25, state.timeline_sec as f32],
+                accent_color: tokens.brand.to_array(),
             };
-            self.d3d_context.RSSetViewports(Some(&[vp]));
-            self.d3d_context.OMSetRenderTargets(Some(&[Some(rtv)]), None);
-            self.d3d_context.IASetInputLayout(None);
-            self.d3d_context
-                .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-            self.d3d_context.VSSetShader(&self.vs, None);
-            self.d3d_context.PSSetShader(&self.ps, None);
-            self.d3d_context.PSSetConstantBuffers(0, Some(&[Some(self.cbuffer.clone())]));
-            self.d3d_context.Draw(4, 0);
-            self.d3d_context.OMSetRenderTargets(None, None);
+
+            unsafe {
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                self.d3d_context.Map(&self.cbuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+                std::ptr::copy_nonoverlapping(&consts, mapped.pData as *mut PreviewConstants, 1);
+                self.d3d_context.Unmap(&self.cbuffer, 0);
+
+                let vp = D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: width as f32,
+                    Height: height as f32,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                };
+                self.d3d_context.RSSetViewports(Some(&[vp]));
+                self.d3d_context.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+                self.d3d_context.IASetInputLayout(None);
+                self.d3d_context
+                    .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                self.d3d_context.VSSetShader(&self.vs, None);
+                self.d3d_context.PSSetShader(&self.ps, None);
+                self.d3d_context.PSSetConstantBuffers(0, Some(&[Some(self.cbuffer.clone())]));
+                self.d3d_context.Draw(4, 0);
+                self.d3d_context.OMSetRenderTargets(None, None);
+            }
         }
 
         // Direct2D + DirectWrite overlay drawing onto the EXACT SAME GPU texture (`IDXGISurface`).
@@ -407,9 +451,13 @@ impl ZeroCopyGpuPipeline {
 
             let surface_brush = self.make_brush(tokens.surface)?;
             let surface1_brush = self.make_brush(tokens.surface_1)?;
+            let surface2_brush = self.make_brush(tokens.surface_2)?;
             let border_brush = self.make_brush(tokens.border)?;
             let brand_brush = self.make_brush(tokens.brand)?;
             let zoom_brush = self.make_brush(tokens.zoom)?;
+            let ann_brush = self.make_brush(tokens.annotation)?;
+            let speed_brush = self.make_brush(tokens.speed)?;
+            let danger_brush = self.make_brush(tokens.danger)?;
             let playhead_brush = self.make_brush(tokens.playhead)?;
             let fg_brush = self.make_brush(tokens.fg)?;
 
@@ -420,6 +468,50 @@ impl ZeroCopyGpuPipeline {
             self.d2d_context.FillRectangle(&d2d_rect(layout.timeline_dock), &surface_brush);
             self.d2d_context
                 .DrawRectangle(&d2d_rect(layout.timeline_dock), &border_brush, 1.0, None);
+
+            // EditorTopBar buttons (Media / Edit / Rec, Theme, Locale, Settings, Export)
+            for (rect, active) in [
+                (layout.mode_media_btn, state.mode == EditorWorkspaceMode::Media),
+                (layout.mode_edit_btn, state.mode == EditorWorkspaceMode::Edit),
+                (layout.mode_rec_btn, state.mode == EditorWorkspaceMode::Rec),
+                (layout.theme_btn, false),
+                (layout.locale_btn, false),
+                (layout.settings_btn, state.dialog == ActiveDialog::Settings),
+                (layout.export_btn, state.dialog == ActiveDialog::Export),
+            ] {
+                self.d2d_context.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(rect),
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    },
+                    if active { &brand_brush } else { &surface2_brush },
+                );
+            }
+
+            // 6 FloatingInspector facets + TranscriptPane + ChatStripPanel containers
+            for &(facet, rect) in &layout.inspector_facet_btns {
+                self.d2d_context.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(rect),
+                        radiusX: 4.0,
+                        radiusY: 4.0,
+                    },
+                    if facet == state.facet { &brand_brush } else { &surface1_brush },
+                );
+            }
+            self.d2d_context
+                .FillRectangle(&d2d_rect(layout.transcript_rect), &surface1_brush);
+            self.d2d_context
+                .FillRectangle(&d2d_rect(layout.chat_rect), &surface1_brush);
+            self.d2d_context.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: d2d_rect(layout.chat_send_btn),
+                    radiusX: 5.0,
+                    radiusY: 5.0,
+                },
+                &brand_brush,
+            );
 
             // Transport buttons & scrub track
             self.d2d_context.FillRoundedRectangle(
@@ -447,11 +539,14 @@ impl ZeroCopyGpuPipeline {
                 &surface1_brush,
             );
 
-            // Timeline pills (`v4.css` colors: clip=brand mint, zoom=blue)
+            // Multi-lane Timeline pills (`v4.css`: clip=brand, zoom=blue, trim=danger, annotation=amber, speed=orange)
             for pill in &layout.pills {
                 let brush = match pill.kind {
+                    TimelinePillKind::Clip => &brand_brush,
                     TimelinePillKind::Zoom => &zoom_brush,
-                    _ => &brand_brush,
+                    TimelinePillKind::Trim => &danger_brush,
+                    TimelinePillKind::Annotation => &ann_brush,
+                    TimelinePillKind::Speed => &speed_brush,
                 };
                 self.d2d_context.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
@@ -478,23 +573,110 @@ impl ZeroCopyGpuPipeline {
                 None,
             );
 
-            // Title & transcript text rendered via DirectWrite (`IDWriteTextLayout`)
+            // Title, TranscriptPane, and ChatStripPanel rendered via DirectWrite (`IDWriteTextLayout`)
             let text_layout = self.create_text_layout(
                 &state.doc.project.title,
                 &state.locale,
                 14.0,
                 layout.inspector.width - 24.0,
-                40.0,
+                28.0,
             )?;
             self.d2d_context.DrawTextLayout(
                 D2D_POINT_2F {
                     x: layout.inspector.x + 12.0,
-                    y: layout.inspector.y + 12.0,
+                    y: layout.inspector.y + 10.0,
                 },
                 &text_layout,
                 &fg_brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
+
+            let transcript_preview = state
+                .doc
+                .transcript
+                .as_ref()
+                .map(|t| {
+                    t.words
+                        .iter()
+                        .take(30)
+                        .map(|w| w.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Transcript (DirectWrite RTL/LTR + IME ready)".into());
+            let transcript_dw = self.create_text_layout(
+                &transcript_preview,
+                &state.locale,
+                12.0,
+                layout.transcript_rect.width - 12.0,
+                layout.transcript_rect.height - 12.0,
+            )?;
+            self.d2d_context.DrawTextLayout(
+                D2D_POINT_2F {
+                    x: layout.transcript_rect.x + 6.0,
+                    y: layout.transcript_rect.y + 6.0,
+                },
+                &transcript_dw,
+                &fg_brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+
+            let chat_body = format!(
+                "{}\n> {}",
+                state.chat_messages.last().map(String::as_str).unwrap_or(""),
+                state.ime.display_text()
+            );
+            let chat_dw = self.create_text_layout(
+                &chat_body,
+                &state.locale,
+                12.0,
+                layout.chat_rect.width - 12.0,
+                layout.chat_rect.height - 12.0,
+            )?;
+            self.d2d_context.DrawTextLayout(
+                D2D_POINT_2F {
+                    x: layout.chat_rect.x + 6.0,
+                    y: layout.chat_rect.y + 6.0,
+                },
+                &chat_dw,
+                &fg_brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+
+            if let Some(dialog_rect) = layout.dialog_panel {
+                self.d2d_context.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: d2d_rect(dialog_rect),
+                        radiusX: 10.0,
+                        radiusY: 10.0,
+                    },
+                    &surface2_brush,
+                );
+                self.d2d_context
+                    .DrawRectangle(&d2d_rect(dialog_rect), &border_brush, 1.5, None);
+                let title = match state.dialog {
+                    ActiveDialog::Export => format!("Export ({} / {} fps)", state.export_format, state.export_fps),
+                    ActiveDialog::Settings => format!("Settings (tab: {:?}, safeStorage migration)", state.settings_tab),
+                    ActiveDialog::None => String::new(),
+                };
+                let dlg_dw = self.create_text_layout(
+                    &title,
+                    &state.locale,
+                    14.0,
+                    dialog_rect.width - 24.0,
+                    40.0,
+                )?;
+                self.d2d_context.DrawTextLayout(
+                    D2D_POINT_2F {
+                        x: dialog_rect.x + 12.0,
+                        y: dialog_rect.y + 12.0,
+                    },
+                    &dlg_dw,
+                    &fg_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
+            }
 
             self.d2d_context
                 .EndDraw(None, None)

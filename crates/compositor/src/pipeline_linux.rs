@@ -819,6 +819,14 @@ fn hw_none_tail(
     Ok(())
 }
 
+struct RetainedFrame(*mut AVFrame);
+
+impl Drop for RetainedFrame {
+    fn drop(&mut self) {
+        unsafe { crate::ffi::av_frame_free(&mut self.0) };
+    }
+}
+
 /// Ou partent les frames composees. Voir le commentaire au point de choix.
 enum Sink {
     /// Encodage software, deporte sur un thread.
@@ -833,13 +841,13 @@ enum Sink {
     Hardware {
         enc: VaapiEncoder,
         mux: Muxer,
-        staging: Vec<crate::compositor::ExportableStaging>,
-        /// Frame soumise mais pas encore encodee : (slot, soumission, pts).
-        pending: Option<(usize, wgpu::SubmissionIndex, i64)>,
         /// Frame remise a l'encodeur pour le slot precedent (la sortie VPP, qui
         /// tient le mapping du slot), gardee VIVANTE tant qu'il peut la lire.
         /// `(slot, frame)`.
-        in_flight: Option<(usize, *mut AVFrame)>,
+        in_flight: Option<(usize, RetainedFrame)>,
+        staging: Vec<crate::compositor::ExportableStaging>,
+        /// Frame soumise mais pas encore encodee : (slot, soumission, pts).
+        pending: Option<(usize, wgpu::SubmissionIndex, i64)>,
         next: usize,
     },
 }
@@ -1137,34 +1145,32 @@ fn run_multi_inner(
                         if let Some((busy, frame)) = in_flight.take() {
                             if busy == slot {
                                 let mut spins = 0;
-                                while !VaapiEncoder::frame_released(frame) {
+                                while !VaapiEncoder::frame_released(frame.0) {
                                     mux.drain(enc.ctx())?;
                                     spins += 1;
                                     if spins > 1000 {
                                         bail!("l'encodeur retient la surface du slot {slot}");
                                     }
                                 }
-                                let mut f = frame;
-                                crate::ffi::av_frame_free(&mut f);
                             } else {
                                 *in_flight = Some((busy, frame));
                             }
                         }
                         let idx = comp.compose_into_dmabuf(&staging[slot])?;
-                        if let Some((prev, prev_idx, pts)) = pending.take() {
+                        // Track the new copy before encoding can return an error.
+                        if let Some((prev, prev_idx, pts)) =
+                            pending.replace((slot, idx, encoded_pts))
+                        {
                             comp.wait_submission(prev_idx);
                             let (bpr_y, bpr_uv, off_uv, _) = comp.nv12_geometry();
-                            let f = enc.send_dmabuf(staging[prev].fd, bpr_y, bpr_uv, off_uv, pts)?;
+                            let f = RetainedFrame(
+                                enc.send_dmabuf(staging[prev].fd, bpr_y, bpr_uv, off_uv, pts)?,
+                            );
                             mux.drain(enc.ctx())?;
                             // Remplace le precedent : il a ete relache plus haut
                             // si son slot revenait, sinon il l'est par ce drain.
-                            if let Some((_, old)) = in_flight.take() {
-                                let mut o = old;
-                                crate::ffi::av_frame_free(&mut o);
-                            }
                             *in_flight = Some((prev, f));
                         }
-                        *pending = Some((slot, idx, encoded_pts));
                         encoded_pts += 1;
                         *next = (slot + 1) % staging.len();
                         progress(n + 1);
@@ -1205,8 +1211,17 @@ fn run_multi_inner(
                 clip_frame_counts[clip_index] = frames_in_clip;
                 Ok(())
             },
-        )?
+        )
     };
+    let frames = frames.inspect_err(|_| {
+        // A timeline error can leave a GPU copy using the DMA-BUF staging memory.
+        // Wait for it before the sink drops the staging buffers.
+        if let Sink::Hardware { pending, .. } = &mut sink {
+            if let Some((_, submission, _)) = pending.take() {
+                comp.wait_submission(submission);
+            }
+        }
+    })?;
 
     // Le chemin materiel n'a ni ring ni file : il ne reste qu'a vider l'encodeur.
     {
@@ -1219,22 +1234,16 @@ fn run_multi_inner(
                 if let Some((prev, prev_idx, pts)) = pending.take() {
                     comp.wait_submission(prev_idx);
                     let (bpr_y, bpr_uv, off_uv, _) = comp.nv12_geometry();
-                    let f = enc.send_dmabuf(staging[prev].fd, bpr_y, bpr_uv, off_uv, pts)?;
+                    let f =
+                        RetainedFrame(enc.send_dmabuf(staging[prev].fd, bpr_y, bpr_uv, off_uv, pts)?);
                     mux.drain(enc.ctx())?;
-                    if let Some((_, old)) = in_flight.take() {
-                        let mut o = old;
-                        crate::ffi::av_frame_free(&mut o);
-                    }
                     *in_flight = Some((prev, f));
                 }
                 crate::ffi::avcodec_send_frame(enc.ctx(), ptr::null_mut());
                 mux.drain(enc.ctx())?;
                 // Le flush a fait sortir tout ce qui restait : plus rien ne reference
                 // les surfaces, on peut liberer la derniere.
-                if let Some((_, f)) = in_flight.take() {
-                    let mut f = f;
-                    crate::ffi::av_frame_free(&mut f);
-                }
+                drop(in_flight.take());
                 // Le compositeur survit a l'export : lui rendre sa profondeur par
                 // defaut vaut pour LES DEUX chemins. Le chemin materiel n'utilise pas
                 // la ring, mais `ensure_yuv_fmt` a pu la vider et la redimensionner,
@@ -1595,6 +1604,10 @@ impl VaapiEncoder {
         (*desc).layers[0].planes[1].pitch = bpr_uv as isize;
 
         let src = av_frame_alloc();
+        if src.is_null() {
+            av_free(desc as *mut std::ffi::c_void);
+            bail!("av_frame_alloc(DRM)");
+        }
         (*src).format = AVPixelFormat::AV_PIX_FMT_DRM_PRIME as i32;
         (*src).width = self.w;
         (*src).height = self.h;
@@ -1609,9 +1622,21 @@ impl VaapiEncoder {
             ptr::null_mut(),
             0,
         );
+        if (*src).buf[0].is_null() {
+            // `av_buffer_create` a echoue : le descripteur est encore a nous.
+            av_free(desc as *mut std::ffi::c_void);
+            let mut s = src;
+            av_frame_free(&mut s);
+            bail!("av_buffer_create(AVDRMFrameDescriptor)");
+        }
         (*src).hw_frames_ctx = av_buffer_ref(self.drm_frames);
 
         let dst = av_frame_alloc();
+        if dst.is_null() {
+            let mut s = src;
+            av_frame_free(&mut s);
+            bail!("av_frame_alloc(VAAPI)");
+        }
         (*dst).format = AVPixelFormat::AV_PIX_FMT_VAAPI as i32;
         (*dst).width = self.w;
         (*dst).height = self.h;

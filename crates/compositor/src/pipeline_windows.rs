@@ -593,6 +593,7 @@ unsafe fn run_c0_inner(screen: &str, out: &str, gpu: &Gpu) -> Result<Stats> {
     let mut frames: u64 = 0;
 
     // =========== MESURE : plus extérieure possible (§10) ===========
+    crate::export_probe::reset();
     let t0 = Instant::now();
 
     // pompe : read → decode → (open enc) → encode → mux
@@ -738,7 +739,8 @@ pub fn run_preview_bench(
         let _ = comp.readback_direct()?;
 
         let mut last = (0u32, 0u32, Vec::new());
-        let t0 = Instant::now();
+        crate::export_probe::reset();
+    let t0 = Instant::now();
         for i in 0..frames {
             sf = sdec.next()?;
             if sf.is_null() {
@@ -1287,6 +1289,7 @@ unsafe fn run_c1_inner(
     let opkt = av_packet_alloc();
     let mut frames: u64 = 0;
 
+    crate::export_probe::reset();
     let t0 = Instant::now();
     loop {
         let sf = sdec.next()?;
@@ -1817,6 +1820,7 @@ unsafe fn run_multi_inner(
     let _opkt = PacketGuard(opkt);
     let mut clip_frame_counts = vec![0u64; clips.len()];
     let mut audio_jobs: ClipAudioJobs<Option<PlanarPcm>> = ClipAudioJobs::new(clips.len());
+    crate::export_probe::reset();
     let t0 = Instant::now();
 
     let frames = walk_composited_timeline(
@@ -1828,40 +1832,11 @@ unsafe fn run_multi_inner(
         &scene,
         &mut screen_decs,
         &mut webcam_decs,
-        &mut |frame_index| {
-            control.check()?;
-            // Backend CPU (WARP) : la frame composée descend en mémoire système via
-            // `send_composited` (le compositeur relit son NV12 interne vers un AVFrame
-            // YUV420P / NV12 et l'encodeur le consomme directement). Pas de hw_frames_ctx,
-            // pas de rgb_to_nv12 — c'est exactement le repli WARP que PR #162 a câblé.
-            if software_frames {
-                enc.send_composited(comp, out_w, out_h, frame_index as i64)?;
-                drain_encoder(ectx, octx, ostream, opkt)?;
-            } else {
-                // Hardware path: the composed texture goes straight into an NV12
-                // encoder frame, so nothing ever descends to system memory.
-                let outf = av_frame_alloc();
-                averr(av_hwframe_get_buffer(enc_frames, outf, 0), "hwframe_get_buffer")?;
-                let out_tex = (*outf).data[0] as *mut c_void;
-                let out_slice = (*outf).data[1] as u32;
-                comp.rgb_to_nv12_scaled(out_w, out_h, out_tex, out_slice)?;
-                (*outf).pts = frame_index as i64;
-                enc.send(outf)?;
-                drain_encoder(ectx, octx, ostream, opkt)?;
-                av_frame_free(&mut (outf as *mut _));
-            }
-            progress(frame_index + 1);
-            Ok(())
-        },
-        &mut |clip_index, source_end_sec, frames_in_clip, speed_segments| {
-            clip_frame_counts[clip_index] = frames_in_clip;
+        &mut |clip_index, source_end_sec, speed_segments| {
             let clip = &clips[clip_index];
-            if clip.has_audio && frames_in_clip > 0 {
-                // L'audio d'un clip ne dépend que de ce clip : le décoder et l'étirer ici,
-                // sur le thread de rendu, immobilisait la barre d'export pour toute sa durée
-                // — rien n'appelle `progress()` entre deux clips. Le travail part sur un
-                // thread et se recouvre avec la composition du clip suivant ; les résultats
-                // sont récupérés après le parcours, rangés par index de clip.
+            if clip.has_audio && !speed_segments.is_empty() {
+                // Décodage et étirement audio lancés dès le début du clip pour recouvrir
+                // tout son rendu vidéo, y compris sur un export mono-clip.
                 let path = clip.screen.clone();
                 let source_start_sec = clip.source_start_sec;
                 let segments = speed_segments.to_vec();
@@ -1878,23 +1853,76 @@ unsafe fn run_multi_inner(
             }
             Ok(())
         },
+        &mut |frame_index| {
+            control.check()?;
+            // Backend CPU (WARP) : la frame composée descend en mémoire système via
+            // `send_composited` (le compositeur relit son NV12 interne vers un AVFrame
+            // YUV420P / NV12 et l'encodeur le consomme directement). Pas de hw_frames_ctx,
+            // pas de rgb_to_nv12 — c'est exactement le repli WARP que PR #162 a câblé.
+            if software_frames {
+                {
+                    let _p = crate::export_probe::scope(crate::export_probe::Stage::SendFrame);
+                    enc.send_composited(comp, out_w, out_h, frame_index as i64)?;
+                }
+                {
+                    let _p = crate::export_probe::scope(crate::export_probe::Stage::DrainMux);
+                    drain_encoder(ectx, octx, ostream, opkt)?;
+                }
+            } else {
+                // Hardware path: the composed texture goes straight into an NV12
+                // encoder frame, so nothing ever descends to system memory.
+                let outf = av_frame_alloc();
+                averr(av_hwframe_get_buffer(enc_frames, outf, 0), "hwframe_get_buffer")?;
+                let out_tex = (*outf).data[0] as *mut c_void;
+                let out_slice = (*outf).data[1] as u32;
+                {
+                    let _p = crate::export_probe::scope(crate::export_probe::Stage::Nv12Passes);
+                    comp.rgb_to_nv12_scaled(out_w, out_h, out_tex, out_slice)?;
+                }
+                (*outf).pts = frame_index as i64;
+                {
+                    let _p = crate::export_probe::scope(crate::export_probe::Stage::SendFrame);
+                    enc.send(outf)?;
+                }
+                {
+                    let _p = crate::export_probe::scope(crate::export_probe::Stage::DrainMux);
+                    drain_encoder(ectx, octx, ostream, opkt)?;
+                }
+                av_frame_free(&mut (outf as *mut _));
+            }
+            {
+                let _p = crate::export_probe::scope(crate::export_probe::Stage::Progress);
+                progress(frame_index + 1);
+            }
+            Ok(())
+        },
+        &mut |clip_index, _source_end_sec, frames_in_clip, _speed_segments| {
+            clip_frame_counts[clip_index] = frames_in_clip;
+            Ok(())
+        },
     )?;
 
     comp.set_cursor_time(None);
     comp.set_timeline_time(None);
     comp.set_scene(scene);
 
-    enc.send(ptr::null_mut())?;
-    drain_encoder(ectx, octx, ostream, opkt)?;
+    {
+        let _p = crate::export_probe::scope(crate::export_probe::Stage::Finalize);
+        enc.send(ptr::null_mut())?;
+        drain_encoder(ectx, octx, ostream, opkt)?;
+    }
 
     // Récupération des jobs audio lancés pendant le parcours. `spawn` en admet quatre avant
     // d'en collecter un, donc il en reste au plus quatre à attendre ici — bornés par le plus
     // lent, pas par leur somme ; tous les autres se sont recouverts avec l'encodage.
-    let clip_pcm: Vec<Option<PlanarPcm>> = audio_jobs
-        .into_results()
-        .into_iter()
-        .map(|slot| slot.flatten())
-        .collect();
+    let clip_pcm: Vec<Option<PlanarPcm>> = {
+        let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioWait);
+        audio_jobs
+            .into_results()
+            .into_iter()
+            .map(|slot| slot.flatten())
+            .collect()
+    };
 
     let declared_audio: Vec<bool> = clips.iter().map(|clip| clip.has_audio).collect();
     let audio_plan = build_audio_concat_plan(
@@ -1902,17 +1930,24 @@ unsafe fn run_multi_inner(
         &declared_audio,
         out_fps as f64,
     );
-    let assembled_audio = finish_audio(
-        mix_click_hits(
-            mix_external_tracks(assemble_owned_pcm(clip_pcm, &audio_plan), &audio_tracks),
-            &click_sound,
-        ),
-        audio_settings,
-    );
-    audio_encoder.encode(&assembled_audio, octx)?;
+    {
+        let _p = crate::export_probe::scope(crate::export_probe::Stage::AudioFinish);
+        let assembled_audio = finish_audio(
+            mix_click_hits(
+                mix_external_tracks(assemble_owned_pcm(clip_pcm, &audio_plan), &audio_tracks),
+                &click_sound,
+            ),
+            audio_settings,
+        );
+        audio_encoder.encode(&assembled_audio, octx)?;
+    }
 
-    averr(av_write_trailer(octx), "write_trailer")?;
+    {
+        let _p = crate::export_probe::scope(crate::export_probe::Stage::MuxTrailer);
+        averr(av_write_trailer(octx), "write_trailer")?;
+    }
     let wall_s = t0.elapsed().as_secs_f64();
+    crate::export_probe::report(wall_s, frames);
 
     // teardown : les gardes et les Drop (décodeurs, encodeurs) en fin de portée — fichier fermé
     // avant que `with_validated_mp4_output` ne le renomme.

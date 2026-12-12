@@ -446,6 +446,7 @@ fn export_gif_inner(
 					&scene,
 					&mut screen_decs,
 					&mut webcam_decs,
+					&mut |_, _, _| control.check(),
 					&mut |frame_index| {
 						control.check()?;
 						// CPU readback of the staged RT (RGBA8 tightly-packed,

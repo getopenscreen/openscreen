@@ -34,9 +34,12 @@ pub enum Stage {
     DrainMux = 7,
     Progress = 8,
     Finalize = 9,
+    AudioWait = 10,
+    AudioFinish = 11,
+    MuxTrailer = 12,
 }
 
-const N: usize = 10;
+const N: usize = 13;
 
 const NAMES: [&str; N] = [
     "decode.screen",
@@ -49,15 +52,20 @@ const NAMES: [&str; N] = [
     "mux.drain",
     "progress.cb",
     "finalize",
+    "audio.wait",
+    "audio.finish",
+    "mux.trailer",
 ];
 
 static NANOS: [AtomicU64; N] = [
     AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
     AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
 ];
 static COUNT: [AtomicU64; N] = [
     AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
     AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
 ];
 
 static ENABLED: OnceLock<bool> = OnceLock::new();

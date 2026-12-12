@@ -85,6 +85,10 @@ desktop lease's consent check when the owner specifically requests a test on tha
 When no retry can supply the needed session, record the missing platform, the action required
 and the affected PRs in the project status. Keep the work pending with the agents.
 
+A proof that needs the owner's Windows desktop is started by a worker with `rusuban lease`: the
+lease prompt is the owner's question, and no card asks for the time slot. If the lease is refused
+or unanswered for two days, the item comes back to the owner on a card.
+
 ## Priority
 
 - **P0**: a crash, lost data, or a recording or an export that fails, in a released version.

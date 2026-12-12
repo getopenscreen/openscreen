@@ -166,6 +166,31 @@ describe("NotesWindow teleprompter mode", () => {
 
 	afterEach(() => {
 		vi.unstubAllGlobals();
+		document.documentElement.removeAttribute("data-theme");
+		document.documentElement.classList.remove("dark");
+	});
+
+	it.each(["light", "dark"])("applies the saved %s app theme and follows changes", (savedTheme) => {
+		const key = "openscreen-theme";
+		const root = document.documentElement;
+		const expectTheme = (theme: string) => {
+			if (theme === "dark") {
+				expect(root).toHaveAttribute("data-theme", "dark");
+				expect(root).toHaveClass("dark");
+			} else {
+				expect(root).not.toHaveAttribute("data-theme");
+				expect(root).not.toHaveClass("dark");
+			}
+		};
+
+		localStorage.setItem(key, savedTheme);
+		render(<NotesWindow />);
+		expectTheme(savedTheme);
+
+		const changedTheme = savedTheme === "light" ? "dark" : "light";
+		localStorage.setItem(key, changedTheme);
+		window.dispatchEvent(new StorageEvent("storage", { key, newValue: changedTheme }));
+		expectTheme(changedTheme);
 	});
 
 	it("starts paused, scrolls by elapsed time, resets timing on speed changes, and pauses", async () => {

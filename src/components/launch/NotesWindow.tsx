@@ -1,6 +1,7 @@
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSavedTheme } from "@/hooks/useTheme";
 import { NotesToolbar } from "./NotesToolbar";
 import {
 	clampNotesFontSize,
@@ -20,6 +21,7 @@ import {
 import "./NotesWindow.css";
 
 export function NotesWindow() {
+	useSavedTheme();
 	const [settings, setSettings] = useState(loadNotesTeleprompterSettings);
 	const [isPlaying, setIsPlaying] = useState(false);
 	const [initialContent] = useState(loadInitialNotesContent);
@@ -130,7 +132,7 @@ export function NotesWindow() {
 	}, []);
 
 	return (
-		<div className="flex h-screen w-screen flex-col overflow-hidden bg-white px-6 pb-4 pt-3 gap-4">
+		<div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--surface)] px-6 pb-4 pt-3 gap-4">
 			<div className="flex min-w-0 shrink-0 justify-center">
 				<NotesToolbar
 					editor={editor}

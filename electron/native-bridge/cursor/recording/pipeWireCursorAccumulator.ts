@@ -31,6 +31,9 @@ export type PipeWireHelperEvent =
 			event: "ready";
 			timestampMs: number;
 			pipewireVersion?: string | null;
+			backend?: "pipewire" | "x11";
+			cursorMetadataSupported?: boolean;
+			embeddedCursorSupported?: boolean;
 			/** The mode really negotiated; absent from helpers older than #1357. */
 			cursorMode?: "metadata" | "embedded" | "hidden";
 	  }

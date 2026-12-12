@@ -36,6 +36,7 @@ class FakeRunners {
 	recordStarts = true;
 	/** The `run.done` error a failed record start reports, when `recordStarts` is false. */
 	recordStartError: string | undefined;
+	recordResult: Partial<CliDoneResult> = {};
 	/** The webcam the next take records beside the screen, if any. */
 	webcam: { path: string; offsetMs: number } | null = null;
 	results: Partial<Record<CliRequest["kind"], CliDoneResult>> = {};
@@ -80,6 +81,7 @@ class FakeRunners {
 						finish({
 							success: true,
 							screenVideoPath: this.videoPath,
+							...this.recordResult,
 							...(this.webcam
 								? { webcamVideoPath: this.webcam.path, webcamOffsetMs: this.webcam.offsetMs }
 								: {}),
@@ -472,8 +474,7 @@ describe("recording", () => {
 
 	it("carries the recorder's own failure reason to the client", async () => {
 		runners.recordStarts = false;
-		const reason =
-			'The ScreenCast portal does not advertise METADATA cursor mode, so real cursor positions cannot be obtained on this session. Retry with "cursor": "system" to record with the system cursor baked in.';
+		const reason = "The ScreenCast portal offers neither an editable cursor nor a system cursor.";
 		runners.recordStartError = reason;
 		const started = await call("startRecording", { display: 1 });
 		expect(started.isError).toBe(true);
@@ -609,6 +610,27 @@ describe("pointerSamples", () => {
 });
 
 describe("setPointerTrack", () => {
+	it("refuses a fallback System take returned by the runner without writing a track", async () => {
+		await fs.rm(`${videoPath}.cursor.json`);
+		runners.recordResult = {
+			cursorCaptureMode: "system",
+			warnings: ['Requested cursor mode "editable-overlay", but recorded with "system" instead.'],
+		};
+		const take = await recordTake();
+		expect(take).toMatchObject({
+			cursorCaptureMode: "system",
+			warnings: runners.recordResult.warnings,
+			autoZooms: 0,
+		});
+		const refused = await call("setPointerTrack", {
+			projectId: take.projectId,
+			events: clickAt(take, 0.5),
+		});
+		expect(refused.isError).toBe(true);
+		expect(textOf(refused)).toContain("already contains the system cursor");
+		expect(await sidecarFile(take.videoPath)).toBeNull();
+	});
+
 	it("gives a script-driven take a pointer, and zooms on its clicks", async () => {
 		// Driven through the DOM: the real pointer never moved, so nothing to zoom on.
 		await fs.rm(`${videoPath}.cursor.json`);

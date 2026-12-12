@@ -67,7 +67,7 @@ openscreen record --display 1 --cursor system
 | `--system-audio` | 采集系统音频 |
 | `--camera` | 在录制屏幕的同时录制默认摄像头 |
 | `--camera-device <name>` | 录制名称包含 `<name>` 的摄像头，不区分大小写。隐含 `--camera` |
-| `--cursor <editable-overlay\|system>` | `editable-overlay`（默认）会隐藏系统指针并将其记录为数据，以便编辑器重新设置样式。`system` 会把指针绘制到视频中 |
+| `--cursor <editable-overlay\|system>` | `editable-overlay`（默认）会隐藏系统指针并将其记录为数据，以便编辑器重新设置样式。`system` 会把指针绘制到视频中。在 Wayland 上，如果门户支持系统光标但不提供可编辑的光标数据，即使请求了 `editable-overlay`，录制也会使用系统光标。 |
 | `--duration <seconds>` | 经过这段时间后自动停止 |
 | `--project <out.openscreen>` | 完成后写出一个引用该录制的项目文件，可直接用于 `export` 或编辑器。必须以 `.openscreen` 结尾 |
 | `--json` | 在 stdout 上输出 NDJSON 事件 |
@@ -219,7 +219,7 @@ openscreen info demo.openscreen --json
 `done` 携带的内容：
 
 - **export**：`outputPath`、`format`、`width`、`height`。
-- **record**：`screenVideoPath`、`cursorDataPath`（遥测文件的写入位置；该文件可能不存在）、`durationMs`；使用 `--project` 时，还有 `projectPath` 和 `projectData`，即它写出的项目。
+- **record**：`screenVideoPath`、`cursorCaptureMode`（实际使用的模式，若已知）、`cursorDataPath`（遥测文件的写入位置；`system` 模式下省略，即使有路径，文件也可能不存在）、`durationMs`；使用 `--project` 时，还有 `projectPath` 和 `projectData`，即它写出的项目。如果实际录制的光标模式与请求不同，`record` 会发出 `warning` 事件。
 - **sources**：`sources`。
 - **captions**：`projectPath`、`captionCount`。
 - **pack**：`projectPath`、`files`、`cursorData`。`pack` 不发送 `started` 事件。

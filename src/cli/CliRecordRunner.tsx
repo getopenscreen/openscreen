@@ -12,6 +12,7 @@ import type { CliRecordRequest } from "@/lib/cliContracts";
 import { pickRecordingSource } from "@/lib/cliSourcePick";
 import { portalOwnsSourceSelection } from "@/lib/nativeLinuxRecording";
 import { DEFAULT_PROJECT_APPEARANCE } from "@/lib/projectDefaults";
+import { cursorModeMismatchWarning } from "@/lib/recordingSession";
 
 type Phase = "init" | "recording" | "stopping" | "done";
 
@@ -109,14 +110,6 @@ function buildDefaultProject(session: {
 		// A new project: it takes the current default format rather than the v2 reading of none.
 		editor: normalizeProjectEditor({ aspectRatio: DEFAULT_PROJECT_APPEARANCE.aspectRatio }),
 	};
-}
-
-/** Advice the caller can act on, for the one failure that names a cursor limitation. The
- * matched wording is the PipeWire helper's, typed and stable, so it cannot misfire. */
-function withCursorRetryHint(message: string): string {
-	return /advertise METADATA cursor mode/.test(message)
-		? `${message} Retry with "cursor": "system" to record with the system cursor baked in.`
-		: message;
 }
 
 export function CliRecordRunner() {
@@ -271,7 +264,7 @@ export function CliRecordRunner() {
 					await fail(
 						outcome.kind === "cancelled"
 							? new Error("The screen-share picker was dismissed")
-							: new Error(withCursorRetryHint(outcome.message)),
+							: new Error(outcome.message),
 					);
 					return;
 				}
@@ -376,17 +369,23 @@ export function CliRecordRunner() {
 				}
 				const durationMs = Date.now() - (recordingStartedAtRef.current ?? Date.now());
 				const request = requestRef.current;
+				const cursorCaptureMode = session.cursorCaptureMode;
+				const warnings = [
+					sessionResult.warning,
+					cursorModeMismatchWarning(request?.cursorMode, cursorCaptureMode),
+				].filter((warning) => warning !== undefined);
 				await window.electronAPI.cliDone({
 					success: true,
 					screenVideoPath: session.screenVideoPath,
 					webcamVideoPath: session.webcamVideoPath,
 					webcamOffsetMs: session.webcamOffsetMs,
-					cursorDataPath: `${session.screenVideoPath}.cursor.json`,
+					cursorCaptureMode,
+					...(cursorCaptureMode !== "system"
+						? { cursorDataPath: `${session.screenVideoPath}.cursor.json` }
+						: {}),
 					durationMs,
 					...(request?.projectOut ? { projectData: buildDefaultProject(session) } : {}),
-					// The take ended before it was stopped but was kept: a script must be
-					// able to tell that apart from a clean run.
-					...(sessionResult.warning ? { warnings: [sessionResult.warning] } : {}),
+					...(warnings.length > 0 ? { warnings } : {}),
 				});
 			} catch (error) {
 				await fail(error);

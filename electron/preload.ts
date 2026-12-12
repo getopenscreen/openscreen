@@ -300,6 +300,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	isNativeLinuxCaptureAvailable: () => {
 		return ipcRenderer.invoke("is-native-linux-capture-available");
 	},
+	probeLinuxEditableCursorSupport: () => {
+		return ipcRenderer.invoke("probe-linux-editable-cursor-support");
+	},
+	onLinuxEditableCursorSupportChanged: (callback: (supported: boolean) => void) => {
+		const channel = "linux-editable-cursor-support-changed";
+		const listener = (_event: Electron.IpcRendererEvent, supported: boolean) => callback(supported);
+		ipcRenderer.on(channel, listener);
+		return () => ipcRenderer.removeListener(channel, listener);
+	},
 	prepareNativeLinuxRecording: (request: NativeLinuxRecordingRequest) => {
 		return ipcRenderer.invoke("prepare-native-linux-recording", request);
 	},

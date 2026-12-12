@@ -310,13 +310,15 @@ fn main() {
         fail(&mut emitter, "pipewire-unavailable", &message);
     }
 
-    // Resolve video fallback before opening the picker. Cursor-only requests
-    // still require METADATA and fail before opening an unusable picker.
+    // Use the recording's own capability check to resolve fallback before the
+    // picker, without waiting for the app's UI probe. Cursor-only requests
+    // still require metadata and fail before opening the picker without it.
     let offered_cursor_modes = match offered_cursor_modes {
         Ok(modes) => modes,
         Err(error) => fail(&mut emitter, error.code(), &error.message()),
     };
     let cursor_metadata_supported = offered_cursor_modes.contains(&portal::CursorMode::Metadata);
+    let embedded_cursor_supported = offered_cursor_modes.contains(&portal::CursorMode::Embedded);
     // Resolved before anything reads it, so the portal, the click readers and
     // `ready` all see the mode that is really negotiated.
     let cursor_mode = if output_path.is_some() && !request.probe_only {
@@ -336,6 +338,7 @@ fn main() {
         timestamp_ms: timestamp_ms(),
         pipewire_version: shim::library_version(),
         cursor_metadata_supported,
+        embedded_cursor_supported,
         cursor_mode: cursor_mode.as_str(),
         backend: "pipewire",
     });

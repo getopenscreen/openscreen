@@ -67,7 +67,7 @@ openscreen record --display 1 --cursor system
 | `--system-audio` | Captura el audio del sistema |
 | `--camera` | Graba la cámara web predeterminada junto a la pantalla |
 | `--camera-device <name>` | Graba la cámara cuyo nombre contiene `<name>`, sin distinguir mayúsculas de minúsculas. Implica `--camera` |
-| `--cursor <editable-overlay\|system>` | `editable-overlay` (predeterminado) oculta el puntero del sistema y lo graba como datos, para que el editor pueda cambiar su estilo. `system` dibuja el puntero en el video |
+| `--cursor <editable-overlay\|system>` | `editable-overlay` (predeterminado) oculta el puntero del sistema y lo graba como datos, para que el editor pueda cambiar su estilo. `system` dibuja el puntero en el video. En Wayland, si el portal ofrece el cursor del sistema pero no datos de cursor editables, la grabación usa el cursor del sistema aunque se haya solicitado `editable-overlay`. |
 | `--duration <seconds>` | Se detiene automáticamente tras ese tiempo |
 | `--project <out.openscreen>` | Al terminar, escribe un archivo de proyecto que hace referencia a la grabación, listo para `export` o para el editor. Debe terminar en `.openscreen` |
 | `--json` | Eventos NDJSON por stdout |
@@ -219,7 +219,7 @@ Con `--json`, stdout lleva un objeto JSON por línea. stderr solo lleva diagnós
 Lo que lleva `done`:
 
 - **export:** `outputPath`, `format`, `width`, `height`.
-- **record:** `screenVideoPath`, `cursorDataPath` (dónde va el archivo de telemetría; puede que no exista), `durationMs`; con `--project`, también `projectPath` y `projectData`, el proyecto que escribió.
+- **record:** `screenVideoPath`, `cursorCaptureMode` (el modo que se usó, si se conoce), `cursorDataPath` (ruta del archivo de telemetría; se omite con `system` y el archivo puede no existir), `durationMs`; con `--project`, también `projectPath` y `projectData`, el proyecto que escribió. Si el modo de cursor grabado difiere del solicitado, `record` emite un evento `warning`.
 - **sources:** `sources`.
 - **captions:** `projectPath`, `captionCount`.
 - **pack:** `projectPath`, `files`, `cursorData`. `pack` no envía ningún evento `started`.

@@ -15,6 +15,15 @@ export interface ProjectMedia {
 
 export type CursorCaptureMode = "editable-overlay" | "system";
 
+export function cursorModeMismatchWarning(
+	requested: CursorCaptureMode | undefined,
+	recorded: CursorCaptureMode | undefined,
+): string | undefined {
+	if (requested && recorded && requested !== recorded) {
+		return `Requested cursor mode "${requested}", but recorded with "${recorded}" instead.`;
+	}
+}
+
 export interface RecordingSession extends ProjectMedia {
 	createdAt: number;
 	/** Exact length reported by a native screen recorder when available. */

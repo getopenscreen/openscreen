@@ -67,7 +67,7 @@ openscreen record --display 1 --cursor system
 | `--system-audio` | Capture l'audio système |
 | `--camera` | Enregistre la webcam par défaut à côté de l'écran |
 | `--camera-device <name>` | Enregistre la caméra dont le nom contient `<name>`, sans tenir compte de la casse. Implique `--camera` |
-| `--cursor <editable-overlay\|system>` | `editable-overlay` (par défaut) masque le pointeur du système et l'enregistre sous forme de données, pour que l'éditeur puisse en changer le style. `system` dessine le pointeur dans la vidéo |
+| `--cursor <editable-overlay\|system>` | `editable-overlay` (par défaut) masque le pointeur du système et l'enregistre sous forme de données, pour que l'éditeur puisse en changer le style. `system` dessine le pointeur dans la vidéo. Sous Wayland, si le portail fournit le curseur système mais pas de données de curseur modifiables, l'enregistrement utilise le curseur système même si `editable-overlay` a été demandé. |
 | `--duration <seconds>` | S'arrête automatiquement après cette durée |
 | `--project <out.openscreen>` | À la fin, écrit un fichier de projet qui référence l'enregistrement, prêt pour `export` ou pour l'éditeur. Doit se terminer par `.openscreen` |
 | `--json` | Événements NDJSON sur stdout |
@@ -219,7 +219,7 @@ Avec `--json`, stdout transporte un objet JSON par ligne. stderr ne transporte q
 Ce que contient `done` :
 
 - **export :** `outputPath`, `format`, `width`, `height`.
-- **record :** `screenVideoPath`, `cursorDataPath` (l'emplacement prévu du fichier de télémétrie ; il peut ne pas exister), `durationMs` ; avec `--project`, aussi `projectPath` et `projectData`, le projet écrit.
+- **record :** `screenVideoPath`, `cursorCaptureMode` (le mode réellement utilisé, s'il est connu), `cursorDataPath` (l'emplacement prévu du fichier de télémétrie ; omis en mode `system`, et le fichier peut ne pas exister), `durationMs` ; avec `--project`, aussi `projectPath` et `projectData`, le projet écrit. Si le mode de curseur enregistré diffère du mode demandé, `record` émet un événement `warning`.
 - **sources :** `sources`.
 - **captions :** `projectPath`, `captionCount`.
 - **pack :** `projectPath`, `files`, `cursorData`. `pack` n'envoie pas d'événement `started`.

@@ -65,6 +65,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location crates
           cargo check -p openscreen-win --features compositor-bridge
+          if ($LASTEXITCODE -ne 0) {
+            Pop-Location
+            exit $LASTEXITCODE
+          }
+          cargo test -p openscreen-win --features compositor-bridge
           $code = $LASTEXITCODE
           Pop-Location
           exit $code

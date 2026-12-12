@@ -11,6 +11,8 @@ pub mod uia;
 pub mod ui_model;
 pub mod vault;
 
+#[cfg(all(windows, feature = "compositor-bridge"))]
+pub mod compositor_bridge;
 #[cfg(windows)]
 pub mod win_gpu;
 #[cfg(windows)]

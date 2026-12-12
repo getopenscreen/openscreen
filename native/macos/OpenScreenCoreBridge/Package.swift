@@ -1,5 +1,16 @@
 // swift-tools-version: 5.9
+import Foundation
 import PackageDescription
+
+let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let cratesTargetDir = packageDir
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("crates/target")
+
+let releaseLibDir = cratesTargetDir.appendingPathComponent("release").path
+let debugLibDir = cratesTargetDir.appendingPathComponent("debug").path
 
 let package = Package(
     name: "OpenScreenCoreBridge",
@@ -22,8 +33,12 @@ let package = Package(
             dependencies: ["COpenScreenCore"],
             path: "Sources/OpenScreenCoreBridge",
             linkerSettings: [
-                .unsafeFlags(["-L../../../crates/target/release", "-L../../../crates/target/debug"]),
+                .unsafeFlags(["-L\(releaseLibDir)", "-L\(debugLibDir)"]),
                 .linkedLibrary("openscreen_core"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("Metal"),
+                .linkedFramework("QuartzCore"),
+                .linkedFramework("CoreVideo"),
             ]
         ),
         .testTarget(

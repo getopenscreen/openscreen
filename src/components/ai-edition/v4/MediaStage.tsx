@@ -5,6 +5,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { useI18n, useScopedT } from "@/contexts/I18nContext";
 import { VOCABULARY_MAX_CHARS, withVocabulary } from "@/lib/ai-edition/document/transcript";
 import type { AxcutAsset, AxcutTranscript, TranscriptLanguageCode } from "@/lib/ai-edition/schema";
+import { documentSchema } from "@/lib/ai-edition/schema";
 import { useProjectStore } from "@/lib/ai-edition/store/projectStore";
 import {
 	useAssetTranscriptions,
@@ -140,6 +141,29 @@ export function MediaStage({
 		}
 	};
 
+	const handleImportProject = async () => {
+		if (!projectId || busy) return;
+		setBusy(true);
+		try {
+			const result = await window.electronAPI?.readProjectForImport();
+			if (!result || result.canceled) return;
+			if (!result.success || !result.project)
+				throw new Error(result.message ?? "Could not read project");
+			const source = documentSchema.parse(result.project);
+			const state = useProjectStore.getState();
+			if (state.projectId !== projectId || !state.document)
+				throw new Error("The open project changed");
+			await state.importProject(source);
+			toast.success(t("mediaStage.projectImported"));
+		} catch (error) {
+			toast.error(t("mediaStage.couldNotImportProject"), {
+				description: error instanceof Error ? error.message : String(error),
+			});
+		} finally {
+			setBusy(false);
+		}
+	};
+
 	const openDetail = (asset: AxcutAsset) => {
 		setSelectedId(asset.id);
 		setDetailOpen(true);
@@ -245,6 +269,15 @@ export function MediaStage({
 						>
 							<Plus size={14} />
 							{t("mediaStage.importMedia")}
+						</button>
+						<button
+							type="button"
+							className={styles.importBtn}
+							onClick={handleImportProject}
+							disabled={!projectId || busy}
+						>
+							<Plus size={14} />
+							{t("mediaStage.importProject")}
 						</button>
 					</div>
 

@@ -1,23 +1,28 @@
-//! `ChatStripPanel`: Markdown-rendered conversation feed (via Pango markup),
-//! context token budget bar, manual compaction, and live `openscreen_core::ai_http::HttpsSseTransport`
-//! + `run_agent_loop` backed by `LinuxSecretServiceStore`.
+//! `ChatStripPanel` backed directly by `openscreen_app::chat_store::ChatSessionStore`:
+//! - Persistent multi-session chat switcher (+ New session, delete session)
+//! - All 8 LLM providers (`LLM_PROVIDER_SPECS`) + curated model selector (`curated_models_for_provider`)
+//! - Context token budget bar & manual compaction
+//! - Markdown-rendered Pango feed & live `HttpsSseTransport` agent execution.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use gtk4::prelude::*;
+use openscreen_app::chat_store::{curated_models_for_provider, ChatSessionStore};
+use openscreen_app::settings_store::{PersistedNativeSettings, LLM_PROVIDER_SPECS};
 use openscreen_core::ai::{
     apply_compaction, budget_snapshot, compaction_split_index, AgentRunResult, ChatMessage,
-    ChatRole, DEFAULT_BUDGET_TOKENS, PROVIDER_DEFINITIONS,
+    ChatRole, DEFAULT_BUDGET_TOKENS,
 };
 use openscreen_core::document::AxcutDocument;
 use openscreen_core::store::{next_unique_id, now_iso8601};
 
 use crate::ai_client::{resolve_provider_auth, run_live_https_agent_turn};
 use crate::i18n::{configure_widget_pango_locale, LocaleCatalog};
-use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
+use crate::secrets_linux::LinuxSecretServiceStore;
 use crate::ui_state::markdown_to_pango_markup;
 
 enum ChatWorkerEvent {
@@ -26,14 +31,18 @@ enum ChatWorkerEvent {
 
 pub struct ChatStripPanelWidget {
     pub root: gtk4::Box,
+    pub session_dropdown: gtk4::DropDown,
+    pub new_session_btn: gtk4::Button,
     pub messages_box: gtk4::Box,
     pub budget_bar: gtk4::ProgressBar,
     pub budget_label: gtk4::Label,
     pub status_label: gtk4::Label,
     pub provider_dropdown: gtk4::DropDown,
+    pub model_dropdown: gtk4::DropDown,
     pub composer: gtk4::Entry,
     pub send_btn: gtk4::Button,
     pub compact_btn: gtk4::Button,
+    pub session_store: Rc<RefCell<ChatSessionStore>>,
     pub messages: Rc<RefCell<Vec<ChatMessage>>>,
 }
 
@@ -42,31 +51,84 @@ impl ChatStripPanelWidget {
         doc: Rc<RefCell<AxcutDocument>>,
         catalog: Rc<RefCell<LocaleCatalog>>,
         vault: Rc<LinuxSecretServiceStore>,
-        prefs: Rc<RefCell<LinuxPreferencesBundle>>,
+        settings: Rc<RefCell<PersistedNativeSettings>>,
+        config_dir: PathBuf,
         on_doc_mutated: Rc<dyn Fn()>,
     ) -> Self {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         root.add_css_class("openscreen-panel");
-        root.set_width_request(320);
+        root.set_width_request(340);
         root.set_margin_start(8);
         root.set_margin_top(8);
         root.set_margin_bottom(8);
         root.set_margin_end(4);
+        root.set_visible(false); // Hidden by default matching v2.5.0 02_editor_dark.png
 
-        // Top controls: provider + compact button
-        let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        header.set_margin_top(10);
-        header.set_margin_start(10);
-        header.set_margin_end(10);
+        let session_store = Rc::new(RefCell::new(ChatSessionStore::load(&config_dir)));
+        let initial_msgs = session_store.borrow().active_session().messages.clone();
+        let messages = Rc::new(RefCell::new(initial_msgs));
 
-        let provider_labels: Vec<&str> = PROVIDER_DEFINITIONS.iter().map(|p| p.label).collect();
+        // Session bar: [Session Switcher v] [+ New] [Compact]
+        let sess_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        sess_row.set_margin_top(10);
+        sess_row.set_margin_start(10);
+        sess_row.set_margin_end(10);
+
+        let initial_titles: Vec<String> = session_store
+            .borrow()
+            .sessions
+            .iter()
+            .map(|s| s.title.clone())
+            .collect();
+        let initial_refs: Vec<&str> = initial_titles.iter().map(String::as_str).collect();
+        let session_dropdown = gtk4::DropDown::from_strings(&initial_refs);
+        session_dropdown.set_hexpand(true);
+
+        let new_session_btn = gtk4::Button::from_icon_name("list-add-symbolic");
+        new_session_btn.set_tooltip_text(Some("New AI chat session"));
+
+        let compact_btn =
+            gtk4::Button::with_label(&catalog.borrow().t("editor.chat.compactContext"));
+
+        sess_row.append(&session_dropdown);
+        sess_row.append(&new_session_btn);
+        sess_row.append(&compact_btn);
+        root.append(&sess_row);
+
+        // Provider + Model row
+        let prov_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        prov_row.set_margin_start(10);
+        prov_row.set_margin_end(10);
+
+        let provider_labels: Vec<&str> = LLM_PROVIDER_SPECS.iter().map(|&(_, lbl)| lbl).collect();
         let provider_dropdown = gtk4::DropDown::from_strings(&provider_labels);
-        provider_dropdown.set_hexpand(true);
+        let active_pid = settings.borrow().llm_config.provider.clone();
+        if let Some(pos) = LLM_PROVIDER_SPECS.iter().position(|&(id, _)| id == active_pid) {
+            provider_dropdown.set_selected(pos as u32);
+        }
 
-        let compact_btn = gtk4::Button::with_label(&catalog.borrow().t("editor.chat.compactContext"));
-        header.append(&provider_dropdown);
-        header.append(&compact_btn);
-        root.append(&header);
+        let init_models = curated_models_for_provider(&active_pid);
+        let init_model_refs: Vec<&str> = init_models.iter().map(String::as_str).collect();
+        let model_dropdown = gtk4::DropDown::from_strings(&init_model_refs);
+        model_dropdown.set_hexpand(true);
+
+        {
+            let m_dd = model_dropdown.clone();
+            provider_dropdown.connect_selected_notify(move |dd| {
+                let pid = LLM_PROVIDER_SPECS
+                    .get(dd.selected() as usize)
+                    .map(|&(id, _)| id)
+                    .unwrap_or("google");
+                let models = curated_models_for_provider(pid);
+                let refs: Vec<&str> = models.iter().map(String::as_str).collect();
+                m_dd.set_model(Some(&gtk4::StringList::new(&refs)));
+                m_dd.set_selected(0);
+            });
+        }
+
+        prov_row.append(&provider_dropdown);
+        prov_row.append(&model_dropdown);
+        root.append(&prov_row);
 
         // Context budget bar
         let budget_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
@@ -103,34 +165,104 @@ impl ChatStripPanelWidget {
         composer_row.set_margin_bottom(10);
         let composer = gtk4::Entry::new();
         composer.set_hexpand(true);
-        composer.set_placeholder_text(Some(&catalog.borrow().t("editor.chat.composerPlaceholder")));
+        composer.set_placeholder_text(Some(
+            &catalog.borrow().t("editor.chat.composerPlaceholder"),
+        ));
         let send_btn = gtk4::Button::with_label(&catalog.borrow().t("editor.chat.send"));
         send_btn.add_css_class("suggested-action");
         composer_row.append(&composer);
         composer_row.append(&send_btn);
         root.append(&composer_row);
 
-        let messages: Rc<RefCell<Vec<ChatMessage>>> = Rc::new(RefCell::new(Vec::new()));
-
         let panel = Self {
             root,
+            session_dropdown,
+            new_session_btn,
             messages_box,
             budget_bar,
             budget_label,
             status_label,
             provider_dropdown,
+            model_dropdown,
             composer,
             send_btn,
             compact_btn,
+            session_store,
             messages,
         };
 
+        // Switch session handler
         {
+            let store_ref = Rc::clone(&panel.session_store);
             let msgs_ref = Rc::clone(&panel.messages);
             let mbox_ref = panel.messages_box.clone();
             let bar_ref = panel.budget_bar.clone();
             let lbl_ref = panel.budget_label.clone();
             let cat_ref = Rc::clone(&catalog);
+            panel.session_dropdown.connect_selected_notify(move |dd| {
+                let idx = dd.selected() as usize;
+                let mut st = store_ref.borrow_mut();
+                if let Some((sid, msgs)) = st
+                    .sessions
+                    .get(idx)
+                    .map(|rec| (rec.id.clone(), rec.messages.clone()))
+                {
+                    st.active_session_id = sid;
+                    *msgs_ref.borrow_mut() = msgs;
+                }
+                drop(st);
+                refresh_chat_view(
+                    &mbox_ref,
+                    &bar_ref,
+                    &lbl_ref,
+                    &msgs_ref.borrow(),
+                    &cat_ref.borrow(),
+                );
+            });
+        }
+
+        // New session handler
+        {
+            let store_ref = Rc::clone(&panel.session_store);
+            let msgs_ref = Rc::clone(&panel.messages);
+            let dd_ref = panel.session_dropdown.clone();
+            let mbox_ref = panel.messages_box.clone();
+            let bar_ref = panel.budget_bar.clone();
+            let lbl_ref = panel.budget_label.clone();
+            let cat_ref = Rc::clone(&catalog);
+            let dir_ref = config_dir.clone();
+            panel.new_session_btn.connect_clicked(move |_| {
+                let (titles, new_idx) = {
+                    let mut st = store_ref.borrow_mut();
+                    st.create_session();
+                    let _ = st.save(&dir_ref);
+                    let titles: Vec<String> = st.sessions.iter().map(|s| s.title.clone()).collect();
+                    let idx = st.sessions.len().saturating_sub(1);
+                    (titles, idx)
+                };
+                *msgs_ref.borrow_mut() = Vec::new();
+                let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+                dd_ref.set_model(Some(&gtk4::StringList::new(&refs)));
+                dd_ref.set_selected(new_idx as u32);
+                refresh_chat_view(
+                    &mbox_ref,
+                    &bar_ref,
+                    &lbl_ref,
+                    &msgs_ref.borrow(),
+                    &cat_ref.borrow(),
+                );
+            });
+        }
+
+        // Compact conversation handler
+        {
+            let store_ref = Rc::clone(&panel.session_store);
+            let msgs_ref = Rc::clone(&panel.messages);
+            let mbox_ref = panel.messages_box.clone();
+            let bar_ref = panel.budget_bar.clone();
+            let lbl_ref = panel.budget_label.clone();
+            let cat_ref = Rc::clone(&catalog);
+            let dir_ref = config_dir.clone();
             panel.compact_btn.connect_clicked(move |_| {
                 let mut guard = msgs_ref.borrow_mut();
                 if let Some(split) = compaction_split_index(&guard) {
@@ -140,14 +272,26 @@ impl ChatStripPanelWidget {
                         "Compacted earlier conversation context.".into(),
                         now_iso8601(),
                     );
+                    let updated = guard.clone();
                     drop(guard);
-                    refresh_chat_view(&mbox_ref, &bar_ref, &lbl_ref, &msgs_ref.borrow(), &cat_ref.borrow());
+                    let mut st = store_ref.borrow_mut();
+                    st.active_session_mut().messages = updated;
+                    let _ = st.save(&dir_ref);
+                    refresh_chat_view(
+                        &mbox_ref,
+                        &bar_ref,
+                        &lbl_ref,
+                        &msgs_ref.borrow(),
+                        &cat_ref.borrow(),
+                    );
                 }
             });
         }
 
+        // Send message handler
         {
             let doc_ref = Rc::clone(&doc);
+            let store_ref = Rc::clone(&panel.session_store);
             let msgs_ref = Rc::clone(&panel.messages);
             let mbox_ref = panel.messages_box.clone();
             let bar_ref = panel.budget_bar.clone();
@@ -157,8 +301,10 @@ impl ChatStripPanelWidget {
             let comp_ref = panel.composer.clone();
             let send_ref = panel.send_btn.clone();
             let prov_ref = panel.provider_dropdown.clone();
+            let model_ref = panel.model_dropdown.clone();
             let vault_ref = Rc::clone(&vault);
-            let prefs_ref = Rc::clone(&prefs);
+            let settings_ref = Rc::clone(&settings);
+            let dir_ref = config_dir;
             let mut_cb = Rc::clone(&on_doc_mutated);
 
             let submit = Rc::new(move || {
@@ -166,26 +312,28 @@ impl ChatStripPanelWidget {
                 if prompt.trim().is_empty() {
                     return;
                 }
-                let def = PROVIDER_DEFINITIONS
+                let (pid, plabel) = LLM_PROVIDER_SPECS
                     .get(prov_ref.selected() as usize)
                     .copied()
-                    .unwrap_or(PROVIDER_DEFINITIONS[0]);
+                    .unwrap_or(LLM_PROVIDER_SPECS[0]);
 
-                let prefs_borrow = prefs_ref.borrow();
-                let llm_cfg = prefs_borrow.llm_config.as_ref();
-                let model_override = llm_cfg
-                    .filter(|c| c.provider == def.id)
-                    .map(|c| c.model.as_str());
-                let base_url_override = llm_cfg
-                    .filter(|c| c.provider == def.id)
-                    .and_then(|c| c.base_url.as_deref());
-                let allow_edits = llm_cfg.and_then(|c| c.allow_agent_edits).unwrap_or(true);
+                let selected_model = model_ref
+                    .selected_item()
+                    .and_then(|o| o.downcast::<gtk4::StringObject>().ok())
+                    .map(|s| s.string().to_string());
+
+                let s_borrow = settings_ref.borrow();
+                let base_url_override = (s_borrow.llm_config.provider == pid)
+                    .then(|| s_borrow.llm_config.base_url.clone())
+                    .flatten();
+                let allow_edits = s_borrow.llm_config.allow_agent_edits.unwrap_or(true);
+                drop(s_borrow);
 
                 let auth = match resolve_provider_auth(
                     vault_ref.as_ref(),
-                    def.id,
-                    model_override,
-                    base_url_override,
+                    pid,
+                    selected_model.as_deref(),
+                    base_url_override.as_deref(),
                 ) {
                     Ok(a) => a,
                     Err(err) => {
@@ -193,11 +341,10 @@ impl ChatStripPanelWidget {
                         return;
                     }
                 };
-                drop(prefs_borrow);
 
                 comp_ref.set_text("");
                 send_ref.set_sensitive(false);
-                st_ref.set_text(&format!("Streaming via {} ({})…", def.label, auth.model));
+                st_ref.set_text(&format!("Streaming via {plabel} ({})…", auth.model));
 
                 let doc_snapshot = doc_ref.borrow().clone();
                 let history_snapshot = msgs_ref.borrow().clone();
@@ -217,6 +364,7 @@ impl ChatStripPanelWidget {
                 });
 
                 let doc_poll = Rc::clone(&doc_ref);
+                let store_poll = Rc::clone(&store_ref);
                 let msgs_poll = Rc::clone(&msgs_ref);
                 let mbox_poll = mbox_ref.clone();
                 let bar_poll = bar_ref.clone();
@@ -224,6 +372,7 @@ impl ChatStripPanelWidget {
                 let st_poll = st_ref.clone();
                 let send_poll = send_ref.clone();
                 let cat_poll = Rc::clone(&cat_ref);
+                let dir_poll = dir_ref.clone();
                 let mut_poll = Rc::clone(&mut_cb);
                 let prompt_err_copy = prompt.trim().to_string();
 
@@ -234,7 +383,13 @@ impl ChatStripPanelWidget {
                                 *doc_poll.borrow_mut() = res.after;
                                 mut_poll();
                             }
-                            *msgs_poll.borrow_mut() = res.final_history;
+                            *msgs_poll.borrow_mut() = res.final_history.clone();
+                            {
+                                let mut s = store_poll.borrow_mut();
+                                s.active_session_mut().messages = res.final_history;
+                                s.active_session_mut().updated_at = now_iso8601();
+                                let _ = s.save(&dir_poll);
+                            }
                             refresh_chat_view(
                                 &mbox_poll,
                                 &bar_poll,
@@ -268,7 +423,13 @@ impl ChatStripPanelWidget {
                                 tool_calls: Vec::new(),
                                 tool_call_id: None,
                             });
+                            let snapshot = guard.clone();
                             drop(guard);
+                            {
+                                let mut s = store_poll.borrow_mut();
+                                s.active_session_mut().messages = snapshot;
+                                let _ = s.save(&dir_poll);
+                            }
                             refresh_chat_view(
                                 &mbox_poll,
                                 &bar_poll,
@@ -295,6 +456,7 @@ impl ChatStripPanelWidget {
             panel.composer.connect_activate(move |_| submit_enter());
         }
 
+        panel.refresh(&catalog.borrow());
         panel
     }
 
@@ -336,7 +498,7 @@ fn refresh_chat_view(
 
     for msg in messages {
         let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-        card.add_css_class("openscreen-panel");
+        card.add_css_class("openscreen-card");
         card.set_margin_top(2);
         card.set_margin_bottom(2);
 

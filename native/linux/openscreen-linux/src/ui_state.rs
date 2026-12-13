@@ -5,6 +5,12 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
+use openscreen_app::presets_store::StylePresetAppearance;
+use openscreen_app::transcript_ops::{
+    build_transcript_words, cut_fillers as app_cut_fillers, cut_silences as app_cut_silences,
+    revert_word_text as app_revert_word_text, set_word_text as app_set_word_text,
+    toggle_trim_for_word as app_toggle_trim_for_word,
+};
 use openscreen_core::ai::{
     apply_compaction, budget_snapshot, compaction_split_index, run_agent_loop, AgentLoopConfig,
     AgentRunResult, AgentTransport, ChatMessage, CompactionBudget, DEFAULT_BUDGET_TOKENS,
@@ -345,6 +351,21 @@ pub struct TranscriptWordItem {
 }
 
 pub fn extract_transcript_words(doc: &AxcutDocument) -> Vec<TranscriptWordItem> {
+    let app_words = build_transcript_words(doc, "main");
+    if !app_words.is_empty() {
+        return app_words
+            .into_iter()
+            .map(|w| TranscriptWordItem {
+                id: w.word_id,
+                text: w.text,
+                original_text: None,
+                start_sec: w.start_sec,
+                end_sec: w.end_sec,
+                is_cut: w.trimmed,
+                is_corrected: w.edited,
+            })
+            .collect();
+    }
     let mut words: Vec<&AxcutWord> = Vec::new();
     if let Some(t) = &doc.transcript {
         words.extend(t.words.iter());
@@ -381,6 +402,186 @@ pub fn extract_transcript_words(doc: &AxcutDocument) -> Vec<TranscriptWordItem> 
     }
     out.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
     out
+}
+
+pub fn cut_transcript_fillers(doc: &mut AxcutDocument) -> usize {
+    app_cut_fillers(doc)
+}
+
+pub fn cut_transcript_silences(doc: &mut AxcutDocument, min_gap_sec: f64) -> usize {
+    app_cut_silences(doc, min_gap_sec)
+}
+
+pub fn revert_transcript_word(doc: &mut AxcutDocument, asset_id: &str, word_id: &str) -> bool {
+    app_revert_word_text(doc, asset_id, word_id)
+}
+
+pub fn edit_transcript_word_via_app(
+    doc: &mut AxcutDocument,
+    asset_id: &str,
+    word_id: &str,
+    new_text: &str,
+) -> bool {
+    app_set_word_text(doc, asset_id, word_id, new_text)
+}
+
+pub fn toggle_transcript_word_trim_via_app(
+    doc: &mut AxcutDocument,
+    word: &openscreen_app::transcript_ops::TranscriptWordItem,
+) -> bool {
+    app_toggle_trim_for_word(doc, word)
+}
+
+/// Apply a `StylePresetAppearance` directly into `doc.legacy_editor` so presets mutate the live scene.
+pub fn apply_style_preset_to_doc(doc: &mut AxcutDocument, style: &StylePresetAppearance) {
+    let editor = doc
+        .legacy_editor
+        .get_or_insert_with(|| serde_json::json!({}));
+    if let Some(obj) = editor.as_object_mut() {
+        obj.insert("padding".into(), serde_json::json!(style.padding_pct));
+        obj.insert("borderRadius".into(), serde_json::json!(style.roundness_px));
+        obj.insert(
+            "shadowLevel".into(),
+            serde_json::json!(format!("{:?}", style.shadow_level).to_lowercase()),
+        );
+        obj.insert("aspectRatio".into(), serde_json::json!(style.aspect_ratio));
+        obj.insert("wallpaper".into(), serde_json::json!(style.wallpaper_value));
+        obj.insert(
+            "frameStyle".into(),
+            serde_json::json!(format!("{:?}", style.frame_style).to_lowercase()),
+        );
+        obj.insert(
+            "frameTheme".into(),
+            serde_json::json!(format!("{:?}", style.frame_theme).to_lowercase()),
+        );
+        obj.insert(
+            "wallpaperMotion".into(),
+            serde_json::json!(format!("{:?}", style.wallpaper_motion).to_lowercase()),
+        );
+        obj.insert(
+            "backgroundBlur".into(),
+            serde_json::json!(style.bg_blur_pct),
+        );
+        obj.insert("motionBlur".into(), serde_json::json!(style.motion_blur_pct));
+        obj.insert(
+            "cameraPreset".into(),
+            serde_json::json!(format!("{:?}", style.cam_preset).to_lowercase()),
+        );
+        obj.insert(
+            "cameraShape".into(),
+            serde_json::json!(format!("{:?}", style.cam_shape).to_lowercase()),
+        );
+        obj.insert("cameraSize".into(), serde_json::json!(style.cam_size_pct));
+        obj.insert(
+            "cameraBackgroundMode".into(),
+            serde_json::json!(format!("{:?}", style.cam_bg_mode).to_lowercase()),
+        );
+        obj.insert("cursorSize".into(), serde_json::json!(style.cursor_size));
+        obj.insert("cursorTheme".into(), serde_json::json!(style.cursor_theme));
+        obj.insert("cursorSmooth".into(), serde_json::json!(style.cursor_smooth));
+        obj.insert("cursorClickBounce".into(), serde_json::json!(style.click_bounce));
+        obj.insert("cursorClickImpact".into(), serde_json::json!(style.click_impact));
+    }
+}
+
+/// Extract current `StylePresetAppearance` from `doc.legacy_editor` for saving new presets.
+pub fn extract_style_preset_from_doc(doc: &AxcutDocument) -> StylePresetAppearance {
+    let mut style = openscreen_app::presets_store::builtin_style_presets()
+        .into_iter()
+        .next()
+        .map(|e| e.appearance)
+        .unwrap_or(StylePresetAppearance {
+            wallpaper_value: "wallpaper-1".to_string(),
+            wallpaper_motion: openscreen_app::style_types::WallpaperMotionKind::None,
+            bg_blur_pct: 0.0,
+            aspect_ratio: "16:9".to_string(),
+            frame_style: openscreen_app::style_types::FrameStyleKind::None,
+            frame_theme: openscreen_app::style_types::FrameThemeKind::Dark,
+            shadow_level: openscreen_app::style_types::ShadowLevelKind::Medium,
+            padding_pct: 40.0,
+            roundness_px: 16.0,
+            motion_blur_pct: 0.0,
+            cam_preset: openscreen_app::style_types::CamLayoutPreset::PictureInPicture,
+            cam_shape: openscreen_app::style_types::CamMaskShape::Square,
+            cam_anchor: openscreen_app::style_types::CamAnchorKind::BottomRight,
+            cam_size_pct: 22.0,
+            cam_bg_mode: openscreen_app::style_types::CamBackgroundMode::None,
+            cam_shadow: openscreen_app::style_types::ShadowLevelKind::Medium,
+            cursor_theme: "macos".to_string(),
+            cursor_size: 3.6,
+            cursor_smooth: true,
+            cursor_3d: false,
+            click_bounce: true,
+            click_impact: false,
+        });
+    if let Some(obj) = doc.legacy_editor.as_ref().and_then(|v| v.as_object()) {
+        if let Some(p) = obj.get("padding").and_then(|v| v.as_f64()) {
+            style.padding_pct = p as f32;
+        }
+        if let Some(r) = obj.get("borderRadius").and_then(|v| v.as_f64()) {
+            style.roundness_px = r as f32;
+        }
+        if let Some(ar) = obj.get("aspectRatio").and_then(|v| v.as_str()) {
+            style.aspect_ratio = ar.to_string();
+        }
+        if let Some(w) = obj.get("wallpaper").and_then(|v| v.as_str()) {
+            style.wallpaper_value = w.to_string();
+        }
+        if let Some(b) = obj.get("backgroundBlur").and_then(|v| v.as_f64()) {
+            style.bg_blur_pct = b as f32;
+        }
+        if let Some(cs) = obj.get("cursorSize").and_then(|v| v.as_f64()) {
+            style.cursor_size = cs as f32;
+        }
+        if let Some(ct) = obj.get("cursorTheme").and_then(|v| v.as_str()) {
+            style.cursor_theme = ct.to_string();
+        }
+        if let Some(sm) = obj.get("cursorSmooth").and_then(|v| v.as_bool()) {
+            style.cursor_smooth = sm;
+        }
+        if let Some(cb) = obj.get("cursorClickBounce").and_then(|v| v.as_bool()) {
+            style.click_bounce = cb;
+        }
+        if let Some(ci) = obj.get("cursorClickImpact").and_then(|v| v.as_bool()) {
+            style.click_impact = ci;
+        }
+    }
+    style
+}
+
+/// Helper to set a single key inside `doc.legacy_editor`.
+pub fn set_legacy_editor_field(doc: &mut AxcutDocument, key: &str, value: serde_json::Value) {
+    let editor = doc
+        .legacy_editor
+        .get_or_insert_with(|| serde_json::json!({}));
+    if let Some(obj) = editor.as_object_mut() {
+        obj.insert(key.to_string(), value);
+    }
+}
+
+/// Update clip crop rectangle (normalized `0.0..=1.0`) for Edit Clip parity.
+pub fn set_clip_crop_region(
+    doc: &mut AxcutDocument,
+    clip_id: &str,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> bool {
+    if let Some(clip) = doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
+        let nx = x.clamp(0.0, 0.9);
+        let ny = y.clamp(0.0, 0.9);
+        let nw = width.clamp(0.1, 1.0 - nx);
+        let nh = height.clamp(0.1, 1.0 - ny);
+        clip.crop_region = Some(openscreen_core::document::AxcutClipCropRegion {
+            x: nx,
+            y: ny,
+            width: nw,
+            height: nh,
+        });
+        return true;
+    }
+    false
 }
 
 pub fn toggle_word_cut_with_history(

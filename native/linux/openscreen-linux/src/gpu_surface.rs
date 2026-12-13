@@ -17,7 +17,7 @@ use openscreen_core::surface::{
     validate_zero_copy_surface, OverlayHitBox, OverlayKind, ViewportRect,
 };
 
-use crate::theme::ThemeTokens;
+use crate::theme::{RgbaColorGtkExt, ThemeTokens};
 use crate::ui_state::{move_annotation_pct, move_zoom_focus};
 
 /// Common DRM fourcc constants (`drm_fourcc.h`).

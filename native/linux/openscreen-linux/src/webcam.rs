@@ -1,14 +1,21 @@
-//! PipeWire Camera portal + V4L2 (`/dev/video*`) webcam discovery and
-//! Wayland-safe `1x1` preview shrink controller.
+//! PipeWire Camera portal + V4L2 (`/dev/video*`) webcam discovery,
+//! live background RGBA frame reader (for HUD Device Settings & floating Camera Preview),
+//! and Wayland-safe `1x1` preview shrink controller.
 
 use std::ffi::CStr;
 use std::fs;
+use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use anyhow::{Context, Result};
 use ashpd::desktop::camera::Camera;
+use openscreen_app::settings_store::resolve_ffmpeg_executable;
 use serde::{Deserialize, Serialize};
 
 const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
@@ -109,6 +116,119 @@ impl WebcamPreviewState {
     }
 }
 
+/// Latest decoded live webcam RGBA frame (320×180 16:9 mirrored).
+#[derive(Debug, Clone)]
+pub struct LiveCameraFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub seq: u64,
+}
+
+/// Live V4L2 camera preview stream running on a background thread.
+/// Decodes real frames from `/dev/videoN` via `ffmpeg -f v4l2` (horizontal flip applied)
+/// into a lock-light latest-frame mailbox so GTK4 `DrawingArea` / `Picture` never blocks.
+pub struct LiveCameraPreviewStream {
+    latest: Arc<Mutex<Option<LiveCameraFrame>>>,
+    stop_flag: Arc<AtomicBool>,
+    child_pid: Arc<Mutex<Option<u32>>>,
+    _worker: Option<JoinHandle<()>>,
+}
+
+impl LiveCameraPreviewStream {
+    pub fn start(device_path: PathBuf, width: u32, height: u32) -> Self {
+        let latest = Arc::new(Mutex::new(None));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let child_pid = Arc::new(Mutex::new(None));
+
+        let latest_ref = Arc::clone(&latest);
+        let stop_ref = Arc::clone(&stop_flag);
+        let pid_slot = Arc::clone(&child_pid);
+
+        let worker = std::thread::spawn(move || {
+            let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
+            let vf = format!("hflip,scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}");
+            let Ok(mut child) = Command::new(ffmpeg)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "v4l2",
+                    "-framerate",
+                    "24",
+                    "-i",
+                ])
+                .arg(&device_path)
+                .args([
+                    "-vf",
+                    &vf,
+                    "-pix_fmt",
+                    "rgba",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return;
+            };
+            *pid_slot.lock().expect("cam pid mutex") = Some(child.id());
+
+            let frame_bytes = (width as usize) * (height as usize) * 4;
+            if let Some(mut stdout) = child.stdout.take() {
+                let mut buf = vec![0u8; frame_bytes];
+                let mut seq = 0u64;
+                while !stop_ref.load(Ordering::Relaxed) {
+                    if stdout.read_exact(&mut buf).is_err() {
+                        break;
+                    }
+                    seq = seq.wrapping_add(1);
+                    let mut guard = latest_ref.lock().expect("cam frame mutex");
+                    *guard = Some(LiveCameraFrame {
+                        width,
+                        height,
+                        rgba: buf.clone(),
+                        seq,
+                    });
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+
+        Self {
+            latest,
+            stop_flag,
+            child_pid,
+            _worker: Some(worker),
+        }
+    }
+
+    pub fn latest_frame(&self) -> Option<LiveCameraFrame> {
+        self.latest.lock().ok()?.clone()
+    }
+
+    pub fn stop(&self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+        if let Some(pid) = *self.child_pid.lock().expect("cam stop mutex") {
+            // SAFETY: terminating our own `ffmpeg` camera preview child process.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
+        }
+    }
+}
+
+impl Drop for LiveCameraPreviewStream {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 fn cstr_bytes_to_string(buf: &[u8]) -> String {
     let nul_pos = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     CStr::from_bytes_with_nul(&buf[..=nul_pos.min(buf.len().saturating_sub(1))])
@@ -125,7 +245,12 @@ pub fn probe_v4l2_device(path: &Path) -> Option<WebcamDevice> {
     let mut cpath = path.as_os_str().as_bytes().to_vec();
     cpath.push(0);
     // SAFETY: `cpath` is nul-terminated; `fd` is closed before returning.
-    let fd = unsafe { libc::open(cpath.as_ptr() as *const libc::c_char, libc::O_RDONLY | libc::O_NONBLOCK) };
+    let fd = unsafe {
+        libc::open(
+            cpath.as_ptr() as *const libc::c_char,
+            libc::O_RDONLY | libc::O_NONBLOCK,
+        )
+    };
     if fd < 0 {
         return None;
     }

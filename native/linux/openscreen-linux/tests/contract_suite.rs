@@ -20,7 +20,7 @@ use openscreen_linux::gpu_surface::{
 };
 use openscreen_linux::i18n::{is_cjk_locale, is_rtl_locale, LocaleCatalog, SUPPORTED_LOCALES};
 use openscreen_linux::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore, TtsProviderKind};
-use openscreen_linux::theme::{ThemeMode, ThemeTokens};
+use openscreen_linux::theme::{ThemeMode, ThemeTokens, ThemeTokensGtkExt};
 use openscreen_linux::ui_state::{
     correct_transcript_word, extract_transcript_words, markdown_to_pango_markup, toggle_word_cut,
     InspectorFacet, LinuxEditorState,
@@ -160,7 +160,16 @@ fn end_to_end_linux_headless_contracts() {
         r#"{"event":"capture-started","timestampMs":42}"#,
     )
     .unwrap();
-    assert_eq!(ev, PipeWireHelperEvent::CaptureStarted { timestamp_ms: 42 });
+    assert_eq!(
+        ev,
+        PipeWireHelperEvent::CaptureStarted {
+            timestamp_ms: 42,
+            path: None,
+            width: None,
+            height: None,
+            fps: None,
+        }
+    );
     assert_eq!(
         CursorCaptureMode::Metadata.resolve(&[CursorCaptureMode::Metadata]),
         CursorCaptureMode::Metadata

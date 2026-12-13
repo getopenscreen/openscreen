@@ -35,7 +35,9 @@ impl ExportDialogState {
 
     pub fn build_core_export_plan(&self, doc: &AxcutDocument) -> Result<ExportPlan> {
         let cfg = self.to_core_export_config(doc);
-        build_export_plan(doc, &cfg)
+        let mut plan = build_export_plan(doc, &cfg)?;
+        openscreen_app::scene_assets::resolve_scene_assets_in_place(&mut plan.scene);
+        Ok(plan)
     }
 }
 

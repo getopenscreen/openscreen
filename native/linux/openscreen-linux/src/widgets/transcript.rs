@@ -1,37 +1,50 @@
-//! `TranscriptPane`: word-by-word Pango editor with RTL/CJK direction shaping,
-//! click-to-seek, cut/restore toggle, word correction, and `TcpWhisperTransport` STT transcription.
+//! `TranscriptPane` backed directly by `openscreen_app::transcript_ops`:
+//! - Main / Voiceover lane selector (`has_voiceover_lane`)
+//! - Word-by-word Pango editor with active playhead cue highlight (`active_cue_word_id`)
+//! - Inline edit (`set_word_text`) & revert (`revert_word_text`)
+//! - Click-to-seek, cut/restore toggle (`toggle_trim_for_word`)
+//! - One-click `Cut Fillers` (`cut_fillers`) & `Cut Silences` (`cut_silences`)
+//! - Whisper STT transcription (`ensure_whisper_server_running` + `TcpWhisperTransport`).
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use gtk4::prelude::*;
+use openscreen_app::transcript_ops::{
+    active_cue_word_id, build_transcript_words, cut_fillers, cut_silences,
+    ensure_whisper_server_running, has_voiceover_lane, revert_word_text, set_word_text,
+    toggle_trim_for_word, TranscriptWordItem as AppWordItem,
+};
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{AxcutDocument, AxcutTranscript};
 
 use crate::i18n::{configure_widget_pango_locale, LocaleCatalog};
 use crate::stt_client::{default_whisper_transport, transcribe_wav_to_axcut};
-use crate::ui_state::{
-    correct_transcript_word_with_history, extract_transcript_words, toggle_word_cut_with_history,
-    transcript_to_pango_markup,
-};
 
 pub struct TranscriptPaneWidget {
     pub root: gtk4::Box,
+    pub lane_dropdown: gtk4::DropDown,
     pub preview_label: gtk4::Label,
     pub stt_status_label: gtk4::Label,
     pub transcribe_btn: gtk4::Button,
+    pub cut_fillers_btn: gtk4::Button,
+    pub cut_silences_btn: gtk4::Button,
     pub words_flow: gtk4::FlowBox,
     pub edit_entry: gtk4::Entry,
-    pub selected_word_id: Rc<RefCell<Option<String>>>,
+    pub selected_word: Rc<RefCell<Option<AppWordItem>>>,
+    pub active_lane: Rc<RefCell<String>>,
+    pub playhead_sec: Rc<RefCell<f64>>,
 }
 
 impl TranscriptPaneWidget {
     pub fn new(
         doc: Rc<RefCell<AxcutDocument>>,
-        history: Rc<RefCell<CommandHistory>>,
+        _history: Rc<RefCell<CommandHistory>>,
         catalog: Rc<RefCell<LocaleCatalog>>,
+        config_dir: PathBuf,
         on_seek: Rc<dyn Fn(f64)>,
         on_doc_changed: Rc<dyn Fn()>,
     ) -> Self {
@@ -49,6 +62,19 @@ impl TranscriptPaneWidget {
         top_row.append(&title);
         top_row.append(&transcribe_btn);
         root.append(&top_row);
+
+        // Smart Cuts + Lane row (Cut Fillers, Cut Silences, Main/Voiceover lane)
+        let tools_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let cut_fillers_btn = gtk4::Button::with_label("Cut fillers");
+        cut_fillers_btn.add_css_class("flat");
+        let cut_silences_btn = gtk4::Button::with_label("Cut silences");
+        cut_silences_btn.add_css_class("flat");
+        let lane_dropdown = gtk4::DropDown::from_strings(&["Main", "Voiceover"]);
+        lane_dropdown.set_visible(has_voiceover_lane(&doc.borrow()));
+        tools_row.append(&cut_fillers_btn);
+        tools_row.append(&cut_silences_btn);
+        tools_row.append(&lane_dropdown);
+        root.append(&tools_row);
 
         let stt_status_label = gtk4::Label::new(None);
         stt_status_label.add_css_class("caption");
@@ -74,35 +100,105 @@ impl TranscriptPaneWidget {
         scroller.set_child(Some(&words_flow));
         root.append(&scroller);
 
-        // Word edit + cut bar
-        let edit_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        // Word edit + revert + cut bar
+        let edit_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let edit_entry = gtk4::Entry::new();
         edit_entry.set_placeholder_text(Some("Edit selected word…"));
         edit_entry.set_hexpand(true);
         let apply_btn = gtk4::Button::with_label("Apply");
-        let cut_btn = gtk4::Button::with_label("Cut/Restore");
+        let revert_btn = gtk4::Button::with_label("Revert");
+        let cut_btn = gtk4::Button::with_label("Cut");
         edit_row.append(&edit_entry);
         edit_row.append(&apply_btn);
+        edit_row.append(&revert_btn);
         edit_row.append(&cut_btn);
         root.append(&edit_row);
 
-        let selected_word_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let selected_word: Rc<RefCell<Option<AppWordItem>>> = Rc::new(RefCell::new(None));
+        let active_lane = Rc::new(RefCell::new("main".to_string()));
+        let playhead_sec = Rc::new(RefCell::new(0.0_f64));
 
         let pane = Self {
             root,
+            lane_dropdown,
             preview_label,
             stt_status_label,
             transcribe_btn,
+            cut_fillers_btn,
+            cut_silences_btn,
             words_flow,
             edit_entry: edit_entry.clone(),
-            selected_word_id: Rc::clone(&selected_word_id),
+            selected_word: Rc::clone(&selected_word),
+            active_lane: Rc::clone(&active_lane),
+            playhead_sec: Rc::clone(&playhead_sec),
         };
 
-        // Whisper STT transcription via `TcpWhisperTransport`
+        // Lane switcher
         {
             let doc_ref = Rc::clone(&doc);
             let cat_ref = Rc::clone(&catalog);
-            let sel_ref = Rc::clone(&selected_word_id);
+            let sel_ref = Rc::clone(&selected_word);
+            let lane_ref = Rc::clone(&active_lane);
+            let ph_ref = Rc::clone(&playhead_sec);
+            let entry_ref = pane.edit_entry.clone();
+            let flow_ref = pane.words_flow.clone();
+            let preview_ref = pane.preview_label.clone();
+            let seek_cb = Rc::clone(&on_seek);
+            pane.lane_dropdown.connect_selected_notify(move |dd| {
+                *lane_ref.borrow_mut() = if dd.selected() == 1 {
+                    "voiceover".to_string()
+                } else {
+                    "main".to_string()
+                };
+                rebuild_word_widgets(
+                    &flow_ref,
+                    &preview_ref,
+                    &doc_ref,
+                    &cat_ref.borrow(),
+                    &lane_ref.borrow(),
+                    *ph_ref.borrow(),
+                    &sel_ref,
+                    &entry_ref,
+                    &seek_cb,
+                );
+            });
+        }
+
+        // One-click Cut Fillers (`openscreen_app::transcript_ops::cut_fillers`)
+        {
+            let doc_ref = Rc::clone(&doc);
+            let st_ref = pane.stt_status_label.clone();
+            let changed_cb = Rc::clone(&on_doc_changed);
+            pane.cut_fillers_btn.connect_clicked(move |_| {
+                let n = cut_fillers(&mut doc_ref.borrow_mut());
+                st_ref.set_text(&format!("Cut {n} filler word(s)."));
+                if n > 0 {
+                    changed_cb();
+                }
+            });
+        }
+
+        // One-click Cut Silences (`openscreen_app::transcript_ops::cut_silences`)
+        {
+            let doc_ref = Rc::clone(&doc);
+            let st_ref = pane.stt_status_label.clone();
+            let changed_cb = Rc::clone(&on_doc_changed);
+            pane.cut_silences_btn.connect_clicked(move |_| {
+                let n = cut_silences(&mut doc_ref.borrow_mut(), 0.75);
+                st_ref.set_text(&format!("Cut {n} silence span(s) (>= 0.75s)."));
+                if n > 0 {
+                    changed_cb();
+                }
+            });
+        }
+
+        // Whisper STT transcription via `ensure_whisper_server_running` + `TcpWhisperTransport`
+        {
+            let doc_ref = Rc::clone(&doc);
+            let cat_ref = Rc::clone(&catalog);
+            let sel_ref = Rc::clone(&selected_word);
+            let lane_ref = Rc::clone(&active_lane);
+            let ph_ref = Rc::clone(&playhead_sec);
             let entry_ref = pane.edit_entry.clone();
             let flow_ref = pane.words_flow.clone();
             let preview_ref = pane.preview_label.clone();
@@ -110,6 +206,7 @@ impl TranscriptPaneWidget {
             let btn_ref = pane.transcribe_btn.clone();
             let seek_cb = Rc::clone(&on_seek);
             let changed_cb = Rc::clone(&on_doc_changed);
+            let models_dir = config_dir.join("models");
 
             pane.transcribe_btn.connect_clicked(move |_| {
                 let (asset_id, media_path, duration_sec, vocab) = {
@@ -128,10 +225,13 @@ impl TranscriptPaneWidget {
                 let wav_bytes = std::fs::read(&media_path).unwrap_or_default();
                 let lang = cat_ref.borrow().locale.clone();
                 btn_ref.set_sensitive(false);
-                st_ref.set_text("Contacting whisper-stt-server…");
+                st_ref.set_text("Starting whisper-stt-server…");
 
+                let m_dir = models_dir.clone();
                 let (tx, rx) = mpsc::channel::<anyhow::Result<AxcutTranscript>>();
                 std::thread::spawn(move || {
+                    let mut managed_whisper = None;
+                    let _ = ensure_whisper_server_running(&m_dir, &mut managed_whisper);
                     let transport = default_whisper_transport();
                     let res = transcribe_wav_to_axcut(
                         &transport,
@@ -148,6 +248,8 @@ impl TranscriptPaneWidget {
                 let doc_poll = Rc::clone(&doc_ref);
                 let cat_poll = Rc::clone(&cat_ref);
                 let sel_poll = Rc::clone(&sel_ref);
+                let lane_poll = Rc::clone(&lane_ref);
+                let ph_poll = Rc::clone(&ph_ref);
                 let entry_poll = entry_ref.clone();
                 let flow_poll = flow_ref.clone();
                 let preview_poll = preview_ref.clone();
@@ -166,6 +268,8 @@ impl TranscriptPaneWidget {
                                 &preview_poll,
                                 &doc_poll,
                                 &cat_poll.borrow(),
+                                &lane_poll.borrow(),
+                                *ph_poll.borrow(),
                                 &sel_poll,
                                 &entry_poll,
                                 &seek_poll,
@@ -190,75 +294,48 @@ impl TranscriptPaneWidget {
             });
         }
 
+        // Apply inline word edit (`openscreen_app::transcript_ops::set_word_text`)
         {
             let doc_ref = Rc::clone(&doc);
-            let hist_ref = Rc::clone(&history);
-            let cat_ref = Rc::clone(&catalog);
-            let sel_ref = Rc::clone(&selected_word_id);
+            let sel_ref = Rc::clone(&selected_word);
             let entry_ref = edit_entry.clone();
-            let flow_ref = pane.words_flow.clone();
-            let preview_ref = pane.preview_label.clone();
-            let seek_cb = Rc::clone(&on_seek);
             let changed_cb = Rc::clone(&on_doc_changed);
-
             apply_btn.connect_clicked(move |_| {
-                let Some(wid) = sel_ref.borrow().clone() else {
+                let Some(word) = sel_ref.borrow().clone() else {
                     return;
                 };
                 let text = entry_ref.text().to_string();
-                let ok = correct_transcript_word_with_history(
-                    &mut hist_ref.borrow_mut(),
-                    &mut doc_ref.borrow_mut(),
-                    &wid,
-                    &text,
-                )
-                .unwrap_or(false);
-                if ok {
-                    rebuild_word_widgets(
-                        &flow_ref,
-                        &preview_ref,
-                        &doc_ref,
-                        &cat_ref.borrow(),
-                        &sel_ref,
-                        &entry_ref,
-                        &seek_cb,
-                    );
+                if set_word_text(&mut doc_ref.borrow_mut(), &word.asset_id, &word.word_id, &text) {
                     changed_cb();
                 }
             });
         }
 
+        // Revert edited word (`openscreen_app::transcript_ops::revert_word_text`)
         {
             let doc_ref = Rc::clone(&doc);
-            let hist_ref = Rc::clone(&history);
-            let cat_ref = Rc::clone(&catalog);
-            let sel_ref = Rc::clone(&selected_word_id);
-            let entry_ref = edit_entry.clone();
-            let flow_ref = pane.words_flow.clone();
-            let preview_ref = pane.preview_label.clone();
-            let seek_cb = Rc::clone(&on_seek);
+            let sel_ref = Rc::clone(&selected_word);
             let changed_cb = Rc::clone(&on_doc_changed);
-
-            cut_btn.connect_clicked(move |_| {
-                let Some(wid) = sel_ref.borrow().clone() else {
+            revert_btn.connect_clicked(move |_| {
+                let Some(word) = sel_ref.borrow().clone() else {
                     return;
                 };
-                if toggle_word_cut_with_history(
-                    &mut hist_ref.borrow_mut(),
-                    &mut doc_ref.borrow_mut(),
-                    &wid,
-                )
-                .unwrap_or(false)
-                {
-                    rebuild_word_widgets(
-                        &flow_ref,
-                        &preview_ref,
-                        &doc_ref,
-                        &cat_ref.borrow(),
-                        &sel_ref,
-                        &entry_ref,
-                        &seek_cb,
-                    );
+                if revert_word_text(&mut doc_ref.borrow_mut(), &word.asset_id, &word.word_id) {
+                    changed_cb();
+                }
+            });
+        }
+
+        // Cut / Restore word (`openscreen_app::transcript_ops::toggle_trim_for_word`)
+        {
+            let doc_ref = Rc::clone(&doc);
+            let sel_ref = Rc::clone(&selected_word);
+            let changed_cb = Rc::clone(&on_doc_changed);
+            cut_btn.connect_clicked(move |_| {
+                let Some(word) = sel_ref.borrow().clone() else {
+                    return;
+                };
+                if toggle_trim_for_word(&mut doc_ref.borrow_mut(), &word) {
                     changed_cb();
                 }
             });
@@ -268,57 +345,90 @@ impl TranscriptPaneWidget {
         pane
     }
 
+    pub fn set_playhead_sec(&self, sec: f64) {
+        *self.playhead_sec.borrow_mut() = sec;
+    }
+
     pub fn refresh(
         &self,
         doc: &Rc<RefCell<AxcutDocument>>,
         catalog: &LocaleCatalog,
         on_seek: &Rc<dyn Fn(f64)>,
     ) {
+        self.lane_dropdown
+            .set_visible(has_voiceover_lane(&doc.borrow()));
         rebuild_word_widgets(
             &self.words_flow,
             &self.preview_label,
             doc,
             catalog,
-            &self.selected_word_id,
+            &self.active_lane.borrow(),
+            *self.playhead_sec.borrow(),
+            &self.selected_word,
             &self.edit_entry,
             on_seek,
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rebuild_word_widgets(
     flow: &gtk4::FlowBox,
     preview_label: &gtk4::Label,
     doc: &Rc<RefCell<AxcutDocument>>,
     catalog: &LocaleCatalog,
-    selected_word_id: &Rc<RefCell<Option<String>>>,
+    lane: &str,
+    playhead_sec: f64,
+    selected_word: &Rc<RefCell<Option<AppWordItem>>>,
     edit_entry: &gtk4::Entry,
     on_seek: &Rc<dyn Fn(f64)>,
 ) {
     while let Some(child) = flow.first_child() {
         flow.remove(&child);
     }
-    let words = extract_transcript_words(&doc.borrow());
-    let markup = transcript_to_pango_markup(&words);
+    let words = build_transcript_words(&doc.borrow(), lane);
+    let active_id = active_cue_word_id(&words, playhead_sec).map(str::to_string);
+
+    let mut markup = String::new();
+    for (idx, w) in words.iter().enumerate() {
+        if idx > 0 {
+            markup.push(' ');
+        }
+        let esc = gtk4::glib::markup_escape_text(&w.text);
+        if w.trimmed {
+            markup.push_str("<span strikethrough=\"true\" alpha=\"45%\">");
+            markup.push_str(&esc);
+            markup.push_str("</span>");
+        } else if active_id.as_deref() == Some(w.word_id.as_str()) {
+            markup.push_str("<span weight=\"bold\" foreground=\"#10b981\">");
+            markup.push_str(&esc);
+            markup.push_str("</span>");
+        } else if w.edited {
+            markup.push_str("<span underline=\"single\" foreground=\"#34d399\">");
+            markup.push_str(&esc);
+            markup.push_str("</span>");
+        } else {
+            markup.push_str(&esc);
+        }
+    }
     preview_label.set_markup(&markup);
     configure_widget_pango_locale(preview_label, catalog);
 
     for w in words {
         let btn = gtk4::Button::with_label(&w.text);
-        if w.is_cut {
+        if w.trimmed {
             btn.add_css_class("destructive-action");
-        } else if w.is_corrected {
+        } else if w.edited || active_id.as_deref() == Some(w.word_id.as_str()) {
             btn.add_css_class("suggested-action");
         }
-        let wid = w.id.clone();
-        let wtext = w.text.clone();
-        let start = w.start_sec;
-        let sel_ref = Rc::clone(selected_word_id);
+        let word_clone = w.clone();
+        let sel_ref = Rc::clone(selected_word);
         let entry_ref = edit_entry.clone();
         let seek_cb = Rc::clone(on_seek);
         btn.connect_clicked(move |_| {
-            *sel_ref.borrow_mut() = Some(wid.clone());
-            entry_ref.set_text(&wtext);
+            let start = word_clone.start_sec;
+            entry_ref.set_text(&word_clone.text);
+            *sel_ref.borrow_mut() = Some(word_clone.clone());
             seek_cb(start);
         });
         flow.insert(&btn, -1);

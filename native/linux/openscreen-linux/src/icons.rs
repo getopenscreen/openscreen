@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 use gtk4::gdk;
 use gtk4::glib;
+use gtk4::prelude::*;
 use openscreen_app::lucide_data::{icon_shapes, SvgShape, VectorIcon};
 
 /// Build a standalone 24×24 Lucide SVG document for `icon` with stroke color `color_hex`
@@ -102,15 +103,16 @@ pub fn lucide_image(
     fallback_icon_name: &str,
 ) -> gtk4::Image {
     let svg = lucide_icon_svg(icon, size_px.max(12) as u32, color_hex, 1.9);
-    if let Some(tex) = svg_to_texture(&svg) {
-        let img = gtk4::Image::from_paintable(Some(&tex));
-        img.set_pixel_size(size_px);
-        img
+    let img = if let Some(tex) = svg_to_texture(&svg) {
+        gtk4::Image::from_paintable(Some(&tex))
     } else {
-        let img = gtk4::Image::from_icon_name(fallback_icon_name);
-        img.set_pixel_size(size_px);
-        img
-    }
+        gtk4::Image::from_icon_name(fallback_icon_name)
+    };
+    img.set_pixel_size(size_px);
+    img.set_size_request(size_px, size_px);
+    img.set_halign(gtk4::Align::Center);
+    img.set_valign(gtk4::Align::Center);
+    img
 }
 
 /// Construct a `gtk4::Image` for the OpenScreen brand emblem.

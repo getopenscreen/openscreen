@@ -338,7 +338,7 @@ impl InteractivePreviewStage {
             gtk4::glib::Propagation::Stop
         });
         stack.add_named(&gl_area, Some("gl"));
-        stack.set_visible_child_name("gl");
+        stack.set_visible_child_name("dmabuf");
 
         root.set_child(Some(&stack));
 

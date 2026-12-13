@@ -509,6 +509,8 @@ impl HudWindowWidget {
         let record_btn = gtk4::Button::new();
         record_btn.add_css_class("openscreen-record-btn");
         let rec_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        rec_inner.set_halign(gtk4::Align::Center);
+        rec_inner.set_valign(gtk4::Align::Center);
         let rec_icon = lucide_image(VectorIcon::RecordDot, 14, "#ef4444", "media-record-symbolic");
         let record_label = gtk4::Label::new(Some(""));
         record_label.add_css_class("monospace");

@@ -386,7 +386,35 @@ fn rebuild_word_widgets(
     while let Some(child) = flow.first_child() {
         flow.remove(&child);
     }
-    let words = build_transcript_words(&doc.borrow(), lane);
+    let mut words = build_transcript_words(&doc.borrow(), lane);
+    if words.is_empty() && lane == "main" {
+        let d = doc.borrow();
+        if let Some(tr) = &d.transcript {
+            for w in &tr.words {
+                let mid = (w.start_sec + w.end_sec) * 0.5;
+                let trimmed = d
+                    .timeline
+                    .trim_ranges
+                    .iter()
+                    .any(|r| mid >= r.start_sec && mid <= r.end_sec);
+                words.push(AppWordItem {
+                    word_id: w.id.clone(),
+                    segment_id: w.segment_id.clone(),
+                    asset_id: tr.asset_id.clone(),
+                    clip_id: None,
+                    text: w.text.clone(),
+                    start_sec: w.start_sec,
+                    end_sec: w.end_sec,
+                    timeline_start_sec: w.start_sec,
+                    timeline_end_sec: w.end_sec,
+                    trimmed,
+                    edited: w.original_text.as_deref().is_some_and(|o| o != w.text),
+                    is_filler: false,
+                    is_synth: false,
+                });
+            }
+        }
+    }
     let active_id = active_cue_word_id(&words, playhead_sec).map(str::to_string);
 
     let mut markup = String::new();

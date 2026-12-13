@@ -41,6 +41,7 @@ struct LaunchArgs {
     force_editor: bool,
     demo_mode: bool,
     perf_bench: bool,
+    capture_screens_dir: Option<PathBuf>,
     project_path: Option<PathBuf>,
 }
 
@@ -49,6 +50,7 @@ fn parse_launch_args(args: &[String]) -> LaunchArgs {
     let mut force_editor = false;
     let mut demo_mode = false;
     let mut perf_bench = false;
+    let mut capture_screens_dir: Option<PathBuf> = None;
     let mut project_path: Option<PathBuf> = None;
 
     let mut i = 1usize;
@@ -58,6 +60,12 @@ fn parse_launch_args(args: &[String]) -> LaunchArgs {
             "--editor" => force_editor = true,
             "--demo" => demo_mode = true,
             "--perf-bench" => perf_bench = true,
+            "--capture-screens" => {
+                if let Some(p) = args.get(i + 1) {
+                    capture_screens_dir = Some(PathBuf::from(p));
+                    i += 1;
+                }
+            }
             "--project" => {
                 if let Some(p) = args.get(i + 1) {
                     project_path = Some(PathBuf::from(p));
@@ -77,6 +85,7 @@ fn parse_launch_args(args: &[String]) -> LaunchArgs {
         force_editor,
         demo_mode,
         perf_bench,
+        capture_screens_dir,
         project_path,
     }
 }
@@ -85,12 +94,58 @@ fn should_start_hud(parsed: &LaunchArgs) -> bool {
     if parsed.force_hud {
         return true;
     }
-    if parsed.force_editor || parsed.demo_mode || parsed.perf_bench || parsed.project_path.is_some()
+    if parsed.force_editor
+        || parsed.demo_mode
+        || parsed.perf_bench
+        || parsed.capture_screens_dir.is_some()
+        || parsed.project_path.is_some()
     {
         return false;
     }
     // Default no-arg startup opens the floating HUD recording bar.
     true
+}
+
+fn snapshot_paintable_to_png(
+    widget: &impl IsA<gtk4::Widget>,
+    paintable: &gtk4::WidgetPaintable,
+    path: &Path,
+) -> bool {
+    let w = widget.width().max(1);
+    let h = widget.height().max(1);
+    let snapshot = gtk4::Snapshot::new();
+    paintable.snapshot(&snapshot, w as f64, h as f64);
+    let Some(node) = snapshot.to_node() else {
+        eprintln!(
+            "[capture] {}: to_node() was None ({w}x{h}, paintable={}x{})",
+            path.display(),
+            paintable.intrinsic_width(),
+            paintable.intrinsic_height()
+        );
+        return false;
+    };
+    let Some(native) = widget.native() else {
+        eprintln!("[capture] {}: native() was None", path.display());
+        return false;
+    };
+    let Some(renderer) = native.renderer() else {
+        eprintln!("[capture] {}: renderer() was None", path.display());
+        return false;
+    };
+    let bounds = gtk4::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
+    let tex = renderer.render_texture(&node, Some(&bounds));
+    match tex.save_to_png(path) {
+        Ok(()) => true,
+        Err(err) => {
+            eprintln!("[capture] {}: save_to_png failed: {err}", path.display());
+            false
+        }
+    }
+}
+
+fn snapshot_widget_to_png(widget: &impl IsA<gtk4::Widget>, path: &Path) -> bool {
+    let paintable = gtk4::WidgetPaintable::new(Some(widget));
+    snapshot_paintable_to_png(widget, &paintable, path)
 }
 
 fn default_projects_dir() -> PathBuf {
@@ -341,7 +396,119 @@ fn main() -> glib::ExitCode {
             hud.window.present();
         } else {
             open_studio(initial_doc.clone());
-            if launch.perf_bench {
+            if let Some(out_dir) = launch.capture_screens_dir.clone() {
+                let _ = std::fs::create_dir_all(&out_dir);
+                if let Some(ed) = editor_slot.borrow().clone() {
+                    let hud_ref = Rc::clone(&hud);
+                    let ed_paintable = gtk4::WidgetPaintable::new(Some(&ed.window));
+                    let app_quit = app.clone();
+                    let step = Rc::new(RefCell::new(0u32));
+                    hud_ref.window.present();
+                    glib::timeout_add_local(Duration::from_millis(320), move || {
+                        let mut s = step.borrow_mut();
+                        let cur = *s;
+                        *s += 1;
+                        match cur {
+                            0 => {
+                                // Wait for VAAPI first frame decode & layout
+                                ed.seek_to(0.0);
+                            }
+                            1 => {
+                                let _ = snapshot_widget_to_png(&hud_ref.window, &out_dir.join("01_hud.png"));
+                                hud_ref.window.set_visible(false);
+                                ed.window.present();
+                            }
+                            2 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("02_editor_dark.png"));
+                                // Switch to Light theme for 05_editor_light.png
+                                ed.header.theme_btn.emit_clicked();
+                            }
+                            3 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("05_editor_light.png"));
+                                // Switch back to Dark + open Chat strip
+                                ed.header.theme_btn.emit_clicked();
+                                ed.header.chat_toggle_btn.set_active(true);
+                            }
+                            4 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("06_chat_panel.png"));
+                                ed.header.chat_toggle_btn.set_active(false);
+                                ed.header.mode_media_btn.set_active(true);
+                            }
+                            5 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("07_mode_media.png"));
+                                ed.header.mode_rec_btn.set_active(true);
+                            }
+                            6 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("08_mode_record.png"));
+                                ed.header.mode_edit_btn.set_active(true);
+                                ed.inspector.facet_buttons[1].1.set_active(true);
+                            }
+                            7 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("11_inspector_camera_top.png"));
+                                ed.inspector.facet_buttons[2].1.set_active(true);
+                            }
+                            8 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("13_inspector_audio.png"));
+                                ed.inspector.facet_buttons[3].1.set_active(true);
+                            }
+                            9 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("14_inspector_cursor.png"));
+                                ed.inspector.facet_buttons[4].1.set_active(true);
+                            }
+                            10 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("15_inspector_transcript.png"));
+                                ed.inspector.facet_buttons[5].1.set_active(true);
+                            }
+                            11 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("16_inspector_captions.png"));
+                                let zoom_id = ed
+                                    .doc
+                                    .borrow()
+                                    .zoom_ranges
+                                    .first()
+                                    .map(|z| z.id.clone())
+                                    .unwrap_or_else(|| "zoom_1".to_string());
+                                ed.inspector.show_selection(Some(
+                                    &openscreen_linux::ui_state::TimelineSelection::Zoom(zoom_id),
+                                ));
+                            }
+                            12 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("17_selection_zoom.png"));
+                                let clip_id = ed
+                                    .doc
+                                    .borrow()
+                                    .timeline
+                                    .clips
+                                    .first()
+                                    .map(|c| c.id.clone())
+                                    .unwrap_or_else(|| "clip_1".to_string());
+                                ed.inspector.show_selection(Some(
+                                    &openscreen_linux::ui_state::TimelineSelection::Clip(clip_id),
+                                ));
+                            }
+                            13 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("18_edit_clip_open.png"));
+                                ed.inspector.show_selection(None);
+                                ed.header.export_btn.emit_clicked();
+                            }
+                            14 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("20_dialog_export.png"));
+                                ed.header.prefs_btn.emit_clicked();
+                            }
+                            15 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("21_dialog_ai_settings.png"));
+                                app_quit.quit();
+                                return glib::ControlFlow::Break;
+                            }
+                            _ => {
+                                app_quit.quit();
+                                return glib::ControlFlow::Break;
+                            }
+                        }
+                        glib::ControlFlow::Continue
+                    });
+                }
+            } else if launch.perf_bench {
                 if let Some(ed) = editor_slot.borrow().clone() {
                     let app_quit = app.clone();
                     let step = Rc::new(RefCell::new(0u32));

@@ -9,9 +9,10 @@ STAGE_DIR="$OUT_DIR/openscreen-linux-native"
 TARBALL="$OUT_DIR/openscreen-linux-native-x86_64.tar.gz"
 
 echo "[package-linux-native] Building openscreen-linux (release, pure Rust + GTK4/Libadwaita, zero Electron)..."
-cargo build --release --manifest-path "$MANIFEST"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/native/linux/openscreen-linux/target}"
+CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --manifest-path "$MANIFEST"
 
-BIN_PATH="$ROOT_DIR/native/linux/openscreen-linux/target/release/openscreen-linux"
+BIN_PATH="$TARGET_DIR/release/openscreen-linux"
 test -x "$BIN_PATH" || { echo "Missing built binary at $BIN_PATH" >&2; exit 1; }
 
 if command -v ldd >/dev/null 2>&1; then

@@ -61,7 +61,7 @@ impl V4TimelineWidget {
 
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         root.add_css_class("openscreen-timeline");
-        root.set_height_request(268);
+        root.set_height_request(388);
 
         // Transport & editing toolbar matching 02_editor_dark.png
         let transport = gtk4::CenterBox::new();
@@ -189,7 +189,7 @@ impl V4TimelineWidget {
         let drawing_area = gtk4::DrawingArea::new();
         drawing_area.set_hexpand(true);
         drawing_area.set_vexpand(true);
-        drawing_area.set_content_height(220);
+        drawing_area.set_content_height(332);
 
         {
             let doc_ref = Rc::clone(&doc);

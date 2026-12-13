@@ -170,81 +170,7 @@ impl V4TimelineModel {
             (left, w)
         };
 
-        // Lane 0: Clips (y = 36)
-        for c in &doc.timeline.clips {
-            let (x, w) = make_span_x(c.timeline_start_sec, c.timeline_end_sec);
-            pills.push(TimelinePill {
-                id: c.id.clone(),
-                lane: TimelineTrackLane::Clip,
-                label: if c.reason.is_empty() {
-                    c.id.clone()
-                } else {
-                    c.reason.clone()
-                },
-                start_sec: c.timeline_start_sec,
-                end_sec: c.timeline_end_sec,
-                x,
-                y: 36.0,
-                width: w,
-                height: 30.0,
-            });
-        }
-
-        // Lane 1: Zoom (y = 72)
-        for z in &doc.zoom_ranges {
-            let s = z.start_ms / 1000.0;
-            let e = z.end_ms / 1000.0;
-            let (x, w) = make_span_x(s, e);
-            pills.push(TimelinePill {
-                id: z.id.clone(),
-                lane: TimelineTrackLane::Zoom,
-                label: format!("Zoom {}x", z.depth),
-                start_sec: s,
-                end_sec: e,
-                x,
-                y: 72.0,
-                width: w,
-                height: 24.0,
-            });
-        }
-
-        // Lane 2: Trim (y = 102)
-        for tr in coalesced_trim_groups(&doc.timeline.trim_ranges, &doc.timeline.clips, 0.001) {
-            let (x, w) = make_span_x(tr.start, tr.end);
-            pills.push(TimelinePill {
-                id: tr.ids.first().cloned().unwrap_or_else(|| "trim".to_string()),
-                lane: TimelineTrackLane::Trim,
-                label: "Trim".to_string(),
-                start_sec: tr.start,
-                end_sec: tr.end,
-                x,
-                y: 102.0,
-                width: w,
-                height: 22.0,
-            });
-        }
-
-        // Lane 3: Speed (y = 130)
-        for (idx, sp) in doc.timeline.speed_ranges.iter().enumerate() {
-            let (x, w) = make_span_x(sp.start_sec, sp.end_sec);
-            pills.push(TimelinePill {
-                id: format!("speed_{idx}"),
-                lane: TimelineTrackLane::Speed,
-                label: if sp.reason.is_empty() {
-                    "Speed".to_string()
-                } else {
-                    sp.reason.clone()
-                },
-                start_sec: sp.start_sec,
-                end_sec: sp.end_sec,
-                x,
-                y: 130.0,
-                width: w,
-                height: 22.0,
-            });
-        }
-
-        // Lane 4: Annotations (y = 158)
+        // Lane 0 (top, y = 46): Annotations (amber)
         for ann in &doc.annotations {
             let s = ann.start_ms / 1000.0;
             let e = ann.end_ms / 1000.0;
@@ -259,13 +185,67 @@ impl V4TimelineModel {
                 start_sec: s,
                 end_sec: e,
                 x,
-                y: 158.0,
+                y: 46.0,
                 width: w,
-                height: 22.0,
+                height: 24.0,
             });
         }
 
-        // Lane 5: Audio tracks (y = 186)
+        // Lane 1 (y = 78): Speed (orange)
+        for (idx, sp) in doc.timeline.speed_ranges.iter().enumerate() {
+            let (x, w) = make_span_x(sp.start_sec, sp.end_sec);
+            pills.push(TimelinePill {
+                id: format!("speed_{idx}"),
+                lane: TimelineTrackLane::Speed,
+                label: if sp.reason.is_empty() {
+                    "Speed".to_string()
+                } else {
+                    sp.reason.clone()
+                },
+                start_sec: sp.start_sec,
+                end_sec: sp.end_sec,
+                x,
+                y: 78.0,
+                width: w,
+                height: 24.0,
+            });
+        }
+
+        // Lane 2 (y = 110): Trim (red)
+        for tr in coalesced_trim_groups(&doc.timeline.trim_ranges, &doc.timeline.clips, 0.001) {
+            let (x, w) = make_span_x(tr.start, tr.end);
+            pills.push(TimelinePill {
+                id: tr.ids.first().cloned().unwrap_or_else(|| "trim".to_string()),
+                lane: TimelineTrackLane::Trim,
+                label: "Trim".to_string(),
+                start_sec: tr.start,
+                end_sec: tr.end,
+                x,
+                y: 110.0,
+                width: w,
+                height: 24.0,
+            });
+        }
+
+        // Lane 3 (y = 142): Zoom (blue)
+        for z in &doc.zoom_ranges {
+            let s = z.start_ms / 1000.0;
+            let e = z.end_ms / 1000.0;
+            let (x, w) = make_span_x(s, e);
+            pills.push(TimelinePill {
+                id: z.id.clone(),
+                lane: TimelineTrackLane::Zoom,
+                label: format!("Zoom {}x", z.depth),
+                start_sec: s,
+                end_sec: e,
+                x,
+                y: 142.0,
+                width: w,
+                height: 24.0,
+            });
+        }
+
+        // Lane 4 (y = 176): Audio tracks
         for tr in &doc.audio_tracks {
             let s = tr.start_ms / 1000.0;
             let e = tr.end_ms / 1000.0;
@@ -277,13 +257,13 @@ impl V4TimelineModel {
                 start_sec: s,
                 end_sec: e,
                 x,
-                y: 186.0,
+                y: 176.0,
                 width: w,
-                height: 22.0,
+                height: 24.0,
             });
         }
 
-        // Lane 6: Layout regions (y = 214)
+        // Lane 5 (y = 206): Layout regions
         if let Some(layout_regions) = &doc.layout_regions {
             for lr in layout_regions {
                 let s = lr.start_ms / 1000.0;
@@ -296,11 +276,31 @@ impl V4TimelineModel {
                     start_sec: s,
                     end_sec: e,
                     x,
-                    y: 214.0,
+                    y: 206.0,
                     width: w,
-                    height: 20.0,
+                    height: 22.0,
                 });
             }
+        }
+
+        // Bottom Primary Clip Track (y = 248, height = 56) matching v2.5.0 02_editor_dark.png
+        for c in &doc.timeline.clips {
+            let (x, w) = make_span_x(c.timeline_start_sec, c.timeline_end_sec);
+            pills.push(TimelinePill {
+                id: c.id.clone(),
+                lane: TimelineTrackLane::Clip,
+                label: if c.reason.is_empty() {
+                    c.id.clone()
+                } else {
+                    c.reason.clone()
+                },
+                start_sec: c.timeline_start_sec,
+                end_sec: c.timeline_end_sec,
+                x,
+                y: 248.0,
+                width: w,
+                height: 56.0,
+            });
         }
 
         Self {

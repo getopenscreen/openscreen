@@ -60,6 +60,16 @@ impl ThemeTokensGtkExt for ThemeTokens {
         let playhead = self.playhead.to_css_rgba();
         format!(
             r#"
+@define-color accent_bg_color {brand};
+@define-color accent_color {brand};
+@define-color accent_fg_color {accent_on};
+@define-color window_bg_color {bg};
+@define-color window_fg_color {fg};
+@define-color card_bg_color {surface};
+@define-color card_fg_color {fg};
+@define-color dialog_bg_color {surface};
+@define-color dialog_fg_color {fg};
+
 window.openscreen-root {{
     background-color: {bg};
     color: {fg};

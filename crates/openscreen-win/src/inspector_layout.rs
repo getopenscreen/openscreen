@@ -2558,7 +2558,8 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
     let iw = (card.width - 36.0).max(160.0);
     let max_y = card.y + card.height - 62.0; // leave room for T-001 button at card bottom
     let mut y = card.y + 1.0;
-    let row_h = 59.0_f32;
+    let expanded_extra = (state.rec_mic as u8 + state.rec_camera as u8) as f32 * 38.0;
+    let row_h = ((card.height - 64.0 - expanded_extra) / 9.0).clamp(44.0, 56.0);
     let mut out = Vec::new();
 
     // Row 1: Source -> `Choose what to record ▾` (opens 660×540 visual SourceModal)
@@ -2719,11 +2720,16 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
         y += 38.0;
     }
 
-    // Rows 5–7: Editable cursor, Auto-zoom after recording, Hide desktop icons
-    for (id, lbl, active, icon, action) in [
+    // Rows 5–8: Editable cursor, Auto-zoom after recording, Hide desktop icons, Countdown (Off/3s)
+    for (id, lbl, val_lbl, active, icon, action) in [
         (
             "rec.cur",
             state.tr("editor.rec.editableCursor", "Editable cursor"),
+            if state.rec_editable_cursor {
+                state.tr("editor.rec.on", "On")
+            } else {
+                state.tr("editor.rec.off", "Off")
+            },
             state.rec_editable_cursor,
             VectorIcon::MousePointer2,
             InspectorControlAction::RecToggleEditableCursor,
@@ -2731,6 +2737,11 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
         (
             "rec.zoom",
             state.tr("editor.rec.autoZoom", "Auto-zoom after recording"),
+            if state.rec_auto_zoom {
+                state.tr("editor.rec.on", "On")
+            } else {
+                state.tr("editor.rec.off", "Off")
+            },
             state.rec_auto_zoom,
             VectorIcon::ZoomIn,
             InspectorControlAction::RecToggleAutoZoom,
@@ -2738,9 +2749,26 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
         (
             "rec.icons",
             state.tr("editor.rec.hideDesktopIcons", "Hide desktop icons"),
+            if state.rec_hide_icons {
+                state.tr("editor.rec.on", "On")
+            } else {
+                state.tr("editor.rec.off", "Off")
+            },
             state.rec_hide_icons,
             VectorIcon::LayoutGrid,
             InspectorControlAction::RecToggleHideIcons,
+        ),
+        (
+            "rec.countdown",
+            state.tr("editor.rec.countdown", "Countdown"),
+            if state.rec_countdown_sec > 0 {
+                "3s"
+            } else {
+                state.tr("editor.rec.off", "Off")
+            },
+            state.rec_countdown_sec > 0,
+            VectorIcon::Clock,
+            InspectorControlAction::RecToggleCountdown,
         ),
     ] {
         if y + row_h > max_y {
@@ -2751,12 +2779,7 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             rect: RectF { x: ix, y, width: iw, height: row_h },
             kind: PanelControlKind::ToggleRow,
             label: lbl.to_string(),
-            value_label: if active {
-                state.tr("editor.rec.on", "On")
-            } else {
-                state.tr("editor.rec.off", "Off")
-            }
-            .to_string(),
+            value_label: val_lbl.to_string(),
             active,
             slider_frac: 0.0,
             swatch_colors: None,

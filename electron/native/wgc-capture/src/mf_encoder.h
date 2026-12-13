@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct BgraFrameView {
@@ -81,10 +82,13 @@ struct MFEncoderOptions {
     // driver that refuses shared keyed-mutex textures records exactly as it did
     // before the path existed. Ask usesDxgiInput() for what actually happened.
     bool useDxgiInput = false;
+    // When true alongside useDxgiInput, captureDxgiSample expects GPU NV12
+    // textures (e.g. Media Foundation webcam source reader with D3D manager)
+    // rather than BGRA screen textures.
+    bool dxgiInputIsNv12 = false;
     // The captured texture's size when it is larger than the encoded one (see
-    // fitH264FrameSize): captureVideoSample scales each frame down on the GPU
-    // before the readback. 0 when they match, which is every capture H.264
-    // takes as it is. Scaling runs on the CPU readback path only.
+    // fitH264FrameSize): both the DXGI VideoProcessor path and the CPU fallback
+    // scale each frame down on the GPU. 0 when they match.
     int sourceWidth = 0;
     int sourceHeight = 0;
 };
@@ -166,6 +170,14 @@ public:
     bool captureDxgiSample(
         ID3D11Texture2D* texture,
         int64_t timestampHns,
+        Microsoft::WRL::ComPtr<IMFSample>& outSample,
+        UINT subresourceIndex = 0);
+    // Uploads a CPU NV12 frame into a pooled DXGI NV12 surface when the encoder
+    // runs on the DXGI path (e.g. a webcam whose driver delivers system-memory
+    // NV12 despite MF_SOURCE_READER_D3D_MANAGER).
+    bool captureDxgiCpuNv12Sample(
+        const Nv12FrameView& frame,
+        int64_t timestampHns,
         Microsoft::WRL::ComPtr<IMFSample>& outSample);
     bool captureNv12Sample(
         const Nv12FrameView& frame,
@@ -230,7 +242,13 @@ private:
     int64_t nextSampleTime(int64_t timestampHns, int64_t sampleDuration);
     Nv12ConvertResult convertBgraTextureToNv12(
         ID3D11Texture2D* texture,
+        UINT subresourceIndex,
         ID3D11Texture2D* outputTexture);
+    Nv12ConvertResult copyNv12TextureAcrossBridge(
+        ID3D11Texture2D* texture,
+        UINT subresourceIndex,
+        ID3D11Texture2D* outputTexture);
+    bool uploadCpuNv12ToTexture(const Nv12FrameView& frame, ID3D11Texture2D* outputTexture);
     bool ensureStagingTexture(ID3D11Texture2D* texture);
     bool copyFrameToBuffer(
         ID3D11Texture2D* texture,
@@ -265,6 +283,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> encoderBridgeTexture_;
     Microsoft::WRL::ComPtr<IDXGIKeyedMutex> encoderBridgeMutex_;
     Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> bridgeInputView_;
+    // Cached output views keyed by allocator pool texture pointer so the DXGI
+    // path does not call CreateVideoProcessorOutputView on every frame.
+    std::unordered_map<ID3D11Texture2D*, Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView>>
+        outputViewCache_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12UploadStagingTexture_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> stagingTexture_;
     Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgiDeviceManager_;
     Microsoft::WRL::ComPtr<IMFVideoSampleAllocatorEx> videoSampleAllocator_;
@@ -300,6 +323,8 @@ private:
     // conversion; reused so a frame does not allocate one.
     std::vector<BYTE> bgraScratch_;
     Microsoft::WRL::ComPtr<IMFMediaBuffer> lastVideoBuffer_;
+    Microsoft::WRL::ComPtr<IMFSample> lastDxgiSample_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> lastDxgiTexture_;
     // The video sample submitted last, held back until the next one gives it
     // its real duration (see submitVideoSample). Under writerMutex_.
     Microsoft::WRL::ComPtr<IMFSample> pendingVideoSample_;
@@ -313,6 +338,7 @@ private:
     bool finalized_ = false;
     bool hardwareEncoderStalled_ = false;
     bool useDxgiInput_ = false;
+    bool dxgiInputIsNv12_ = false;
     const char* videoEncoderSelection_ = kVideoEncoderSelectionDefault;
     const char* videoEncoderRuntime_ = kVideoEncoderRuntimeUnknown;
     const char* containerFormat_ = kContainerFormatMp4;

@@ -11,7 +11,7 @@
 //! - Runs sibling `cursor-sampler.exe 16 [windowHandle]` when Editable Cursor is enabled and writes `<screenPath>.cursor.json`
 //! - Probes finished MP4 with sibling `ffmpeg.exe` for real duration, dimensions, fps, and audio presence
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use openscreen_core::audio_live::edited_timeline_duration_sec;
 use openscreen_core::document::{
     AssetKind, AxcutAsset, AxcutAssetAudio, AxcutAssetVideo, AxcutCameraTrack, AxcutClip,
-    AxcutDocument, RegionOrigin,
+    AxcutDocument, AxcutZoomRegion, RegionOrigin, ZoomFocus, ZoomFocusMode, ZoomSource,
 };
 use openscreen_core::store::{
     document_with_asset, next_unique_id, AddAssetInput, ProjectStore,
@@ -93,6 +93,10 @@ pub struct WgcCaptureConfig {
     pub webcam_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webcam_preview_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub webcam_preview_shm_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub webcam_preview_event_name: String,
     pub fps: u32,
     pub video_width: u32,
     pub video_height: u32,
@@ -141,6 +145,8 @@ impl Default for WgcCaptureConfig {
             screen_path: out,
             webcam_path: None,
             webcam_preview_path: None,
+            webcam_preview_shm_name: String::new(),
+            webcam_preview_event_name: String::new(),
             fps: 60,
             video_width: 0,
             video_height: 0,
@@ -1092,6 +1098,7 @@ pub fn parse_dshow_device_list(stderr: &str) -> (Vec<MediaDeviceOption>, Vec<Med
                 let item = MediaDeviceOption {
                     id: name.clone(),
                     name,
+                    clsid: String::new(),
                 };
                 if is_video {
                     cameras.push(item);
@@ -1106,31 +1113,304 @@ pub fn parse_dshow_device_list(stderr: &str) -> (Vec<MediaDeviceOption>, Vec<Med
     (cameras, mics)
 }
 
-/// Enumerate REAL Windows video cameras & audio microphones via DirectShow (never fake placeholders!).
-pub fn enumerate_dshow_devices() -> (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>) {
-    let Some(ffmpeg) = crate::settings_store::resolve_ffmpeg_executable() else {
-        return (Vec::new(), Vec::new());
+/// Native zero-`ffmpeg.exe` Windows device enumeration:
+/// - Cameras via Media Foundation (`MFEnumDeviceSources(VIDCAP)`) merged with DirectShow
+///   (`ICreateDevEnum(CLSID_VideoInputDeviceCategory)`) so virtual cameras (OBS Virtual Camera,
+///   NVIDIA Broadcast) appear AND carry their exact `clsid` for `wgc-capture.exe`.
+/// - Microphones via WASAPI (`IMMDeviceEnumerator::EnumAudioEndpoints(eCapture)`), providing
+///   exact WASAPI endpoint IDs and friendly names (`< 10 ms`, zero subprocesses!).
+#[cfg(windows)]
+pub fn enumerate_native_devices() -> (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>) {
+    use windows::core::{Interface, BSTR, GUID, PCWSTR, PROPVARIANT, VARIANT};
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::{
+        eCapture, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
-    let mut cmd = Command::new(ffmpeg);
-    cmd.args([
-        "-hide_banner",
-        "-list_devices",
-        "true",
-        "-f",
-        "dshow",
-        "-i",
-        "dummy",
-    ]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    use windows::Win32::Media::DirectShow::ICreateDevEnum;
+    use windows::Win32::Media::MediaFoundation::{
+        IMFActivate, IMFAttributes, MFCreateAttributes, MFEnumDeviceSources, MFShutdown, MFStartup,
+        MFSTARTUP_NOSOCKET, MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME,
+        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK, MF_VERSION,
+    };
+    use windows::Win32::System::Com::StructuredStorage::IPropertyBag;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IEnumMoniker, IMoniker,
+        CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, STGM_READ,
+    };
+
+    const CLSID_SYSTEM_DEVICE_ENUM: GUID =
+        GUID::from_u128(0x62be5d10_60eb_11d0_bd3b_00a0c911ce86);
+    const CLSID_VIDEO_INPUT_DEVICE_CATEGORY: GUID =
+        GUID::from_u128(0x860bb310_5d01_11d0_bd3b_00a0c911ce86);
+
+    unsafe fn mf_str(attrs: &IMFAttributes, key: &windows::core::GUID) -> Option<String> {
+        let len = attrs.GetStringLength(key).ok()? as usize;
+        if len == 0 {
+            return None;
+        }
+        let mut buf = vec![0_u16; len + 1];
+        let mut out_len = 0_u32;
+        attrs.GetString(key, &mut buf, Some(&mut out_len)).ok()?;
+        let take = (out_len as usize).min(len);
+        Some(String::from_utf16_lossy(&buf[..take]).trim().to_string())
     }
-    let Ok(output) = cmd.output() else {
-        return (Vec::new(), Vec::new());
+
+    unsafe fn read_prop_bag_string(bag: &IPropertyBag, key: &str) -> Option<String> {
+        let wide: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut var = VARIANT::default();
+        bag.Read(PCWSTR(wide.as_ptr()), &mut var, None).ok()?;
+        let text = BSTR::try_from(&var)
+            .map(|b| b.to_string())
+            .unwrap_or_else(|_| var.to_string());
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+
+    let mut cameras: Vec<MediaDeviceOption> = Vec::new();
+    let mut mics: Vec<MediaDeviceOption> = Vec::new();
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+
+        // 1. Media Foundation Video Capture devices (physical UVC + FrameServer cameras)
+        if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok() {
+            let mut attrs = None;
+            if MFCreateAttributes(&mut attrs, 1).is_ok() {
+                if let Some(attrs) = attrs {
+                    if attrs
+                        .SetGUID(
+                            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+                            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+                        )
+                        .is_ok()
+                    {
+                        let mut ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
+                        let mut count = 0_u32;
+                        if MFEnumDeviceSources(&attrs, &mut ptr, &mut count).is_ok()
+                            && !ptr.is_null()
+                        {
+                            let slice = std::slice::from_raw_parts_mut(ptr, count as usize);
+                            for item in slice.iter_mut() {
+                                if let Some(act) = item.take() {
+                                    if let Ok(a) = act.cast::<IMFAttributes>() {
+                                        let name = mf_str(&a, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME)
+                                            .unwrap_or_default();
+                                        let sym = mf_str(
+                                            &a,
+                                            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                                        )
+                                        .unwrap_or_else(|| name.clone());
+                                        if !name.is_empty() {
+                                            cameras.push(MediaDeviceOption {
+                                                id: sym,
+                                                name,
+                                                clsid: String::new(),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            CoTaskMemFree(Some(ptr.cast()));
+                        }
+                    }
+                }
+            }
+            let _ = MFShutdown();
+        }
+
+        // 2. DirectShow Video Capture devices (populates `clsid` & discovers OBS/NVIDIA Broadcast)
+        if let Ok(dev_enum) = CoCreateInstance::<_, ICreateDevEnum>(
+            &CLSID_SYSTEM_DEVICE_ENUM,
+            None,
+            CLSCTX_INPROC_SERVER,
+        ) {
+            let mut moniker_enum: Option<IEnumMoniker> = None;
+            if dev_enum
+                .CreateClassEnumerator(&CLSID_VIDEO_INPUT_DEVICE_CATEGORY, &mut moniker_enum, 0)
+                .is_ok()
+            {
+                if let Some(en) = moniker_enum {
+                    loop {
+                        let mut arr: [Option<IMoniker>; 1] = [None];
+                        let mut fetched = 0_u32;
+                        let hr = en.Next(&mut arr, Some(&mut fetched));
+                        if hr.is_err() || fetched == 0 {
+                            break;
+                        }
+                        if let Some(moniker) = arr[0].take() {
+                            if let Ok(bag) = moniker.BindToStorage::<_, _, IPropertyBag>(None, None)
+                            {
+                                let friendly =
+                                    read_prop_bag_string(&bag, "FriendlyName").unwrap_or_default();
+                                let dev_path =
+                                    read_prop_bag_string(&bag, "DevicePath").unwrap_or_default();
+                                let clsid =
+                                    read_prop_bag_string(&bag, "CLSID").unwrap_or_default();
+                                if !friendly.is_empty() {
+                                    if let Some(existing) = cameras.iter_mut().find(|c| {
+                                        c.name.eq_ignore_ascii_case(&friendly)
+                                            || (!dev_path.is_empty()
+                                                && c.id.eq_ignore_ascii_case(&dev_path))
+                                    }) {
+                                        if existing.clsid.is_empty() && !clsid.is_empty() {
+                                            existing.clsid = clsid;
+                                        }
+                                    } else {
+                                        cameras.push(MediaDeviceOption {
+                                            id: if dev_path.is_empty() {
+                                                friendly.clone()
+                                            } else {
+                                                dev_path
+                                            },
+                                            name: friendly,
+                                            clsid,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. WASAPI Active Audio Capture Endpoints (exact endpoint IDs + friendly names)
+        if let Ok(enumerator) =
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        {
+            if let Ok(coll) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
+                let count = coll.GetCount().unwrap_or(0);
+                for idx in 0..count {
+                    if let Ok(dev) = coll.Item(idx) {
+                        let id = dev
+                            .GetId()
+                            .ok()
+                            .and_then(|pw| {
+                                let s = pw.to_string().ok();
+                                CoTaskMemFree(Some(pw.0.cast()));
+                                s
+                            })
+                            .unwrap_or_default();
+                        let name = dev
+                            .OpenPropertyStore(STGM_READ)
+                            .ok()
+                            .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName).ok())
+                            .map(|pv: PROPVARIANT| pv.to_string())
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string();
+                        if !id.is_empty() && !name.is_empty() {
+                            mics.push(MediaDeviceOption {
+                                id,
+                                name,
+                                clsid: String::new(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        CoUninitialize();
+    }
+
+    sort_cameras_physical_first(&mut cameras);
+    (cameras, mics)
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_native_devices() -> (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>) {
+    (Vec::new(), Vec::new())
+}
+
+/// Heuristic identifying common virtual webcam drivers so physical UVC cameras (e.g., Logitech
+/// StreamCam, integrated webcams) sort ahead of inactive virtual cameras by default.
+pub fn is_virtual_camera_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return true;
+    }
+    const VIRTUAL_MARKERS: &[&str] = &[
+        "vcam",
+        "virtual",
+        "obs ",
+        "obs-camera",
+        "broadcast",
+        "logi capture",
+        "snap camera",
+        "manycam",
+        "droidcam",
+        "iriun",
+        "epoccam",
+        "camo",
+        "xsplit",
+        "splitcam",
+        "altercam",
+        "unity video",
+        "prism",
+        "ndi",
+    ];
+    VIRTUAL_MARKERS.iter().any(|m| low.contains(m))
+}
+
+/// Stable sort placing physical UVC cameras ahead of virtual cameras so index 0 selects a real
+/// hardware camera when present.
+pub fn sort_cameras_physical_first(cameras: &mut [MediaDeviceOption]) {
+    cameras.sort_by_key(|c| is_virtual_camera_name(&c.name));
+}
+
+/// Verify a recorded MP4 (especially `-webcam.mp4`) is non-empty and finalized (`ftyp` + `moov`
+/// atom / valid media probe) before attaching it to `cameraTrack` in a project document.
+pub fn is_valid_recorded_mp4(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
     };
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    parse_dshow_device_list(&stderr)
+    if !meta.is_file() || meta.len() < 4096 {
+        return false;
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    use std::io::{Read, Seek, SeekFrom};
+    let mut head = [0_u8; 64];
+    let n = f.read(&mut head).unwrap_or(0);
+    if n < 12 || !head[..n].windows(4).any(|w| w == b"ftyp") {
+        return false;
+    }
+    if crate::settings_store::resolve_ffmpeg_executable().is_some() {
+        return probe_media_metadata(path)
+            .is_some_and(|p| p.width > 0 && p.height > 0 && p.duration_sec.unwrap_or(0.0) > 0.05);
+    }
+    // Fallback without ffmpeg: check for `moov` box in head or tail (fragmented or faststart MP4).
+    if head[..n].windows(4).any(|w| w == b"moov") {
+        return true;
+    }
+    let len = meta.len();
+    let tail_len = len.min(256 * 1024) as usize;
+    let mut buf = vec![0_u8; tail_len];
+    if f.seek(SeekFrom::Start(0)).is_ok() {
+        let h_read = f.read(&mut buf[..tail_len.min(65536)]).unwrap_or(0);
+        if buf[..h_read].windows(4).any(|w| w == b"moov") {
+            return true;
+        }
+    }
+    if f.seek(SeekFrom::Start(len.saturating_sub(tail_len as u64))).is_ok() {
+        let t_read = f.read(&mut buf).unwrap_or(0);
+        if buf[..t_read].windows(4).any(|w| w == b"moov") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Enumerate REAL Windows video cameras & audio microphones natively (never spawns `ffmpeg.exe`!).
+pub fn enumerate_dshow_devices() -> (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>) {
+    enumerate_native_devices()
 }
 
 /// Capture one real live PNG frame from the selected DirectShow camera for HUD Device Settings
@@ -1578,6 +1858,551 @@ pub fn enumerate_capture_sources() -> Vec<DisplaySourceOption> {
     sources
 }
 
+// ── Live Source Picker Thumbnails & Window App Icons (Win32 GDI / PrintWindow) ─
+
+/// Captured live 320×180 BGRA8 thumbnail + optional 20×20 window app icon for Source Pickers.
+#[derive(Clone, Debug)]
+pub struct SourceThumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+    pub icon: Option<(u32, u32, Vec<u8>)>,
+}
+
+#[cfg(windows)]
+pub fn capture_source_thumbnails(
+    sources: &[DisplaySourceOption],
+) -> HashMap<String, SourceThumbnail> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+        SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
+    };
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DrawIconEx, GetClassLongPtrW, IsIconic, IsWindow, SendMessageTimeoutW, DI_NORMAL,
+        GCLP_HICON, GCLP_HICONSM, HICON, ICON_BIG, ICON_SMALL, SMTO_ABORTIFHUNG, WM_GETICON,
+    };
+
+    const THUMB_W: i32 = 320;
+    const THUMB_H: i32 = 180;
+    const ICON_SZ: i32 = 20;
+
+    unsafe fn make_topdown_dib(
+        hdc: windows::Win32::Graphics::Gdi::HDC,
+        w: i32,
+        h: i32,
+    ) -> Option<(windows::Win32::Graphics::Gdi::HBITMAP, *mut u8)> {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        if hbm.is_invalid() || bits.is_null() {
+            return None;
+        }
+        Some((hbm, bits as *mut u8))
+    }
+
+    unsafe fn extract_window_icon_bgra(hwnd: HWND) -> Option<(u32, u32, Vec<u8>)> {
+        let mut hicon_raw: usize = 0;
+        for kind in [ICON_SMALL, ICON_BIG] {
+            let mut res: usize = 0;
+            let ok = SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                WPARAM(kind as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                40,
+                Some(&mut res),
+            );
+            if ok.0 != 0 && res != 0 {
+                hicon_raw = res;
+                break;
+            }
+        }
+        if hicon_raw == 0 {
+            hicon_raw = GetClassLongPtrW(hwnd, GCLP_HICONSM);
+        }
+        if hicon_raw == 0 {
+            hicon_raw = GetClassLongPtrW(hwnd, GCLP_HICON);
+        }
+        if hicon_raw == 0 {
+            return None;
+        }
+        let hicon = HICON(hicon_raw as *mut c_void);
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let out = if let Some((hbm, bits)) = make_topdown_dib(mem_dc, ICON_SZ, ICON_SZ) {
+            let old = SelectObject(mem_dc, hbm);
+            let total = (ICON_SZ * ICON_SZ * 4) as usize;
+            std::ptr::write_bytes(bits, 0, total);
+            let drew = DrawIconEx(
+                mem_dc,
+                0,
+                0,
+                hicon,
+                ICON_SZ,
+                ICON_SZ,
+                0,
+                None,
+                DI_NORMAL,
+            )
+            .is_ok();
+            let mut bgra = vec![0_u8; total];
+            if drew {
+                std::ptr::copy_nonoverlapping(bits, bgra.as_mut_ptr(), total);
+            }
+            SelectObject(mem_dc, old);
+            let _ = DeleteObject(hbm);
+            if drew && bgra.iter().any(|&b| b != 0) {
+                // Ensure premultiplied RGB <= alpha for D2D1_ALPHA_MODE_PREMULTIPLIED.
+                let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+                for px in bgra.chunks_exact_mut(4) {
+                    if !has_alpha {
+                        if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+                            px[3] = 255;
+                        }
+                    } else {
+                        let a = px[3] as u16;
+                        px[0] = ((px[0] as u16 * a) / 255) as u8;
+                        px[1] = ((px[1] as u16 * a) / 255) as u8;
+                        px[2] = ((px[2] as u16 * a) / 255) as u8;
+                    }
+                }
+                Some((ICON_SZ as u32, ICON_SZ as u32, bgra))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+        out
+    }
+
+    let mut map = HashMap::new();
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return map;
+        }
+        let dst_dc = CreateCompatibleDC(screen_dc);
+        if let Some((dst_bm, dst_bits)) = make_topdown_dib(dst_dc, THUMB_W, THUMB_H) {
+            let old_dst = SelectObject(dst_dc, dst_bm);
+            let _ = SetStretchBltMode(dst_dc, HALFTONE);
+            let _ = SetBrushOrgEx(dst_dc, 0, 0, None);
+            let thumb_bytes = (THUMB_W * THUMB_H * 4) as usize;
+
+            for src in sources {
+                if src.source_type == "display" {
+                    let sw = src.width.max(1) as i32;
+                    let sh = src.height.max(1) as i32;
+                    if StretchBlt(
+                        dst_dc,
+                        0,
+                        0,
+                        THUMB_W,
+                        THUMB_H,
+                        screen_dc,
+                        src.x,
+                        src.y,
+                        sw,
+                        sh,
+                        SRCCOPY,
+                    )
+                    .as_bool()
+                    {
+                        let mut bgra = vec![0_u8; thumb_bytes];
+                        std::ptr::copy_nonoverlapping(dst_bits, bgra.as_mut_ptr(), thumb_bytes);
+                        for px in bgra.chunks_exact_mut(4) {
+                            px[3] = 255;
+                        }
+                        map.insert(
+                            src.id.clone(),
+                            SourceThumbnail {
+                                width: THUMB_W as u32,
+                                height: THUMB_H as u32,
+                                bgra,
+                                icon: None,
+                            },
+                        );
+                    }
+                } else if src.source_type == "window" {
+                    let Ok(hwnd_val) = src.id.parse::<usize>() else {
+                        continue;
+                    };
+                    let hwnd = HWND(hwnd_val as *mut c_void);
+                    if !IsWindow(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                        continue;
+                    }
+                    let icon = extract_window_icon_bgra(hwnd);
+                    let sw = (src.width.clamp(64, 1920)) as i32;
+                    let sh = (src.height.clamp(48, 1200)) as i32;
+                    let win_dc = CreateCompatibleDC(screen_dc);
+                    if let Some((win_bm, _win_bits)) = make_topdown_dib(win_dc, sw, sh) {
+                        let old_win = SelectObject(win_dc, win_bm);
+                        // PW_RENDERFULLCONTENT = 2 captures hardware-accelerated DWM/DirectComposition windows!
+                        let mut printed =
+                            PrintWindow(hwnd, win_dc, PRINT_WINDOW_FLAGS(2)).as_bool();
+                        if !printed {
+                            printed = PrintWindow(hwnd, win_dc, PRINT_WINDOW_FLAGS(0)).as_bool();
+                        }
+                        if printed
+                            && StretchBlt(
+                                dst_dc,
+                                0,
+                                0,
+                                THUMB_W,
+                                THUMB_H,
+                                win_dc,
+                                0,
+                                0,
+                                sw,
+                                sh,
+                                SRCCOPY,
+                            )
+                            .as_bool()
+                        {
+                            let mut bgra = vec![0_u8; thumb_bytes];
+                            std::ptr::copy_nonoverlapping(dst_bits, bgra.as_mut_ptr(), thumb_bytes);
+                            let non_zero = bgra.iter().take(4096).any(|&b| b != 0)
+                                || bgra.iter().skip(thumb_bytes / 2).take(4096).any(|&b| b != 0);
+                            if non_zero {
+                                for px in bgra.chunks_exact_mut(4) {
+                                    px[3] = 255;
+                                }
+                                map.insert(
+                                    src.id.clone(),
+                                    SourceThumbnail {
+                                        width: THUMB_W as u32,
+                                        height: THUMB_H as u32,
+                                        bgra,
+                                        icon,
+                                    },
+                                );
+                            }
+                        }
+                        SelectObject(win_dc, old_win);
+                        let _ = DeleteObject(win_bm);
+                    }
+                    let _ = DeleteDC(win_dc);
+                }
+            }
+
+            SelectObject(dst_dc, old_dst);
+            let _ = DeleteObject(dst_bm);
+        }
+        let _ = DeleteDC(dst_dc);
+        let _ = ReleaseDC(None, screen_dc);
+    }
+    map
+}
+
+#[cfg(not(windows))]
+pub fn capture_source_thumbnails(
+    _sources: &[DisplaySourceOption],
+) -> HashMap<String, SourceThumbnail> {
+    HashMap::new()
+}
+
+// ── Deterministic Click-Clustered Auto-Zoom Planner (v2.5.0 `zoom-suggestions.ts` parity) ─
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CursorTelemetrySample {
+    time_ms: f64,
+    cx: f64,
+    cy: f64,
+    #[serde(default)]
+    visible: Option<bool>,
+    #[serde(default)]
+    interaction_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CursorSidecarEnvelope {
+    samples: Vec<CursorTelemetrySample>,
+}
+
+/// Deterministic click-clustered auto-zoom planner matching legacy v2.5.0
+/// `src/lib/ai-edition/timeline/zoom-suggestions.ts` (`OPENING_WIDE_MS = 2500`,
+/// `CLOSING_WIDE_MS = 1000`, `STOP_CLICK_GUARD_MS = 1000`, `SHOT_MERGE_GAP_MS = 3000`,
+/// `SHOT_LEAD_MS = 500`, `SHOT_TAIL_MS = 1500`, `MIN_SHOT_HOLD_MS = 1800`,
+/// `MIN_WIDE_BETWEEN_MS = 1500`, `SHOT_FIT_MARGIN = 0.12`, depths `[1, 2, 3]`).
+pub fn plan_auto_zooms_from_cursor_json(
+    cursor_path: &Path,
+    clip_duration_ms: f64,
+    clip_id: &str,
+    clip_timeline_start_sec: f64,
+    clip_source_start_sec: f64,
+) -> Vec<AxcutZoomRegion> {
+    let Ok(raw) = std::fs::read_to_string(cursor_path) else {
+        return Vec::new();
+    };
+    let samples = serde_json::from_str::<CursorSidecarEnvelope>(&raw)
+        .map(|e| e.samples)
+        .or_else(|_| serde_json::from_str::<Vec<CursorTelemetrySample>>(&raw))
+        .unwrap_or_default();
+    plan_auto_zooms_from_samples(
+        &samples,
+        clip_duration_ms,
+        clip_id,
+        clip_timeline_start_sec,
+        clip_source_start_sec,
+    )
+}
+
+fn plan_auto_zooms_from_samples(
+    raw_samples: &[CursorTelemetrySample],
+    clip_duration_ms: f64,
+    clip_id: &str,
+    clip_timeline_start_sec: f64,
+    clip_source_start_sec: f64,
+) -> Vec<AxcutZoomRegion> {
+    const OPENING_WIDE_MS: f64 = 2500.0;
+    const CLOSING_WIDE_MS: f64 = 1000.0;
+    const STOP_CLICK_GUARD_MS: f64 = 1000.0;
+    const SHOT_MERGE_GAP_MS: f64 = 3000.0;
+    const SHOT_LEAD_MS: f64 = 500.0;
+    const SHOT_TAIL_MS: f64 = 1500.0;
+    const MIN_SHOT_HOLD_MS: f64 = 1800.0;
+    const MIN_WIDE_BETWEEN_MS: f64 = 1500.0;
+    const SHOT_FIT_MARGIN: f64 = 0.12;
+    const UNRELEASED_PRESS_GRACE_MS: f64 = 150.0;
+
+    fn depth_scale(depth: u8) -> f64 {
+        match depth {
+            1 => 1.25,
+            2 => 1.5,
+            3 => 1.8,
+            _ => 1.5,
+        }
+    }
+    fn ramp_ms(depth: u8) -> f64 {
+        // Matches `zoomTransitionMs` (~420–560ms depending on depth scale)
+        (360.0 + (depth_scale(depth) - 1.0) * 240.0).round()
+    }
+    fn fit_depth(min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> Option<u8> {
+        let size = (max_x - min_x).max(max_y - min_y) + 2.0 * SHOT_FIT_MARGIN;
+        let mut best: Option<u8> = None;
+        for d in [1_u8, 2, 3] {
+            if depth_scale(d) * size <= 1.0 {
+                best = Some(d);
+            }
+        }
+        best
+    }
+
+    if clip_duration_ms < OPENING_WIDE_MS + MIN_SHOT_HOLD_MS + CLOSING_WIDE_MS {
+        return Vec::new();
+    }
+
+    let mut samples: Vec<CursorTelemetrySample> = raw_samples
+        .iter()
+        .filter(|s| s.time_ms.is_finite() && s.cx.is_finite() && s.cy.is_finite())
+        .cloned()
+        .map(|mut s| {
+            s.time_ms = s.time_ms.clamp(0.0, clip_duration_ms);
+            s.cx = s.cx.clamp(0.0, 1.0);
+            s.cy = s.cy.clamp(0.0, 1.0);
+            s
+        })
+        .collect();
+    samples.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+    if samples.is_empty() {
+        return Vec::new();
+    }
+
+    let ignore_from_ms = (clip_duration_ms - STOP_CLICK_GUARD_MS).max(0.0);
+    let mut clicks: Vec<(f64, f64, f64)> = Vec::new();
+    let mut pending: Option<CursorTelemetrySample> = None;
+    let mut hidden_at: Option<f64> = None;
+
+    let mut finish_press = |released: bool,
+                            pending: &mut Option<CursorTelemetrySample>,
+                            hidden_at: &mut Option<f64>| {
+        if let Some(p) = pending.take() {
+            let hidden_during = hidden_at.is_some_and(|ht| {
+                released || (ht - p.time_ms) <= UNRELEASED_PRESS_GRACE_MS
+            });
+            if !hidden_during && p.time_ms < ignore_from_ms {
+                clicks.push((p.time_ms, p.cx, p.cy));
+            }
+        }
+        *hidden_at = None;
+    };
+
+    for s in &samples {
+        let itype = s.interaction_type.as_deref().unwrap_or("");
+        if matches!(itype, "click" | "double-click" | "right-click" | "middle-click") {
+            finish_press(false, &mut pending, &mut hidden_at);
+            pending = if s.visible == Some(false) {
+                None
+            } else {
+                Some(s.clone())
+            };
+        } else if itype == "mouseup" {
+            finish_press(true, &mut pending, &mut hidden_at);
+        } else if pending.is_some() && s.visible == Some(false) && hidden_at.is_none() {
+            hidden_at = Some(s.time_ms);
+        }
+    }
+    finish_press(false, &mut pending, &mut hidden_at);
+    if clicks.is_empty() {
+        return Vec::new();
+    }
+
+    // Group temporally & spatially compatible clicks into candidate shots.
+    struct Group {
+        times: Vec<f64>,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for &(t, cx, cy) in &clicks {
+        if let Some(last) = groups.last_mut() {
+            if t - *last.times.last().unwrap_or(&t) <= SHOT_MERGE_GAP_MS {
+                let nmin_x = last.min_x.min(cx);
+                let nmax_x = last.max_x.max(cx);
+                let nmin_y = last.min_y.min(cy);
+                let nmax_y = last.max_y.max(cy);
+                if fit_depth(nmin_x, nmax_x, nmin_y, nmax_y).is_some() {
+                    last.times.push(t);
+                    last.min_x = nmin_x;
+                    last.max_x = nmax_x;
+                    last.min_y = nmin_y;
+                    last.max_y = nmax_y;
+                    continue;
+                }
+            }
+        }
+        groups.push(Group {
+            times: vec![t],
+            min_x: cx,
+            max_x: cx,
+            min_y: cy,
+            max_y: cy,
+        });
+    }
+
+    #[derive(Clone)]
+    struct Shot {
+        start: f64,
+        end: f64,
+        depth: u8,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+        clicks: usize,
+    }
+    let mut shots: Vec<Shot> = Vec::new();
+    let wide_from_ms = (clip_duration_ms - CLOSING_WIDE_MS).max(OPENING_WIDE_MS);
+    for g in groups {
+        let depth = fit_depth(g.min_x, g.max_x, g.min_y, g.max_y).unwrap_or(1);
+        let ramp = ramp_ms(depth);
+        let earliest = (OPENING_WIDE_MS + ramp).ceil().max(0.0);
+        let latest = (wide_from_ms - ramp).floor().min(clip_duration_ms);
+        let first = g.times[0];
+        let last = *g.times.last().unwrap_or(&first);
+        let start = (first - SHOT_LEAD_MS)
+            .round()
+            .min(latest - MIN_SHOT_HOLD_MS)
+            .max(earliest);
+        let end = (last + SHOT_TAIL_MS)
+            .round()
+            .max(start + MIN_SHOT_HOLD_MS)
+            .min(latest);
+        if end - start < MIN_SHOT_HOLD_MS {
+            continue;
+        }
+        if !g.times.iter().any(|&t| t >= start && t <= end) {
+            continue;
+        }
+        shots.push(Shot {
+            start,
+            end,
+            depth,
+            min_x: g.min_x,
+            max_x: g.max_x,
+            min_y: g.min_y,
+            max_y: g.max_y,
+            clicks: g.times.len(),
+        });
+    }
+
+    // Resolve yo-yo gaps: merge compatible close shots, otherwise keep the heavier/earlier one.
+    let mut i = 0;
+    while i + 1 < shots.len() {
+        let gap = shots[i + 1].start - shots[i].end
+            - ramp_ms(shots[i].depth)
+            - ramp_ms(shots[i + 1].depth);
+        if gap < MIN_WIDE_BETWEEN_MS {
+            let nmin_x = shots[i].min_x.min(shots[i + 1].min_x);
+            let nmax_x = shots[i].max_x.max(shots[i + 1].max_x);
+            let nmin_y = shots[i].min_y.min(shots[i + 1].min_y);
+            let nmax_y = shots[i].max_y.max(shots[i + 1].max_y);
+            if let Some(merged_depth) = fit_depth(nmin_x, nmax_x, nmin_y, nmax_y) {
+                shots[i].end = shots[i + 1].end;
+                shots[i].depth = merged_depth;
+                shots[i].min_x = nmin_x;
+                shots[i].max_x = nmax_x;
+                shots[i].min_y = nmin_y;
+                shots[i].max_y = nmax_y;
+                shots[i].clicks += shots[i + 1].clicks;
+                shots.remove(i + 1);
+            } else if shots[i + 1].clicks > shots[i].clicks {
+                shots.remove(i);
+            } else {
+                shots.remove(i + 1);
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    shots
+        .into_iter()
+        .map(|s| {
+            let cx = ((s.min_x + s.max_x) * 0.5).clamp(0.05, 0.95);
+            let cy = ((s.min_y + s.max_y) * 0.5).clamp(0.05, 0.95);
+            let tl_start_ms = clip_timeline_start_sec * 1000.0 + s.start;
+            let tl_end_ms = clip_timeline_start_sec * 1000.0 + s.end;
+            AxcutZoomRegion {
+                id: next_unique_id("zoom"),
+                start_ms: tl_start_ms,
+                end_ms: tl_end_ms,
+                depth: s.depth,
+                custom_scale: None,
+                focus: ZoomFocus { cx, cy },
+                focus_mode: Some(ZoomFocusMode::Auto),
+                rotation_preset: None,
+                clip_id: Some(clip_id.to_string()),
+                source_start_sec: Some(clip_source_start_sec + s.start / 1000.0),
+                source_end_sec: Some(clip_source_start_sec + s.end / 1000.0),
+                source: Some(ZoomSource::Auto),
+                hide_cursor: None,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1706,5 +2531,152 @@ mod tests {
 
         let iso = utc_iso_now();
         assert!(iso.ends_with('Z') && iso.len() == 20 && iso.contains('T'));
+    }
+
+    #[test]
+    fn wgc_config_serializes_shm_preview_and_clsid_fields() {
+        let cfg = WgcCaptureConfig {
+            webcam_enabled: true,
+            webcam_direct_show_clsid: "{860BB310-5D01-11D0-BD3B-00A0C911CE86}".into(),
+            webcam_preview_shm_name: "Local\\OpenScreenWebcamPreview_12345".into(),
+            webcam_preview_event_name: "Local\\OpenScreenWebcamPreviewEvt_12345".into(),
+            ..WgcCaptureConfig::default()
+        };
+        let v: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(
+            v["webcamPreviewShmName"],
+            "Local\\OpenScreenWebcamPreview_12345"
+        );
+        assert_eq!(
+            v["webcamPreviewEventName"],
+            "Local\\OpenScreenWebcamPreviewEvt_12345"
+        );
+        assert_eq!(
+            v["webcamDirectShowClsid"],
+            "{860BB310-5D01-11D0-BD3B-00A0C911CE86}"
+        );
+    }
+
+    #[test]
+    fn auto_zoom_planner_clusters_clicks_guards_stop_click_and_avoids_yoyo() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_auto_zoom_test_{}",
+            next_unique_id("az")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cursor_file = dir.join("take.mp4.cursor.json");
+        // 15-second recording:
+        // - click at 800ms (inside 2500ms opening wide guard -> ignored!)
+        // - tight click cluster at 4000ms + 5100ms around (0.25, 0.30) -> zoomed shot!
+        // - click at 14400ms (inside final 1000ms stop-click guard -> ignored!)
+        let cursor_json = serde_json::json!({
+            "version": 1,
+            "samples": [
+                {"timeMs": 800.0, "cx": 0.50, "cy": 0.50, "visible": true, "interactionType": "click"},
+                {"timeMs": 880.0, "cx": 0.50, "cy": 0.50, "visible": true, "interactionType": "mouseup"},
+                {"timeMs": 4000.0, "cx": 0.24, "cy": 0.30, "visible": true, "interactionType": "click"},
+                {"timeMs": 4200.0, "cx": 0.24, "cy": 0.30, "visible": true, "interactionType": "mouseup"},
+                {"timeMs": 5100.0, "cx": 0.27, "cy": 0.32, "visible": true, "interactionType": "click"},
+                {"timeMs": 5300.0, "cx": 0.27, "cy": 0.32, "visible": true, "interactionType": "mouseup"},
+                {"timeMs": 14400.0, "cx": 0.90, "cy": 0.95, "visible": true, "interactionType": "click"},
+                {"timeMs": 14500.0, "cx": 0.90, "cy": 0.95, "visible": true, "interactionType": "mouseup"}
+            ]
+        });
+        std::fs::write(&cursor_file, serde_json::to_string(&cursor_json).unwrap()).unwrap();
+
+        let zooms = plan_auto_zooms_from_cursor_json(&cursor_file, 15_000.0, "clip_1", 0.0, 0.0);
+        assert_eq!(zooms.len(), 1, "expected exactly one clustered auto-zoom shot");
+        let z = &zooms[0];
+        assert!(z.start_ms >= 2500.0, "must respect opening wide guard");
+        assert!(z.end_ms <= 14_000.0, "must respect closing wide & stop-click guard");
+        assert!(z.end_ms - z.start_ms >= 1800.0, "must meet minimum shot hold");
+        assert_eq!(z.source, Some(openscreen_core::document::ZoomSource::Auto));
+        assert_eq!(
+            z.focus_mode,
+            Some(openscreen_core::document::ZoomFocusMode::Auto)
+        );
+        assert_eq!(z.clip_id.as_deref(), Some("clip_1"));
+        assert!((z.focus.cx - 0.255).abs() < 0.05);
+        assert!((z.focus.cy - 0.31).abs() < 0.05);
+
+        // Empty cursor samples -> 0 zooms
+        let empty_file = dir.join("empty.cursor.json");
+        std::fs::write(&empty_file, r#"{"version":1,"samples":[]}"#).unwrap();
+        assert!(plan_auto_zooms_from_cursor_json(&empty_file, 10_000.0, "clip_1", 0.0, 0.0).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_device_enum_and_display_thumbnails_work_without_ffmpeg() {
+        let t0 = std::time::Instant::now();
+        let (_cams, _mics) = enumerate_native_devices();
+        assert!(
+            t0.elapsed().as_secs() < 5,
+            "native MF+DirectShow+WASAPI enum must stay fast without spawning ffmpeg.exe"
+        );
+        let displays = enumerate_win32_displays();
+        assert!(!displays.is_empty());
+        let thumbs = capture_source_thumbnails(&displays[..1]);
+        #[cfg(windows)]
+        {
+            if let Some(t) = thumbs.get(&displays[0].id) {
+                assert!(t.width > 0 && t.height > 0);
+                assert_eq!(t.bgra.len(), (t.width as usize) * (t.height as usize) * 4);
+            }
+        }
+        let _ = thumbs;
+    }
+
+    #[test]
+    fn physical_camera_sorting_and_mp4_validation_reject_virtual_and_corrupt_files() {
+        let mut cams = vec![
+            MediaDeviceOption {
+                id: "vcam".into(),
+                name: "VCam Camera".into(),
+                clsid: String::new(),
+            },
+            MediaDeviceOption {
+                id: "streamcam".into(),
+                name: "Logitech StreamCam".into(),
+                clsid: String::new(),
+            },
+            MediaDeviceOption {
+                id: "logicap".into(),
+                name: "Logi Capture".into(),
+                clsid: String::new(),
+            },
+            MediaDeviceOption {
+                id: "nv".into(),
+                name: "Camera (NVIDIA Broadcast)".into(),
+                clsid: String::new(),
+            },
+        ];
+        sort_cameras_physical_first(&mut cams);
+        assert_eq!(cams[0].name, "Logitech StreamCam");
+        assert!(is_virtual_camera_name("VCam Camera"));
+        assert!(is_virtual_camera_name("Logi Capture"));
+        assert!(is_virtual_camera_name("Camera (NVIDIA Broadcast)"));
+        assert!(!is_virtual_camera_name("Logitech StreamCam"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_mp4_valid_test_{}",
+            next_unique_id("mp4")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("empty.mp4");
+        std::fs::write(&empty, []).unwrap();
+        assert!(!is_valid_recorded_mp4(&empty));
+
+        let corrupt = dir.join("corrupt-webcam.mp4");
+        let mut raw = vec![0_u8; 8192];
+        raw[4..8].copy_from_slice(b"ftyp");
+        std::fs::write(&corrupt, &raw).unwrap();
+        assert!(
+            !is_valid_recorded_mp4(&corrupt),
+            "truncated MP4 without moov must be rejected before attaching cameraTrack"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

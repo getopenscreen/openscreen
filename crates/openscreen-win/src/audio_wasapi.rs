@@ -453,18 +453,22 @@ pub fn probe_mic_peak_level() -> f32 {
 #[cfg(windows)]
 pub mod wasapi {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::thread::JoinHandle;
     use std::time::Duration;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Media::Audio::{
         eCapture, eConsole, eRender, IAudioCaptureClient, IAudioClient, IAudioRenderClient,
         IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
-        AUDCLNT_SHAREMODE_SHARED, WAVEFORMATEX,
+        AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_MULTITHREADED,
     };
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
     const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 
@@ -615,6 +619,171 @@ pub mod wasapi {
             self.stop.store(true, Ordering::Relaxed);
             if let Some(j) = self.join.take() {
                 let _ = j.join();
+            }
+        }
+    }
+
+    /// Persistent event-driven WASAPI capture VU meter bound to the exact selected microphone
+    /// endpoint (`endpoint_id`, falling back to the OS default mic when empty/unavailable).
+    /// Eliminates 140 ms open/sleep/close thread churn and updates smoothed peak level at 30–60 Hz.
+    pub struct SelectedMicMeter {
+        endpoint_id: String,
+        stop: Arc<AtomicBool>,
+        level_bits: Arc<AtomicU32>,
+        wake_event: isize,
+        join: Option<JoinHandle<()>>,
+    }
+
+    impl SelectedMicMeter {
+        pub fn start(endpoint_id: &str) -> Result<Self> {
+            let ev = unsafe { CreateEventW(None, false, false, None)? };
+            let wake_event = ev.0 as isize;
+            let stop = Arc::new(AtomicBool::new(false));
+            let level_bits = Arc::new(AtomicU32::new(0.0_f32.to_bits()));
+
+            let ep_id = endpoint_id.trim().to_string();
+            let ep_clone = ep_id.clone();
+            let stop_bg = Arc::clone(&stop);
+            let bits_bg = Arc::clone(&level_bits);
+
+            let join = std::thread::Builder::new()
+                .name("openscreen-mic-meter".to_string())
+                .spawn(move || unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    let evt_handle = HANDLE(wake_event as *mut c_void);
+                    let _run: Result<()> = (|| {
+                        let enumerator: IMMDeviceEnumerator =
+                            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                        let device = if !ep_clone.is_empty() {
+                            let wide: Vec<u16> =
+                                ep_clone.encode_utf16().chain(std::iter::once(0)).collect();
+                            enumerator
+                                .GetDevice(PCWSTR(wide.as_ptr()))
+                                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))?
+                        } else {
+                            enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?
+                        };
+                        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+                        let mix_ptr = client.GetMixFormat()?;
+                        let mix_fmt = *mix_ptr;
+                        let sr = mix_fmt.nSamplesPerSec.max(16_000);
+                        let ch = mix_fmt.nChannels.clamp(1, 2);
+                        let req_fmt = WAVEFORMATEX {
+                            wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
+                            nChannels: ch,
+                            nSamplesPerSec: sr,
+                            nAvgBytesPerSec: sr * (ch as u32) * 4,
+                            nBlockAlign: ch * 4,
+                            wBitsPerSample: 32,
+                            cbSize: 0,
+                        };
+                        let use_event = client
+                            .Initialize(
+                                AUDCLNT_SHAREMODE_SHARED,
+                                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                400_000, // 40 ms shared buffer
+                                0,
+                                &req_fmt,
+                                None,
+                            )
+                            .is_ok();
+                        if !use_event {
+                            client.Initialize(
+                                AUDCLNT_SHAREMODE_SHARED,
+                                0,
+                                400_000,
+                                0,
+                                &req_fmt,
+                                None,
+                            )?;
+                        } else {
+                            client.SetEventHandle(evt_handle)?;
+                        }
+                        CoTaskMemFree(Some(mix_ptr.cast()));
+                        let cap_client: IAudioCaptureClient = client.GetService()?;
+                        client.Start()?;
+
+                        let mut smoothed = 0.0_f32;
+                        while !stop_bg.load(Ordering::Acquire) {
+                            if use_event {
+                                let _ = WaitForSingleObject(evt_handle, 50);
+                            } else {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            if stop_bg.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let mut peak = 0.0_f32;
+                            while cap_client.GetNextPacketSize().unwrap_or(0) > 0 {
+                                let mut data: *mut u8 = std::ptr::null_mut();
+                                let mut frames: u32 = 0;
+                                let mut flags: u32 = 0;
+                                if cap_client
+                                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                                    .is_ok()
+                                {
+                                    if !data.is_null()
+                                        && (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) == 0
+                                    {
+                                        let count = (frames as usize) * (ch as usize);
+                                        let slice = std::slice::from_raw_parts(
+                                            data as *const f32,
+                                            count,
+                                        );
+                                        for &s in slice {
+                                            peak = peak.max(s.abs());
+                                        }
+                                    }
+                                    let _ = cap_client.ReleaseBuffer(frames);
+                                } else {
+                                    break;
+                                }
+                            }
+                            // Fast attack, smooth visual decay matching v2.5.0 AnalyserNode feel.
+                            let target = (peak * 1.45).clamp(0.0, 1.0);
+                            smoothed = if target > smoothed {
+                                target
+                            } else {
+                                (smoothed * 0.72).max(0.0)
+                            };
+                            bits_bg.store(smoothed.to_bits(), Ordering::Relaxed);
+                        }
+                        let _ = client.Stop();
+                        Ok(())
+                    })();
+                    bits_bg.store(0.0_f32.to_bits(), Ordering::Relaxed);
+                    CoUninitialize();
+                })?;
+
+            Ok(Self {
+                endpoint_id: ep_id,
+                stop,
+                level_bits,
+                wake_event,
+                join: Some(join),
+            })
+        }
+
+        pub fn matches_endpoint(&self, endpoint_id: &str) -> bool {
+            self.endpoint_id == endpoint_id.trim()
+        }
+
+        pub fn level(&self) -> f32 {
+            f32::from_bits(self.level_bits.load(Ordering::Relaxed))
+        }
+    }
+
+    impl Drop for SelectedMicMeter {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            unsafe {
+                let _ = SetEvent(HANDLE(self.wake_event as *mut c_void));
+            }
+            if let Some(j) = self.join.take() {
+                let _ = j.join();
+            }
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.wake_event as *mut c_void));
             }
         }
     }

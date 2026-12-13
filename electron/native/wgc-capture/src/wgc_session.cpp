@@ -21,6 +21,37 @@ extern "C" HRESULT __stdcall CreateDirect3D11DeviceFromDXGIDevice(
 
 namespace {
 
+Microsoft::WRL::ComPtr<IDXGIAdapter1> findAdapterForMonitor(HMONITOR targetMonitor) {
+    if (!targetMonitor) {
+        return nullptr;
+    }
+
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+        return nullptr;
+    }
+
+    for (UINT adapterIndex = 0;; ++adapterIndex) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        if (FAILED(factory->EnumAdapters1(adapterIndex, &adapter)) || !adapter) {
+            break;
+        }
+        for (UINT outputIndex = 0;; ++outputIndex) {
+            Microsoft::WRL::ComPtr<IDXGIOutput> output;
+            const HRESULT outputHr = adapter->EnumOutputs(outputIndex, &output);
+            if (FAILED(outputHr) || !output) {
+                break;
+            }
+            DXGI_OUTPUT_DESC outputDesc{};
+            if (SUCCEEDED(output->GetDesc(&outputDesc)) && outputDesc.Monitor == targetMonitor) {
+                return adapter;
+            }
+        }
+    }
+
+    return nullptr;
+}
+
 bool succeeded(HRESULT hr, const char* label) {
     if (SUCCEEDED(hr)) {
         return true;
@@ -63,7 +94,7 @@ WgcSession::~WgcSession() {
     stop();
 }
 
-bool WgcSession::createD3DDevice() {
+bool WgcSession::createD3DDevice(HMONITOR targetMonitor) {
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
 #if defined(_DEBUG)
     flags |= D3D11_CREATE_DEVICE_DEBUG;
@@ -77,34 +108,51 @@ bool WgcSession::createD3DDevice() {
     };
     D3D_FEATURE_LEVEL featureLevel{};
 
-    HRESULT hr = D3D11CreateDevice(
-        nullptr,
-        D3D_DRIVER_TYPE_HARDWARE,
-        nullptr,
-        flags,
-        featureLevels,
-        ARRAYSIZE(featureLevels),
-        D3D11_SDK_VERSION,
-        &d3dDevice_,
-        &featureLevel,
-        &d3dContext_);
-
-#if defined(_DEBUG)
-    if (FAILED(hr)) {
-        flags &= ~D3D11_CREATE_DEVICE_DEBUG;
-        hr = D3D11CreateDevice(
+    auto tryCreateOnAdapter = [&](IDXGIAdapter* adapter, UINT createFlags) {
+        return D3D11CreateDevice(
+            adapter,
+            adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
             nullptr,
-            D3D_DRIVER_TYPE_HARDWARE,
-            nullptr,
-            flags,
+            createFlags,
             featureLevels,
             ARRAYSIZE(featureLevels),
             D3D11_SDK_VERSION,
             &d3dDevice_,
             &featureLevel,
             &d3dContext_);
-    }
+    };
+
+    // Match the D3D11 device to the adapter driving the captured monitor so WGC
+    // frames stay on one GPU without hidden cross-adapter PCIe copies on hybrid
+    // (iGPU + dGPU) laptops. Falls back to the default adapter if the monitor's
+    // output is virtual or refuses hardware D3D11 creation.
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> monitorAdapter = findAdapterForMonitor(targetMonitor);
+    HRESULT hr = E_FAIL;
+    if (monitorAdapter) {
+        hr = tryCreateOnAdapter(monitorAdapter.Get(), flags);
+#if defined(_DEBUG)
+        if (FAILED(hr)) {
+            hr = tryCreateOnAdapter(monitorAdapter.Get(), flags & ~D3D11_CREATE_DEVICE_DEBUG);
+        }
 #endif
+        if (FAILED(hr)) {
+            std::cerr << "WARNING: D3D11CreateDevice on monitor adapter failed (hr=0x"
+                      << std::hex << hr << std::dec << "); falling back to default adapter"
+                      << std::endl;
+            d3dDevice_.Reset();
+            d3dContext_.Reset();
+        }
+    }
+
+    if (FAILED(hr)) {
+        hr = tryCreateOnAdapter(nullptr, flags);
+#if defined(_DEBUG)
+        if (FAILED(hr)) {
+            flags &= ~D3D11_CREATE_DEVICE_DEBUG;
+            hr = tryCreateOnAdapter(nullptr, flags);
+        }
+#endif
+    }
 
     if (!succeeded(hr, "D3D11CreateDevice")) {
         return false;
@@ -240,7 +288,7 @@ bool WgcSession::applySessionOptions(bool captureCursor) {
 
 bool WgcSession::initialize(HMONITOR monitor, int fps, bool captureCursor) {
     fps_ = fps > 0 ? fps : 60;
-    if (!createD3DDevice()) {
+    if (!createD3DDevice(monitor)) {
         return false;
     }
     if (!createCaptureItem(monitor)) {
@@ -264,7 +312,7 @@ bool WgcSession::initialize(HMONITOR monitor, int fps, bool captureCursor) {
 bool WgcSession::initialize(HWND window, int fps, bool captureCursor, bool includeSecondaryWindows) {
     fps_ = fps > 0 ? fps : 60;
     includeSecondaryWindows_ = includeSecondaryWindows;
-    if (!createD3DDevice()) {
+    if (!createD3DDevice(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST))) {
         return false;
     }
     if (!createCaptureItem(window)) {

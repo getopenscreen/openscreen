@@ -1121,6 +1121,7 @@ pub enum HudPopoverAction {
     SelectMic(usize),
     SelectCamera(usize),
     SelectCameraQuality(String),
+    ToggleCountdown,
     SelectLocale(String),
 }
 
@@ -1192,12 +1193,14 @@ pub struct HudPilotState {
     pub active_locale: String,
     pub mic_level: f32,
     pub camera_quality: String,
+    pub countdown_sec: u8,
     pub status_notice: Option<String>,
     pub open_popover: HudPopoverKind,
     pub popover_rect: Option<RectF>,
     pub popover_scroll_y: f32,
     pub popover_content_h: f32,
     pub popover_items: Vec<HudPopoverItem>,
+    pub popover_source_ids: Vec<String>,
     pub popover_mic_meter_rect: Option<RectF>,
     pub popover_cam_preview_rect: Option<RectF>,
     pub popover_has_camera: bool,
@@ -1270,12 +1273,14 @@ impl HudPilotState {
             active_locale: "en".into(),
             mic_level: 0.0,
             camera_quality: "1080p".into(),
+            countdown_sec: 0,
             status_notice: None,
             open_popover: HudPopoverKind::None,
             popover_rect: None,
             popover_scroll_y: 0.0,
             popover_content_h: 0.0,
             popover_items: Vec::new(),
+            popover_source_ids: Vec::new(),
             popover_mic_meter_rect: None,
             popover_cam_preview_rect: None,
             popover_has_camera: false,
@@ -1577,6 +1582,7 @@ impl HudPilotState {
                 self.popover_scroll_y = 0.0;
             }
             HudPopoverKind::SourcePicker { tab, .. } => {
+                self.popover_source_ids = sources.iter().map(|s| s.id.clone()).collect();
                 let displays: Vec<(usize, &DisplaySourceOption)> = sources
                     .iter()
                     .enumerate()
@@ -1766,6 +1772,24 @@ impl HudPilotState {
                         });
                     }
                 }
+                self.popover_items.push(HudPopoverItem {
+                    id: "hud.pop.countdown".into(),
+                    label: if self.countdown_sec > 0 {
+                        "Countdown: 3s".into()
+                    } else {
+                        "Countdown: Off".into()
+                    },
+                    sublabel: String::new(),
+                    rect: RectF {
+                        x: pr.x + pr.width - 118.0,
+                        y: pr.y + pr.height - 29.0,
+                        width: 106.0,
+                        height: 22.0,
+                    },
+                    active: self.countdown_sec > 0,
+                    kind: HudPopoverItemKind::QualityChip,
+                    action: HudPopoverAction::ToggleCountdown,
+                });
             }
             HudPopoverKind::LanguageMenu => {
                 let pw = 220.0_f32;
@@ -2174,6 +2198,10 @@ fn default_display_source_type() -> String {
 pub struct MediaDeviceOption {
     pub id: String,
     pub name: String,
+    /// Optional DirectShow filter CLSID (populated for virtual cameras such as OBS Virtual Camera
+    /// / NVIDIA Broadcast so `wgc-capture.exe` can fall back cleanly to DirectShow capture).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub clsid: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2406,6 +2434,7 @@ pub struct EditorPilotState {
     pub rec_mic_device_idx: usize,
     pub rec_cam_devices: Vec<String>,
     pub rec_cam_device_ids: Vec<String>,
+    pub rec_cam_device_clsids: Vec<String>,
     pub rec_cam_device_idx: usize,
     pub rec_camera_quality: String,
     pub rec_camera_preview_png: Option<Vec<u8>>,
@@ -2847,6 +2876,7 @@ impl EditorPilotState {
             rec_mic_device_idx: 0,
             rec_cam_devices: Vec::new(),
             rec_cam_device_ids: Vec::new(),
+            rec_cam_device_clsids: Vec::new(),
             rec_cam_device_idx: 0,
             rec_camera_quality: "1080p".into(),
             rec_camera_preview_png: None,
@@ -7704,7 +7734,10 @@ pub fn hit_test_editor_ui(
                     || ctrl.id.starts_with("dlg.sc.reset")
                     || ctrl.id.starts_with("dlg.sc.cancel")
                     || ctrl.id.starts_with("dlg.sc.save")
-                    || ctrl.id.starts_with("dlg.ch.");
+                    || ctrl.id.starts_with("dlg.ch.")
+                    || ctrl.id.starts_with("src.tab.")
+                    || ctrl.id == "src.cancel"
+                    || ctrl.id == "src.refresh";
                 if !is_fixed {
                     if let Some(body_r) = layout.dialog_body_rect {
                         if !body_r.contains(px, py) {
@@ -8558,7 +8591,11 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 name: state.tr("settings.effects.title", "Inspector").into(),
                 locale: state.locale.clone(),
                 rtl: layout.rtl,
-                bounds: layout.inspector,
+                bounds: if state.mode == EditorWorkspaceMode::Rec {
+                    layout.rec_settings_card
+                } else {
+                    layout.inspector
+                },
                 value: Some(state.ime.display_text()),
                 children: inspector_children,
             },

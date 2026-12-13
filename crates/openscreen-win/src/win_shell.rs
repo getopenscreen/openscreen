@@ -6,10 +6,10 @@
 //!   with `SetWindowDisplayAffinity` (`WDA_EXCLUDEFROMCAPTURE` / `OPENSCREEN_DISABLE_CONTENT_PROTECTION=1`)
 //! - System Tray (`Shell_NotifyIconW`) & Global Hotkey (`Ctrl+Shift+O` via `RegisterHotKey`)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::WaitForSingleObject;
-use windows::Win32::UI::Controls::{SetWindowTheme, MARGINS};
+use windows::Win32::UI::Controls::{SetWindowTheme, MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -38,8 +38,9 @@ use windows::Win32::UI::Input::Ime::{
     GCS_RESULTSTR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_CONTROL,
-    MOD_SHIFT, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT,
+    GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey,
+    HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL,
+    VK_DELETE, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RIGHT, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
@@ -50,27 +51,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, LoadIconW, MoveWindow,
-    MsgWaitForMultipleObjectsEx, PeekMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetCursor, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowLongW,
-    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
-    TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HICON,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
-    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
-    MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXPADDEDBORDER,
-    SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SPI_GETWORKAREA,
+    MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageW, SetCursor, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowLongW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+    TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
+    GWL_EXSTYLE, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+    IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION,
+    MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE,
+    QS_ALLINPUT, SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SPI_GETWORKAREA,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
     SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_STYLE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_CHAR, WM_CLOSE, WM_CTLCOLOREDIT,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT,
-    WM_SIZE, WM_VSCROLL,
-    WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
-    WS_VISIBLE,
+    WM_CHAR, WM_CLOSE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_EXITSIZEMOVE, WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETFONT, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use openscreen_core::ai::{get_provider_definition, run_agent_loop, AgentLoopConfig};
@@ -88,13 +88,18 @@ use openscreen_core::secrets::{
 use openscreen_core::store::next_unique_id;
 use openscreen_core::stt::{normalize_whisper_inference, parse_backend, SttTiming, TcpWhisperTransport};
 
+use crate::audio_wasapi::wasapi::SelectedMicMeter;
 use crate::audio_wasapi::{AtomicPlaybackClock, SharedAudioMixerState};
-use crate::perf_telemetry::PerfTelemetry;
-use crate::capture::{
-    append_capture_to_document, capture_webcam_preview_png, enumerate_capture_sources,
-    enumerate_dshow_devices, resolve_cursor_sampler_exe, resolve_wgc_capture_exe, unix_millis_now,
-    utc_iso_now, CursorSamplerSession, WgcCaptureConfig, WgcCaptureProcess,
+use crate::camera_preview::{
+    CameraPreviewButton, FloatingCameraState, LiveCameraEngine, WebcamShmSession,
 };
+use crate::capture::{
+    append_capture_to_document, capture_source_thumbnails, enumerate_capture_sources,
+    enumerate_native_devices, is_valid_recorded_mp4, plan_auto_zooms_from_cursor_json,
+    resolve_cursor_sampler_exe, resolve_wgc_capture_exe, unix_millis_now, utc_iso_now,
+    CursorSamplerSession, SourceThumbnail, WgcCaptureConfig, WgcCaptureProcess, WgcStopResult,
+};
+use crate::perf_telemetry::PerfTelemetry;
 use crate::settings_store::{
     default_app_config_dir, default_electron_user_data_dir, probe_local_tts_runtime,
     probe_stt_runtime, resolve_tts_api_key, save_persisted_settings, synthesize_tts_take,
@@ -110,7 +115,8 @@ use crate::ui_model::{
     slider_action_for_state,
     ActiveDialog, ActiveDrag, AppMenuAction, EditClipTrimHandle, EditorPilotState,
     EditorWorkspaceMode, HudHitAction, HudPilotState, HudPopoverAction, HudPopoverKind,
-    HudSourceTab, InputFocusTarget, InspectorControlAction, InspectorFacet, NativeCursorKind,
+    HudSourceTab, InputFocusTarget, InspectorControlAction, InspectorFacet, MediaDeviceOption,
+    NativeCursorKind,
     PanelControlKind, PillEdge, TimelinePillKind, TimelineToolKind, UiControlHit,
     WallpaperMotionKind, WindowCaptionAction, BG_PRESETS,
 };
@@ -118,8 +124,14 @@ use crate::vault::{open_native_vault, run_safestorage_migration_to_vault};
 use crate::win_gpu::{DirectCompositionPresenter, ZeroCopyGpuPipeline};
 
 const HOTKEY_TOGGLE_ID: i32 = 1;
+const HOTKEY_CANCEL_COUNTDOWN_ID: i32 = 2;
 const WM_TRAY_ICON: u32 = WM_APP + 101;
+const WM_APP_CAPTURE_STOPPED: u32 = WM_APP + 102;
+const WM_APP_DEVICES_READY: u32 = WM_APP + 103;
+const WM_APP_THUMBS_READY: u32 = WM_APP + 104;
 const TRAY_UID: u32 = 1;
+const COUNTDOWN_W_DIP: f32 = 420.0;
+const COUNTDOWN_H_DIP: f32 = 260.0;
 
 pub fn apply_hud_content_protection(hwnd: HWND, protect: bool) -> Result<()> {
     let disabled_by_env = std::env::var("OPENSCREEN_DISABLE_CONTENT_PROTECTION")
@@ -392,11 +404,30 @@ struct ActiveWgcCapture {
     screen_path: PathBuf,
 }
 
+struct CompletedCaptureStop {
+    stop_res: Result<WgcStopResult, String>,
+    cursor_path: Option<PathBuf>,
+    elapsed: f64,
+    target_mode: RecTargetMode,
+    launched_from_editor: bool,
+}
+
+type DeviceRefreshPayload = (Vec<MediaDeviceOption>, Vec<MediaDeviceOption>);
+
 struct EditorWindowCtx {
     editor_hwnd: HWND,
     state: EditorPilotState,
     hud: HudPilotState,
     hud_hwnd: HWND,
+    cam_preview_hwnd: HWND,
+    cam_preview_presenter: DirectCompositionPresenter,
+    cam_preview_uia: WindowsAccessKitHost,
+    cam_preview: FloatingCameraState,
+    cam_preview_needs_paint: bool,
+    cam_preview_tracking_mouse: bool,
+    countdown_hwnd: HWND,
+    countdown_presenter: DirectCompositionPresenter,
+    countdown_tick_started_at: Instant,
     tray_icon_idle: HICON,
     tray_icon_rec: HICON,
     audio: Arc<Mutex<SharedAudioMixerState>>,
@@ -428,14 +459,274 @@ struct EditorWindowCtx {
     rec_countdown_pending: Option<(RecTargetMode, bool, Instant)>,
     notes_hwnd: Option<HWND>,
     notes_edit_hwnd: Option<HWND>,
-    last_mic_probe: Instant,
-    mic_probe_running: Arc<AtomicBool>,
-    mic_probe_level_bits: Arc<AtomicU32>,
-    last_cam_probe: Instant,
-    cam_probe_running: Arc<AtomicBool>,
-    cam_probe_png: Arc<Mutex<Option<Vec<u8>>>>,
+    mic_meter: Option<SelectedMicMeter>,
+    mic_start_failed_ep: Option<(String, Instant)>,
+    live_cam: Option<LiveCameraEngine>,
+    cam_start_failed_key: Option<(String, String, Instant)>,
+    cam_shm: Option<WebcamShmSession>,
+    last_cam_frame_seq: u64,
+    device_refresh_running: Arc<AtomicBool>,
+    device_refresh_out: Arc<Mutex<Option<DeviceRefreshPayload>>>,
+    thumb_refresh_running: Arc<AtomicBool>,
+    thumb_refresh_out: Arc<Mutex<Option<HashMap<String, SourceThumbnail>>>>,
+    pending_stop_out: Arc<Mutex<Option<CompletedCaptureStop>>>,
     drag_undo_snapshot: Option<(&'static str, AxcutDocument)>,
     input_all_selected: bool,
+}
+
+fn apply_enumerated_devices(
+    state: &mut EditorPilotState,
+    cams: Vec<MediaDeviceOption>,
+    mics: Vec<MediaDeviceOption>,
+) {
+    let prev_cam_id = state.rec_cam_device_ids.get(state.rec_cam_device_idx).cloned();
+    let prev_mic_id = state.rec_mic_device_ids.get(state.rec_mic_device_idx).cloned();
+    state.rec_cam_devices = cams.iter().map(|c| c.name.clone()).collect();
+    state.rec_cam_device_ids = cams.iter().map(|c| c.id.clone()).collect();
+    state.rec_cam_device_clsids = cams.iter().map(|c| c.clsid.clone()).collect();
+    if let Some(pid) = prev_cam_id {
+        if let Some(pos) = state.rec_cam_device_ids.iter().position(|id| id == &pid) {
+            state.rec_cam_device_idx = pos;
+        }
+    }
+    if state.rec_cam_device_idx >= state.rec_cam_devices.len() {
+        state.rec_cam_device_idx = 0;
+    }
+    state.rec_mic_devices = mics.iter().map(|m| m.name.clone()).collect();
+    state.rec_mic_device_ids = mics.iter().map(|m| m.id.clone()).collect();
+    if let Some(pid) = prev_mic_id {
+        if let Some(pos) = state.rec_mic_device_ids.iter().position(|id| id == &pid) {
+            state.rec_mic_device_idx = pos;
+        }
+    }
+    if state.rec_mic_device_idx >= state.rec_mic_devices.len() {
+        state.rec_mic_device_idx = 0;
+    }
+}
+
+fn spawn_async_device_refresh(ctx: &EditorWindowCtx) {
+    if ctx.device_refresh_running.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let running = Arc::clone(&ctx.device_refresh_running);
+    let out = Arc::clone(&ctx.device_refresh_out);
+    let notify_hwnd = ctx.editor_hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let res = enumerate_native_devices();
+        if let Ok(mut g) = out.lock() {
+            *g = Some(res);
+        }
+        running.store(false, Ordering::Release);
+        unsafe {
+            let _ = PostMessageW(
+                HWND(notify_hwnd as *mut c_void),
+                WM_APP_DEVICES_READY,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    });
+}
+
+fn spawn_async_thumbnail_refresh(ctx: &EditorWindowCtx) {
+    if ctx.thumb_refresh_running.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let sources = ctx.state.rec_sources.clone();
+    let running = Arc::clone(&ctx.thumb_refresh_running);
+    let out = Arc::clone(&ctx.thumb_refresh_out);
+    let notify_hwnd = ctx.editor_hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let thumbs = capture_source_thumbnails(&sources);
+        if let Ok(mut g) = out.lock() {
+            *g = Some(thumbs);
+        }
+        running.store(false, Ordering::Release);
+        unsafe {
+            let _ = PostMessageW(
+                HWND(notify_hwnd as *mut c_void),
+                WM_APP_THUMBS_READY,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    });
+}
+
+fn reposition_floating_camera_preview(ctx: &mut EditorWindowCtx, resize_presenter: bool) {
+    let scale = (window_dpi(ctx.hud_hwnd) / 96.0).max(1.0);
+    let (wx, wy, ww, wh) = primary_work_area();
+    let wa = (
+        wx.round() as i32,
+        wy.round() as i32,
+        (wx + ww).round() as i32,
+        (wy + wh).round() as i32,
+    );
+    let hud_bar_px = (
+        (ctx.hud.bar_rect.x * scale).round() as i32,
+        (ctx.hud.bar_rect.y * scale).round() as i32,
+        ((ctx.hud.bar_rect.x + ctx.hud.bar_rect.width) * scale).round() as i32,
+        ((ctx.hud.bar_rect.y + ctx.hud.bar_rect.height) * scale).round() as i32,
+    );
+    let (x, y, w, h) = ctx.cam_preview.compute_screen_bounds_px(hud_bar_px, wa, scale);
+    unsafe {
+        let _ = SetWindowPos(
+            ctx.cam_preview_hwnd,
+            None,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    if resize_presenter
+        && ((w as u32) != ctx.cam_preview_presenter.width
+            || (h as u32) != ctx.cam_preview_presenter.height)
+    {
+        if let Err(err) = ctx
+            .cam_preview_presenter
+            .resize(&ctx.gpu, (w as u32).max(2), (h as u32).max(2))
+        {
+            eprintln!("[win_shell] cam_preview presenter resize failed: {err:#}");
+        }
+    }
+    ctx.cam_preview_needs_paint = true;
+}
+
+fn sync_floating_camera_preview(ctx: &mut EditorWindowCtx) {
+    let hud_vis = unsafe { IsWindowVisible(ctx.hud_hwnd) }.as_bool();
+    let is_recording = ctx.capture.is_some() || ctx.hud.recording || ctx.hud.saving;
+    let cam_on = ctx.hud.camera_enabled || (is_recording && ctx.state.rec_camera);
+    let want_visible = cam_on && ctx.hud.camera_preview_visible && (hud_vis || is_recording);
+    let currently_vis = unsafe { IsWindowVisible(ctx.cam_preview_hwnd) }.as_bool();
+    ctx.cam_preview.visible = want_visible;
+    if want_visible {
+        if !currently_vis {
+            reposition_floating_camera_preview(ctx, true);
+            unsafe {
+                let _ = ShowWindow(ctx.cam_preview_hwnd, SW_SHOW);
+            }
+            ctx.cam_preview_needs_paint = true;
+        }
+    } else if currently_vis {
+        ctx.cam_preview.hovered = false;
+        ctx.cam_preview.hover_btn = None;
+        unsafe {
+            let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn sync_live_camera_stream(ctx: &mut EditorWindowCtx) {
+    // During active capture, `wgc-capture.exe` owns the camera and streams frames via `cam_shm`.
+    if ctx.capture.is_some() || ctx.hud.saving {
+        if let Some(cam) = ctx.live_cam.take() {
+            cam.stop_and_release();
+        }
+        return;
+    }
+    let editor_vis = unsafe { IsWindowVisible(ctx.editor_hwnd) }.as_bool();
+    let hud_vis = unsafe { IsWindowVisible(ctx.hud_hwnd) }.as_bool();
+    let hud_dev_open = hud_vis && matches!(ctx.hud.open_popover, HudPopoverKind::DeviceSettings);
+    let want_stream = !ctx.state.rec_cam_devices.is_empty()
+        && (ctx.cam_preview.visible
+            || (editor_vis && ctx.state.mode == EditorWorkspaceMode::Rec && ctx.state.rec_camera)
+            || hud_dev_open);
+    if !want_stream {
+        ctx.cam_start_failed_key = None;
+        if let Some(cam) = ctx.live_cam.take() {
+            cam.stop_and_release();
+        }
+        return;
+    }
+    let cam_id = ctx
+        .state
+        .rec_cam_device_ids
+        .get(ctx.state.rec_cam_device_idx)
+        .cloned()
+        .unwrap_or_default();
+    let cam_name = ctx
+        .state
+        .rec_cam_devices
+        .get(ctx.state.rec_cam_device_idx)
+        .cloned()
+        .unwrap_or_default();
+    let needs_restart = ctx
+        .live_cam
+        .as_ref()
+        .is_none_or(|c| !c.matches_device(&cam_id, &cam_name));
+    if needs_restart {
+        if let Some((ref fid, ref fname, failed_at)) = ctx.cam_start_failed_key {
+            if fid == &cam_id
+                && fname == &cam_name
+                && failed_at.elapsed().as_secs_f32() < 2.5
+            {
+                return;
+            }
+        }
+        if let Some(old) = ctx.live_cam.take() {
+            old.stop_and_release();
+        }
+        ctx.last_cam_frame_seq = 0;
+        ctx.gpu.clear_live_camera_frame();
+        match LiveCameraEngine::start(&cam_id, &cam_name) {
+            Ok(engine) => {
+                ctx.cam_start_failed_key = None;
+                ctx.live_cam = Some(engine);
+            }
+            Err(err) => {
+                ctx.cam_start_failed_key = Some((cam_id, cam_name, Instant::now()));
+                eprintln!("[win_shell] LiveCameraEngine::start failed: {err:#}");
+            }
+        }
+    }
+}
+
+fn position_countdown_window(ctx: &mut EditorWindowCtx) {
+    let scale = (window_dpi(ctx.countdown_hwnd) / 96.0).max(1.0);
+    let w = (COUNTDOWN_W_DIP * scale).round().max(64.0) as i32;
+    let h = (COUNTDOWN_H_DIP * scale).round().max(64.0) as i32;
+    let (cx, cy) = if let Some(src) = ctx.state.rec_sources.get(ctx.state.rec_source_idx) {
+        if src.source_type != "window" && src.width > 0 && src.height > 0 {
+            (src.x + (src.width as i32) / 2, src.y + (src.height as i32) / 2)
+        } else {
+            let (wx, wy, ww, wh) = primary_work_area();
+            ((wx + ww * 0.5).round() as i32, (wy + wh * 0.5).round() as i32)
+        }
+    } else {
+        let (wx, wy, ww, wh) = primary_work_area();
+        ((wx + ww * 0.5).round() as i32, (wy + wh * 0.5).round() as i32)
+    };
+    unsafe {
+        let _ = SetWindowPos(
+            ctx.countdown_hwnd,
+            None,
+            cx - w / 2,
+            cy - h / 2,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    if (w as u32) != ctx.countdown_presenter.width || (h as u32) != ctx.countdown_presenter.height
+    {
+        let _ = ctx
+            .countdown_presenter
+            .resize(&ctx.gpu, (w as u32).max(2), (h as u32).max(2));
+    }
+}
+
+fn cancel_countdown(ctx: &mut EditorWindowCtx) {
+    if ctx.rec_countdown_pending.take().is_some() {
+        ctx.state.rec_countdown_remaining = None;
+        unsafe {
+            let _ = UnregisterHotKey(ctx.editor_hwnd, HOTKEY_CANCEL_COUNTDOWN_ID);
+            let _ = ShowWindow(ctx.countdown_hwnd, SW_HIDE);
+        }
+        ctx.hud_needs_paint = true;
+        ctx.needs_render = true;
+    }
 }
 
 fn paint_hud_window(
@@ -467,17 +758,8 @@ fn refresh_hardware_devices(state: &mut EditorPilotState) {
     if state.rec_source_idx >= state.rec_sources.len() {
         state.rec_source_idx = 0;
     }
-    let (cams, mics) = enumerate_dshow_devices();
-    state.rec_cam_devices = cams.iter().map(|c| c.name.clone()).collect();
-    state.rec_cam_device_ids = cams.iter().map(|c| c.id.clone()).collect();
-    if state.rec_cam_device_idx >= state.rec_cam_devices.len() {
-        state.rec_cam_device_idx = 0;
-    }
-    state.rec_mic_devices = mics.iter().map(|m| m.name.clone()).collect();
-    state.rec_mic_device_ids = mics.iter().map(|m| m.id.clone()).collect();
-    if state.rec_mic_device_idx >= state.rec_mic_devices.len() {
-        state.rec_mic_device_idx = 0;
-    }
+    let (cams, mics) = enumerate_native_devices();
+    apply_enumerated_devices(state, cams, mics);
 }
 
 fn show_main_window(ctx: &mut EditorWindowCtx) {
@@ -594,7 +876,12 @@ impl Win32PilotSession {
 
         let _ = crate::settings_store::ensure_onnx_runtime_env();
         state.onnx_ready = crate::settings_store::onnx_segmentation_ready();
-        refresh_hardware_devices(&mut state);
+        // Fast pure-Win32 display/window scan on startup; cameras & mics enumerate asynchronously
+        // off the UI thread via native Media Foundation / DirectShow / WASAPI (`0` `ffmpeg.exe`).
+        state.rec_sources = enumerate_capture_sources();
+        if state.rec_source_idx >= state.rec_sources.len() {
+            state.rec_source_idx = 0;
+        }
         state.hydrate_settings(default_app_config_dir(), open_native_vault().as_ref());
         let projects_dir = state
             .project_path
@@ -608,6 +895,8 @@ impl Win32PilotSession {
         let hinstance = unsafe { GetModuleHandleW(None)? };
         let editor_cls = w!("OpenScreenNativeEditor");
         let hud_cls = w!("OpenScreenNativeHud");
+        let cam_cls = w!("OpenScreenNativeCamPreview");
+        let cd_cls = w!("OpenScreenNativeCountdown");
         let default_icon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
         let arrow_cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
 
@@ -634,6 +923,28 @@ impl Win32PilotSession {
                 ..Default::default()
             };
             RegisterClassExW(&wc_hud);
+
+            let wc_cam = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(cam_preview_wnd_proc),
+                hInstance: hinstance.into(),
+                hCursor: arrow_cursor,
+                lpszClassName: cam_cls,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc_cam);
+
+            let wc_cd = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(countdown_wnd_proc),
+                hInstance: hinstance.into(),
+                hCursor: arrow_cursor,
+                lpszClassName: cd_cls,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc_cd);
         }
 
         let editor_hwnd = unsafe {
@@ -694,6 +1005,7 @@ impl Win32PilotSession {
             .unwrap_or("en")
             .to_ascii_uppercase();
         hud.source_chosen = state.rec_source_chosen;
+        hud.countdown_sec = state.rec_countdown_sec;
         if state.rec_source_chosen {
             if let Some(src) = state.rec_sources.get(state.rec_source_idx) {
                 hud.source_label = format_hud_source_label(&src.label);
@@ -730,6 +1042,73 @@ impl Win32PilotSession {
             );
         }
         let _ = apply_hud_content_protection(hud_hwnd, hud.content_protection_enabled);
+
+        let cam_preview = FloatingCameraState::default();
+        let (cam_w_dip, cam_h_dip) = cam_preview.window_size_dip();
+        let cam_px_w = (cam_w_dip * init_scale).round().max(32.0) as i32;
+        let cam_px_h = (cam_h_dip * init_scale).round().max(32.0) as i32;
+        let cam_preview_hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+                cam_cls,
+                w!("OpenScreen Camera Preview"),
+                WS_POPUP,
+                0,
+                0,
+                cam_px_w,
+                cam_px_h,
+                None,
+                None,
+                hinstance,
+                None,
+            )?
+        };
+        unsafe {
+            let pref = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                cam_preview_hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&pref as *const _) as *const c_void,
+                std::mem::size_of_val(&pref) as u32,
+            );
+        }
+        // Keep Floating Camera Preview excluded from screen recordings (`WDA_EXCLUDEFROMCAPTURE`,
+        // honoring `OPENSCREEN_DISABLE_CONTENT_PROTECTION=1` for automated screenshots).
+        let _ = apply_hud_content_protection(cam_preview_hwnd, hud.content_protection_enabled);
+
+        let cd_px_w = (COUNTDOWN_W_DIP * init_scale).round().max(64.0) as i32;
+        let cd_px_h = (COUNTDOWN_H_DIP * init_scale).round().max(64.0) as i32;
+        let countdown_hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_LAYERED
+                    | WS_EX_NOREDIRECTIONBITMAP,
+                cd_cls,
+                w!("OpenScreen Countdown"),
+                WS_POPUP,
+                0,
+                0,
+                cd_px_w,
+                cd_px_h,
+                None,
+                None,
+                hinstance,
+                None,
+            )?
+        };
+        unsafe {
+            let pref = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                countdown_hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&pref as *const _) as *const c_void,
+                std::mem::size_of_val(&pref) as u32,
+            );
+        }
+
         let tray_icon_idle = create_tray_icon(false);
         let tray_icon_rec = create_tray_icon(true);
 
@@ -742,6 +1121,10 @@ impl Win32PilotSession {
         gpu.set_perf_telemetry(telemetry.clone());
         let presenter = gpu.attach_hwnd(editor_hwnd, client_w, client_h)?;
         let hud_presenter = gpu.attach_hwnd(hud_hwnd, hud_px_w as u32, hud_px_h as u32)?;
+        let cam_preview_presenter =
+            gpu.attach_hwnd(cam_preview_hwnd, cam_px_w as u32, cam_px_h as u32)?;
+        let countdown_presenter =
+            gpu.attach_hwnd(countdown_hwnd, cd_px_w as u32, cd_px_h as u32)?;
         let scale = window_dpi(editor_hwnd) / 96.0;
         let init_layout =
             compute_editor_layout(&state, client_w as f32 / scale, client_h as f32 / scale);
@@ -759,11 +1142,26 @@ impl Win32PilotSession {
             client_screen_origin(hud_hwnd),
             hud_scale,
         );
+        let cam_preview_uia = WindowsAccessKitHost::new_from_root(
+            cam_preview_hwnd,
+            &cam_preview.build_uia_tree(),
+            client_screen_origin(cam_preview_hwnd),
+            hud_scale,
+        );
         let mut ctx = Box::new(EditorWindowCtx {
             editor_hwnd,
             state,
             hud,
             hud_hwnd,
+            cam_preview_hwnd,
+            cam_preview_presenter,
+            cam_preview_uia,
+            cam_preview,
+            cam_preview_needs_paint: false,
+            cam_preview_tracking_mouse: false,
+            countdown_hwnd,
+            countdown_presenter,
+            countdown_tick_started_at: Instant::now(),
             tray_icon_idle,
             tray_icon_rec,
             audio,
@@ -795,12 +1193,17 @@ impl Win32PilotSession {
             rec_countdown_pending: None,
             notes_hwnd: None,
             notes_edit_hwnd: None,
-            last_mic_probe: Instant::now(),
-            mic_probe_running: Arc::new(AtomicBool::new(false)),
-            mic_probe_level_bits: Arc::new(AtomicU32::new(0)),
-            last_cam_probe: Instant::now() - std::time::Duration::from_secs(10),
-            cam_probe_running: Arc::new(AtomicBool::new(false)),
-            cam_probe_png: Arc::new(Mutex::new(None)),
+            mic_meter: None,
+            mic_start_failed_ep: None,
+            live_cam: None,
+            cam_start_failed_key: None,
+            cam_shm: None,
+            last_cam_frame_seq: 0,
+            device_refresh_running: Arc::new(AtomicBool::new(false)),
+            device_refresh_out: Arc::new(Mutex::new(None)),
+            thumb_refresh_running: Arc::new(AtomicBool::new(false)),
+            thumb_refresh_out: Arc::new(Mutex::new(None)),
+            pending_stop_out: Arc::new(Mutex::new(None)),
             drag_undo_snapshot: None,
             input_all_selected: false,
         });
@@ -813,6 +1216,16 @@ impl Win32PilotSession {
             );
             SetWindowLongPtrW(
                 hud_hwnd,
+                GWLP_USERDATA,
+                (&*ctx as *const EditorWindowCtx) as isize,
+            );
+            SetWindowLongPtrW(
+                cam_preview_hwnd,
+                GWLP_USERDATA,
+                (&*ctx as *const EditorWindowCtx) as isize,
+            );
+            SetWindowLongPtrW(
+                countdown_hwnd,
                 GWLP_USERDATA,
                 (&*ctx as *const EditorWindowCtx) as isize,
             );
@@ -874,6 +1287,8 @@ impl Win32PilotSession {
                 let _ = ShowWindow(editor_hwnd, SW_SHOW);
             }
         }
+        // Kick off non-blocking native camera & microphone enumeration in background (<10 ms).
+        spawn_async_device_refresh(&ctx);
 
         Ok(Self {
             editor_hwnd,
@@ -1051,23 +1466,89 @@ impl Win32PilotSession {
                 execute_hud_action(self.hud_hwnd, &mut self.ctx, act);
             }
         }
+        for pending in self.ctx.cam_preview_uia.drain_actions() {
+            match pending.automation_id.as_str() {
+                "cameraPreview.hide" => {
+                    execute_cam_preview_button(&mut self.ctx, CameraPreviewButton::Hide);
+                }
+                "cameraPreview.smaller" => {
+                    execute_cam_preview_button(&mut self.ctx, CameraPreviewButton::Smaller);
+                }
+                "cameraPreview.larger" => {
+                    execute_cam_preview_button(&mut self.ctx, CameraPreviewButton::Larger);
+                }
+                _ => {}
+            }
+        }
 
-        // Advance playback clock smoothly when playing & update rec countdown/mic meter/cam preview.
+        // Poll background async native device enumeration (zero UI stall, zero `ffmpeg.exe`).
+        if let Some((cams, mics)) = self
+            .ctx
+            .device_refresh_out
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+        {
+            apply_enumerated_devices(&mut self.ctx.state, cams, mics);
+            sync_hud_popover(&mut self.ctx);
+            self.ctx.hud_needs_paint = true;
+            self.ctx.needs_render = true;
+        }
+
+        // Poll background live display/window thumbnails + app icons.
+        if let Some(thumbs) = self
+            .ctx
+            .thumb_refresh_out
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+        {
+            self.ctx.gpu.update_source_thumbnails(&thumbs);
+            self.ctx.hud_needs_paint = true;
+            self.ctx.needs_render = true;
+        }
+
+        // Poll background non-blocking `finish_wgc_recording` completion.
+        if let Some(completed) = self
+            .ctx
+            .pending_stop_out
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+        {
+            complete_wgc_recording_stop(self.editor_hwnd, &mut self.ctx, completed);
+        }
+
+        // Advance playback clock smoothly when playing & update floating countdown, mic meter & live camera.
         let now = Instant::now();
         if let Some((target_mode, from_editor, deadline)) = self.ctx.rec_countdown_pending {
             if now >= deadline {
                 self.ctx.rec_countdown_pending = None;
                 self.ctx.state.rec_countdown_remaining = None;
+                unsafe {
+                    let _ = UnregisterHotKey(self.editor_hwnd, HOTKEY_CANCEL_COUNTDOWN_ID);
+                    let _ = ShowWindow(self.ctx.countdown_hwnd, SW_HIDE);
+                }
+                self.ctx.needs_render = true;
                 start_wgc_recording_now(self.editor_hwnd, &mut self.ctx, target_mode, from_editor);
             } else {
-                let rem = deadline
-                    .saturating_duration_since(now)
-                    .as_secs_f32()
-                    .ceil()
-                    .clamp(1.0, 9.0) as u8;
+                let rem_secs_f = deadline.saturating_duration_since(now).as_secs_f32();
+                let rem = rem_secs_f.ceil().clamp(1.0, 9.0) as u8;
                 if self.ctx.state.rec_countdown_remaining != Some(rem) {
                     self.ctx.state.rec_countdown_remaining = Some(rem);
+                    self.ctx.countdown_tick_started_at = now;
                     self.ctx.needs_render = true;
+                }
+                let pop = (self.ctx.countdown_tick_started_at.elapsed().as_secs_f32() / 0.18)
+                    .clamp(0.0, 1.0);
+                let cd_dpi = window_dpi(self.ctx.countdown_hwnd);
+                if let Err(err) = self.ctx.gpu.render_countdown_to_presenter(
+                    &self.ctx.countdown_presenter,
+                    rem,
+                    pop,
+                    cd_dpi,
+                ) {
+                    eprintln!("[win_shell] render_countdown_to_presenter failed: {err:#}");
                 }
             }
         }
@@ -1075,74 +1556,140 @@ impl Win32PilotSession {
         let hud_dev_open = hud_vis
             && matches!(self.ctx.hud.open_popover, HudPopoverKind::DeviceSettings);
         let editor_vis = unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool();
-        let sampled_bits = self.ctx.mic_probe_level_bits.load(Ordering::Relaxed);
-        let sampled_lvl = f32::from_bits(sampled_bits);
-        if (sampled_lvl - self.ctx.state.rec_mic_level).abs() > 0.01 {
-            self.ctx.state.rec_mic_level = sampled_lvl;
-            self.ctx.hud.mic_level = sampled_lvl;
-            if editor_vis && self.ctx.state.mode == EditorWorkspaceMode::Rec {
-                self.ctx.needs_render = true;
+
+        // Persistent event-driven WASAPI VU meter bound to the exact SELECTED microphone device.
+        let want_mic_meter = self.ctx.capture.is_none()
+            && !self.ctx.hud.saving
+            && ((editor_vis
+                && self.ctx.state.mode == EditorWorkspaceMode::Rec
+                && self.ctx.state.rec_mic)
+                || (hud_dev_open && !self.ctx.state.rec_mic_devices.is_empty()));
+        if want_mic_meter {
+            let selected_ep = self
+                .ctx
+                .state
+                .rec_mic_device_ids
+                .get(self.ctx.state.rec_mic_device_idx)
+                .cloned()
+                .unwrap_or_default();
+            let needs_new = self
+                .ctx
+                .mic_meter
+                .as_ref()
+                .is_none_or(|m| !m.matches_endpoint(&selected_ep));
+            if needs_new {
+                let in_backoff = self.ctx.mic_start_failed_ep.as_ref().is_some_and(
+                    |(fep, at)| fep == &selected_ep && at.elapsed().as_secs_f32() < 2.5,
+                );
+                if !in_backoff {
+                    match SelectedMicMeter::start(&selected_ep) {
+                        Ok(meter) => {
+                            self.ctx.mic_start_failed_ep = None;
+                            self.ctx.mic_meter = Some(meter);
+                        }
+                        Err(_) => {
+                            self.ctx.mic_meter = None;
+                            self.ctx.mic_start_failed_ep = Some((selected_ep, Instant::now()));
+                        }
+                    }
+                }
+            }
+            if let Some(ref meter) = self.ctx.mic_meter {
+                let sampled_lvl = meter.level();
+                if (sampled_lvl - self.ctx.state.rec_mic_level).abs() > 0.01 {
+                    self.ctx.state.rec_mic_level = sampled_lvl;
+                    self.ctx.hud.mic_level = sampled_lvl;
+                    if editor_vis && self.ctx.state.mode == EditorWorkspaceMode::Rec {
+                        self.ctx.needs_render = true;
+                    }
+                    if hud_dev_open {
+                        self.ctx.hud_needs_paint = true;
+                    }
+                }
+            }
+        } else if self.ctx.mic_meter.is_some() || self.ctx.mic_start_failed_ep.is_some() {
+            self.ctx.mic_meter = None;
+            self.ctx.mic_start_failed_ep = None;
+            if self.ctx.state.rec_mic_level > 0.0 {
+                self.ctx.state.rec_mic_level = 0.0;
+                self.ctx.hud.mic_level = 0.0;
+            }
+        }
+
+        // Single-owner 30–60 FPS live camera preview stream:
+        // - While idle: native Media Foundation `LiveCameraEngine`
+        // - While recording: zero-disk-I/O `WebcamShmSession` fed by `wgc-capture.exe`
+        sync_floating_camera_preview(&mut self.ctx);
+        sync_live_camera_stream(&mut self.ctx);
+        let active_cam_frame = if let Some(ref shm) = self.ctx.cam_shm {
+            if shm.current_seq() != self.ctx.last_cam_frame_seq {
+                shm.latest_frame()
+            } else {
+                None
+            }
+        } else if let Some(ref eng) = self.ctx.live_cam {
+            if eng.current_seq() != self.ctx.last_cam_frame_seq {
+                eng.latest_frame()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(frame) = active_cam_frame {
+            self.ctx.last_cam_frame_seq = frame.seq;
+            self.ctx.cam_preview.has_live_frame = true;
+            if self
+                .ctx
+                .cam_preview
+                .update_aspect_from_frame(frame.width, frame.height)
+                && self.ctx.cam_preview.visible
+            {
+                reposition_floating_camera_preview(&mut self.ctx, true);
+            }
+            self.ctx.gpu.update_live_camera_frame(&frame);
+            if self.ctx.cam_preview.visible {
+                self.ctx.cam_preview_needs_paint = true;
             }
             if hud_dev_open {
                 self.ctx.hud_needs_paint = true;
             }
-        }
-        let want_mic_meter = (editor_vis && self.ctx.state.mode == EditorWorkspaceMode::Rec && self.ctx.state.rec_mic)
-            || (hud_dev_open && !self.ctx.state.rec_mic_devices.is_empty());
-        if want_mic_meter
-            && now.saturating_duration_since(self.ctx.last_mic_probe).as_millis() >= 140
-            && !self.ctx.mic_probe_running.swap(true, Ordering::AcqRel)
-        {
-            self.ctx.last_mic_probe = now;
-            let running_flag = Arc::clone(&self.ctx.mic_probe_running);
-            let bits_out = Arc::clone(&self.ctx.mic_probe_level_bits);
-            std::thread::spawn(move || {
-                let lvl = crate::audio_wasapi::probe_mic_peak_level();
-                bits_out.store(lvl.to_bits(), Ordering::Relaxed);
-                running_flag.store(false, Ordering::Release);
-            });
-        }
-
-        // Non-blocking real webcam preview frame capture when Device Settings or Editor Rec camera is open.
-        if let Ok(mut guard) = self.ctx.cam_probe_png.lock() {
-            if let Some(png) = guard.take() {
-                self.ctx.state.rec_camera_preview_png = Some(png);
-                if hud_dev_open {
-                    self.ctx.hud_needs_paint = true;
-                }
-                if editor_vis && self.ctx.state.mode == EditorWorkspaceMode::Rec {
-                    self.ctx.needs_render = true;
-                }
+            if editor_vis && self.ctx.state.mode == EditorWorkspaceMode::Rec && self.ctx.state.rec_camera {
+                self.ctx.needs_render = true;
             }
         }
-        let want_cam_preview = self.ctx.capture.is_none()
-            && !self.ctx.state.rec_cam_devices.is_empty()
-            && ((editor_vis
-                && self.ctx.state.mode == EditorWorkspaceMode::Rec
-                && self.ctx.state.rec_camera)
-                || hud_dev_open);
-        if want_cam_preview
-            && now.saturating_duration_since(self.ctx.last_cam_probe).as_millis() >= 1500
-            && !self.ctx.cam_probe_running.swap(true, Ordering::AcqRel)
-        {
-            self.ctx.last_cam_probe = now;
-            let cam_name = self
-                .ctx
-                .state
-                .rec_cam_devices
-                .get(self.ctx.state.rec_cam_device_idx)
-                .cloned()
-                .unwrap_or_default();
-            let running_flag = Arc::clone(&self.ctx.cam_probe_running);
-            let png_out = Arc::clone(&self.ctx.cam_probe_png);
-            std::thread::spawn(move || {
-                if let Some(bytes) = capture_webcam_preview_png(&cam_name) {
-                    if let Ok(mut g) = png_out.lock() {
-                        *g = Some(bytes);
-                    }
-                }
-                running_flag.store(false, Ordering::Release);
-            });
+        // Ensure hover controls on the floating camera preview dismiss reliably even when the
+        // cursor leaves directly across an `HTCAPTION` (non-client drag) region.
+        if self.ctx.cam_preview.visible && self.ctx.cam_preview.hovered {
+            let mut pt = POINT::default();
+            let mut rc = RECT::default();
+            let still_inside = unsafe { GetCursorPos(&mut pt) }.is_ok()
+                && unsafe { GetWindowRect(self.ctx.cam_preview_hwnd, &mut rc) }.is_ok()
+                && pt.x >= rc.left
+                && pt.x < rc.right
+                && pt.y >= rc.top
+                && pt.y < rc.bottom;
+            if !still_inside {
+                self.ctx.cam_preview.hovered = false;
+                self.ctx.cam_preview.hover_btn = None;
+                self.ctx.cam_preview_needs_paint = true;
+            }
+        }
+        if self.ctx.cam_preview.visible && self.ctx.cam_preview_needs_paint {
+            let cam_dpi = window_dpi(self.ctx.cam_preview_hwnd);
+            if let Err(err) = self.ctx.gpu.render_floating_camera_to_presenter(
+                &self.ctx.cam_preview_presenter,
+                &self.ctx.cam_preview,
+                cam_dpi,
+            ) {
+                eprintln!("[win_shell] render_floating_camera_to_presenter failed: {err:#}");
+            }
+            let _ = self.ctx.cam_preview_uia.sync_root(
+                &self.ctx.cam_preview.build_uia_tree(),
+                client_screen_origin(self.ctx.cam_preview_hwnd),
+                cam_dpi / 96.0,
+            );
+            self.ctx.cam_preview_needs_paint = false;
         }
         let dt = now
             .saturating_duration_since(self.ctx.last_tick)
@@ -1310,26 +1857,43 @@ impl Win32PilotSession {
                         && self.ctx.state.wallpaper_motion != WallpaperMotionKind::None
                         && self.ctx.state.dialog == ActiveDialog::None));
 
-            let mut handles: [HANDLE; 1] = [HANDLE::default(); 1];
+            let mut handles: [HANDLE; 2] = [HANDLE::default(); 2];
             let mut n_handles: usize = 0;
+            let mut video_idx: Option<usize> = None;
             if let Some(vev) = self.ctx.gpu.video_ready_event() {
-                handles[0] = vev;
-                n_handles = 1;
+                video_idx = Some(n_handles);
+                handles[n_handles] = vev;
+                n_handles += 1;
+            }
+            if let Some(ref shm) = self.ctx.cam_shm {
+                handles[n_handles] = shm.ready_event_handle();
+                n_handles += 1;
+            } else if let Some(ref cam) = self.ctx.live_cam {
+                handles[n_handles] = cam.ready_event_handle();
+                n_handles += 1;
             }
 
             if active_editor {
                 // Non-blocking check for any newly published video worker texture; VSync cadence
                 // is governed cleanly by `WaitForSingleObject(frame_latency_handle, 16)` + `Present(1, 0)`.
-                if n_handles > 0 {
-                    let wr = unsafe { WaitForSingleObject(handles[0], 0) };
+                if let Some(vi) = video_idx {
+                    let wr = unsafe { WaitForSingleObject(handles[vi], 0) };
                     if wr == WAIT_OBJECT_0 {
                         self.ctx.needs_render = true;
                     }
                 }
             } else {
-                // Idle or HUD-only: event-driven 0% CPU wait waking immediately on Win32 input
-                // OR background video worker completion!
-                let timeout_ms = if hud_vis || self.ctx.capture.is_some() { 16 } else { 50 };
+                // Idle or HUD-only: event-driven 0% CPU wait waking immediately on Win32 input,
+                // background video worker completion, OR live 30–60 FPS camera frame arrival!
+                let timeout_ms = if self.ctx.rec_countdown_pending.is_some()
+                    || hud_vis
+                    || self.ctx.capture.is_some()
+                    || self.ctx.hud.saving
+                {
+                    16
+                } else {
+                    50
+                };
                 let wait_res = unsafe {
                     MsgWaitForMultipleObjectsEx(
                         if n_handles > 0 { Some(&handles[..n_handles]) } else { None },
@@ -1338,8 +1902,10 @@ impl Win32PilotSession {
                         MWMO_INPUTAVAILABLE,
                     )
                 };
-                if n_handles > 0 && wait_res == WAIT_OBJECT_0 {
-                    self.ctx.needs_render = true;
+                if let Some(vi) = video_idx {
+                    if wait_res.0 == WAIT_OBJECT_0.0 + (vi as u32) {
+                        self.ctx.needs_render = true;
+                    }
                 }
             }
         }
@@ -1350,6 +1916,11 @@ impl Win32PilotSession {
 impl Drop for Win32PilotSession {
     fn drop(&mut self) {
         self.ctx.telemetry.flush_now();
+        if let Some(cam) = self.ctx.live_cam.take() {
+            cam.stop_and_release();
+        }
+        let _ = self.ctx.cam_shm.take();
+        let _ = self.ctx.mic_meter.take();
         if let Some(cap) = self.ctx.capture.take() {
             if let Some(cs) = cap.cursor_sampler {
                 cs.cancel();
@@ -1369,6 +1940,9 @@ impl Drop for Win32PilotSession {
         }
         unsafe {
             let _ = UnregisterHotKey(self.editor_hwnd, HOTKEY_TOGGLE_ID);
+            let _ = UnregisterHotKey(self.editor_hwnd, HOTKEY_CANCEL_COUNTDOWN_ID);
+            let _ = DestroyWindow(self.ctx.cam_preview_hwnd);
+            let _ = DestroyWindow(self.ctx.countdown_hwnd);
             remove_tray_icon(self.editor_hwnd);
             if !self.ctx.tray_icon_idle.0.is_null() {
                 let _ = DestroyIcon(self.ctx.tray_icon_idle);
@@ -1683,6 +2257,15 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_HOTKEY if wparam.0 as i32 == HOTKEY_TOGGLE_ID => {
                 show_main_window(ctx);
+                return LRESULT(0);
+            }
+            WM_HOTKEY if wparam.0 as i32 == HOTKEY_CANCEL_COUNTDOWN_ID => {
+                cancel_countdown(ctx);
+                return LRESULT(0);
+            }
+            WM_APP_CAPTURE_STOPPED | WM_APP_DEVICES_READY | WM_APP_THUMBS_READY => {
+                ctx.hud_needs_paint = true;
+                ctx.needs_render = true;
                 return LRESULT(0);
             }
             WM_TRAY_ICON => {
@@ -2041,6 +2624,10 @@ unsafe extern "system" fn editor_wnd_proc(
                     ctx.needs_render = true;
                     return LRESULT(0);
                 } else if vk == VK_ESCAPE.0 {
+                    if ctx.rec_countdown_pending.is_some() {
+                        cancel_countdown(ctx);
+                        return LRESULT(0);
+                    }
                     if ctx.state.focused_input == Some(InputFocusTarget::TranscriptWordEdit) {
                         ctx.state.focused_input = None;
                         ctx.input_all_selected = false;
@@ -3013,6 +3600,25 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         UiControlHit::SetMode(m) => {
             ctx.state.mode = m;
             ctx.state.app_menu_open = false;
+            if m == EditorWorkspaceMode::Rec {
+                let prev_id = ctx
+                    .state
+                    .rec_sources
+                    .get(ctx.state.rec_source_idx)
+                    .map(|s| s.id.clone());
+                ctx.state.rec_sources = enumerate_capture_sources();
+                if let Some(pid) = prev_id {
+                    if let Some(pos) = ctx.state.rec_sources.iter().position(|s| s.id == pid) {
+                        ctx.state.rec_source_idx = pos;
+                    } else if ctx.state.rec_source_idx >= ctx.state.rec_sources.len() {
+                        ctx.state.rec_source_idx = 0;
+                    }
+                }
+                if ctx.state.rec_cam_devices.is_empty() || ctx.state.rec_mic_devices.is_empty() {
+                    spawn_async_device_refresh(ctx);
+                }
+            }
+            ctx.uia_deferred = true;
         }
         UiControlHit::Undo => {
             if ctx.state.undo().is_some() {
@@ -3617,10 +4223,15 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 InspectorControlAction::OpenRecordSourcePicker => {
                     ctx.state.rec_sources = enumerate_capture_sources();
+                    ctx.state.dialog_scroll_y = 0.0;
                     ctx.state.apply_panel_action(InspectorControlAction::OpenRecordSourcePicker);
+                    spawn_async_thumbnail_refresh(ctx);
+                    ctx.uia_deferred = true;
                 }
                 InspectorControlAction::RefreshRecordSources => {
+                    ctx.state.rec_sources = enumerate_capture_sources();
                     ctx.state.apply_panel_action(InspectorControlAction::RefreshRecordSources);
+                    spawn_async_thumbnail_refresh(ctx);
                 }
                 InspectorControlAction::SelectRecordSourceById(id) => {
                     ctx.state
@@ -3705,12 +4316,15 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::RecToggleMic
                             | InspectorControlAction::RecToggleCamera
                             | InspectorControlAction::RecToggleEditableCursor
+                            | InspectorControlAction::RecToggleCountdown
                     ) {
                         ctx.hud.system_audio_enabled = ctx.state.rec_system_audio;
                         ctx.hud.mic_enabled = ctx.state.rec_mic;
                         ctx.hud.camera_enabled = ctx.state.rec_camera;
                         ctx.hud.editable_cursor = ctx.state.rec_editable_cursor;
+                        ctx.hud.countdown_sec = ctx.state.rec_countdown_sec;
                         ctx.hud.recompute_layout();
+                        sync_hud_popover(ctx);
                         ctx.hud_needs_paint = true;
                     }
                     if is_setting_change {
@@ -3790,6 +4404,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             start_wgc_recording(hwnd, ctx, RecTargetMode::NewProject, true);
         }
         UiControlHit::RecCancel => {
+            cancel_countdown(ctx);
             ctx.state.mode = EditorWorkspaceMode::Edit;
         }
         UiControlHit::TimelineTool(tool) => {
@@ -4610,12 +5225,28 @@ fn start_wgc_recording(
     }
     if ctx.state.rec_countdown_sec > 0 {
         let secs = ctx.state.rec_countdown_sec;
+        let now = Instant::now();
         ctx.rec_countdown_pending = Some((
             target_mode,
             launched_from_editor,
-            Instant::now() + std::time::Duration::from_secs(secs as u64),
+            now + std::time::Duration::from_secs(secs as u64),
         ));
         ctx.state.rec_countdown_remaining = Some(secs);
+        ctx.countdown_tick_started_at = now;
+        position_countdown_window(ctx);
+        let cd_dpi = window_dpi(ctx.countdown_hwnd);
+        let _ = ctx
+            .gpu
+            .render_countdown_to_presenter(&ctx.countdown_presenter, secs, 0.0, cd_dpi);
+        unsafe {
+            let _ = RegisterHotKey(
+                editor_hwnd,
+                HOTKEY_CANCEL_COUNTDOWN_ID,
+                HOT_KEY_MODIFIERS(0),
+                VK_ESCAPE.0 as u32,
+            );
+            let _ = ShowWindow(ctx.countdown_hwnd, SW_SHOW);
+        }
         ctx.needs_render = true;
         return;
     }
@@ -4642,6 +5273,12 @@ fn start_wgc_recording_now(
     if ctx.state.rec_sources.is_empty() {
         refresh_hardware_devices(&mut ctx.state);
     }
+    // Single-owner handoff: cleanly release in-process MF camera reader and WASAPI mic meter
+    // BEFORE spawning `wgc-capture.exe` so there is zero device-busy contention!
+    if let Some(cam) = ctx.live_cam.take() {
+        cam.stop_and_release();
+    }
+    ctx.mic_meter = None;
     let rec_dir = ctx.state.effective_recordings_dir();
     if let Err(err) = std::fs::create_dir_all(&rec_dir) {
         eprintln!("[win_shell] failed creating recordings dir {}: {err}", rec_dir.display());
@@ -4737,10 +5374,40 @@ fn start_wgc_recording_now(
     } else {
         String::new()
     };
+    let cam_clsid = if want_cam {
+        ctx.state
+            .rec_cam_device_clsids
+            .get(ctx.state.rec_cam_device_idx)
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let (cam_w, cam_h) = match ctx.hud.camera_quality.as_str() {
         "720p" => (1280, 720),
         "max" => (3840, 2160),
         _ => (1920, 1080),
+    };
+
+    // Create double-buffered shared-memory live webcam preview transport BEFORE spawning
+    // `wgc-capture.exe` so the floating camera preview stays live at 30–60 FPS (zero disk I/O!).
+    ctx.cam_shm = None;
+    ctx.last_cam_frame_seq = 0;
+    let (shm_name, shm_event_name) = if want_cam {
+        match WebcamShmSession::create(recording_id) {
+            Ok(session) => {
+                let s = session.shm_name.clone();
+                let e = session.event_name.clone();
+                ctx.cam_shm = Some(session);
+                (s, e)
+            }
+            Err(err) => {
+                eprintln!("[win_shell] WebcamShmSession::create failed (non-fatal): {err:#}");
+                (String::new(), String::new())
+            }
+        }
+    } else {
+        (String::new(), String::new())
     };
 
     // CRITICAL v2.5.0 parity: `captureCursor` is `false` when Editable Cursor is ON so OS cursor
@@ -4756,6 +5423,8 @@ fn start_wgc_recording_now(
         screen_path: out_path.clone(),
         webcam_path: cam_path,
         webcam_preview_path: None,
+        webcam_preview_shm_name: shm_name,
+        webcam_preview_event_name: shm_event_name,
         fps: 60,
         video_width: dw.max(0) as u32,
         video_height: dh.max(0) as u32,
@@ -4773,7 +5442,7 @@ fn start_wgc_recording_now(
         webcam_enabled: want_cam,
         webcam_device_id: cam_id,
         webcam_device_name: cam_name,
-        webcam_direct_show_clsid: String::new(),
+        webcam_direct_show_clsid: cam_clsid,
         webcam_width: cam_w,
         webcam_height: cam_h,
         webcam_fps: 30,
@@ -4826,11 +5495,13 @@ fn start_wgc_recording_now(
             ctx.hud.visible = true;
             ctx.hud.recompute_layout();
             sync_hud_popover(ctx);
+            sync_floating_camera_preview(ctx);
             let tip = format!("Recording: {}", ctx.hud.source_label);
             update_tray_icon(editor_hwnd, ctx.tray_icon_rec, &tip);
             ctx.hud_needs_paint = true;
         }
         Err(err) => {
+            ctx.cam_shm = None;
             if let Some(cs) = cursor_sampler {
                 cs.cancel();
             }
@@ -4841,6 +5512,7 @@ fn start_wgc_recording_now(
             ctx.hud.recording = false;
             ctx.hud.saving = false;
             ctx.hud.recompute_layout();
+            sync_floating_camera_preview(ctx);
             ctx.hud_needs_paint = true;
             if launched_from_editor {
                 unsafe {
@@ -4854,6 +5526,8 @@ fn start_wgc_recording_now(
     }
 }
 
+/// Non-blocking async recording stop: immediately switches HUD to `"Saving"` and finalizes
+/// `wgc-capture.exe` + `cursor-sampler.exe` on a worker thread so the Win32 UI pump stays 100% live!
 fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     let Some(cap) = ctx.capture.take() else {
         return;
@@ -4862,9 +5536,9 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     let pause_ranges = cap.process.pause_ranges_ms();
     let capture_started_epoch_ms = cap.process.recording_started_epoch_ms();
 
-    // Immediately show `"Saving"` state on HUD while `IMFSinkWriter::Finalize()` finishes
     ctx.hud.saving = true;
     ctx.hud.recompute_layout();
+    ctx.hud_needs_paint = true;
     paint_hud_window(
         ctx.hud_hwnd,
         &ctx.gpu,
@@ -4873,19 +5547,53 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
         ctx.state.rec_camera_preview_png.as_deref(),
     );
 
-    let stop_res = cap.process.stop(None);
-    let cursor_path = if let Some(cs) = cap.cursor_sampler {
-        let offset_ms = capture_started_epoch_ms.saturating_sub(cs.start_epoch_ms()) as f64;
-        match cs.stop_and_write(&cap.screen_path, offset_ms, &pause_ranges) {
-            Ok(p) => Some(p),
-            Err(err) => {
-                eprintln!("[win_shell] cursor-sampler write failed: {err:#}");
+    let out_slot = Arc::clone(&ctx.pending_stop_out);
+    let notify_hwnd = editor_hwnd.0 as isize;
+    std::thread::Builder::new()
+        .name("openscreen-capture-stop".to_string())
+        .spawn(move || {
+            let stop_res = cap.process.stop(None).map_err(|e| format!("{e:#}"));
+            let cursor_path = if let Some(cs) = cap.cursor_sampler {
+                let offset_ms = capture_started_epoch_ms.saturating_sub(cs.start_epoch_ms()) as f64;
+                match cs.stop_and_write(&cap.screen_path, offset_ms, &pause_ranges) {
+                    Ok(p) => Some(p),
+                    Err(err) => {
+                        eprintln!("[win_shell] cursor-sampler write failed: {err:#}");
+                        None
+                    }
+                }
+            } else {
                 None
+            };
+            if let Ok(mut g) = out_slot.lock() {
+                *g = Some(CompletedCaptureStop {
+                    stop_res,
+                    cursor_path,
+                    elapsed,
+                    target_mode: cap.target_mode,
+                    launched_from_editor: cap.launched_from_editor,
+                });
             }
-        }
-    } else {
-        None
-    };
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(notify_hwnd as *mut c_void),
+                    WM_APP_CAPTURE_STOPPED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        })
+        .ok();
+}
+
+fn complete_wgc_recording_stop(
+    editor_hwnd: HWND,
+    ctx: &mut EditorWindowCtx,
+    completed: CompletedCaptureStop,
+) {
+    // Release active-recording SHM bridge now that `wgc-capture.exe` has exited.
+    ctx.cam_shm = None;
+    ctx.last_cam_frame_seq = 0;
 
     ctx.hud.recording = false;
     ctx.hud.saving = false;
@@ -4896,11 +5604,24 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     update_tray_icon(editor_hwnd, ctx.tray_icon_idle, "OpenScreen");
     ctx.hud_needs_paint = true;
 
-    match stop_res {
+    match completed.stop_res {
         Ok(mut res) => {
-            res.cursor_path = cursor_path;
+            res.cursor_path = completed.cursor_path;
+            // Discard corrupt/0-frame webcam recordings (e.g. inactive virtual camera leaving an
+            // unfinalized MP4 with `moov atom not found`) before attaching `cameraTrack`.
+            if let Some(ref cam_p) = res.webcam_path {
+                if !is_valid_recorded_mp4(cam_p) {
+                    eprintln!(
+                        "[win_shell] discarding invalid/0-frame webcam file {}",
+                        cam_p.display()
+                    );
+                    let _ = std::fs::remove_file(cam_p);
+                    res.webcam_path = None;
+                }
+            }
             let rec_dir = ctx.state.effective_recordings_dir();
-            if cap.target_mode == RecTargetMode::NewProject {
+            let auto_zoom_on = ctx.state.rec_auto_zoom;
+            if completed.target_mode == RecTargetMode::NewProject {
                 let stem = res
                     .screen_path
                     .file_stem()
@@ -4912,7 +5633,24 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
                     &stem,
                     utc_iso_now(),
                 );
-                let asset_id = append_capture_to_document(&mut new_doc, &res, Some(elapsed));
+                let asset_id =
+                    append_capture_to_document(&mut new_doc, &res, Some(completed.elapsed));
+                if auto_zoom_on {
+                    if let (Some(cpath), Some(clip)) =
+                        (res.cursor_path.as_deref(), new_doc.timeline.clips.last())
+                    {
+                        let clip_dur_ms =
+                            ((clip.timeline_end_sec - clip.timeline_start_sec).max(0.0)) * 1000.0;
+                        let auto_zooms = plan_auto_zooms_from_cursor_json(
+                            cpath,
+                            clip_dur_ms,
+                            &clip.id,
+                            clip.timeline_start_sec,
+                            clip.source_start_sec,
+                        );
+                        new_doc.zoom_ranges.extend(auto_zooms);
+                    }
+                }
                 // Configure default v2.5.0 appearance & enable webcam layer if a webcam track was captured.
                 let mut legacy = serde_json::json!({
                     "wallpaper": "/wallpapers/wallpaper11.jpg",
@@ -4927,7 +5665,10 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
                 });
                 if res.webcam_path.is_some() {
                     if let Some(obj) = legacy.as_object_mut() {
-                        obj.insert("webcamLayoutPreset".into(), serde_json::json!("picture-in-picture"));
+                        obj.insert(
+                            "webcamLayoutPreset".into(),
+                            serde_json::json!("picture-in-picture"),
+                        );
                     }
                 }
                 new_doc.legacy_editor = Some(legacy);
@@ -4935,7 +5676,9 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
                 // Persist real `.openscreen` project file into Recordings directory
                 let proj_path = rec_dir.join(format!("{stem}.openscreen"));
                 if let Ok(json_bytes) = serde_json::to_vec_pretty(&new_doc) {
-                    if let Err(err) = openscreen_core::store::write_file_atomic(&proj_path, &json_bytes) {
+                    if let Err(err) =
+                        openscreen_core::store::write_file_atomic(&proj_path, &json_bytes)
+                    {
                         eprintln!("[win_shell] failed saving {}: {err:#}", proj_path.display());
                     }
                 }
@@ -4950,7 +5693,25 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
                 ctx.state.dirty = false;
             } else {
                 let prev = ctx.state.doc.clone();
-                let asset_id = append_capture_to_document(&mut ctx.state.doc, &res, Some(elapsed));
+                let asset_id =
+                    append_capture_to_document(&mut ctx.state.doc, &res, Some(completed.elapsed));
+                if auto_zoom_on {
+                    if let (Some(cpath), Some(clip)) = (
+                        res.cursor_path.as_deref(),
+                        ctx.state.doc.timeline.clips.last().cloned(),
+                    ) {
+                        let clip_dur_ms =
+                            ((clip.timeline_end_sec - clip.timeline_start_sec).max(0.0)) * 1000.0;
+                        let auto_zooms = plan_auto_zooms_from_cursor_json(
+                            cpath,
+                            clip_dur_ms,
+                            &clip.id,
+                            clip.timeline_start_sec,
+                            clip.source_start_sec,
+                        );
+                        ctx.state.doc.zoom_ranges.extend(auto_zooms);
+                    }
+                }
                 ctx.state.history.push_snapshot("Add recorded clip", prev);
                 ctx.state.selected_id = Some(asset_id);
                 ctx.state.dirty = true;
@@ -4968,18 +5729,22 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
 
             unsafe {
                 let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
+                let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
                 let _ = ShowWindow(editor_hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(editor_hwnd);
             }
+            sync_floating_camera_preview(ctx);
+            ctx.layout_dirty = true;
             ctx.needs_render = true;
         }
         Err(err) => {
-            let msg = format!("Stop capture failed: {err:#}");
+            let msg = format!("Stop capture failed: {err}");
             eprintln!("[win_shell] {msg}");
             ctx.state.status_banner = Some(msg.clone());
             ctx.hud.status_notice = Some(msg);
+            sync_floating_camera_preview(ctx);
             ctx.hud_needs_paint = true;
-            if cap.launched_from_editor {
+            if completed.launched_from_editor {
                 unsafe {
                     let _ = ShowWindow(ctx.hud_hwnd, SW_HIDE);
                     let _ = ShowWindow(editor_hwnd, SW_SHOW);
@@ -4992,9 +5757,15 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
 }
 
 fn cancel_wgc_recording(hud_hwnd: HWND, ctx: &mut EditorWindowCtx) {
+    if ctx.rec_countdown_pending.is_some() {
+        cancel_countdown(ctx);
+        return;
+    }
     let Some(cap) = ctx.capture.take() else {
         return;
     };
+    ctx.cam_shm = None;
+    ctx.last_cam_frame_seq = 0;
     if let Some(cs) = cap.cursor_sampler {
         cs.cancel();
     }
@@ -5006,15 +5777,18 @@ fn cancel_wgc_recording(hud_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     ctx.hud.status_notice = None;
     ctx.hud.recompute_layout();
     update_tray_icon(ctx.editor_hwnd, ctx.tray_icon_idle, "OpenScreen");
+    sync_floating_camera_preview(ctx);
     ctx.hud_needs_paint = true;
     // Return to Editor ONLY if recording was launched from Editor's Add-to-project flow;
     // otherwise stay cleanly on the Idle HUD bar (matching v2.5.0).
     if cap.launched_from_editor && cap.target_mode == RecTargetMode::AddToCurrentProject {
         unsafe {
             let _ = ShowWindow(hud_hwnd, SW_HIDE);
+            let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
             let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
             let _ = SetForegroundWindow(ctx.editor_hwnd);
         }
+        sync_floating_camera_preview(ctx);
         ctx.needs_render = true;
     }
 }
@@ -5094,6 +5868,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                     tab: HudSourceTab::Screens,
                     record_after_select: false,
                 };
+                spawn_async_thumbnail_refresh(ctx);
             }
             sync_hud_popover(ctx);
             ctx.hud_needs_paint = true;
@@ -5111,23 +5886,31 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
         HudHitAction::ToggleCamera => {
             ctx.hud.camera_enabled = !ctx.hud.camera_enabled;
             ctx.state.rec_camera = ctx.hud.camera_enabled;
+            if ctx.hud.camera_enabled && ctx.state.rec_cam_devices.is_empty() {
+                spawn_async_device_refresh(ctx);
+            }
             ctx.hud.recompute_layout();
             sync_hud_popover(ctx);
+            sync_floating_camera_preview(ctx);
+            sync_live_camera_stream(ctx);
             ctx.hud_needs_paint = true;
         }
         HudHitAction::ToggleCameraPreview => {
             ctx.hud.camera_preview_visible = !ctx.hud.camera_preview_visible;
+            sync_floating_camera_preview(ctx);
+            sync_live_camera_stream(ctx);
             ctx.hud_needs_paint = true;
         }
         HudHitAction::OpenDeviceSettings => {
             if matches!(ctx.hud.open_popover, HudPopoverKind::DeviceSettings) {
                 ctx.hud.open_popover = HudPopoverKind::None;
             } else {
-                refresh_hardware_devices(&mut ctx.state);
+                spawn_async_device_refresh(ctx);
                 ctx.hud.popover_scroll_y = 0.0;
                 ctx.hud.open_popover = HudPopoverKind::DeviceSettings;
             }
             sync_hud_popover(ctx);
+            sync_live_camera_stream(ctx);
             ctx.hud_needs_paint = true;
         }
         HudHitAction::ToggleCursor => {
@@ -5155,9 +5938,13 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             sync_hud_popover(ctx);
             ctx.hud.visible = false;
             let _ = ShowWindow(hwnd, SW_HIDE);
+            sync_floating_camera_preview(ctx);
+            sync_live_camera_stream(ctx);
         },
         HudHitAction::ToggleRecord => {
-            if ctx.capture.is_some() {
+            if ctx.rec_countdown_pending.is_some() {
+                cancel_countdown(ctx);
+            } else if ctx.capture.is_some() {
                 finish_wgc_recording(ctx.editor_hwnd, ctx);
             } else if !ctx.hud.source_chosen {
                 // v2.5.0 parity: clicking Record with no source opens the Source Picker and
@@ -5168,6 +5955,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                     tab: HudSourceTab::Screens,
                     record_after_select: true,
                 };
+                spawn_async_thumbnail_refresh(ctx);
                 sync_hud_popover(ctx);
                 ctx.hud_needs_paint = true;
             } else {
@@ -5199,8 +5987,11 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             ctx.hud.open_popover = HudPopoverKind::None;
             sync_hud_popover(ctx);
             let _ = ShowWindow(hwnd, SW_HIDE);
+            let _ = ShowWindow(ctx.cam_preview_hwnd, SW_HIDE);
             let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
             let _ = SetForegroundWindow(ctx.editor_hwnd);
+            sync_floating_camera_preview(ctx);
+            sync_live_camera_stream(ctx);
             ctx.layout_dirty = true;
             ctx.needs_render = true;
         },
@@ -5211,6 +6002,8 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 ctx.hud.open_popover = HudPopoverKind::None;
                 sync_hud_popover(ctx);
                 let _ = ShowWindow(hwnd, SW_HIDE);
+                sync_floating_camera_preview(ctx);
+                sync_live_camera_stream(ctx);
             }
         },
         HudHitAction::PopoverItem(pop_act) => match pop_act {
@@ -5237,6 +6030,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 if ctx.state.rec_source_idx >= ctx.state.rec_sources.len() {
                     ctx.state.rec_source_idx = 0;
                 }
+                spawn_async_thumbnail_refresh(ctx);
                 sync_hud_popover(ctx);
                 ctx.hud_needs_paint = true;
             }
@@ -5270,7 +6064,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 if idx < ctx.state.rec_cam_devices.len() {
                     ctx.state.rec_cam_device_idx = idx;
                     ctx.state.rec_camera_preview_png = None;
-                    ctx.last_cam_probe = Instant::now() - std::time::Duration::from_secs(10);
+                    sync_live_camera_stream(ctx);
                     sync_hud_popover(ctx);
                     ctx.hud_needs_paint = true;
                 }
@@ -5280,6 +6074,20 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
                 ctx.state.rec_camera_quality = q;
                 sync_hud_popover(ctx);
                 ctx.hud_needs_paint = true;
+            }
+            HudPopoverAction::ToggleCountdown => {
+                ctx.state
+                    .apply_panel_action(InspectorControlAction::RecToggleCountdown);
+                ctx.hud.countdown_sec = ctx.state.rec_countdown_sec;
+                if let Err(err) = save_persisted_settings(
+                    &ctx.state.settings_dir,
+                    &ctx.state.to_persisted_settings(),
+                ) {
+                    eprintln!("[win_shell] save_persisted_settings failed: {err:#}");
+                }
+                sync_hud_popover(ctx);
+                ctx.hud_needs_paint = true;
+                ctx.needs_render = true;
             }
             HudPopoverAction::SelectLocale(code) => {
                 ctx.state.set_locale(&code);
@@ -5374,14 +6182,17 @@ unsafe extern "system" fn hud_wnd_proc(
                 ctx.hud_needs_paint = true;
                 return LRESULT(0);
             }
-            WM_KEYDOWN
-                if wparam.0 as u16 == VK_ESCAPE.0
-                    && ctx.hud.open_popover != HudPopoverKind::None =>
-            {
-                ctx.hud.open_popover = HudPopoverKind::None;
-                sync_hud_popover(ctx);
-                ctx.hud_needs_paint = true;
-                return LRESULT(0);
+            WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+                if ctx.rec_countdown_pending.is_some() {
+                    cancel_countdown(ctx);
+                    return LRESULT(0);
+                }
+                if ctx.hud.open_popover != HudPopoverKind::None {
+                    ctx.hud.open_popover = HudPopoverKind::None;
+                    sync_hud_popover(ctx);
+                    ctx.hud_needs_paint = true;
+                    return LRESULT(0);
+                }
             }
             WM_KILLFOCUS if ctx.hud.open_popover != HudPopoverKind::None => {
                 ctx.hud.open_popover = HudPopoverKind::None;
@@ -5427,6 +6238,9 @@ unsafe extern "system" fn hud_wnd_proc(
                     let dy = (rc.top as f32 / hud_scale) - ctx.hud.bounds.y;
                     ctx.hud.translate_by(dx, dy);
                 }
+                if ctx.cam_preview.visible && ctx.cam_preview.custom_pos.is_none() {
+                    reposition_floating_camera_preview(ctx, false);
+                }
                 ctx.hud_uia.sync_root(
                     &build_hud_uia_tree(&ctx.hud),
                     client_screen_origin(hwnd),
@@ -5443,6 +6257,190 @@ unsafe extern "system" fn hud_wnd_proc(
     }
     let _ = PCWSTR::null();
     let _ = std::ptr::null::<c_void>();
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn execute_cam_preview_button(ctx: &mut EditorWindowCtx, btn: CameraPreviewButton) {
+    match btn {
+        CameraPreviewButton::Hide => {
+            ctx.hud.camera_preview_visible = false;
+            sync_floating_camera_preview(ctx);
+            sync_live_camera_stream(ctx);
+            ctx.hud_needs_paint = true;
+        }
+        CameraPreviewButton::Smaller => {
+            if ctx.cam_preview.step_smaller() {
+                reposition_floating_camera_preview(ctx, true);
+            }
+        }
+        CameraPreviewButton::Larger => {
+            if ctx.cam_preview.step_larger() {
+                reposition_floating_camera_preview(ctx, true);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn cam_preview_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut EditorWindowCtx;
+    if !ptr.is_null() {
+        let ctx = unsafe { &mut *ptr };
+        match msg {
+            WM_MOUSEACTIVATE => {
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
+            WM_NCHITTEST => {
+                let mut pt = POINT {
+                    x: (lparam.0 & 0xffff) as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
+                };
+                unsafe {
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                }
+                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                let lx = pt.x as f32 / scale;
+                let ly = pt.y as f32 / scale;
+                let fr = ctx.cam_preview.frame_rect_local();
+                if !fr.contains(lx, ly) {
+                    return LRESULT(HTTRANSPARENT as isize);
+                }
+                // Hovering over the floating camera preview reveals `X` / `-` / `+` buttons!
+                if !ctx.cam_preview.hovered {
+                    ctx.cam_preview.hovered = true;
+                    ctx.cam_preview_needs_paint = true;
+                }
+                let hit_btn = ctx.cam_preview.hit_test_button(lx, ly);
+                if hit_btn != ctx.cam_preview.hover_btn {
+                    ctx.cam_preview.hover_btn = hit_btn;
+                    ctx.cam_preview_needs_paint = true;
+                }
+                if hit_btn.is_some() {
+                    return LRESULT(HTCLIENT as isize);
+                }
+                // Everywhere else inside the frame drags natively via Win32 `HTCAPTION`!
+                return LRESULT(HTCAPTION as isize);
+            }
+            WM_GETOBJECT => {
+                let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                if let Some(res) = ctx.cam_preview_uia.handle_wm_getobject_root(
+                    wparam,
+                    lparam,
+                    &ctx.cam_preview.build_uia_tree(),
+                    client_screen_origin(hwnd),
+                    scale,
+                ) {
+                    return res;
+                }
+            }
+            WM_SETCURSOR => {
+                let ht = (lparam.0 & 0xffff) as u32;
+                let cur = if ht == HTCLIENT {
+                    NativeCursorKind::Hand
+                } else {
+                    NativeCursorKind::GrabMove
+                };
+                apply_native_cursor(cur);
+                return LRESULT(1);
+            }
+            WM_MOUSEMOVE => {
+                if !ctx.cam_preview_tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut tme);
+                    }
+                    ctx.cam_preview_tracking_mouse = true;
+                }
+                let (lx, ly) = logical_coords(hwnd, lparam);
+                let next_btn = ctx.cam_preview.hit_test_button(lx, ly);
+                if !ctx.cam_preview.hovered || next_btn != ctx.cam_preview.hover_btn {
+                    ctx.cam_preview.hovered = true;
+                    ctx.cam_preview.hover_btn = next_btn;
+                    ctx.cam_preview_needs_paint = true;
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSELEAVE => {
+                ctx.cam_preview_tracking_mouse = false;
+                let mut pt = POINT::default();
+                let still_inside = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                    let mut rc = RECT::default();
+                    unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok()
+                        && pt.x >= rc.left
+                        && pt.x < rc.right
+                        && pt.y >= rc.top
+                        && pt.y < rc.bottom
+                } else {
+                    false
+                };
+                if !still_inside && (ctx.cam_preview.hovered || ctx.cam_preview.hover_btn.is_some())
+                {
+                    ctx.cam_preview.hovered = false;
+                    ctx.cam_preview.hover_btn = None;
+                    ctx.cam_preview_needs_paint = true;
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                let (lx, ly) = logical_coords(hwnd, lparam);
+                if let Some(btn) = ctx.cam_preview.hit_test_button(lx, ly) {
+                    execute_cam_preview_button(ctx, btn);
+                    return LRESULT(0);
+                }
+            }
+            WM_EXITSIZEMOVE => {
+                let mut rc = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+                    ctx.cam_preview.custom_pos = Some((rc.left, rc.top));
+                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                    let _ = ctx.cam_preview_uia.sync_root(
+                        &ctx.cam_preview.build_uia_tree(),
+                        client_screen_origin(hwnd),
+                        scale,
+                    );
+                }
+                return LRESULT(0);
+            }
+            WM_PAINT => {
+                let dpi = window_dpi(hwnd);
+                let _ = ctx.gpu.render_floating_camera_to_presenter(
+                    &ctx.cam_preview_presenter,
+                    &ctx.cam_preview,
+                    dpi,
+                );
+                ctx.cam_preview_needs_paint = false;
+                unsafe {
+                    let _ = DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+unsafe extern "system" fn countdown_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCHITTEST {
+        return LRESULT(HTTRANSPARENT as isize);
+    }
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 

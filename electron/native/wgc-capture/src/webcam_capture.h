@@ -3,6 +3,7 @@
 #include "dshow_webcam_capture.h"
 
 #include <Windows.h>
+#include <d3d11.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <wrl/client.h>
@@ -13,6 +14,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+class WebcamPreviewShmWriter;
 
 class WebcamCapture {
 public:
@@ -33,10 +36,24 @@ public:
     bool start();
     void stop();
     bool copyLatestFrame(WebcamFrameSnapshot& destination, uint64_t lastSeenSequence);
+    // Copies the latest GPU texture snapshot into `destinationTexture` (owned by
+    // caller, lazily created on `device()`) if a newer GPU frame is available.
+    bool copyLatestGpuTexture(
+        Microsoft::WRL::ComPtr<ID3D11Texture2D>& destinationTexture,
+        uint64_t& outSequence,
+        bool& outVisible,
+        uint64_t lastSeenSequence);
+    void setShmPreviewWriter(WebcamPreviewShmWriter* writer);
+    void setNeedsCpuFrames(bool needsCpu);
 
     int width() const;
     int height() const;
     int fps() const;
+    ID3D11Device* device() const;
+    ID3D11DeviceContext* context() const;
+    bool usesD3dManager() const;
+    bool hasGpuFrames() const;
+    bool hasVisibleFrame() const;
     /**
      * Do the frames from `copyLatestFrame` carry NV12 rather than BGRA?
      *
@@ -49,17 +66,48 @@ public:
 
 private:
     bool selectDevice(const std::wstring& deviceId, const std::wstring& deviceName);
+    bool initializeD3dManager();
+    void releaseD3dManager();
     bool configureReader(int requestedWidth, int requestedHeight, int requestedFps, bool preferNv12);
+    bool ensureGpuPreviewPipeline(int srcWidth, int srcHeight, DXGI_FORMAT srcFormat);
+    bool publishGpuPreviewFrame(int srcWidth, int srcHeight, DXGI_FORMAT srcFormat, bool& outVisible);
     void captureLoop();
 
+    Microsoft::WRL::ComPtr<ID3D11Device> d3dDevice_;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext_;
+    Microsoft::WRL::ComPtr<IMFDXGIDeviceManager> dxgiDeviceManager_;
+    UINT dxgiResetToken_ = 0;
+    bool usingD3dManager_ = false;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> latestGpuTexture_;
+    DXGI_FORMAT latestGpuFormat_ = DXGI_FORMAT_UNKNOWN;
+    Microsoft::WRL::ComPtr<ID3D11VideoDevice> previewVideoDevice_;
+    Microsoft::WRL::ComPtr<ID3D11VideoContext> previewVideoContext_;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> previewEnumerator_;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessor> previewProcessor_;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> previewInputView_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> previewOutTexture_;
+    Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> previewOutView_;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> previewStagingTexture_;
+    uint32_t previewOutWidth_ = 0;
+    uint32_t previewOutHeight_ = 0;
+    int previewSrcWidth_ = 0;
+    int previewSrcHeight_ = 0;
+    DXGI_FORMAT previewSrcFormat_ = DXGI_FORMAT_UNKNOWN;
+    bool previewPipelineFailed_ = false;
     Microsoft::WRL::ComPtr<IMFMediaSource> mediaSource_;
     Microsoft::WRL::ComPtr<IMFSourceReader> sourceReader_;
     DirectShowWebcamCapture directShowCapture_;
     std::thread thread_;
     std::atomic<bool> stopRequested_ = false;
+    std::atomic<bool> needsCpuFrames_ = true;
+    std::atomic<bool> sawGpuFrame_ = false;
+    std::atomic<bool> latestFrameVisible_ = false;
     std::mutex frameMutex_;
     std::vector<BYTE> latestFrame_;
     uint64_t latestFrameSequence_ = 0;
+    bool latestFrameIsGpu_ = false;
+    std::mutex previewMutex_;
+    WebcamPreviewShmWriter* shmPreviewWriter_ = nullptr;
     int width_ = 0;
     int height_ = 0;
     int fps_ = 30;

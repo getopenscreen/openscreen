@@ -13,14 +13,18 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD,
 };
 
-use crate::bitmap_cache::draw_rounded_cover_bitmap;
+use crate::bitmap_cache::{draw_fitted_frame_bitmap, draw_rounded_cover_bitmap};
+use crate::camera_preview::{
+    CameraPreviewButton, FloatingCameraState, CAMERA_PREVIEW_RADIUS, CAMERA_PREVIEW_SIZES,
+};
 use crate::lucide_data::VectorIcon;
 use crate::theme::RgbaColor;
 use crate::ui_model::{
-    HudHitAction, HudPilotState, HudPopoverItemKind, HudPopoverKind, RectF,
+    HudHitAction, HudPilotState, HudPopoverAction, HudPopoverItemKind, HudPopoverKind, RectF,
 };
 use crate::win_gpu::{d2d_rect, FontFamilyKind, TextAlignKind, ZeroCopyGpuPipeline};
 
@@ -804,19 +808,28 @@ impl ZeroCopyGpuPipeline {
                     self.fill_round(pvr, 10.0, &pv_bg);
                     self.stroke_round_crisp(pvr, 10.0, &card_brd);
                     let mut drew = false;
-                    if let Some(bytes) = cam_preview_png {
-                        let mut cache = self.bitmap_cache.borrow_mut();
-                        if let Some(bmp) =
-                            cache.set_memory_png_bitmap(&self.d2d_context, "__hud_cam_preview__", bytes)
-                        {
-                            draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, 10.0);
+                    {
+                        let cache = self.bitmap_cache.borrow();
+                        if let Some(bmp) = cache.get_cached_bitmap("__live_cam__") {
+                            draw_fitted_frame_bitmap(&self.d2d_context, bmp, pvr, 10.0, 0, true, true);
                             drew = true;
                         }
-                    } else {
-                        let cache = self.bitmap_cache.borrow();
-                        if let Some(bmp) = cache.get_cached_bitmap("__hud_cam_preview__") {
-                            draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, 10.0);
-                            drew = true;
+                    }
+                    if !drew {
+                        if let Some(bytes) = cam_preview_png {
+                            let mut cache = self.bitmap_cache.borrow_mut();
+                            if let Some(bmp) =
+                                cache.set_memory_png_bitmap(&self.d2d_context, "__hud_cam_preview__", bytes)
+                            {
+                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, 10.0);
+                                drew = true;
+                            }
+                        } else {
+                            let cache = self.bitmap_cache.borrow();
+                            if let Some(bmp) = cache.get_cached_bitmap("__hud_cam_preview__") {
+                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, pvr, 10.0);
+                                drew = true;
+                            }
                         }
                     }
                     if !drew {
@@ -844,13 +857,13 @@ impl ZeroCopyGpuPipeline {
                         )?;
                     }
                 }
-                // About footer (`OpenScreen Native v2.5.0`)
+                // About footer (`OpenScreen Native v2.5.0`) leaving right slot for Countdown chip
                 self.draw_text(
-                    "OpenScreen Native · Version 2.5.0",
+                    "OpenScreen Native · v2.5.0",
                     RectF {
                         x: pr.x + 14.0,
                         y: pr.y + pr.height - 26.0,
-                        width: pr.width - 28.0,
+                        width: (pr.width - 138.0).max(80.0),
                         height: 18.0,
                     },
                     11.0,
@@ -943,30 +956,45 @@ impl ZeroCopyGpuPipeline {
                         width: (r.width - 12.0).max(20.0),
                         height: (r.height - 34.0).max(24.0),
                     };
-                    if let Some(lg) = self.make_linear_gradient_brush(
-                        D2D_POINT_2F { x: thumb.x, y: thumb.y },
-                        D2D_POINT_2F { x: thumb.x, y: thumb.y + thumb.height },
-                        RgbaColor::from_hex(if is_window { 0x1b2333 } else { 0x162432 }, 1.0),
-                        RgbaColor::from_hex(0x0c0f15, 1.0),
-                    ) {
-                        self.d2d_context.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: d2d_rect(thumb),
-                                radiusX: 6.0,
-                                radiusY: 6.0,
-                            },
-                            &lg,
-                        );
-                    } else {
-                        self.fill_round(thumb, 6.0, &pv_bg);
+                    let src_id_opt = match item.action {
+                        HudPopoverAction::SelectSource(idx) => hud.popover_source_ids.get(idx),
+                        _ => None,
+                    };
+                    let mut drew_thumb = false;
+                    if let Some(src_id) = src_id_opt {
+                        let key = format!("__src_thumb__:{src_id}");
+                        let cache = self.bitmap_cache.borrow();
+                        if let Some(bmp) = cache.get_cached_bitmap(&key) {
+                            draw_rounded_cover_bitmap(&self.d2d_context, bmp, thumb, 6.0);
+                            drew_thumb = true;
+                        }
                     }
-                    self.draw_vec_icon(
-                        if is_window { VectorIcon::AppWindow } else { VectorIcon::Monitor },
-                        thumb.x + thumb.width * 0.5,
-                        thumb.y + thumb.height * 0.48,
-                        22.0,
-                        if item.active { brand_col } else { muted },
-                    );
+                    if !drew_thumb {
+                        if let Some(lg) = self.make_linear_gradient_brush(
+                            D2D_POINT_2F { x: thumb.x, y: thumb.y },
+                            D2D_POINT_2F { x: thumb.x, y: thumb.y + thumb.height },
+                            RgbaColor::from_hex(if is_window { 0x1b2333 } else { 0x162432 }, 1.0),
+                            RgbaColor::from_hex(0x0c0f15, 1.0),
+                        ) {
+                            self.d2d_context.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: d2d_rect(thumb),
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
+                                &lg,
+                            );
+                        } else {
+                            self.fill_round(thumb, 6.0, &pv_bg);
+                        }
+                        self.draw_vec_icon(
+                            if is_window { VectorIcon::AppWindow } else { VectorIcon::Monitor },
+                            thumb.x + thumb.width * 0.5,
+                            thumb.y + thumb.height * 0.48,
+                            22.0,
+                            if item.active { brand_col } else { muted },
+                        );
+                    }
                     // Resolution chip
                     let chip = RectF {
                         x: thumb.x + thumb.width - 68.0,
@@ -1005,12 +1033,27 @@ impl ZeroCopyGpuPipeline {
                             RgbaColor::from_hex(0x08090d, 1.0),
                         );
                     }
+                    let mut label_x = r.x + 8.0;
+                    if let Some(src_id) = src_id_opt {
+                        let icon_key = format!("__src_icon__:{src_id}");
+                        let cache = self.bitmap_cache.borrow();
+                        if let Some(icon_bmp) = cache.get_cached_bitmap(&icon_key) {
+                            let ir = RectF {
+                                x: r.x + 8.0,
+                                y: r.y + r.height - 21.0,
+                                width: 14.0,
+                                height: 14.0,
+                            };
+                            draw_fitted_frame_bitmap(&self.d2d_context, icon_bmp, ir, 2.0, 0, false, false);
+                            label_x = r.x + 26.0;
+                        }
+                    }
                     self.draw_text(
                         &item.label,
                         RectF {
-                            x: r.x + 8.0,
+                            x: label_x,
                             y: r.y + r.height - 24.0,
-                            width: (r.width - 16.0).max(24.0),
+                            width: (r.x + r.width - label_x - 8.0).max(24.0),
                             height: 20.0,
                         },
                         11.5,
@@ -1084,6 +1127,230 @@ impl ZeroCopyGpuPipeline {
         }
 
         self.d2d_context.PopAxisAlignedClip();
+        Ok(())
+    }
+
+    /// Paint the frameless transparent Floating Live Camera Preview window matching legacy v2.5.0
+    /// `FloatingCameraPreview.tsx` (`8px` outer margin, `12px` rounded `#09090b` frame, horizontally
+    /// mirrored live video, soft shadow, `1px rgba(255,255,255,0.12)` ring, hover `X` and `-`/`+` buttons).
+    pub(crate) unsafe fn draw_floating_camera_overlay(
+        &self,
+        cam: &FloatingCameraState,
+    ) -> Result<()> {
+        let fr = cam.frame_rect_local();
+        let shadow_outer = self.make_brush(RgbaColor::from_hex(0x000000, 0.22))?;
+        let shadow_inner = self.make_brush(RgbaColor::from_hex(0x000000, 0.36))?;
+        let bg_b = self.make_brush(RgbaColor::from_hex(0x09090b, 1.0))?;
+        let ring_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.14))?;
+
+        // Soft layered elevation shadow inside the 8px transparent padding margin
+        self.fill_round(
+            RectF {
+                x: fr.x - 1.0,
+                y: fr.y + 3.0,
+                width: fr.width + 2.0,
+                height: fr.height + 3.0,
+            },
+            CAMERA_PREVIEW_RADIUS + 2.0,
+            &shadow_outer,
+        );
+        self.fill_round(
+            RectF {
+                x: fr.x,
+                y: fr.y + 2.0,
+                width: fr.width,
+                height: fr.height + 1.0,
+            },
+            CAMERA_PREVIEW_RADIUS + 1.0,
+            &shadow_inner,
+        );
+        self.fill_round(fr, CAMERA_PREVIEW_RADIUS, &bg_b);
+
+        let mut drew = false;
+        {
+            let cache = self.bitmap_cache.borrow();
+            if let Some(bmp) = cache.get_cached_bitmap("__live_cam__") {
+                draw_fitted_frame_bitmap(
+                    &self.d2d_context,
+                    bmp,
+                    fr,
+                    CAMERA_PREVIEW_RADIUS,
+                    0,
+                    cam.mirror_x,
+                    true,
+                );
+                drew = true;
+            }
+        }
+        if !drew {
+            let muted = RgbaColor::from_hex(0xa1a1aa, 1.0);
+            self.draw_vec_icon(
+                VectorIcon::Camera,
+                fr.x + fr.width * 0.5,
+                fr.y + fr.height * 0.42,
+                22.0,
+                muted.with_alpha(0.7),
+            );
+            self.draw_text(
+                "Camera preview",
+                RectF {
+                    x: fr.x + 10.0,
+                    y: fr.y + fr.height * 0.56,
+                    width: (fr.width - 20.0).max(20.0),
+                    height: 18.0,
+                },
+                11.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                FontFamilyKind::Ui,
+                TextAlignKind::Center,
+                muted,
+                "en",
+            )?;
+        }
+
+        // Subtle crisp 1px glass border ring
+        self.stroke_round_crisp(fr, CAMERA_PREVIEW_RADIUS, &ring_b);
+
+        // Hover overlay controls (`X` top-right, `-` / `+` bottom-center, `28×28` `#09090bbf` circles)
+        if cam.hovered {
+            let btn_bg = self.make_brush(RgbaColor::from_hex(0x09090b, 0.78))?;
+            let btn_hov_bg = self.make_brush(RgbaColor::from_hex(0x18181b, 0.92))?;
+            let btn_brd = self.make_brush(RgbaColor::from_hex(0xffffff, 0.16))?;
+            let fg_hi = RgbaColor::from_hex(0xf4f4f5, 1.0);
+
+            let draw_circle_btn = |r: RectF, icon: VectorIcon, hovered: bool, disabled: bool| {
+                let cx = r.x + r.width * 0.5;
+                let cy = r.y + r.height * 0.5;
+                let rad = r.width * 0.5;
+                let fill = if hovered && !disabled { &btn_hov_bg } else { &btn_bg };
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: rad,
+                        radiusY: rad,
+                    },
+                    fill,
+                );
+                self.d2d_context.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: rad - 0.5,
+                        radiusY: rad - 0.5,
+                    },
+                    &btn_brd,
+                    1.0,
+                    None,
+                );
+                let col = if disabled { fg_hi.with_alpha(0.38) } else { fg_hi };
+                self.draw_vec_icon(icon, cx, cy, 14.0, col);
+            };
+
+            draw_circle_btn(
+                cam.hide_btn_rect_local(),
+                VectorIcon::Close,
+                cam.hover_btn == Some(CameraPreviewButton::Hide),
+                false,
+            );
+            draw_circle_btn(
+                cam.smaller_btn_rect_local(),
+                VectorIcon::Minus,
+                cam.hover_btn == Some(CameraPreviewButton::Smaller),
+                cam.size_index == 0,
+            );
+            draw_circle_btn(
+                cam.larger_btn_rect_local(),
+                VectorIcon::Plus,
+                cam.hover_btn == Some(CameraPreviewButton::Larger),
+                cam.size_index + 1 >= CAMERA_PREVIEW_SIZES.len(),
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Paint the frameless transparent click-through `420×260` Countdown Overlay (`3 → 2 → 1`)
+    /// matching legacy v2.5.0 `CountdownOverlay.tsx` (`160×160` `rgba(0,0,0,0.50)` circle +
+    /// `80px` bold white tabular digit + gentle scale-in pop animation).
+    pub(crate) unsafe fn draw_countdown_overlay(
+        &self,
+        w: f32,
+        h: f32,
+        digit: u8,
+        pop_progress: f32,
+    ) -> Result<()> {
+        let p = pop_progress.clamp(0.0, 1.0);
+        // Smooth ease-out scale pop (`1.10 -> 1.0`) over the first 180ms of each second
+        let ease = 1.0 - (1.0 - p).powi(3);
+        let scale = 1.10 - 0.10 * ease;
+        let rad = 80.0 * scale;
+        let cx = w * 0.5;
+        let cy = h * 0.5;
+
+        let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.28))?;
+        let circle_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.54))?;
+        let ring_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.16))?;
+
+        self.d2d_context.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy + 4.0 },
+                radiusX: rad + 2.0,
+                radiusY: rad + 2.0,
+            },
+            &shadow_b,
+        );
+        self.d2d_context.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: rad,
+                radiusY: rad,
+            },
+            &circle_b,
+        );
+        self.d2d_context.DrawEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: rad - 0.5,
+                radiusY: rad - 0.5,
+            },
+            &ring_b,
+            1.5,
+            None,
+        );
+
+        let text = digit.to_string();
+        let font_sz = (80.0 * scale).clamp(64.0, 92.0);
+        let box_r = RectF {
+            x: cx - rad,
+            y: cy - rad,
+            width: rad * 2.0,
+            height: rad * 2.0,
+        };
+        // Soft drop shadow behind digit matching `textShadow: "0 4px 24px rgba(0, 0, 0, 0.65)"`
+        self.draw_text(
+            &text,
+            RectF {
+                x: box_r.x,
+                y: box_r.y + 3.0,
+                width: box_r.width,
+                height: box_r.height,
+            },
+            font_sz,
+            DWRITE_FONT_WEIGHT_BOLD,
+            FontFamilyKind::UiTabular,
+            TextAlignKind::Center,
+            RgbaColor::from_hex(0x000000, 0.55),
+            "en",
+        )?;
+        self.draw_text(
+            &text,
+            box_r,
+            font_sz,
+            DWRITE_FONT_WEIGHT_BOLD,
+            FontFamilyKind::UiTabular,
+            TextAlignKind::Center,
+            RgbaColor::from_hex(0xffffff, 0.94),
+            "en",
+        )?;
         Ok(())
     }
 }

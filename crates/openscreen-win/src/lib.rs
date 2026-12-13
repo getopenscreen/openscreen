@@ -6,6 +6,7 @@
 
 pub mod audio_wasapi;
 pub mod bitmap_cache;
+pub mod camera_preview;
 pub mod capture;
 pub mod chat_store;
 pub mod dialogs_layout;
@@ -1259,7 +1260,11 @@ mod tests {
             lay_rec.rec_settings_card,
             lay_rec.rec_preview_rect
         );
-        assert_eq!(lay_rec.inspector_controls.len(), 8, "Record card must show 8 default rows");
+        assert_eq!(
+            lay_rec.inspector_controls.len(),
+            9,
+            "Record card must show 9 default rows (including Countdown)"
+        );
         // Verify T-001 Add to current project button is hit-testable & in UIA tree
         let add_cx = lay_rec.rec_add_to_project_btn.x + lay_rec.rec_add_to_project_btn.width * 0.5;
         let add_cy = lay_rec.rec_add_to_project_btn.y + lay_rec.rec_add_to_project_btn.height * 0.5;
@@ -1853,5 +1858,148 @@ mod tests {
             "widened recording HUD bar must remain within 906px reserve (w={})",
             hud.bar_rect.width
         );
+    }
+
+    #[test]
+    fn round10_5_rec_stage_countdown_and_source_modal_wiring() {
+        use crate::ui_model::{
+            build_uia_tree, compute_editor_layout, create_demo_project_document,
+            hit_test_editor_ui, ActiveDialog, DisplaySourceOption, EditorWorkspaceMode,
+            HudPilotState, HudPopoverAction, HudPopoverKind, InspectorControlAction, UiControlHit,
+        };
+
+        let mut state = EditorPilotState::new(
+            create_demo_project_document(),
+            ThemeMode::Dark,
+            "en",
+        );
+        state.mode = EditorWorkspaceMode::Rec;
+        state.rec_mic = true;
+        state.rec_camera = true;
+        state.rec_sources = vec![
+            DisplaySourceOption {
+                id: "screen:0:0".into(),
+                source_type: "display".into(),
+                label: "Display 1 · 1920×1080".into(),
+                width: 1920,
+                height: 1080,
+                x: 0,
+                y: 0,
+                display_id: 1,
+                is_primary: true,
+            },
+            DisplaySourceOption {
+                id: "12345".into(),
+                source_type: "window".into(),
+                label: "Terminal · 1200×800".into(),
+                width: 1200,
+                height: 800,
+                x: 100,
+                y: 100,
+                display_id: 0,
+                is_primary: false,
+            },
+        ];
+
+        // 1. Countdown toggle (`rec.countdown`) is present even with both Mic & Camera expanded!
+        let rec_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let cd_ctrl = rec_lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "rec.countdown")
+            .expect("rec.countdown toggle must be present in RecStage");
+        assert_eq!(cd_ctrl.value_label, "Off");
+        assert!(!cd_ctrl.active);
+        assert!(
+            rec_lay.inspector_controls.iter().any(|c| c.id == "rec.folder.row"),
+            "Recordings folder row must remain visible alongside Countdown when Mic+Cam expanded"
+        );
+        let hit_cd = hit_test_editor_ui(
+            &state,
+            &rec_lay,
+            cd_ctrl.rect.x + cd_ctrl.rect.width * 0.5,
+            cd_ctrl.rect.y + cd_ctrl.rect.height * 0.5,
+        );
+        assert_eq!(
+            hit_cd,
+            Some(UiControlHit::PanelControl(
+                InspectorControlAction::RecToggleCountdown
+            ))
+        );
+        state.apply_panel_action(InspectorControlAction::RecToggleCountdown);
+        assert_eq!(state.rec_countdown_sec, 3);
+        let rec_lay2 = compute_editor_layout(&state, 1440.0, 900.0);
+        let cd_ctrl2 = rec_lay2
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "rec.countdown")
+            .unwrap();
+        assert_eq!(cd_ctrl2.value_label, "3s");
+        assert!(cd_ctrl2.active);
+
+        // 2. UIA inspector pane in Rec mode carries rec_settings_card bounds (non-zero width!)
+        let uia = build_uia_tree(&state, &rec_lay2);
+        let insp = uia
+            .children
+            .iter()
+            .find(|c| c.automation_id == "openscreen.inspector")
+            .expect("inspector pane");
+        assert!(insp.bounds.width >= 300.0);
+        assert!(insp.children.iter().any(|c| c.automation_id == "ctrl.rec.countdown"));
+
+        // 3. Clicking `rec_source_pill` opens `RecordSourcePicker`, and fixed tabs/refresh/cancel hit cleanly!
+        let pill_hit = hit_test_editor_ui(
+            &state,
+            &rec_lay2,
+            rec_lay2.rec_source_pill.x + 20.0,
+            rec_lay2.rec_source_pill.y + 15.0,
+        );
+        assert_eq!(
+            pill_hit,
+            Some(UiControlHit::PanelControl(
+                InspectorControlAction::OpenRecordSourcePicker
+            ))
+        );
+        state.apply_panel_action(InspectorControlAction::OpenRecordSourcePicker);
+        assert_eq!(state.dialog, ActiveDialog::RecordSourcePicker);
+        let dlg_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        for (cid, expected) in [
+            (
+                "src.tab.windows",
+                InspectorControlAction::SetRecordSourceModalTab("windows"),
+            ),
+            ("src.refresh", InspectorControlAction::RefreshRecordSources),
+            ("src.cancel", InspectorControlAction::DialogCancel),
+        ] {
+            let ctrl = dlg_lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == cid)
+                .unwrap_or_else(|| panic!("missing {cid}"));
+            let h = hit_test_editor_ui(
+                &state,
+                &dlg_lay,
+                ctrl.rect.x + ctrl.rect.width * 0.5,
+                ctrl.rect.y + ctrl.rect.height * 0.5,
+            );
+            assert_eq!(
+                h,
+                Some(UiControlHit::PanelControl(expected)),
+                "fixed control {cid} must remain clickable outside dialog_body_rect"
+            );
+        }
+
+        // 4. HUD DeviceSettings also exposes `hud.pop.countdown`
+        let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
+        hud.countdown_sec = 3;
+        hud.open_popover = HudPopoverKind::DeviceSettings;
+        hud.sync_popover_layout(&state.rec_sources, 0, &["Mic".into()], 0, &["Cam".into()], 0);
+        let hcd = hud
+            .popover_items
+            .iter()
+            .find(|it| it.id == "hud.pop.countdown")
+            .expect("hud.pop.countdown chip");
+        assert_eq!(hcd.action, HudPopoverAction::ToggleCountdown);
+        assert!(hcd.active && hcd.label == "Countdown: 3s");
     }
 }

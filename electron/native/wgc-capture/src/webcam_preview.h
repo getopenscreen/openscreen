@@ -2,15 +2,32 @@
 
 #include "webcam_capture.h"
 #include "webcam_preview_bitmap.h"
+#include "webcam_preview_shm.h"
+
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
 
-// Latest-frame mailbox, replaced atomically. A slow UI never blocks the camera
-// or encoder, and no frame queue grows during a long take.
+// Live webcam preview publisher:
+// - High-FPS path (`shmName` non-empty): publishes EVERY camera frame (30-60 FPS,
+//   zero disk I/O) into double-buffered Win32 shared memory and signals `eventName`
+//   from both Media Foundation and DirectShow capture paths.
+// - Legacy path (`path` non-empty): atomic BMP mailbox updated every 200 ms for
+//   Electron v2.5.0 compatibility.
 class WebcamPreview {
 public:
-    WebcamPreview(WebcamCapture& capture, const std::wstring& path) {
+    WebcamPreview(
+        WebcamCapture& capture,
+        const std::wstring& path,
+        const std::wstring& shmName = {},
+        const std::wstring& eventName = {})
+        : capture_(capture) {
+        if (!shmName.empty()) {
+            if (shmWriter_.open(shmName, eventName)) {
+                capture_.setShmPreviewWriter(&shmWriter_);
+                shmAttached_ = true;
+            }
+        }
         if (path.empty()) return;
         thread_ = std::thread([this, &capture, path] {
             const std::filesystem::path target(path);
@@ -40,13 +57,23 @@ public:
         });
     }
     ~WebcamPreview() {
+        // Detach the SHM writer under WebcamCapture's preview mutex BEFORE
+        // closing the mapping so no capture thread can write into unmapped RAM.
+        if (shmAttached_) {
+            capture_.setShmPreviewWriter(nullptr);
+            shmAttached_ = false;
+        }
         { std::lock_guard lock(mutex_); stopped_ = true; }
         cv_.notify_all();
         if (thread_.joinable()) thread_.join();
+        shmWriter_.close();
     }
     WebcamPreview(const WebcamPreview&) = delete;
     WebcamPreview& operator=(const WebcamPreview&) = delete;
 private:
+    WebcamCapture& capture_;
+    WebcamPreviewShmWriter shmWriter_;
+    bool shmAttached_ = false;
     std::mutex mutex_;
     std::condition_variable cv_;
     bool stopped_ = false;

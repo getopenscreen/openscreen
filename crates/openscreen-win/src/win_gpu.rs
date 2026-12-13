@@ -4132,50 +4132,61 @@ impl ZeroCopyGpuPipeline {
                             width: (ctrl.rect.width - 16.0).max(40.0),
                             height: (ctrl.rect.height - 46.0).max(48.0),
                         };
-                        if let Some(lg) = self.make_linear_gradient_brush(
-                            D2D_POINT_2F { x: thumb_r.x, y: thumb_r.y },
-                            D2D_POINT_2F {
-                                x: thumb_r.x,
-                                y: thumb_r.y + thumb_r.height,
-                            },
-                            RgbaColor::from_hex(if is_window { 0x1b2333 } else { 0x16212e }, 1.0),
-                            RgbaColor::from_hex(0x0c0f15, 1.0),
-                        ) {
-                            self.d2d_context.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: d2d_rect(thumb_r),
-                                    radiusX: 7.0,
-                                    radiusY: 7.0,
+                        let src_id_opt = ctrl.id.strip_prefix("src.item.");
+                        let mut drew_live_thumb = false;
+                        if let Some(src_id) = src_id_opt {
+                            let tkey = format!("__src_thumb__:{src_id}");
+                            let cache = self.bitmap_cache.borrow();
+                            if let Some(bmp) = cache.get_cached_bitmap(&tkey) {
+                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, thumb_r, 7.0);
+                                drew_live_thumb = true;
+                            }
+                        }
+                        if !drew_live_thumb {
+                            if let Some(lg) = self.make_linear_gradient_brush(
+                                D2D_POINT_2F { x: thumb_r.x, y: thumb_r.y },
+                                D2D_POINT_2F {
+                                    x: thumb_r.x,
+                                    y: thumb_r.y + thumb_r.height,
                                 },
-                                &lg,
+                                RgbaColor::from_hex(if is_window { 0x1b2333 } else { 0x16212e }, 1.0),
+                                RgbaColor::from_hex(0x0c0f15, 1.0),
+                            ) {
+                                self.d2d_context.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: d2d_rect(thumb_r),
+                                        radiusX: 7.0,
+                                        radiusY: 7.0,
+                                    },
+                                    &lg,
+                                );
+                            }
+                            if is_window {
+                                let hdr_b = self.make_brush(RgbaColor::from_hex(0x232d40, 0.9))?;
+                                self.fill_round(
+                                    RectF {
+                                        x: thumb_r.x + 14.0,
+                                        y: thumb_r.y + 12.0,
+                                        width: (thumb_r.width - 28.0).max(20.0),
+                                        height: (thumb_r.height - 24.0).max(20.0),
+                                    },
+                                    5.0,
+                                    &hdr_b,
+                                );
+                            }
+                            self.draw_vec_icon(
+                                if is_window {
+                                    VectorIcon::AppWindow
+                                } else {
+                                    VectorIcon::Monitor
+                                },
+                                thumb_r.x + thumb_r.width * 0.5,
+                                thumb_r.y + thumb_r.height * 0.48,
+                                28.0,
+                                if ctrl.active { tokens.brand } else { tokens.muted },
                             );
                         }
                         self.stroke_round(thumb_r, 7.0, &border_soft_b, 1.0);
-                        // Subtle stylized monitor/window chrome inside preview card
-                        if is_window {
-                            let hdr_b = self.make_brush(RgbaColor::from_hex(0x232d40, 0.9))?;
-                            self.fill_round(
-                                RectF {
-                                    x: thumb_r.x + 14.0,
-                                    y: thumb_r.y + 12.0,
-                                    width: (thumb_r.width - 28.0).max(20.0),
-                                    height: (thumb_r.height - 24.0).max(20.0),
-                                },
-                                5.0,
-                                &hdr_b,
-                            );
-                        }
-                        self.draw_vec_icon(
-                            if is_window {
-                                VectorIcon::AppWindow
-                            } else {
-                                VectorIcon::Monitor
-                            },
-                            thumb_r.x + thumb_r.width * 0.5,
-                            thumb_r.y + thumb_r.height * 0.48,
-                            28.0,
-                            if ctrl.active { tokens.brand } else { tokens.muted },
-                        );
                         // Resolution chip bottom-right inside thumbnail
                         let chip_r = RectF {
                             x: thumb_r.x + thumb_r.width - 78.0,
@@ -4214,12 +4225,35 @@ impl ZeroCopyGpuPipeline {
                                 tokens.accent_on,
                             );
                         }
+                        let mut label_x = ctrl.rect.x + 12.0;
+                        if let Some(src_id) = src_id_opt {
+                            let ikey = format!("__src_icon__:{src_id}");
+                            let cache = self.bitmap_cache.borrow();
+                            if let Some(icon_bmp) = cache.get_cached_bitmap(&ikey) {
+                                let ir = RectF {
+                                    x: ctrl.rect.x + 10.0,
+                                    y: ctrl.rect.y + ctrl.rect.height - 26.0,
+                                    width: 16.0,
+                                    height: 16.0,
+                                };
+                                draw_fitted_frame_bitmap(
+                                    &self.d2d_context,
+                                    icon_bmp,
+                                    ir,
+                                    2.0,
+                                    0,
+                                    false,
+                                    false,
+                                );
+                                label_x = ctrl.rect.x + 30.0;
+                            }
+                        }
                         self.draw_text(
                             &ctrl.label,
                             RectF {
-                                x: ctrl.rect.x + 12.0,
+                                x: label_x,
                                 y: ctrl.rect.y + ctrl.rect.height - 32.0,
-                                width: (ctrl.rect.width - 24.0).max(40.0),
+                                width: (ctrl.rect.width - (label_x - ctrl.rect.x) - 10.0).max(40.0),
                                 height: 24.0,
                             },
                             12.5,
@@ -6217,53 +6251,25 @@ impl ZeroCopyGpuPipeline {
             state.tr("editor.rec.selectSource", "Choose what to record")
         };
 
-        // Top-left frosted glass source pill (`7px` red dot + source label, clickable -> SourceModal)
-        let source_pill = layout.rec_source_pill;
-        let pill_bg = self.make_brush(if is_hov(source_pill) {
-            RgbaColor::from_hex(0x232734, 0.92)
-        } else {
-            RgbaColor::from_hex(0x181b24, 0.84)
-        })?;
-        let pill_brd = self.make_brush(RgbaColor::from_hex(0xffffff, 0.12))?;
-        self.fill_round(source_pill, 15.0, &pill_bg);
-        self.stroke_round(source_pill, 15.0, &pill_brd, 1.0);
-        self.d2d_context.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F {
-                    x: source_pill.x + 14.0,
-                    y: source_pill.y + source_pill.height * 0.5,
-                },
-                radiusX: 3.5,
-                radiusY: 3.5,
-            },
-            if state.rec_source_chosen { &brand_b } else { &red_dot_b },
-        );
-        self.draw_text(
-            source_text,
-            RectF {
-                x: source_pill.x + 25.0,
-                y: source_pill.y,
-                width: (source_pill.width - 34.0).max(40.0),
-                height: source_pill.height,
-            },
-            12.0,
-            DWRITE_FONT_WEIGHT_MEDIUM,
-            FontFamilyKind::Ui,
-            TextAlignKind::Natural,
-            RgbaColor::from_hex(0xe8ebf1, 1.0),
-            &state.locale,
-        )?;
-
-        // Center content: real live camera preview PNG when `rec_camera == true`, else clean status/placeholder
+        // Center content: live 30–60 FPS native MF camera stream (`__live_cam__`), falling back to PNG/placeholder
         if state.rec_camera {
             let mut drew_live_cam = false;
-            if let Some(ref bytes) = state.rec_camera_preview_png {
-                let mut cache = self.bitmap_cache.borrow_mut();
-                if let Some(bmp) =
-                    cache.set_memory_png_bitmap(&self.d2d_context, "__rec_cam_preview__", bytes)
-                {
-                    draw_rounded_cover_bitmap(&self.d2d_context, bmp, pv, 14.0);
+            {
+                let cache = self.bitmap_cache.borrow();
+                if let Some(bmp) = cache.get_cached_bitmap("__live_cam__") {
+                    draw_fitted_frame_bitmap(&self.d2d_context, bmp, pv, 14.0, 0, true, true);
                     drew_live_cam = true;
+                }
+            }
+            if !drew_live_cam {
+                if let Some(ref bytes) = state.rec_camera_preview_png {
+                    let mut cache = self.bitmap_cache.borrow_mut();
+                    if let Some(bmp) =
+                        cache.set_memory_png_bitmap(&self.d2d_context, "__rec_cam_preview__", bytes)
+                    {
+                        draw_rounded_cover_bitmap(&self.d2d_context, bmp, pv, 14.0);
+                        drew_live_cam = true;
+                    }
                 }
             }
             if !drew_live_cam {
@@ -6355,6 +6361,43 @@ impl ZeroCopyGpuPipeline {
                 &state.locale,
             )?;
         }
+
+        // Top-left frosted glass source pill drawn ON TOP of live camera feed (clickable -> SourceModal)
+        let source_pill = layout.rec_source_pill;
+        let pill_bg = self.make_brush(if is_hov(source_pill) {
+            RgbaColor::from_hex(0x232734, 0.92)
+        } else {
+            RgbaColor::from_hex(0x181b24, 0.84)
+        })?;
+        let pill_brd = self.make_brush(RgbaColor::from_hex(0xffffff, 0.12))?;
+        self.fill_round(source_pill, 15.0, &pill_bg);
+        self.stroke_round(source_pill, 15.0, &pill_brd, 1.0);
+        self.d2d_context.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F {
+                    x: source_pill.x + 14.0,
+                    y: source_pill.y + source_pill.height * 0.5,
+                },
+                radiusX: 3.5,
+                radiusY: 3.5,
+            },
+            if state.rec_source_chosen { &brand_b } else { &red_dot_b },
+        );
+        self.draw_text(
+            source_text,
+            RectF {
+                x: source_pill.x + 25.0,
+                y: source_pill.y,
+                width: (source_pill.width - 34.0).max(40.0),
+                height: source_pill.height,
+            },
+            12.0,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            FontFamilyKind::Ui,
+            TextAlignKind::Natural,
+            RgbaColor::from_hex(0xe8ebf1, 1.0),
+            &state.locale,
+        )?;
 
         // Bottom-left frosted Mic VU pill ONLY when Microphone is On (matching `S04/step_04`)
         if state.rec_mic {
@@ -7236,6 +7279,110 @@ impl ZeroCopyGpuPipeline {
             self.d3d_context.Unmap(&staging, 0);
         }
         Ok(out)
+    }
+
+    /// Upload the latest live camera frame (`30–60 FPS` BGRA8) into the shared GPU bitmap cache
+    /// in-place (`CopyFromMemory`, zero GPU allocation churn when dimensions match).
+    pub fn update_live_camera_frame(&self, frame: &crate::camera_preview::LiveCameraFrame) {
+        let mut cache = self.bitmap_cache.borrow_mut();
+        let _ = cache.set_bgra_bitmap(
+            &self.d2d_context,
+            "__live_cam__",
+            frame.width,
+            frame.height,
+            &frame.bgra,
+        );
+    }
+
+    pub fn clear_live_camera_frame(&self) {
+        let mut cache = self.bitmap_cache.borrow_mut();
+        cache.remove_bitmap("__live_cam__");
+    }
+
+    /// Upload captured live display & window thumbnails + app icons into the GPU bitmap cache.
+    pub fn update_source_thumbnails(
+        &self,
+        thumbs: &HashMap<String, crate::capture::SourceThumbnail>,
+    ) {
+        let mut cache = self.bitmap_cache.borrow_mut();
+        for (src_id, th) in thumbs {
+            let tkey = format!("__src_thumb__:{src_id}");
+            let _ = cache.set_bgra_bitmap(&self.d2d_context, &tkey, th.width, th.height, &th.bgra);
+            if let Some((iw, ih, ref ibgra)) = th.icon {
+                let ikey = format!("__src_icon__:{src_id}");
+                let _ = cache.set_bgra_bitmap(&self.d2d_context, &ikey, iw, ih, ibgra);
+            }
+        }
+    }
+
+    /// Render the transparent floating live camera preview window (`FloatingCameraPreview`).
+    pub fn render_floating_camera_to_presenter(
+        &self,
+        presenter: &DirectCompositionPresenter,
+        cam: &crate::camera_preview::FloatingCameraState,
+        dpi: f32,
+    ) -> Result<()> {
+        let backbuffer: ID3D11Texture2D = unsafe { presenter.swap_chain.GetBuffer(0) }?;
+        let scale = (dpi / 96.0).max(1.0);
+        let (_rtv, target_bmp) = presenter.get_or_create_targets(self, &backbuffer, 96.0 * scale)?;
+        unsafe {
+            self.d2d_context.SetDpi(96.0 * scale, 96.0 * scale);
+            self.d2d_context.SetTarget(&target_bmp);
+            self.d2d_context.BeginDraw();
+            self.d2d_context
+                .SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+            self.d2d_context.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            let draw_res = self.draw_floating_camera_overlay(cam);
+            let end_res = self.d2d_context.EndDraw(None, None);
+            self.d2d_context.SetTarget(None);
+            draw_res?;
+            end_res?;
+            presenter.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+
+    /// Render the transparent click-through `3 → 2 → 1` Countdown Overlay.
+    pub fn render_countdown_to_presenter(
+        &self,
+        presenter: &DirectCompositionPresenter,
+        digit: u8,
+        pop_progress: f32,
+        dpi: f32,
+    ) -> Result<()> {
+        let backbuffer: ID3D11Texture2D = unsafe { presenter.swap_chain.GetBuffer(0) }?;
+        let scale = (dpi / 96.0).max(1.0);
+        let (_rtv, target_bmp) = presenter.get_or_create_targets(self, &backbuffer, 96.0 * scale)?;
+        unsafe {
+            self.d2d_context.SetDpi(96.0 * scale, 96.0 * scale);
+            self.d2d_context.SetTarget(&target_bmp);
+            self.d2d_context.BeginDraw();
+            self.d2d_context
+                .SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+            self.d2d_context.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            let draw_res = self.draw_countdown_overlay(
+                presenter.width as f32 / scale,
+                presenter.height as f32 / scale,
+                digit,
+                pop_progress,
+            );
+            let end_res = self.d2d_context.EndDraw(None, None);
+            self.d2d_context.SetTarget(None);
+            draw_res?;
+            end_res?;
+            presenter.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
     }
 
     /// Render the transparent floating HUD directly into a `DirectCompositionPresenter` swapchain

@@ -33,11 +33,17 @@ windows-core = "0.58"
 windows = { workspace = true, features = [
     "implement",
     "Foundation_Numerics",
+    "Win32_Devices_FunctionDiscovery",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dwm",
     "Win32_Media_Audio",
+    "Win32_Media_DirectShow",
+    "Win32_Media_MediaFoundation",
     "Win32_Security_Credentials",
+    "Win32_Storage_Xps",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
@@ -45,4 +51,5 @@ windows = { workspace = true, features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
 ] }

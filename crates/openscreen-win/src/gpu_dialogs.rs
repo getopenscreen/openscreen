@@ -163,7 +163,10 @@ impl ZeroCopyGpuPipeline {
                         || ctrl.id.starts_with("dlg.sc.reset")
                         || ctrl.id.starts_with("dlg.sc.cancel")
                         || ctrl.id.starts_with("dlg.sc.save")
-                        || ctrl.id.starts_with("dlg.ch.");
+                        || ctrl.id.starts_with("dlg.ch.")
+                        || ctrl.id.starts_with("src.tab.")
+                        || ctrl.id == "src.cancel"
+                        || ctrl.id == "src.refresh";
                     if is_fixed {
                         fixed_ctrls.push(ctrl.clone());
                     } else {

@@ -1765,9 +1765,24 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             };
             let grid_y = tab_y + 46.0;
             let grid_max_y = panel.y + panel.height - 56.0;
+            let body_rect = RectF {
+                x: panel.x + 12.0,
+                y: grid_y - 4.0,
+                width: (panel.width - 24.0).max(120.0),
+                height: (grid_max_y - grid_y + 4.0).max(80.0),
+            };
             let gap = 14.0_f32;
             let card_w = (iw - gap) * 0.5;
             let card_h = 166.0_f32;
+            let total_rows = active_list.len().div_ceil(2);
+            let content_height = if total_rows == 0 {
+                80.0
+            } else {
+                (total_rows as f32) * (card_h + gap) + 8.0
+            };
+            let max_scroll = (content_height - body_rect.height).max(0.0);
+            let scroll_y = state.dialog_scroll_y.clamp(0.0, max_scroll);
+
             if active_list.is_empty() {
                 ctrls.push(PanelControl {
                     id: "src.empty".into(),
@@ -1787,13 +1802,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     action: InspectorControlAction::None,
                 });
             } else {
-                for (ci, &(orig_idx, src)) in active_list.iter().take(6).enumerate() {
+                for (ci, &(orig_idx, src)) in active_list.iter().enumerate() {
                     let col = ci % 2;
                     let row = ci / 2;
-                    let cy = grid_y + (row as f32) * (card_h + gap);
-                    if cy + card_h > grid_max_y + 24.0 {
-                        break;
-                    }
+                    let cy = grid_y + (row as f32) * (card_h + gap) - scroll_y;
                     let is_sel = state.rec_source_chosen && state.rec_source_idx == orig_idx;
                     let short_name = src
                         .label
@@ -1842,7 +1854,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 action: InspectorControlAction::DialogCancel,
             });
 
-            DialogLayoutResult::simple(Some(panel), ctrls)
+            DialogLayoutResult::scrollable(panel, body_rect, content_height, ctrls)
         }
         ActiveDialog::ChatHistory => {
             let pw = 460.0_f32.min((w - 40.0).max(360.0));

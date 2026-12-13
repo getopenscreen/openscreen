@@ -104,6 +104,64 @@ mod win_impl {
             None
         }
 
+        /// Upload raw top-down premultiplied BGRA8 pixels into a cached `ID2D1Bitmap1`,
+        /// reusing the existing GPU bitmap in-place via `CopyFromMemory` when dimensions match
+        /// (zero GPU allocation churn at 30–60 FPS for live camera preview & source thumbnails).
+        pub fn set_bgra_bitmap(
+            &mut self,
+            d2d: &ID2D1DeviceContext,
+            key: &str,
+            width: u32,
+            height: u32,
+            bgra: &[u8],
+        ) -> Option<&ID2D1Bitmap1> {
+            let stride = width.checked_mul(4)?;
+            let needed = (stride as usize).checked_mul(height as usize)?;
+            if width == 0 || height == 0 || bgra.len() < needed {
+                return None;
+            }
+            let can_reuse = self.bitmaps.get(key).is_some_and(|existing| {
+                let sz = unsafe { existing.GetPixelSize() };
+                sz.width == width && sz.height == height
+            });
+            if can_reuse {
+                if let Some(existing) = self.bitmaps.get(key) {
+                    let ok = unsafe { existing.CopyFromMemory(None, bgra.as_ptr().cast(), stride) }
+                        .is_ok();
+                    if ok {
+                        return self.bitmaps.get(key);
+                    }
+                }
+            }
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                ..Default::default()
+            };
+            let bmp = unsafe {
+                d2d.CreateBitmap(
+                    D2D_SIZE_U { width, height },
+                    Some(bgra.as_ptr().cast()),
+                    stride,
+                    &props,
+                )
+            }
+            .ok()?;
+            self.failed_keys.remove(key);
+            self.bitmaps.insert(key.to_string(), bmp);
+            self.bitmaps.get(key)
+        }
+
+        pub fn remove_bitmap(&mut self, key: &str) {
+            self.bitmaps.remove(key);
+            self.failed_keys.remove(key);
+        }
+
         pub fn get_cached_bitmap(&self, key: &str) -> Option<&ID2D1Bitmap1> {
             self.bitmaps.get(key)
         }

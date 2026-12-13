@@ -407,6 +407,8 @@ public final class MetalZeroCopyHostView: NSView {
     private var fallbackTexture: MTLTexture?
     private var startTimestamp = CACurrentMediaTime()
     private let bufferLock = NSLock()
+    private let inFlightSemaphore = DispatchSemaphore(value: 3)
+    private var backpressureUntil: CFTimeInterval = 0
 
     public override init(frame frameRect: NSRect) {
         self.sharedContext = SharedMetalContext.shared
@@ -546,10 +548,26 @@ public final class MetalZeroCopyHostView: NSView {
     }
 
     public func renderCurrentFrame() {
-        guard let queue = sharedContext.commandQueue,
-              let pipelines,
-              let drawable = metalLayer.nextDrawable() else {
+        let now = CACurrentMediaTime()
+        if now < backpressureUntil {
             return
+        }
+        guard bounds.width >= 2, bounds.height >= 2,
+              let queue = sharedContext.commandQueue,
+              let pipelines else {
+            return
+        }
+        guard inFlightSemaphore.wait(timeout: .now()) == .success else {
+            return
+        }
+        let t0 = CACurrentMediaTime()
+        guard let drawable = metalLayer.nextDrawable() else {
+            inFlightSemaphore.signal()
+            backpressureUntil = CACurrentMediaTime() + 0.15
+            return
+        }
+        if (CACurrentMediaTime() - t0) > 0.04 {
+            backpressureUntil = CACurrentMediaTime() + 0.15
         }
 
         bufferLock.lock()
@@ -566,7 +584,12 @@ public final class MetalZeroCopyHostView: NSView {
 
         guard let cmd = queue.makeCommandBuffer(),
               let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
+            inFlightSemaphore.signal()
             return
+        }
+        let sem = inFlightSemaphore
+        cmd.addCompletedHandler { _ in
+            sem.signal()
         }
 
         let logicalW = max(1.0, Float(bounds.width))

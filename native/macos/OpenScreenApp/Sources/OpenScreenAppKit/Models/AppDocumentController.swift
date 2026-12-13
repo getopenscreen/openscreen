@@ -353,43 +353,61 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func hydrateCompositionFromLegacyEditor() {
-        guard let legacy = document.legacyEditor else { return }
+        var next = EditorCompositionSettings()
+        guard let legacy = document.legacyEditor else {
+            composition = next
+            return
+        }
+        func num(_ key: String) -> Double? {
+            if case let .double(v) = legacy[key] { return v }
+            if case let .int(v) = legacy[key] { return Double(v) }
+            return nil
+        }
         if case let .string(wp) = legacy["wallpaper"] {
-            composition.wallpaperValue = wp
+            next.wallpaperValue = wp
             if wp.hasPrefix("#") {
-                composition.backgroundKind = .solid
-                composition.backgroundColorHex = wp
+                next.backgroundKind = .solid
+                next.backgroundColorHex = wp
             } else if wp.contains("gradient") {
-                composition.backgroundKind = .gradient
+                next.backgroundKind = .gradient
             } else {
-                composition.backgroundKind = .image
+                next.backgroundKind = .image
             }
         }
-        if case let .double(p) = legacy["padding"] { composition.padding = p }
-        else if case let .int(p) = legacy["padding"] { composition.padding = Double(p) }
-        if case let .double(r) = legacy["borderRadius"] { composition.cornerRadius = r }
-        else if case let .int(r) = legacy["borderRadius"] { composition.cornerRadius = Double(r) }
-        if case let .double(s) = legacy["shadowIntensity"] { composition.shadowIntensity = s }
-        if case let .double(b) = legacy["backgroundBlur"] { composition.backgroundBlur = b }
-        if case let .double(m) = legacy["motionBlurAmount"] { composition.motionBlur = m }
+        if let p = num("padding") { next.padding = p }
+        if let r = num("borderRadius") { next.cornerRadius = r }
+        if let s = num("shadowIntensity") { next.shadowIntensity = s }
+        if let b = num("backgroundBlur") { next.backgroundBlur = b }
+        if let m = num("motionBlurAmount") { next.motionBlur = m }
         if case let .string(f) = legacy["frame"] {
-            composition.framePreset = FramePreset(rawValue: f) ?? .none
+            next.framePreset = FramePreset(rawValue: f) ?? .none
         }
         if case let .string(preset) = legacy["webcamLayoutPreset"],
            let parsed = LayoutPresetModel(rawValue: preset) {
-            composition.layoutPreset = parsed
+            next.layoutPreset = parsed
         }
-        if case let .bool(mirrored) = legacy["webcamMirrored"] { composition.webcamMirror = mirrored }
-        if case let .bool(reactive) = legacy["webcamReactiveZoom"] { composition.webcamReactiveZoom = reactive }
-        if case let .double(sz) = legacy["webcamSizePreset"] {
-            composition.webcamSize = max(0.12, min(0.45, sz / 100.0))
-        } else if case let .int(sz) = legacy["webcamSizePreset"] {
-            composition.webcamSize = max(0.12, min(0.45, Double(sz) / 100.0))
+        if case let .bool(mirrored) = legacy["webcamMirrored"] { next.webcamMirror = mirrored }
+        if case let .bool(reactive) = legacy["webcamReactiveZoom"] { next.webcamReactiveZoom = reactive }
+        if let sz = num("webcamSizePreset") {
+            next.webcamSize = max(0.12, min(0.45, sz / 100.0))
         }
-        if case let .string(theme) = legacy["cursorTheme"] { composition.cursorTheme = theme }
-        if case let .double(cs) = legacy["cursorSize"] { composition.cursorScale = cs }
-        if case let .double(sm) = legacy["cursorSmoothing"] { composition.cursorSmoothing = sm }
-        if case let .bool(show) = legacy["cursorShow"] { composition.editableCursorEnabled = show }
+        if case let .string(anchor) = legacy["webcamAnchor"] {
+            switch anchor.lowercased() {
+            case "top-left", "topleft": next.webcamAnchor = "TopLeft"
+            case "top": next.webcamAnchor = "Top"
+            case "top-right", "topright": next.webcamAnchor = "TopRight"
+            case "left": next.webcamAnchor = "Left"
+            case "right": next.webcamAnchor = "Right"
+            case "bottom-left", "bottomleft": next.webcamAnchor = "BottomLeft"
+            case "bottom": next.webcamAnchor = "Bottom"
+            default: next.webcamAnchor = "BottomRight"
+            }
+        }
+        if case let .string(theme) = legacy["cursorTheme"] { next.cursorTheme = theme }
+        if let cs = num("cursorSize") { next.cursorScale = cs }
+        if let sm = num("cursorSmoothing") { next.cursorSmoothing = sm }
+        if case let .bool(show) = legacy["cursorShow"] { next.editableCursorEnabled = show }
+        composition = next
     }
 
     public func loadCursorSidecarForCurrentAssets() {

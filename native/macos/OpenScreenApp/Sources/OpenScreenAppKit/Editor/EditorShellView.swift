@@ -11,109 +11,160 @@ public enum EditorModalKind: Equatable, Sendable {
     case shortcuts
     case manageRecordings
     case openProject
-    case editClip(String)
+    case editClip(String, dragged: Bool)
 }
 
 public struct EditorShellView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
+    @ObservedObject var services: AppServicesStore
     @ObservedObject var capture: NativeScreenCaptureManager
     @ObservedObject var webcam: WebcamCaptureManager
-    @ObservedObject var services: AppServicesStore
-    @StateObject private var chatViewModel: ChatAgentViewModel
-
-    @State private var activeModal: EditorModalKind = .none
-
+    @StateObject private var chatViewModel = ChatAgentViewModel()
+    @State private var activeModal: EditorModalKind
+    @State private var openMenu: TopBarMenuKind
+    @State private var inspectorScrollBottom: Bool
+    @State private var showCaptionsSubpane: Bool
+    @State private var recAutoZoom: Bool = true
+    @State private var recHideDesktopIcons: Bool = false
+    @State private var showRecSourcePicker: Bool = false
     public var onHandoffToHudRecord: ((Bool) -> Void)?
 
-    @MainActor
     public init(
         controller: AppDocumentController,
         i18n: LocalizationManager = .shared,
+        services: AppServicesStore = .shared,
         capture: NativeScreenCaptureManager = .shared,
         webcam: WebcamCaptureManager = .shared,
-        services: AppServicesStore = .shared,
         initialModal: EditorModalKind = .none,
+        initialMenu: TopBarMenuKind = .none,
+        initialInspectorScrollBottom: Bool = false,
+        initialCaptionsOpen: Bool = false,
         onHandoffToHudRecord: ((Bool) -> Void)? = nil
     ) {
         self.controller = controller
         self.i18n = i18n
+        self.services = services
         self.capture = capture
         self.webcam = webcam
-        self.services = services
-        self._chatViewModel = StateObject(wrappedValue: ChatAgentViewModel(services: services))
         self._activeModal = State(initialValue: initialModal)
+        self._openMenu = State(initialValue: initialMenu)
+        self._inspectorScrollBottom = State(initialValue: initialInspectorScrollBottom)
+        self._showCaptionsSubpane = State(initialValue: initialCaptionsOpen)
         self.onHandoffToHudRecord = onHandoffToHudRecord
     }
 
     public var body: some View {
         let p = services.palette
-        VStack(spacing: 0) {
-            EditorTopBar(
-                controller: controller,
-                i18n: i18n,
-                services: services,
-                onOpenExport: { activeModal = .export },
-                onOpenSettings: { activeModal = .aiSettings },
-                onOpenShortcuts: { activeModal = .shortcuts },
-                onOpenRecordings: { activeModal = .manageRecordings },
-                onOpenProjectModal: { activeModal = .openProject },
-                onOpenPermissions: { PermissionsWindowController.shared.show() },
-                onImportVideo: openVideoPanel,
-                onSaveDiagnostics: saveDiagnosticsZipPanel
-            )
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                EditorTopBar(
+                    controller: controller,
+                    i18n: i18n,
+                    services: services,
+                    openMenu: $openMenu,
+                    onOpenExport: { activeModal = .export },
+                    onOpenSettings: { activeModal = .aiSettings },
+                    onOpenShortcuts: { activeModal = .shortcuts },
+                    onOpenRecordings: { activeModal = .manageRecordings },
+                    onOpenProjectModal: { activeModal = .openProject },
+                    onOpenPermissions: { PermissionsWindowController.shared.show() },
+                    onImportVideo: openVideoPanel,
+                    onSaveDiagnostics: saveDiagnosticsZipPanel
+                )
 
-            Divider().overlay(p.shellRuleSoft)
+                Rectangle()
+                    .fill(p.shellRuleSoft)
+                    .frame(height: 1)
 
-            // Center Stage Row (Docked Left AI Chat + Preview Stage + Floating Right Inspector & Rail)
-            HStack(spacing: 0) {
-                if controller.mode == .edit && controller.chatOpen {
-                    ChatStripView(
-                        controller: controller,
-                        i18n: i18n,
-                        viewModel: chatViewModel,
-                        services: services,
-                        onOpenProviderSettings: { activeModal = .aiSettings }
-                    )
-                    Divider().overlay(p.borderSoft)
-                }
-
-                ZStack(alignment: .topTrailing) {
-                    centerStage
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(
-                            RadialGradient(
-                                colors: [p.bgGlow, p.bg],
-                                center: UnitPoint(x: 0.52, y: 0.32),
-                                startRadius: 10,
-                                endRadius: 560
-                            )
-                        )
-
-                    if controller.mode == .edit {
-                        FloatingInspectorView(
+                // Center Stage Row (Docked Left AI Chat + Preview Stage + Floating Right Inspector & Rail)
+                HStack(spacing: 0) {
+                    if controller.mode == .edit && controller.chatOpen {
+                        ChatStripView(
                             controller: controller,
                             i18n: i18n,
+                            viewModel: chatViewModel,
                             services: services,
-                            onEditClip: { clipId in activeModal = .editClip(clipId) },
-                            onOpenAiSettings: { activeModal = .aiSettings }
+                            onOpenProviderSettings: { activeModal = .aiSettings }
                         )
+                        Rectangle()
+                            .fill(p.borderSoft)
+                            .frame(width: 1)
+                    }
+
+                    ZStack(alignment: .topTrailing) {
+                        centerStage
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(
+                                RadialGradient(
+                                    colors: [p.bgGlow, p.bg],
+                                    center: UnitPoint(x: 0.52, y: 0.32),
+                                    startRadius: 10,
+                                    endRadius: 560
+                                )
+                            )
+
+                        if controller.mode == .edit {
+                            FloatingInspectorView(
+                                controller: controller,
+                                i18n: i18n,
+                                services: services,
+                                scrollToBottom: inspectorScrollBottom,
+                                showCaptionsSubpane: $showCaptionsSubpane,
+                                onEditClip: { clipId in activeModal = .editClip(clipId, dragged: false) },
+                                onOpenAiSettings: { activeModal = .aiSettings }
+                            )
+                        }
                     }
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if controller.mode != .rec {
-                Divider().overlay(p.shellRule)
-                V4TimelineView(controller: controller, i18n: i18n, services: services)
-                    .frame(height: controller.mode == .media ? 188 : 392)
+                if controller.mode != .rec {
+                    Rectangle()
+                        .fill(p.shellRule)
+                        .frame(height: 1)
+                    V4TimelineView(controller: controller, i18n: i18n, services: services)
+                        .frame(height: controller.mode == .media ? 188 : 392)
+                }
             }
-        }
-        .background(p.bg)
-        .overlay {
+            .background(p.bg)
+
+            // In-window Popover Menus (`03_wordmark_menu.png` & `04_presets_menu.png`)
+            if openMenu != .none {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .onTapGesture { openMenu = .none }
+
+                if openMenu == .wordmark {
+                    WordmarkAppMenuView(
+                        controller: controller,
+                        i18n: i18n,
+                        services: services,
+                        onOpenProjectModal: { activeModal = .openProject },
+                        onOpenRecordings: { activeModal = .manageRecordings },
+                        onOpenShortcuts: { activeModal = .shortcuts },
+                        onOpenSettings: { activeModal = .aiSettings },
+                        onSaveDiagnostics: saveDiagnosticsZipPanel,
+                        onClose: { openMenu = .none }
+                    )
+                    .offset(x: 78, y: 52)
+                } else if openMenu == .presets {
+                    StylePresetsPopoverView(controller: controller, services: services) {
+                        openMenu = .none
+                    }
+                    .offset(x: 960, y: 49)
+                }
+            }
+
+            // In-window Modal Overlay (`18`..`22`)
             if activeModal != .none {
-                ZStack {
-                    Color.black.opacity(0.56)
+                let isTopAlignedExport = (activeModal == .export)
+                let isEditClip: Bool = {
+                    if case .editClip = activeModal { return true }
+                    return false
+                }()
+                ZStack(alignment: (isTopAlignedExport || isEditClip) ? .top : .center) {
+                    Color.black.opacity(0.58)
                         .ignoresSafeArea()
                         .onTapGesture { activeModal = .none }
 
@@ -123,10 +174,12 @@ public struct EditorShellView: View {
                             RoundedRectangle(cornerRadius: 16)
                                 .stroke(p.border, lineWidth: 1)
                         )
-                        .shadow(color: .black.opacity(0.55), radius: 32, y: 12)
+                        .shadow(color: .black.opacity(0.55), radius: 34, y: 14)
+                        .padding(.top, isTopAlignedExport ? 53 : (isEditClip ? 42 : 0))
                 }
             }
         }
+        .ignoresSafeArea(.all)
         .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(services.darkMode ? .dark : .light)
     }
@@ -135,7 +188,7 @@ public struct EditorShellView: View {
     private var modalSheetContent: some View {
         switch activeModal {
         case .export:
-            ExportSheetView(controller: controller, i18n: i18n, onClose: { activeModal = .none })
+            ExportSheetView(controller: controller, i18n: i18n, services: services, onClose: { activeModal = .none })
         case .aiSettings:
             SettingsView(i18n: i18n, services: services, onClose: { activeModal = .none })
         case .shortcuts:
@@ -144,8 +197,14 @@ public struct EditorShellView: View {
             ManageRecordingsModalView(controller: controller, services: services, onClose: { activeModal = .none })
         case .openProject:
             OpenProjectModalView(controller: controller, services: services, onClose: { activeModal = .none })
-        case let .editClip(clipId):
-            EditClipModalView(controller: controller, services: services, clipId: clipId, onClose: { activeModal = .none })
+        case let .editClip(clipId, dragged):
+            EditClipModalView(
+                controller: controller,
+                services: services,
+                clipId: clipId,
+                initialDraggedDemo: dragged,
+                onClose: { activeModal = .none }
+            )
         case .none:
             EmptyView()
         }
@@ -157,10 +216,15 @@ public struct EditorShellView: View {
         case .media:
             mediaStage
         case .edit:
+            // Exact Legacy PreviewFrame placement:
+            // When inspector open: free stage width = 1040 (1438 - 398), height = 447 ->
+            // padding(.vertical, 15) gives 417px height -> 683x417 centered at x=177, y=73!
+            // When chat open (392px) + inspector open (398px): free stage width = 648 ->
+            // padding(.horizontal, 9) gives 630x385 centered at x=408, y=89!
             MetalPreviewContainerView(controller: controller, webcam: webcam)
-                .padding(.trailing, controller.inspectorOpen ? 378 : 74)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
+                .padding(.trailing, controller.inspectorOpen ? 401 : 82)
+                .padding(.top, 14)
+                .padding(.bottom, 15)
         case .rec:
             recStage
         }
@@ -169,7 +233,6 @@ public struct EditorShellView: View {
     private var mediaStage: some View {
         let p = services.palette
         return VStack(spacing: 18) {
-            // Centered search field matching `07_mode_media.png`
             HStack(spacing: 8) {
                 LucideIconView("search", size: 14, strokeWidth: 2.0, fallback: "magnifyingglass")
                     .foregroundStyle(p.muted)
@@ -192,7 +255,7 @@ public struct EditorShellView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 160)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 220), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
+                LazyVGrid(columns: [GridItem(.fixed(310), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
                     ForEach(controller.document.assets) { asset in
                         VStack(alignment: .leading, spacing: 8) {
                             ZStack {
@@ -204,7 +267,7 @@ public struct EditorShellView: View {
                                 LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
                                     .foregroundStyle(.white)
                             }
-                            .frame(height: 92)
+                            .frame(height: 100)
                             .clipShape(RoundedRectangle(cornerRadius: 9))
 
                             VStack(alignment: .leading, spacing: 3) {
@@ -217,6 +280,9 @@ public struct EditorShellView: View {
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(p.muted)
                                     Spacer()
+                                    Text("4 MB")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(p.muted)
                                     Circle()
                                         .fill(p.brand)
                                         .frame(width: 6, height: 6)
@@ -254,55 +320,268 @@ public struct EditorShellView: View {
 
             Spacer()
         }
-        .frame(maxWidth: 640)
-        .padding(.top, 24)
+        .frame(maxWidth: 960)
+        .padding(.top, 20)
         .padding(.horizontal, 24)
     }
 
+    // MARK: - Exact Record Mode (`08_mode_record.png`)
+
     private var recStage: some View {
         let p = services.palette
-        return VStack(spacing: 18) {
-            LucideIconView("monitor", size: 42, strokeWidth: 1.8, fallback: "display")
-                .foregroundStyle(capture.isRecording ? p.danger : p.brand)
-            Text(capture.selectedSource?.title ?? "Ready to record with ScreenCaptureKit")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(p.fgEmphasis)
-            Text("Choose a screen or window, then start a fresh recording or append directly onto the current project timeline.")
-                .font(.caption)
-                .foregroundStyle(p.muted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
+        return VStack(spacing: 16) {
+            HStack(alignment: .top, spacing: 24) {
+                // Left 16:9 Preview Card (`max-w=720`, centered vertically)
+                VStack {
+                    Spacer(minLength: 0)
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: 16)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(hex: "#181b21"), Color(hex: "#101217")],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16)
+                                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                            )
+                            .shadow(color: .black.opacity(0.55), radius: 34, y: 16)
 
-            HStack(spacing: 12) {
-                Button("Choose Source…") {
-                    SourceSelectorWindowController.shared.show(capture: capture) { _ in }
-                }
-                .buttonStyle(.bordered)
+                        // Top-left red-dot source pill
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(p.danger)
+                                .frame(width: 7, height: 7)
+                            Text(capture.selectedSource?.title ?? "Choose what to record")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                        .padding(16)
 
-                Button("Start recording") {
-                    if let handoff = onHandoffToHudRecord {
-                        handoff(false)
-                    } else {
-                        Task { await capture.startRecording(appendToCurrentProject: false) }
+                        // Center camera placeholder / live preview
+                        VStack(spacing: 8) {
+                            LucideIconView("monitor-smartphone", size: 24, strokeWidth: 1.8, fallback: "display")
+                                .foregroundStyle(Color.white.opacity(0.75))
+                            Text(capture.selectedSource?.title ?? "Choose what to record")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(Color.white.opacity(0.82))
+                            Text("Turn on the camera for a live preview")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Color.white.opacity(0.50))
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .frame(maxWidth: 720)
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.brand)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // T-001: Add to current project
-                if !controller.document.timeline.clips.isEmpty {
-                    Button("+ Add to current project") {
-                        if let handoff = onHandoffToHudRecord {
-                            handoff(true)
-                        } else {
-                            Task { await capture.startRecording(appendToCurrentProject: true) }
+                // Right 360px 8-row Settings Card (`.recPanel`)
+                VStack(spacing: 0) {
+                    recPickerRow(
+                        icon: "monitor-smartphone",
+                        fallback: "display",
+                        title: "Source",
+                        value: capture.selectedSource?.title ?? "Choose what to record",
+                        palette: p
+                    ) {
+                        SourceSelectorWindowController.shared.show(capture: capture) { _ in }
+                    }
+                    Divider().overlay(p.borderSoft)
+
+                    recToggleRow(
+                        icon: capture.captureSystemAudio ? "volume-2" : "volume-x",
+                        fallback: "speaker.slash",
+                        title: "System audio",
+                        isOn: $capture.captureSystemAudio,
+                        palette: p
+                    )
+                    Divider().overlay(p.borderSoft)
+
+                    recToggleRow(
+                        icon: capture.captureMicrophone ? "mic" : "mic-off",
+                        fallback: "mic.slash",
+                        title: "Microphone",
+                        isOn: $capture.captureMicrophone,
+                        palette: p
+                    )
+                    Divider().overlay(p.borderSoft)
+
+                    recToggleRow(
+                        icon: capture.captureWebcam ? "camera" : "camera-off",
+                        fallback: "video.slash",
+                        title: "Camera",
+                        isOn: $capture.captureWebcam,
+                        palette: p
+                    )
+                    Divider().overlay(p.borderSoft)
+
+                    recToggleRow(
+                        icon: "mouse-pointer-2",
+                        fallback: "cursorarrow",
+                        title: "Editable cursor",
+                        isOn: $capture.captureEditableCursor,
+                        palette: p
+                    )
+                    Divider().overlay(p.borderSoft)
+
+                    recToggleRow(
+                        icon: "zoom-in",
+                        fallback: "plus.magnifyingglass",
+                        title: "Auto-zoom after recording",
+                        isOn: $recAutoZoom,
+                        palette: p
+                    )
+                    Divider().overlay(p.borderSoft)
+
+                    recToggleRow(
+                        icon: "layout-grid",
+                        fallback: "square.grid.2x2",
+                        title: "Hide desktop icons",
+                        isOn: $recHideDesktopIcons,
+                        palette: p
+                    )
+                    Divider().overlay(p.borderSoft)
+
+                    recPickerRow(
+                        icon: "folder-open",
+                        fallback: "folder",
+                        title: "Recordings folder",
+                        value: "recordings",
+                        palette: p
+                    ) {
+                        let panel = NSOpenPanel()
+                        panel.canChooseDirectories = true
+                        panel.canChooseFiles = false
+                        if panel.runModal() == .OK, let dir = panel.url {
+                            services.settings.recordingsDir = dir.path
+                            services.saveSettings()
                         }
                     }
-                    .buttonStyle(.bordered)
+
+                    Spacer(minLength: 0)
                 }
+                .frame(width: 360)
+                .frame(maxHeight: 700)
+                .background(p.surface1, in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border, lineWidth: 1))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // Centered Footer: Cancel + Start recording (`176x52`, mint `#10b981`) + caption
+            VStack(spacing: 10) {
+                HStack(spacing: 12) {
+                    Button {
+                        controller.mode = .edit
+                    } label: {
+                        Text("Cancel")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                            .padding(.horizontal, 20)
+                            .frame(height: 44)
+                            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        onHandoffToHudRecord?(false)
+                    } label: {
+                        HStack(spacing: 9) {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 9, height: 9)
+                            Text("Start recording")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(p.accentOn)
+                        }
+                        .frame(width: 176, height: 52)
+                        .background(p.brand, in: RoundedRectangle(cornerRadius: 13))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text("Opens the recording bar and closes this editor window.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.muted)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 24)
+    }
+
+    private func recPickerRow(
+        icon: String,
+        fallback: String,
+        title: String,
+        value: String,
+        palette p: ResolvedThemePalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 10) {
+            LucideIconView(icon, size: 15, strokeWidth: 1.9, fallback: fallback)
+                .foregroundStyle(p.muted)
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(p.fg2)
+            Spacer()
+            Button(action: action) {
+                HStack(spacing: 6) {
+                    Text(value)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                        .lineLimit(1)
+                    LucideIconView("chevron-down", size: 13, strokeWidth: 2.0, fallback: "chevron.down")
+                        .foregroundStyle(p.muted)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 54)
+    }
+
+    private func recToggleRow(
+        icon: String,
+        fallback: String,
+        title: String,
+        isOn: Binding<Bool>,
+        palette p: ResolvedThemePalette
+    ) -> some View {
+        HStack(spacing: 10) {
+            LucideIconView(icon, size: 15, strokeWidth: 1.9, fallback: fallback)
+                .foregroundStyle(isOn.wrappedValue ? p.fg2 : p.muted)
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(p.fg2)
+            Spacer()
+            Button {
+                isOn.wrappedValue.toggle()
+            } label: {
+                Text(isOn.wrappedValue ? "On" : "Off")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(isOn.wrappedValue ? p.brand : p.muted)
+                    .frame(width: 44, height: 30)
+                    .background(isOn.wrappedValue ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(isOn.wrappedValue ? p.brand.opacity(0.55) : Color.clear, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 54)
     }
 
     private func openVideoPanel() {
@@ -318,51 +597,90 @@ public struct EditorShellView: View {
         guard let zipData = try? services.buildDiagnosticsZip(for: controller) else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.zip]
-        panel.nameFieldStringValue = "openscreen-diagnostics-\(Int(Date().timeIntervalSince1970)).zip"
+        panel.nameFieldStringValue = "openscreen-diagnostics.zip"
         if panel.runModal() == .OK, let url = panel.url {
             try? zipData.write(to: url, options: .atomic)
-            NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 }
 
 @MainActor
-public final class EditorMainWindowController {
+public final class EditorMainWindowController: NSObject, NSWindowDelegate {
     public static let shared = EditorMainWindowController()
 
-    /// ZERO hardcoded demo fallback on normal startup: loads most recent real project or empty workspace.
     public let controller = AppDocumentController()
     public private(set) var window: NSWindow?
     public var onHandoffToHudRecord: ((Bool) -> Void)?
 
-    public func show(initialModal: EditorModalKind = .none) {
-        if window == nil {
-            let root = EditorShellView(
+    public var isVisible: Bool {
+        window?.isVisible ?? false
+    }
+
+    public func show(
+        initialModal: EditorModalKind = .none,
+        initialMenu: TopBarMenuKind = .none,
+        initialInspectorScrollBottom: Bool = false,
+        initialCaptionsOpen: Bool = false
+    ) {
+        if let existing = window {
+            if initialModal != .none || initialMenu != .none || initialInspectorScrollBottom || initialCaptionsOpen {
+                let hv = NSHostingView(
+                    rootView: EditorShellView(
+                        controller: controller,
+                        initialModal: initialModal,
+                        initialMenu: initialMenu,
+                        initialInspectorScrollBottom: initialInspectorScrollBottom,
+                        initialCaptionsOpen: initialCaptionsOpen,
+                        onHandoffToHudRecord: onHandoffToHudRecord
+                    )
+                )
+                if #available(macOS 13.3, *) {
+                    hv.safeAreaRegions = []
+                }
+                existing.contentView = hv
+            }
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1438, height: 898),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "OpenScreen Studio"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.minSize = NSSize(width: 1120, height: 740)
+        win.center()
+        win.delegate = self
+        let hv = NSHostingView(
+            rootView: EditorShellView(
                 controller: controller,
                 initialModal: initialModal,
-                onHandoffToHudRecord: { [weak self] appendToCurrent in
-                    self?.onHandoffToHudRecord?(appendToCurrent)
-                }
+                initialMenu: initialMenu,
+                initialInspectorScrollBottom: initialInspectorScrollBottom,
+                initialCaptionsOpen: initialCaptionsOpen,
+                onHandoffToHudRecord: onHandoffToHudRecord
             )
-            let hosting = NSHostingController(rootView: root)
-            let win = NSWindow(contentViewController: hosting)
-            win.title = "OpenScreen"
-            win.setContentSize(NSSize(width: 1438, height: 898))
-            win.minSize = NSSize(width: 1024, height: 680)
-            win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            win.isReleasedWhenClosed = false
-            win.center()
-            self.window = win
+        )
+        if #available(macOS 13.3, *) {
+            hv.safeAreaRegions = []
         }
-        window?.makeKeyAndOrderFront(nil)
+        win.contentView = hv
+        win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        self.window = win
     }
 
     public func hide() {
         window?.orderOut(nil)
     }
 
-    public var isVisible: Bool {
-        window?.isVisible ?? false
+    public func windowWillClose(_ notification: Notification) {
+        controller.playing = false
+        LiveAudioEngine.shared.stopEngine()
     }
 }

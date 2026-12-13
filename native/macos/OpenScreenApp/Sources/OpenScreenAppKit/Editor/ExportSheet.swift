@@ -327,17 +327,15 @@ public struct ExportSheetView: View {
 
     public var body: some View {
         let p = services.palette
-        VStack(spacing: 0) {
-            // Header
-            HStack(spacing: 10) {
-                LucideIconView("download", size: 17, strokeWidth: 2.0, fallback: "square.and.arrow.up")
-                    .foregroundStyle(p.brand)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(i18n.string("export.title"))
-                        .font(.system(size: 16, weight: .semibold))
+        VStack(alignment: .leading, spacing: 20) {
+            // Header (`20_dialog_export.png`, top-aligned 960x389 card)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Export")
+                        .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(p.fgEmphasis)
-                    Text("Hardware-accelerated VideoToolbox H.264 MP4 & GIF export")
-                        .font(.caption)
+                    Text("Save your edit as a video or a GIF")
+                        .font(.system(size: 13))
                         .foregroundStyle(p.muted)
                 }
                 Spacer()
@@ -349,142 +347,116 @@ public struct ExportSheetView: View {
                         dismiss()
                     }
                 } label: {
-                    LucideIconView("x", size: 15, strokeWidth: 2.0, fallback: "xmark")
+                    LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
-                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
 
-            Divider().overlay(p.borderSoft)
+            // Format choice row (`MP4 | GIF`)
+            HStack(spacing: 10) {
+                exportChoiceButton(
+                    icon: "film",
+                    fallback: "film",
+                    title: "MP4",
+                    subtitle: nil,
+                    active: format == .mp4,
+                    height: 44,
+                    palette: p
+                ) { format = .mp4; fps = 60 }
 
-            HStack(alignment: .top, spacing: 20) {
-                // Left column: Summary & resolution card
-                VStack(alignment: .leading, spacing: 12) {
-                    ZStack {
-                        if let wp = WallpaperAssetLoader.shared.image(for: controller.composition.wallpaperValue) {
-                            Image(nsImage: wp)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            LinearGradient(colors: [Color(hex: "#0f172a"), Color(hex: "#1e3a8a")], startPoint: .topLeading, endPoint: .bottomTrailing)
-                        }
-                        VStack(spacing: 6) {
-                            LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
-                                .foregroundStyle(.white)
-                            Text("\(quality.dimensions.width) × \(quality.dimensions.height) · \(fps) fps")
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.45), in: Capsule())
-                        }
-                    }
-                    .frame(height: 196)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        exportMetaRow("Project", controller.document.project.title, palette: p)
-                        exportMetaRow("Duration", String(format: "%.1fs", controller.totalDurationSec), palette: p)
-                        exportMetaRow("Aspect ratio", controller.composition.aspectRatio, palette: p)
-                        exportMetaRow("Encoder", format == .mp4 ? "VideoToolbox H.264" : "ImageIO GIF", palette: p)
-                    }
-                    .padding(12)
-                    .background(p.surface2.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.borderSoft, lineWidth: 1))
-                }
-                .frame(width: 310)
-
-                // Right column: Format, quality, FPS & status
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Format").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
-                        Picker("Format", selection: $format) {
-                            ForEach(NativeExportFormat.allCases) { f in
-                                Text(f.rawValue).tag(f)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                    }
-
-                    if format == .mp4 {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Quality").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
-                            Picker("Quality", selection: $quality) {
-                                ForEach(NativeExportQuality.allCases) { q in
-                                    Text(q.rawValue).tag(q)
-                                }
-                            }
-                            .labelsHidden()
-                        }
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Frame Rate").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
-                            Picker("Frame Rate", selection: $fps) {
-                                Text("24 fps").tag(24)
-                                Text("30 fps").tag(30)
-                                Text("60 fps").tag(60)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("GIF Frame Rate").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
-                            Picker("GIF FPS", selection: $fps) {
-                                Text("15 fps").tag(15)
-                                Text("24 fps").tag(24)
-                                Text("30 fps").tag(30)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                        }
-                        Toggle("Loop GIF seamlessly", isOn: $gifLoop)
-                            .foregroundStyle(p.fg)
-                    }
-
-                    if coordinator.isExporting {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ProgressView(value: coordinator.progress)
-                                .tint(p.brand)
-                            Text(coordinator.statusText)
-                                .font(.caption)
-                                .foregroundStyle(p.muted)
-                        }
-                    } else if let url = coordinator.exportedURL {
-                        HStack {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(p.brand)
-                            Text(url.lastPathComponent)
-                                .font(.caption)
-                                .foregroundStyle(p.fg)
-                                .lineLimit(1)
-                            Spacer()
-                            Button("Reveal in Finder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([url])
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    } else if let err = coordinator.errorMessage {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundStyle(p.danger)
-                    }
-
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                exportChoiceButton(
+                    icon: "download",
+                    fallback: "photo.on.rectangle",
+                    title: "GIF",
+                    subtitle: nil,
+                    active: format == .gif,
+                    height: 44,
+                    palette: p
+                ) { format = .gif; fps = 24 }
             }
-            .padding(20)
 
-            Divider().overlay(p.borderSoft)
+            // Quality row (`720p | 1080p | Source`)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Quality")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.fg)
 
-            HStack {
+                HStack(spacing: 10) {
+                    exportChoiceButton(
+                        icon: nil,
+                        fallback: "",
+                        title: "720p",
+                        subtitle: "1178 × 720",
+                        active: quality == .p720,
+                        height: 54,
+                        palette: p
+                    ) { quality = .p720 }
+
+                    exportChoiceButton(
+                        icon: nil,
+                        fallback: "",
+                        title: "1080p",
+                        subtitle: "1768 × 1080",
+                        active: quality == .p1080,
+                        height: 54,
+                        palette: p
+                    ) { quality = .p1080 }
+
+                    exportChoiceButton(
+                        icon: nil,
+                        fallback: "",
+                        title: "Source",
+                        subtitle: "1890 × 1154",
+                        active: quality == .matchRecording || quality == .p2160,
+                        height: 54,
+                        palette: p
+                    ) { quality = .matchRecording }
+                }
+            }
+
+            // Frame rate row (`24 | 30 | 60`)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Frame rate")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.fg)
+
+                HStack(spacing: 10) {
+                    ForEach(format == .mp4 ? [24, 30, 60] : [15, 24, 30], id: \.self) { rate in
+                        exportChoiceButton(
+                            icon: nil,
+                            fallback: "",
+                            title: "\(rate)",
+                            subtitle: nil,
+                            active: fps == rate,
+                            height: 36,
+                            palette: p
+                        ) { fps = rate }
+                    }
+                }
+            }
+
+            if coordinator.isExporting {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: coordinator.progress).tint(p.brand)
+                    Text(coordinator.statusText).font(.caption).foregroundStyle(p.muted)
+                }
+            } else if let url = coordinator.exportedURL {
+                HStack {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(p.brand)
+                    Text(url.lastPathComponent).font(.caption).foregroundStyle(p.fg).lineLimit(1)
+                    Spacer()
+                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        .buttonStyle(.bordered)
+                }
+            } else if let err = coordinator.errorMessage {
+                Text(err).font(.caption).foregroundStyle(p.danger)
+            }
+
+            // Footer right-aligned Cancel + solid mint Export MP4
+            HStack(spacing: 10) {
+                Spacer()
                 Button(coordinator.isExporting ? "Cancel Export" : "Cancel") {
                     if coordinator.isExporting {
                         coordinator.cancel()
@@ -496,46 +468,67 @@ public struct ExportSheetView: View {
                 .buttonStyle(.plain)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(p.fg2)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
-
-                Spacer()
+                .padding(.horizontal, 16)
+                .frame(height: 36)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
 
                 Button {
                     chooseSavePathAndExport()
                 } label: {
                     HStack(spacing: 7) {
                         LucideIconView("download", size: 14, strokeWidth: 2.0, fallback: "square.and.arrow.up")
-                        Text(format == .mp4 ? "Export MP4…" : "Export GIF…")
+                        Text(format == .mp4 ? "Export MP4" : "Export GIF")
                     }
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(p.accentOn)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
+                    .frame(height: 36)
+                    .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
                 .disabled(coordinator.isExporting)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
         }
-        .frame(width: 780, height: 500)
-        .background(p.surface1)
+        .padding(24)
+        .frame(width: 960)
+        .background(p.surface)
     }
 
-    private func exportMetaRow(_ label: String, _ value: String, palette p: ResolvedThemePalette) -> some View {
-        HStack {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(p.muted)
-            Spacer()
-            Text(value)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(p.fg)
-                .lineLimit(1)
+    private func exportChoiceButton(
+        icon: String?,
+        fallback: String,
+        title: String,
+        subtitle: String?,
+        active: Bool,
+        height: CGFloat,
+        palette p: ResolvedThemePalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                HStack(spacing: 7) {
+                    if let icon {
+                        LucideIconView(icon, size: 15, strokeWidth: 2.0, fallback: fallback)
+                            .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                    }
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                }
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: height, maxHeight: height)
+            .background(active ? p.accentSoft : p.surface2.opacity(0.85), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9)
+                    .stroke(active ? p.brand : p.border, lineWidth: 1)
+            )
         }
+        .buttonStyle(.plain)
     }
 
     private func chooseSavePathAndExport() {

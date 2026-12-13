@@ -607,7 +607,7 @@ public struct ChatStripView: View {
     }
 
     private var showWelcomeState: Bool {
-        !viewModel.hasConfiguredCredential && !viewModel.messages.contains(where: { $0.role == .user })
+        !viewModel.hasConfiguredCredential
     }
 
     public var body: some View {
@@ -690,7 +690,9 @@ public struct ChatStripView: View {
             }
 
             if showWelcomeState {
-                chatWelcomeView(palette: p)
+                ScrollView(showsIndicators: false) {
+                    chatWelcomeView(palette: p)
+                }
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -716,7 +718,8 @@ public struct ChatStripView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(p.fg)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.top, 10)
+                .padding(.bottom, 26)
                 .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
                 .onSubmit {
@@ -758,33 +761,35 @@ public struct ChatStripView: View {
             }
             .padding(14)
         }
-        .frame(width: p.chatW)
-        .background(p.surface)
+                .frame(width: p.chatW)
+                .background(p.bg)
     }
 
     private func chatWelcomeView(palette p: ResolvedThemePalette) -> some View {
-        VStack(spacing: 16) {
-            Spacer()
+        VStack(spacing: 14) {
             VStack(spacing: 8) {
-                LucideIconView("sparkles", size: 24, strokeWidth: 2.0, fallback: "sparkles")
-                    .foregroundStyle(p.brand)
                 Text("Bring your own AI")
                     .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(p.fgEmphasis)
-                Text("Connect Claude, OpenAI, Gemini, or another provider to edit with natural language.")
+                Text("The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.")
                     .font(.system(size: 12))
                     .foregroundStyle(p.muted)
                     .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+                    .frame(maxWidth: 272)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.top, 12)
 
-            VStack(alignment: .leading, spacing: 8) {
-                bulletRow("Add zooms, cuts, speed ramps & annotations", palette: p)
-                bulletRow("Refine transcript wording & generate captions", palette: p)
-                bulletRow("Adjust backgrounds, frames & camera layouts", palette: p)
+            VStack(alignment: .leading, spacing: 9) {
+                bulletRow("Cut silences, tighten pauses, drop filler words", palette: p)
+                bulletRow("Add captions, zoom on the camera, generate a title", palette: p)
+                bulletRow("Rewrite a section, rephrase, or rearrange clips on request", palette: p)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(p.fg.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+            .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.borderSoft, lineWidth: 1))
 
             Button(action: onOpenProviderSettings) {
                 HStack(spacing: 6) {
@@ -794,21 +799,14 @@ public struct ChatStripView: View {
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(p.accentOn)
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .frame(maxWidth: .infinity, minHeight: 38)
                 .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
             }
             .buttonStyle(.plain)
 
-            HStack(alignment: .top, spacing: 6) {
-                LucideIconView("info", size: 13, strokeWidth: 2.0, fallback: "info.circle")
-                    .foregroundStyle(p.muted)
-                Text("Your API keys stay on this computer and go directly to the provider you choose.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.muted)
-            }
-            Spacer()
+            Spacer(minLength: 4)
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 16)
     }
 
     private func bulletRow(_ text: String, palette p: ResolvedThemePalette) -> some View {
@@ -820,6 +818,7 @@ public struct ChatStripView: View {
             Text(text)
                 .font(.system(size: 12))
                 .foregroundStyle(p.fg2)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

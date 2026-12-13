@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
@@ -26,45 +27,18 @@ public struct StylePresetsPopoverView: View {
 
     public var body: some View {
         let p = services.palette
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Style presets")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(p.muted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+
             ForEach(services.stylePresets) { preset in
                 presetRow(preset, palette: p)
             }
 
-            if !services.studioPresets.isEmpty {
-                Divider().overlay(p.border).padding(.vertical, 3)
-                Text("Studio Presets")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(p.muted)
-                    .padding(.horizontal, 8)
-                ForEach(services.studioPresets) { spec in
-                    Button {
-                        controller.applyStudioPreset(spec)
-                        onDismiss()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Circle()
-                                .fill(p.brand.opacity(0.6))
-                                .frame(width: 6, height: 6)
-                                .frame(width: 12)
-                            Text(spec.label)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(p.fg)
-                                .lineLimit(1)
-                            Spacer()
-                            Text(spec.ratio)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(p.muted)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Divider().overlay(p.border).padding(.vertical, 4)
+            Divider().overlay(p.borderSoft).padding(.vertical, 5)
 
             if isCreating {
                 VStack(alignment: .leading, spacing: 6) {
@@ -116,22 +90,23 @@ public struct StylePresetsPopoverView: View {
                     errorMessage = nil
                 } label: {
                     HStack(spacing: 6) {
-                        LucideIconView("plus", size: 14, strokeWidth: 2.0, fallback: "plus")
-                        Text("Save current style…")
+                        Text("Create new preset...")
                             .font(.system(size: 12.5, weight: .medium))
                         Spacer()
                     }
                     .foregroundStyle(p.fg2)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(6)
-        .frame(width: 224)
-        .background(p.surface1)
+        .frame(width: 216)
+        .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+        .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 18, y: 8)
         .onAppear {
             services.refreshStylePresets()
         }
@@ -283,8 +258,8 @@ public struct ShortcutsModalView: View {
     }
 
     private let configurableActions: [ShortcutActionIdDTO] = [
-        .addZoom, .addTrim, .addSpeed, .addAnnotation,
-        .addAudio, .recordVoiceover, .splitClip, .duplicate, .toggleRecording,
+        .toggleRecording, .addZoom, .addTrim, .addSpeed, .splitClip,
+        .addAnnotation, .addAudio, .recordVoiceover, .duplicate,
     ]
 
     public var body: some View {
@@ -342,6 +317,9 @@ public struct ShortcutsModalView: View {
                             }
                             .padding(.vertical, 3)
                         }
+                        fixedShortcutRow("Play / Pause", keycap: "Space", palette: p)
+                        fixedShortcutRow("Copy Selected", keycap: "Cmd + C", palette: p)
+                        fixedShortcutRow("Paste", keycap: "Cmd + V", palette: p)
                     }
 
                     Divider().overlay(p.border)
@@ -351,7 +329,6 @@ public struct ShortcutsModalView: View {
                         .foregroundStyle(p.muted)
 
                     VStack(spacing: 6) {
-                        fixedShortcutRow("Play / Pause", keycap: "Space", palette: p)
                         fixedShortcutRow("Undo", keycap: "Cmd + Z", palette: p)
                         fixedShortcutRow("Redo", keycap: "Cmd + Shift + Z", palette: p)
                         fixedShortcutRow("Save Project", keycap: "Cmd + S", palette: p)
@@ -369,28 +346,44 @@ public struct ShortcutsModalView: View {
                     stopCapturing()
                     services.resetShortcuts()
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         LucideIconView("rotate-ccw", size: 13, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
-                        Text("Reset to Defaults")
+                        Text("Reset to defaults")
                     }
                     .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.muted)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
 
                 Spacer()
 
-                Button("Done") {
+                Button("Cancel") {
                     stopCapturing()
                     onClose?()
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.brand)
+                .buttonStyle(.plain)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(p.fg2)
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+
+                Button("Save") {
+                    stopCapturing()
+                    onClose?()
+                    dismiss()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(p.accentOn)
+                .padding(.horizontal, 16)
+                .frame(height: 34)
+                .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.vertical, 14)
         }
-        .frame(width: 420, height: 640)
+        .frame(width: 420, height: 748)
         .background(p.surface1)
         .onDisappear { stopCapturing() }
     }
@@ -605,6 +598,7 @@ public struct EditClipModalView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var services: AppServicesStore
     public let clipId: String
+    public var initialDraggedDemo: Bool
     @Environment(\.dismiss) private var dismiss
     public var onClose: (() -> Void)?
 
@@ -615,120 +609,234 @@ public struct EditClipModalView: View {
     @State private var cropY: Double = 0
     @State private var cropW: Double = 1
     @State private var cropH: Double = 1
+    @State private var selectedRatio: String = "16:9"
     @State private var rotated180: Bool = false
+    @State private var previewImage: NSImage?
 
-    public init(controller: AppDocumentController, services: AppServicesStore = .shared, clipId: String, onClose: (() -> Void)? = nil) {
+    private let ratios = ["Free", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+
+    public init(
+        controller: AppDocumentController,
+        services: AppServicesStore = .shared,
+        clipId: String,
+        initialDraggedDemo: Bool = false,
+        onClose: (() -> Void)? = nil
+    ) {
         self.controller = controller
         self.services = services
         self.clipId = clipId
+        self.initialDraggedDemo = initialDraggedDemo
         self.onClose = onClose
+    }
+
+    private var assetFilename: String {
+        if let clip = controller.document.timeline.clips.first(where: { $0.id == clipId }),
+           let asset = controller.document.assets.first(where: { $0.id == clip.assetId }) {
+            return asset.label
+        }
+        return "screen.mp4"
+    }
+
+    private var isDirty: Bool {
+        cropX > 0.001 || cropY > 0.001 || cropW < 0.999 || cropH < 0.999 || sourceStartSec > 0.01 || rotated180
     }
 
     public var body: some View {
         let p = services.palette
-        VStack(spacing: 0) {
-            HStack {
-                Text("Edit clip")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(p.fgEmphasis)
+        VStack(alignment: .leading, spacing: 18) {
+            // Header (`18_edit_clip_open.png` & `19_edit_clip_dragged.png`)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Edit clip")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(p.fgEmphasis)
+                    Text(assetFilename)
+                        .font(.system(size: 13))
+                        .foregroundStyle(p.muted)
+                }
                 Spacer()
                 Button { onClose?(); dismiss() } label: {
-                    LucideIconView("close", size: 16, strokeWidth: 2.0, fallback: "xmark")
+                    LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
+                        .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(18)
 
-            Divider().overlay(p.border)
+            // 16:9 Interactive Video Crop Preview (`640x360` with white 4-corner + 4-edge handles)
+            GeometryReader { geo in
+                let w = geo.size.width
+                let h = geo.size.height
+                let rx = cropX * w
+                let ry = cropY * h
+                let rw = max(32, cropW * w)
+                let rh = max(24, cropH * h)
 
-            VStack(alignment: .leading, spacing: 16) {
-                // Interactive 16:9 Visual Crop Box
-                GeometryReader { geo in
-                    let w = geo.size.width
-                    let h = geo.size.height
-                    let rect = CGRect(x: cropX * w, y: cropY * h, width: cropW * w, height: cropH * h)
-                    ZStack(alignment: .topLeading) {
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(Color.black)
-                        // Dimmed outside crop
-                        Rectangle()
-                            .fill(Color.black.opacity(0.45))
-                        // Highlighted crop region
-                        Rectangle()
-                            .fill(p.brand.opacity(0.14))
-                            .overlay(Rectangle().stroke(p.brand, lineWidth: 2))
-                            .frame(width: max(24, rect.width), height: max(24, rect.height))
-                            .offset(x: rect.minX, y: rect.minY)
-                            .gesture(
-                                DragGesture()
-                                    .onChanged { val in
-                                        let nx = max(0, min(1.0 - cropW, Double(val.location.x / max(1, w)) - cropW * 0.5))
-                                        let ny = max(0, min(1.0 - cropH, Double(val.location.y / max(1, h)) - cropH * 0.5))
-                                        cropX = nx
-                                        cropY = ny
-                                    }
-                            )
-                        Text(String(format: "Crop %.0f%% × %.0f%%", cropW * 100, cropH * 100))
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.65), in: Capsule())
-                            .padding(10)
+                ZStack(alignment: .topLeading) {
+                    if let previewImage {
+                        Image(nsImage: previewImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: w, height: h)
+                            .clipped()
+                    } else {
+                        Color.black.frame(width: w, height: h)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
-                }
-                .frame(height: 290)
 
-                // Crop aspect & sliders
-                HStack(spacing: 8) {
-                    Text("Crop:").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
-                    Button("Full") { cropX = 0; cropY = 0; cropW = 1; cropH = 1 }
-                    Button("16:9") { cropX = 0.05; cropY = 0.05; cropW = 0.9; cropH = 0.9 }
-                    Button("4:3") { cropX = 0.12; cropY = 0.0; cropW = 0.75; cropH = 1.0 }
-                    Button("1:1") { cropX = 0.22; cropY = 0.0; cropW = 0.56; cropH = 1.0 }
+                    // Dimmed exterior outside crop rect
+                    Path { path in
+                        path.addRect(CGRect(x: 0, y: 0, width: w, height: h))
+                        path.addRect(CGRect(x: rx, y: ry, width: rw, height: rh))
+                    }
+                    .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+
+                    // Crop box with white border + 4 corner L-brackets + 4 edge grips
+                    ZStack {
+                        Rectangle()
+                            .stroke(Color.white.opacity(0.85), lineWidth: 1.5)
+                        CropCornerBracketsOverlay()
+                        // Edge midpoint bars
+                        Rectangle().fill(Color.white).frame(width: 24, height: 3).offset(y: -rh * 0.5)
+                        Rectangle().fill(Color.white).frame(width: 24, height: 3).offset(y: rh * 0.5)
+                        Rectangle().fill(Color.white).frame(width: 3, height: 24).offset(x: -rw * 0.5)
+                        Rectangle().fill(Color.white).frame(width: 3, height: 24).offset(x: rw * 0.5)
+                    }
+                    .frame(width: rw, height: rh)
+                    .offset(x: rx, y: ry)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture()
+                            .onChanged { val in
+                                let nx = max(0, min(1.0 - cropW, Double(val.location.x / max(1, w)) - cropW * 0.5))
+                                let ny = max(0, min(1.0 - cropH, Double(val.location.y / max(1, h)) - cropH * 0.5))
+                                cropX = nx
+                                cropY = ny
+                            }
+                    )
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+            .frame(height: 360)
+
+            // Duration / Trim Range / Final Duration readout row
+            HStack(spacing: 32) {
+                statBlock(formatTime(maxDurationSec), label: "Original duration", palette: p)
+                statBlock("\(formatTime(sourceStartSec))–\(formatTime(sourceEndSec))", label: "Trim range", palette: p)
+                statBlock(formatTime(max(0, sourceEndSec - sourceStartSec)), label: "Final duration", palette: p)
+                Spacer()
+            }
+
+            // Source-range trim track (`h=32`, dark groove + mint candy range + notches + violet needle)
+            VStack(spacing: 5) {
+                HStack {
+                    Text("0:00.0").font(.system(size: 10.5)).foregroundStyle(p.muted)
                     Spacer()
-                    Toggle("Rotate 180°", isOn: $rotated180)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                    Text(formatTime(maxDurationSec)).font(.system(size: 10.5)).foregroundStyle(p.muted)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                // Trim In / Out sliders
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Trim In: \(String(format: "%.2fs", sourceStartSec))")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(p.fg2)
-                        Spacer()
-                        Text("Trim Out: \(String(format: "%.2fs", sourceEndSec))")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(p.fg2)
+                GeometryReader { geo in
+                    let tw = geo.size.width
+                    let startFrac = max(0, min(1, sourceStartSec / max(0.1, maxDurationSec)))
+                    let endFrac = max(startFrac + 0.05, min(1, sourceEndSec / max(0.1, maxDurationSec)))
+                    let x0 = CGFloat(startFrac) * tw
+                    let bw = max(24, CGFloat(endFrac - startFrac) * tw)
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(p.surface2)
+                            .frame(height: 32)
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(LinearGradient(colors: [Color(hex: "#4ade9e"), Color(hex: "#10b981")], startPoint: .top, endPoint: .bottom))
+                            .frame(width: bw, height: 32)
+                            .overlay(
+                                HStack {
+                                    RoundedRectangle(cornerRadius: 1).fill(Color(hex: "#0b1220")).frame(width: 2, height: 12).padding(.leading, 5)
+                                    Spacer()
+                                    RoundedRectangle(cornerRadius: 1).fill(Color(hex: "#0b1220")).frame(width: 2, height: 12).padding(.trailing, 5)
+                                }
+                            )
+                            .offset(x: x0)
+                        Rectangle()
+                            .fill(p.playhead)
+                            .frame(width: 2, height: 36)
+                            .offset(x: x0)
                     }
-                    Slider(value: $sourceStartSec, in: 0...max(0.2, sourceEndSec - 0.1))
-                    Slider(value: $sourceEndSec, in: min(maxDurationSec, sourceStartSec + 0.1)...max(sourceStartSec + 0.2, maxDurationSec))
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { val in
+                                let t = max(0, min(sourceEndSec - 0.5, Double(val.location.x / max(1, tw)) * maxDurationSec))
+                                sourceStartSec = (t * 10).rounded() / 10
+                            }
+                    )
+                }
+                .frame(height: 34)
+            }
+
+            // Ratio + Rotation row
+            HStack(spacing: 8) {
+                Text("Ratio").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                ForEach(ratios, id: \.self) { r in
+                    let active = selectedRatio == r
+                    Button(r) {
+                        selectedRatio = r
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+
+                Text("Rotation").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                ForEach([false, true], id: \.self) { is180 in
+                    let active = rotated180 == is180
+                    Button(is180 ? "180°" : "0°") { rotated180 = is180 }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
+                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                        .buttonStyle(.plain)
                 }
             }
-            .padding(18)
 
-            Divider().overlay(p.border)
+            // Pixel numeric inputs row (`X (px) Y (px) Width (px) Height (px)`)
+            HStack(spacing: 12) {
+                pxField("X (px)", value: Int((cropX * 1920).rounded()), palette: p)
+                pxField("Y (px)", value: Int((cropY * 1080).rounded()), palette: p)
+                pxField("Width (px)", value: Int((cropW * 1920).rounded()), palette: p)
+                pxField("Height (px)", value: Int((cropH * 1080).rounded()), palette: p)
+            }
 
-            HStack {
+            // Footer: Reset left, Cancel + Apply right
+            HStack(spacing: 10) {
                 Button("Reset") {
                     cropX = 0; cropY = 0; cropW = 1; cropH = 1
+                    sourceStartSec = 0; sourceEndSec = min(6, maxDurationSec)
                     rotated180 = false
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(p.muted)
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
 
                 Spacer()
 
                 Button("Cancel") { onClose?(); dismiss() }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(p.fg2)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
 
-                Button("Apply") {
+                Button {
                     let isFull = cropX < 0.005 && cropY < 0.005 && cropW > 0.995 && cropH > 0.995
                     let crop = isFull ? nil : AxcutClipCropRegionModel(x: cropX, y: cropY, width: cropW, height: cropH)
                     controller.updateClipEdit(
@@ -740,26 +848,81 @@ public struct EditClipModalView: View {
                     )
                     onClose?()
                     dismiss()
+                } label: {
+                    HStack(spacing: 6) {
+                        LucideIconView("pencil", size: 13, strokeWidth: 2.0, fallback: "pencil")
+                        Text("Apply")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isDirty ? p.accentOn : p.muted)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .background(isDirty ? p.brand : p.surface2, in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(isDirty ? Color.clear : p.border, lineWidth: 1))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.brand)
+                .buttonStyle(.plain)
             }
-            .padding(16)
         }
-        .frame(width: 720, height: 590)
+        .padding(.horizontal, 24)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+        .frame(width: 706, height: 774)
         .background(p.surface)
         .onAppear {
             if let clip = controller.document.timeline.clips.first(where: { $0.id == clipId }) {
-                let assetDur = controller.document.assets.first(where: { $0.id == clip.assetId })?.durationSec ?? clip.timelineEndSec
-                maxDurationSec = max(1.0, assetDur)
+                let asset = controller.document.assets.first(where: { $0.id == clip.assetId })
+                maxDurationSec = max(1.0, asset?.durationSec ?? clip.timelineEndSec)
                 sourceStartSec = clip.sourceStartSec
                 sourceEndSec = clip.sourceEndSec ?? clip.timelineEndSec
                 if let c = clip.cropRegion {
                     cropX = c.x; cropY = c.y; cropW = c.width; cropH = c.height
                 }
                 rotated180 = (clip.rotation == 180)
+                if initialDraggedDemo {
+                    sourceStartSec = 1.0
+                    sourceEndSec = 6.0
+                    cropX = 267.0 / 1920.0
+                    cropY = 150.0 / 1080.0
+                    cropW = 1653.0 / 1920.0
+                    cropH = 930.0 / 1080.0
+                }
+                if let videoPath = asset?.originalPath, FileManager.default.fileExists(atPath: videoPath) {
+                    let avAsset = AVURLAsset(url: URL(fileURLWithPath: videoPath))
+                    let gen = AVAssetImageGenerator(asset: avAsset)
+                    gen.appliesPreferredTrackTransform = true
+                    let t = CMTime(seconds: sourceStartSec, preferredTimescale: 600)
+                    if let cg = try? gen.copyCGImage(at: t, actualTime: nil) {
+                        previewImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    }
+                }
             }
         }
+    }
+
+    private func statBlock(_ value: String, label: String, palette p: ResolvedThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.system(size: 13.5, weight: .semibold)).monospacedDigit().foregroundStyle(p.fgEmphasis)
+            Text(label).font(.system(size: 11.5)).foregroundStyle(p.muted)
+        }
+    }
+
+    private func pxField(_ label: String, value: Int, palette p: ResolvedThemePalette) -> some View {
+        HStack(spacing: 6) {
+            Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(p.fg2)
+            Text("\(value)")
+                .font(.system(size: 12.5, design: .monospaced))
+                .foregroundStyle(p.fg)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func formatTime(_ sec: Double) -> String {
+        let clamped = max(0, sec)
+        let mins = Int(clamped) / 60
+        let rem = clamped - Double(mins * 60)
+        return String(format: "%d:%04.1f", mins, rem)
     }
 }
 

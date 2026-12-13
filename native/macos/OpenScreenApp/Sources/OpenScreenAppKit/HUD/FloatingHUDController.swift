@@ -220,7 +220,7 @@ public struct FloatingHUDView: View {
                 }
 
                 hudBar
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 20)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
@@ -250,21 +250,29 @@ public struct FloatingHUDView: View {
                     Circle().fill(Color(hex: "#a3adb8")).frame(width: 3, height: 3)
                 }
             }
-            .frame(width: 20, height: 28)
+            .frame(width: 24, height: 28)
             .help("Drag bar")
 
             hudDivider
 
-            // Orientation toggle
-            hudIconButton(
-                icon: hud.isVertical ? "panel-left" : "rows-2",
-                fallback: hud.isVertical ? "rectangle.split.3x1" : "rectangle.split.1x2",
-                active: false,
-                help: "Switch horizontal/vertical bar"
-            ) {
+            // Orientation toggle (`01_hud.png` vertical capsule split)
+            Button {
                 hud.activePopover = .none
                 hud.isVertical.toggle()
+            } label: {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(idleFg, lineWidth: 2.0)
+                        .frame(width: 11, height: 18)
+                    Rectangle()
+                        .fill(idleFg)
+                        .frame(width: 11, height: 1.8)
+                }
+                .rotationEffect(.degrees(hud.isVertical ? 90 : 0))
+                .frame(width: 34, height: 34)
             }
+            .buttonStyle(.plain)
+            .help("Switch horizontal/vertical bar")
 
             // Source selector button (intrinsic width, crisp monitor icon + label)
             Button {
@@ -280,7 +288,7 @@ public struct FloatingHUDView: View {
                     }
                 }
                 .foregroundStyle(Color(hex: "#f3f5f8"))
-                .padding(.horizontal, hud.isVertical ? 0 : 8)
+                .padding(.horizontal, hud.isVertical ? 0 : 14)
                 .frame(minWidth: 34, minHeight: 34)
             }
             .buttonStyle(.plain)
@@ -306,7 +314,7 @@ public struct FloatingHUDView: View {
             // Grouped device capsule: Mic, Camera, conditional Eye, Device Settings Gear
             let capsuleLayout = hud.isVertical
                 ? AnyLayout(VStackLayout(spacing: 2))
-                : AnyLayout(HStackLayout(spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 3))
 
             capsuleLayout {
                 hudIconButton(
@@ -363,17 +371,19 @@ public struct FloatingHUDView: View {
                 }
                 .disabled(locked)
             }
-            .padding(2)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
             .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 11))
             .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.white.opacity(0.07), lineWidth: 1))
             .opacity(locked ? 0.5 : 1.0)
 
-            // Editable Cursor toggle (solid mint #10b981 when active)
+            // Editable Cursor toggle (solid mint #10b981 pill with filled dark arrow cursor)
             Button {
                 hud.editableCursor.toggle()
             } label: {
-                LucideIconView("mouse-pointer-2", size: 17, strokeWidth: 2.1, fallback: "cursorarrow")
-                    .foregroundStyle(hud.editableCursor ? mintOn : idleFg)
+                StageCursorArrowShape()
+                    .fill(hud.editableCursor ? mintOn : idleFg)
+                    .frame(width: 10, height: 15)
                     .frame(width: 34, height: 34)
                     .background(
                         hud.editableCursor ? mint : Color.clear,
@@ -384,8 +394,6 @@ public struct FloatingHUDView: View {
             .opacity(locked ? 0.5 : 1.0)
             .disabled(locked)
             .help("Editable cursor")
-
-            hudDivider
 
             // Record / Active Recording Stop + Timer + Pause / Restart / Cancel
             if capture.isSaving {
@@ -495,14 +503,15 @@ public struct FloatingHUDView: View {
             Button {
                 hud.togglePopover(.language)
             } label: {
-                HStack(spacing: 4) {
-                    LucideIconView("languages", size: 15, strokeWidth: 2.0, fallback: "globe")
+                HStack(spacing: 5) {
+                    LucideIconView("languages", size: 16, strokeWidth: 2.0, fallback: "globe")
+                        .foregroundStyle(hud.activePopover == .language ? .white : idleFg)
                     if !hud.isVertical {
                         Text(i18n.descriptor.shortCode)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
                     }
                 }
-                .foregroundStyle(hud.activePopover == .language ? .white : idleFg)
                 .padding(.horizontal, hud.isVertical ? 0 : 8)
                 .frame(minWidth: 34, minHeight: 34)
                 .background(
@@ -537,7 +546,8 @@ public struct FloatingHUDView: View {
                 hud.onQuit?()
             }
         }
-        .padding(.horizontal, hud.isVertical ? 7 : 9)
+        .padding(.leading, hud.isVertical ? 7 : 13)
+        .padding(.trailing, hud.isVertical ? 7 : 10)
         .padding(.vertical, hud.isVertical ? 9 : 7)
         .background(barBg, in: RoundedRectangle(cornerRadius: 17))
         .overlay(

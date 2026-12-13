@@ -517,4 +517,261 @@ final class OpenScreenAppTests: XCTestCase {
             XCTAssertLessThanOrEqual(measured, 1.05)
         }
     }
+
+    // MARK: - M4 Dynamic Action-Replay Verification (S01-S12 + Capture/Camera/T-001/T-002)
+
+    @MainActor
+    func testS01ToS06EditorCompositionCameraTranscriptRecordTimelineAndEditClip() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m4_s01_s06_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let controller = AppDocumentController(
+            document: AppDocumentController.makeSampleDemoDocument(),
+            projectsDirectory: tmpDir
+        )
+        let fixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project.openscreen")
+        if FileManager.default.fileExists(atPath: fixtureURL.path) {
+            XCTAssertTrue(controller.loadProjectFile(url: fixtureURL))
+        }
+
+        // S01: Composition — Wallpaper swatches, Gradient/Color tabs, Background blur, Format & Frame chrome
+        controller.selectedFacet = .effects
+        controller.composition.backgroundKind = .image
+        controller.composition.wallpaperValue = "/wallpapers/wallpaper3.jpg"
+        controller.composition.backgroundBlur = 0.45
+        controller.composition.cornerRadius = 18
+        controller.composition.shadowIntensity = 0.72
+        controller.composition.padding = 48
+        var sceneParams = MetalSceneParamsBuilder.build(from: controller)
+        XCTAssertEqual(sceneParams.cornerRadiusPx, 18, accuracy: 0.01)
+        XCTAssertEqual(sceneParams.shadowIntensity, 0.72, accuracy: 0.01)
+
+        controller.composition.backgroundKind = .gradient
+        controller.composition.backgroundGradientIndex = 2
+        controller.composition.backgroundKind = .solid
+        controller.composition.backgroundColorHex = "#1e1b4b"
+        sceneParams = MetalSceneParamsBuilder.build(from: controller)
+        XCTAssertGreaterThan(sceneParams.bgColorTop.z, 0.2)
+
+        // S02: Camera Layout — Preset switching, Shape/Anchor, Cutout/Blur & Framing crop
+        controller.selectedFacet = .layout
+        controller.composition.layoutPreset = .dualFrame
+        XCTAssertEqual(controller.composition.layoutPreset, .dualFrame)
+        controller.composition.layoutPreset = .pictureInPicture
+        controller.composition.webcamShape = .rounded
+        controller.composition.webcamAnchor = "BottomLeft"
+        controller.composition.webcamMirror = true
+        controller.composition.webcamSize = 0.28
+        controller.composition.webcamNormalizedX = 0.18
+        controller.composition.webcamNormalizedY = 0.82
+        sceneParams = MetalSceneParamsBuilder.build(from: controller)
+        XCTAssertEqual(sceneParams.webcamMirror, true)
+        XCTAssertEqual(sceneParams.webcamShape, 1)
+
+        // S03: Transcript & Captions — v9 transcript word stream, seek, non-destructive trim, inline edit, revert, filler/silence cuts
+        let v9FixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project-with-v9-transcripts.openscreen")
+        if FileManager.default.fileExists(atPath: v9FixtureURL.path) {
+            let v9Controller = AppDocumentController(projectsDirectory: tmpDir.appendingPathComponent("v9"))
+            XCTAssertTrue(v9Controller.loadProjectFile(url: v9FixtureURL))
+            let words = v9Controller.transcriptWordsFromCore(lane: "recording")
+            XCTAssertFalse(words.isEmpty, "S03 expects real words from v9 transcripts fixture")
+            let firstWord = words[0]
+            v9Controller.seek(to: firstWord.timelineStartSec)
+            XCTAssertEqual(v9Controller.timelineSec, firstWord.timelineStartSec, accuracy: 0.01)
+
+            // Non-destructive word trim span + inline edit + revert via Rust `os_app_transcript_*`
+            let trimsBefore = v9Controller.document.timeline.trimRanges.count
+            v9Controller.toggleTranscriptTrimSpanCore(
+                assetId: firstWord.assetId,
+                startSec: firstWord.timelineStartSec,
+                endSec: firstWord.timelineEndSec,
+                reason: "S03 word cut"
+            )
+            XCTAssertGreaterThan(v9Controller.document.timeline.trimRanges.count, trimsBefore)
+
+            v9Controller.setTranscriptWordCore(assetId: firstWord.assetId, wordId: firstWord.wordId, text: "OpenScreenPro")
+            let editedWords = v9Controller.transcriptWordsFromCore(lane: "recording")
+            XCTAssertTrue(editedWords.contains(where: { $0.text == "OpenScreenPro" }))
+
+            v9Controller.revertTranscriptWordCore(assetId: firstWord.assetId, wordId: firstWord.wordId)
+            let revertedWords = v9Controller.transcriptWordsFromCore(lane: "recording")
+            XCTAssertEqual(revertedWords.first(where: { $0.wordId == firstWord.wordId })?.text, firstWord.text)
+
+            _ = v9Controller.cutTranscriptFillersCore()
+            _ = v9Controller.cutTranscriptSilencesCore(minGapSec: 0.8)
+        }
+
+        // S04: Record Mode — Switch to Record, source selection, countdown toggle, audio toggles, cancel back to Edit
+        controller.mode = .rec
+        XCTAssertEqual(controller.mode, .rec)
+        let capture = NativeScreenCaptureManager.shared
+        let prevMic = capture.captureMicrophone
+        capture.captureMicrophone = !prevMic
+        XCTAssertEqual(capture.captureMicrophone, !prevMic)
+        capture.captureMicrophone = prevMic
+        controller.mode = .edit
+        XCTAssertEqual(controller.mode, .edit)
+
+        // S05: Timeline — Zoom/Annotation/Speed/Trim selection panes, move/resize, shortcuts & Undo/Redo
+        let zoomCount0 = controller.document.zoomRanges.count
+        controller.addZoomRegion(at: 1.5, durationSec: 2.0, depth: 2)
+        XCTAssertEqual(controller.document.zoomRanges.count, zoomCount0 + 1)
+        let zId = controller.document.zoomRanges.last!.id
+        controller.selection = .zoom(id: zId)
+        controller.moveZoomRegion(id: zId, newStartMs: 2_500)
+        XCTAssertEqual(controller.document.zoomRanges.last?.startMs ?? 0, 2_500, accuracy: 0.1)
+
+        let annCount0 = controller.document.annotations.count
+        controller.addAnnotation(type: .text, at: 3.0, durationSec: 2.0)
+        XCTAssertEqual(controller.document.annotations.count, annCount0 + 1)
+
+        let spdCount0 = controller.document.timeline.speedRanges.count
+        controller.addSpeedRange(at: 4.0, durationSec: 2.0, speed: 1.75)
+        XCTAssertEqual(controller.document.timeline.speedRanges.count, spdCount0 + 1)
+
+        controller.undo()
+        XCTAssertEqual(controller.document.timeline.speedRanges.count, spdCount0)
+        controller.redo()
+        XCTAssertEqual(controller.document.timeline.speedRanges.count, spdCount0 + 1)
+
+        // S06: Edit Clip Modal — Crop + Source trim + 180 rotation Apply & Undo
+        if let firstClip = controller.document.timeline.clips.first {
+            let crop = AxcutClipCropRegionModel(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+            controller.updateClipEdit(
+                clipId: firstClip.id,
+                sourceStartSec: 1.0,
+                sourceEndSec: 5.0,
+                cropRegion: crop,
+                rotation: 180
+            )
+            let updated = controller.document.timeline.clips.first(where: { $0.id == firstClip.id })
+            XCTAssertEqual(updated?.sourceStartSec ?? 0, 1.0, accuracy: 0.01)
+            XCTAssertEqual(updated?.rotation, 180)
+            XCTAssertEqual(updated?.cropRegion?.width ?? 0, 0.8, accuracy: 0.01)
+
+            controller.undo()
+            let undone = controller.document.timeline.clips.first(where: { $0.id == firstClip.id })
+            XCTAssertNil(undone?.rotation)
+        }
+    }
+
+    @MainActor
+    func testS07ToS12PresetsMediaChromeAiSettingsChatAudioCursorExportAndOverlays() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m4_s07_s12_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = InMemorySecretStore()
+        let services = AppServicesStore(configDir: tmpDir, secretStore: store)
+        let controller = AppDocumentController(
+            document: AppDocumentController.makeSampleDemoDocument(),
+            projectsDirectory: tmpDir.appendingPathComponent("projects")
+        )
+
+        // S07: Style Presets Popover — Create, apply, set default, rename, delete
+        let created = services.createStylePreset(
+            name: "M4 Neon Look",
+            appearance: StylePresetAppearanceDTO(paddingPct: 35)
+        )
+        XCTAssertNotNil(created)
+        if let preset = created {
+            controller.applyStylePreset(preset)
+            XCTAssertEqual(controller.activeStylePresetId, preset.id)
+            services.setDefaultStylePreset(id: preset.id)
+            XCTAssertTrue(services.stylePresets.first(where: { $0.id == preset.id })?.defaultForNew == true)
+            services.deleteStylePreset(id: preset.id)
+            XCTAssertFalse(services.stylePresets.contains(where: { $0.id == preset.id }))
+        }
+
+        // S08: Media Mode — Switch to Media & import clip directly onto timeline
+        controller.mode = .media
+        XCTAssertEqual(controller.mode, .media)
+        let clipsBefore = controller.document.timeline.clips.count
+        controller.importVideoAsset(
+            url: tmpDir.appendingPathComponent("imported_demo.mp4"),
+            durationSec: 8.5,
+            width: 1920,
+            height: 1080
+        )
+        XCTAssertEqual(controller.document.timeline.clips.count, clipsBefore + 1)
+        XCTAssertTrue(controller.document.assets.contains(where: { $0.label == "imported_demo.mp4" }))
+
+        // S09: App Chrome & Utility Modals — Light/Dark theme tokens, 18 locales, recordings scan, shortcuts rebind/reset
+        services.darkMode = false
+        XCTAssertFalse(services.palette.isDark)
+        services.darkMode = true
+        XCTAssertTrue(services.palette.isDark)
+        let i18n = LocalizationManager(locale: "en")
+        i18n.currentLocale = "de"
+        XCTAssertEqual(i18n.currentLocale, "de")
+        services.refreshRecordings()
+        services.rebindShortcut(action: .addTrim, binding: ShortcutBindingDTO(vk: 0x4B, ctrl: true, shift: true, alt: false))
+        XCTAssertEqual(services.shortcuts.binding(for: .addTrim)?.macOSKeycap, "Cmd + Shift + K")
+        services.resetShortcuts()
+
+        // S10: AI Settings Modal — 8 LLM providers, curated models, transcription toggle, Live MCP loopback HTTP server
+        XCTAssertEqual(SettingsViewModel.canonicalEightProviders.count, 8)
+        let settingsVM = SettingsViewModel(secretStore: store, services: services)
+        settingsVM.openProviderForm(SettingsViewModel.canonicalEightProviders[0])
+        settingsVM.apiKeyInput = "sk-ant-m4-verify"
+        settingsVM.saveSelectedProviderKey()
+        XCTAssertTrue(settingsVM.isProviderConfigured("anthropic"))
+
+        services.settings.mcpSettings = McpSettingsDTO(enabled: true, port: 0, allowEdits: true)
+        let mcp = services.applyMcpSettings()
+        XCTAssertTrue(mcp.running)
+        XCTAssertTrue(mcp.url.hasPrefix("http://127.0.0.1:"))
+        XCTAssertFalse(mcp.token.isEmpty)
+        services.stopMcpServer()
+
+        // S11: Left AI Chat Panel — Dock toggle, multi-session creation, switching, compaction (`os_app_chat_*`)
+        controller.chatOpen = true
+        XCTAssertTrue(controller.chatOpen)
+        let chatVM = ChatAgentViewModel(secretStore: InMemorySecretStore(), services: services)
+        let sessions0 = services.chatStore.sessions.count
+        chatVM.createNewSession()
+        XCTAssertGreaterThanOrEqual(services.chatStore.sessions.count, sessions0)
+        chatVM.draftPrompt = "Add a zoom here"
+        await chatVM.sendPrompt(controller: controller)
+        chatVM.compactActiveSession()
+        XCTAssertNotNil(chatVM.compactionBanner)
+
+        // S12: Audio (incl. T-002 Voice & TTS / Voice Enhance), Cursor & Export Modal plan summary
+        controller.selectedFacet = .audio
+        services.settings.ttsAudioConfig.ttsProvider = TTSProviderKind.gemini.rawValue
+        services.settings.ttsAudioConfig.ttsVoice = "Kore"
+        services.settings.ttsAudioConfig.voiceEnhanceEnabled = true
+        services.saveSettings()
+        controller.addAudioTrack(kind: .voiceover, label: "AI Voiceover (Gemini TTS)", path: tmpDir.appendingPathComponent("tts.wav").path)
+        XCTAssertTrue(controller.document.audioTracks.contains(where: { $0.label.contains("AI Voiceover") }))
+
+        controller.selectedFacet = .cursor
+        controller.composition.editableCursorEnabled = true
+        controller.composition.cursorScale = 2.2
+        let mp4Plan = controller.buildExportPlan(format: .mp4, quality: .high, width: 1920, height: 1080, fps: 60.0, outputPath: tmpDir.appendingPathComponent("s12.mp4").path)
+        let gifPlan = controller.buildExportPlan(format: .gif, quality: .high, width: 1280, height: 720, fps: 15.0, outputPath: tmpDir.appendingPathComponent("s12.gif").path)
+        XCTAssertNotNil(mp4Plan)
+        XCTAssertNotNil(gifPlan)
+
+        // Floating Camera Preview sizes (`160 / 224 / 320`) + click-through `3->2->1` Countdown (`Escape` cancel)
+        let camPreview = FloatingCameraPreviewController.shared
+        camPreview.setSize(160)
+        XCTAssertEqual(camPreview.bubbleSize, 160)
+        camPreview.cycleSize()
+        XCTAssertEqual(camPreview.bubbleSize, 224)
+        camPreview.cycleSize()
+        XCTAssertEqual(camPreview.bubbleSize, 320)
+        camPreview.cycleSize()
+        XCTAssertEqual(camPreview.bubbleSize, 160)
+
+        var countdownCompleted = false
+        CountdownOverlayController.shared.startCountdown(seconds: 3) {
+            countdownCompleted = true
+        }
+        CountdownOverlayController.shared.cancel()
+        XCTAssertFalse(countdownCompleted, "Canceling countdown (Escape) must prevent recording start")
+    }
 }

@@ -1,30 +1,39 @@
+import AVFoundation
 import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
 
-/// Floating Inspector Card (`316px`) + `52px` Right Facet Rail matching v2.5.0
+/// Floating Inspector Card (`316px`, `maxHeight: 409`) + `52px` Right Facet Rail matching v2.5.0
 /// (`09_inspector_composition_top.png` .. `17_selection_zoom.png`) + T-002 Audio AI / TTS / HeyGen controls.
 public struct FloatingInspectorView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    public var scrollToBottom: Bool
+    @Binding var showCaptionsSubpane: Bool
     public var onEditClip: (String) -> Void
     public var onOpenAiSettings: () -> Void
 
     @State private var showClipPickerMenu = false
+    @State private var showTtsVoiceoverDrawer = false
     @State private var ttsScriptDraft: String = "Welcome to OpenScreen native macOS studio."
     @State private var ttsStatusNote: String?
+    @State private var webcamCropThumb: NSImage?
 
     public init(
         controller: AppDocumentController,
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
+        scrollToBottom: Bool = false,
+        showCaptionsSubpane: Binding<Bool> = .constant(false),
         onEditClip: @escaping (String) -> Void = { _ in },
         onOpenAiSettings: @escaping () -> Void = {}
     ) {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self.scrollToBottom = scrollToBottom
+        self._showCaptionsSubpane = showCaptionsSubpane
         self.onEditClip = onEditClip
         self.onOpenAiSettings = onOpenAiSettings
     }
@@ -41,15 +50,36 @@ public struct FloatingInspectorView: View {
         (3, "Ultraviolet", Color(hex: "#3b0764"), Color(hex: "#0a0d12")),
     ]
 
+    // Exact `WALLPAPER_ORDER` from `src/lib/wallpaper.ts`:
+    // [11, 1, 3, 4, 5, 6, 7, 8, 9, 10, 2, 12, 13, 14, 15, 16, 17, 18]
     private let wallpaperNames: [String] = [
-        "wallpaper1.jpg", "wallpaper2.jpg", "wallpaper3.jpg", "wallpaper4.jpg",
+        "wallpaper11.jpg", "wallpaper1.jpg", "wallpaper3.jpg", "wallpaper4.jpg",
         "wallpaper5.jpg", "wallpaper6.jpg", "wallpaper7.jpg", "wallpaper8.jpg",
-        "wallpaper9.jpg", "wallpaper10.jpg", "wallpaper11.jpg", "wallpaper12.jpg",
-        "wallpaper13.jpg", "wallpaper14.jpg", "wallpaper15.jpg",
+        "wallpaper9.jpg", "wallpaper10.jpg", "wallpaper2.jpg", "wallpaper12.jpg",
+        "wallpaper13.jpg", "wallpaper14.jpg", "wallpaper15.jpg", "wallpaper16.jpg",
+        "wallpaper17.jpg", "wallpaper18.jpg",
     ]
 
-    private let cursorThemes: [String] = ["default", "macos", "dark", "glass", "neon"]
-    private let camAnchors: [String] = ["TopLeft", "Top", "TopRight", "Left", "Right", "BottomLeft", "Bottom", "BottomRight"]
+    private let cursorThemes: [(String, Color)] = [
+        ("default", .white),
+        ("macos", Color(hex: "#a3adb8")),
+        ("dark", Color(hex: "#3b82f6")),
+        ("glass", Color(hex: "#f97316")),
+        ("neon", Color(hex: "#ec4899")),
+        ("retro", Color(hex: "#38bdf8")),
+        ("minimal", Color(hex: "#94a3b8")),
+    ]
+
+    private var isCompactAutoHeightPane: Bool {
+        if controller.selection != nil { return false }
+        if controller.selectedFacet == .audio && !showTtsVoiceoverDrawer && controller.document.audioTracks.isEmpty {
+            return true
+        }
+        if controller.selectedFacet == .transcript && !showCaptionsSubpane && controller.document.transcripts.isEmpty {
+            return true
+        }
+        return false
+    }
 
     public var body: some View {
         let p = services.palette
@@ -57,8 +87,8 @@ public struct FloatingInspectorView: View {
             if controller.inspectorOpen {
                 VStack(spacing: 0) {
                     if let selection = controller.selection {
-                        selectionHeader(palette: p)
-                        Divider().overlay(p.borderSoft)
+                        selectionHeader(selection, palette: p)
+                        Rectangle().fill(p.borderSoft).frame(height: 1)
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
                                 selectionInspectorBody(selection, palette: p)
@@ -67,23 +97,43 @@ public struct FloatingInspectorView: View {
                         }
                     } else {
                         facetHeader(palette: p)
-                        Divider().overlay(p.borderSoft)
-                        ScrollView {
+                        Rectangle().fill(p.borderSoft).frame(height: 1)
+                        if isCompactAutoHeightPane {
                             VStack(alignment: .leading, spacing: 14) {
                                 facetBody(controller.selectedFacet, palette: p)
                             }
                             .padding(16)
+                        } else {
+                            ScrollViewReader { proxy in
+                                ScrollView {
+                                    VStack(alignment: .leading, spacing: 14) {
+                                        facetBody(controller.selectedFacet, palette: p)
+                                        Color.clear.frame(height: 1).id("inspector_bottom_anchor")
+                                    }
+                                    .padding(.leading, 22)
+                                    .padding(.trailing, 34)
+                                    .padding(.top, 16)
+                                    .padding(.bottom, 16)
+                                }
+                                .onAppear {
+                                    if scrollToBottom {
+                                        DispatchQueue.main.async {
+                                            proxy.scrollTo("inspector_bottom_anchor", anchor: .bottom)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                .frame(width: p.inspectorW)
-                .frame(maxHeight: 409)
-                .background(p.surface1, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
+                .frame(width: p.inspectorW, alignment: .top)
+                .frame(maxHeight: isCompactAutoHeightPane ? nil : 409, alignment: .top)
+                .background(p.surface1, in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border, lineWidth: 1))
                 .shadow(color: .black.opacity(p.isDark ? 0.35 : 0.08), radius: 14, y: 6)
             }
 
-            // Floating 52px Right Facet Rail
+            // Floating 52px Right Facet Rail (`x=1366..1418, y=77..339`, 6 buttons, NO separate Captions rail button)
             VStack(spacing: 4) {
                 railButton(icon: "sliders-horizontal", fallback: "slider.horizontal.3", facet: .effects, help: "Composition", palette: p)
                 railButton(icon: "camera", fallback: "camera.viewfinder", facet: .layout, help: "Camera layout", palette: p)
@@ -91,9 +141,8 @@ public struct FloatingInspectorView: View {
                 if controller.hasRecordedCursor || controller.composition.editableCursorEnabled {
                     railButton(icon: "mouse-pointer-2", fallback: "cursorarrow", facet: .cursor, help: "Cursor", palette: p)
                 }
-                railButton(icon: "file-text", fallback: "doc.text", facet: .transcript, help: "Transcript", palette: p)
+                railButton(icon: "file-text", fallback: "doc.text", facet: .transcript, help: "Transcript & captions", palette: p)
 
-                // Edit clip action button (multi-clip popover when >1 clip)
                 Button {
                     let clips = controller.document.timeline.clips
                     if clips.count > 1 {
@@ -147,8 +196,27 @@ public struct FloatingInspectorView: View {
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
             .shadow(color: .black.opacity(p.isDark ? 0.35 : 0.08), radius: 14, y: 6)
         }
-        .padding(.top, 16)
-        .padding(.trailing, 18)
+        .padding(.top, 19)
+        .padding(.trailing, 20)
+        .onAppear { loadWebcamCropThumbIfNeeded() }
+    }
+
+    private func loadWebcamCropThumbIfNeeded() {
+        guard webcamCropThumb == nil,
+              let path = controller.document.assets.first(where: { $0.kind == .video })?.cameraTrack?.sourcePath,
+              FileManager.default.fileExists(atPath: path) else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 480, height: 270)
+            if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) {
+                let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                DispatchQueue.main.async {
+                    webcamCropThumb = img
+                }
+            }
+        }
     }
 
     private func railButton(icon: String, fallback: String, facet: InspectorFacet, help: String, palette p: ResolvedThemePalette) -> some View {
@@ -159,6 +227,7 @@ public struct FloatingInspectorView: View {
             } else {
                 controller.selection = nil
                 controller.selectedFacet = facet
+                if facet != .transcript { showCaptionsSubpane = false }
                 controller.inspectorOpen = true
             }
         } label: {
@@ -172,7 +241,9 @@ public struct FloatingInspectorView: View {
     }
 
     private func facetHeader(palette p: ResolvedThemePalette) -> some View {
+        let isCaptions = controller.selectedFacet == .transcript && showCaptionsSubpane
         let title: String = {
+            if isCaptions { return "Captions" }
             switch controller.selectedFacet {
             case .effects, .background: return "Composition"
             case .layout: return "Camera layout"
@@ -182,6 +253,7 @@ public struct FloatingInspectorView: View {
             }
         }()
         let iconName: String = {
+            if isCaptions { return "captions" }
             switch controller.selectedFacet {
             case .effects, .background: return "sliders-horizontal"
             case .layout: return "camera"
@@ -192,55 +264,93 @@ public struct FloatingInspectorView: View {
         }()
 
         return HStack(spacing: 8) {
-            LucideIconView(iconName, size: 16, strokeWidth: 2.0, fallback: "slider.horizontal.3")
-                .foregroundStyle(p.fg2)
+            LucideIconView(iconName, size: 15, strokeWidth: 2.0, fallback: "slider.horizontal.3")
+                .foregroundStyle(p.muted)
             Text(title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(p.fgEmphasis)
             Spacer()
+
+            if controller.selectedFacet == .transcript && !showCaptionsSubpane {
+                Button {
+                    showCaptionsSubpane = true
+                } label: {
+                    HStack(spacing: 5) {
+                        LucideIconView("captions", size: 13, strokeWidth: 2.0, fallback: "captions.bubble")
+                        Text("Captions")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(p.fg2)
+                    .fixedSize()
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .background(p.fg.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+            }
+
+            if isCaptions {
+                Button {
+                    showCaptionsSubpane = false
+                } label: {
+                    LucideIconView("close", size: 14, strokeWidth: 2.0, fallback: "xmark")
+                        .foregroundStyle(p.muted)
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(.plain)
+                .help("Back to transcript")
+            } else {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(p.muted)
+                    .frame(width: 24, height: 24)
+            }
+
             Button {
                 controller.inspectorOpen = false
             } label: {
-                LucideIconView("chevron-right", size: 16, strokeWidth: 2.0, fallback: "chevron.right")
+                LucideIconView("chevron-right", size: 15, strokeWidth: 2.0, fallback: "chevron.right")
                     .foregroundStyle(p.muted)
-                    .frame(width: 28, height: 28)
-                    .background(p.surface2.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    .frame(width: 26, height: 26)
             }
             .buttonStyle(.plain)
             .help("Collapse inspector")
         }
         .padding(.horizontal, 16)
-        .frame(height: 45)
+        .frame(height: 54)
     }
 
-    private func selectionHeader(palette p: ResolvedThemePalette) -> some View {
-        HStack {
-            Button {
-                controller.selection = nil
-            } label: {
-                HStack(spacing: 4) {
-                    LucideIconView("chevron-left", size: 14, strokeWidth: 2.0, fallback: "chevron.left")
-                    Text("Back")
-                }
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(p.fg2)
+    private func selectionHeader(_ selection: TimelineSelection, palette p: ResolvedThemePalette) -> some View {
+        let (icon, title): (String, String) = {
+            switch selection {
+            case .zoom: return ("zoom-in", "Zoom")
+            case .annotation: return ("message-square", "Annotation")
+            case .audioTrack: return ("music", "Audio Track")
+            case .clip: return ("film", "Clip")
+            case .trim: return ("scissors", "Trim")
+            case .speed: return ("clock", "Speed")
+            default: return ("sliders-horizontal", "Selection")
             }
-            .buttonStyle(.plain)
-            Spacer()
-            Text("Selection")
-                .font(.system(size: 14, weight: .medium))
+        }()
+        return HStack(spacing: 8) {
+            LucideIconView(icon, size: 15, strokeWidth: 2.0, fallback: "plus.magnifyingglass")
+                .foregroundStyle(p.muted)
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(p.fgEmphasis)
             Spacer()
             Button {
-                controller.deleteSelectedElement()
+                controller.selection = nil
             } label: {
-                LucideIconView("trash-2", size: 15, strokeWidth: 2.0, fallback: "trash")
-                    .foregroundStyle(p.danger)
+                LucideIconView("close", size: 14, strokeWidth: 2.0, fallback: "xmark")
+                    .foregroundStyle(p.muted)
+                    .frame(width: 26, height: 26)
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
-        .frame(height: 45)
+        .frame(height: 54)
     }
 
     @ViewBuilder
@@ -255,15 +365,23 @@ public struct FloatingInspectorView: View {
         case .cursor:
             cursorPane(palette: p)
         case .transcript:
-            TranscriptEditorView(controller: controller, i18n: i18n, services: services)
+            TranscriptEditorView(
+                controller: controller,
+                i18n: i18n,
+                services: services,
+                showCaptionsSubpane: $showCaptionsSubpane
+            )
         }
     }
 
-    // MARK: - Composition (Background + Frame + Motion)
+    // MARK: - Composition (`09_inspector_composition_top.png` & `10_inspector_composition_bottom.png`)
 
     private func compositionPane(palette p: ResolvedThemePalette) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Segmented Image | Gradient | Color subtabs
+        VStack(alignment: .leading, spacing: 15) {
+            Text("Background")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(p.fg2)
+
             HStack(spacing: 2) {
                 bgTabButton("Image", kind: .image, palette: p)
                 bgTabButton("Gradient", kind: .gradient, palette: p)
@@ -272,17 +390,18 @@ public struct FloatingInspectorView: View {
             .padding(3)
             .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
 
-            // 8-column swatch grid
             if controller.composition.backgroundKind == .image {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 8), spacing: 5) {
                     Button {
                         // Upload custom image
                     } label: {
-                        LucideIconView("plus", size: 13, strokeWidth: 2.0, fallback: "plus")
-                            .foregroundStyle(p.muted)
-                            .frame(maxWidth: .infinity)
-                            .aspectRatio(1, contentMode: .fit)
-                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(p.borderHi, style: StrokeStyle(lineWidth: 1, dash: [3])))
+                        ZStack {
+                            Color.clear
+                                .aspectRatio(1, contentMode: .fit)
+                            LucideIconView("image-plus", size: 13, strokeWidth: 1.9, fallback: "photo.badge.plus")
+                                .foregroundStyle(p.muted)
+                        }
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(p.borderHi, style: StrokeStyle(lineWidth: 1, dash: [3])))
                     }
                     .buttonStyle(.plain)
 
@@ -308,10 +427,10 @@ public struct FloatingInspectorView: View {
                             }
                             .frame(minWidth: 0, maxWidth: .infinity)
                             .aspectRatio(1, contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(active ? p.brand : Color.white.opacity(0.08), lineWidth: active ? 2 : 0.5)
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(active ? p.brand : Color.white.opacity(0.06), lineWidth: active ? 2 : 0.5)
                             )
                         }
                         .buttonStyle(.plain)
@@ -340,30 +459,29 @@ public struct FloatingInspectorView: View {
                         Button {
                             controller.composition.backgroundColorHex = hex
                         } label: {
-                            RoundedRectangle(cornerRadius: 7)
+                            RoundedRectangle(cornerRadius: 6)
                                 .fill(Color(hex: hex))
                                 .aspectRatio(1, contentMode: .fit)
-                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? p.brand : p.border, lineWidth: active ? 2 : 1))
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
 
-            // Motion choice row
             VStack(alignment: .leading, spacing: 6) {
-                Text("Motion").font(.caption.weight(.medium)).foregroundStyle(p.muted)
-                HStack(spacing: 4) {
+                Text("Animation").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                HStack(spacing: 6) {
                     ForEach(BackgroundMotion.allCases, id: \.self) { m in
                         let active = controller.composition.backgroundMotion == m
                         Button(m.rawValue.capitalized) {
                             controller.composition.backgroundMotion = m
                         }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(active ? p.brand : p.fg2)
-                        .frame(maxWidth: .infinity, minHeight: 28)
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                         .buttonStyle(.plain)
                     }
                 }
@@ -371,29 +489,81 @@ public struct FloatingInspectorView: View {
 
             sliderRow("Blur background", value: $controller.composition.backgroundBlur, range: 0...1, suffix: "%", scale: 100, palette: p)
 
-            Divider().overlay(p.borderSoft)
+            Rectangle().fill(p.borderSoft).frame(height: 1)
 
-            Picker("Frame", selection: $controller.composition.framePreset) {
-                ForEach(FramePreset.allCases) { preset in
-                    Text(preset.rawValue.capitalized).tag(preset)
+            // Frame section (`10_inspector_composition_bottom.png`)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Frame").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+
+                // Format row
+                HStack(spacing: 4) {
+                    ForEach(["16:9", "9:16", "1:1", "4:3"], id: \.self) { ratio in
+                        let active = controller.composition.aspectRatio == ratio
+                        Button(ratio) {
+                            controller.composition.aspectRatio = ratio
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                        .buttonStyle(.plain)
+                    }
                 }
-            }
-            .controlSize(.small)
 
-            Picker("Aspect ratio", selection: $controller.composition.aspectRatio) {
-                Text("16:9").tag("16:9")
-                Text("16:10").tag("16:10")
-                Text("9:16").tag("9:16")
-                Text("1:1").tag("1:1")
-                Text("4:3").tag("4:3")
-            }
-            .controlSize(.small)
+                // 5 Frame style tiles (`None`, `Window`, `Laptop`, `Phone`, `Monitor`)
+                HStack(spacing: 6) {
+                    frameTile(.none, icon: "square-dashed", fallback: "square.dashed", palette: p)
+                    frameTile(.window, icon: "app-window", fallback: "macwindow", palette: p)
+                    frameTile(.laptop, icon: "laptop", fallback: "laptopcomputer", palette: p)
+                    frameTile(.phone, icon: "smartphone", fallback: "iphone", palette: p)
+                    frameTile(.monitor, icon: "monitor", fallback: "display", palette: p)
+                }
 
-            sliderRow("Padding", value: $controller.composition.padding, range: 0...96, suffix: "%", scale: 1, palette: p)
-            sliderRow("Rounded corners", value: $controller.composition.cornerRadius, range: 0...32, suffix: "px", scale: 1, palette: p)
-            sliderRow("Shadow", value: $controller.composition.shadowIntensity, range: 0...1, suffix: "%", scale: 100, palette: p)
-            sliderRow("Motion blur", value: $controller.composition.motionBlur, range: 0...1, suffix: "%", scale: 100, palette: p)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Shadow").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                    HStack(spacing: 5) {
+                        ForEach(["None", "Light", "Medium", "Strong"], id: \.self) { lvl in
+                            let active = controller.composition.shadowLevel == lvl
+                            Button(lvl) {
+                                controller.composition.shadowLevel = lvl
+                                controller.composition.shadowIntensity = lvl == "None" ? 0 : (lvl == "Light" ? 0.25 : (lvl == "Strong" ? 0.8 : 0.5))
+                            }
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                sliderRow("Padding", value: $controller.composition.padding, range: 0...96, suffix: "%", scale: 1, showReset: true, palette: p)
+                sliderRow("Roundness", value: $controller.composition.cornerRadius, range: 0...32, suffix: "px", scale: 1, showReset: true, palette: p)
+            }
+
+            Rectangle().fill(p.borderSoft).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Motion").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                sliderRow("Motion blur", value: $controller.composition.motionBlur, range: 0...1, suffix: "%", scale: 100, showReset: true, palette: p)
+            }
         }
+    }
+
+    private func frameTile(_ preset: FramePreset, icon: String, fallback: String, palette p: ResolvedThemePalette) -> some View {
+        let active = controller.composition.framePreset == preset
+        return Button {
+            controller.composition.framePreset = preset
+        } label: {
+            LucideIconView(icon, size: 16, strokeWidth: 1.9, fallback: fallback)
+                .foregroundStyle(active ? p.brand : p.fg2)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     private func bgTabButton(_ label: String, kind: BackgroundKind, palette p: ResolvedThemePalette) -> some View {
@@ -412,190 +582,52 @@ public struct FloatingInspectorView: View {
 
     private func cameraLayoutPane(palette p: ResolvedThemePalette) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Layout preset").font(.caption.weight(.medium)).foregroundStyle(p.muted)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Preset").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                Text(controller.composition.layoutPreset.rawValue.replacingOccurrences(of: "-", with: " ").capitalized)
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.muted)
+            }
+            Text("Entire video").font(.system(size: 11.5)).foregroundStyle(p.muted)
+
+            // 5 visual layout preset tiles
+            HStack(spacing: 6) {
                 ForEach(LayoutPresetModel.allCases, id: \.self) { preset in
                     let active = controller.composition.layoutPreset == preset
-                    Button(preset.rawValue.replacingOccurrences(of: "-", with: " ").capitalized) {
+                    Button {
                         controller.composition.layoutPreset = preset
+                    } label: {
+                        layoutMiniGlyph(preset, active: active, palette: p)
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                     }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(active ? p.brand : p.fg2)
-                    .frame(maxWidth: .infinity, minHeight: 30)
-                    .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
                     .buttonStyle(.plain)
                 }
             }
 
-            Toggle("Mirror camera", isOn: $controller.composition.webcamMirror)
+            Text("Webcam settings · entire video")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(p.fg2)
+
+            Toggle("Mirror webcam", isOn: $controller.composition.webcamMirror)
                 .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-            Toggle("Reactive webcam on zoom", isOn: $controller.composition.webcamReactiveZoom)
+                .font(.system(size: 12.5)).foregroundStyle(p.fg)
+
+            Toggle("Shrink on zoom", isOn: $controller.composition.webcamReactiveZoom)
                 .toggleStyle(.switch).controlSize(.small).tint(p.brand)
+                .font(.system(size: 12.5)).foregroundStyle(p.fg)
 
-            Picker("Shape", selection: $controller.composition.webcamShape) {
-                ForEach(WebcamShape.allCases, id: \.self) { s in
-                    Text(s.rawValue.capitalized).tag(s)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            sliderRow("Camera size", value: $controller.composition.webcamSize, range: 0.12...0.45, suffix: "%", scale: 100, palette: p)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Anchor position").font(.caption.weight(.medium)).foregroundStyle(p.muted)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
-                    ForEach(camAnchors, id: \.self) { anchor in
-                        let active = controller.composition.webcamAnchor == anchor
-                        Button(anchor.replacingOccurrences(of: "Bottom", with: "B-").replacingOccurrences(of: "Top", with: "T-")) {
-                            controller.composition.webcamAnchor = anchor
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Shadow").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                HStack(spacing: 5) {
+                    ForEach(["None", "Light", "Medium", "Strong"], id: \.self) { lvl in
+                        let active = controller.composition.webcamShadow == lvl
+                        Button(lvl) {
+                            controller.composition.webcamShadow = lvl
                         }
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(active ? p.brand : p.fg2)
-                        .frame(maxWidth: .infinity, minHeight: 24)
-                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 6))
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Background cutout").font(.caption.weight(.medium)).foregroundStyle(p.muted)
-                Picker("Background", selection: $controller.composition.webcamBackgroundMode) {
-                    Text("None").tag("None")
-                    Text("Cutout").tag("Transparent")
-                    Text("Blur").tag("Blur")
-                    Text("Custom").tag("Custom")
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-            }
-        }
-    }
-
-    // MARK: - Audio & T-002 Audio AI / TTS / HeyGen Panel (`13_inspector_audio.png` + T-002)
-
-    private func audioPane(palette p: ResolvedThemePalette) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sliderRow(
-                "Output gain",
-                value: Binding(
-                    get: { Double(controller.outputGain) },
-                    set: { controller.outputGain = Float($0); controller.refreshAudioMix() }
-                ),
-                range: 0...2.0,
-                suffix: "%",
-                scale: 100,
-                palette: p
-            )
-
-            Toggle("Mute recording", isOn: Binding(
-                get: { controller.muteRecording },
-                set: {
-                    controller.muteRecording = $0
-                    controller.refreshAudioMix()
-                }
-            ))
-            .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-
-            HStack(spacing: 8) {
-                Button("Reset audio") {
-                    controller.outputGain = 1.0
-                    controller.muteRecording = false
-                    controller.refreshAudioMix()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button("+ Music") {
-                    controller.addAudioTrack(kind: .music, label: "Background Music", path: "/tmp/music.mp3")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-
-            if !controller.document.audioTracks.isEmpty {
-                ForEach(controller.document.audioTracks) { track in
-                    HStack {
-                        Text(track.label).font(.caption).foregroundStyle(p.fg)
-                        Spacer()
-                        Text("\(Int(track.gainDb)) dB")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(p.muted)
-                    }
-                    .padding(8)
-                    .background(p.surface2, in: RoundedRectangle(cornerRadius: 7))
-                    .onTapGesture {
-                        controller.selection = .audioTrack(id: track.id)
-                    }
-                }
-            }
-
-            Divider().overlay(p.borderSoft)
-
-            // T-002: Audio AI / TTS / HeyGen quick panel
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("AI Voiceover · TTS · HeyGen")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.fgEmphasis)
-                    Spacer()
-                    Button("Configure…", action: onOpenAiSettings)
-                        .font(.caption2)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(p.brand)
-                }
-
-                Text("Provider: \(services.settings.ttsAudioConfig.ttsProvider) · Voice: \(services.settings.ttsAudioConfig.ttsVoice)")
-                    .font(.caption2)
-                    .foregroundStyle(p.muted)
-
-                TextField("Voiceover script…", text: $ttsScriptDraft, axis: .vertical)
-                    .lineLimit(2...3)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.caption)
-
-                Button("Add AI Voiceover Track") {
-                    let clean = ttsScriptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let dur = max(2.0, Double(clean.split(separator: " ").count) * 0.45)
-                    controller.addAudioTrack(
-                        kind: .voiceover,
-                        label: "TTS (\(services.settings.ttsAudioConfig.ttsVoice))",
-                        path: services.recordingsDirectory.appendingPathComponent("voiceover_\(Int(Date().timeIntervalSince1970)).wav").path,
-                        durationSec: dur
-                    )
-                    ttsStatusNote = "Added \(String(format: "%.1fs", dur)) AI voiceover lane at \(String(format: "%.1fs", controller.timelineSec))"
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(p.brand)
-                .controlSize(.small)
-
-                if let ttsStatusNote {
-                    Text(ttsStatusNote)
-                        .font(.caption2)
-                        .foregroundStyle(p.brand)
-                }
-            }
-        }
-    }
-
-    // MARK: - Cursor Styling (`14_inspector_cursor.png`)
-
-    private func cursorPane(palette p: ResolvedThemePalette) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle("Show cursor", isOn: $controller.composition.editableCursorEnabled)
-                .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Cursor theme").font(.caption.weight(.medium)).foregroundStyle(p.muted)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 5), spacing: 5) {
-                    ForEach(cursorThemes, id: \.self) { theme in
-                        let active = controller.composition.cursorTheme == theme
-                        Button(theme.capitalized) {
-                            controller.composition.cursorTheme = theme
-                        }
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(active ? p.brand : p.fg2)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
                         .frame(maxWidth: .infinity, minHeight: 28)
                         .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? p.brand : p.border, lineWidth: 1))
@@ -604,13 +636,262 @@ public struct FloatingInspectorView: View {
                 }
             }
 
-            Toggle("3D perspective cursor", isOn: $controller.composition.cursor3D)
-                .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-            sliderRow("Size", value: $controller.composition.cursorScale, range: 0.8...3.0, suffix: "x", scale: 1, palette: p)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Camera shape").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                HStack(spacing: 6) {
+                    ForEach([WebcamShape.rounded, WebcamShape.square], id: \.self) { shape in
+                        let active = controller.composition.webcamShape == shape
+                        Button(shape == .rounded ? "Circle" : "Square") {
+                            controller.composition.webcamShape = shape
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            sliderRow("Camera size", value: $controller.composition.webcamSize, range: 0.12...0.45, suffix: "%", scale: 100, palette: p)
+
+            // Camera background (`12_inspector_camera_cutout_bottom.png`)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Camera background").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                HStack(spacing: 6) {
+                    camBgTile("Original", tag: "None", icon: "square-dashed", fallback: "square.dashed", palette: p)
+                    camBgTile("Cutout", tag: "Transparent", icon: "user", fallback: "person", palette: p)
+                    camBgTile("Blur", tag: "Blur", icon: "sun", fallback: "aqi.medium", palette: p)
+                    camBgTile("Custom", tag: "Custom", icon: "image", fallback: "photo", palette: p)
+                }
+            }
+
+            // Webcam crop box (`12_inspector_camera_cutout_bottom.png`)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Webcam crop").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                ZStack(alignment: .bottomTrailing) {
+                    if let thumb = webcamCropThumb {
+                        Image(nsImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Color(hex: "#263c5e")
+                    }
+                    // 4 white corner crop handles
+                    CropCornerBracketsOverlay()
+                    Text("100%")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.75), in: Capsule())
+                        .padding(8)
+                }
+                .frame(height: 136)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.65), lineWidth: 1.5))
+
+                Text("Drag the frame to move it, or a corner to zoom.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.muted)
+            }
+        }
+    }
+
+    private func layoutMiniGlyph(_ preset: LayoutPresetModel, active: Bool, palette p: ResolvedThemePalette) -> some View {
+        let accent = active ? p.brand : p.muted.opacity(0.75)
+        return ZStack {
+            RoundedRectangle(cornerRadius: 3)
+                .stroke(accent, lineWidth: 1.2)
+                .frame(width: 24, height: 15)
+            switch preset {
+            case .pictureInPicture:
+                Circle().fill(accent).frame(width: 5, height: 5).offset(x: 7, y: 3)
+            case .dualFrame:
+                HStack(spacing: 2) {
+                    Rectangle().fill(accent.opacity(0.35)).frame(width: 11, height: 11)
+                    Rectangle().fill(accent).frame(width: 7, height: 11)
+                }
+            case .verticalStack:
+                VStack(spacing: 1.5) {
+                    Rectangle().fill(accent.opacity(0.35)).frame(width: 18, height: 6)
+                    Rectangle().fill(accent).frame(width: 18, height: 4)
+                }
+            case .cameraOnly:
+                Rectangle().fill(accent).frame(width: 18, height: 11)
+            case .noWebcam:
+                Rectangle().fill(accent.opacity(0.25)).frame(width: 18, height: 11)
+            }
+        }
+    }
+
+    private func camBgTile(_ label: String, tag: String, icon: String, fallback: String, palette p: ResolvedThemePalette) -> some View {
+        let active = controller.composition.webcamBackgroundMode == tag || (tag == "Transparent" && controller.composition.webcamBackgroundMode == "Cutout")
+        return Button {
+            controller.composition.webcamBackgroundMode = tag
+        } label: {
+            VStack(spacing: 4) {
+                LucideIconView(icon, size: 15, strokeWidth: 1.9, fallback: fallback)
+                    .foregroundStyle(active ? p.fgEmphasis : p.muted)
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(active ? p.fgEmphasis : p.muted)
+            }
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Audio (`13_inspector_audio.png` + collapsible T-002 AI Voiceover)
+
+    private func audioPane(palette p: ResolvedThemePalette) -> some View {
+        let gainDb = controller.outputGain <= 0.001 ? -60.0 : 20.0 * log10(Double(controller.outputGain))
+        return VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Output level").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                    Spacer()
+                    Text(String(format: "%.1f dB", abs(gainDb) < 0.05 ? 0.0 : gainDb))
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                }
+                V4SliderView(
+                    value: Binding(
+                        get: { Double(controller.outputGain) },
+                        set: { controller.outputGain = Float($0); controller.refreshAudioMix() }
+                    ),
+                    range: 0...2.0,
+                    palette: p
+                )
+            }
+
+            HStack {
+                Text("Mute recording").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { controller.muteRecording },
+                    set: { controller.muteRecording = $0; controller.refreshAudioMix() }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(p.brand)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    controller.outputGain = 1.0
+                    controller.muteRecording = false
+                    controller.refreshAudioMix()
+                } label: {
+                    Text("Reset audio")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+
+            if showTtsVoiceoverDrawer {
+                Rectangle().fill(p.borderSoft).frame(height: 1)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("AI Voiceover · TTS · HeyGen")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                        Spacer()
+                        Button("Configure…", action: onOpenAiSettings)
+                            .font(.caption2)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(p.brand)
+                    }
+                    Text("Provider: \(services.settings.ttsAudioConfig.ttsProvider) · Voice: \(services.settings.ttsAudioConfig.ttsVoice)")
+                        .font(.caption2)
+                        .foregroundStyle(p.muted)
+                    TextField("Voiceover script…", text: $ttsScriptDraft, axis: .vertical)
+                        .lineLimit(2...3)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                    Button("Add AI Voiceover Track") {
+                        let clean = ttsScriptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let dur = max(2.0, Double(clean.split(separator: " ").count) * 0.45)
+                        controller.addAudioTrack(
+                            kind: .voiceover,
+                            label: "TTS (\(services.settings.ttsAudioConfig.ttsVoice))",
+                            path: services.recordingsDirectory.appendingPathComponent("voiceover_\(Int(Date().timeIntervalSince1970)).wav").path,
+                            durationSec: dur
+                        )
+                        ttsStatusNote = "Added \(String(format: "%.1fs", dur)) AI voiceover"
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(p.brand)
+                    .controlSize(.small)
+                    if let ttsStatusNote {
+                        Text(ttsStatusNote).font(.caption2).foregroundStyle(p.brand)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Cursor (`14_inspector_cursor.png`)
+
+    private func cursorPane(palette p: ResolvedThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Show cursor").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                Spacer()
+                Toggle("", isOn: $controller.composition.editableCursorEnabled)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
+            }
+
+            HStack {
+                Text("Auto-hide when inactive").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                Spacer()
+                Toggle("", isOn: .constant(false))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Cursor style").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
+                    ForEach(cursorThemes, id: \.0) { theme, tint in
+                        let active = controller.composition.cursorTheme == theme
+                        Button {
+                            controller.composition.cursorTheme = theme
+                        } label: {
+                            StageCursorArrowShape()
+                                .fill(theme == "default" ? Color.black : tint)
+                                .overlay(StageCursorArrowShape().stroke(Color.white, lineWidth: 1.0))
+                                .frame(width: 11, height: 17)
+                                .frame(maxWidth: .infinity, minHeight: 38)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            HStack {
+                Text("3D cursor").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.fg2)
+                Spacer()
+                Toggle("", isOn: $controller.composition.cursor3D)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small).tint(p.brand)
+            }
+
+            sliderRow("Size", value: $controller.composition.cursorScale, range: 0.8...3.0, suffix: "×", scale: 1, showReset: true, palette: p)
             sliderRow("Smoothing", value: $controller.composition.cursorSmoothing, range: 0...1, suffix: "%", scale: 100, palette: p)
             Toggle("Click bounce", isOn: $controller.composition.clickBounce)
                 .toggleStyle(.switch).controlSize(.small).tint(p.brand)
-            Toggle("Click impact ring", isOn: $controller.composition.clickImpact)
+            Toggle("Click impact", isOn: $controller.composition.clickImpact)
                 .toggleStyle(.switch).controlSize(.small).tint(p.brand)
         }
     }
@@ -623,18 +904,98 @@ public struct FloatingInspectorView: View {
         case let .zoom(id):
             if let idx = controller.document.zoomRanges.firstIndex(where: { $0.id == id }) {
                 let zoom = controller.document.zoomRanges[idx]
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Zoom Region").font(.subheadline.weight(.semibold)).foregroundStyle(p.fgEmphasis)
-                    Stepper("Depth: \(zoom.depth) (\(String(format: "%.2fx", zoom.effectiveScale)))", value: Binding(
-                        get: { Int(zoom.depth) },
-                        set: { newVal in
-                            controller.mutate { $0.zoomRanges[idx].depth = UInt8(min(6, max(1, newVal))) }
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Zoom level").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                        HStack(spacing: 6) {
+                            ForEach([(UInt8(2), "1.5×"), (UInt8(3), "1.8×"), (UInt8(4), "2.2×"), (UInt8(5), "")], id: \.0) { depth, label in
+                                let active = zoom.depth == depth
+                                Button {
+                                    controller.mutate { $0.zoomRanges[idx].depth = depth }
+                                } label: {
+                                    Text(label)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                        .frame(maxWidth: .infinity, minHeight: 32)
+                                        .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                    ), in: 1...6)
-                    Button("Reset Focus Center") {
-                        controller.mutate { $0.zoomRanges[idx].focus = ZoomFocusModel(cx: 0.5, cy: 0.5) }
                     }
-                    .buttonStyle(.bordered)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text("3D camera").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                            Text("Off").font(.system(size: 12)).foregroundStyle(p.muted)
+                        }
+                        HStack(spacing: 6) {
+                            ForEach(0..<4, id: \.self) { tiltIdx in
+                                let active = tiltIdx == 0
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(active ? p.accentSoft : p.surface2)
+                                    .frame(maxWidth: .infinity, minHeight: 34)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .stroke(active ? p.brand : p.border, lineWidth: 1)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 2)
+                                            .stroke(active ? p.fgEmphasis : p.muted, lineWidth: 1.4)
+                                            .frame(width: 16, height: 10)
+                                    )
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Focus mode").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                        HStack(spacing: 6) {
+                            ForEach([("manual", "Manual"), ("auto", "Auto")], id: \.0) { modeVal, label in
+                                let active = (zoom.focusMode ?? "manual") == modeVal
+                                Button(label) {
+                                    controller.mutate { $0.zoomRanges[idx].focusMode = modeVal }
+                                }
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Cursor").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.fg2)
+                        HStack(spacing: 6) {
+                            ForEach([(true, "Visible"), (false, "Hidden")], id: \.0) { vis, label in
+                                let active = controller.composition.editableCursorEnabled == vis
+                                Button(label) {
+                                    controller.composition.editableCursorEnabled = vis
+                                }
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(active ? p.fgEmphasis : p.fg2)
+                                .frame(maxWidth: .infinity, minHeight: 32)
+                                .background(active ? p.accentSoft : p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? p.brand : p.border, lineWidth: 1))
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    Button {
+                        controller.mutate { $0.zoomRanges[idx].focus = ZoomFocusModel(cx: 0.5, cy: 0.5) }
+                    } label: {
+                        Text("Reset focus point")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -642,7 +1003,6 @@ public struct FloatingInspectorView: View {
             if let idx = controller.document.annotations.firstIndex(where: { $0.id == id }) {
                 let ann = controller.document.annotations[idx]
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Annotation (\(ann.type.rawValue))").font(.subheadline.weight(.semibold)).foregroundStyle(p.fgEmphasis)
                     if ann.type == .text {
                         TextField("Text", text: Binding(
                             get: { ann.textContent ?? ann.content },
@@ -702,7 +1062,6 @@ public struct FloatingInspectorView: View {
         case let .trim(id):
             if let trim = controller.document.timeline.trimRanges.first(where: { $0.id == id }) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Cut Region").font(.subheadline.weight(.semibold)).foregroundStyle(p.fgEmphasis)
                     Text(String(format: "%.2fs of source hidden", max(0, trim.endSec - trim.startSec)))
                         .font(.caption)
                         .foregroundStyle(p.muted)
@@ -727,18 +1086,83 @@ public struct FloatingInspectorView: View {
         range: ClosedRange<Double>,
         suffix: String,
         scale: Double,
+        showReset: Bool = false,
         palette p: ResolvedThemePalette
     ) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(label).font(.system(size: 12)).foregroundStyle(p.fg2)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(p.fg2)
                 Spacer()
-                Text(String(format: scale == 1 && suffix == "x" ? "%.2f%@" : "%.0f%@", value.wrappedValue * scale, suffix))
+                Text(String(format: scale == 1 && (suffix == "x" || suffix == "×") ? "%.2f%@" : "%.0f%@", value.wrappedValue * scale, suffix))
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(p.muted)
+                if showReset {
+                    LucideIconView("rotate-ccw", size: 11, strokeWidth: 2.0, fallback: "arrow.counterclockwise")
+                        .foregroundStyle(p.muted)
+                }
             }
-            Slider(value: value, in: range)
-                .tint(p.brand)
+            V4SliderView(value: value, range: range, palette: p)
         }
+    }
+}
+
+public struct V4SliderView: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let palette: ResolvedThemePalette
+
+    public var body: some View {
+        GeometryReader { geo in
+            let w = max(16, geo.size.width)
+            let span = max(1e-6, range.upperBound - range.lowerBound)
+            let frac = max(0, min(1, (value - range.lowerBound) / span))
+            let thumbX = CGFloat(frac) * (w - 16) + 8
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(palette.borderHi)
+                    .frame(height: 5)
+                Capsule()
+                    .fill(palette.brand)
+                    .frame(width: max(0, thumbX), height: 5)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 16, height: 16)
+                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                    .offset(x: thumbX - 8)
+            }
+            .frame(height: 18)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { val in
+                        let f = max(0, min(1, Double((val.location.x - 8) / max(1, w - 16))))
+                        value = range.lowerBound + f * span
+                    }
+            )
+        }
+        .frame(height: 18)
+    }
+}
+
+public struct CropCornerBracketsOverlay: View {
+    public init() {}
+    public var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let len: CGFloat = 14
+            Path { p in
+                // Top-left
+                p.move(to: CGPoint(x: 1, y: len)); p.addLine(to: CGPoint(x: 1, y: 1)); p.addLine(to: CGPoint(x: len, y: 1))
+                // Top-right
+                p.move(to: CGPoint(x: w - len, y: 1)); p.addLine(to: CGPoint(x: w - 1, y: 1)); p.addLine(to: CGPoint(x: w - 1, y: len))
+                // Bottom-left
+                p.move(to: CGPoint(x: 1, y: h - len)); p.addLine(to: CGPoint(x: 1, y: h - 1)); p.addLine(to: CGPoint(x: len, y: h - 1))
+                // Bottom-right
+                p.move(to: CGPoint(x: w - len, y: h - 1)); p.addLine(to: CGPoint(x: w - 1, y: h - 1)); p.addLine(to: CGPoint(x: w - 1, y: h - len))
+            }
+            .stroke(Color.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+        }
+        .allowsHitTesting(false)
     }
 }

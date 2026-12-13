@@ -625,7 +625,7 @@ public final class WallpaperAssetLoader: @unchecked Sendable {
 
         // Direct absolute path support (user uploaded custom image)
         if !trimmed.hasPrefix("/wallpapers/"), FileManager.default.fileExists(atPath: trimmed),
-           let img = NSImage(contentsOfFile: trimmed) {
+           let img = Self.loadSRGBImage(atPath: trimmed) {
             cache.setObject(img, forKey: cacheKey)
             return img
         }
@@ -638,19 +638,29 @@ public final class WallpaperAssetLoader: @unchecked Sendable {
                 ? dir.appendingPathComponent("thumbs", isDirectory: true).appendingPathComponent(filename)
                 : dir.appendingPathComponent(filename)
             if FileManager.default.fileExists(atPath: primary.path),
-               let img = NSImage(contentsOfFile: primary.path) {
+               let img = Self.loadSRGBImage(atPath: primary.path) {
                 cache.setObject(img, forKey: cacheKey)
                 return img
             }
             if thumbnail {
                 let fallback = dir.appendingPathComponent(filename)
                 if FileManager.default.fileExists(atPath: fallback.path),
-                   let img = NSImage(contentsOfFile: fallback.path) {
+                   let img = Self.loadSRGBImage(atPath: fallback.path) {
                     cache.setObject(img, forKey: cacheKey)
                     return img
                 }
             }
         }
         return nil
+    }
+
+    private static func loadSRGBImage(atPath path: String) -> NSImage? {
+        guard let nsImg = NSImage(contentsOfFile: path) else { return nil }
+        guard let cg = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let retagged = cg.copy(colorSpace: srgb) else {
+            return nsImg
+        }
+        return NSImage(cgImage: retagged, size: NSSize(width: retagged.width, height: retagged.height))
     }
 }

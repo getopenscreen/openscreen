@@ -247,13 +247,11 @@ public struct SettingsView: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 24)
-            .padding(.top, 20)
-            .padding(.bottom, 16)
-
-            Divider().overlay(p.border)
+            .padding(.top, 18)
+            .padding(.bottom, 10)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 20) {
                     // Section 1: 8 LLM Providers (grid or drill-down form)
                     if let editId = vm.editingProviderId,
                        let spec = SettingsViewModel.canonicalEightProviders.first(where: { $0.id == editId }) {
@@ -262,17 +260,17 @@ public struct SettingsView: View {
                         providerGridView(palette: p)
                     }
 
-                    Divider().overlay(p.border)
+                    Divider().overlay(p.borderSoft)
 
                     // Section 2: Transcription
                     transcriptionSection(palette: p)
 
-                    Divider().overlay(p.border)
+                    Divider().overlay(p.borderSoft)
 
                     // Section 3: Live MCP Server (`os_app_mcp_*`)
                     mcpServerSection(palette: p)
 
-                    Divider().overlay(p.border)
+                    Divider().overlay(p.borderSoft)
 
                     // Section 4 (T-002 + safeStorage Migration): Audio AI, TTS & HeyGen
                     DisclosureGroup(isExpanded: $showAudioTtsHeyGen) {
@@ -288,7 +286,8 @@ public struct SettingsView: View {
                         }
                     }
                 }
-                .padding(24)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 12)
             }
 
             if let banner = vm.statusBanner {
@@ -304,7 +303,7 @@ public struct SettingsView: View {
                 .background(p.surface1)
             }
         }
-        .frame(width: 720, height: 820)
+        .frame(width: 708, height: 786)
         .background(p.surface)
         .onAppear {
             mcpPortDraft = String(services.settings.mcpSettings.port)
@@ -319,8 +318,8 @@ public struct SettingsView: View {
             ForEach(SettingsViewModel.canonicalEightProviders) { spec in
                 let isActive = services.settings.llmConfig.provider == spec.id
                 let isReady = vm.isProviderConfigured(spec.id)
-                let statusText = isActive && isReady ? "Active" : (isReady ? "Ready" : "Not set")
-                let statusColor = isActive && isReady ? p.brand : (isReady ? p.brandLo : p.muted)
+                let statusText = isReady ? "✓ Connected" : "••• API key"
+                let statusColor = isReady ? p.brand : p.muted
                 let modelLabel = isActive ? services.settings.llmConfig.model : spec.defaultModel
 
                 Button {
@@ -353,7 +352,7 @@ public struct SettingsView: View {
                     .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(isActive ? p.brand : p.border, lineWidth: isActive ? 1.5 : 1)
+                            .stroke((isActive && isReady) ? p.brand : p.border, lineWidth: (isActive && isReady) ? 1.5 : 1)
                     )
                 }
                 .buttonStyle(.plain)
@@ -474,21 +473,16 @@ public struct SettingsView: View {
     // MARK: - Section 2: Transcription
 
     private func transcriptionSection(palette p: ResolvedThemePalette) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Transcription")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(p.fgEmphasis)
 
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Automatic transcription")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(p.fg)
-                    Text("Transcribe new media automatically using local Whisper STT.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.muted)
-                }
-                Spacer()
+            HStack(spacing: 16) {
+                Text("Automatic\ntranscription")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.fg)
+                    .frame(width: 108, alignment: .leading)
                 Toggle("", isOn: Binding(
                     get: { services.settings.ttsAudioConfig.autoTranscribeImport },
                     set: { val in
@@ -500,17 +494,10 @@ public struct SettingsView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .tint(p.brand)
-            }
-
-            if let probe = services.sttProbe {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(probe.ready ? p.brand : p.warn)
-                        .frame(width: 7, height: 7)
-                    Text(probe.summary)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(p.muted)
-                }
+                Text("Transcribe new media automatically")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(p.fg)
+                Spacer()
             }
         }
     }
@@ -542,26 +529,48 @@ public struct SettingsView: View {
                 .font(.system(size: 12.5))
                 .foregroundStyle(p.muted)
 
-            Toggle("Enable MCP server", isOn: Binding(
-                get: { services.settings.mcpSettings.enabled },
-                set: { enabled in
-                    services.settings.mcpSettings.enabled = enabled
-                    vm.prefs.mcpEnabled = enabled
-                    _ = services.applyMcpSettings()
-                }
-            ))
-            .toggleStyle(.switch)
-            .tint(p.brand)
+            HStack(spacing: 16) {
+                Text("Server")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.fg)
+                    .frame(width: 108, alignment: .leading)
+                Toggle("", isOn: Binding(
+                    get: { services.settings.mcpSettings.enabled },
+                    set: { enabled in
+                        services.settings.mcpSettings.enabled = enabled
+                        vm.prefs.mcpEnabled = enabled
+                        _ = services.applyMcpSettings()
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(p.brand)
+                Text("Enable MCP server")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(p.fg)
+                Spacer()
+            }
 
-            Toggle("Allow MCP clients to edit your projects, record and export", isOn: Binding(
-                get: { services.settings.mcpSettings.allowEdits },
-                set: { allow in
-                    services.settings.mcpSettings.allowEdits = allow
-                    _ = services.applyMcpSettings()
-                }
-            ))
-            .toggleStyle(.switch)
-            .tint(p.brand)
+            HStack(spacing: 16) {
+                Text("MCP edits")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(p.fg)
+                    .frame(width: 108, alignment: .leading)
+                Toggle("", isOn: Binding(
+                    get: { services.settings.mcpSettings.allowEdits },
+                    set: { allow in
+                        services.settings.mcpSettings.allowEdits = allow
+                        _ = services.applyMcpSettings()
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(p.brand)
+                Text("Allow MCP clients to edit your projects, record and export")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(p.fg)
+                Spacer()
+            }
 
             HStack(spacing: 8) {
                 Text("Port")

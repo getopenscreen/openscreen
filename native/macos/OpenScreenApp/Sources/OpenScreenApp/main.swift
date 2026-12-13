@@ -13,6 +13,9 @@ private struct LaunchArguments {
     var chatOpenOverride: Bool?
     var facetOverride: InspectorFacet?
     var modalOverride: EditorModalKind = .none
+    var menuOverride: TopBarMenuKind = .none
+    var inspectorScrollBottom: Bool = false
+    var captionsOpen: Bool = false
     var selectFirstZoom: Bool = false
     var captureOutPath: String?
     var benchmarkM2: Bool = false
@@ -35,6 +38,23 @@ private struct LaunchArguments {
                 parsed.forceEditor = true
             case "--select-zoom":
                 parsed.selectFirstZoom = true
+            case "--inspector-scroll":
+                if idx + 1 < args.count {
+                    parsed.inspectorScrollBottom = args[idx + 1].lowercased() == "bottom"
+                    idx += 1
+                }
+            case "--captions":
+                parsed.captionsOpen = true
+                parsed.facetOverride = .transcript
+            case "--menu":
+                if idx + 1 < args.count {
+                    switch args[idx + 1].lowercased() {
+                    case "wordmark": parsed.menuOverride = .wordmark
+                    case "presets": parsed.menuOverride = .presets
+                    default: break
+                    }
+                    idx += 1
+                }
             case "--capture-out":
                 if idx + 1 < args.count {
                     parsed.captureOutPath = args[idx + 1]
@@ -58,9 +78,12 @@ private struct LaunchArguments {
                     idx += 1
                 }
             case "--chat":
-                if idx + 1 < args.count {
-                    parsed.chatOpenOverride = args[idx + 1].lowercased() == "open"
+                if idx + 1 < args.count && !args[idx + 1].hasPrefix("-") {
+                    let v = args[idx + 1].lowercased()
+                    parsed.chatOpenOverride = (v != "closed" && v != "false" && v != "0")
                     idx += 1
+                } else {
+                    parsed.chatOpenOverride = true
                 }
             case "--facet":
                 if idx + 1 < args.count {
@@ -82,7 +105,8 @@ private struct LaunchArguments {
                     case "shortcuts": parsed.modalOverride = .shortcuts
                     case "recordings": parsed.modalOverride = .manageRecordings
                     case "open-project": parsed.modalOverride = .openProject
-                    case "edit-clip": parsed.modalOverride = .editClip("clip_1")
+                    case "edit-clip": parsed.modalOverride = .editClip("clip_1", dragged: false)
+                    case "edit-clip-dragged": parsed.modalOverride = .editClip("clip_1", dragged: true)
                     default: break
                     }
                     idx += 1
@@ -291,19 +315,23 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if launchArgs.forceEditor && !launchArgs.forceHud {
-            editor.show(initialModal: launchArgs.modalOverride)
+            editor.show(
+                initialModal: launchArgs.modalOverride,
+                initialMenu: launchArgs.menuOverride,
+                initialInspectorScrollBottom: launchArgs.inspectorScrollBottom,
+                initialCaptionsOpen: launchArgs.captionsOpen
+            )
         } else {
             hud.show(capture: capture, webcam: webcam, services: services)
         }
 
         if let capturePath = launchArgs.captureOutPath {
             let targetWindow: NSWindow? = (launchArgs.forceEditor && !launchArgs.forceHud) ? editor.window : hud.panel
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 800_000_000)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
                 if let win = targetWindow {
-                    captureWindowToPNG(win, outputURL: URL(fileURLWithPath: capturePath))
+                    self.captureWindowToPNG(win, outputURL: URL(fileURLWithPath: capturePath))
                 }
-                NSApp.terminate(nil)
+                exit(0)
             }
         } else if launchArgs.benchmarkM2 {
             Task { @MainActor in
@@ -319,9 +347,9 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         contentView.layoutSubtreeIfNeeded()
         contentView.displayIfNeeded()
 
-        // Try live macOS `screencapture -l <wid> -o -x` first (captures real Metal CAMetalLayer pixels when TCC allows).
+        // Try live macOS `screencapture -l <wid> -o -x` only when opted in (avoids TCC failure delay in headless CI).
         let wid = window.windowNumber
-        if wid > 0 {
+        if ProcessInfo.processInfo.environment["OPENSCREEN_USE_SCREENCAPTURE"] == "1", wid > 0 {
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
             proc.arguments = ["-l", "\(wid)", "-o", "-x", outputURL.path]
@@ -354,7 +382,8 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         ) else { return }
         rep.size = bounds.size
         contentView.cacheDisplay(in: bounds, to: rep)
-        if let png = rep.representation(using: .png, properties: [:]) {
+        let outRep = rep.converting(to: .sRGB, renderingIntent: .default) ?? rep
+        if let png = outRep.representation(using: .png, properties: [:]) {
             try? png.write(to: outputURL, options: .atomic)
         }
     }

@@ -3,10 +3,17 @@ import Foundation
 import OpenScreenCoreBridge
 import SwiftUI
 
+public enum TopBarMenuKind: Equatable, Sendable {
+    case none
+    case wordmark
+    case presets
+}
+
 public struct EditorTopBar: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
+    @Binding var openMenu: TopBarMenuKind
     public var onOpenExport: () -> Void
     public var onOpenSettings: () -> Void
     public var onOpenShortcuts: () -> Void
@@ -16,12 +23,14 @@ public struct EditorTopBar: View {
     public var onImportVideo: () -> Void
     public var onSaveDiagnostics: () -> Void
 
-    @State private var showPresetsPopover = false
+    @State private var isEditingTitle = false
+    @State private var draftTitle = ""
 
     public init(
         controller: AppDocumentController,
         i18n: LocalizationManager,
         services: AppServicesStore = .shared,
+        openMenu: Binding<TopBarMenuKind> = .constant(.none),
         onOpenExport: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         onOpenShortcuts: @escaping () -> Void = {},
@@ -34,6 +43,7 @@ public struct EditorTopBar: View {
         self.controller = controller
         self.i18n = i18n
         self.services = services
+        self._openMenu = openMenu
         self.onOpenExport = onOpenExport
         self.onOpenSettings = onOpenSettings
         self.onOpenShortcuts = onOpenShortcuts
@@ -46,108 +56,17 @@ public struct EditorTopBar: View {
 
     public var body: some View {
         let p = services.palette
-        HStack(spacing: 10) {
-            // Fixed-width lead slot (47px) so wordmark never shifts between modes
-            HStack {
-                if controller.mode == .edit {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            controller.chatOpen.toggle()
-                        }
-                    } label: {
-                        LucideIconView("panel-left", size: 17, strokeWidth: 2.0, fallback: "sidebar.left")
-                            .foregroundStyle(controller.chatOpen ? p.brand : p.fg2)
-                            .frame(width: 32, height: 32)
-                            .background(
-                                controller.chatOpen ? p.accentSoft : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 8)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("AI Chat")
-                }
-            }
-            .frame(width: 36, alignment: .leading)
-
-            // Wordmark App Menu (`03_wordmark_menu.png`)
-            Menu {
-                Button("New project") { controller.createProject(title: "Untitled project") }
-                Button("Open project…", action: onOpenProjectModal)
-                Button("Manage recordings…", action: onOpenRecordings)
-                Button("Import video…", action: onImportVideo)
-                Button(i18n.string("topbar.save")) { controller.saveProject() }
-                    .keyboardShortcut("s", modifiers: .command)
-                Button("Create checkpoint") { _ = controller.createCheckpoint() }
-                Divider()
-                Button("Keyboard Shortcuts…", action: onOpenShortcuts)
-                Button("AI settings…", action: onOpenSettings)
-                Button(services.darkMode ? "Switch to Light theme" : "Switch to Dark theme") {
-                    services.darkMode.toggle()
-                }
-                Menu("Change language (\(i18n.descriptor.shortCode))") {
-                    ForEach(LocalizationManager.supportedLocales) { loc in
-                        Button {
-                            i18n.currentLocale = loc.code
-                        } label: {
-                            Text("\(loc.nativeName) (\(loc.shortCode))\(i18n.currentLocale == loc.code ? " ✓" : "")")
-                        }
-                    }
-                }
-                Divider()
-                Button(i18n.string("topbar.permissions"), action: onOpenPermissions)
-                Button("Save Diagnostics ZIP…", action: onSaveDiagnostics)
-                Button("About OpenScreen") {
-                    NSApp.orderFrontStandardAboutPanel(nil)
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(p.brand)
-                            .frame(width: 24, height: 24)
-                        LucideIconView("clapperboard", size: 14, strokeWidth: 2.2, fallback: "film")
-                            .foregroundStyle(p.accentOn)
-                    }
-                    Text("OpenScreen")
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(p.fg)
-                    LucideIconView("chevron-down", size: 13, strokeWidth: 2.0, fallback: "chevron.down")
-                        .foregroundStyle(p.muted)
-                }
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-
-            // Inline Project Title + 7px save dot
-            HStack(spacing: 6) {
-                TextField("Project Title", text: Binding(
-                    get: { controller.document.project.title },
-                    set: { newTitle in
-                        controller.mutate { $0.project.title = newTitle }
-                    }
-                ))
-                .textFieldStyle(.plain)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(p.fg2)
-                .frame(maxWidth: 180)
-
-                Circle()
-                    .fill(controller.dirty ? p.warn : p.brand)
-                    .frame(width: 7, height: 7)
-                    .help(controller.dirty ? i18n.string("topbar.unsaved") : i18n.string("topbar.saved"))
-            }
-
-            Spacer()
-
-            // Centered 3-equal-column Mode Switch (`Media | Edit | Record`, h=36, r=11)
+        ZStack {
+            // Truly centered 3-equal-column Mode Switch (`Media | Edit | Record`, h=36, r=11)
             HStack(spacing: 2) {
                 ForEach(EditorMode.allCases, id: \.self) { m in
                     let active = controller.mode == m
                     Button {
+                        openMenu = .none
                         controller.mode = m
                     } label: {
                         Text(i18n.modeLabel(m))
-                            .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                            .font(.system(size: 13, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? p.fgEmphasis : p.muted)
                             .frame(width: 74, height: 30)
                             .background(
@@ -161,74 +80,374 @@ public struct EditorTopBar: View {
             .padding(3)
             .background(p.fg.opacity(0.06), in: RoundedRectangle(cornerRadius: 11))
 
-            Spacer()
+            HStack(spacing: 0) {
+                // Fixed-width lead slot (`47px`, x=18..65) so wordmark locks to exact x across modes
+                HStack(spacing: 10) {
+                    Button {
+                        openMenu = .none
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            controller.chatOpen.toggle()
+                        }
+                    } label: {
+                        LucideIconView("panel-left", size: 17, strokeWidth: 2.0, fallback: "sidebar.left")
+                            .foregroundStyle(controller.chatOpen ? p.brand : p.muted)
+                            .frame(width: 32, height: 32)
+                            .background(
+                                controller.chatOpen ? p.accentSoft : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("AI Chat")
 
-            // Right cluster: Undo, Redo, Presets popover, solid mint Export CTA
-            HStack(spacing: 6) {
+                    Rectangle()
+                        .fill(p.border)
+                        .frame(width: 1, height: 18)
+                }
+                .frame(width: 44, alignment: .leading)
+                .opacity(controller.mode == .edit ? 1 : 0)
+                .allowsHitTesting(controller.mode == .edit)
+
+                // Wordmark App Menu Trigger (`03_wordmark_menu.png`)
                 Button {
-                    controller.undo()
+                    openMenu = (openMenu == .wordmark) ? .none : .wordmark
                 } label: {
-                    LucideIconView("undo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.backward")
-                        .foregroundStyle(controller.canUndo ? p.fg2 : p.muted.opacity(0.4))
-                        .frame(width: 32, height: 32)
-                        .background(p.surface1.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    HStack(spacing: 8) {
+                        OpenScreenBrandMark(size: 24)
+                        Text("OpenScreen")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                        LucideIconView("chevron-down", size: 13, strokeWidth: 2.0, fallback: "chevron.down")
+                            .foregroundStyle(p.muted)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 34)
+                    .background(openMenu == .wordmark ? p.fg.opacity(0.07) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut("z", modifiers: .command)
-                .disabled(!controller.canUndo)
-                .help(i18n.string("topbar.undo"))
+                .padding(.leading, 2)
 
-                Button {
-                    controller.redo()
-                } label: {
-                    LucideIconView("redo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.forward")
-                        .foregroundStyle(controller.canRedo ? p.fg2 : p.muted.opacity(0.4))
-                        .frame(width: 32, height: 32)
-                        .background(p.surface1.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(!controller.canRedo)
-                .help(i18n.string("topbar.redo"))
-
-                // Presets Popover button (`04_presets_menu.png`)
-                Button {
-                    showPresetsPopover.toggle()
-                } label: {
-                    HStack(spacing: 6) {
-                        LucideIconView("swatch-book", size: 15, strokeWidth: 2.0, fallback: "swatchpalette")
-                        Text("Presets")
+                // Inline Project Title (plain text until clicked) + 7px save dot
+                HStack(spacing: 7) {
+                    if isEditingTitle {
+                        TextField("Project Title", text: $draftTitle, onCommit: {
+                            let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty {
+                                controller.mutate { $0.project.title = trimmed }
+                            }
+                            isEditingTitle = false
+                        })
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                        .frame(width: 148)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 6))
+                    } else {
+                        Text(controller.document.project.title)
                             .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(p.fg2)
+                            .lineLimit(1)
+                            .onTapGesture {
+                                draftTitle = controller.document.project.title
+                                isEditingTitle = true
+                            }
                     }
-                    .foregroundStyle(p.fg2)
-                    .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .background(showPresetsPopover ? p.surface2 : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $showPresetsPopover, arrowEdge: .bottom) {
-                    StylePresetsPopoverView(controller: controller, services: services) {
-                        showPresetsPopover = false
-                    }
-                }
 
-                // Sole solid mint CTA: Export (`w=93, h=32, r=9`)
-                Button(action: onOpenExport) {
-                    HStack(spacing: 6) {
-                        LucideIconView("download", size: 15, strokeWidth: 2.2, fallback: "square.and.arrow.up")
-                        Text(i18n.string("topbar.export"))
-                            .font(.system(size: 13, weight: .semibold))
-                    }
-                    .foregroundStyle(p.accentOn)
-                    .padding(.horizontal, 12)
-                    .frame(minWidth: 93, minHeight: 32, maxHeight: 32)
-                    .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
+                    Circle()
+                        .fill(controller.dirty ? p.warn : p.brand)
+                        .frame(width: 7, height: 7)
+                        .help(controller.dirty ? i18n.string("topbar.unsaved") : i18n.string("topbar.saved"))
                 }
-                .buttonStyle(.plain)
+                .padding(.leading, 24)
+
+                Spacer()
+
+                // Right cluster: Undo, Redo, Presets popover, solid mint Export CTA (`x=1190..1282`)
+                HStack(spacing: 8) {
+                    Button {
+                        controller.undo()
+                    } label: {
+                        LucideIconView("undo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.backward")
+                            .foregroundStyle(controller.canUndo ? p.fg2 : p.muted.opacity(0.55))
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(!controller.canUndo)
+                    .help(i18n.string("topbar.undo"))
+
+                    Button {
+                        controller.redo()
+                    } label: {
+                        LucideIconView("redo-2", size: 16, strokeWidth: 2.0, fallback: "arrow.uturn.forward")
+                            .foregroundStyle(controller.canRedo ? p.fg2 : p.muted.opacity(0.55))
+                            .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!controller.canRedo)
+                    .help(i18n.string("topbar.redo"))
+
+                    // Presets Popover trigger (`04_presets_menu.png`)
+                    Button {
+                        openMenu = (openMenu == .presets) ? .none : .presets
+                    } label: {
+                        HStack(spacing: 6) {
+                            LucideIconView("swatch-book", size: 15, strokeWidth: 2.0, fallback: "swatchpalette")
+                            Text("Presets")
+                                .font(.system(size: 13, weight: .medium))
+                        }
+                        .foregroundStyle(p.fg2)
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
+                        .background(openMenu == .presets ? p.fg.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+
+                    // Sole solid mint CTA: Export (`w=93, h=32, r=9`)
+                    Button {
+                        openMenu = .none
+                        onOpenExport()
+                    } label: {
+                        HStack(spacing: 6) {
+                            LucideIconView("download", size: 15, strokeWidth: 2.2, fallback: "square.and.arrow.up")
+                            Text(i18n.string("topbar.export"))
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundStyle(p.accentOn)
+                        .frame(width: 93, height: 32)
+                        .background(p.brand, in: RoundedRectangle(cornerRadius: 9))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.trailing, 138)
+            }
+            .padding(.leading, 18)
+            .padding(.trailing, 18)
+        }
+        .frame(height: 58)
+        .background(p.bg)
+    }
+}
+
+/// Crisp 24x24 circular green OpenScreen shutter mark matching `02_editor_dark.png` & `03_wordmark_menu.png`.
+public struct OpenScreenBrandMark: View {
+    public let size: CGFloat
+
+    public init(size: CGFloat = 24) {
+        self.size = size
+    }
+
+    public var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color(hex: "#0d261d"))
+            Circle()
+                .stroke(Color(hex: "#10b981"), lineWidth: size * 0.14)
+                .padding(size * 0.08)
+            Canvas { ctx, sz in
+                let c = CGPoint(x: sz.width * 0.5, y: sz.height * 0.5)
+                let r = sz.width * 0.34
+                for i in 0..<6 {
+                    let a0 = Double(i) * (.pi / 3.0) - 0.3
+                    let a1 = a0 + 0.75
+                    var path = Path()
+                    path.move(to: CGPoint(x: c.x + cos(a0) * r * 0.32, y: c.y + sin(a0) * r * 0.32))
+                    path.addLine(to: CGPoint(x: c.x + cos(a0) * r, y: c.y + sin(a0) * r))
+                    path.addLine(to: CGPoint(x: c.x + cos(a1) * r, y: c.y + sin(a1) * r))
+                    path.closeSubpath()
+                    ctx.fill(path, with: .color(Color(hex: i % 2 == 0 ? "#10b981" : "#34d399")))
+                }
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 58)
-        .background(p.surface)
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+    }
+}
+
+/// Exact `03_wordmark_menu.png` dropdown card (`w=230..250px`, `x=76, y=52`).
+public struct WordmarkAppMenuView: View {
+    @ObservedObject var controller: AppDocumentController
+    @ObservedObject var i18n: LocalizationManager
+    @ObservedObject var services: AppServicesStore
+    public var onOpenProjectModal: () -> Void
+    public var onOpenRecordings: () -> Void
+    public var onOpenShortcuts: () -> Void
+    public var onOpenSettings: () -> Void
+    public var onSaveDiagnostics: () -> Void
+    public var onClose: () -> Void
+
+    @State private var showLangList = false
+
+    public init(
+        controller: AppDocumentController,
+        i18n: LocalizationManager,
+        services: AppServicesStore = .shared,
+        onOpenProjectModal: @escaping () -> Void,
+        onOpenRecordings: @escaping () -> Void,
+        onOpenShortcuts: @escaping () -> Void,
+        onOpenSettings: @escaping () -> Void,
+        onSaveDiagnostics: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.i18n = i18n
+        self.services = services
+        self.onOpenProjectModal = onOpenProjectModal
+        self.onOpenRecordings = onOpenRecordings
+        self.onOpenShortcuts = onOpenShortcuts
+        self.onOpenSettings = onOpenSettings
+        self.onSaveDiagnostics = onSaveDiagnostics
+        self.onClose = onClose
+    }
+
+    public var body: some View {
+        let p = services.palette
+        VStack(alignment: .leading, spacing: 2) {
+            menuRow(icon: "folder-plus", fallback: "plus.rectangle.on.folder", title: "New project", palette: p) {
+                controller.createProject(title: "Untitled project")
+                onClose()
+            }
+            menuRow(icon: "folder-open", fallback: "folder", title: "Open project", palette: p) {
+                onClose()
+                onOpenProjectModal()
+            }
+            menuRow(icon: "hard-drive", fallback: "internaldrive", title: "Manage recordings", palette: p) {
+                onClose()
+                onOpenRecordings()
+            }
+            menuRow(icon: "save", fallback: "square.and.arrow.down", title: "Save project", palette: p) {
+                controller.saveProject()
+                onClose()
+            }
+
+            Divider().overlay(p.borderSoft).padding(.vertical, 5)
+
+            menuRow(icon: "keyboard", fallback: "keyboard", title: "Keyboard Shortcuts", palette: p) {
+                onClose()
+                onOpenShortcuts()
+            }
+            menuRow(icon: "sparkles", fallback: "sparkles", title: "AI settings", palette: p) {
+                onClose()
+                onOpenSettings()
+            }
+            menuRow(
+                icon: services.darkMode ? "sun" : "moon",
+                fallback: services.darkMode ? "sun.max" : "moon",
+                title: services.darkMode ? "Switch to light theme" : "Switch to dark theme",
+                palette: p
+            ) {
+                services.darkMode.toggle()
+                onClose()
+            }
+            Button {
+                showLangList.toggle()
+            } label: {
+                HStack(spacing: 10) {
+                    LucideIconView("languages", size: 15, strokeWidth: 1.9, fallback: "globe")
+                        .foregroundStyle(p.muted)
+                    Text("Change language")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(p.fg)
+                    Spacer()
+                    Text(i18n.descriptor.nativeName)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.muted)
+                    LucideIconView("chevron-down", size: 13, strokeWidth: 1.9, fallback: "chevron.down")
+                        .foregroundStyle(p.muted)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showLangList {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(LocalizationManager.supportedLocales) { loc in
+                            Button {
+                                i18n.currentLocale = loc.code
+                                showLangList = false
+                                onClose()
+                            } label: {
+                                HStack {
+                                    Text("\(loc.nativeName) (\(loc.shortCode))")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(i18n.currentLocale == loc.code ? p.brand : p.fg2)
+                                    Spacer()
+                                    if i18n.currentLocale == loc.code {
+                                        LucideIconView("check", size: 12, strokeWidth: 2.2, fallback: "checkmark")
+                                            .foregroundStyle(p.brand)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 140)
+            }
+
+            Divider().overlay(p.borderSoft).padding(.vertical, 5)
+
+            menuRow(icon: "refresh-cw", fallback: "arrow.clockwise", title: "Check for Updates", palette: p) {
+                onClose()
+            }
+            HStack(spacing: 10) {
+                LucideIconView("info", size: 15, strokeWidth: 1.9, fallback: "info.circle")
+                    .foregroundStyle(p.muted)
+                Text("About OpenScreen")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(p.fg)
+                Spacer()
+                Text("2.5.0")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(p.muted)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                NSApp.orderFrontStandardAboutPanel(nil)
+                onClose()
+            }
+            menuRow(icon: "life-buoy", fallback: "lifepreserver", title: "Save Diagnostics", palette: p) {
+                onClose()
+                onSaveDiagnostics()
+            }
+            menuRow(icon: "star", fallback: "star", title: "Star on GitHub", palette: p) {
+                if let url = URL(string: "https://github.com/getopenscreen/openscreen") {
+                    NSWorkspace.shared.open(url)
+                }
+                onClose()
+            }
+        }
+        .padding(8)
+        .frame(width: 232)
+        .background(p.surface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
+        .shadow(color: .black.opacity(p.isDark ? 0.45 : 0.14), radius: 20, y: 8)
+    }
+
+    private func menuRow(icon: String, fallback: String, title: String, palette p: ResolvedThemePalette, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                LucideIconView(icon, size: 15, strokeWidth: 1.9, fallback: fallback)
+                    .foregroundStyle(p.muted)
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(p.fg)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

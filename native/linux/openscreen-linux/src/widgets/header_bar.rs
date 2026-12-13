@@ -51,7 +51,7 @@ pub struct HeaderBarWidget {
     pub theme_btn: gtk4::Button,
     pub locale_dropdown: gtk4::DropDown,
     pub title_label: gtk4::Label,
-    pub dirty_badge: gtk4::Label,
+    pub dirty_badge: gtk4::Box,
     pub export_btn: gtk4::Button,
     pub prefs_btn: gtk4::Button,
     pub preset_store: Rc<RefCell<StylePresetStore>>,
@@ -67,6 +67,7 @@ impl HeaderBarWidget {
     ) -> Self {
         let bar = adw::HeaderBar::new();
         bar.add_css_class("openscreen-header");
+        bar.set_decoration_layout(Some(":minimize,maximize,close"));
 
         // Left: Chat sidebar toggle
         let chat_toggle_btn = gtk4::ToggleButton::new();
@@ -84,6 +85,11 @@ impl HeaderBarWidget {
             chat_toggle_btn.connect_toggled(move |btn| cb(btn.is_active()));
         }
         bar.pack_start(&chat_toggle_btn);
+
+        let sep_l1 = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        sep_l1.add_css_class("openscreen-header-sep");
+        sep_l1.set_valign(gtk4::Align::Center);
+        bar.pack_start(&sep_l1);
 
         // OpenScreen Logo + Wordmark Dropdown Menu (03_wordmark_menu.png parity)
         let wordmark_btn = gtk4::MenuButton::new();
@@ -132,53 +138,45 @@ impl HeaderBarWidget {
             &wm_menu,
             &wordmark_popover,
             VectorIcon::FolderPlus,
-            "New Project",
+            "New project",
             Rc::clone(&callbacks.on_new_project),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::FolderOpen,
-            "Open Project…",
+            "Open project",
             Rc::clone(&callbacks.on_open_project),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::HardDrive,
-            "Recordings Manager…",
+            "Manage recordings",
             Rc::clone(&callbacks.on_open_recordings),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
             VectorIcon::Save,
-            "Save Project (Ctrl+S)",
+            "Save project",
             Rc::clone(&callbacks.on_save),
         );
         wm_menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
-            VectorIcon::Sparkles,
-            "AI Settings…",
-            Rc::clone(&callbacks.on_open_preferences),
-        );
-        add_menu_item(
-            &wm_menu,
-            &wordmark_popover,
             VectorIcon::Keyboard,
-            "Keyboard Shortcuts…",
+            "Keyboard Shortcuts",
             Rc::clone(&callbacks.on_open_shortcuts),
         );
         add_menu_item(
             &wm_menu,
             &wordmark_popover,
-            VectorIcon::LifeBuoy,
-            "Save Diagnostics ZIP…",
-            Rc::clone(&callbacks.on_save_diagnostics),
+            VectorIcon::Sparkles,
+            "AI settings",
+            Rc::clone(&callbacks.on_open_preferences),
         );
-        wm_menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
         // Theme toggle & 18-locale selector inside Wordmark menu
         let theme_state = Rc::new(RefCell::new(initial_theme));
@@ -245,17 +243,53 @@ impl HeaderBarWidget {
         locale_dropdown.set_hexpand(true);
         loc_row.append(&locale_dropdown);
         wm_menu.append(&loc_row);
+        wm_menu.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        add_menu_item(
+            &wm_menu,
+            &wordmark_popover,
+            VectorIcon::RefreshCw,
+            "Check for Updates",
+            Rc::new(|| {}),
+        );
+        add_menu_item(
+            &wm_menu,
+            &wordmark_popover,
+            VectorIcon::Info,
+            "About OpenScreen   2.5.0",
+            Rc::new(|| {}),
+        );
+        add_menu_item(
+            &wm_menu,
+            &wordmark_popover,
+            VectorIcon::LifeBuoy,
+            "Save Diagnostics",
+            Rc::clone(&callbacks.on_save_diagnostics),
+        );
+        add_menu_item(
+            &wm_menu,
+            &wordmark_popover,
+            VectorIcon::Star,
+            "Star on GitHub",
+            Rc::new(|| {}),
+        );
 
         wordmark_popover.set_child(Some(&wm_menu));
         wordmark_btn.set_popover(Some(&wordmark_popover));
         bar.pack_start(&wordmark_btn);
 
-        // Project title + Saved dot
+        let sep_l2 = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        sep_l2.add_css_class("openscreen-header-sep");
+        sep_l2.set_valign(gtk4::Align::Center);
+        bar.pack_start(&sep_l2);
+
+        // Project title + crisp 7x7 Saved dot matching 02_editor_dark.png
         let title_label = gtk4::Label::new(Some(title));
-        title_label.add_css_class("heading");
-        title_label.set_margin_start(6);
-        let dirty_badge = gtk4::Label::new(Some("●"));
-        dirty_badge.add_css_class("openscreen-badge-accent");
+        title_label.set_margin_start(4);
+        let dirty_badge = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        dirty_badge.add_css_class("openscreen-saved-dot");
+        dirty_badge.set_size_request(7, 7);
+        dirty_badge.set_valign(gtk4::Align::Center);
+        dirty_badge.set_halign(gtk4::Align::Center);
         dirty_badge.set_tooltip_text(Some(&initial_locale.t("editor.topbar.saved")));
         bar.pack_start(&title_label);
         bar.pack_start(&dirty_badge);
@@ -306,6 +340,8 @@ impl HeaderBarWidget {
         // Right side (packed from right to left): Export, Presets, Settings, Redo, Undo
         let export_btn = gtk4::Button::new();
         export_btn.add_css_class("openscreen-export-btn");
+        export_btn.set_valign(gtk4::Align::Center);
+        export_btn.set_margin_end(20);
         let exp_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         exp_inner.append(&lucide_image(
             VectorIcon::Download,
@@ -451,6 +487,7 @@ impl HeaderBarWidget {
 
         let prefs_btn = gtk4::Button::new();
         prefs_btn.add_css_class("flat");
+        prefs_btn.set_visible(false); // Accessed via Wordmark menu "AI settings" matching v2.5.0 TopBar
         prefs_btn.set_child(Some(&lucide_image(
             VectorIcon::Settings,
             16,
@@ -528,14 +565,14 @@ impl HeaderBarWidget {
             .set_label(&catalog.t("editor.topbar.modes.edit"));
         self.mode_rec_btn
             .set_label(&catalog.t("editor.topbar.modes.rec"));
-        self.dirty_badge.remove_css_class("openscreen-badge-accent");
-        self.dirty_badge.remove_css_class("openscreen-badge-warn");
+        self.dirty_badge.remove_css_class("openscreen-saved-dot");
+        self.dirty_badge.remove_css_class("openscreen-saved-dot-warn");
         if dirty {
-            self.dirty_badge.add_css_class("openscreen-badge-warn");
+            self.dirty_badge.add_css_class("openscreen-saved-dot-warn");
             self.dirty_badge
                 .set_tooltip_text(Some(&catalog.t("editor.topbar.unsaved")));
         } else {
-            self.dirty_badge.add_css_class("openscreen-badge-accent");
+            self.dirty_badge.add_css_class("openscreen-saved-dot");
             self.dirty_badge
                 .set_tooltip_text(Some(&catalog.t("editor.topbar.saved")));
         }

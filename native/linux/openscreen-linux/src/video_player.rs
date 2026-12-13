@@ -175,7 +175,7 @@ impl PersistentFfmpegStream {
         let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
         let start_str = format!("{:.3}", start_sec.max(0.0));
         let scale_vf = format!(
-            "fps={:.2},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x0a0d12",
+            "fps={:.2},scale={width}:{height}:in_color_matrix=bt709:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x0a0d12",
             fps.clamp(15.0, 60.0)
         );
 
@@ -504,7 +504,7 @@ impl AsyncVideoDecodeWorker {
                                             .unwrap_or_else(|| PathBuf::from("ffmpeg"));
                                         let start_str = format!("{:.3}", target_sec.max(0.0));
                                         let vf = format!(
-                                            "fps={:.2},scale={PREVIEW_W}:{PREVIEW_H}:force_original_aspect_ratio=decrease,pad={PREVIEW_W}:{PREVIEW_H}:(ow-iw)/2:(oh-ih)/2:color=0x0a0d12",
+                                            "fps={:.2},scale={PREVIEW_W}:{PREVIEW_H}:in_color_matrix=bt709:force_original_aspect_ratio=decrease,pad={PREVIEW_W}:{PREVIEW_H}:(ow-iw)/2:(oh-ih)/2:color=0x0a0d12",
                                             fps.clamp(15.0, 60.0)
                                         );
                                         if let Some(mut sw_child) = PersistentFfmpegStream::spawn_sw(

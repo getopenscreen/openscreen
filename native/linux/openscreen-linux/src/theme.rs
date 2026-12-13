@@ -82,13 +82,66 @@ window.openscreen-root {{
     background-color: {bg};
     border-bottom: 1px solid {shell_rule};
     color: {fg};
-    min-height: 52px;
-    padding: 0 10px;
+    min-height: 58px;
+    padding: 0 12px;
 }}
 .openscreen-header headerbar {{
     background-color: {bg};
     box-shadow: none;
     border-bottom: 1px solid {shell_rule};
+    min-height: 58px;
+    padding: 0 8px;
+}}
+.openscreen-header button.flat,
+.openscreen-header button.toggle.flat,
+.openscreen-header menubutton.flat > button.toggle {{
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    min-height: 32px;
+    padding: 4px 8px;
+    color: {fg};
+}}
+.openscreen-header button.flat:hover,
+.openscreen-header button.toggle.flat:hover,
+.openscreen-header menubutton.flat > button.toggle:hover {{
+    background-color: {surface_2};
+}}
+.openscreen-header button.openscreen-export-btn {{
+    background-color: {brand};
+    background-image: none;
+    box-shadow: none;
+    color: {accent_on};
+    border: none;
+    border-radius: 9px;
+    font-weight: 700;
+    font-size: 13px;
+    padding: 4px 12px;
+    min-height: 30px;
+}}
+.openscreen-header button.openscreen-export-btn:hover {{
+    background-color: {brand_lo};
+}}
+.openscreen-header-sep {{
+    background-color: {border};
+    min-width: 1px;
+    min-height: 20px;
+    margin: 0 4px;
+}}
+.openscreen-saved-dot {{
+    background-color: {brand};
+    border-radius: 9999px;
+    min-width: 7px;
+    min-height: 7px;
+    margin-left: 6px;
+}}
+.openscreen-saved-dot-warn {{
+    background-color: {warn};
+    border-radius: 9999px;
+    min-width: 7px;
+    min-height: 7px;
+    margin-left: 6px;
 }}
 .openscreen-mode-pill {{
     background-color: {surface};
@@ -96,19 +149,169 @@ window.openscreen-root {{
     border-radius: 10px;
     padding: 3px;
 }}
-.openscreen-mode-pill togglebutton {{
-    background: transparent;
+headerbar .openscreen-mode-pill button.toggle,
+.openscreen-panel .openscreen-mode-pill button.toggle,
+.openscreen-mode-pill button.toggle {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
     border: none;
     border-radius: 7px;
     color: {muted};
     font-weight: 500;
-    padding: 4px 14px;
+    font-size: 13px;
+    padding: 3px 16px;
     min-height: 28px;
+    min-width: 56px;
 }}
-.openscreen-mode-pill togglebutton:checked {{
+headerbar .openscreen-mode-pill button.toggle:checked,
+.openscreen-panel .openscreen-mode-pill button.toggle:checked,
+.openscreen-mode-pill button.toggle:checked {{
     background-color: {surface_2};
+    background-image: none;
+    box-shadow: none;
     color: {fg_emph};
     font-weight: 600;
+}}
+.openscreen-panel .openscreen-mode-pill button.toggle {{
+    padding: 3px 6px;
+    min-width: 0;
+    min-height: 26px;
+    font-size: 12px;
+}}
+.openscreen-modal-scrim {{
+    background-color: rgba(6, 8, 12, 0.72);
+}}
+.openscreen-seg-btn {{
+    background-color: {surface_1};
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid {border};
+    border-radius: 8px;
+    color: {fg_2};
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 8px;
+    min-height: 30px;
+}}
+.openscreen-seg-btn:hover {{
+    background-color: {surface_2};
+    color: {fg_emph};
+}}
+.openscreen-seg-btn:checked,
+.openscreen-seg-btn.active {{
+    background-color: {accent_soft};
+    border: 1px solid {brand};
+    color: {fg_emph};
+    font-weight: 600;
+}}
+.openscreen-seg-pill {{
+    background-color: {surface_1};
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid {border};
+    border-radius: 8px;
+    color: {muted};
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 10px;
+    min-height: 26px;
+}}
+.openscreen-seg-pill:checked {{
+    background-color: {accent_soft};
+    border: 1px solid {accent_border};
+    color: {brand};
+    font-weight: 600;
+}}
+.openscreen-modal-card {{
+    background-color: {surface};
+    border: 1px solid {border};
+    border-radius: 16px;
+    color: {fg};
+}}
+.openscreen-wallpaper-thumb {{
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid {border_soft};
+    border-radius: 5px;
+    padding: 0;
+    margin: 0;
+    min-width: 24px;
+    min-height: 18px;
+}}
+.openscreen-wallpaper-thumb-active {{
+    border: 2px solid {brand};
+}}
+.openscreen-dashed-btn {{
+    background: transparent;
+    border: 1px dashed {border_hi};
+    border-radius: 12px;
+    color: {fg_2};
+    padding: 14px;
+    min-height: 46px;
+}}
+.openscreen-dashed-btn:hover {{
+    background-color: {surface_1};
+    border-color: {brand};
+}}
+.openscreen-rec-badge {{
+    background-color: rgba(14, 18, 24, 0.86);
+    border: 1px solid {border};
+    border-radius: 9999px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: {fg_emph};
+}}
+.openscreen-rec-toggle {{
+    background-color: {surface_2};
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid {border};
+    border-radius: 8px;
+    color: {muted};
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 12px;
+    min-width: 44px;
+    min-height: 28px;
+}}
+.openscreen-rec-toggle:checked {{
+    background-color: {accent_soft};
+    border: 1px solid {accent_border};
+    color: {brand};
+}}
+.openscreen-media-thumb {{
+    background: linear-gradient(135deg, #fb7185 0%, #fb923c 100%);
+    border-radius: 10px 10px 0 0;
+    min-height: 92px;
+}}
+scale trough {{
+    background-color: {surface_3};
+    border-radius: 9999px;
+    min-height: 4px;
+}}
+scale highlight {{
+    background-color: {brand};
+    border-radius: 9999px;
+    min-height: 4px;
+}}
+scale slider {{
+    background-color: #ffffff;
+    border: none;
+    border-radius: 9999px;
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}}
+switch {{
+    min-width: 40px;
+    min-height: 22px;
+}}
+switch:checked {{
+    background-color: {brand};
 }}
 .openscreen-panel {{
     background-color: {surface};
@@ -140,8 +343,10 @@ window.openscreen-root {{
     border-radius: 14px;
     padding: 6px 4px;
 }}
-.openscreen-rail togglebutton {{
-    background: transparent;
+.openscreen-rail button.toggle {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
     border: 1px solid transparent;
     border-radius: 10px;
     min-width: 38px;
@@ -149,11 +354,11 @@ window.openscreen-root {{
     padding: 0;
     color: {muted};
 }}
-.openscreen-rail togglebutton:hover {{
+.openscreen-rail button.toggle:hover {{
     background-color: {surface_2};
     color: {fg_emph};
 }}
-.openscreen-rail togglebutton:checked {{
+.openscreen-rail button.toggle:checked {{
     background-color: {accent_soft};
     border-color: {accent_border};
     color: {brand};
@@ -167,11 +372,15 @@ window.openscreen-root {{
 }}
 .openscreen-export-btn {{
     background-color: {brand};
+    background-image: none;
+    box-shadow: none;
     color: {accent_on};
     border: none;
     border-radius: 10px;
     font-weight: 700;
+    font-size: 13px;
     padding: 6px 14px;
+    min-height: 32px;
 }}
 .openscreen-export-btn:hover {{
     background-color: {brand_lo};
@@ -214,15 +423,15 @@ window.openscreen-root {{
 .openscreen-playhead-accent {{
     color: {playhead};
 }}
-/* Floating Recording HUD matching v2.5.0 01_hud.png */
+/* Floating Recording HUD matching v2.5.0 01_hud.png (exact ~664x56 pill) */
 window.openscreen-hud-window {{
     background-color: transparent;
 }}
 .openscreen-hud-bar {{
     background-color: #14171c;
     border: 1px solid #242932;
-    border-radius: 17px;
-    padding: 7px 9px;
+    border-radius: 16px;
+    padding: 6px 8px;
     color: #f5f7fa;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }}
@@ -230,30 +439,35 @@ window.openscreen-hud-window {{
     background-color: #1c2029;
     border: 1px solid #282e39;
     border-radius: 11px;
-    padding: 2px 4px;
+    padding: 2px 3px;
 }}
 .openscreen-hud-divider {{
     background-color: rgba(255, 255, 255, 0.10);
     min-width: 1px;
-    min-height: 22px;
+    min-height: 20px;
     margin: 4px 2px;
 }}
 .openscreen-hud-divider-h {{
     background-color: rgba(255, 255, 255, 0.10);
-    min-width: 22px;
+    min-width: 20px;
     min-height: 1px;
     margin: 2px 4px;
 }}
-.openscreen-hud-btn {{
-    background: transparent;
+.openscreen-hud-btn,
+.openscreen-hud-btn > button.toggle {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
     border: none;
-    border-radius: 10px;
-    min-width: 34px;
-    min-height: 34px;
-    padding: 0 8px;
+    border-radius: 9px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    margin: 0;
     color: #828c99;
 }}
-.openscreen-hud-btn:hover {{
+.openscreen-hud-btn:hover,
+.openscreen-hud-btn > button.toggle:hover {{
     background-color: rgba(255, 255, 255, 0.08);
     color: #f5f7fa;
 }}
@@ -261,24 +475,48 @@ window.openscreen-hud-window {{
     color: #10b981;
     background-color: rgba(16, 185, 129, 0.14);
 }}
+.openscreen-hud-pill-btn,
+.openscreen-hud-pill-btn > button.toggle {{
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    border-radius: 9px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0 7px;
+    margin: 0;
+    color: #d6dce6;
+    font-size: 13px;
+}}
+.openscreen-hud-pill-btn:hover,
+.openscreen-hud-pill-btn > button.toggle:hover {{
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+}}
 .openscreen-hud-cursor-active {{
     background-color: #10b981;
+    background-image: none;
+    box-shadow: none;
     color: #08090d;
     border-radius: 10px;
     min-width: 34px;
     min-height: 34px;
+    padding: 0;
 }}
 .openscreen-hud-cursor-active:hover {{
     background-color: #34d399;
 }}
 .openscreen-record-btn {{
     background-color: rgba(248, 113, 113, 0.16);
+    background-image: none;
+    box-shadow: none;
     color: #ef4444;
     border: 1px solid rgba(248, 113, 113, 0.25);
-    border-radius: 17px;
-    min-width: 34px;
-    min-height: 34px;
-    padding: 0 10px;
+    border-radius: 9999px;
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0;
     font-weight: 700;
 }}
 .openscreen-record-btn:hover {{
@@ -352,12 +590,19 @@ window.openscreen-hud-window {{
 .openscreen-swatch-active {{
     border: 2px solid {brand};
 }}
+.openscreen-timeline-toolbar {{
+    background-color: {bg};
+}}
 .openscreen-timeline-btn {{
     background: transparent;
+    background-image: none;
+    box-shadow: none;
     border: none;
-    border-radius: 8px;
+    border-radius: 7px;
     color: {muted};
-    padding: 4px 8px;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
 }}
 .openscreen-timeline-btn:hover {{
     background-color: {surface_hi};
@@ -365,11 +610,19 @@ window.openscreen-hud-window {{
 }}
 .openscreen-play-circle {{
     background-color: {fg_emph};
+    background-image: none;
+    box-shadow: none;
     color: {bg};
+    border: none;
     border-radius: 9999px;
     min-width: 34px;
     min-height: 34px;
     padding: 0;
+}}
+.openscreen-timecode {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {fg_emph};
 }}
 "#
         )

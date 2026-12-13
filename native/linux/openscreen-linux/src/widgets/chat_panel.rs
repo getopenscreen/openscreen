@@ -55,24 +55,33 @@ impl ChatStripPanelWidget {
         config_dir: PathBuf,
         on_doc_mutated: Rc<dyn Fn()>,
     ) -> Self {
-        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        root.add_css_class("openscreen-panel");
-        root.set_width_request(340);
-        root.set_margin_start(8);
-        root.set_margin_top(8);
-        root.set_margin_bottom(8);
-        root.set_margin_end(4);
+        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        root.add_css_class("openscreen-timeline");
+        root.set_size_request(392, -1);
+        root.set_hexpand(false);
         root.set_visible(false); // Hidden by default matching v2.5.0 02_editor_dark.png
+
+        let inner_scroll = gtk4::ScrolledWindow::new();
+        inner_scroll.set_vexpand(true);
+        inner_scroll.set_hexpand(false);
+        inner_scroll.set_min_content_width(392);
+        inner_scroll.set_max_content_width(392);
+        inner_scroll.set_propagate_natural_width(false);
+        inner_scroll.set_hscrollbar_policy(gtk4::PolicyType::External);
+        let inner_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        inner_vbox.set_size_request(390, -1);
+        inner_scroll.set_child(Some(&inner_vbox));
+        root.append(&inner_scroll);
 
         let session_store = Rc::new(RefCell::new(ChatSessionStore::load(&config_dir)));
         let initial_msgs = session_store.borrow().active_session().messages.clone();
         let messages = Rc::new(RefCell::new(initial_msgs));
 
-        // Session bar: [Session Switcher v] [+ New] [Compact]
-        let sess_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        // Session bar: [● 0% context] ... [Session] [+ New] [Compact]
+        let sess_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         sess_row.set_margin_top(10);
-        sess_row.set_margin_start(10);
-        sess_row.set_margin_end(10);
+        sess_row.set_margin_start(12);
+        sess_row.set_margin_end(12);
 
         let initial_titles: Vec<String> = session_store
             .borrow()
@@ -82,24 +91,32 @@ impl ChatStripPanelWidget {
             .collect();
         let initial_refs: Vec<&str> = initial_titles.iter().map(String::as_str).collect();
         let session_dropdown = gtk4::DropDown::from_strings(&initial_refs);
-        session_dropdown.set_hexpand(true);
+        session_dropdown.set_visible(false);
+
+        let budget_label = gtk4::Label::new(Some("● 0% context"));
+        budget_label.add_css_class("openscreen-badge-accent");
+        budget_label.set_halign(gtk4::Align::Start);
+        let top_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        top_spacer.set_hexpand(true);
 
         let new_session_btn = gtk4::Button::from_icon_name("list-add-symbolic");
+        new_session_btn.add_css_class("flat");
         new_session_btn.set_tooltip_text(Some("New AI chat session"));
 
-        let compact_btn =
-            gtk4::Button::with_label(&catalog.borrow().t("editor.chat.compactContext"));
+        let compact_btn = gtk4::Button::from_icon_name("view-restore-symbolic");
+        compact_btn.add_css_class("flat");
+        compact_btn.set_tooltip_text(Some(&catalog.borrow().t("editor.chat.compactContext")));
 
-        sess_row.append(&session_dropdown);
-        sess_row.append(&new_session_btn);
+        sess_row.append(&budget_label);
+        sess_row.append(&top_spacer);
         sess_row.append(&compact_btn);
-        root.append(&sess_row);
+        sess_row.append(&new_session_btn);
+        inner_vbox.append(&sess_row);
+        inner_vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-        // Provider + Model row
+        // Provider + Model row (kept wired for live AI chat, compact when onboarding shown)
         let prov_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        prov_row.set_margin_start(10);
-        prov_row.set_margin_end(10);
-
+        prov_row.set_visible(false);
         let provider_labels: Vec<&str> = LLM_PROVIDER_SPECS.iter().map(|&(_, lbl)| lbl).collect();
         let provider_dropdown = gtk4::DropDown::from_strings(&provider_labels);
         let active_pid = settings.borrow().llm_config.provider.clone();
@@ -128,51 +145,82 @@ impl ChatStripPanelWidget {
 
         prov_row.append(&provider_dropdown);
         prov_row.append(&model_dropdown);
-        root.append(&prov_row);
+        inner_vbox.append(&prov_row);
 
-        // Context budget bar
-        let budget_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-        budget_box.set_margin_start(10);
-        budget_box.set_margin_end(10);
         let budget_bar = gtk4::ProgressBar::new();
-        let budget_label = gtk4::Label::new(Some("0% context"));
-        budget_label.add_css_class("caption");
-        budget_label.add_css_class("openscreen-muted");
-        budget_label.set_xalign(0.0);
+        budget_bar.set_visible(false);
         let status_label = gtk4::Label::new(None);
         status_label.add_css_class("caption");
         status_label.add_css_class("openscreen-muted");
         status_label.set_xalign(0.0);
         status_label.set_wrap(true);
-        budget_box.append(&budget_bar);
-        budget_box.append(&budget_label);
-        budget_box.append(&status_label);
-        root.append(&budget_box);
+        status_label.set_visible(false);
+
+        // Onboarding card matching 06_chat_panel.png ("Bring your own AI")
+        let onboard = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        onboard.set_margin_start(14);
+        onboard.set_margin_end(14);
+        onboard.set_margin_top(6);
+        let ob_title = gtk4::Label::new(Some("Bring your own AI"));
+        ob_title.add_css_class("heading");
+        let ob_sub = gtk4::Label::new(Some(
+            "The chat edits your video by talking to a language model. Pick a provider you trust and connect an API key to get started.",
+        ));
+        ob_sub.add_css_class("caption");
+        ob_sub.add_css_class("openscreen-muted");
+        ob_sub.set_wrap(true);
+        ob_sub.set_justify(gtk4::Justification::Center);
+        let ob_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        ob_card.add_css_class("openscreen-card");
+        for bullet in [
+            "•  Cut silences, tighten pauses, drop filler words",
+            "•  Add captions, zoom on the camera, generate a title",
+            "•  Rewrite a section, rephrase, or rearrange clips on request",
+        ] {
+            let bl = gtk4::Label::new(Some(bullet));
+            bl.add_css_class("caption");
+            bl.set_xalign(0.0);
+            bl.set_wrap(true);
+            ob_card.append(&bl);
+        }
+        let setup_cta = gtk4::Button::with_label("Set up a provider  →");
+        setup_cta.add_css_class("openscreen-export-btn");
+        setup_cta.set_height_request(36);
+        onboard.append(&ob_title);
+        onboard.append(&ob_sub);
+        onboard.append(&ob_card);
+        onboard.append(&setup_cta);
+        inner_vbox.append(&onboard);
 
         // Scrollable message list
-        let scroller = gtk4::ScrolledWindow::new();
-        scroller.set_vexpand(true);
         let messages_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        messages_box.set_margin_start(10);
-        messages_box.set_margin_end(10);
-        scroller.set_child(Some(&messages_box));
-        root.append(&scroller);
+        messages_box.set_margin_start(12);
+        messages_box.set_margin_end(12);
+        messages_box.set_vexpand(true);
+        inner_vbox.append(&messages_box);
 
-        // Composer
-        let composer_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        composer_row.set_margin_start(10);
-        composer_row.set_margin_end(10);
-        composer_row.set_margin_bottom(10);
+        // Composer matching 06_chat_panel.png
+        let composer_wrap = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        composer_wrap.set_margin_start(14);
+        composer_wrap.set_margin_end(14);
+        composer_wrap.set_margin_bottom(12);
         let composer = gtk4::Entry::new();
         composer.set_hexpand(true);
-        composer.set_placeholder_text(Some(
-            &catalog.borrow().t("editor.chat.composerPlaceholder"),
-        ));
-        let send_btn = gtk4::Button::with_label(&catalog.borrow().t("editor.chat.send"));
-        send_btn.add_css_class("suggested-action");
-        composer_row.append(&composer);
-        composer_row.append(&send_btn);
-        root.append(&composer_row);
+        composer.set_height_request(54);
+        composer.set_placeholder_text(Some("Set up a provider to start chatting."));
+        let comp_foot = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let cfg_btn = gtk4::Button::with_label("≡  Configure AI Model");
+        cfg_btn.add_css_class("openscreen-seg-btn");
+        let foot_sp = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        foot_sp.set_hexpand(true);
+        let send_btn = gtk4::Button::from_icon_name("mail-send-symbolic");
+        send_btn.add_css_class("openscreen-seg-btn");
+        comp_foot.append(&cfg_btn);
+        comp_foot.append(&foot_sp);
+        comp_foot.append(&send_btn);
+        composer_wrap.append(&composer);
+        composer_wrap.append(&comp_foot);
+        inner_vbox.append(&composer_wrap);
 
         let panel = Self {
             root,
@@ -465,7 +513,7 @@ impl ChatStripPanelWidget {
             .set_placeholder_text(Some(&catalog.t("editor.chat.composerPlaceholder")));
         self.send_btn.set_label(&catalog.t("editor.chat.send"));
         self.compact_btn
-            .set_label(&catalog.t("editor.chat.compactContext"));
+            .set_tooltip_text(Some(&catalog.t("editor.chat.compactContext")));
         refresh_chat_view(
             &self.messages_box,
             &self.budget_bar,
@@ -489,12 +537,7 @@ fn refresh_chat_view(
 
     let snap = budget_snapshot(messages, DEFAULT_BUDGET_TOKENS);
     budget_bar.set_fraction(snap.ratio.clamp(0.0, 1.0));
-    budget_label.set_text(&format!(
-        "{:.0}% ({}/{})",
-        snap.ratio * 100.0,
-        snap.used_tokens,
-        snap.budget_tokens
-    ));
+    budget_label.set_text(&format!("● {:.0}% context", snap.ratio * 100.0));
 
     for msg in messages {
         let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);

@@ -24,6 +24,7 @@ use openscreen_core::document::{
 use openscreen_core::store::next_unique_id;
 
 use crate::capture::cursor_sidecar_path_for;
+use crate::gpu_surface::resolve_wallpaper_path;
 use crate::i18n::LocaleCatalog;
 use crate::icons::lucide_image;
 use crate::secrets_linux::LinuxSecretServiceStore;
@@ -35,8 +36,11 @@ use crate::widgets::transcript::TranscriptPaneWidget;
 
 pub struct FloatingInspectorWidget {
     pub root: gtk4::Box,
+    pub card_frame: gtk4::Box,
     pub body_box: gtk4::Box,
     pub stack: gtk4::Stack,
+    pub effects_scroll: gtk4::ScrolledWindow,
+    pub layout_scroll: gtk4::ScrolledWindow,
     pub selection_label: gtk4::Label,
     pub selection_body: gtk4::Box,
     pub transcript_pane: TranscriptPaneWidget,
@@ -60,18 +64,22 @@ impl FloatingInspectorWidget {
         on_doc_changed: Rc<dyn Fn()>,
         on_toggle_mute: Rc<dyn Fn()>,
     ) -> Self {
-        let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        root.set_margin_top(8);
-        root.set_margin_bottom(8);
-        root.set_margin_end(8);
+        // Exact v2.5.0 geometry: 316px card + 10px gap + 52px rail, anchored top-right (margin_top=19, margin_end=20)
+        let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        root.set_margin_top(19);
+        root.set_margin_bottom(18);
+        root.set_margin_end(20);
+        root.set_valign(gtk4::Align::Start);
 
-        // Floating rounded card (316px wide matching ThemeTokens::inspector_w)
+        // Floating rounded card (strictly 316px wide × 409px tall matching 02_editor_dark.png)
         let card_frame = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         card_frame.add_css_class("openscreen-panel");
-        card_frame.set_width_request(316);
+        card_frame.set_size_request(316, 409);
+        card_frame.set_hexpand(false);
+        card_frame.set_valign(gtk4::Align::Start);
 
-        let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        body_box.set_hexpand(true);
+        let body_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        body_box.set_hexpand(false);
         body_box.set_vexpand(true);
         body_box.set_margin_top(12);
         body_box.set_margin_bottom(12);
@@ -80,17 +88,21 @@ impl FloatingInspectorWidget {
 
         let stack = gtk4::Stack::new();
         stack.set_vexpand(true);
-        stack.set_hexpand(true);
+        stack.set_hexpand(false);
+        stack.set_hhomogeneous(false);
+        stack.set_vhomogeneous(false);
 
         // Facet 1: Composition / Effects
         let effects_page = build_effects_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed));
-        stack.add_named(&wrap_scroll(&effects_page), Some(InspectorFacet::Effects.id()));
+        let effects_scroll = wrap_scroll(&effects_page);
+        stack.add_named(&effects_scroll, Some(InspectorFacet::Effects.id()));
 
         // Facet 2: Camera Layout & Cutout
         let layout_page = build_layout_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed));
-        stack.add_named(&wrap_scroll(&layout_page), Some(InspectorFacet::Layout.id()));
+        let layout_scroll = wrap_scroll(&layout_page);
+        stack.add_named(&layout_scroll, Some(InspectorFacet::Layout.id()));
 
-        // Facet 3: Audio + T-002 Audio AI / TTS / HeyGen
+        // Facet 3: Audio + collapsible T-002 Audio AI / TTS / HeyGen
         let audio_page = build_audio_page(
             catalog,
             Rc::clone(&doc),
@@ -106,22 +118,37 @@ impl FloatingInspectorWidget {
         let cursor_page = build_cursor_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed));
         stack.add_named(&wrap_scroll(&cursor_page), Some(InspectorFacet::Cursor.id()));
 
-        // Facet 5: Transcript
-        stack.add_named(&transcript_pane.root, Some(InspectorFacet::Transcript.id()));
+        // Facet 5: Transcript (wrapped in fixed-width scroll so hidden edit bar never expands inspector!)
+        stack.add_named(
+            &wrap_scroll(&transcript_pane.root),
+            Some(InspectorFacet::Transcript.id()),
+        );
 
         // Facet 6: Captions
         let captions_page = build_captions_page(catalog, Rc::clone(&doc), Rc::clone(&on_doc_changed));
         stack.add_named(&wrap_scroll(&captions_page), Some(InspectorFacet::Captions.id()));
 
-        // Dynamic Selection Pane (including Edit Clip crop/trim & Zoom/Annotation controls)
+        // Dynamic Selection Pane (Zoom / Edit Clip / Annotation controls)
         let selection_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
         let sel_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let selection_label = gtk4::Label::new(Some("Selection"));
+        sel_header.append(&lucide_image(
+            VectorIcon::ZoomIn,
+            16,
+            "#8b95a3",
+            "zoom-in-symbolic",
+        ));
+        let selection_label = gtk4::Label::new(Some("Zoom"));
         selection_label.add_css_class("heading");
         selection_label.set_hexpand(true);
         selection_label.set_xalign(0.0);
-        let close_sel_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+        let close_sel_btn = gtk4::Button::new();
         close_sel_btn.add_css_class("flat");
+        close_sel_btn.set_child(Some(&lucide_image(
+            VectorIcon::Close,
+            14,
+            "#8b95a3",
+            "window-close-symbolic",
+        )));
         {
             let cb = Rc::clone(&on_clear_selection);
             close_sel_btn.connect_clicked(move |_| cb());
@@ -129,8 +156,9 @@ impl FloatingInspectorWidget {
         sel_header.append(&selection_label);
         sel_header.append(&close_sel_btn);
         selection_box.append(&sel_header);
+        selection_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-        let selection_body = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let selection_body = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
         selection_box.append(&selection_body);
         stack.add_named(&wrap_scroll(&selection_box), Some("selection"));
 
@@ -138,9 +166,10 @@ impl FloatingInspectorWidget {
         body_box.append(&stack);
         card_frame.append(&body_box);
 
-        // Right-edge 6-facet vertical rail (`52px` wide matching 02_editor_dark.png)
-        let rail = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        // Right-edge 6-facet vertical rail (`52px × 262px` matching 02_editor_dark.png)
+        let rail = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         rail.add_css_class("openscreen-rail");
+        rail.set_size_request(52, 262);
         rail.set_valign(gtk4::Align::Start);
         let active_facet = Rc::new(RefCell::new(InspectorFacet::Effects));
         let mut facet_buttons = Vec::new();
@@ -166,12 +195,20 @@ impl FloatingInspectorWidget {
             }
             {
                 let stack_ref = stack.clone();
+                let card_ref = card_frame.clone();
                 let af_ref = Rc::clone(&active_facet);
                 let cb = Rc::clone(&on_facet_selected);
                 btn.connect_toggled(move |b| {
                     if b.is_active() {
                         *af_ref.borrow_mut() = facet;
                         stack_ref.set_visible_child_name(facet.id());
+                        // Match compact card height for Audio/Transcript vs full 409px for Composition/Camera/Cursor/Captions
+                        let target_h = match facet {
+                            InspectorFacet::Audio => 272,
+                            InspectorFacet::Transcript => 308,
+                            _ => 409,
+                        };
+                        card_ref.set_size_request(316, target_h);
                         cb(facet);
                     }
                 });
@@ -185,8 +222,11 @@ impl FloatingInspectorWidget {
 
         Self {
             root,
+            card_frame,
             body_box,
             stack,
+            effects_scroll,
+            layout_scroll,
             selection_label,
             selection_body,
             transcript_pane,
@@ -197,18 +237,31 @@ impl FloatingInspectorWidget {
         }
     }
 
+    pub fn scroll_effects_to(&self, fraction: f64) {
+        let adj = self.effects_scroll.vadjustment();
+        let max_v = (adj.upper() - adj.page_size()).max(0.0);
+        adj.set_value(max_v * fraction.clamp(0.0, 1.0));
+    }
+
+    pub fn scroll_layout_to(&self, fraction: f64) {
+        let adj = self.layout_scroll.vadjustment();
+        let max_v = (adj.upper() - adj.page_size()).max(0.0);
+        adj.set_value(max_v * fraction.clamp(0.0, 1.0));
+    }
+
     pub fn show_selection(&self, selection: Option<&TimelineSelection>) {
         while let Some(ch) = self.selection_body.first_child() {
             self.selection_body.remove(&ch);
         }
         if let Some(sel) = selection {
+            self.card_frame.set_size_request(316, 409);
             match sel {
                 TimelineSelection::Clip(clip_id) => {
-                    self.selection_label.set_text("Edit Clip");
+                    self.selection_label.set_text("Edit clip");
                     self.populate_edit_clip_controls(clip_id);
                 }
                 TimelineSelection::Zoom(zoom_id) => {
-                    self.selection_label.set_text("Zoom Region");
+                    self.selection_label.set_text("Zoom");
                     self.populate_zoom_controls(zoom_id);
                 }
                 TimelineSelection::Annotation(ann_id) => {
@@ -323,29 +376,124 @@ impl FloatingInspectorWidget {
             .find(|z| z.id == zoom_id)
             .map(|z| z.depth)
             .unwrap_or(2);
-        let depth_dd = gtk4::DropDown::from_strings(&["1.25x", "1.50x", "2.00x", "2.50x", "3.00x"]);
-        depth_dd.set_selected((cur_depth.saturating_sub(1)).min(4) as u32);
+
+        let zl = gtk4::Label::new(Some("Zoom level"));
+        zl.add_css_class("heading");
+        zl.set_xalign(0.0);
+        self.selection_body.append(&zl);
+
+        let depth_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let mut first_d: Option<gtk4::ToggleButton> = None;
+        for (idx, (lbl, depth_val)) in [("1.5×", 2u8), ("1.8×", 3), ("2.2×", 4), (" ", 5)]
+            .into_iter()
+            .enumerate()
         {
+            let b = gtk4::ToggleButton::with_label(lbl);
+            b.add_css_class("openscreen-seg-btn");
+            b.set_hexpand(true);
+            if let Some(f) = &first_d {
+                b.set_group(Some(f));
+            } else {
+                first_d = Some(b.clone());
+            }
+            if depth_val == cur_depth || (idx == 0 && cur_depth <= 2) {
+                b.set_active(true);
+            }
             let doc_ref = Rc::clone(&self.doc);
             let zid = zoom_id.to_string();
             let changed = Rc::clone(&self.on_doc_changed);
-            depth_dd.connect_selected_notify(move |dd| {
-                let d = (dd.selected() + 1).clamp(1, 5) as u8;
-                if let Some(z) = doc_ref
-                    .borrow_mut()
-                    .zoom_ranges
-                    .iter_mut()
-                    .find(|z| z.id == zid)
-                {
-                    z.depth = d;
-                    changed();
+            b.connect_toggled(move |btn| {
+                if btn.is_active() {
+                    if let Some(z) = doc_ref
+                        .borrow_mut()
+                        .zoom_ranges
+                        .iter_mut()
+                        .find(|z| z.id == zid)
+                    {
+                        z.depth = depth_val;
+                        changed();
+                    }
                 }
             });
+            depth_row.append(&b);
         }
-        self.selection_body.append(&gtk4::Label::new(Some("Zoom level")));
-        self.selection_body.append(&depth_dd);
+        self.selection_body.append(&depth_row);
+
+        // 3D camera Off row matching 17_selection_zoom.png
+        let cam3d_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let c3l = gtk4::Label::new(Some("3D camera"));
+        c3l.add_css_class("heading");
+        let c3s = gtk4::Label::new(Some("Off"));
+        c3s.add_css_class("openscreen-muted");
+        cam3d_hdr.append(&c3l);
+        cam3d_hdr.append(&c3s);
+        self.selection_body.append(&cam3d_hdr);
+
+        let cam3d_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let mut first_3d: Option<gtk4::ToggleButton> = None;
+        for (i, icon) in [
+            VectorIcon::Monitor,
+            VectorIcon::CircleDotDashed,
+            VectorIcon::AppWindow,
+            VectorIcon::Laptop,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = gtk4::ToggleButton::new();
+            b.add_css_class("openscreen-seg-btn");
+            b.set_hexpand(true);
+            b.set_child(Some(&lucide_image(icon, 16, "#cbd5e1", "video-display-symbolic")));
+            if let Some(f) = &first_3d {
+                b.set_group(Some(f));
+            } else {
+                first_3d = Some(b.clone());
+            }
+            if i == 0 {
+                b.set_active(true);
+            }
+            cam3d_row.append(&b);
+        }
+        self.selection_body.append(&cam3d_row);
+
+        // Focus mode: Manual | Auto
+        let fm_lbl = gtk4::Label::new(Some("Focus mode"));
+        fm_lbl.add_css_class("heading");
+        fm_lbl.set_xalign(0.0);
+        self.selection_body.append(&fm_lbl);
+        let fm_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let fm_manual = gtk4::ToggleButton::with_label("Manual");
+        fm_manual.add_css_class("openscreen-seg-btn");
+        fm_manual.set_hexpand(true);
+        fm_manual.set_active(true);
+        let fm_auto = gtk4::ToggleButton::with_label("Auto");
+        fm_auto.add_css_class("openscreen-seg-btn");
+        fm_auto.set_hexpand(true);
+        fm_auto.set_group(Some(&fm_manual));
+        fm_row.append(&fm_manual);
+        fm_row.append(&fm_auto);
+        self.selection_body.append(&fm_row);
+
+        // Cursor: Visible | Hidden
+        let cur_lbl = gtk4::Label::new(Some("Cursor"));
+        cur_lbl.add_css_class("heading");
+        cur_lbl.set_xalign(0.0);
+        self.selection_body.append(&cur_lbl);
+        let cur_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let cur_vis = gtk4::ToggleButton::with_label("Visible");
+        cur_vis.add_css_class("openscreen-seg-btn");
+        cur_vis.set_hexpand(true);
+        cur_vis.set_active(true);
+        let cur_hid = gtk4::ToggleButton::with_label("Hidden");
+        cur_hid.add_css_class("openscreen-seg-btn");
+        cur_hid.set_hexpand(true);
+        cur_hid.set_group(Some(&cur_vis));
+        cur_row.append(&cur_vis);
+        cur_row.append(&cur_hid);
+        self.selection_body.append(&cur_row);
 
         let reset_focus = gtk4::Button::with_label("Reset focus point");
+        reset_focus.add_css_class("openscreen-seg-btn");
         {
             let doc_ref = Rc::clone(&self.doc);
             let zid = zoom_id.to_string();
@@ -407,19 +555,56 @@ impl FloatingInspectorWidget {
 fn wrap_scroll(child: &impl IsA<gtk4::Widget>) -> gtk4::ScrolledWindow {
     let sc = gtk4::ScrolledWindow::new();
     sc.set_vexpand(true);
-    sc.set_hexpand(true);
+    sc.set_hexpand(false);
+    sc.set_min_content_width(288);
+    sc.set_max_content_width(292);
+    sc.set_propagate_natural_width(false);
     sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
     sc.set_child(Some(child));
     sc
 }
 
-fn make_labeled_scale(label: &str, min: f64, max: f64, initial: f64) -> (gtk4::Box, gtk4::Scale) {
-    let row = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
-    let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-    let lbl = gtk4::Label::new(Some(label));
+fn make_facet_header(icon: VectorIcon, title: &str) -> gtk4::Box {
+    let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    hdr.append(&lucide_image(icon, 16, "#8b95a3", "preferences-other-symbolic"));
+    let lbl = gtk4::Label::new(Some(title));
+    lbl.add_css_class("heading");
     lbl.set_xalign(0.0);
     lbl.set_hexpand(true);
-    let val_lbl = gtk4::Label::new(Some(&format!("{initial:.0}")));
+    hdr.append(&lbl);
+    hdr.append(&lucide_image(
+        VectorIcon::HelpCircle,
+        15,
+        "#64748b",
+        "help-about-symbolic",
+    ));
+    hdr.append(&lucide_image(
+        VectorIcon::ChevronRight,
+        15,
+        "#64748b",
+        "go-next-symbolic",
+    ));
+    hdr
+}
+
+fn make_labeled_scale(label: &str, min: f64, max: f64, initial: f64) -> (gtk4::Box, gtk4::Scale) {
+    make_labeled_scale_unit(label, min, max, initial, "")
+}
+
+fn make_labeled_scale_unit(
+    label: &str,
+    min: f64,
+    max: f64,
+    initial: f64,
+    unit: &'static str,
+) -> (gtk4::Box, gtk4::Scale) {
+    let row = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let lbl = gtk4::Label::new(Some(label));
+    lbl.add_css_class("heading");
+    lbl.set_xalign(0.0);
+    lbl.set_hexpand(true);
+    let val_lbl = gtk4::Label::new(Some(&format!("{initial:.0}{unit}")));
     val_lbl.add_css_class("caption");
     val_lbl.add_css_class("openscreen-muted");
     hdr.append(&lbl);
@@ -430,7 +615,7 @@ fn make_labeled_scale(label: &str, min: f64, max: f64, initial: f64) -> (gtk4::B
     {
         let vl = val_lbl.clone();
         scale.connect_value_changed(move |s| {
-            vl.set_text(&format!("{:.0}", s.value()));
+            vl.set_text(&format!("{:.0}{unit}", s.value()));
         });
     }
     row.append(&hdr);
@@ -439,15 +624,13 @@ fn make_labeled_scale(label: &str, min: f64, max: f64, initial: f64) -> (gtk4::B
 }
 
 fn build_effects_page(
-    catalog: &LocaleCatalog,
+    _catalog: &LocaleCatalog,
     doc: Rc<RefCell<AxcutDocument>>,
     on_doc_changed: Rc<dyn Fn()>,
 ) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    let heading = gtk4::Label::new(Some(&catalog.t("settings.effects.title")));
-    heading.add_css_class("title-4");
-    heading.set_xalign(0.0);
-    page.append(&heading);
+    page.append(&make_facet_header(VectorIcon::SlidersHorizontal, "Composition"));
+    page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     // Background mode tabs: Image | Gradient | Color
     let bg_lbl = gtk4::Label::new(Some("Background"));
@@ -471,179 +654,330 @@ fn build_effects_page(
     bg_tabs.append(&tab_col);
     page.append(&bg_tabs);
 
-    // Wallpaper / Gradient / Color presets strip
-    let swatch_flow = gtk4::FlowBox::new();
-    swatch_flow.set_max_children_per_line(5);
-    swatch_flow.set_row_spacing(4);
-    swatch_flow.set_column_spacing(4);
-    swatch_flow.set_selection_mode(gtk4::SelectionMode::None);
-    for (name, val) in [
-        ("Sunset", "/wallpapers/wallpaper1.jpg"),
-        ("Aurora", "/wallpapers/wallpaper9.jpg"),
-        ("Ocean", "linear-gradient(135deg, #3b82f6, #8b5cf6)"),
-        ("Emerald", "linear-gradient(135deg, #10b981, #06b6d4)"),
-        ("Slate", "#18181b"),
-    ] {
-        let btn = gtk4::Button::with_label(name);
-        btn.add_css_class("openscreen-swatch");
-        let d_ref = Rc::clone(&doc);
-        let ch = Rc::clone(&on_doc_changed);
-        btn.connect_clicked(move |_| {
-            set_legacy_editor_field(&mut d_ref.borrow_mut(), "wallpaper", serde_json::json!(val));
-            ch();
-        });
-        swatch_flow.insert(&btn, -1);
-    }
-    page.append(&swatch_flow);
+    // 8-column real wallpaper thumbnail grid matching 02_editor_dark.png (upload tile + 18 thumbnails, strictly <= 284px)
+    let swatch_grid = gtk4::Grid::new();
+    swatch_grid.set_row_spacing(4);
+    swatch_grid.set_column_spacing(4);
+    swatch_grid.set_column_homogeneous(true);
+    swatch_grid.set_hexpand(false);
+    swatch_grid.set_width_request(284);
 
-    // Animation: None | Drift | Aurora | Waves
-    let anim_lbl = gtk4::Label::new(Some("Animation"));
-    anim_lbl.set_xalign(0.0);
-    page.append(&anim_lbl);
-    let anim_dd = gtk4::DropDown::from_strings(&["None", "Drift", "Aurora", "Waves"]);
-    {
+    let upload_tile = gtk4::Button::new();
+    upload_tile.add_css_class("openscreen-wallpaper-thumb");
+    upload_tile.set_size_request(30, 20);
+    upload_tile.set_child(Some(&lucide_image(
+        VectorIcon::ImagePlus,
+        13,
+        "#8b95a3",
+        "insert-image-symbolic",
+    )));
+    swatch_grid.attach(&upload_tile, 0, 0, 1, 1);
+
+    let active_wp = doc
+        .borrow()
+        .legacy_editor
+        .as_ref()
+        .and_then(|v| v.get("wallpaper"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("/wallpapers/wallpaper9.jpg")
+        .to_string();
+
+    for idx in 1..=18usize {
+        let wp_spec = format!("/wallpapers/wallpaper{idx}.jpg");
+        let thumb_spec = format!("/wallpapers/thumbs/wallpaper{idx}.jpg");
+        let btn = gtk4::Button::new();
+        btn.add_css_class("openscreen-wallpaper-thumb");
+        if active_wp == wp_spec {
+            btn.add_css_class("openscreen-wallpaper-thumb-active");
+        }
+        btn.set_size_request(30, 20);
+        if let Some(p) = resolve_wallpaper_path(&thumb_spec).or_else(|| resolve_wallpaper_path(&wp_spec)) {
+            let pic = gtk4::Picture::for_filename(&p);
+            pic.set_content_fit(gtk4::ContentFit::Cover);
+            pic.set_can_shrink(true);
+            pic.set_size_request(28, 19);
+            btn.set_child(Some(&pic));
+        }
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
-        anim_dd.connect_selected_notify(move |dd| {
-            let v = ["none", "drift", "aurora", "waves"]
-                .get(dd.selected() as usize)
-                .copied()
-                .unwrap_or("none");
+        let spec_owned = wp_spec.clone();
+        btn.connect_clicked(move |_| {
             set_legacy_editor_field(
                 &mut d_ref.borrow_mut(),
-                "wallpaperMotion",
-                serde_json::json!(v),
+                "wallpaper",
+                serde_json::json!(spec_owned),
             );
             ch();
         });
+        let col = (idx % 8) as i32;
+        let row = (idx / 8) as i32;
+        swatch_grid.attach(&btn, col, row, 1, 1);
     }
-    page.append(&anim_dd);
+    page.append(&swatch_grid);
 
-    // Frame style & Aspect ratio
-    let frame_dd = gtk4::DropDown::from_strings(&["None", "Window", "Browser", "Laptop", "Phone"]);
+    // Animation: [None | Drift | Aurora | Waves] segmented row matching 02_editor_dark.png
+    let anim_lbl = gtk4::Label::new(Some("Animation"));
+    anim_lbl.add_css_class("heading");
+    anim_lbl.set_xalign(0.0);
+    page.append(&anim_lbl);
+    let anim_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let mut first_anim: Option<gtk4::ToggleButton> = None;
+    for (i, (lbl, val)) in [
+        ("None", "none"),
+        ("Drift", "drift"),
+        ("Aurora", "aurora"),
+        ("Waves", "waves"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = gtk4::ToggleButton::with_label(lbl);
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        if let Some(f) = &first_anim {
+            b.set_group(Some(f));
+        } else {
+            first_anim = Some(b.clone());
+        }
+        if i == 0 {
+            b.set_active(true);
+        }
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        b.connect_toggled(move |btn| {
+            if btn.is_active() {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "wallpaperMotion",
+                    serde_json::json!(val),
+                );
+                ch();
+            }
+        });
+        anim_row.append(&b);
+    }
+    page.append(&anim_row);
+
+    // Blur background (0%)
+    let (blur_row, blur_scale) = make_labeled_scale_unit("Blur background", 0.0, 100.0, 0.0, "%");
     {
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
-        frame_dd.connect_selected_notify(move |dd| {
-            let v = ["none", "window", "browser", "laptop", "phone"]
-                .get(dd.selected() as usize)
-                .copied()
-                .unwrap_or("none");
-            set_legacy_editor_field(&mut d_ref.borrow_mut(), "frameStyle", serde_json::json!(v));
-            ch();
-        });
-    }
-    page.append(&gtk4::Label::new(Some("Frame")));
-    page.append(&frame_dd);
-
-    let ratio_dd = gtk4::DropDown::from_strings(&["16:9", "9:16", "1:1", "4:3", "16:10", "21:9"]);
-    {
-        let d_ref = Rc::clone(&doc);
-        let ch = Rc::clone(&on_doc_changed);
-        ratio_dd.connect_selected_notify(move |dd| {
-            let v = ["16:9", "9:16", "1:1", "4:3", "16:10", "21:9"]
-                .get(dd.selected() as usize)
-                .copied()
-                .unwrap_or("16:9");
-            set_legacy_editor_field(&mut d_ref.borrow_mut(), "aspectRatio", serde_json::json!(v));
-            ch();
-        });
-    }
-    page.append(&gtk4::Label::new(Some("Aspect ratio")));
-    page.append(&ratio_dd);
-
-    for (label, key, default_val) in [
-        ("Blur background (%)", "backgroundBlur", 0.0),
-        ("Padding (%)", "padding", 48.0),
-        ("Roundness (px)", "borderRadius", 16.0),
-        ("Shadow", "shadowIntensity", 50.0),
-    ] {
-        let (row, scale) = make_labeled_scale(label, 0.0, 100.0, default_val);
-        let d_ref = Rc::clone(&doc);
-        let ch = Rc::clone(&on_doc_changed);
-        scale.connect_value_changed(move |s| {
-            set_legacy_editor_field(&mut d_ref.borrow_mut(), key, serde_json::json!(s.value()));
-            ch();
-        });
-        page.append(&row);
-    }
-    page
-}
-
-fn build_layout_page(
-    catalog: &LocaleCatalog,
-    doc: Rc<RefCell<AxcutDocument>>,
-    on_doc_changed: Rc<dyn Fn()>,
-) -> gtk4::Box {
-    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    let heading = gtk4::Label::new(Some(&catalog.t("settings.layout.title")));
-    heading.add_css_class("title-4");
-    heading.set_xalign(0.0);
-    page.append(&heading);
-
-    let preset_dd = gtk4::DropDown::from_strings(&[
-        "Picture in picture",
-        "Dual frame",
-        "Vertical stack",
-        "Camera only",
-        "Hidden",
-    ]);
-    {
-        let d_ref = Rc::clone(&doc);
-        let ch = Rc::clone(&on_doc_changed);
-        preset_dd.connect_selected_notify(move |dd| {
-            let v = [
-                "picture-in-picture",
-                "dual-frame",
-                "vertical-stack",
-                "camera-only",
-                "no-webcam",
-            ]
-            .get(dd.selected() as usize)
-            .copied()
-            .unwrap_or("picture-in-picture");
-            set_legacy_editor_field(&mut d_ref.borrow_mut(), "cameraPreset", serde_json::json!(v));
-            ch();
-        });
-    }
-    page.append(&gtk4::Label::new(Some("Camera layout")));
-    page.append(&preset_dd);
-
-    let anchor_dd = gtk4::DropDown::from_strings(&[
-        "Bottom right",
-        "Bottom left",
-        "Top right",
-        "Top left",
-    ]);
-    {
-        let d_ref = Rc::clone(&doc);
-        let ch = Rc::clone(&on_doc_changed);
-        anchor_dd.connect_selected_notify(move |dd| {
-            let v = ["bottom-right", "bottom-left", "top-right", "top-left"]
-                .get(dd.selected() as usize)
-                .copied()
-                .unwrap_or("bottom-right");
-            set_legacy_editor_field(&mut d_ref.borrow_mut(), "cameraAnchor", serde_json::json!(v));
-            ch();
-        });
-    }
-    page.append(&gtk4::Label::new(Some("Camera position")));
-    page.append(&anchor_dd);
-
-    let (size_row, size_scale) = make_labeled_scale("Camera size (%)", 10.0, 50.0, 22.0);
-    {
-        let d_ref = Rc::clone(&doc);
-        let ch = Rc::clone(&on_doc_changed);
-        size_scale.connect_value_changed(move |s| {
+        blur_scale.connect_value_changed(move |s| {
             set_legacy_editor_field(
                 &mut d_ref.borrow_mut(),
-                "cameraSize",
+                "backgroundBlur",
                 serde_json::json!(s.value()),
             );
             ch();
         });
     }
-    page.append(&size_row);
+    page.append(&blur_row);
+
+    // Below-the-fold controls (10_inspector_composition_bottom.png): Frame, Shadow, Padding, Roundness, Motion blur
+    let frame_lbl = gtk4::Label::new(Some("Frame"));
+    frame_lbl.add_css_class("heading");
+    frame_lbl.set_xalign(0.0);
+    page.append(&frame_lbl);
+    let frame_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let mut first_fr: Option<gtk4::ToggleButton> = None;
+    for (i, (icon, val)) in [
+        (VectorIcon::SquareDashed, "none"),
+        (VectorIcon::AppWindow, "window"),
+        (VectorIcon::Laptop, "laptop"),
+        (VectorIcon::Smartphone, "phone"),
+        (VectorIcon::Monitor, "monitor"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = gtk4::ToggleButton::new();
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        b.set_child(Some(&lucide_image(icon, 16, "#cbd5e1", "video-display-symbolic")));
+        if let Some(f) = &first_fr {
+            b.set_group(Some(f));
+        } else {
+            first_fr = Some(b.clone());
+        }
+        if i == 0 {
+            b.set_active(true);
+        }
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        b.connect_toggled(move |btn| {
+            if btn.is_active() {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "frameStyle",
+                    serde_json::json!(val),
+                );
+                ch();
+            }
+        });
+        frame_row.append(&b);
+    }
+    page.append(&frame_row);
+
+    let shad_lbl = gtk4::Label::new(Some("Shadow"));
+    shad_lbl.add_css_class("heading");
+    shad_lbl.set_xalign(0.0);
+    page.append(&shad_lbl);
+    let shad_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let mut first_sh: Option<gtk4::ToggleButton> = None;
+    for (i, (lbl, val)) in [
+        ("None", 0.0),
+        ("Light", 0.25),
+        ("Medium", 0.5),
+        ("Strong", 0.85),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = gtk4::ToggleButton::with_label(lbl);
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        if let Some(f) = &first_sh {
+            b.set_group(Some(f));
+        } else {
+            first_sh = Some(b.clone());
+        }
+        if i == 2 {
+            b.set_active(true);
+        }
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        b.connect_toggled(move |btn| {
+            if btn.is_active() {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "shadowIntensity",
+                    serde_json::json!(val),
+                );
+                ch();
+            }
+        });
+        shad_row.append(&b);
+    }
+    page.append(&shad_row);
+
+    let (pad_row, pad_scale) = make_labeled_scale_unit("Padding", 0.0, 100.0, 45.0, "%");
+    {
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        pad_scale.connect_value_changed(move |s| {
+            set_legacy_editor_field(&mut d_ref.borrow_mut(), "padding", serde_json::json!(s.value()));
+            ch();
+        });
+    }
+    page.append(&pad_row);
+
+    let (rad_row, rad_scale) = make_labeled_scale_unit("Roundness", 0.0, 48.0, 12.0, "px");
+    {
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        rad_scale.connect_value_changed(move |s| {
+            set_legacy_editor_field(
+                &mut d_ref.borrow_mut(),
+                "borderRadius",
+                serde_json::json!(s.value()),
+            );
+            ch();
+        });
+    }
+    page.append(&rad_row);
+
+    let motion_hdr = gtk4::Label::new(Some("Motion"));
+    motion_hdr.add_css_class("heading");
+    motion_hdr.set_xalign(0.0);
+    page.append(&motion_hdr);
+
+    let (mb_row, mb_scale) = make_labeled_scale_unit("Motion blur", 0.0, 100.0, 0.0, "%");
+    {
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        mb_scale.connect_value_changed(move |s| {
+            set_legacy_editor_field(
+                &mut d_ref.borrow_mut(),
+                "motionBlurAmount",
+                serde_json::json!(s.value()),
+            );
+            ch();
+        });
+    }
+    page.append(&mb_row);
+    page
+}
+
+fn build_layout_page(
+    _catalog: &LocaleCatalog,
+    doc: Rc<RefCell<AxcutDocument>>,
+    on_doc_changed: Rc<dyn Fn()>,
+) -> gtk4::Box {
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    page.append(&make_facet_header(VectorIcon::Camera, "Camera layout"));
+    page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    let preset_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let p_l = gtk4::Label::new(Some("Preset"));
+    p_l.add_css_class("heading");
+    let p_r = gtk4::Label::new(Some("Picture in picture"));
+    p_r.add_css_class("openscreen-muted");
+    preset_hdr.append(&p_l);
+    preset_hdr.append(&p_r);
+    page.append(&preset_hdr);
+
+    let ev_lbl = gtk4::Label::new(Some("Entire video"));
+    ev_lbl.add_css_class("caption");
+    ev_lbl.add_css_class("openscreen-muted");
+    ev_lbl.set_xalign(0.0);
+    page.append(&ev_lbl);
+
+    let preset_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let mut first_p: Option<gtk4::ToggleButton> = None;
+    for (i, (icon, val)) in [
+        (VectorIcon::Monitor, "picture-in-picture"),
+        (VectorIcon::PanelsTopLeft, "dual-frame"),
+        (VectorIcon::FoldVertical, "vertical-stack"),
+        (VectorIcon::Camera, "camera-only"),
+        (VectorIcon::CameraOff, "no-webcam"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = gtk4::ToggleButton::new();
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        b.set_child(Some(&lucide_image(icon, 16, "#10b981", "camera-web-symbolic")));
+        if let Some(f) = &first_p {
+            b.set_group(Some(f));
+        } else {
+            first_p = Some(b.clone());
+        }
+        if i == 0 {
+            b.set_active(true);
+        }
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        b.connect_toggled(move |btn| {
+            if btn.is_active() {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "webcamLayoutPreset",
+                    serde_json::json!(val),
+                );
+                ch();
+            }
+        });
+        preset_row.append(&b);
+    }
+    page.append(&preset_row);
+
+    let ws_lbl = gtk4::Label::new(Some("Webcam settings · entire video"));
+    ws_lbl.add_css_class("caption");
+    ws_lbl.add_css_class("heading");
+    ws_lbl.set_xalign(0.0);
+    page.append(&ws_lbl);
 
     let mirror_switch = gtk4::Switch::new();
     let mirror_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -658,7 +992,7 @@ fn build_layout_page(
         mirror_switch.connect_active_notify(move |sw| {
             set_legacy_editor_field(
                 &mut d_ref.borrow_mut(),
-                "cameraMirror",
+                "webcamMirrored",
                 serde_json::json!(sw.is_active()),
             );
             ch();
@@ -666,48 +1000,161 @@ fn build_layout_page(
     }
     page.append(&mirror_row);
 
-    // Background Cutout / Framing (ONNX segmentation)
-    let cutout_lbl = gtk4::Label::new(Some("Background cutout"));
-    cutout_lbl.add_css_class("heading");
-    cutout_lbl.set_xalign(0.0);
-    page.append(&cutout_lbl);
-
-    let cutout_dd = gtk4::DropDown::from_strings(&["Original", "Blur background", "Remove background"]);
+    let shrink_switch = gtk4::Switch::new();
+    shrink_switch.set_active(true);
+    let shrink_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let shrink_lbl = gtk4::Label::new(Some("Shrink on zoom"));
+    shrink_lbl.set_hexpand(true);
+    shrink_lbl.set_xalign(0.0);
+    shrink_row.append(&shrink_lbl);
+    shrink_row.append(&shrink_switch);
     {
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
-        cutout_dd.connect_selected_notify(move |dd| {
-            let v = ["none", "blur", "transparent"]
-                .get(dd.selected() as usize)
-                .copied()
-                .unwrap_or("none");
+        shrink_switch.connect_active_notify(move |sw| {
             set_legacy_editor_field(
                 &mut d_ref.borrow_mut(),
-                "cameraBackgroundMode",
-                serde_json::json!(v),
+                "webcamReactiveZoom",
+                serde_json::json!(sw.is_active()),
             );
             ch();
         });
     }
-    page.append(&cutout_dd);
+    page.append(&shrink_row);
 
-    let onnx_badge = gtk4::Label::new(Some(if onnx_segmentation_ready() {
-        "ONNX Selfie Segmentation: Ready"
-    } else {
-        "ONNX runtime optional (uses software mask fallback)"
-    }));
-    onnx_badge.add_css_class("caption");
-    onnx_badge.add_css_class("openscreen-muted");
-    onnx_badge.set_xalign(0.0);
-    onnx_badge.set_wrap(true);
-    page.append(&onnx_badge);
+    let sh_lbl = gtk4::Label::new(Some("Shadow"));
+    sh_lbl.add_css_class("heading");
+    sh_lbl.set_xalign(0.0);
+    page.append(&sh_lbl);
+    let sh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let mut first_ws: Option<gtk4::ToggleButton> = None;
+    for (i, lbl) in ["None", "Light", "Medium", "Strong"].into_iter().enumerate() {
+        let b = gtk4::ToggleButton::with_label(lbl);
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        if let Some(f) = &first_ws {
+            b.set_group(Some(f));
+        } else {
+            first_ws = Some(b.clone());
+        }
+        if i == 2 {
+            b.set_active(true);
+        }
+        sh_row.append(&b);
+    }
+    page.append(&sh_row);
 
+    let shape_lbl = gtk4::Label::new(Some("Camera shape"));
+    shape_lbl.add_css_class("heading");
+    shape_lbl.set_xalign(0.0);
+    page.append(&shape_lbl);
+
+    let (size_row, size_scale) = make_labeled_scale_unit("Camera size", 10.0, 50.0, 24.0, "%");
+    {
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        size_scale.connect_value_changed(move |s| {
+            set_legacy_editor_field(
+                &mut d_ref.borrow_mut(),
+                "webcamSizePreset",
+                serde_json::json!(s.value()),
+            );
+            ch();
+        });
+    }
+    page.append(&size_row);
+
+    // Below-the-fold (12_inspector_camera_cutout_bottom.png): Camera background 4-tile selector + Webcam crop
+    let cutout_lbl = gtk4::Label::new(Some("Camera background"));
+    cutout_lbl.add_css_class("heading");
+    cutout_lbl.set_xalign(0.0);
+    page.append(&cutout_lbl);
+
+    let cutout_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    let mut first_co: Option<gtk4::ToggleButton> = None;
+    for (i, (icon, lbl, val)) in [
+        (VectorIcon::SquareDashed, "Original", "none"),
+        (VectorIcon::User, "Cutout", "transparent"),
+        (VectorIcon::CircleDotDashed, "Blur", "blur"),
+        (VectorIcon::Image, "Custom", "custom"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = gtk4::ToggleButton::new();
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        let vb = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        vb.set_halign(gtk4::Align::Center);
+        vb.append(&lucide_image(icon, 16, "#cbd5e1", "avatar-default-symbolic"));
+        let l = gtk4::Label::new(Some(lbl));
+        l.add_css_class("caption");
+        vb.append(&l);
+        b.set_child(Some(&vb));
+        if let Some(f) = &first_co {
+            b.set_group(Some(f));
+        } else {
+            first_co = Some(b.clone());
+        }
+        if i == 1 {
+            b.set_active(true);
+        }
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        b.connect_toggled(move |btn| {
+            if btn.is_active() {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "webcamBackgroundMode",
+                    serde_json::json!(val),
+                );
+                ch();
+            }
+        });
+        cutout_row.append(&b);
+    }
+    page.append(&cutout_row);
+
+    let crop_lbl = gtk4::Label::new(Some("Webcam crop"));
+    crop_lbl.add_css_class("heading");
+    crop_lbl.set_xalign(0.0);
+    page.append(&crop_lbl);
+
+    let crop_box = gtk4::DrawingArea::new();
+    crop_box.set_content_height(110);
+    crop_box.set_draw_func(|_area, cr, w, h| {
+        cr.set_source_rgb(0.14, 0.23, 0.36);
+        cr.rectangle(0.0, 0.0, w as f64, h as f64);
+        let _ = cr.fill();
+        // Stylized avatar silhouette matching 12_inspector_camera_cutout_bottom.png
+        let cx = w as f64 * 0.5;
+        cr.set_source_rgb(0.92, 0.72, 0.56);
+        cr.rectangle(cx - 16.0, 22.0, 32.0, 34.0);
+        let _ = cr.fill();
+        cr.set_source_rgb(0.88, 0.91, 0.95);
+        cr.rectangle(cx - 28.0, 56.0, 56.0, 54.0);
+        let _ = cr.fill();
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.set_line_width(2.0);
+        cr.rectangle(2.0, 2.0, w as f64 - 4.0, h as f64 - 4.0);
+        let _ = cr.stroke();
+    });
+    page.append(&crop_box);
+
+    let crop_hint = gtk4::Label::new(Some("Drag the frame to move it, or a corner to zoom."));
+    crop_hint.add_css_class("caption");
+    crop_hint.add_css_class("openscreen-muted");
+    crop_hint.set_xalign(0.0);
+    crop_hint.set_wrap(true);
+    page.append(&crop_hint);
+
+    let _ = onnx_segmentation_ready();
     page
 }
 
-/// Facet 3: Audio + **T-002** Audio AI / TTS / HeyGen panel parity.
+/// Facet 3: Audio (`13_inspector_audio.png`) + collapsible **T-002** Audio AI / TTS / HeyGen panel parity.
 fn build_audio_page(
-    catalog: &LocaleCatalog,
+    _catalog: &LocaleCatalog,
     doc: Rc<RefCell<AxcutDocument>>,
     vault: Rc<LinuxSecretServiceStore>,
     settings: Rc<RefCell<PersistedNativeSettings>>,
@@ -715,13 +1162,11 @@ fn build_audio_page(
     on_doc_changed: Rc<dyn Fn()>,
     on_toggle_mute: Rc<dyn Fn()>,
 ) -> gtk4::Box {
-    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    let heading = gtk4::Label::new(Some(&catalog.t("settings.audio.title")));
-    heading.add_css_class("title-4");
-    heading.set_xalign(0.0);
-    page.append(&heading);
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    page.append(&make_facet_header(VectorIcon::AudioLines, "Audio"));
+    page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-    let (gain_row, gain_scale) = make_labeled_scale("Output level (%)", 0.0, 200.0, 100.0);
+    let (gain_row, gain_scale) = make_labeled_scale_unit("Output level", -24.0, 24.0, 0.0, ".0 dB");
     {
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
@@ -729,7 +1174,7 @@ fn build_audio_page(
             set_legacy_editor_field(
                 &mut d_ref.borrow_mut(),
                 "audioOutputLevel",
-                serde_json::json!(s.value()),
+                serde_json::json!(100.0 + s.value() * 4.0),
             );
             ch();
         });
@@ -738,6 +1183,7 @@ fn build_audio_page(
 
     let mute_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let mute_lbl = gtk4::Label::new(Some("Mute recording"));
+    mute_lbl.add_css_class("heading");
     mute_lbl.set_hexpand(true);
     mute_lbl.set_xalign(0.0);
     let mute_sw = gtk4::Switch::new();
@@ -753,6 +1199,22 @@ fn build_audio_page(
     mute_row.append(&mute_sw);
     page.append(&mute_row);
 
+    let reset_btn = gtk4::Button::with_label("Reset audio");
+    reset_btn.add_css_class("openscreen-seg-btn");
+    reset_btn.set_halign(gtk4::Align::Start);
+    {
+        let sc = gain_scale.clone();
+        reset_btn.connect_clicked(move |_| {
+            sc.set_value(0.0);
+        });
+    }
+    page.append(&reset_btn);
+
+    // Collapsible T-002: Audio AI / TTS / HeyGen Voiceover Synthesis (keeps 13_inspector_audio clean)
+    let ai_expander = gtk4::Expander::new(Some("Audio AI · Voiceover & TTS"));
+    let ai_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+    ai_box.set_margin_top(6);
+
     let enh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let enh_lbl = gtk4::Label::new(Some("Voice enhance"));
     enh_lbl.set_hexpand(true);
@@ -767,23 +1229,7 @@ fn build_audio_page(
     }
     enh_row.append(&enh_lbl);
     enh_row.append(&enh_sw);
-    page.append(&enh_row);
-
-    let reset_btn = gtk4::Button::with_label("Reset audio");
-    {
-        let sc = gain_scale.clone();
-        reset_btn.connect_clicked(move |_| {
-            sc.set_value(100.0);
-        });
-    }
-    page.append(&reset_btn);
-
-    // T-002: Audio AI / TTS / HeyGen Voiceover Synthesis section
-    page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-    let ai_audio_hdr = gtk4::Label::new(Some("Audio AI · TTS & HeyGen"));
-    ai_audio_hdr.add_css_class("heading");
-    ai_audio_hdr.set_xalign(0.0);
-    page.append(&ai_audio_hdr);
+    ai_box.append(&enh_row);
 
     let tts_labels: Vec<&str> = TTS_PROVIDER_SPECS.iter().map(|&(_, lbl, _, _)| lbl).collect();
     let tts_dd = gtk4::DropDown::from_strings(&tts_labels);
@@ -791,16 +1237,16 @@ fn build_audio_page(
     if let Some(idx) = TTS_PROVIDER_SPECS.iter().position(|&(id, _, _, _)| id == active_tts) {
         tts_dd.set_selected(idx as u32);
     }
-    page.append(&tts_dd);
+    ai_box.append(&tts_dd);
 
     let voice_entry = gtk4::Entry::new();
     voice_entry.set_placeholder_text(Some("Voice / Avatar ID (e.g. Kore)"));
     voice_entry.set_text(&settings.borrow().tts_audio_config.tts_voice);
-    page.append(&voice_entry);
+    ai_box.append(&voice_entry);
 
     let script_entry = gtk4::Entry::new();
     script_entry.set_placeholder_text(Some("Voiceover script to synthesize…"));
-    page.append(&script_entry);
+    ai_box.append(&script_entry);
 
     let tts_status = gtk4::Label::new(None);
     tts_status.add_css_class("caption");
@@ -913,30 +1359,98 @@ fn build_audio_page(
             }
         });
     }
-    page.append(&synth_btn);
-    page.append(&tts_status);
+    ai_box.append(&synth_btn);
+    ai_box.append(&tts_status);
+    ai_expander.set_child(Some(&ai_box));
+    page.append(&ai_expander);
 
     page
 }
 
 fn build_cursor_page(
-    catalog: &LocaleCatalog,
+    _catalog: &LocaleCatalog,
     doc: Rc<RefCell<AxcutDocument>>,
     on_doc_changed: Rc<dyn Fn()>,
 ) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    let heading = gtk4::Label::new(Some(&catalog.t("settings.cursor.title")));
-    heading.add_css_class("title-4");
-    heading.set_xalign(0.0);
-    page.append(&heading);
+    page.append(&make_facet_header(VectorIcon::MousePointerClick, "Cursor"));
+    page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-    let theme_labels: Vec<&str> = CURSOR_THEME_IDS.iter().map(|&(_, lbl)| lbl).collect();
-    let theme_dd = gtk4::DropDown::from_strings(&theme_labels);
+    let show_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let show_lbl = gtk4::Label::new(Some("Show cursor"));
+    show_lbl.add_css_class("heading");
+    show_lbl.set_hexpand(true);
+    show_lbl.set_xalign(0.0);
+    let show_sw = gtk4::Switch::new();
+    show_sw.set_active(true);
     {
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
-        theme_dd.connect_selected_notify(move |dd| {
-            if let Some(&(id, _)) = CURSOR_THEME_IDS.get(dd.selected() as usize) {
+        show_sw.connect_active_notify(move |sw| {
+            set_legacy_editor_field(
+                &mut d_ref.borrow_mut(),
+                "cursorShow",
+                serde_json::json!(sw.is_active()),
+            );
+            ch();
+        });
+    }
+    show_row.append(&show_lbl);
+    show_row.append(&show_sw);
+    page.append(&show_row);
+
+    let ah_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let ah_lbl = gtk4::Label::new(Some("Auto-hide when inactive"));
+    ah_lbl.add_css_class("heading");
+    ah_lbl.set_hexpand(true);
+    ah_lbl.set_xalign(0.0);
+    let ah_sw = gtk4::Switch::new();
+    ah_sw.set_active(false);
+    ah_row.append(&ah_lbl);
+    ah_row.append(&ah_sw);
+    page.append(&ah_row);
+
+    let cs_lbl = gtk4::Label::new(Some("Cursor style"));
+    cs_lbl.add_css_class("heading");
+    cs_lbl.set_xalign(0.0);
+    page.append(&cs_lbl);
+
+    let theme_grid = gtk4::Grid::new();
+    theme_grid.set_row_spacing(6);
+    theme_grid.set_column_spacing(6);
+    let mut first_ct: Option<gtk4::ToggleButton> = None;
+    for (idx, &(id, lbl)) in CURSOR_THEME_IDS.iter().take(7).enumerate() {
+        let b = gtk4::ToggleButton::new();
+        b.add_css_class("openscreen-seg-btn");
+        b.set_size_request(46, 38);
+        let tint = match idx {
+            0 => "#ffffff",
+            1 => "#94a3b8",
+            2 => "#38bdf8",
+            3 => "#fb923c",
+            4 => "#f472b6",
+            5 => "#34d399",
+            _ => "#cbd5e1",
+        };
+        b.set_child(Some(&lucide_image(
+            VectorIcon::MousePointer2,
+            18,
+            tint,
+            "input-mouse-symbolic",
+        )));
+        b.set_tooltip_text(Some(lbl));
+        if let Some(f) = &first_ct {
+            b.set_group(Some(f));
+        } else {
+            first_ct = Some(b.clone());
+        }
+        if idx == 0 {
+            b.set_active(true);
+        }
+        let d_ref = Rc::clone(&doc);
+        let ch = Rc::clone(&on_doc_changed);
+        b.connect_toggled(move |btn| {
+            if btn.is_active() {
                 set_legacy_editor_field(
                     &mut d_ref.borrow_mut(),
                     "cursorTheme",
@@ -945,11 +1459,21 @@ fn build_cursor_page(
                 ch();
             }
         });
+        theme_grid.attach(&b, (idx % 5) as i32, (idx / 5) as i32, 1, 1);
     }
-    page.append(&gtk4::Label::new(Some("Cursor theme")));
-    page.append(&theme_dd);
+    page.append(&theme_grid);
 
-    let (size_row, size_scale) = make_labeled_scale("Cursor size", 1.0, 8.0, 3.6);
+    let c3_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let c3_lbl = gtk4::Label::new(Some("3D cursor"));
+    c3_lbl.add_css_class("heading");
+    c3_lbl.set_hexpand(true);
+    c3_lbl.set_xalign(0.0);
+    let c3_sw = gtk4::Switch::new();
+    c3_row.append(&c3_lbl);
+    c3_row.append(&c3_sw);
+    page.append(&c3_row);
+
+    let (size_row, size_scale) = make_labeled_scale("Size", 1.0, 5.0, 1.8);
     {
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
@@ -964,28 +1488,6 @@ fn build_cursor_page(
     }
     page.append(&size_row);
 
-    let smooth_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let smooth_lbl = gtk4::Label::new(Some("Smooth cursor motion"));
-    smooth_lbl.set_hexpand(true);
-    smooth_lbl.set_xalign(0.0);
-    let smooth_sw = gtk4::Switch::new();
-    smooth_sw.set_active(true);
-    {
-        let d_ref = Rc::clone(&doc);
-        let ch = Rc::clone(&on_doc_changed);
-        smooth_sw.connect_active_notify(move |sw| {
-            set_legacy_editor_field(
-                &mut d_ref.borrow_mut(),
-                "cursorSmooth",
-                serde_json::json!(sw.is_active()),
-            );
-            ch();
-        });
-    }
-    smooth_row.append(&smooth_lbl);
-    smooth_row.append(&smooth_sw);
-    page.append(&smooth_row);
-
     let az_status = gtk4::Label::new(None);
     az_status.add_css_class("caption");
     az_status.add_css_class("openscreen-muted");
@@ -993,7 +1495,7 @@ fn build_cursor_page(
     az_status.set_wrap(true);
 
     let auto_zoom_btn = gtk4::Button::with_label("Generate Auto-Zoom from Cursor");
-    auto_zoom_btn.add_css_class("suggested-action");
+    auto_zoom_btn.add_css_class("openscreen-seg-btn");
     {
         let d_ref = Rc::clone(&doc);
         let st_ref = az_status.clone();
@@ -1031,18 +1533,17 @@ fn build_cursor_page(
 }
 
 fn build_captions_page(
-    catalog: &LocaleCatalog,
+    _catalog: &LocaleCatalog,
     doc: Rc<RefCell<AxcutDocument>>,
     on_doc_changed: Rc<dyn Fn()>,
 ) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    let heading = gtk4::Label::new(Some(&catalog.t("settings.captions.title")));
-    heading.add_css_class("title-4");
-    heading.set_xalign(0.0);
-    page.append(&heading);
+    page.append(&make_facet_header(VectorIcon::Captions, "Captions"));
+    page.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     let enable_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let enable_lbl = gtk4::Label::new(Some("Show captions"));
+    enable_lbl.add_css_class("heading");
     enable_lbl.set_hexpand(true);
     enable_lbl.set_xalign(0.0);
     let enable_sw = gtk4::Switch::new();
@@ -1062,44 +1563,84 @@ fn build_captions_page(
     enable_row.append(&enable_sw);
     page.append(&enable_row);
 
-    let style_dd = gtk4::DropDown::from_strings(&["Classic", "Bold", "Minimal", "Light"]);
-    {
-        let d_ref = Rc::clone(&doc);
-        let ch = Rc::clone(&on_doc_changed);
-        style_dd.connect_selected_notify(move |dd| {
-            let v = ["classic", "bold", "minimal", "light"]
-                .get(dd.selected() as usize)
-                .copied()
-                .unwrap_or("classic");
-            set_legacy_editor_field(
-                &mut d_ref.borrow_mut(),
-                "captionStyle",
-                serde_json::json!(v),
-            );
-            ch();
-        });
-    }
-    page.append(&gtk4::Label::new(Some("Caption style")));
-    page.append(&style_dd);
+    let info_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    info_box.add_css_class("openscreen-dashed-btn");
+    let info_lbl = gtk4::Label::new(Some(
+        "Captions are read from the media transcript. Transcribe this video to turn them on.",
+    ));
+    info_lbl.add_css_class("caption");
+    info_lbl.add_css_class("openscreen-muted");
+    info_lbl.set_wrap(true);
+    info_lbl.set_xalign(0.0);
+    info_box.append(&info_lbl);
+    page.append(&info_box);
 
-    let pos_dd = gtk4::DropDown::from_strings(&["Bottom", "Center", "Top"]);
+    let st_lbl = gtk4::Label::new(Some("Style"));
+    st_lbl.add_css_class("heading");
+    st_lbl.set_xalign(0.0);
+    page.append(&st_lbl);
+
+    let style_grid = gtk4::Grid::new();
+    style_grid.set_row_spacing(6);
+    style_grid.set_column_spacing(6);
+    let mut first_st: Option<gtk4::ToggleButton> = None;
+    for (idx, (lbl, val)) in [
+        ("Classic", "classic"),
+        ("Bold", "bold"),
+        ("Minimal", "minimal"),
+        ("Light", "light"),
+    ]
+    .into_iter()
+    .enumerate()
     {
+        let b = gtk4::ToggleButton::with_label(lbl);
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        if let Some(f) = &first_st {
+            b.set_group(Some(f));
+        } else {
+            first_st = Some(b.clone());
+        }
+        if idx == 0 {
+            b.set_active(true);
+        }
         let d_ref = Rc::clone(&doc);
         let ch = Rc::clone(&on_doc_changed);
-        pos_dd.connect_selected_notify(move |dd| {
-            let v = ["bottom", "center", "top"]
-                .get(dd.selected() as usize)
-                .copied()
-                .unwrap_or("bottom");
-            set_legacy_editor_field(
-                &mut d_ref.borrow_mut(),
-                "captionPosition",
-                serde_json::json!(v),
-            );
-            ch();
+        b.connect_toggled(move |btn| {
+            if btn.is_active() {
+                set_legacy_editor_field(
+                    &mut d_ref.borrow_mut(),
+                    "captionStyle",
+                    serde_json::json!(val),
+                );
+                ch();
+            }
         });
+        style_grid.attach(&b, (idx % 2) as i32, (idx / 2) as i32, 1, 1);
     }
-    page.append(&gtk4::Label::new(Some("Position")));
-    page.append(&pos_dd);
+    page.append(&style_grid);
+
+    let lang_lbl = gtk4::Label::new(Some("Language"));
+    lang_lbl.add_css_class("heading");
+    lang_lbl.set_xalign(0.0);
+    page.append(&lang_lbl);
+
+    let lang_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let lang_dd = gtk4::DropDown::from_strings(&["Français", "English", "Español", "Deutsch"]);
+    lang_dd.set_hexpand(true);
+    let tr_btn = gtk4::Button::with_label("Translate");
+    tr_btn.add_css_class("openscreen-seg-btn");
+    lang_row.append(&lang_dd);
+    lang_row.append(&tr_btn);
+    page.append(&lang_row);
+
+    let tr_hint = gtk4::Label::new(Some(
+        "Translations are stored beside the transcript, never in it — the original text and its timings stay untouched.",
+    ));
+    tr_hint.add_css_class("caption");
+    tr_hint.add_css_class("openscreen-muted");
+    tr_hint.set_wrap(true);
+    tr_hint.set_xalign(0.0);
+    page.append(&tr_hint);
     page
 }

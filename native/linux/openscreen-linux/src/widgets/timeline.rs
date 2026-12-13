@@ -9,12 +9,11 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use openscreen_app::lucide_data::VectorIcon;
-use openscreen_core::audio_live::edited_timeline_duration_sec;
 use openscreen_core::document::AxcutDocument;
 
 use crate::icons::lucide_image;
 use crate::theme::{RgbaColorGtkExt, ThemeTokens};
-use crate::ui_state::{TimelineSelection, TimelineTrackLane, V4TimelineModel};
+use crate::ui_state::{timeline_span_duration_sec, TimelineSelection, TimelineTrackLane, V4TimelineModel};
 
 pub struct TimelineCallbacks {
     pub on_seek: Rc<dyn Fn(f64)>,
@@ -59,72 +58,61 @@ impl V4TimelineWidget {
         let on_add_zoom = callbacks.on_add_zoom;
         let on_add_annotation = callbacks.on_add_annotation;
 
-        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.add_css_class("openscreen-timeline");
-        root.set_height_request(388);
+        root.set_height_request(392);
 
-        // Transport & editing toolbar matching 02_editor_dark.png
+        // Transport & editing toolbar matching 02_editor_dark.png (exact 50px height)
         let transport = gtk4::CenterBox::new();
-        transport.set_margin_start(12);
-        transport.set_margin_end(12);
-        transport.set_margin_top(6);
+        transport.set_height_request(50);
+        transport.add_css_class("openscreen-timeline-toolbar");
+        transport.set_margin_start(14);
+        transport.set_margin_end(14);
 
-        let left_tools = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let left_tools = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+        left_tools.set_valign(gtk4::Align::Center);
 
-        let split_btn = gtk4::Button::new();
-        split_btn.add_css_class("openscreen-timeline-btn");
-        split_btn.set_child(Some(&lucide_image(
-            VectorIcon::Scissors,
-            15,
-            "#8b95a3",
-            "edit-cut-symbolic",
-        )));
-        split_btn.set_tooltip_text(Some("Split clip at playhead"));
+        let make_tool_btn = |icon: VectorIcon, fallback: &str, tip: &str| {
+            let b = gtk4::Button::new();
+            b.add_css_class("openscreen-timeline-btn");
+            b.set_child(Some(&lucide_image(icon, 16, "#8b95a3", fallback)));
+            b.set_tooltip_text(Some(tip));
+            b
+        };
+
+        let auto_zoom_btn = make_tool_btn(VectorIcon::Wand2, "tools-wizard-symbolic", "Auto-zoom");
+        let split_btn = make_tool_btn(VectorIcon::Scissors, "edit-cut-symbolic", "Split clip at playhead");
         {
             let sec_ref = Rc::clone(&timeline_sec);
             let cb = Rc::clone(&on_split_at);
             split_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
         }
 
-        let annotate_btn = gtk4::Button::new();
-        annotate_btn.add_css_class("openscreen-timeline-btn");
-        annotate_btn.set_child(Some(&lucide_image(
+        let annotate_btn = make_tool_btn(
             VectorIcon::MessageSquare,
-            15,
-            "#8b95a3",
             "insert-text-symbolic",
-        )));
-        annotate_btn.set_tooltip_text(Some("Add annotation (A)"));
+            "Add annotation (A)",
+        );
         {
             let sec_ref = Rc::clone(&timeline_sec);
             let cb = Rc::clone(&on_add_annotation);
             annotate_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
         }
 
-        let zoom_btn = gtk4::Button::new();
-        zoom_btn.add_css_class("openscreen-timeline-btn");
-        zoom_btn.set_child(Some(&lucide_image(
-            VectorIcon::ZoomIn,
-            15,
-            "#8b95a3",
-            "zoom-in-symbolic",
-        )));
-        zoom_btn.set_tooltip_text(Some("Add zoom region (Z)"));
+        let audio_btn = make_tool_btn(VectorIcon::AudioLines, "audio-x-generic-symbolic", "Add audio (M)");
+        let speed_btn = make_tool_btn(VectorIcon::Clock, "preferences-system-time-symbolic", "Add speed (S)");
+
+        let zoom_btn = make_tool_btn(VectorIcon::ZoomIn, "zoom-in-symbolic", "Add zoom region (Z)");
         {
             let sec_ref = Rc::clone(&timeline_sec);
             let cb = Rc::clone(&on_add_zoom);
             zoom_btn.connect_clicked(move |_| cb(*sec_ref.borrow()));
         }
 
-        let trim_btn = gtk4::Button::new();
-        trim_btn.add_css_class("openscreen-timeline-btn");
-        trim_btn.set_child(Some(&lucide_image(
-            VectorIcon::Eraser,
-            15,
-            "#8b95a3",
-            "edit-delete-symbolic",
-        )));
-        trim_btn.set_tooltip_text(Some("Add trim cut (T)"));
+        let focus_btn = make_tool_btn(VectorIcon::Crosshair, "find-location-symbolic", "Center focus");
+        let layout_btn = make_tool_btn(VectorIcon::PanelsTopLeft, "view-grid-symbolic", "Change layout here (C)");
+
+        let trim_btn = make_tool_btn(VectorIcon::Eraser, "edit-delete-symbolic", "Add trim cut (T)");
         {
             let sec_ref = Rc::clone(&timeline_sec);
             let cb = Rc::clone(&on_add_trim);
@@ -140,20 +128,34 @@ impl V4TimelineWidget {
             "audio-volume-muted-symbolic",
         )));
         mute_btn.set_tooltip_text(Some("Mute Recording"));
+        mute_btn.set_visible(false);
         {
             let cb = Rc::clone(&on_toggle_mute);
             mute_btn.connect_clicked(move |_| cb());
         }
 
+        let sep1 = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        sep1.add_css_class("openscreen-hud-divider");
+        let sep2 = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        sep2.add_css_class("openscreen-hud-divider");
+
+        left_tools.append(&auto_zoom_btn);
+        left_tools.append(&sep1);
         left_tools.append(&split_btn);
         left_tools.append(&annotate_btn);
+        left_tools.append(&audio_btn);
+        left_tools.append(&speed_btn);
         left_tools.append(&zoom_btn);
+        left_tools.append(&focus_btn);
+        left_tools.append(&layout_btn);
+        left_tools.append(&sep2);
         left_tools.append(&trim_btn);
         left_tools.append(&mute_btn);
         transport.set_start_widget(Some(&left_tools));
 
         // Center: circular Play/Pause + Timecode / Duration
-        let center_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        let center_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        center_box.set_valign(gtk4::Align::Center);
         let play_btn = gtk4::Button::new();
         play_btn.add_css_class("openscreen-play-circle");
         play_btn.set_child(Some(&lucide_image(
@@ -167,21 +169,25 @@ impl V4TimelineWidget {
             let cb = Rc::clone(&on_toggle_play);
             play_btn.connect_clicked(move |_| cb());
         }
-        let total_dur = edited_timeline_duration_sec(&doc.borrow());
+        let total_dur = timeline_span_duration_sec(&doc.borrow());
         let timecode_label = gtk4::Label::new(Some(&format!(
             "{} / {}",
             format_timecode(0.0),
             format_timecode(total_dur)
         )));
         timecode_label.add_css_class("monospace");
+        timecode_label.add_css_class("openscreen-timecode");
         center_box.append(&play_btn);
         center_box.append(&timecode_label);
         transport.set_center_widget(Some(&center_box));
 
-        // Right: Pan/Zoom hint
-        let hint = gtk4::Label::new(Some("Shift+Scroll Pan · Ctrl+Scroll Zoom"));
+        // Right: Pan/Zoom hint matching 02_editor_dark.png
+        let hint = gtk4::Label::new(None);
+        hint.set_markup(
+            "<b>Shift+Scroll</b> <span alpha='65%'>Pan</span>   <b>Ctrl+Scroll</b> <span alpha='65%'>Zoom</span>",
+        );
         hint.add_css_class("caption");
-        hint.add_css_class("openscreen-muted");
+        hint.set_valign(gtk4::Align::Center);
         transport.set_end_widget(Some(&hint));
 
         root.append(&transport);
@@ -189,7 +195,7 @@ impl V4TimelineWidget {
         let drawing_area = gtk4::DrawingArea::new();
         drawing_area.set_hexpand(true);
         drawing_area.set_vexpand(true);
-        drawing_area.set_content_height(332);
+        drawing_area.set_content_height(342);
 
         {
             let doc_ref = Rc::clone(&doc);
@@ -288,9 +294,9 @@ impl V4TimelineWidget {
                 let cur_x = *sx.borrow() + offset_x;
                 let (next_sec, total) = {
                     let d = doc_ref.borrow();
-                    let dur = edited_timeline_duration_sec(&d).max(1.0);
-                    let usable_w = (width - 32.0).max(120.0);
-                    let raw_frac = ((cur_x - 16.0) / usable_w).clamp(0.0, 1.0);
+                    let dur = timeline_span_duration_sec(&d).max(1.0);
+                    let usable_w = (width - 36.0).max(120.0);
+                    let raw_frac = ((cur_x - 18.0) / usable_w).clamp(0.0, 1.0);
                     let frac = if *rtl_ref.borrow() {
                         1.0 - raw_frac
                     } else {
@@ -333,7 +339,7 @@ impl V4TimelineWidget {
     }
 
     pub fn refresh(&self, sec: f64, playing: bool) {
-        let total = edited_timeline_duration_sec(&self.doc.borrow());
+        let total = timeline_span_duration_sec(&self.doc.borrow());
         self.timecode_label.set_text(&format!(
             "{} / {}",
             format_timecode(sec),
@@ -358,7 +364,7 @@ impl V4TimelineWidget {
 
     /// Lightweight playhead-only redraw used during live 60fps playback / scrub without touching buttons.
     pub fn refresh_playhead_fast(&self, sec: f64) {
-        let total = edited_timeline_duration_sec(&self.doc.borrow());
+        let total = timeline_span_duration_sec(&self.doc.borrow());
         self.timecode_label.set_text(&format!(
             "{} / {}",
             format_timecode(sec),
@@ -375,88 +381,250 @@ pub fn draw_timeline_cairo(
     model: &V4TimelineModel,
     tok: &ThemeTokens,
 ) {
-    let (br, bg, bb, ba) = tok.surface.to_cairo_tuple();
+    let is_light = tok.bg.r > 0.5;
+    let (br, bg, bb, ba) = if is_light {
+        (0.98, 0.985, 0.992, 1.0)
+    } else {
+        (0.062, 0.074, 0.102, 1.0)
+    };
     cr.set_source_rgba(br, bg, bb, ba);
     cr.rectangle(0.0, 0.0, width, height);
     let _ = cr.fill();
 
-    // Ruler ticks + time labels
-    let (mr, mg, mb, ma) = tok.muted.to_cairo_tuple();
-    cr.set_source_rgba(mr, mg, mb, ma * 0.55);
+    // Subtle top rule separating toolbar & ruler
+    let (rr, rg, rb, ra) = tok.shell_rule.to_cairo_tuple();
+    cr.set_source_rgba(rr, rg, rb, ra);
     cr.set_line_width(1.0);
-    let usable_w = (width - 32.0).max(120.0);
-    let ticks = 12;
+    cr.move_to(0.0, 0.5);
+    cr.line_to(width, 0.5);
+    let _ = cr.stroke();
+
+    // Ruler ticks (major every 1s + 5 minor sub-ticks per major interval) matching 02_editor_dark.png
+    let (mr, mg, mb, ma) = tok.muted.to_cairo_tuple();
+    let margin_x = 20.0;
+    let usable_w = (width - margin_x * 2.0).max(120.0);
+    let major_ticks = (model.duration_sec.round() as usize).clamp(4, 24);
+    let minor_per_major = 5usize;
+
+    cr.set_line_width(1.0);
+    for i in 0..=major_ticks {
+        let frac = i as f64 / major_ticks as f64;
+        let tx = margin_x + frac * usable_w;
+        cr.set_source_rgba(mr, mg, mb, ma * 0.45);
+        cr.move_to(tx, 10.0);
+        cr.line_to(tx, 18.0);
+        let _ = cr.stroke();
+
+        // 4 interior minor ticks between major i and i+1
+        if i < major_ticks {
+            cr.set_source_rgba(mr, mg, mb, ma * 0.24);
+            for m_idx in 1..minor_per_major {
+                let mf = (i as f64 + m_idx as f64 / minor_per_major as f64) / major_ticks as f64;
+                let mx = margin_x + mf * usable_w;
+                cr.move_to(mx, 10.0);
+                cr.line_to(mx, 14.0);
+                let _ = cr.stroke();
+            }
+        }
+    }
+
+    // Ruler timestamp labels (`0:00` .. `0:12`)
     cr.select_font_face(
         "Monospace",
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Normal,
     );
-    cr.set_font_size(10.0);
-    for i in 0..=ticks {
-        let frac = i as f64 / ticks as f64;
-        let tx = 16.0 + frac * usable_w;
-        cr.move_to(tx, 6.0);
-        cr.line_to(tx, 16.0);
-        let _ = cr.stroke();
+    cr.set_font_size(10.5);
+    cr.set_source_rgba(mr, mg, mb, ma * 0.80);
+    for i in 0..=major_ticks {
+        let frac = i as f64 / major_ticks as f64;
+        let tx = margin_x + frac * usable_w;
         let sec = (if model.rtl { 1.0 - frac } else { frac }) * model.duration_sec;
         let mins = (sec / 60.0).floor() as u64;
-        let rem = (sec % 60.0).floor() as u64;
-        cr.move_to((tx - 10.0).max(4.0), 28.0);
-        let _ = cr.show_text(&format!("{mins}:{rem:02}"));
+        let rem = (sec % 60.0).round() as u64;
+        let lbl = format!("{mins}:{rem:02}");
+        let lx = if i == 0 {
+            (tx - 10.0).max(4.0)
+        } else if i == major_ticks {
+            (tx - 24.0).min(width - 28.0)
+        } else {
+            tx - 12.0
+        };
+        cr.move_to(lx, 32.0);
+        let _ = cr.show_text(&lbl);
     }
 
-    // Track lanes with rounded pills & crisp labels
+    // Subtle track lane strips behind Annotations / Speed / Trim / Zoom / Audio
+    let lane_ys = [90.0, 119.0, 148.0, 176.0, 206.0];
+    for ly in lane_ys {
+        if is_light {
+            cr.set_source_rgba(0.945, 0.955, 0.972, 1.0);
+        } else {
+            cr.set_source_rgba(0.088, 0.102, 0.138, 0.85);
+        }
+        rounded_rect_path(cr, margin_x, ly - 1.0, usable_w, 24.0, 6.0);
+        let _ = cr.fill();
+    }
+
+    // Empty audio prompt centered in audio lane when no external audio tracks exist
+    let has_audio_pill = model
+        .pills
+        .iter()
+        .any(|p| p.lane == TimelineTrackLane::AudioTrack);
+    if !has_audio_pill {
+        cr.select_font_face(
+            "Sans",
+            gtk4::cairo::FontSlant::Normal,
+            gtk4::cairo::FontWeight::Normal,
+        );
+        cr.set_font_size(11.5);
+        cr.set_source_rgba(mr, mg, mb, ma * 0.72);
+        let prompt = "Press M to add audio, V to record a voiceover";
+        if let Ok(ext) = cr.text_extents(prompt) {
+            cr.move_to((width - ext.width()) * 0.5, 222.0);
+            let _ = cr.show_text(prompt);
+        }
+    }
+
+    // Track lanes with gradient pills, icons & crisp labels
     cr.select_font_face(
         "Sans",
         gtk4::cairo::FontSlant::Normal,
         gtk4::cairo::FontWeight::Bold,
     );
-    cr.set_font_size(11.0);
+    cr.set_font_size(11.5);
 
     for pill in &model.pills {
-        let color = match pill.lane {
-            TimelineTrackLane::Clip => tok.brand,
-            TimelineTrackLane::Zoom => tok.zoom,
-            TimelineTrackLane::Trim => tok.danger,
-            TimelineTrackLane::Speed => tok.speed,
-            TimelineTrackLane::Annotation => tok.annotation,
-            TimelineTrackLane::AudioTrack => tok.brand_lo,
-            TimelineTrackLane::Layout => tok.muted,
-        };
-        let (r, g, b, a) = color.to_cairo_tuple();
-        let radius = 6.0_f64.min(pill.height * 0.45).min(pill.width * 0.45);
-        rounded_rect_path(cr, pill.x, pill.y, pill.width, pill.height, radius);
-        let fill_alpha = if pill.lane == TimelineTrackLane::Clip {
-            0.78
+        if pill.lane == TimelineTrackLane::Zoom {
+            // Soft feathered blue ramp tails on left & right of Zoom pill
+            let tail = 88.0_f64.min(pill.x - margin_x).max(0.0);
+            if tail > 4.0 {
+                let lg = gtk4::cairo::LinearGradient::new(pill.x - tail, 0.0, pill.x, 0.0);
+                lg.add_color_stop_rgba(0.0, 0.23, 0.51, 0.96, 0.0);
+                lg.add_color_stop_rgba(1.0, 0.23, 0.51, 0.96, 0.18);
+                let _ = cr.set_source(&lg);
+                cr.rectangle(pill.x - tail, pill.y + 4.0, tail, pill.height - 8.0);
+                let _ = cr.fill();
+            }
+            let rtail = 88.0_f64.min((width - margin_x) - (pill.x + pill.width)).max(0.0);
+            if rtail > 4.0 {
+                let rg = gtk4::cairo::LinearGradient::new(
+                    pill.x + pill.width,
+                    0.0,
+                    pill.x + pill.width + rtail,
+                    0.0,
+                );
+                rg.add_color_stop_rgba(0.0, 0.23, 0.51, 0.96, 0.18);
+                rg.add_color_stop_rgba(1.0, 0.23, 0.51, 0.96, 0.0);
+                let _ = cr.set_source(&rg);
+                cr.rectangle(pill.x + pill.width, pill.y + 4.0, rtail, pill.height - 8.0);
+                let _ = cr.fill();
+            }
+        }
+
+        let radius = if pill.lane == TimelineTrackLane::Clip {
+            10.0
         } else {
-            0.88
+            6.0_f64.min(pill.height * 0.45).min(pill.width * 0.45)
         };
-        cr.set_source_rgba(r, g, b, a * fill_alpha);
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(r, g, b, a);
-        cr.set_line_width(1.2);
-        let _ = cr.stroke();
+        rounded_rect_path(cr, pill.x, pill.y, pill.width, pill.height, radius);
+
+        if pill.lane == TimelineTrackLane::Clip {
+            let g = gtk4::cairo::LinearGradient::new(pill.x, pill.y, pill.x, pill.y + pill.height);
+            g.add_color_stop_rgb(0.0, 0.36, 0.84, 0.60);
+            g.add_color_stop_rgb(1.0, 0.16, 0.69, 0.48);
+            let _ = cr.set_source(&g);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.45, 0.94, 0.70, 0.55);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+
+            // Circular dark pencil badge + duration label (`0:06.0`) matching 02_editor_dark.png
+            let badge_cx = pill.x + 24.0;
+            let badge_cy = pill.y + 24.0;
+            if is_light {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
+            } else {
+                cr.set_source_rgba(0.07, 0.10, 0.14, 0.82);
+            }
+            cr.arc(badge_cx, badge_cy, 13.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+
+            // Tiny diagonal pencil stroke inside badge
+            if is_light {
+                cr.set_source_rgba(0.10, 0.14, 0.20, 0.90);
+            } else {
+                cr.set_source_rgba(0.92, 0.96, 0.98, 0.90);
+            }
+            cr.set_line_width(1.5);
+            cr.move_to(badge_cx - 4.0, badge_cy + 4.0);
+            cr.line_to(badge_cx + 4.0, badge_cy - 4.0);
+            let _ = cr.stroke();
+
+            if pill.width > 64.0 {
+                cr.set_source_rgba(0.04, 0.07, 0.10, 0.92);
+                cr.select_font_face(
+                    "Sans",
+                    gtk4::cairo::FontSlant::Normal,
+                    gtk4::cairo::FontWeight::Normal,
+                );
+                cr.set_font_size(12.0);
+                cr.move_to(pill.x + 44.0, pill.y + 28.0);
+                let _ = cr.show_text(&pill.label);
+            }
+            continue;
+        }
+
+        let (c_top, c_bot) = match pill.lane {
+            TimelineTrackLane::Annotation => ((0.992, 0.824, 0.471), (0.984, 0.757, 0.200)),
+            TimelineTrackLane::Speed => ((1.000, 0.690, 0.471), (0.984, 0.580, 0.255)),
+            TimelineTrackLane::Trim => ((0.996, 0.596, 0.584), (0.976, 0.455, 0.455)),
+            TimelineTrackLane::Zoom => ((0.439, 0.647, 0.988), (0.247, 0.518, 0.965)),
+            TimelineTrackLane::AudioTrack => ((0.16, 0.72, 0.52), (0.09, 0.58, 0.40)),
+            TimelineTrackLane::Layout => ((0.55, 0.62, 0.72), (0.42, 0.49, 0.59)),
+            TimelineTrackLane::Clip => ((0.36, 0.84, 0.60), (0.16, 0.69, 0.48)),
+        };
+        let g = gtk4::cairo::LinearGradient::new(pill.x, pill.y, pill.x, pill.y + pill.height);
+        g.add_color_stop_rgb(0.0, c_top.0, c_top.1, c_top.2);
+        g.add_color_stop_rgb(1.0, c_bot.0, c_bot.1, c_bot.2);
+        let _ = cr.set_source(&g);
+        let _ = cr.fill();
 
         if pill.width > 34.0 {
-            cr.set_source_rgba(0.04, 0.05, 0.07, 0.95);
+            cr.set_source_rgba(0.06, 0.08, 0.11, 0.94);
+            cr.select_font_face(
+                "Sans",
+                gtk4::cairo::FontSlant::Normal,
+                gtk4::cairo::FontWeight::Bold,
+            );
+            cr.set_font_size(11.0);
             let _ = cr.save();
             cr.rectangle(pill.x + 6.0, pill.y, (pill.width - 10.0).max(0.0), pill.height);
             cr.clip();
-            cr.move_to(pill.x + 8.0, pill.y + pill.height * 0.65);
+            cr.move_to(pill.x + 12.0, pill.y + 15.0);
             let _ = cr.show_text(&pill.label);
             let _ = cr.restore();
         }
     }
 
-    // Playhead (#6c55ff) with top cap handle
+    // Bottom horizontal scrollbar track (vertical lilac gradient matching 02_editor_dark.png y=876..889)
+    let sb_y = (height - 23.0).max(316.0);
+    let sg = gtk4::cairo::LinearGradient::new(margin_x, sb_y, margin_x, sb_y + 13.0);
+    sg.add_color_stop_rgb(0.0, 0.553, 0.545, 0.761);
+    sg.add_color_stop_rgb(1.0, 0.439, 0.408, 0.690);
+    let _ = cr.set_source(&sg);
+    rounded_rect_path(cr, margin_x, sb_y, usable_w, 13.0, 6.5);
+    let _ = cr.fill();
+
+    // Playhead (#6c55ff) with rounded top cap handle
     let px = model.playhead_x(width);
     let (pr, pg, pb, pa) = tok.playhead.to_cairo_tuple();
     cr.set_source_rgba(pr, pg, pb, pa);
-    rounded_rect_path(cr, px - 5.0, 2.0, 10.0, 12.0, 3.0);
+    rounded_rect_path(cr, px - 6.0, 2.0, 12.0, 14.0, 4.0);
     let _ = cr.fill();
-    cr.set_line_width(2.0);
-    cr.move_to(px, 12.0);
-    cr.line_to(px, height - 4.0);
+    cr.set_line_width(1.6);
+    cr.move_to(px, 14.0);
+    cr.line_to(px, height - 18.0);
     let _ = cr.stroke();
 }
 

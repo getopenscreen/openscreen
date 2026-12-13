@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use gtk4::prelude::*;
+use openscreen_app::lucide_data::VectorIcon;
 use openscreen_app::transcript_ops::{
     active_cue_word_id, build_transcript_words, cut_fillers, cut_silences,
     ensure_whisper_server_running, has_voiceover_lane, revert_word_text, set_word_text,
@@ -22,10 +23,12 @@ use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{AxcutDocument, AxcutTranscript};
 
 use crate::i18n::{configure_widget_pango_locale, LocaleCatalog};
+use crate::icons::lucide_image;
 use crate::stt_client::{default_whisper_transport, transcribe_wav_to_axcut};
 
 pub struct TranscriptPaneWidget {
     pub root: gtk4::Box,
+    pub content_stack: gtk4::Stack,
     pub lane_dropdown: gtk4::DropDown,
     pub preview_label: gtk4::Label,
     pub stt_status_label: gtk4::Label,
@@ -48,22 +51,86 @@ impl TranscriptPaneWidget {
         on_seek: Rc<dyn Fn(f64)>,
         on_doc_changed: Rc<dyn Fn()>,
     ) -> Self {
-        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
         root.set_vexpand(true);
 
+        // Header matching 15_inspector_transcript.png: [FileText] Transcript | [Captions] Captions | [?] [>]
         let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let title = gtk4::Label::new(Some(&catalog.borrow().t("settings.transcript.title")));
-        title.add_css_class("title-4");
+        top_row.append(&lucide_image(
+            VectorIcon::FileText,
+            15,
+            "#8b95a3",
+            "text-x-generic-symbolic",
+        ));
+        let title = gtk4::Label::new(Some("Transcript"));
+        title.add_css_class("heading");
         title.set_xalign(0.0);
         title.set_hexpand(true);
-
-        let transcribe_btn = gtk4::Button::with_label("Transcribe");
-        transcribe_btn.set_tooltip_text(Some("Transcribe primary media via whisper-stt-server"));
         top_row.append(&title);
-        top_row.append(&transcribe_btn);
-        root.append(&top_row);
 
-        // Smart Cuts + Lane row (Cut Fillers, Cut Silences, Main/Voiceover lane)
+        let captions_pill = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+        captions_pill.add_css_class("openscreen-seg-btn");
+        captions_pill.append(&lucide_image(
+            VectorIcon::Captions,
+            14,
+            "#cbd5e1",
+            "media-view-subtitles-symbolic",
+        ));
+        captions_pill.append(&gtk4::Label::new(Some("Captions")));
+        top_row.append(&captions_pill);
+        top_row.append(&lucide_image(
+            VectorIcon::HelpCircle,
+            15,
+            "#64748b",
+            "help-about-symbolic",
+        ));
+        top_row.append(&lucide_image(
+            VectorIcon::ChevronRight,
+            15,
+            "#64748b",
+            "go-next-symbolic",
+        ));
+        root.append(&top_row);
+        root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+        let content_stack = gtk4::Stack::new();
+        content_stack.set_vexpand(true);
+        content_stack.set_hexpand(true);
+
+        // Empty state matching 15_inspector_transcript.png
+        let empty_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        empty_box.set_valign(gtk4::Align::Center);
+        empty_box.set_halign(gtk4::Align::Center);
+        empty_box.set_margin_top(24);
+        empty_box.set_margin_bottom(20);
+        empty_box.set_margin_start(12);
+        empty_box.set_margin_end(12);
+        empty_box.append(&lucide_image(
+            VectorIcon::FileText,
+            24,
+            "#64748b",
+            "text-x-generic-symbolic",
+        ));
+        let empty_title = gtk4::Label::new(Some("No transcript yet"));
+        empty_title.add_css_class("heading");
+        let empty_sub = gtk4::Label::new(Some(
+            "Transcribe uses local Whisper — runs on your computer, no data leaves the device.",
+        ));
+        empty_sub.add_css_class("caption");
+        empty_sub.add_css_class("openscreen-muted");
+        empty_sub.set_wrap(true);
+        empty_sub.set_justify(gtk4::Justification::Center);
+        let transcribe_btn = gtk4::Button::with_label("Transcribe now");
+        transcribe_btn.add_css_class("openscreen-export-btn");
+        transcribe_btn.set_halign(gtk4::Align::Center);
+        transcribe_btn.set_tooltip_text(Some("Transcribe primary media via whisper-stt-server"));
+        empty_box.append(&empty_title);
+        empty_box.append(&empty_sub);
+        empty_box.append(&transcribe_btn);
+        content_stack.add_named(&empty_box, Some("empty"));
+
+        // Filled transcript editor box
+        let filled_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         let tools_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let cut_fillers_btn = gtk4::Button::with_label("Cut fillers");
         cut_fillers_btn.add_css_class("flat");
@@ -74,21 +141,21 @@ impl TranscriptPaneWidget {
         tools_row.append(&cut_fillers_btn);
         tools_row.append(&cut_silences_btn);
         tools_row.append(&lane_dropdown);
-        root.append(&tools_row);
+        filled_box.append(&tools_row);
 
         let stt_status_label = gtk4::Label::new(None);
         stt_status_label.add_css_class("caption");
         stt_status_label.add_css_class("openscreen-muted");
         stt_status_label.set_xalign(0.0);
         stt_status_label.set_wrap(true);
-        root.append(&stt_status_label);
+        filled_box.append(&stt_status_label);
 
         let preview_label = gtk4::Label::new(None);
         preview_label.set_wrap(true);
         preview_label.set_xalign(0.0);
         preview_label.set_selectable(true);
         configure_widget_pango_locale(&preview_label, &catalog.borrow());
-        root.append(&preview_label);
+        filled_box.append(&preview_label);
 
         let scroller = gtk4::ScrolledWindow::new();
         scroller.set_vexpand(true);
@@ -98,7 +165,7 @@ impl TranscriptPaneWidget {
         words_flow.set_row_spacing(4);
         words_flow.set_column_spacing(4);
         scroller.set_child(Some(&words_flow));
-        root.append(&scroller);
+        filled_box.append(&scroller);
 
         // Word edit + revert + cut bar
         let edit_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
@@ -112,7 +179,10 @@ impl TranscriptPaneWidget {
         edit_row.append(&apply_btn);
         edit_row.append(&revert_btn);
         edit_row.append(&cut_btn);
-        root.append(&edit_row);
+        filled_box.append(&edit_row);
+
+        content_stack.add_named(&filled_box, Some("filled"));
+        root.append(&content_stack);
 
         let selected_word: Rc<RefCell<Option<AppWordItem>>> = Rc::new(RefCell::new(None));
         let active_lane = Rc::new(RefCell::new("main".to_string()));
@@ -120,6 +190,7 @@ impl TranscriptPaneWidget {
 
         let pane = Self {
             root,
+            content_stack,
             lane_dropdown,
             preview_label,
             stt_status_label,
@@ -357,6 +428,9 @@ impl TranscriptPaneWidget {
     ) {
         self.lane_dropdown
             .set_visible(has_voiceover_lane(&doc.borrow()));
+        let words = build_transcript_words(&doc.borrow(), &self.active_lane.borrow());
+        self.content_stack
+            .set_visible_child_name(if words.is_empty() { "empty" } else { "filled" });
         rebuild_word_widgets(
             &self.words_flow,
             &self.preview_label,

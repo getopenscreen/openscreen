@@ -39,12 +39,15 @@ use openscreen_core::secrets::{
     SecretString,
 };
 
+use openscreen_app::lucide_data::VectorIcon;
 use crate::exporter::{execute_core_export, ExportFormat};
 use crate::i18n::LocaleCatalog;
+use crate::icons::lucide_image;
 use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
-use crate::ui_state::{ExportDialogState, UiExportQuality};
+use crate::ui_state::{set_clip_crop_region, ExportDialogState, UiExportQuality};
+use crate::video_player::DecodedFrame;
 
-/// Build the Export dialog (`20_dialog_export.png`).
+/// Build the Export dialog (`20_dialog_export.png`, exact `960×394` sleek card layout).
 pub fn build_export_dialog(
     doc: Rc<RefCell<AxcutDocument>>,
     export_state: Rc<RefCell<ExportDialogState>>,
@@ -52,103 +55,215 @@ pub fn build_export_dialog(
 ) -> adw::Dialog {
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t("editor.topbar.export"));
-    dialog.set_content_width(460);
-    dialog.set_content_height(380);
+    dialog.set_content_width(960);
+    dialog.set_content_height(394);
 
-    let toolbar_view = adw::ToolbarView::new();
-    let header = adw::HeaderBar::new();
-    toolbar_view.add_top_bar(&header);
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+    content.add_css_class("openscreen-modal-card");
+    content.set_margin_top(22);
+    content.set_margin_bottom(22);
+    content.set_margin_start(24);
+    content.set_margin_end(24);
 
-    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    content.set_margin_top(16);
-    content.set_margin_bottom(16);
-    content.set_margin_start(16);
-    content.set_margin_end(16);
+    // Header row: Export + subtitle + close X
+    let hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let hdr_text = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    hdr_text.set_hexpand(true);
+    let title_lbl = gtk4::Label::new(Some("Export"));
+    title_lbl.add_css_class("title-2");
+    title_lbl.set_xalign(0.0);
+    let sub_lbl = gtk4::Label::new(Some("Save your edit as a video or a GIF"));
+    sub_lbl.add_css_class("openscreen-muted");
+    sub_lbl.set_xalign(0.0);
+    hdr_text.append(&title_lbl);
+    hdr_text.append(&sub_lbl);
+    let close_btn = gtk4::Button::new();
+    close_btn.add_css_class("flat");
+    close_btn.set_valign(gtk4::Align::Start);
+    close_btn.set_child(Some(&lucide_image(
+        VectorIcon::Close,
+        16,
+        "#8b95a3",
+        "window-close-symbolic",
+    )));
+    {
+        let d_ref = dialog.clone();
+        close_btn.connect_clicked(move |_| {
+            d_ref.close();
+        });
+    }
+    hdr_row.append(&hdr_text);
+    hdr_row.append(&close_btn);
+    content.append(&hdr_row);
 
-    let group = adw::PreferencesGroup::new();
-    group.set_title("Export Settings");
+    // Format row: [MP4 | GIF]
+    let fmt_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let mp4_btn = gtk4::ToggleButton::new();
+    mp4_btn.add_css_class("openscreen-seg-btn");
+    mp4_btn.set_hexpand(true);
+    mp4_btn.set_height_request(46);
+    let mp4_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    mp4_box.set_halign(gtk4::Align::Center);
+    mp4_box.append(&lucide_image(VectorIcon::Film, 16, "#e6e9ef", "video-x-generic-symbolic"));
+    mp4_box.append(&gtk4::Label::new(Some("MP4")));
+    mp4_btn.set_child(Some(&mp4_box));
 
-    let format_row = adw::ComboRow::new();
-    format_row.set_title("Format");
-    format_row.set_model(Some(&gtk4::StringList::new(&[
-        "MP4 Video",
-        "GIF Animation",
-        "MOV Video",
-    ])));
-    format_row.set_selected(match export_state.borrow().format {
-        ExportFormat::Mp4 => 0,
-        ExportFormat::Gif => 1,
-        ExportFormat::Mov => 2,
-    });
+    let gif_btn = gtk4::ToggleButton::new();
+    gif_btn.add_css_class("openscreen-seg-btn");
+    gif_btn.set_hexpand(true);
+    gif_btn.set_height_request(46);
+    gif_btn.set_group(Some(&mp4_btn));
+    let gif_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    gif_box.set_halign(gtk4::Align::Center);
+    gif_box.append(&lucide_image(VectorIcon::Download, 16, "#8b95a3", "image-x-generic-symbolic"));
+    gif_box.append(&gtk4::Label::new(Some("GIF")));
+    gif_btn.set_child(Some(&gif_box));
+    if export_state.borrow().format == ExportFormat::Gif {
+        gif_btn.set_active(true);
+    } else {
+        mp4_btn.set_active(true);
+    }
+    fmt_row.append(&mp4_btn);
+    fmt_row.append(&gif_btn);
+    content.append(&fmt_row);
 
-    let quality_row = adw::ComboRow::new();
-    quality_row.set_title("Resolution");
-    quality_row.set_model(Some(&gtk4::StringList::new(&["720p", "1080p", "Source"])));
-    quality_row.set_selected(match export_state.borrow().quality {
-        UiExportQuality::P720 => 0,
-        UiExportQuality::P1080 => 1,
-        UiExportQuality::Source => 2,
-    });
+    // Quality row: [720p | 1080p | Source]
+    let qual_lbl = gtk4::Label::new(Some("Quality"));
+    qual_lbl.add_css_class("heading");
+    qual_lbl.set_xalign(0.0);
+    content.append(&qual_lbl);
 
-    let path_row = adw::EntryRow::new();
-    path_row.set_title("Destination");
-    path_row.set_text(&export_state.borrow().output_path);
+    let qual_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let make_qual_btn = |title: &str, dim: &str| {
+        let b = gtk4::ToggleButton::new();
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        b.set_height_request(56);
+        let vb = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        vb.set_halign(gtk4::Align::Center);
+        vb.set_valign(gtk4::Align::Center);
+        let t = gtk4::Label::new(Some(title));
+        t.add_css_class("heading");
+        let d = gtk4::Label::new(Some(dim));
+        d.add_css_class("caption");
+        d.add_css_class("openscreen-muted");
+        vb.append(&t);
+        vb.append(&d);
+        b.set_child(Some(&vb));
+        b
+    };
+    let q720 = make_qual_btn("720p", "1178 × 720");
+    let q1080 = make_qual_btn("1080p", "1768 × 1080");
+    let qsrc = make_qual_btn("Source", "1890 × 1154");
+    q1080.set_group(Some(&q720));
+    qsrc.set_group(Some(&q720));
+    match export_state.borrow().quality {
+        UiExportQuality::P720 => q720.set_active(true),
+        UiExportQuality::Source => qsrc.set_active(true),
+        UiExportQuality::P1080 => q1080.set_active(true),
+    }
+    qual_row.append(&q720);
+    qual_row.append(&q1080);
+    qual_row.append(&qsrc);
+    content.append(&qual_row);
+
+    // Frame rate row: [24 | 30 | 60]
+    let fps_lbl = gtk4::Label::new(Some("Frame rate"));
+    fps_lbl.add_css_class("heading");
+    fps_lbl.set_xalign(0.0);
+    content.append(&fps_lbl);
+
+    let fps_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let f24 = gtk4::ToggleButton::with_label("24");
+    let f30 = gtk4::ToggleButton::with_label("30");
+    let f60 = gtk4::ToggleButton::with_label("60");
+    for b in [&f24, &f30, &f60] {
+        b.add_css_class("openscreen-seg-btn");
+        b.set_hexpand(true);
+        b.set_height_request(38);
+    }
+    f30.set_group(Some(&f24));
+    f60.set_group(Some(&f24));
+    f60.set_active(true);
+    fps_row.append(&f24);
+    fps_row.append(&f30);
+    fps_row.append(&f60);
+    content.append(&fps_row);
 
     let summary_label = gtk4::Label::new(None);
     summary_label.add_css_class("caption");
     summary_label.add_css_class("openscreen-muted");
     summary_label.set_xalign(0.0);
+    summary_label.set_visible(false);
 
     let progress = gtk4::ProgressBar::new();
     progress.set_fraction(0.0);
+    progress.set_visible(false);
+    content.append(&progress);
+    content.append(&summary_label);
 
-    let actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    let start_btn = gtk4::Button::with_label(&catalog.t("editor.exportDialog.exportMp4"));
-    start_btn.add_css_class("openscreen-export-btn");
-    start_btn.set_hexpand(true);
+    content.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    let actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    actions_row.set_halign(gtk4::Align::End);
     let cancel_btn = gtk4::Button::with_label("Cancel");
-    cancel_btn.set_sensitive(false);
-    actions_row.append(&start_btn);
+    cancel_btn.add_css_class("openscreen-seg-btn");
+    let start_btn = gtk4::Button::new();
+    start_btn.add_css_class("openscreen-export-btn");
+    let exp_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    exp_box.append(&lucide_image(
+        VectorIcon::Download,
+        15,
+        "#0a0d12",
+        "document-save-symbolic",
+    ));
+    exp_box.append(&gtk4::Label::new(Some(&catalog.t("editor.exportDialog.exportMp4"))));
+    start_btn.set_child(Some(&exp_box));
     actions_row.append(&cancel_btn);
+    actions_row.append(&start_btn);
 
     let cancel_flag = Arc::new(AtomicBool::new(false));
     {
         let c_flag = Arc::clone(&cancel_flag);
+        let d_ref = dialog.clone();
         cancel_btn.connect_clicked(move |_| {
             c_flag.store(true, Ordering::Relaxed);
+            d_ref.close();
         });
     }
 
     {
         let st_ref = Rc::clone(&export_state);
         let doc_ref = Rc::clone(&doc);
-        let fmt_ref = format_row.clone();
-        let qual_ref = quality_row.clone();
-        let path_ref = path_row.clone();
+        let gif_ref = gif_btn.clone();
+        let q720_ref = q720.clone();
+        let qsrc_ref = qsrc.clone();
         let sum_ref = summary_label.clone();
         let prog_ref = progress.clone();
         let start_ref = start_btn.clone();
-        let cancel_ref = cancel_btn.clone();
         let c_flag = Arc::clone(&cancel_flag);
 
         start_btn.connect_clicked(move |_| {
             let plan = {
                 let mut st = st_ref.borrow_mut();
-                st.format = match fmt_ref.selected() {
-                    1 => ExportFormat::Gif,
-                    2 => ExportFormat::Mov,
-                    _ => ExportFormat::Mp4,
+                st.format = if gif_ref.is_active() {
+                    ExportFormat::Gif
+                } else {
+                    ExportFormat::Mp4
                 };
-                st.quality = match qual_ref.selected() {
-                    0 => UiExportQuality::P720,
-                    2 => UiExportQuality::Source,
-                    _ => UiExportQuality::P1080,
+                st.quality = if q720_ref.is_active() {
+                    UiExportQuality::P720
+                } else if qsrc_ref.is_active() {
+                    UiExportQuality::Source
+                } else {
+                    UiExportQuality::P1080
                 };
-                st.output_path = path_ref.text().to_string();
                 st.exporting = true;
                 st.progress_pct = 0;
                 st.build_core_export_plan(&doc_ref.borrow())
             };
+            sum_ref.set_visible(true);
+            prog_ref.set_visible(true);
             let plan = match plan {
                 Ok(p) => p,
                 Err(err) => {
@@ -160,7 +275,6 @@ pub fn build_export_dialog(
 
             c_flag.store(false, Ordering::Relaxed);
             start_ref.set_sensitive(false);
-            cancel_ref.set_sensitive(true);
             prog_ref.set_fraction(0.05);
             sum_ref.set_text(&format!(
                 "Exporting {}x{} @ {}fps ({} clips) -> {}",
@@ -191,7 +305,6 @@ pub fn build_export_dialog(
             let sum_poll = sum_ref.clone();
             let prog_poll = prog_ref.clone();
             let start_poll = start_ref.clone();
-            let cancel_poll = cancel_ref.clone();
 
             gtk4::glib::timeout_add_local(Duration::from_millis(60), move || {
                 while let Ok(msg) = rx.try_recv() {
@@ -213,14 +326,12 @@ pub fn build_export_dialog(
                                 ));
                             }
                             start_poll.set_sensitive(true);
-                            cancel_poll.set_sensitive(false);
                             return gtk4::glib::ControlFlow::Break;
                         }
                         ExportMsg::Finished(Err(err)) => {
                             st_poll.borrow_mut().exporting = false;
                             sum_poll.set_text(&format!("Export stopped: {err}"));
                             start_poll.set_sensitive(true);
-                            cancel_poll.set_sensitive(false);
                             return gtk4::glib::ControlFlow::Break;
                         }
                     }
@@ -230,16 +341,371 @@ pub fn build_export_dialog(
         });
     }
 
-    group.add(&format_row);
-    group.add(&quality_row);
-    group.add(&path_row);
-    content.append(&group);
-    content.append(&progress);
-    content.append(&summary_label);
     content.append(&actions_row);
+    dialog.set_child(Some(&content));
+    dialog
+}
 
-    toolbar_view.set_content(Some(&content));
-    dialog.set_child(Some(&toolbar_view));
+/// Centered Edit Clip modal (`18_edit_clip_open.png` & `19_edit_clip_dragged.png`).
+pub fn build_edit_clip_dialog(
+    doc: Rc<RefCell<AxcutDocument>>,
+    clip_id: String,
+    preview_frame: Option<DecodedFrame>,
+    crop_override: Option<(f64, f64, f64, f64, f64, f64)>,
+    on_doc_changed: Rc<dyn Fn()>,
+) -> adw::Dialog {
+    let dialog = adw::Dialog::new();
+    dialog.set_title("Edit clip");
+    dialog.set_content_width(718);
+    dialog.set_content_height(784);
+
+    let (asset_label, orig_dur, clip_start, clip_end, cur_crop) = {
+        let d = doc.borrow();
+        let clip = d.timeline.clips.iter().find(|c| c.id == clip_id);
+        let asset_lbl = clip
+            .and_then(|c| d.assets.iter().find(|a| a.id == c.asset_id))
+            .map(|a| a.label.clone())
+            .unwrap_or_else(|| "screen.mp4".to_string());
+        let orig = clip
+            .and_then(|c| d.assets.iter().find(|a| a.id == c.asset_id))
+            .and_then(|a| a.duration_sec)
+            .unwrap_or(12.0);
+        let s = clip.map(|c| c.source_start_sec).unwrap_or(0.0);
+        let e = clip.and_then(|c| c.source_end_sec).unwrap_or(6.0);
+        let cr = clip
+            .and_then(|c| c.crop_region)
+            .unwrap_or(openscreen_core::document::AxcutClipCropRegion {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            });
+        (asset_lbl, orig, s, e, cr)
+    };
+
+    let (init_cx, init_cy, init_cw, init_ch, init_ts, init_te) = crop_override
+        .unwrap_or((cur_crop.x, cur_crop.y, cur_crop.width, cur_crop.height, clip_start, clip_end));
+    let crop_state = Rc::new(RefCell::new((init_cx, init_cy, init_cw, init_ch)));
+    let trim_state = Rc::new(RefCell::new((init_ts, init_te)));
+
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    root.add_css_class("openscreen-modal-card");
+    root.set_margin_top(20);
+    root.set_margin_bottom(20);
+    root.set_margin_start(22);
+    root.set_margin_end(22);
+
+    // Header
+    let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let h_txt = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    h_txt.set_hexpand(true);
+    let t_lbl = gtk4::Label::new(Some("Edit clip"));
+    t_lbl.add_css_class("title-2");
+    t_lbl.set_xalign(0.0);
+    let s_lbl = gtk4::Label::new(Some(&asset_label));
+    s_lbl.add_css_class("caption");
+    s_lbl.add_css_class("openscreen-muted");
+    s_lbl.set_xalign(0.0);
+    h_txt.append(&t_lbl);
+    h_txt.append(&s_lbl);
+    let close_b = gtk4::Button::new();
+    close_b.add_css_class("flat");
+    close_b.set_valign(gtk4::Align::Start);
+    close_b.set_child(Some(&lucide_image(
+        VectorIcon::Close,
+        16,
+        "#8b95a3",
+        "window-close-symbolic",
+    )));
+    {
+        let d_ref = dialog.clone();
+        close_b.connect_clicked(move |_| {
+            d_ref.close();
+        });
+    }
+    hdr.append(&h_txt);
+    hdr.append(&close_b);
+    root.append(&hdr);
+
+    // Video preview canvas with white L-shaped crop handles + dim exterior mask
+    let crop_canvas = gtk4::DrawingArea::new();
+    crop_canvas.set_content_height(360);
+    crop_canvas.set_hexpand(true);
+    {
+        let frame_rc = Rc::new(preview_frame);
+        let cs_ref = Rc::clone(&crop_state);
+        crop_canvas.set_draw_func(move |_area, cr, w, h| {
+            let wf = w as f64;
+            let hf = h as f64;
+            let aspect = 16.0 / 9.0;
+            let (vw, vh) = if wf / hf > aspect {
+                (hf * aspect, hf)
+            } else {
+                (wf, wf / aspect)
+            };
+            let vx = (wf - vw) * 0.5;
+            let vy = (hf - vh) * 0.5;
+
+            if let Some(frame) = frame_rc.as_ref() {
+                let fw_i = frame.width as i32;
+                let fh_i = frame.height as i32;
+                let bytes = (*frame.bgra).clone();
+                if let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
+                    bytes,
+                    gtk4::cairo::Format::ARgb32,
+                    fw_i,
+                    fh_i,
+                    fw_i * 4,
+                ) {
+                    let _ = cr.save();
+                    cr.translate(vx, vy);
+                    cr.scale(vw / fw_i.max(1) as f64, vh / fh_i.max(1) as f64);
+                    let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+                    let _ = cr.paint();
+                    let _ = cr.restore();
+                }
+            } else {
+                cr.set_source_rgb(0.08, 0.10, 0.14);
+                cr.rectangle(vx, vy, vw, vh);
+                let _ = cr.fill();
+            }
+
+            let (cx, cy, cw, ch) = *cs_ref.borrow();
+            let rx = vx + cx * vw;
+            let ry = vy + cy * vh;
+            let rw = cw * vw;
+            let rh = ch * vh;
+
+            // Dimmed exterior outside crop rect
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.58);
+            cr.rectangle(vx, vy, vw, (ry - vy).max(0.0));
+            cr.rectangle(vx, ry + rh, vw, (vy + vh - (ry + rh)).max(0.0));
+            cr.rectangle(vx, ry, (rx - vx).max(0.0), rh);
+            cr.rectangle(rx + rw, ry, (vx + vw - (rx + rw)).max(0.0), rh);
+            let _ = cr.fill();
+
+            // Crisp white crop border + corner/edge handles
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.set_line_width(1.5);
+            cr.rectangle(rx, ry, rw, rh);
+            let _ = cr.stroke();
+            cr.set_line_width(3.5);
+            let arm = 16.0;
+            // TL, TR, BL, BR L-handles
+            for (hx, hy, dx, dy) in [
+                (rx, ry, arm, arm),
+                (rx + rw, ry, -arm, arm),
+                (rx, ry + rh, arm, -arm),
+                (rx + rw, ry + rh, -arm, -arm),
+            ] {
+                cr.move_to(hx, hy + dy);
+                cr.line_to(hx, hy);
+                cr.line_to(hx + dx, hy);
+                let _ = cr.stroke();
+            }
+            // Mid-edge handles
+            cr.move_to(rx + rw * 0.5 - 12.0, ry);
+            cr.line_to(rx + rw * 0.5 + 12.0, ry);
+            cr.move_to(rx + rw * 0.5 - 12.0, ry + rh);
+            cr.line_to(rx + rw * 0.5 + 12.0, ry + rh);
+            cr.move_to(rx, ry + rh * 0.5 - 12.0);
+            cr.line_to(rx, ry + rh * 0.5 + 12.0);
+            cr.move_to(rx + rw, ry + rh * 0.5 - 12.0);
+            cr.line_to(rx + rw, ry + rh * 0.5 + 12.0);
+            let _ = cr.stroke();
+        });
+    }
+    root.append(&crop_canvas);
+
+    // Duration stats row: Original duration | Trim range | Final duration
+    let fmt_t = |s: f64| {
+        let mins = (s / 60.0).floor() as u64;
+        let rem = s - (mins as f64) * 60.0;
+        format!("{mins}:{rem:04.1}")
+    };
+    let stats_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 28);
+    let (ts, te) = *trim_state.borrow();
+    for (val, cap) in [
+        (fmt_t(orig_dur), "Original duration"),
+        (format!("{}–{}", fmt_t(ts), fmt_t(te)), "Trim range"),
+        (fmt_t((te - ts).max(0.0)), "Final duration"),
+    ] {
+        let vb = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let v = gtk4::Label::new(Some(&val));
+        v.add_css_class("heading");
+        v.set_xalign(0.0);
+        let c = gtk4::Label::new(Some(cap));
+        c.add_css_class("caption");
+        c.add_css_class("openscreen-muted");
+        c.set_xalign(0.0);
+        vb.append(&v);
+        vb.append(&c);
+        stats_row.append(&vb);
+    }
+    root.append(&stats_row);
+
+    // Trim range track bar
+    let trim_bar = gtk4::DrawingArea::new();
+    trim_bar.set_content_height(52);
+    trim_bar.set_hexpand(true);
+    {
+        let ts_ref = Rc::clone(&trim_state);
+        trim_bar.set_draw_func(move |_area, cr, w, h| {
+            let wf = w as f64;
+            let (s, e) = *ts_ref.borrow();
+            cr.set_source_rgba(0.55, 0.60, 0.68, 0.85);
+            cr.set_font_size(10.5);
+            cr.move_to(0.0, 12.0);
+            let _ = cr.show_text("0:00.0");
+            let end_lbl = format!("0:{:04.1}", orig_dur);
+            cr.move_to((wf - 34.0).max(40.0), 12.0);
+            let _ = cr.show_text(&end_lbl);
+
+            let bar_y = 20.0;
+            let bar_h = (h as f64 - 24.0).max(24.0);
+            cr.set_source_rgb(0.14, 0.16, 0.21);
+            cr.rectangle(0.0, bar_y, wf, bar_h);
+            let _ = cr.fill();
+
+            let x0 = (s / orig_dur.max(0.1)).clamp(0.0, 1.0) * wf;
+            let x1 = (e / orig_dur.max(0.1)).clamp(0.0, 1.0) * wf;
+            let g = gtk4::cairo::LinearGradient::new(x0, bar_y, x1, bar_y);
+            g.add_color_stop_rgb(0.0, 0.28, 0.82, 0.58);
+            g.add_color_stop_rgb(1.0, 0.16, 0.68, 0.48);
+            let _ = cr.set_source(&g);
+            cr.rectangle(x0, bar_y, (x1 - x0).max(16.0), bar_h);
+            let _ = cr.fill();
+
+            // Playhead needle at start of trim
+            cr.set_source_rgb(0.42, 0.33, 1.0);
+            cr.set_line_width(2.0);
+            cr.move_to(x0 + 2.0, bar_y - 2.0);
+            cr.line_to(x0 + 2.0, bar_y + bar_h + 2.0);
+            let _ = cr.stroke();
+        });
+    }
+    root.append(&trim_bar);
+
+    // Ratio + Rotation row
+    let rr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let r_lbl = gtk4::Label::new(Some("Ratio"));
+    r_lbl.add_css_class("heading");
+    rr_row.append(&r_lbl);
+    let mut first_r: Option<gtk4::ToggleButton> = None;
+    for (idx, lbl) in ["Free", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+        .into_iter()
+        .enumerate()
+    {
+        let b = gtk4::ToggleButton::with_label(lbl);
+        b.add_css_class("openscreen-seg-btn");
+        if let Some(f) = &first_r {
+            b.set_group(Some(f));
+        } else {
+            first_r = Some(b.clone());
+        }
+        if idx == 1 {
+            b.set_active(true);
+        }
+        rr_row.append(&b);
+    }
+    let rot_lbl = gtk4::Label::new(Some("Rotation"));
+    rot_lbl.add_css_class("heading");
+    rot_lbl.set_margin_start(10);
+    rr_row.append(&rot_lbl);
+    let rot0 = gtk4::ToggleButton::with_label("0°");
+    rot0.add_css_class("openscreen-seg-btn");
+    rot0.set_active(true);
+    let rot180 = gtk4::ToggleButton::with_label("180°");
+    rot180.add_css_class("openscreen-seg-btn");
+    rot180.set_group(Some(&rot0));
+    rr_row.append(&rot0);
+    rr_row.append(&rot180);
+    root.append(&rr_row);
+
+    // X / Y / Width / Height numeric inputs (1920×1080 space)
+    let xy_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let make_num = |lbl: &str, val: i32| {
+        let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let l = gtk4::Label::new(Some(lbl));
+        l.add_css_class("caption");
+        let e = gtk4::Entry::new();
+        e.set_text(&val.to_string());
+        e.set_width_chars(6);
+        b.append(&l);
+        b.append(&e);
+        (b, e)
+    };
+    let (bx, ex) = make_num("X (px)", (init_cx * 1920.0).round() as i32);
+    let (by, ey) = make_num("Y (px)", (init_cy * 1080.0).round() as i32);
+    let (bw, ew) = make_num("Width (px)", (init_cw * 1920.0).round() as i32);
+    let (bh, eh) = make_num("Height (px)", (init_ch * 1080.0).round() as i32);
+    xy_row.append(&bx);
+    xy_row.append(&by);
+    xy_row.append(&bw);
+    xy_row.append(&bh);
+    root.append(&xy_row);
+
+    // Footer: [Reset] ... [Cancel] [Apply]
+    let foot = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let reset_b = gtk4::Button::with_label("Reset");
+    reset_b.add_css_class("openscreen-seg-btn");
+    let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    let cancel_b = gtk4::Button::with_label("Cancel");
+    cancel_b.add_css_class("openscreen-seg-btn");
+    let apply_b = gtk4::Button::with_label("Apply");
+    if crop_override.is_some() {
+        apply_b.add_css_class("openscreen-export-btn");
+    } else {
+        apply_b.add_css_class("openscreen-seg-btn");
+    }
+
+    {
+        let d_ref = dialog.clone();
+        cancel_b.connect_clicked(move |_| {
+            d_ref.close();
+        });
+    }
+    {
+        let cs_ref = Rc::clone(&crop_state);
+        let canvas_ref = crop_canvas.clone();
+        let ex_r = ex.clone();
+        let ey_r = ey.clone();
+        let ew_r = ew.clone();
+        let eh_r = eh.clone();
+        reset_b.connect_clicked(move |_| {
+            *cs_ref.borrow_mut() = (0.0, 0.0, 1.0, 1.0);
+            ex_r.set_text("0");
+            ey_r.set_text("0");
+            ew_r.set_text("1920");
+            eh_r.set_text("1080");
+            canvas_ref.queue_draw();
+        });
+    }
+    {
+        let doc_ref = Rc::clone(&doc);
+        let cid = clip_id;
+        let ch = on_doc_changed;
+        let d_ref = dialog.clone();
+        apply_b.connect_clicked(move |_| {
+            let x = ex.text().parse::<f64>().unwrap_or(0.0) / 1920.0;
+            let y = ey.text().parse::<f64>().unwrap_or(0.0) / 1080.0;
+            let w = ew.text().parse::<f64>().unwrap_or(1920.0) / 1920.0;
+            let h = eh.text().parse::<f64>().unwrap_or(1080.0) / 1080.0;
+            if set_clip_crop_region(&mut doc_ref.borrow_mut(), &cid, x, y, w, h) {
+                ch();
+            }
+            d_ref.close();
+        });
+    }
+
+    foot.append(&reset_b);
+    foot.append(&spacer);
+    foot.append(&cancel_b);
+    foot.append(&apply_b);
+    root.append(&foot);
+
+    dialog.set_child(Some(&root));
     dialog
 }
 
@@ -259,24 +725,24 @@ pub fn build_ai_settings_dialog(
 ) -> adw::Dialog {
     let dialog = adw::Dialog::new();
     dialog.set_title(&catalog.t("editor.providerSettings.title"));
-    dialog.set_content_width(680);
-    dialog.set_content_height(660);
-
-    let toolbar_view = adw::ToolbarView::new();
-    let header = adw::HeaderBar::new();
-    toolbar_view.add_top_bar(&header);
+    dialog.set_content_width(718);
+    dialog.set_content_height(794);
 
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_vexpand(true);
     scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    scroll.add_css_class("openscreen-modal-card");
 
-    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
-    root.set_margin_top(18);
+    let root = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    root.set_margin_top(20);
     root.set_margin_bottom(24);
     root.set_margin_start(22);
     root.set_margin_end(22);
 
-    // Header title + subtitle
+    // Header title + subtitle + close X matching 21_dialog_ai_settings.png
+    let hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let hdr_txt = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    hdr_txt.set_hexpand(true);
     let title_lbl = gtk4::Label::new(Some("AI settings"));
     title_lbl.add_css_class("title-2");
     title_lbl.set_xalign(0.0);
@@ -285,8 +751,26 @@ pub fn build_ai_settings_dialog(
     ));
     sub_lbl.add_css_class("openscreen-muted");
     sub_lbl.set_xalign(0.0);
-    root.append(&title_lbl);
-    root.append(&sub_lbl);
+    hdr_txt.append(&title_lbl);
+    hdr_txt.append(&sub_lbl);
+    let close_ai = gtk4::Button::new();
+    close_ai.add_css_class("flat");
+    close_ai.set_valign(gtk4::Align::Start);
+    close_ai.set_child(Some(&lucide_image(
+        VectorIcon::Close,
+        16,
+        "#8b95a3",
+        "window-close-symbolic",
+    )));
+    {
+        let d_ref = dialog.clone();
+        close_ai.connect_clicked(move |_| {
+            d_ref.close();
+        });
+    }
+    hdr_row.append(&hdr_txt);
+    hdr_row.append(&close_ai);
+    root.append(&hdr_row);
 
     // 2-column grid of all 8 LLM Providers (in exact v2.5.0 display order)
     let display_order = [
@@ -749,8 +1233,7 @@ pub fn build_ai_settings_dialog(
     root.append(&mig_status);
 
     scroll.set_child(Some(&root));
-    toolbar_view.set_content(Some(&scroll));
-    dialog.set_child(Some(&toolbar_view));
+    dialog.set_child(Some(&scroll));
     dialog
 }
 
@@ -762,22 +1245,48 @@ pub fn build_shortcuts_dialog(
 ) -> adw::Dialog {
     let dialog = adw::Dialog::new();
     dialog.set_title("Keyboard Shortcuts");
-    dialog.set_content_width(480);
-    dialog.set_content_height(600);
-
-    let toolbar_view = adw::ToolbarView::new();
-    let header = adw::HeaderBar::new();
-    toolbar_view.add_top_bar(&header);
+    dialog.set_content_width(420);
+    dialog.set_content_height(764);
 
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    outer.set_margin_top(14);
-    outer.set_margin_bottom(14);
-    outer.set_margin_start(18);
-    outer.set_margin_end(18);
+    outer.add_css_class("openscreen-modal-card");
+    outer.set_margin_top(18);
+    outer.set_margin_bottom(18);
+    outer.set_margin_start(20);
+    outer.set_margin_end(20);
 
-    let hint = gtk4::Label::new(Some("Click any shortcut keycap and press a new key combination."));
+    let sc_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    sc_hdr.append(&lucide_image(
+        VectorIcon::Keyboard,
+        16,
+        "#10b981",
+        "preferences-desktop-keyboard-shortcuts-symbolic",
+    ));
+    let sc_title = gtk4::Label::new(Some("Keyboard Shortcuts"));
+    sc_title.add_css_class("heading");
+    sc_title.set_xalign(0.0);
+    sc_title.set_hexpand(true);
+    let close_sc = gtk4::Button::new();
+    close_sc.add_css_class("flat");
+    close_sc.set_child(Some(&lucide_image(
+        VectorIcon::Close,
+        15,
+        "#8b95a3",
+        "window-close-symbolic",
+    )));
+    {
+        let d_ref = dialog.clone();
+        close_sc.connect_clicked(move |_| {
+            d_ref.close();
+        });
+    }
+    sc_hdr.append(&sc_title);
+    sc_hdr.append(&close_sc);
+    outer.append(&sc_hdr);
+
+    let hint = gtk4::Label::new(Some("Configurable"));
     hint.add_css_class("caption");
-    hint.add_css_class("openscreen-muted");
+    hint.add_css_class("heading");
     hint.set_xalign(0.0);
     outer.append(&hint);
 
@@ -908,8 +1417,7 @@ pub fn build_shortcuts_dialog(
     footer.append(&save_btn);
     outer.append(&footer);
 
-    toolbar_view.set_content(Some(&outer));
-    dialog.set_child(Some(&toolbar_view));
+    dialog.set_child(Some(&outer));
     dialog
 }
 

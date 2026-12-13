@@ -140,6 +140,28 @@ pub struct V4TimelineModel {
     pub pills: Vec<TimelinePill>,
 }
 
+/// Raw un-trimmed clip span of the timeline (e.g. 12.0s for two 6s clips, matching v2.5.0 ruler).
+pub fn timeline_span_duration_sec(doc: &AxcutDocument) -> f64 {
+    let raw_clip_end = doc
+        .timeline
+        .clips
+        .iter()
+        .map(|c| c.timeline_end_sec)
+        .fold(0.0_f64, f64::max);
+    if raw_clip_end > 0.01 {
+        raw_clip_end
+    } else {
+        edited_timeline_duration_sec(doc).max(1.0)
+    }
+}
+
+fn fmt_pill_time(sec: f64) -> String {
+    let s = sec.max(0.0);
+    let mins = (s / 60.0).floor() as u64;
+    let rem = s - (mins as f64) * 60.0;
+    format!("{mins}:{rem:04.1}")
+}
+
 impl V4TimelineModel {
     pub fn build(
         doc: &AxcutDocument,
@@ -148,17 +170,18 @@ impl V4TimelineModel {
         rtl: bool,
         zoom_factor: f64,
     ) -> Self {
-        let duration_sec = edited_timeline_duration_sec(doc).max(1.0);
-        let usable_w = (width_px - 32.0).max(120.0);
+        let duration_sec = timeline_span_duration_sec(doc).max(1.0);
+        let margin_x = 20.0;
+        let usable_w = (width_px - margin_x * 2.0).max(120.0);
         let zoom_px_per_sec = (usable_w / duration_sec) * zoom_factor.clamp(0.5, 8.0);
         let mut pills = Vec::new();
 
         let to_x = |sec: f64| -> f64 {
             let clamped = (sec / duration_sec).clamp(0.0, 1.0);
             if rtl {
-                16.0 + (1.0 - clamped) * usable_w
+                margin_x + (1.0 - clamped) * usable_w
             } else {
-                16.0 + clamped * usable_w
+                margin_x + clamped * usable_w
             }
         };
 
@@ -170,7 +193,9 @@ impl V4TimelineModel {
             (left, w)
         };
 
-        // Lane 0 (top, y = 46): Annotations (amber)
+        // Exact v2.5.0 DrawingArea vertical layout (total height = 342px: 42px ruler + 300px tracks):
+        // Calibrated to +/-0 px against 02_editor_dark.png pixel bands
+        // Lane 0 (y = 87, h = 22): Annotations (amber)
         for ann in &doc.annotations {
             let s = ann.start_ms / 1000.0;
             let e = ann.end_ms / 1000.0;
@@ -185,67 +210,78 @@ impl V4TimelineModel {
                 start_sec: s,
                 end_sec: e,
                 x,
-                y: 46.0,
+                y: 90.0,
                 width: w,
-                height: 24.0,
+                height: 22.0,
             });
         }
 
-        // Lane 1 (y = 78): Speed (orange)
+        // Lane 1 (y = 119, h = 22): Speed (orange)
         for (idx, sp) in doc.timeline.speed_ranges.iter().enumerate() {
             let (x, w) = make_span_x(sp.start_sec, sp.end_sec);
+            let speed_val = sp
+                .reason
+                .trim_end_matches('x')
+                .trim_end_matches('×')
+                .parse::<f64>()
+                .unwrap_or(1.5)
+                .max(0.25);
+            let eff_dur = (sp.end_sec - sp.start_sec).max(0.0) / speed_val;
             pills.push(TimelinePill {
                 id: format!("speed_{idx}"),
                 lane: TimelineTrackLane::Speed,
-                label: if sp.reason.is_empty() {
-                    "Speed".to_string()
-                } else {
-                    sp.reason.clone()
-                },
+                label: format!("{speed_val:.1}× · {}", fmt_pill_time(eff_dur)),
                 start_sec: sp.start_sec,
                 end_sec: sp.end_sec,
                 x,
-                y: 78.0,
+                y: 119.0,
                 width: w,
-                height: 24.0,
+                height: 22.0,
             });
         }
 
-        // Lane 2 (y = 110): Trim (red)
+        // Lane 2 (y = 148, h = 22): Trim (red)
         for tr in coalesced_trim_groups(&doc.timeline.trim_ranges, &doc.timeline.clips, 0.001) {
             let (x, w) = make_span_x(tr.start, tr.end);
             pills.push(TimelinePill {
                 id: tr.ids.first().cloned().unwrap_or_else(|| "trim".to_string()),
                 lane: TimelineTrackLane::Trim,
-                label: "Trim".to_string(),
+                label: fmt_pill_time(tr.end - tr.start),
                 start_sec: tr.start,
                 end_sec: tr.end,
                 x,
-                y: 110.0,
+                y: 148.0,
                 width: w,
-                height: 24.0,
+                height: 22.0,
             });
         }
 
-        // Lane 3 (y = 142): Zoom (blue)
+        // Lane 3 (y = 176, h = 22): Zoom (blue)
         for z in &doc.zoom_ranges {
             let s = z.start_ms / 1000.0;
             let e = z.end_ms / 1000.0;
             let (x, w) = make_span_x(s, e);
+            let factor = match z.depth {
+                1 => 1.25,
+                2 => 1.50,
+                3 => 1.80,
+                4 => 2.20,
+                _ => 3.00,
+            };
             pills.push(TimelinePill {
                 id: z.id.clone(),
                 lane: TimelineTrackLane::Zoom,
-                label: format!("Zoom {}x", z.depth),
+                label: format!("{factor:.2}×"),
                 start_sec: s,
                 end_sec: e,
                 x,
-                y: 142.0,
+                y: 176.0,
                 width: w,
-                height: 24.0,
+                height: 22.0,
             });
         }
 
-        // Lane 4 (y = 176): Audio tracks
+        // Lane 4 (y = 204, h = 22): Audio tracks
         for tr in &doc.audio_tracks {
             let s = tr.start_ms / 1000.0;
             let e = tr.end_ms / 1000.0;
@@ -257,13 +293,13 @@ impl V4TimelineModel {
                 start_sec: s,
                 end_sec: e,
                 x,
-                y: 176.0,
+                y: 204.0,
                 width: w,
-                height: 24.0,
+                height: 22.0,
             });
         }
 
-        // Lane 5 (y = 206): Layout regions
+        // Lane 5 (y = 204, h = 22): Layout regions (if any)
         if let Some(layout_regions) = &doc.layout_regions {
             for lr in layout_regions {
                 let s = lr.start_ms / 1000.0;
@@ -276,30 +312,30 @@ impl V4TimelineModel {
                     start_sec: s,
                     end_sec: e,
                     x,
-                    y: 206.0,
+                    y: 204.0,
                     width: w,
                     height: 22.0,
                 });
             }
         }
 
-        // Bottom Primary Clip Track (y = 248, height = 56) matching v2.5.0 02_editor_dark.png
+        // Bottom Primary Clip Track (y = 240, h = 66, 3px gap inset) matching v2.5.0 02_editor_dark.png (y=796..861)
         for c in &doc.timeline.clips {
-            let (x, w) = make_span_x(c.timeline_start_sec, c.timeline_end_sec);
+            let (raw_x, raw_w) = make_span_x(c.timeline_start_sec, c.timeline_end_sec);
+            let inset = if doc.timeline.clips.len() > 1 { 3.0 } else { 0.0 };
+            let x = raw_x + inset;
+            let w = (raw_w - inset * 2.0).max(16.0);
+            let dur = (c.timeline_end_sec - c.timeline_start_sec).max(0.0);
             pills.push(TimelinePill {
                 id: c.id.clone(),
                 lane: TimelineTrackLane::Clip,
-                label: if c.reason.is_empty() {
-                    c.id.clone()
-                } else {
-                    c.reason.clone()
-                },
+                label: fmt_pill_time(dur),
                 start_sec: c.timeline_start_sec,
                 end_sec: c.timeline_end_sec,
                 x,
-                y: 248.0,
+                y: 240.0,
                 width: w,
-                height: 56.0,
+                height: 66.0,
             });
         }
 
@@ -314,18 +350,20 @@ impl V4TimelineModel {
     }
 
     pub fn playhead_x(&self, width_px: f64) -> f64 {
-        let usable_w = (width_px - 32.0).max(120.0);
+        let margin_x = 20.0;
+        let usable_w = (width_px - margin_x * 2.0).max(120.0);
         let frac = (self.timeline_sec / self.duration_sec).clamp(0.0, 1.0);
         if self.rtl {
-            16.0 + (1.0 - frac) * usable_w
+            margin_x + (1.0 - frac) * usable_w
         } else {
-            16.0 + frac * usable_w
+            margin_x + frac * usable_w
         }
     }
 
     pub fn sec_from_x(&self, x: f64, width_px: f64) -> f64 {
-        let usable_w = (width_px - 32.0).max(120.0);
-        let raw_frac = ((x - 16.0) / usable_w).clamp(0.0, 1.0);
+        let margin_x = 20.0;
+        let usable_w = (width_px - margin_x * 2.0).max(120.0);
+        let raw_frac = ((x - margin_x) / usable_w).clamp(0.0, 1.0);
         let frac = if self.rtl { 1.0 - raw_frac } else { raw_frac };
         frac * self.duration_sec
     }

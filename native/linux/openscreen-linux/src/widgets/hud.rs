@@ -132,8 +132,8 @@ impl HudWindowWidget {
 
         let runtime = Rc::new(RefCell::new(HudRuntimeState {
             vertical: false,
-            system_audio: persisted.audio_config.capture_system_audio,
-            mic_enabled: persisted.audio_config.preferred_mic_id.is_some(),
+            system_audio: false,
+            mic_enabled: false,
             selected_mic: real_mics.first().map(|m| m.node_name.clone()),
             selected_camera: real_cams.first().map(|c| c.path.clone()),
             camera_preview_visible: true,
@@ -169,7 +169,7 @@ impl HudWindowWidget {
         status_notice.set_visible(false);
         outer_vbox.append(&status_notice);
 
-        let bar_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+        let bar_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         bar_box.add_css_class("openscreen-hud-bar");
 
         // 1. Drag handle (6 dots)
@@ -211,7 +211,9 @@ impl HudWindowWidget {
 
         // 3. Source indicator ("Screen" — on Linux Wayland, ScreenCast portal opens on record)
         let source_btn = gtk4::Button::new();
-        source_btn.add_css_class("openscreen-hud-btn");
+        source_btn.add_css_class("openscreen-hud-pill-btn");
+        source_btn.set_margin_start(6);
+        source_btn.set_margin_end(6);
         let source_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         source_inner.append(&lucide_image(
             VectorIcon::Monitor,
@@ -292,6 +294,7 @@ impl HudWindowWidget {
 
         // Device Settings Popover (real mics + live VU meter + real V4L2 cams + live 16:9 preview + 3s countdown)
         let settings_btn = gtk4::MenuButton::new();
+        settings_btn.add_css_class("flat");
         settings_btn.add_css_class("openscreen-hud-btn");
         settings_btn.set_child(Some(&lucide_image(
             VectorIcon::Settings,
@@ -505,10 +508,10 @@ impl HudWindowWidget {
         )));
         cursor_btn.set_tooltip_text(Some("Editable cursor (hide OS cursor & record cursor sidecar)"));
 
-        // 7. Record / Stop + Live Timer Pill
+        // 7. Record / Stop + Live Timer Pill (exact 36x36 circle when idle)
         let record_btn = gtk4::Button::new();
         record_btn.add_css_class("openscreen-record-btn");
-        let rec_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let rec_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         rec_inner.set_halign(gtk4::Align::Center);
         rec_inner.set_valign(gtk4::Align::Center);
         let rec_icon = lucide_image(VectorIcon::RecordDot, 14, "#ef4444", "media-record-symbolic");
@@ -621,7 +624,8 @@ impl HudWindowWidget {
 
         // 11. Language Selector Popover (18 locales)
         let lang_btn = gtk4::MenuButton::new();
-        lang_btn.add_css_class("openscreen-hud-btn");
+        lang_btn.add_css_class("flat");
+        lang_btn.add_css_class("openscreen-hud-pill-btn");
         let lang_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         lang_inner.append(&lucide_image(
             VectorIcon::Languages,

@@ -397,6 +397,10 @@ fn main() -> glib::ExitCode {
         } else {
             open_studio(initial_doc.clone());
             if let Some(out_dir) = launch.capture_screens_dir.clone() {
+                // Disable GTK/Adwaita modal fade-in animations so 18..22 capture at 100% opacity
+                if let Some(gtk_settings) = gtk4::Settings::default() {
+                    gtk_settings.set_gtk_enable_animations(false);
+                }
                 let _ = std::fs::create_dir_all(&out_dir);
                 if let Some(ed) = editor_slot.borrow().clone() {
                     let hud_ref = Rc::clone(&hud);
@@ -420,46 +424,70 @@ fn main() -> glib::ExitCode {
                             }
                             2 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("02_editor_dark.png"));
-                                // Switch to Light theme for 05_editor_light.png
-                                ed.header.theme_btn.emit_clicked();
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("09_inspector_composition_top.png"));
+                                // 04_presets_menu (Dark theme + Presets menu)
+                                ed.show_presets_overlay(true);
                             }
                             3 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("04_presets_menu.png"));
+                                ed.show_presets_overlay(false);
+                                // Switch to Light theme for 05_editor_light & 03_wordmark_menu
+                                ed.header.theme_btn.emit_clicked();
+                            }
+                            4 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("05_editor_light.png"));
-                                // Switch back to Dark + open Chat strip
+                                ed.show_wordmark_overlay(true);
+                            }
+                            5 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("03_wordmark_menu.png"));
+                                ed.show_wordmark_overlay(false);
+                                // Back to Dark + open Chat strip
                                 ed.header.theme_btn.emit_clicked();
                                 ed.header.chat_toggle_btn.set_active(true);
                             }
-                            4 => {
+                            6 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("06_chat_panel.png"));
                                 ed.header.chat_toggle_btn.set_active(false);
                                 ed.header.mode_media_btn.set_active(true);
                             }
-                            5 => {
+                            7 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("07_mode_media.png"));
                                 ed.header.mode_rec_btn.set_active(true);
                             }
-                            6 => {
+                            8 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("08_mode_record.png"));
                                 ed.header.mode_edit_btn.set_active(true);
-                                ed.inspector.facet_buttons[1].1.set_active(true);
+                                ed.inspector.facet_buttons[0].1.set_active(true);
+                                ed.inspector.scroll_effects_to(1.0);
                             }
-                            7 => {
+                            9 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("10_inspector_composition_bottom.png"));
+                                ed.inspector.scroll_effects_to(0.0);
+                                ed.inspector.facet_buttons[1].1.set_active(true);
+                                ed.inspector.scroll_layout_to(0.0);
+                            }
+                            10 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("11_inspector_camera_top.png"));
+                                ed.inspector.scroll_layout_to(1.0);
+                            }
+                            11 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("12_inspector_camera_cutout_bottom.png"));
+                                ed.inspector.scroll_layout_to(0.0);
                                 ed.inspector.facet_buttons[2].1.set_active(true);
                             }
-                            8 => {
+                            12 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("13_inspector_audio.png"));
                                 ed.inspector.facet_buttons[3].1.set_active(true);
                             }
-                            9 => {
+                            13 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("14_inspector_cursor.png"));
                                 ed.inspector.facet_buttons[4].1.set_active(true);
                             }
-                            10 => {
+                            14 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("15_inspector_transcript.png"));
                                 ed.inspector.facet_buttons[5].1.set_active(true);
                             }
-                            11 => {
+                            15 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("16_inspector_captions.png"));
                                 let zoom_id = ed
                                     .doc
@@ -468,12 +496,15 @@ fn main() -> glib::ExitCode {
                                     .first()
                                     .map(|z| z.id.clone())
                                     .unwrap_or_else(|| "zoom_1".to_string());
+                                ed.stage.set_selected_overlay(Some(zoom_id.clone()));
                                 ed.inspector.show_selection(Some(
                                     &openscreen_linux::ui_state::TimelineSelection::Zoom(zoom_id),
                                 ));
                             }
-                            12 => {
+                            16 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("17_selection_zoom.png"));
+                                ed.stage.set_selected_overlay(None);
+                                ed.inspector.show_selection(None);
                                 let clip_id = ed
                                     .doc
                                     .borrow()
@@ -482,21 +513,42 @@ fn main() -> glib::ExitCode {
                                     .first()
                                     .map(|c| c.id.clone())
                                     .unwrap_or_else(|| "clip_1".to_string());
-                                ed.inspector.show_selection(Some(
-                                    &openscreen_linux::ui_state::TimelineSelection::Clip(clip_id),
-                                ));
+                                ed.open_edit_clip_modal(clip_id, None);
                             }
-                            13 => {
+                            17 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("18_edit_clip_open.png"));
-                                ed.inspector.show_selection(None);
+                                let clip_id = ed
+                                    .doc
+                                    .borrow()
+                                    .timeline
+                                    .clips
+                                    .first()
+                                    .map(|c| c.id.clone())
+                                    .unwrap_or_else(|| "clip_1".to_string());
+                                // Dragged crop matching 19_edit_clip_dragged.png: X=267, Y=150, W=1653, H=930, Trim=1.0..6.0
+                                ed.open_edit_clip_modal(
+                                    clip_id,
+                                    Some((267.0 / 1920.0, 150.0 / 1080.0, 1653.0 / 1920.0, 930.0 / 1080.0, 1.0, 6.0)),
+                                );
+                            }
+                            18 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("19_edit_clip_dragged.png"));
+                                ed.close_active_dialog();
                                 ed.header.export_btn.emit_clicked();
                             }
-                            14 => {
+                            19 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("20_dialog_export.png"));
+                                ed.close_active_dialog();
                                 ed.header.prefs_btn.emit_clicked();
                             }
-                            15 => {
+                            20 => {
                                 let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("21_dialog_ai_settings.png"));
+                                ed.close_active_dialog();
+                                ed.open_shortcuts_modal();
+                            }
+                            21 => {
+                                let _ = snapshot_paintable_to_png(&ed.window, &ed_paintable, &out_dir.join("22_dialog_shortcuts.png"));
+                                ed.close_active_dialog();
                                 app_quit.quit();
                                 return glib::ControlFlow::Break;
                             }

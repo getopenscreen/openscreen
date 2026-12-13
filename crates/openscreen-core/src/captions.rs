@@ -442,12 +442,15 @@ fn collect_transcript_map(doc: &AxcutDocument) -> HashMap<&str, &AxcutTranscript
     for t in &doc.transcripts {
         map.insert(t.asset_id.as_str(), t);
     }
-    if let Some(t) = doc.transcript.as_ref() {
-        map.entry(t.asset_id.as_str()).or_insert(t);
+    if doc.schema_version < 4 {
+        if let Some(t) = doc.transcript.as_ref() {
+            map.entry(t.asset_id.as_str()).or_insert(t);
+        }
     }
     map
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transcript_tokens_for_window(
     transcript: &AxcutTranscript,
     trims: &[AxcutTrimRange],
@@ -725,7 +728,7 @@ pub fn caption_cues_to_scene_annotations(
         .collect()
 }
 
-pub fn active_caption_cue_at<'a>(cues: &'a [CaptionCue], doc_sec: f64) -> Option<&'a CaptionCue> {
+pub fn active_caption_cue_at(cues: &[CaptionCue], doc_sec: f64) -> Option<&CaptionCue> {
     cues.iter()
         .find(|c| doc_sec >= c.start_sec && doc_sec <= c.end_sec)
 }

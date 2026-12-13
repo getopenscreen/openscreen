@@ -35,9 +35,9 @@ impl ShortcutActionId {
             Self::AddZoom,
             Self::AddTrim,
             Self::AddSpeed,
+            Self::SplitClip,
             Self::AddAnnotation,
             Self::AddAudio,
-            Self::SplitClip,
             Self::RecordVoiceover,
             Self::Duplicate,
             Self::PlayPause,
@@ -48,17 +48,17 @@ impl ShortcutActionId {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ToggleRecording => "Toggle recording",
-            Self::AddZoom => "Add zoom",
-            Self::AddTrim => "Add trim",
-            Self::AddSpeed => "Add speed",
-            Self::AddAnnotation => "Add annotation",
-            Self::AddAudio => "Add audio",
-            Self::SplitClip => "Split clip",
-            Self::RecordVoiceover => "Record voiceover",
-            Self::Duplicate => "Duplicate",
+            Self::ToggleRecording => "Open App",
+            Self::AddZoom => "Add Zoom",
+            Self::AddTrim => "Add Trim",
+            Self::AddSpeed => "Add Speed",
+            Self::SplitClip => "Change layout here",
+            Self::AddAnnotation => "Add Annotation",
+            Self::AddAudio => "Add Audio",
+            Self::RecordVoiceover => "Record Voiceover",
+            Self::Duplicate => "Delete Selected",
             Self::PlayPause => "Play / Pause",
-            Self::Copy => "Copy",
+            Self::Copy => "Copy Selected",
             Self::Paste => "Paste",
         }
     }
@@ -141,15 +141,15 @@ impl ShortcutMap {
             ShortcutBinding { vk: b'S' as u16, ctrl: false, shift: false, alt: false },
         );
         bindings.insert(
-            ShortcutActionId::AddAnnotation,
+            ShortcutActionId::SplitClip,
             ShortcutBinding { vk: b'C' as u16, ctrl: false, shift: false, alt: false },
         );
         bindings.insert(
-            ShortcutActionId::AddAudio,
+            ShortcutActionId::AddAnnotation,
             ShortcutBinding { vk: b'A' as u16, ctrl: false, shift: false, alt: false },
         );
         bindings.insert(
-            ShortcutActionId::SplitClip,
+            ShortcutActionId::AddAudio,
             ShortcutBinding { vk: b'M' as u16, ctrl: false, shift: false, alt: false },
         );
         bindings.insert(
@@ -187,6 +187,23 @@ impl ShortcutMap {
         if let Ok(parsed) = serde_json::from_str::<ShortcutMap>(&raw) {
             for (k, v) in parsed.bindings {
                 defaults.bindings.insert(k, v);
+            }
+            // Migrate stale pre-Round-5 rotated defaults (`SplitClip=M, AddAnnotation=C, AddAudio=A`)
+            // back to v2.5.0 canonical defaults (`C, A, M`) without clobbering genuine user rebinds.
+            let plain = |ch: u8| ShortcutBinding {
+                vk: ch as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            };
+            if defaults.bindings.get(&ShortcutActionId::SplitClip) == Some(&plain(b'M'))
+                && defaults.bindings.get(&ShortcutActionId::AddAnnotation) == Some(&plain(b'C'))
+                && defaults.bindings.get(&ShortcutActionId::AddAudio) == Some(&plain(b'A'))
+            {
+                defaults.bindings.insert(ShortcutActionId::SplitClip, plain(b'C'));
+                defaults.bindings.insert(ShortcutActionId::AddAnnotation, plain(b'A'));
+                defaults.bindings.insert(ShortcutActionId::AddAudio, plain(b'M'));
+                let _ = defaults.save(config_dir);
             }
         }
         defaults
@@ -264,6 +281,36 @@ mod tests {
         let mut reset_map = reloaded;
         reset_map.reset_defaults();
         assert_eq!(reset_map.binding_for(ShortcutActionId::AddZoom).format_keycap(), "Z");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_pre_round5_rotated_defaults_migrate_to_canonical_cam() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_shortcuts_mig_{}",
+            openscreen_core::store::next_unique_id("mig")
+        ));
+        let plain = |ch: u8| ShortcutBinding {
+            vk: ch as u16,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        };
+        let mut stale = ShortcutMap::default_bindings();
+        stale.bindings.insert(ShortcutActionId::SplitClip, plain(b'M'));
+        stale.bindings.insert(ShortcutActionId::AddAnnotation, plain(b'C'));
+        stale.bindings.insert(ShortcutActionId::AddAudio, plain(b'A'));
+        stale.save(&dir).unwrap();
+
+        let migrated = ShortcutMap::load(&dir);
+        assert_eq!(migrated.binding_for(ShortcutActionId::SplitClip).format_keycap(), "C");
+        assert_eq!(migrated.binding_for(ShortcutActionId::AddAnnotation).format_keycap(), "A");
+        assert_eq!(migrated.binding_for(ShortcutActionId::AddAudio).format_keycap(), "M");
+
+        // Verify migrated bindings were persisted back to disk
+        let raw = fs::read_to_string(ShortcutMap::file_path(&dir)).unwrap();
+        let parsed: ShortcutMap = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.binding_for(ShortcutActionId::SplitClip), plain(b'C'));
         let _ = fs::remove_dir_all(&dir);
     }
 }

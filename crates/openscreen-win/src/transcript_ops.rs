@@ -32,7 +32,10 @@ pub struct TranscriptWordItem {
     pub text: String,
     pub start_sec: f64,
     pub end_sec: f64,
+    pub timeline_start_sec: f64,
+    pub timeline_end_sec: f64,
     pub trimmed: bool,
+    pub edited: bool,
     pub is_filler: bool,
     pub is_synth: bool,
 }
@@ -62,10 +65,11 @@ fn word_overlaps_trim(trims: &[&AxcutTrimRange], start_sec: f64, end_sec: f64) -
 }
 
 fn find_transcript<'a>(doc: &'a AxcutDocument, asset_id: &str) -> Option<&'a AxcutTranscript> {
-    doc.transcripts
-        .iter()
-        .find(|t| t.asset_id == asset_id)
-        .or_else(|| doc.transcript.as_ref().filter(|t| t.asset_id == asset_id))
+    let from_vec = doc.transcripts.iter().find(|t| t.asset_id == asset_id);
+    if from_vec.is_some() || doc.schema_version >= 4 {
+        return from_vec;
+    }
+    doc.transcript.as_ref().filter(|t| t.asset_id == asset_id)
 }
 
 fn append_transcript_words(
@@ -74,6 +78,7 @@ fn append_transcript_words(
     clip_id: Option<&str>,
     win_start: f64,
     win_end: f64,
+    tl_offset: f64,
     out: &mut Vec<TranscriptWordItem>,
 ) {
     let trims = collect_trims_for_asset(doc, &transcript.asset_id);
@@ -84,6 +89,12 @@ fn append_transcript_words(
             if w.end_sec < win_start || w.start_sec > win_end {
                 continue;
             }
+            let edited = w
+                .original_text
+                .as_deref()
+                .is_some_and(|orig| orig != w.text.as_str());
+            let tl_s = tl_offset + (w.start_sec - win_start).max(0.0);
+            let tl_e = tl_offset + (w.end_sec - win_start).max(0.0);
             out.push(TranscriptWordItem {
                 word_id: w.id,
                 segment_id: w.segment_id,
@@ -92,9 +103,12 @@ fn append_transcript_words(
                 is_filler: is_filler_text(&w.text),
                 is_synth: w.source == Some(WordSource::Synth),
                 trimmed: word_overlaps_trim(&trims, w.start_sec, w.end_sec),
+                edited,
                 text: w.text,
                 start_sec: w.start_sec,
                 end_sec: w.end_sec,
+                timeline_start_sec: tl_s,
+                timeline_end_sec: tl_e,
             });
         }
     } else {
@@ -108,6 +122,8 @@ fn append_transcript_words(
             for (idx, part) in parts.into_iter().enumerate() {
                 let s0 = seg.start_sec + span * (idx as f64 / count as f64);
                 let s1 = seg.start_sec + span * ((idx + 1) as f64 / count as f64);
+                let tl_s = tl_offset + (s0 - win_start).max(0.0);
+                let tl_e = tl_offset + (s1 - win_start).max(0.0);
                 out.push(TranscriptWordItem {
                     word_id: format!("{}_w{}", seg.id, idx),
                     segment_id: seg.id.clone(),
@@ -116,9 +132,12 @@ fn append_transcript_words(
                     is_filler: is_filler_text(part),
                     is_synth: false,
                     trimmed: word_overlaps_trim(&trims, s0, s1),
+                    edited: false,
                     text: part.to_owned(),
                     start_sec: s0,
                     end_sec: s1,
+                    timeline_start_sec: tl_s,
+                    timeline_end_sec: tl_e,
                 });
             }
         }
@@ -142,7 +161,7 @@ pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<Transcript
                     .source_end_sec
                     .unwrap_or(s0 + track.duration_sec.max(3600.0));
                 seen_assets.insert(tr.asset_id.clone());
-                append_transcript_words(doc, tr, Some(&track.id), s0, s1, &mut out);
+                append_transcript_words(doc, tr, Some(&track.id), s0, s1, track.start_ms / 1000.0, &mut out);
             }
         }
         return out;
@@ -157,19 +176,19 @@ pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<Transcript
                 .source_end_sec
                 .unwrap_or(s0 + (clip.timeline_end_sec - clip.timeline_start_sec).max(3600.0));
             seen_assets.insert(tr.asset_id.clone());
-            append_transcript_words(doc, tr, Some(&clip.id), s0, s1, &mut out);
+            append_transcript_words(doc, tr, Some(&clip.id), s0, s1, clip.timeline_start_sec, &mut out);
         }
     }
 
     if out.is_empty() {
         for tr in &doc.transcripts {
             if seen_assets.insert(tr.asset_id.clone()) {
-                append_transcript_words(doc, tr, None, 0.0, 1e9, &mut out);
+                append_transcript_words(doc, tr, None, 0.0, 1e9, 0.0, &mut out);
             }
         }
-        if out.is_empty() {
+        if out.is_empty() && doc.schema_version < 4 {
             if let Some(tr) = doc.transcript.as_ref() {
-                append_transcript_words(doc, tr, None, 0.0, 1e9, &mut out);
+                append_transcript_words(doc, tr, None, 0.0, 1e9, 0.0, &mut out);
             }
         }
     }
@@ -179,7 +198,7 @@ pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<Transcript
 pub fn active_cue_word_id(words: &[TranscriptWordItem], playhead_sec: f64) -> Option<&str> {
     words
         .iter()
-        .find(|w| !w.trimmed && playhead_sec >= w.start_sec && playhead_sec <= w.end_sec)
+        .find(|w| !w.trimmed && playhead_sec >= w.timeline_start_sec && playhead_sec <= w.timeline_end_sec)
         .map(|w| w.word_id.as_str())
 }
 
@@ -211,6 +230,128 @@ pub fn toggle_trim_for_word(doc: &mut AxcutDocument, word: &TranscriptWordItem) 
         origin: RegionOrigin::User,
     });
     true
+}
+
+/// Cut a multi-word selection as one merged non-destructive `AxcutTrimRange` (or restore if all trimmed).
+pub fn trim_word_span(doc: &mut AxcutDocument, words: &[TranscriptWordItem]) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let all_trimmed = words.iter().all(|w| w.trimmed);
+    let asset_id = first.asset_id.clone();
+    let clip_id = first.clip_id.clone();
+    let start = words
+        .iter()
+        .map(|w| w.start_sec)
+        .fold(f64::INFINITY, f64::min)
+        .max(0.0);
+    let end = words
+        .iter()
+        .map(|w| w.end_sec)
+        .fold(0.0_f64, f64::max)
+        .max(start + 0.08);
+    if all_trimmed {
+        let before = doc.timeline.trim_ranges.len();
+        doc.timeline.trim_ranges.retain(|t| {
+            !(t.asset_id == asset_id && t.end_sec >= start - 0.02 && t.start_sec <= end + 0.02)
+        });
+        return doc.timeline.trim_ranges.len() < before;
+    }
+    doc.timeline.trim_ranges.push(AxcutTrimRange {
+        id: next_unique_id("trim"),
+        asset_id,
+        clip_id,
+        start_sec: start,
+        end_sec: end,
+        reason: "Transcript cut".to_owned(),
+        origin: RegionOrigin::User,
+    });
+    true
+}
+
+/// Toggle a non-destructive trim range covering an inline silence gap `[start_sec, end_sec]`.
+pub fn toggle_trim_span(
+    doc: &mut AxcutDocument,
+    asset_id: &str,
+    start_sec: f64,
+    end_sec: f64,
+    reason: &str,
+) -> bool {
+    if end_sec <= start_sec + 0.04 {
+        return false;
+    }
+    let mid = (start_sec + end_sec) * 0.5;
+    let before = doc.timeline.trim_ranges.len();
+    doc.timeline.trim_ranges.retain(|t| {
+        !(t.asset_id == asset_id && mid >= t.start_sec && mid <= t.end_sec)
+    });
+    if doc.timeline.trim_ranges.len() < before {
+        return true;
+    }
+    doc.timeline.trim_ranges.push(AxcutTrimRange {
+        id: next_unique_id("trim"),
+        asset_id: asset_id.to_owned(),
+        clip_id: doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| {
+                c.asset_id == asset_id
+                    && start_sec >= c.source_start_sec - 0.05
+                    && start_sec <= c.resolved_source_end_sec() + 0.05
+            })
+            .map(|c| c.id.clone()),
+        start_sec: start_sec.max(0.0),
+        end_sec,
+        reason: reason.to_owned(),
+        origin: RegionOrigin::User,
+    });
+    true
+}
+
+fn revert_transcript_word_in(tr: &mut AxcutTranscript, word_id: &str) -> bool {
+    let mut touched_seg: Option<String> = None;
+    for w in &mut tr.words {
+        if w.id == word_id {
+            if let Some(orig) = w.original_text.take() {
+                w.text = orig;
+                w.source = Some(WordSource::Asr);
+                touched_seg = Some(w.segment_id.clone());
+            }
+            break;
+        }
+    }
+    if let Some(seg_id) = touched_seg {
+        let joined = tr
+            .words
+            .iter()
+            .filter(|w| w.segment_id == seg_id)
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(seg) = tr.segments.iter_mut().find(|s| s.id == seg_id) {
+            seg.text = joined;
+        }
+        return true;
+    }
+    false
+}
+
+pub fn revert_word_text(doc: &mut AxcutDocument, asset_id: &str, word_id: &str) -> bool {
+    let mut changed = false;
+    for tr in &mut doc.transcripts {
+        if tr.asset_id == asset_id && revert_transcript_word_in(tr, word_id) {
+            changed = true;
+        }
+    }
+    if doc.schema_version < 4 {
+        if let Some(tr) = doc.transcript.as_mut() {
+            if tr.asset_id == asset_id && revert_transcript_word_in(tr, word_id) {
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 fn update_transcript_word_in(tr: &mut AxcutTranscript, word_id: &str, new_text: &str) -> bool {

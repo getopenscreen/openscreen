@@ -45,18 +45,15 @@ pub fn compute_waveform_peaks(pcm: &[f32], buckets: usize) -> Vec<f32> {
             continue;
         }
         let end = ((b + 1) * chunk).min(pcm.len());
-        let mut sum_sq = 0.0_f32;
+        let mut amp = 0.0_f32;
         for &s in &pcm[start..end] {
-            sum_sq += s * s;
+            amp = amp.max(s.abs());
         }
-        let rms = (sum_sq / ((end - start) as f32)).sqrt();
-        global_max = global_max.max(rms);
-        peaks.push(rms);
+        global_max = global_max.max(amp);
+        peaks.push(amp.clamp(0.0, 1.0));
     }
-    if global_max > 0.001 {
-        for p in &mut peaks {
-            *p = (*p / global_max).clamp(0.0, 1.0);
-        }
+    if global_max <= 1e-4 {
+        return Vec::new();
     }
     peaks
 }

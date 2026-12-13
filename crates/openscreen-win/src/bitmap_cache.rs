@@ -384,11 +384,25 @@ mod win_impl {
             M32: ty,
         };
         brush_base.SetTransform(&mat);
+        let draw_rect = if cover {
+            rect
+        } else {
+            // Restrict draw bounds to the exact aspect-fitted bitmap rect so `D2D1_EXTEND_MODE_CLAMP`
+            // never smears opaque border pixels (e.g. non-square 83x139 `default/arrow.png`) across margins!
+            let dst_w = (eff_w * scale).min(rect.width);
+            let dst_h = (eff_h * scale).min(rect.height);
+            RectF {
+                x: rect.x + (rect.width - dst_w) * 0.5,
+                y: rect.y + (rect.height - dst_h) * 0.5,
+                width: dst_w,
+                height: dst_h,
+            }
+        };
         let d2d_r = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
-            left: rect.x,
-            top: rect.y,
-            right: rect.x + rect.width,
-            bottom: rect.y + rect.height,
+            left: draw_rect.x,
+            top: draw_rect.y,
+            right: draw_rect.x + draw_rect.width,
+            bottom: draw_rect.y + draw_rect.height,
         };
         if radius > 0.2 {
             d2d.FillRoundedRectangle(

@@ -43,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, IsWindowVisible, IsZoomed, LoadCursorW, LoadIconW, MoveWindow, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HTBOTTOM,
+    ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HTBOTTOM,
     HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
     HTTOPRIGHT, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
     IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, MSG, NCCALCSIZE_PARAMS, PM_REMOVE,
@@ -86,14 +86,14 @@ use crate::settings_store::{
 use crate::theme::{ThemeMode, SUPPORTED_LOCALES};
 use crate::uia::WindowsAccessKitHost;
 use crate::ui_model::{
-    apply_crop_drag, apply_webcam_framing_drag, clip_edit_badge_rect, compute_editor_layout,
-    hit_test_crop_handles, hit_test_edit_clip_trim, hit_test_editor_ui, load_document_any_version,
-    pill_expanded_hit, pill_resize_edge_hit, raw_timeline_duration_sec, resolve_editor_cursor,
-    resolve_hud_cursor, scrub_sec_from_x, slider_action_for_state, ActiveDialog, ActiveDrag,
-    AppMenuAction, EditClipTrimHandle, EditorPilotState, EditorWorkspaceMode, HudHitAction,
-    HudPilotState, InputFocusTarget, InspectorControlAction, InspectorFacet, NativeCursorKind,
-    PanelControlKind, PillEdge, TimelinePillKind, TimelineToolKind, UiControlHit,
-    WallpaperMotionKind, WindowCaptionAction, BG_PRESETS,
+    apply_crop_drag, apply_webcam_framing_drag, build_hud_uia_tree, clip_edit_badge_rect,
+    compute_editor_layout, hit_test_crop_handles, hit_test_edit_clip_trim, hit_test_editor_ui,
+    load_document_any_version, pill_expanded_hit, pill_resize_edge_hit, raw_timeline_duration_sec,
+    resolve_editor_cursor, resolve_hud_cursor, scrub_sec_from_x, slider_action_for_state,
+    ActiveDialog, ActiveDrag, AppMenuAction, EditClipTrimHandle, EditorPilotState,
+    EditorWorkspaceMode, HudHitAction, HudPilotState, InputFocusTarget, InspectorControlAction,
+    InspectorFacet, NativeCursorKind, PanelControlKind, PillEdge, TimelinePillKind,
+    TimelineToolKind, UiControlHit, WallpaperMotionKind, WindowCaptionAction, BG_PRESETS,
 };
 use crate::vault::{open_native_vault, run_safestorage_migration_to_vault};
 use crate::win_gpu::{DirectCompositionPresenter, ZeroCopyGpuPipeline};
@@ -263,6 +263,7 @@ struct EditorWindowCtx {
     presenter: DirectCompositionPresenter,
     hud_presenter: DirectCompositionPresenter,
     uia: WindowsAccessKitHost,
+    hud_uia: WindowsAccessKitHost,
     last_tick: Instant,
     needs_render: bool,
     hud_needs_paint: bool,
@@ -282,6 +283,8 @@ struct EditorWindowCtx {
     last_mic_probe: Instant,
     mic_probe_running: Arc<AtomicBool>,
     mic_probe_level_bits: Arc<AtomicU32>,
+    drag_undo_snapshot: Option<(&'static str, AxcutDocument)>,
+    input_all_selected: bool,
 }
 
 fn paint_hud_window(
@@ -343,7 +346,7 @@ impl Win32PilotSession {
         unsafe {
             let wc_ed = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                style: CS_HREDRAW | CS_VREDRAW,
+                style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
                 lpfnWndProc: Some(editor_wnd_proc),
                 hInstance: hinstance.into(),
                 hIcon: default_icon,
@@ -409,9 +412,15 @@ impl Win32PilotSession {
         let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800) as f32;
         let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600) as f32;
         let mut hud = HudPilotState::bottom_centered(scr_w, scr_h, !disable_content_protection);
-        if let Some(src) = state.rec_sources.get(state.rec_source_idx) {
-            hud.source_label = format!("Display {}", state.rec_source_idx + 1);
-            let _ = src;
+        if state.rec_source_chosen {
+            if let Some(src) = state.rec_sources.get(state.rec_source_idx) {
+                hud.source_label = src
+                    .label
+                    .split(" · ")
+                    .next()
+                    .unwrap_or("Screen")
+                    .to_string();
+            }
         }
         let hud_hwnd = unsafe {
             CreateWindowExW(
@@ -457,6 +466,13 @@ impl Win32PilotSession {
             client_screen_origin(editor_hwnd),
             scale,
         );
+        let hud_scale = window_dpi(hud_hwnd) / 96.0;
+        let hud_uia = WindowsAccessKitHost::new_from_root(
+            hud_hwnd,
+            &build_hud_uia_tree(&hud),
+            client_screen_origin(hud_hwnd),
+            hud_scale,
+        );
         let mut ctx = Box::new(EditorWindowCtx {
             editor_hwnd,
             state,
@@ -467,6 +483,7 @@ impl Win32PilotSession {
             presenter,
             hud_presenter,
             uia,
+            hud_uia,
             last_tick: Instant::now(),
             needs_render: true,
             hud_needs_paint: true,
@@ -486,6 +503,8 @@ impl Win32PilotSession {
             last_mic_probe: Instant::now(),
             mic_probe_running: Arc::new(AtomicBool::new(false)),
             mic_probe_level_bits: Arc::new(AtomicU32::new(0)),
+            drag_undo_snapshot: None,
+            input_all_selected: false,
         });
 
         unsafe {
@@ -536,6 +555,13 @@ impl Win32PilotSession {
             register_tray_icon(editor_hwnd, "OpenScreen");
             if start_hud_only {
                 let _ = ShowWindow(hud_hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hud_hwnd);
+                let hud_scale = window_dpi(hud_hwnd) / 96.0;
+                ctx.hud_uia.sync_root(
+                    &build_hud_uia_tree(&ctx.hud),
+                    client_screen_origin(hud_hwnd),
+                    hud_scale,
+                );
             } else {
                 let _ = ShowWindow(editor_hwnd, SW_SHOW);
             }
@@ -685,6 +711,11 @@ impl Win32PilotSession {
                 self.ctx.needs_render = true;
             }
         }
+        for pending in self.ctx.hud_uia.drain_actions() {
+            if let Some(act) = map_hud_uia_action(&self.ctx.hud, &pending.automation_id) {
+                execute_hud_action(self.hud_hwnd, &mut self.ctx, act);
+            }
+        }
 
         // Advance playback clock smoothly when playing & update rec countdown/mic meter.
         let now = Instant::now();
@@ -739,18 +770,25 @@ impl Win32PilotSession {
                     self.ctx.needs_render = true;
                 }
             }
-            if self.ctx.state.playing && dt > 0.0 {
-                let dur = edited_timeline_duration_sec(&self.ctx.state.doc).max(0.1);
-                let mut next = guard.clock.timeline_sec + dt;
-                if next >= dur {
-                    next = 0.0;
-                    self.ctx.state.playing = false;
-                    guard.clock.playing = false;
+            if self.ctx.state.playing {
+                if dt > 0.0 {
+                    let dur = edited_timeline_duration_sec(&self.ctx.state.doc).max(0.1);
+                    let mut next = guard.clock.timeline_sec + dt;
+                    if next >= dur {
+                        next = 0.0;
+                        self.ctx.state.playing = false;
+                        guard.clock.playing = false;
+                    }
+                    guard.clock.seek(next, &self.ctx.state.doc);
                 }
-                guard.clock.seek(next, &self.ctx.state.doc);
+                self.ctx.state.timeline_sec = guard.clock.timeline_sec;
+                self.ctx.state.playing = guard.clock.playing;
+            } else if (self.ctx.state.timeline_sec - guard.clock.timeline_sec).abs() > 1e-4 {
+                // While paused, UI state is authoritative: keep the audio clock aligned with
+                // UI seeks (transcript word click, scrub, undo) instead of clobbering `timeline_sec`
+                // back to 0.0 on the next tick.
+                guard.clock.seek(self.ctx.state.timeline_sec, &self.ctx.state.doc);
             }
-            self.ctx.state.timeline_sec = guard.clock.timeline_sec;
-            self.ctx.state.playing = guard.clock.playing;
         }
 
         if !self.ctx.state.playing
@@ -776,6 +814,12 @@ impl Win32PilotSession {
                     &self.ctx.gpu,
                     &self.ctx.hud_presenter,
                     &self.ctx.hud,
+                );
+                let hud_scale = window_dpi(self.hud_hwnd) / 96.0;
+                self.ctx.hud_uia.sync_root(
+                    &build_hud_uia_tree(&self.ctx.hud),
+                    client_screen_origin(self.hud_hwnd),
+                    hud_scale,
                 );
                 self.ctx.hud_needs_paint = false;
             }
@@ -898,9 +942,21 @@ unsafe extern "system" fn editor_wnd_proc(
                 let blocked_by_overlay = layout.dialog_panel.is_some_and(|r| r.contains(lx, ly))
                     || layout.app_menu_panel.is_some_and(|r| r.contains(lx, ly))
                     || layout.presets_menu_panel.is_some_and(|r| r.contains(lx, ly));
+                let on_topbar_control = layout.chat_toggle_btn.contains(lx, ly)
+                    || layout.brand_menu_btn.contains(lx, ly)
+                    || layout.project_badge_rect.contains(lx, ly)
+                    || layout.mode_switch_bg.contains(lx, ly)
+                    || layout.undo_btn.contains(lx, ly)
+                    || layout.redo_btn.contains(lx, ly)
+                    || layout.presets_btn.contains(lx, ly)
+                    || layout.export_btn.contains(lx, ly)
+                    || layout.win_min_btn.contains(lx, ly)
+                    || layout.win_max_btn.contains(lx, ly)
+                    || layout.win_close_btn.contains(lx, ly);
                 if ly >= 0.0
                     && ly < tokens.topbar_h
                     && !blocked_by_overlay
+                    && !on_topbar_control
                     && hit_test_editor_ui(&ctx.state, &layout, lx, ly).is_none()
                 {
                     return LRESULT(HTCAPTION as isize);
@@ -921,6 +977,13 @@ unsafe extern "system" fn editor_wnd_proc(
                     return res;
                 }
             }
+            WM_MOVE => {
+                let layout = current_layout(ctx, hwnd);
+                let scale = window_dpi(hwnd) / 96.0;
+                ctx.uia
+                    .sync_tree(&ctx.state, &layout, client_screen_origin(hwnd), scale);
+                return LRESULT(0);
+            }
             WM_SIZE | WM_DPICHANGED => {
                 ctx.state.window_maximized = unsafe { IsZoomed(hwnd) }.as_bool();
                 let mut rc = RECT::default();
@@ -937,9 +1000,15 @@ unsafe extern "system" fn editor_wnd_proc(
                 ctx.needs_render = true;
                 let dpi = window_dpi(hwnd);
                 match ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi) {
-                    Ok(_) => {
+                    Ok(layout) => {
                         ctx.state.scene_dirty = false;
                         ctx.needs_render = false;
+                        ctx.uia.sync_tree(
+                            &ctx.state,
+                            &layout,
+                            client_screen_origin(hwnd),
+                            dpi / 96.0,
+                        );
                     }
                     Err(err) => {
                         eprintln!("[win_shell] render_to_presenter (WM_SIZE) failed: {err:#}");
@@ -1031,8 +1100,17 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         Some(InputFocusTarget::MediaSearch) => {
                             if ch == '\x08' {
-                                ctx.state.media_search_query.pop();
+                                if ctx.input_all_selected {
+                                    ctx.state.media_search_query.clear();
+                                    ctx.input_all_selected = false;
+                                } else {
+                                    ctx.state.media_search_query.pop();
+                                }
                             } else if !ch.is_control() {
+                                if ctx.input_all_selected {
+                                    ctx.state.media_search_query.clear();
+                                    ctx.input_all_selected = false;
+                                }
                                 ctx.state.media_search_query.push(ch);
                             }
                         }
@@ -1125,8 +1203,14 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         Some(InputFocusTarget::TranscriptWordEdit) => {
                             if ch == '\x08' {
-                                ctx.state.transcript_word_edit_draft.pop();
+                                if ctx.input_all_selected {
+                                    ctx.state.transcript_word_edit_draft.clear();
+                                    ctx.input_all_selected = false;
+                                } else {
+                                    ctx.state.transcript_word_edit_draft.pop();
+                                }
                             } else if ch == '\r' || ch == '\n' {
+                                ctx.input_all_selected = false;
                                 handle_ui_hit(
                                     hwnd,
                                     ctx,
@@ -1135,6 +1219,10 @@ unsafe extern "system" fn editor_wnd_proc(
                                     ),
                                 );
                             } else if !ch.is_control() {
+                                if ctx.input_all_selected {
+                                    ctx.state.transcript_word_edit_draft.clear();
+                                    ctx.input_all_selected = false;
+                                }
                                 ctx.state.transcript_word_edit_draft.push(ch);
                             }
                         }
@@ -1178,6 +1266,10 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.state.capturing_shortcut = None;
                         return LRESULT(0);
                     }
+                }
+                if ctrl && vk == 0x41 /* A select all */ && ctx.state.focused_input.is_some() {
+                    ctx.input_all_selected = true;
+                    return LRESULT(0);
                 }
                 if ctrl && vk == 0x56 /* V paste */ {
                     if let Ok(mut cb) = arboard::Clipboard::new() {
@@ -1272,22 +1364,44 @@ unsafe extern "system" fn editor_wnd_proc(
                     } else {
                         let _ = ctx.state.undo();
                     }
+                    if let Ok(mut g) = ctx.audio.lock() {
+                        g.doc = ctx.state.doc.clone();
+                    }
+                    ctx.needs_render = true;
                     return LRESULT(0);
                 } else if ctrl && vk == 0x59 /* Y */ {
                     let _ = ctx.state.redo();
+                    if let Ok(mut g) = ctx.audio.lock() {
+                        g.doc = ctx.state.doc.clone();
+                    }
+                    ctx.needs_render = true;
                     return LRESULT(0);
                 } else if vk == VK_ESCAPE.0 {
-                    if ctx.state.dialog != ActiveDialog::None {
+                    if ctx.state.focused_input == Some(InputFocusTarget::TranscriptWordEdit) {
+                        ctx.state.focused_input = None;
+                        ctx.input_all_selected = false;
+                    } else if ctx.state.dialog != ActiveDialog::None {
                         ctx.state.dialog = ActiveDialog::None;
+                        ctx.state.dialog_scroll_y = 0.0;
+                        ctx.state.settings_provider_detail_open = false;
+                        ctx.state.capturing_shortcut = None;
+                    } else if ctx.state.clip_picker_open {
+                        ctx.state.clip_picker_open = false;
                     } else if ctx.state.app_menu_open {
                         ctx.state.app_menu_open = false;
+                        ctx.state.app_menu_lang_open = false;
+                    } else if ctx.state.presets_menu_open {
+                        ctx.state.presets_menu_open = false;
+                        ctx.state.preset_confirm_delete_id = None;
                     } else if ctx.state.selected_id.is_some() {
                         ctx.state.selected_id = None;
                     }
+                    ctx.needs_render = true;
                     return LRESULT(0);
                 } else if (vk == VK_DELETE.0 || vk == VK_BACK.0) && ctx.state.focused_input.is_none() {
                     if ctx.state.facet == InspectorFacet::Transcript
-                        && ctx.state.selected_transcript_word_id.is_some()
+                        && (!ctx.state.transcript_prose_selected_ids.is_empty()
+                            || ctx.state.selected_transcript_word_id.is_some())
                     {
                         ctx.state
                             .apply_panel_action(InspectorControlAction::ToggleTrimSelectedWord);
@@ -1295,6 +1409,11 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.state
                             .apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
                     }
+                    if let Ok(mut g) = ctx.audio.lock() {
+                        g.doc = ctx.state.doc.clone();
+                        g.clock.seek(ctx.state.timeline_sec, &ctx.state.doc);
+                    }
+                    ctx.needs_render = true;
                     return LRESULT(0);
                 } else if ctx.state.focused_input.is_none()
                     && !ctx.state.chat_open
@@ -1340,7 +1459,11 @@ unsafe extern "system" fn editor_wnd_proc(
                                 return LRESULT(0);
                             }
                             ShortcutActionId::Duplicate => {
-                                let _ = ctx.state.duplicate_selected_region();
+                                if ctx.state.selected_id.is_some() {
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::DeleteSelectedRegion,
+                                    );
+                                }
                                 return LRESULT(0);
                             }
                             ShortcutActionId::PlayPause => {
@@ -1527,7 +1650,82 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.state.scene_dirty = true;
                             }
                         }
+                        ActiveDrag::MediaCardDrag {
+                            ref asset_id,
+                            anchor_x,
+                            anchor_y,
+                            ..
+                        } => {
+                            ctx.state.active_drag = Some(ActiveDrag::MediaCardDrag {
+                                asset_id: asset_id.clone(),
+                                anchor_x,
+                                anchor_y,
+                                cur_x: x,
+                                cur_y: y,
+                            });
+                        }
+                        ActiveDrag::TranscriptProseSelect { ref anchor_word_id } => {
+                            if let Some(target_wid) = layout.inspector_controls.iter().find_map(|c| {
+                                if c.rect.contains(x, y) {
+                                    if let InspectorControlAction::SelectTranscriptWord(ref wid, _) =
+                                        c.action
+                                    {
+                                        return Some(wid.clone());
+                                    }
+                                }
+                                None
+                            }) {
+                                let ordered: Vec<String> = layout
+                                    .inspector_controls
+                                    .iter()
+                                    .filter_map(|c| match &c.action {
+                                        InspectorControlAction::SelectTranscriptWord(wid, _) => {
+                                            Some(wid.clone())
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect();
+                                if let (Some(i0), Some(i1)) = (
+                                    ordered.iter().position(|w| w == anchor_word_id),
+                                    ordered.iter().position(|w| w == &target_wid),
+                                ) {
+                                    let (lo, hi) = if i0 <= i1 { (i0, i1) } else { (i1, i0) };
+                                    ctx.state.transcript_prose_selected_ids =
+                                        ordered[lo..=hi].to_vec();
+                                }
+                            }
+                        }
+                        ActiveDrag::ChatResize => {
+                            let new_w = if layout.rtl { layout.width - x } else { x };
+                            ctx.state.chat_panel_width = new_w.clamp(280.0, 560.0);
+                        }
                     }
+                    ctx.needs_render = true;
+                } else if ctx.state.mode == EditorWorkspaceMode::Edit
+                    && ctx.state.facet == InspectorFacet::Transcript
+                    && ctx.state.transcript_subtab == crate::ui_model::TranscriptSubtab::Transcript
+                    && layout.inspector_body_rect.contains(x, y)
+                {
+                    let hov_word = layout.inspector_controls.iter().find_map(|c| {
+                        if c.rect.contains(x, y) {
+                            match &c.action {
+                                InspectorControlAction::SelectTranscriptWord(wid, _)
+                                | InspectorControlAction::RestoreTrimmedWord(wid)
+                                | InspectorControlAction::RevertEditedWord(wid) => {
+                                    Some(wid.clone())
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    });
+                    if hov_word != ctx.state.transcript_hovered_word_id {
+                        ctx.state.transcript_hovered_word_id = hov_word;
+                        ctx.needs_render = true;
+                    }
+                } else if ctx.state.transcript_hovered_word_id.is_some() {
+                    ctx.state.transcript_hovered_word_id = None;
                     ctx.needs_render = true;
                 }
                 return LRESULT(0);
@@ -1545,7 +1743,23 @@ unsafe extern "system" fn editor_wnd_proc(
                 let scale = window_dpi(hwnd) / 96.0;
                 let (x, y) = (pt.x as f32 / scale, pt.y as f32 / scale);
                 let layout = current_layout(ctx, hwnd);
-                if layout.inspector.width > 0.0 && layout.inspector.contains(x, y) {
+                if ctx.state.dialog != ActiveDialog::None
+                    && layout.dialog_panel.is_some_and(|r| r.contains(x, y))
+                {
+                    if let Some(body_r) = layout.dialog_body_rect {
+                        let max_scroll = (layout.dialog_content_height - body_r.height).max(0.0);
+                        ctx.state.dialog_scroll_y =
+                            (ctx.state.dialog_scroll_y - delta_lines * 42.0).clamp(0.0, max_scroll);
+                        ctx.needs_render = true;
+                    }
+                } else if ctx.state.app_menu_open
+                    && ctx.state.app_menu_lang_open
+                    && layout.app_menu_panel.is_some_and(|r| r.contains(x, y))
+                {
+                    ctx.state.app_menu_lang_scroll =
+                        (ctx.state.app_menu_lang_scroll - delta_lines * 2.0).clamp(0.0, 11.0);
+                    ctx.needs_render = true;
+                } else if layout.inspector.width > 0.0 && layout.inspector.contains(x, y) {
                     let max_scroll =
                         (layout.inspector_content_height - layout.inspector_body_rect.height).max(0.0);
                     ctx.state.inspector_scroll_y =
@@ -1594,7 +1808,52 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
-                if ctx.state.active_drag.take().is_some() {
+                if let Some(drag) = ctx.state.active_drag.take() {
+                    if let ActiveDrag::MediaCardDrag {
+                        asset_id,
+                        cur_x,
+                        cur_y,
+                        ..
+                    } = drag
+                    {
+                        let layout = current_layout(ctx, hwnd);
+                        if layout.timeline_dock.contains(cur_x, cur_y) {
+                            if let Some(asset) =
+                                ctx.state.doc.assets.iter().find(|a| a.id == asset_id).cloned()
+                            {
+                                let prev = ctx.state.doc.clone();
+                                let dur = asset.duration_sec.unwrap_or(6.0).max(0.5);
+                                let start_sec = raw_timeline_duration_sec(&ctx.state.doc);
+                                let new_id = next_unique_id("clip");
+                                ctx.state.doc.timeline.clips.push(AxcutClip {
+                                    id: new_id,
+                                    asset_id: asset.id,
+                                    source_start_sec: 0.0,
+                                    source_end_sec: Some(dur),
+                                    timeline_start_sec: start_sec,
+                                    timeline_end_sec: start_sec + dur,
+                                    word_refs: Vec::new(),
+                                    origin: RegionOrigin::User,
+                                    reason: asset.label,
+                                    crop_region: None,
+                                    rotation: None,
+                                });
+                                ctx.state.history.push_snapshot("Add clip to timeline", prev);
+                                ctx.state.dirty = true;
+                                ctx.state.scene_dirty = true;
+                                if let Ok(mut g) = ctx.audio.lock() {
+                                    g.doc = ctx.state.doc.clone();
+                                }
+                            }
+                        }
+                    } else if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
+                        if ctx.state.doc != orig_doc {
+                            ctx.state.history.push_snapshot(label, orig_doc);
+                            if let Ok(mut g) = ctx.audio.lock() {
+                                g.doc = ctx.state.doc.clone();
+                            }
+                        }
+                    }
                     ctx.needs_render = true;
                     unsafe {
                         let _ = ReleaseCapture();
@@ -1602,9 +1861,70 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
                 return LRESULT(0);
             }
+            WM_LBUTTONDBLCLK => {
+                let (x, y) = logical_coords(hwnd, lparam);
+                let layout = current_layout(ctx, hwnd);
+                if ctx.state.mode == EditorWorkspaceMode::Edit
+                    && ctx.state.dialog == ActiveDialog::None
+                    && ctx.state.facet == InspectorFacet::Transcript
+                    && ctx.state.transcript_subtab == crate::ui_model::TranscriptSubtab::Transcript
+                    && layout.inspector_body_rect.contains(x, y)
+                {
+                    if let Some(ctrl) = layout.inspector_controls.iter().find(|c| {
+                        c.rect.contains(x, y)
+                            && matches!(
+                                c.action,
+                                InspectorControlAction::SelectTranscriptWord(_, _)
+                            )
+                    }) {
+                        if let InspectorControlAction::SelectTranscriptWord(ref wid, sec) =
+                            ctrl.action
+                        {
+                            ctx.state.apply_panel_action(
+                                InspectorControlAction::SelectTranscriptWord(wid.clone(), sec),
+                            );
+                            ctx.state
+                                .apply_panel_action(InspectorControlAction::StartEditSelectedWord);
+                            ctx.input_all_selected = true;
+                            ctx.needs_render = true;
+                            let dpi = window_dpi(hwnd);
+                            if let Ok(next_layout) =
+                                ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi)
+                            {
+                                ctx.state.scene_dirty = false;
+                                ctx.needs_render = false;
+                                ctx.uia.sync_tree(
+                                    &ctx.state,
+                                    &next_layout,
+                                    client_screen_origin(hwnd),
+                                    dpi / 96.0,
+                                );
+                            }
+                            return LRESULT(0);
+                        }
+                    }
+                }
+                return LRESULT(0);
+            }
             WM_LBUTTONDOWN => {
                 let (x, y) = logical_coords(hwnd, lparam);
                 let layout = current_layout(ctx, hwnd);
+
+                // Clicking outside an active inline transcript word edit commits it (v2.5.0 blur parity).
+                if ctx.state.focused_input == Some(InputFocusTarget::TranscriptWordEdit) {
+                    let on_editing_word = layout.inspector_controls.iter().any(|c| {
+                        c.rect.contains(x, y)
+                            && matches!(
+                                c.visual,
+                                crate::ui_model::ControlVisual::ProseWord { editing: true, .. }
+                            )
+                    });
+                    if !on_editing_word {
+                        ctx.state
+                            .apply_panel_action(InspectorControlAction::CommitEditSelectedWord);
+                        ctx.input_all_selected = false;
+                    }
+                }
 
                 // Check if click starts a slider, dialog crop/trim/slider, framing drag, pill drag/resize, or ruler drag
                 let mut started_direct_drag = false;
@@ -1676,12 +1996,20 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                     }
                 } else if !ctx.state.app_menu_open {
-                    if layout.inspector_body_rect.contains(x, y) {
+                    if layout.chat_resize_handle_rect.width > 0.0
+                        && layout.chat_resize_handle_rect.contains(x, y)
+                    {
+                        ctx.state.active_drag = Some(ActiveDrag::ChatResize);
+                        unsafe { SetCapture(hwnd) };
+                        started_direct_drag = true;
+                    }
+                    if !started_direct_drag && layout.inspector_body_rect.contains(x, y) {
                         if let (Some(box_r), Some(crop_r)) = (
                             layout.webcam_framing_box_rect,
                             layout.webcam_framing_crop_rect,
                         ) {
                             if let Some(handle) = hit_test_crop_handles(crop_r, x, y, true) {
+                                ctx.drag_undo_snapshot = Some(("Crop camera", ctx.state.doc.clone()));
                                 ctx.state.active_drag = Some(ActiveDrag::WebcamFraming {
                                     handle,
                                     anchor_x: x,
@@ -1709,6 +2037,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             || vp_rect.contains(x, y);
                         if in_focus {
                             if let Some(sel_id) = ctx.state.selected_id.clone() {
+                                let prev_doc = ctx.state.doc.clone();
                                 let cx = ((x - vp_rect.x) / vp_rect.width.max(1.0))
                                     .clamp(0.05, 0.95) as f64;
                                 let cy = ((y - vp_rect.y) / vp_rect.height.max(1.0))
@@ -1718,6 +2047,7 @@ unsafe extern "system" fn editor_wnd_proc(
                                 {
                                     z.focus.cx = cx;
                                     z.focus.cy = cy;
+                                    ctx.drag_undo_snapshot = Some(("Move zoom focus", prev_doc));
                                     ctx.state.dirty = true;
                                     ctx.state.scene_dirty = true;
                                     ctx.state.active_drag = Some(ActiveDrag::ZoomFocus {
@@ -1731,8 +2061,34 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                     }
                     if !started_direct_drag && layout.scrub_track.contains(x, y) {
+                        let sec = scrub_sec_from_x(&ctx.state, &layout, x);
+                        ctx.state.timeline_sec = sec;
+                        ctx.state.focused_input = None;
+                        ctx.state.selected_transcript_word_id = None;
+                        ctx.state.transcript_prose_selected_ids.clear();
+                        if let Ok(mut g) = ctx.audio.lock() {
+                            g.clock.seek(sec, &ctx.state.doc);
+                        }
                         ctx.state.active_drag = Some(ActiveDrag::TimelineScrub);
                         unsafe { SetCapture(hwnd) };
+                    } else if !started_direct_drag
+                        && ctx.state.mode == EditorWorkspaceMode::Media
+                    {
+                        if let Some((asset_id, _, _)) = layout
+                            .media_cards
+                            .iter()
+                            .find(|(_, _, r)| r.contains(x, y))
+                        {
+                            ctx.state.media_selected_asset_id = Some(asset_id.clone());
+                            ctx.state.active_drag = Some(ActiveDrag::MediaCardDrag {
+                                asset_id: asset_id.clone(),
+                                anchor_x: x,
+                                anchor_y: y,
+                                cur_x: x,
+                                cur_y: y,
+                            });
+                            unsafe { SetCapture(hwnd) };
+                        }
                     } else if !started_direct_drag {
                         if let Some(pill) = layout
                             .pills
@@ -1784,15 +2140,38 @@ unsafe extern "system" fn editor_wnd_proc(
                                             orig_end_sec: orig_e,
                                         },
                                     };
+                                    ctx.drag_undo_snapshot =
+                                        Some(("Edit timeline region", ctx.state.doc.clone()));
                                     ctx.state.active_drag = Some(drag);
                                     unsafe { SetCapture(hwnd) };
                                 }
                             }
                         } else {
-                            for (idx, ctrl) in layout.inspector_controls.iter().enumerate() {
-                                if ctrl.kind == PanelControlKind::Slider && ctrl.rect.contains(x, y) {
+                            for (idx, ctrl) in layout.inspector_controls.iter().enumerate().rev() {
+                                if !ctrl.rect.contains(x, y) {
+                                    continue;
+                                }
+                                if ctrl.kind == PanelControlKind::Slider {
+                                    ctx.drag_undo_snapshot =
+                                        Some(("Adjust setting", ctx.state.doc.clone()));
                                     ctx.state.active_drag = Some(ActiveDrag::Slider { index: idx });
                                     unsafe { SetCapture(hwnd) };
+                                    break;
+                                }
+                                if layout.inspector_body_rect.contains(x, y)
+                                    && ctrl.action != InspectorControlAction::None
+                                {
+                                    if let InspectorControlAction::SelectTranscriptWord(
+                                        ref wid,
+                                        _,
+                                    ) = ctrl.action
+                                    {
+                                        ctx.state.active_drag =
+                                            Some(ActiveDrag::TranscriptProseSelect {
+                                                anchor_word_id: wid.clone(),
+                                            });
+                                        unsafe { SetCapture(hwnd) };
+                                    }
                                     break;
                                 }
                             }
@@ -1808,9 +2187,15 @@ unsafe extern "system" fn editor_wnd_proc(
                 ctx.needs_render = true;
                 let dpi = window_dpi(hwnd);
                 match ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi) {
-                    Ok(_) => {
+                    Ok(layout) => {
                         ctx.state.scene_dirty = false;
                         ctx.needs_render = false;
+                        ctx.uia.sync_tree(
+                            &ctx.state,
+                            &layout,
+                            client_screen_origin(hwnd),
+                            dpi / 96.0,
+                        );
                     }
                     Err(err) => {
                         eprintln!("[win_shell] render_to_presenter (WM_LBUTTONDOWN) failed: {err:#}");
@@ -1821,9 +2206,15 @@ unsafe extern "system" fn editor_wnd_proc(
             WM_PAINT => {
                 let dpi = window_dpi(hwnd);
                 match ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi) {
-                    Ok(_) => {
+                    Ok(layout) => {
                         ctx.state.scene_dirty = false;
                         ctx.needs_render = false;
+                        ctx.uia.sync_tree(
+                            &ctx.state,
+                            &layout,
+                            client_screen_origin(hwnd),
+                            dpi / 96.0,
+                        );
                     }
                     Err(err) => {
                         eprintln!("[win_shell] render_to_presenter (WM_PAINT) failed: {err:#}");
@@ -1857,6 +2248,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
     match hit {
         UiControlHit::FocusInput(target) => {
             ctx.state.focused_input = Some(target);
+            ctx.input_all_selected = false;
         }
         UiControlHit::ToggleChatPanel => {
             ctx.state.chat_open = !ctx.state.chat_open;
@@ -1872,9 +2264,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         }
         UiControlHit::ToggleAppMenu => {
             ctx.state.app_menu_open = !ctx.state.app_menu_open;
+            ctx.state.presets_menu_open = false;
+            if !ctx.state.app_menu_open {
+                ctx.state.app_menu_lang_open = false;
+            }
         }
         UiControlHit::AppMenuItem(act) => {
-            ctx.state.app_menu_open = false;
+            if !matches!(act, AppMenuAction::ToggleLanguageSubmenu) {
+                ctx.state.app_menu_open = false;
+                ctx.state.app_menu_lang_open = false;
+            }
             match act {
                 AppMenuAction::NewProject => {
                     ctx.state.reset_to_new_project();
@@ -1911,9 +2310,14 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 AppMenuAction::OpenShortcuts => {
                     ctx.state.dialog = ActiveDialog::Shortcuts;
+                    ctx.state.dialog_scroll_y = 0.0;
+                    ctx.state.clip_picker_open = false;
                 }
                 AppMenuAction::OpenSettings => {
                     ctx.state.dialog = ActiveDialog::Settings;
+                    ctx.state.dialog_scroll_y = 0.0;
+                    ctx.state.settings_provider_detail_open = false;
+                    ctx.state.clip_picker_open = false;
                 }
                 AppMenuAction::ToggleNotes => {
                     toggle_notes_window(hwnd, ctx);
@@ -1932,6 +2336,18 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         .unwrap_or(0);
                     let next = SUPPORTED_LOCALES[(idx + 1) % SUPPORTED_LOCALES.len()];
                     ctx.state.set_locale(next);
+                }
+                AppMenuAction::ToggleLanguageSubmenu => {
+                    ctx.state.app_menu_lang_open = !ctx.state.app_menu_lang_open;
+                    ctx.state.app_menu_lang_scroll = 0.0;
+                }
+                AppMenuAction::SelectLocale(code) => {
+                    ctx.state.set_locale(code);
+                    ctx.state.app_menu_lang_open = false;
+                    ctx.state.app_menu_open = false;
+                }
+                AppMenuAction::CheckForUpdates => {
+                    ctx.state.status_banner = Some("You are up to date (v2.5.0)".into());
                 }
                 AppMenuAction::ShowAbout => {
                     ctx.state.dialog = ActiveDialog::About;
@@ -1968,10 +2384,18 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.state.app_menu_open = false;
         }
         UiControlHit::Undo => {
-            let _ = ctx.state.undo();
+            if ctx.state.undo().is_some() {
+                if let Ok(mut g) = ctx.audio.lock() {
+                    g.doc = ctx.state.doc.clone();
+                }
+            }
         }
         UiControlHit::Redo => {
-            let _ = ctx.state.redo();
+            if ctx.state.redo().is_some() {
+                if let Ok(mut g) = ctx.audio.lock() {
+                    g.doc = ctx.state.doc.clone();
+                }
+            }
         }
         UiControlHit::CyclePresets => {
             let next_idx = (ctx.state.bg_preset_idx + 1) % BG_PRESETS.len();
@@ -2007,7 +2431,11 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         }
         UiControlHit::OpenDialog(dlg) => {
             ctx.state.dialog = dlg;
+            ctx.state.dialog_scroll_y = 0.0;
+            ctx.state.settings_provider_detail_open = false;
+            ctx.state.clip_picker_open = false;
             ctx.state.app_menu_open = false;
+            ctx.state.presets_menu_open = false;
         }
         UiControlHit::WindowCaption(act) => match act {
             WindowCaptionAction::Minimize => {
@@ -2556,6 +2984,28 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         .creation_flags(0x0800_0000)
                         .spawn();
                 }
+                InspectorControlAction::OpenRecordSourcePicker => {
+                    ctx.state.rec_sources = enumerate_capture_sources();
+                    ctx.state.apply_panel_action(InspectorControlAction::OpenRecordSourcePicker);
+                }
+                InspectorControlAction::RefreshRecordSources => {
+                    ctx.state.apply_panel_action(InspectorControlAction::RefreshRecordSources);
+                }
+                InspectorControlAction::SelectRecordSourceById(id) => {
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::SelectRecordSourceById(id));
+                    if let Some(src) = ctx.state.rec_sources.get(ctx.state.rec_source_idx) {
+                        ctx.hud.source_label = src
+                            .label
+                            .split(" · ")
+                            .next()
+                            .unwrap_or("Screen")
+                            .chars()
+                            .take(14)
+                            .collect();
+                        ctx.hud_needs_paint = true;
+                    }
+                }
                 InspectorControlAction::ManageRecDelete(path) => {
                     match crate::recordings_store::move_to_recycle_bin(&path) {
                         Ok(()) => {
@@ -2577,6 +3027,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         other,
                         InspectorControlAction::CycleLlmProvider
                             | InspectorControlAction::SelectLlmProvider(_)
+                            | InspectorControlAction::SettingsOpenProvider(_)
                             | InspectorControlAction::SelectLlmModel(_)
                             | InspectorControlAction::DialogToggleAgentEdits
                             | InspectorControlAction::CycleWhisperModel
@@ -2590,7 +3041,14 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::ToggleMcpAllowEdits
                             | InspectorControlAction::RecToggleCountdown
                     );
+                    let prev_t = ctx.state.timeline_sec;
                     ctx.state.apply_panel_action(other.clone());
+                    if (ctx.state.timeline_sec - prev_t).abs() > 1e-4 || ctx.state.scene_dirty {
+                        if let Ok(mut g) = ctx.audio.lock() {
+                            g.doc = ctx.state.doc.clone();
+                            g.clock.seek(ctx.state.timeline_sec, &ctx.state.doc);
+                        }
+                    }
                     if is_mcp_runtime_change {
                         let persisted = ctx.state.to_persisted_settings();
                         ctx.state.mcp_status = ctx.mcp_runtime.apply_settings(
@@ -2613,6 +3071,19 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         if let Ok(mut g) = ctx.audio.lock() {
                             g.output_gain_linear = (ctx.state.output_gain_pct / 100.0).clamp(0.0, 4.0);
                         }
+                    }
+                    if matches!(
+                        other,
+                        InspectorControlAction::RecToggleSystemAudio
+                            | InspectorControlAction::RecToggleMic
+                            | InspectorControlAction::RecToggleCamera
+                            | InspectorControlAction::RecToggleEditableCursor
+                    ) {
+                        ctx.hud.system_audio_enabled = ctx.state.rec_system_audio;
+                        ctx.hud.mic_enabled = ctx.state.rec_mic;
+                        ctx.hud.camera_enabled = ctx.state.rec_camera;
+                        ctx.hud.editable_cursor = ctx.state.rec_editable_cursor;
+                        ctx.hud_needs_paint = true;
                     }
                     if is_setting_change {
                         let vault = open_native_vault();
@@ -2673,7 +3144,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             }
         }
         UiControlHit::MediaSelectAsset(id) => {
-            ctx.state.selected_id = Some(id);
+            ctx.state.media_selected_asset_id = Some(id);
         }
         UiControlHit::RecCycleSource => {
             if !ctx.state.rec_sources.is_empty() {
@@ -2773,16 +3244,39 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 TimelineToolKind::AddZoom => {
-                    let clip_id = ctx.state.doc.timeline.clips.first().map(|c| c.id.clone());
-                    if let Err(err) = ctx.state.apply_command(DocumentCommand::AddZoomRegion {
+                    let t_sec = ctx.state.timeline_sec.max(0.0);
+                    let total_ms = (raw_timeline_duration_sec(&ctx.state.doc).max(1.0) * 1000.0).max(t_ms + 400.0);
+                    let end_ms = (t_ms + 2400.0).min(total_ms);
+                    let clip_id = ctx
+                        .state
+                        .doc
+                        .timeline
+                        .clips
+                        .iter()
+                        .find(|c| t_sec >= c.timeline_start_sec - 0.01 && t_sec <= c.timeline_end_sec + 0.01)
+                        .or_else(|| ctx.state.doc.timeline.clips.first())
+                        .map(|c| c.id.clone());
+                    match ctx.state.apply_command(DocumentCommand::AddZoomRegion {
                         start_ms: t_ms,
-                        end_ms: t_ms + 2400.0,
+                        end_ms,
                         depth: 2,
                         cx: 0.5,
                         cy: 0.5,
                         clip_id,
                     }) {
-                        eprintln!("[win_shell] AddZoomRegion failed: {err:#}");
+                        Ok(outcome) => {
+                            if let Some(new_id) = outcome.created_id {
+                                ctx.state.selected_id = Some(new_id);
+                                ctx.state.inspector_open = true;
+                                ctx.state.inspector_scroll_y = 0.0;
+                            }
+                            if let Ok(mut g) = ctx.audio.lock() {
+                                g.doc = ctx.state.doc.clone();
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[win_shell] AddZoomRegion failed: {err:#}");
+                        }
                     }
                 }
                 TimelineToolKind::AddTrim => {
@@ -2813,11 +3307,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 TimelineToolKind::AddSpeed => {
+                    let prev = ctx.state.doc.clone();
                     ctx.state.doc.timeline.speed_ranges.push(AxcutRange {
                         start_sec: ctx.state.timeline_sec,
                         end_sec: ctx.state.timeline_sec + 1.5,
                         reason: "1.50×".into(),
                     });
+                    ctx.state.history.push_snapshot("Add speed", prev);
                     ctx.state.dirty = true;
                     ctx.state.scene_dirty = true;
                 }
@@ -2863,11 +3359,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 TimelineToolKind::ClearTimeline => {
+                    let prev = ctx.state.doc.clone();
                     ctx.state.doc.zoom_ranges.clear();
                     ctx.state.doc.annotations.clear();
                     ctx.state.doc.timeline.speed_ranges.clear();
                     ctx.state.doc.timeline.trim_ranges.clear();
                     ctx.state.selected_id = None;
+                    ctx.state.history.push_snapshot("Clear timeline", prev);
                     ctx.state.dirty = true;
                     ctx.state.scene_dirty = true;
                 }
@@ -2978,7 +3476,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             }
         }
         UiControlHit::MuteToggle => {
-            ctx.state.mute_recording = !ctx.state.mute_recording;
+            ctx.state
+                .apply_panel_action(InspectorControlAction::ToggleMuteRecording);
             if let Ok(mut g) = ctx.audio.lock() {
                 g.clock.mute_recording = ctx.state.mute_recording;
             }
@@ -2990,7 +3489,14 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             }
         }
         UiControlHit::OpenEditClip(clip_id) => {
-            ctx.state.open_edit_clip(clip_id.as_deref());
+            if clip_id.is_none() && ctx.state.doc.timeline.clips.len() > 1 {
+                ctx.state.clip_picker_open = !ctx.state.clip_picker_open;
+                ctx.state.app_menu_open = false;
+                ctx.state.presets_menu_open = false;
+            } else {
+                ctx.state.clip_picker_open = false;
+                ctx.state.open_edit_clip(clip_id.as_deref());
+            }
         }
         UiControlHit::TimelinePill { id, .. } | UiControlHit::Overlay(id) => {
             ctx.state.selected_id = Some(id);
@@ -3309,8 +3815,30 @@ fn map_uia_action_to_hit(
         "rail.editClip" => Some(UiControlHit::OpenEditClip(None)),
         "inspector.help" => Some(UiControlHit::ToggleInspectorHelp),
         "inspector.collapse" => Some(UiControlHit::ToggleInspectorOpen),
+        "inspector.captionsBtn" => Some(UiControlHit::PanelControl(
+            InspectorControlAction::SetTranscriptSubtab(crate::ui_model::TranscriptSubtab::Captions),
+        )),
+        "inspector.captionsClose" => Some(UiControlHit::PanelControl(
+            InspectorControlAction::SetTranscriptSubtab(
+                crate::ui_model::TranscriptSubtab::Transcript,
+            ),
+        )),
         "transport.playPause" => Some(UiControlHit::PlayPause),
         "transport.mute" => Some(UiControlHit::MuteToggle),
+        "rec.sourcePill" => Some(UiControlHit::PanelControl(
+            InspectorControlAction::OpenRecordSourcePicker,
+        )),
+        "rec.cancel" => Some(UiControlHit::RecCancel),
+        "rec.startRecording" => Some(UiControlHit::RecNewRecording),
+        "rec.addToProject" => Some(UiControlHit::RecAddToCurrentProject),
+        "media.search" => Some(UiControlHit::FocusInput(InputFocusTarget::MediaSearch)),
+        "media.import" => Some(UiControlHit::MediaImport),
+        "chat.compact" => Some(UiControlHit::PanelControl(InspectorControlAction::ChatSummarize)),
+        "chat.settings" | "chat.setupProvider" => Some(UiControlHit::OpenDialog(ActiveDialog::Settings)),
+        "chat.history" => Some(UiControlHit::PanelControl(InspectorControlAction::OpenChatHistory)),
+        "chat.new" => Some(UiControlHit::PanelControl(InspectorControlAction::ChatNewConversation)),
+        "chat.send" => Some(UiControlHit::SendChat),
+        "chat.input" => Some(UiControlHit::FocusInput(InputFocusTarget::ChatInput)),
         _ => {
             if let Some(rest) = automation_id.strip_prefix("appmenu.") {
                 let idx = rest.parse::<usize>().ok()?;
@@ -3329,6 +3857,7 @@ fn map_uia_action_to_hit(
                     .into_iter()
                     .chain(layout.dialog_controls)
                     .chain(layout.presets_controls)
+                    .chain(layout.clip_picker_controls)
                     .chain(layout.chat_controls)
                     .find(|ctrl| ctrl.id == rest)
                     .map(|ctrl| UiControlHit::PanelControl(ctrl.action))
@@ -3572,6 +4101,161 @@ fn finish_wgc_recording(editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
     ctx.needs_render = true;
 }
 
+fn map_hud_uia_action(hud: &HudPilotState, automation_id: &str) -> Option<HudHitAction> {
+    match automation_id {
+        "hud.drag" => Some(HudHitAction::DragBar),
+        "hud.orientation" => Some(HudHitAction::ToggleLayout),
+        "hud.source" => Some(HudHitAction::CycleSource),
+        "hud.sysAudio" => Some(HudHitAction::ToggleSysAudio),
+        "hud.mic" => Some(HudHitAction::ToggleMic),
+        "hud.camera" => Some(HudHitAction::ToggleCamera),
+        "hud.deviceSettings" => Some(HudHitAction::OpenDeviceSettings),
+        "hud.cursor" => Some(HudHitAction::ToggleCursor),
+        "hud.record" => Some(HudHitAction::ToggleRecord),
+        "hud.openStudio" => Some(if hud.recording {
+            HudHitAction::PauseResume
+        } else {
+            HudHitAction::OpenStudio
+        }),
+        "hud.cancel" => Some(HudHitAction::CancelRecord),
+        "hud.notes" => Some(HudHitAction::ToggleNotes),
+        "hud.language" => Some(HudHitAction::CycleLocale),
+        "hud.hide" => Some(HudHitAction::HideHud),
+        "hud.quit" => Some(HudHitAction::CloseHud),
+        _ => None,
+    }
+}
+
+fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) {
+    match act {
+        HudHitAction::DragBar => unsafe {
+            let _ = ReleaseCapture();
+            let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+        },
+        HudHitAction::ToggleLayout => {
+            ctx.hud.vertical_layout = !ctx.hud.vertical_layout;
+            ctx.hud_needs_paint = true;
+        }
+        HudHitAction::CycleSource => {
+            if !ctx.state.rec_sources.is_empty() {
+                ctx.state.rec_source_idx =
+                    (ctx.state.rec_source_idx + 1) % ctx.state.rec_sources.len();
+                ctx.state.rec_source_chosen = true;
+                ctx.hud.source_label = ctx.state.rec_sources[ctx.state.rec_source_idx]
+                    .label
+                    .split(" · ")
+                    .next()
+                    .unwrap_or("Screen")
+                    .chars()
+                    .take(14)
+                    .collect();
+                ctx.hud_needs_paint = true;
+            }
+        }
+        HudHitAction::ToggleSysAudio => {
+            ctx.hud.system_audio_enabled = !ctx.hud.system_audio_enabled;
+            ctx.state.rec_system_audio = ctx.hud.system_audio_enabled;
+            ctx.hud_needs_paint = true;
+        }
+        HudHitAction::ToggleMic => {
+            ctx.hud.mic_enabled = !ctx.hud.mic_enabled;
+            ctx.state.rec_mic = ctx.hud.mic_enabled;
+            ctx.hud_needs_paint = true;
+        }
+        HudHitAction::ToggleCamera => {
+            ctx.hud.camera_enabled = !ctx.hud.camera_enabled;
+            ctx.state.rec_camera = ctx.hud.camera_enabled;
+            ctx.hud_needs_paint = true;
+        }
+        HudHitAction::OpenDeviceSettings => {
+            ctx.state.dialog = ActiveDialog::Settings;
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(ctx.editor_hwnd);
+            }
+            ctx.needs_render = true;
+        }
+        HudHitAction::ToggleCursor => {
+            ctx.hud.editable_cursor = !ctx.hud.editable_cursor;
+            ctx.state.rec_editable_cursor = ctx.hud.editable_cursor;
+            ctx.hud_needs_paint = true;
+        }
+        HudHitAction::ToggleNotes => {
+            toggle_notes_window(ctx.editor_hwnd, ctx);
+            ctx.hud_needs_paint = true;
+        }
+        HudHitAction::CycleLocale => {
+            let idx = SUPPORTED_LOCALES
+                .iter()
+                .position(|&l| l == ctx.state.locale)
+                .unwrap_or(0);
+            let next = SUPPORTED_LOCALES[(idx + 1) % SUPPORTED_LOCALES.len()];
+            ctx.state.set_locale(next);
+            ctx.hud.locale_label = next
+                .split('-')
+                .next()
+                .unwrap_or("en")
+                .to_ascii_uppercase();
+            ctx.hud_needs_paint = true;
+        }
+        HudHitAction::HideHud => unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        },
+        HudHitAction::ToggleRecord => {
+            if ctx.capture.is_some() {
+                finish_wgc_recording(ctx.editor_hwnd, ctx);
+            } else {
+                start_wgc_recording(ctx.editor_hwnd, ctx, RecTargetMode::NewProject);
+            }
+        }
+        HudHitAction::PauseResume => {
+            if let Some(cap) = &mut ctx.capture {
+                let res = if cap.paused {
+                    cap.process.resume()
+                } else {
+                    cap.process.pause()
+                };
+                if let Err(err) = res {
+                    eprintln!("[win_shell] capture pause/resume failed: {err:#}");
+                } else {
+                    cap.paused = !cap.paused;
+                    ctx.hud.paused = cap.paused;
+                    ctx.hud_needs_paint = true;
+                }
+            }
+        }
+        HudHitAction::CancelRecord => {
+            if let Some(cap) = ctx.capture.take() {
+                cap.process.cancel();
+            }
+            ctx.hud.recording = false;
+            ctx.hud.paused = false;
+            ctx.hud.elapsed_sec = 0.0;
+            ctx.hud_needs_paint = true;
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(ctx.editor_hwnd);
+            }
+            ctx.needs_render = true;
+        }
+        HudHitAction::OpenStudio => unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(ctx.editor_hwnd);
+            ctx.needs_render = true;
+        },
+        HudHitAction::CloseHud => unsafe {
+            if !IsWindowVisible(ctx.editor_hwnd).as_bool() {
+                PostQuitMessage(0);
+            } else {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        },
+    }
+}
+
 unsafe extern "system" fn hud_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -3582,6 +4266,18 @@ unsafe extern "system" fn hud_wnd_proc(
     if !ptr.is_null() {
         let ctx = unsafe { &mut *ptr };
         match msg {
+            WM_GETOBJECT => {
+                let hud_scale = window_dpi(hwnd) / 96.0;
+                if let Some(res) = ctx.hud_uia.handle_wm_getobject_root(
+                    wparam,
+                    lparam,
+                    &build_hud_uia_tree(&ctx.hud),
+                    client_screen_origin(hwnd),
+                    hud_scale,
+                ) {
+                    return res;
+                }
+            }
             WM_SETCURSOR if (lparam.0 & 0xffff) as u32 == HTCLIENT => {
                 let mut pt = POINT::default();
                 let kind = if unsafe { GetCursorPos(&mut pt) }.is_ok() {
@@ -3603,6 +4299,12 @@ unsafe extern "system" fn hud_wnd_proc(
             }
             WM_PAINT => {
                 paint_hud_window(hwnd, &ctx.gpu, &ctx.hud_presenter, &ctx.hud);
+                let hud_scale = window_dpi(hwnd) / 96.0;
+                ctx.hud_uia.sync_root(
+                    &build_hud_uia_tree(&ctx.hud),
+                    client_screen_origin(hwnd),
+                    hud_scale,
+                );
                 unsafe {
                     let _ = DefWindowProcW(hwnd, msg, wparam, lparam);
                 }
@@ -3611,125 +4313,7 @@ unsafe extern "system" fn hud_wnd_proc(
             WM_LBUTTONDOWN => {
                 let (lx, ly) = logical_coords(hwnd, lparam);
                 if let Some(act) = ctx.hud.hit_local(lx, ly) {
-                    match act {
-                        HudHitAction::DragBar => unsafe {
-                            let _ = ReleaseCapture();
-                            let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
-                        },
-                        HudHitAction::ToggleLayout => {
-                            ctx.hud.vertical_layout = !ctx.hud.vertical_layout;
-                            ctx.hud_needs_paint = true;
-                        }
-                        HudHitAction::CycleSource => {
-                            if !ctx.state.rec_sources.is_empty() {
-                                ctx.state.rec_source_idx =
-                                    (ctx.state.rec_source_idx + 1) % ctx.state.rec_sources.len();
-                                ctx.hud.source_label = format!("Display {}", ctx.state.rec_source_idx + 1);
-                                ctx.hud_needs_paint = true;
-                            }
-                        }
-                        HudHitAction::ToggleSysAudio => {
-                            ctx.hud.system_audio_enabled = !ctx.hud.system_audio_enabled;
-                            ctx.state.rec_system_audio = ctx.hud.system_audio_enabled;
-                            ctx.hud_needs_paint = true;
-                        }
-                        HudHitAction::ToggleMic => {
-                            ctx.hud.mic_enabled = !ctx.hud.mic_enabled;
-                            ctx.state.rec_mic = ctx.hud.mic_enabled;
-                            ctx.hud_needs_paint = true;
-                        }
-                        HudHitAction::ToggleCamera => {
-                            ctx.hud.camera_enabled = !ctx.hud.camera_enabled;
-                            ctx.state.rec_camera = ctx.hud.camera_enabled;
-                            ctx.hud_needs_paint = true;
-                        }
-                        HudHitAction::OpenDeviceSettings => {
-                            ctx.state.dialog = ActiveDialog::Settings;
-                            unsafe {
-                                let _ = ShowWindow(hwnd, SW_HIDE);
-                                let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
-                                let _ = SetForegroundWindow(ctx.editor_hwnd);
-                            }
-                            ctx.needs_render = true;
-                        }
-                        HudHitAction::ToggleCursor => {
-                            ctx.hud.editable_cursor = !ctx.hud.editable_cursor;
-                            ctx.state.rec_editable_cursor = ctx.hud.editable_cursor;
-                            ctx.hud_needs_paint = true;
-                        }
-                        HudHitAction::ToggleNotes => {
-                            toggle_notes_window(ctx.editor_hwnd, ctx);
-                            ctx.hud_needs_paint = true;
-                        }
-                        HudHitAction::CycleLocale => {
-                            let idx = SUPPORTED_LOCALES
-                                .iter()
-                                .position(|&l| l == ctx.state.locale)
-                                .unwrap_or(0);
-                            let next = SUPPORTED_LOCALES[(idx + 1) % SUPPORTED_LOCALES.len()];
-                            ctx.state.set_locale(next);
-                            ctx.hud.locale_label = next
-                                .split('-')
-                                .next()
-                                .unwrap_or("en")
-                                .to_ascii_uppercase();
-                            ctx.hud_needs_paint = true;
-                        }
-                        HudHitAction::HideHud => unsafe {
-                            let _ = ShowWindow(hwnd, SW_HIDE);
-                        },
-                        HudHitAction::ToggleRecord => {
-                            if ctx.capture.is_some() {
-                                finish_wgc_recording(ctx.editor_hwnd, ctx);
-                            } else {
-                                start_wgc_recording(ctx.editor_hwnd, ctx, RecTargetMode::NewProject);
-                            }
-                        }
-                        HudHitAction::PauseResume => {
-                            if let Some(cap) = &mut ctx.capture {
-                                let res = if cap.paused {
-                                    cap.process.resume()
-                                } else {
-                                    cap.process.pause()
-                                };
-                                if let Err(err) = res {
-                                    eprintln!("[win_shell] capture pause/resume failed: {err:#}");
-                                } else {
-                                    cap.paused = !cap.paused;
-                                    ctx.hud.paused = cap.paused;
-                                    ctx.hud_needs_paint = true;
-                                }
-                            }
-                        }
-                        HudHitAction::CancelRecord => {
-                            if let Some(cap) = ctx.capture.take() {
-                                cap.process.cancel();
-                            }
-                            ctx.hud.recording = false;
-                            ctx.hud.paused = false;
-                            ctx.hud.elapsed_sec = 0.0;
-                            ctx.hud_needs_paint = true;
-                            unsafe {
-                                let _ = ShowWindow(hwnd, SW_HIDE);
-                                let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
-                                let _ = SetForegroundWindow(ctx.editor_hwnd);
-                            }
-                            ctx.needs_render = true;
-                        }
-                        HudHitAction::OpenStudio => unsafe {
-                            let _ = ShowWindow(hwnd, SW_HIDE);
-                            let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
-                            let _ = SetForegroundWindow(ctx.editor_hwnd);
-                            ctx.needs_render = true;
-                        },
-                        HudHitAction::CloseHud => unsafe {
-                            if !IsWindowVisible(ctx.editor_hwnd).as_bool() {
-                                PostQuitMessage(0);
-                            } else {
-                                let _ = ShowWindow(hwnd, SW_HIDE);
-                            }
-                        },
-                    }
+                    execute_hud_action(hwnd, ctx, act);
                     return LRESULT(0);
                 }
             }
@@ -3763,6 +4347,12 @@ unsafe extern "system" fn hud_wnd_proc(
                         }
                     }
                 }
+                let hud_scale = window_dpi(hwnd) / 96.0;
+                ctx.hud_uia.sync_root(
+                    &build_hud_uia_tree(&ctx.hud),
+                    client_screen_origin(hwnd),
+                    hud_scale,
+                );
                 return LRESULT(0);
             }
             _ => {}

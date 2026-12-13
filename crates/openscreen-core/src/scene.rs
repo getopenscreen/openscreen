@@ -894,10 +894,10 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         None
     };
     let frame = match legacy.and_then(|m| m.get("frame")).and_then(Value::as_str) {
-        Some("window") => SceneFrame::Window,
+        Some("window") | Some("browser") => SceneFrame::Window,
         Some("laptop") => SceneFrame::Laptop,
         Some("phone") => SceneFrame::Phone,
-        Some("monitor") => SceneFrame::Monitor,
+        Some("monitor") | Some("screen") => SceneFrame::Monitor,
         Some("window-light") => SceneFrame::WindowLight,
         Some("window-dark") => SceneFrame::WindowDark,
         _ => SceneFrame::None,
@@ -999,7 +999,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     })
     .collect();
 
-    let crop_by_clip = visible
+    let crop_by_clip: Vec<Option<SceneCrop>> = visible
         .iter()
         .map(|c| {
             c.crop_region.map(|cr| SceneCrop {
@@ -1110,31 +1110,147 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         })
         .collect();
 
+    let aspect_ratio_str = legacy
+        .and_then(|m| m.get("aspectRatio"))
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
+    let even_border = aspect_ratio_str.eq_ignore_ascii_case("auto");
+    let format_follow_cursor = legacy
+        .and_then(|m| m.get("formatFollowCursor"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let padding_pct = (padding * 100.0).clamp(0.0, 100.0);
+    let canvas_w = (output.width.max(2)) as f32;
+    let canvas_h = (output.height.max(2)) as f32;
+    let max_content = padded_content_size(canvas_w, canvas_h, padding_pct, even_border);
+    let is_block_layout = matches!(preset.as_str(), "dual-frame" | "vertical-stack");
+
+    // Determine whether format-fill ("Follow cursor") is active: fixed non-auto ratio differing
+    // by >1% from recording shape, no device frame, and not a block camera layout.
+    let first_clip_screen_dims = visible.first().map(|c| {
+        let vid = assets_by_id.get(c.asset_id.as_str()).and_then(|a| a.video.as_ref());
+        let cw = c.crop_region.map_or(1.0, |cr| cr.width as f32);
+        let ch = c.crop_region.map_or(1.0, |cr| cr.height as f32);
+        let sw = (vid.map_or(1920, |v| v.width).max(1) as f32 * cw).round().max(1.0);
+        let sh = (vid.map_or(1080, |v| v.height).max(1) as f32 * ch).round().max(1.0);
+        (sw, sh)
+    });
+    let format_fill = format_follow_cursor
+        && !even_border
+        && !aspect_ratio_str.eq_ignore_ascii_case("native")
+        && frame == SceneFrame::None
+        && !is_block_layout
+        && first_clip_screen_dims.is_some_and(|(sw, sh)| {
+            let src_ar = sw / sh.max(1.0);
+            let out_ar = canvas_w / canvas_h.max(1.0);
+            ((src_ar / out_ar) - 1.0).abs() >= 0.01
+        });
+
+    let webcam_crop_box = webcam_crop.map_or((1.0_f32, 1.0_f32), |c| (c.width, c.height));
+    let webcam_size_frac = (webcam_size_preset.clamp(15.0, 50.0)) / 100.0;
+    let default_cam_roundness = if matches!(webcam_shape.as_str(), "square" | "circle") {
+        1.0_f32
+    } else {
+        0.24_f32
+    };
+    let eff_cam_roundness = webcam_roundness.unwrap_or(default_cam_roundness);
+
+    let layout_by_clip: Vec<Option<ResolvedClipLayout>> = visible
+        .iter()
+        .enumerate()
+        .map(|(idx, clip)| {
+            let asset = assets_by_id.get(clip.asset_id.as_str());
+            let vid = asset.and_then(|a| a.video.as_ref());
+            let crop = crop_by_clip.get(idx).and_then(|c| *c);
+            let sw = (vid.map_or(1920, |v| v.width).max(1) as f32
+                * crop.map_or(1.0, |cr| cr.width))
+            .round()
+            .max(1.0);
+            let sh = (vid.map_or(1080, |v| v.height).max(1) as f32
+                * crop.map_or(1.0, |cr| cr.height))
+            .round()
+            .max(1.0);
+            let cam_track = asset
+                .and_then(|a| a.camera_track.as_ref())
+                .filter(|ct| ct.visible && !ct.source_path.trim().is_empty());
+            let has_cam = cam_track.is_some();
+            let eff_preset = if has_cam {
+                preset.as_str()
+            } else {
+                "no-webcam"
+            };
+            let cam_dims = cam_track.map(|ct| {
+                let cw = ct.width.unwrap_or(960).max(1) as f32 * webcam_crop_box.0;
+                let ch = ct.height.unwrap_or(720).max(1) as f32 * webcam_crop_box.1;
+                (cw.round().max(1.0), ch.round().max(1.0))
+            });
+            Some(compute_resolved_clip_layout(
+                (canvas_w, canvas_h),
+                max_content,
+                if format_fill { max_content } else { (sw, sh) },
+                cam_dims,
+                eff_preset,
+                webcam_size_frac,
+                &webcam_anchor,
+                &webcam_shape,
+                eff_cam_roundness,
+                frame,
+                format_fill,
+            ))
+        })
+        .collect();
+
+    let primary_layout = layout_by_clip.first().and_then(|l| l.clone());
+    let resolved_screen_rect = primary_layout.as_ref().map(|l| l.screen_rect);
+    let resolved_webcam_rect = primary_layout.as_ref().and_then(|l| l.webcam_rect);
+    let resolved_webcam_pos = resolved_webcam_rect.map(|r| WebcamPosition {
+        cx: r.x + r.width * 0.5,
+        cy: r.y + r.height * 0.5,
+    });
+    let resolved_screen_radius_frac = primary_layout.as_ref().and_then(|l| l.screen_radius_frac);
+    let resolved_webcam_radius_frac = primary_layout
+        .as_ref()
+        .and_then(|l| l.webcam_radius_frac)
+        .or(webcam_radius_frac);
+    let resolved_webcam_shape = primary_layout
+        .as_ref()
+        .and_then(|l| l.webcam_shape.clone())
+        .unwrap_or(webcam_shape);
+    let resolved_screen_cover = primary_layout
+        .as_ref()
+        .map(|l| l.screen_cover)
+        .filter(|&c| c);
+    let resolved_roundness_frac = if padding_pct > 0.0 || frame != SceneFrame::None {
+        border_radius / ROUNDNESS_REFERENCE_PX
+    } else {
+        0.0
+    };
+
     SceneDescription {
         clips,
         layout: SceneLayout {
             preset,
-            webcam_size: (webcam_size_preset / 100.0).clamp(0.10, 0.60),
-            webcam_shape,
+            webcam_size: webcam_size_frac,
+            webcam_shape: resolved_webcam_shape,
             webcam_mirror,
-            webcam_position: None,
+            webcam_position: resolved_webcam_pos,
             webcam_reactive_zoom,
             webcam_anchor: Some(webcam_anchor),
             webcam_crop,
-            webcam_rect: None,
-            screen_rect: None,
-            screen_radius_frac: None,
-            screen_cover: None,
-            screen_follow: None,
-            layout_by_clip: Vec::new(),
-            webcam_radius_frac,
+            webcam_rect: resolved_webcam_rect,
+            screen_rect: resolved_screen_rect,
+            screen_radius_frac: resolved_screen_radius_frac,
+            screen_cover: resolved_screen_cover,
+            screen_follow: format_fill.then_some(true),
+            layout_by_clip,
+            webcam_radius_frac: resolved_webcam_radius_frac,
         },
         effects: SceneEffects {
             padding,
             blur,
             shadow,
             webcam_shadow,
-            roundness_frac: border_radius / ROUNDNESS_REFERENCE_PX,
+            roundness_frac: resolved_roundness_frac,
             motion_blur,
             frame,
             frame_theme,
@@ -1361,6 +1477,325 @@ fn build_scene_annotation(
     }
 }
 
+/// Share of the frame kept at `padding_pct` (0–100): 1.0 at 0%, 0.6 at 100%.
+/// Exact mirror of `compositeLayout.ts#paddingFit`.
+pub fn padding_fit(padding_pct: f32) -> f32 {
+    1.0 - (padding_pct.clamp(0.0, 100.0) / 100.0) * 0.4
+}
+
+/// Exact mirror of `compositeLayout.ts#paddedContentSize`.
+pub fn padded_content_size(canvas_w: f32, canvas_h: f32, padding_pct: f32, even_border: bool) -> (f32, f32) {
+    let fit = padding_fit(padding_pct);
+    if !even_border {
+        return ((canvas_w * fit).round().max(1.0), (canvas_h * fit).round().max(1.0));
+    }
+    let border = ((1.0 - fit) * 0.5) * canvas_w.min(canvas_h);
+    (
+        (canvas_w - 2.0 * border).round().max(1.0),
+        (canvas_h - 2.0 * border).round().max(1.0),
+    )
+}
+
+/// Exact mirror of `compositeLayout.ts#autoFrameAspect`.
+pub fn auto_frame_aspect(composition_aspect: f32, padding_pct: f32) -> f32 {
+    let ar = composition_aspect.max(0.05);
+    let fit = padding_fit(padding_pct);
+    let elongation = ar.max(1.0 / ar);
+    let framed = fit * elongation + (1.0 - fit);
+    if ar >= 1.0 {
+        framed
+    } else {
+        1.0 / framed
+    }
+}
+
+fn frame_unit(screen: (f32, f32), canvas: (f32, f32)) -> f32 {
+    (screen.0 / canvas.0.max(1.0))
+        .max(screen.1 / canvas.1.max(1.0))
+        * canvas.0.min(canvas.1)
+}
+
+/// Approximate rest-state footprint `[left, top, right, bottom]` of a device/window frame
+/// matching `frameFootprint.ts#frameFootprint`.
+fn frame_footprint_insets(frame: SceneFrame, screen: (f32, f32), unit: f32) -> ([f32; 4], [f32; 4]) {
+    let zero = [0.0_f32; 4];
+    if frame == SceneFrame::None || unit <= 0.0 {
+        return (zero, zero);
+    }
+    match frame {
+        SceneFrame::Window | SceneFrame::WindowLight | SceneFrame::WindowDark => {
+            let line = 0.0012 * unit;
+            let bar = 0.04 * unit;
+            let b = [line, bar, line, line];
+            (b, b)
+        }
+        SceneFrame::Laptop => {
+            let s = (0.0356 + 0.0053) * unit;
+            let bot = (0.0409 + 0.0053) * unit;
+            let body = [s, s, s, bot];
+            // Laptop deck extends slightly below bottom chin at rest
+            let outer = [s * 1.15, s, s * 1.15, bot + 0.065 * unit];
+            let _ = screen;
+            (body, outer)
+        }
+        SceneFrame::Phone => {
+            let s = (0.014 + 0.0053) * unit;
+            let body = [s, s, s, s];
+            (body, body)
+        }
+        SceneFrame::Monitor => {
+            let s = (0.0178 + 0.0053) * unit;
+            let body = [s, s, s, s];
+            // Monitor neck + foot below chin
+            let outer = [s, s, s, s + 0.22 * unit];
+            (body, outer)
+        }
+        SceneFrame::None => (zero, zero),
+    }
+}
+
+fn snap_rect(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let left = x.round();
+    let top = y.round();
+    let width = ((x + w).round() - left).max(1.0);
+    let height = ((y + h).round() - top).max(1.0);
+    (left, top, width, height)
+}
+
+fn center_screen_px(
+    canvas: (f32, f32),
+    screen_size: (f32, f32),
+    max_content: (f32, f32),
+    frame: SceneFrame,
+) -> (f32, f32, f32, f32) {
+    if frame == SceneFrame::None {
+        let scale = (max_content.0 / screen_size.0.max(1.0))
+            .min(max_content.1 / screen_size.1.max(1.0));
+        let rw = (screen_size.0 * scale).round();
+        let rh = (screen_size.1 * scale).round();
+        if max_content.0 >= canvas.0
+            && max_content.1 >= canvas.1
+            && (canvas.0 - rw).abs() <= 4.0
+            && (canvas.1 - rh).abs() <= 4.0
+        {
+            return (0.0, 0.0, canvas.0, canvas.1);
+        }
+        return (
+            ((canvas.0 - rw) * 0.5).floor().max(0.0),
+            ((canvas.1 - rh) * 0.5).floor().max(0.0),
+            rw.max(1.0),
+            rh.max(1.0),
+        );
+    }
+    let screen_ar = screen_size.0 / screen_size.1.max(1.0);
+    let unit_screen = (1.0_f32, 1.0 / screen_ar);
+    let canvas_ar = canvas.0 / canvas.1.max(1.0);
+    let unit_canvas = (canvas_ar, 1.0_f32);
+    let u = frame_unit(unit_screen, unit_canvas);
+    let (_, outer) = frame_footprint_insets(frame, unit_screen, u);
+    let el_w = 1.0 + outer[0] + outer[2];
+    let el_h = unit_screen.1 + outer[1] + outer[3];
+    let scale = (max_content.0 / el_w).min(max_content.1 / el_h);
+    let ox = (canvas.0 - el_w * scale) * 0.5;
+    let oy = (canvas.1 - el_h * scale) * 0.5;
+    snap_rect(
+        ox + outer[0] * scale,
+        oy + outer[1] * scale,
+        scale,
+        unit_screen.1 * scale,
+    )
+}
+
+fn webcam_anchor_fractions(anchor: &str) -> (f32, f32) {
+    let fx = if anchor.ends_with("left") {
+        0.0
+    } else if anchor.ends_with("right") {
+        1.0
+    } else {
+        0.5
+    };
+    let fy = if anchor.starts_with("top") {
+        0.0
+    } else if anchor.starts_with("bottom") {
+        1.0
+    } else {
+        0.5
+    };
+    (fx, fy)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_resolved_clip_layout(
+    canvas: (f32, f32),
+    max_content: (f32, f32),
+    screen_size: (f32, f32),
+    webcam_size: Option<(f32, f32)>,
+    preset: &str,
+    webcam_size_frac: f32,
+    webcam_anchor: &str,
+    webcam_mask_shape: &str,
+    webcam_roundness: f32,
+    frame: SceneFrame,
+    format_fill: bool,
+) -> ResolvedClipLayout {
+    let to_frac = |r: (f32, f32, f32, f32)| SceneRect {
+        x: r.0 / canvas.0.max(1.0),
+        y: r.1 / canvas.1.max(1.0),
+        width: r.2 / canvas.0.max(1.0),
+        height: r.3 / canvas.1.max(1.0),
+    };
+    let rad_frac = |r: (f32, f32, f32, f32), rad_px: f32| {
+        let short = r.2.min(r.3);
+        if short > 0.0 {
+            Some(rad_px / short)
+        } else {
+            None
+        }
+    };
+
+    if preset == "camera-only" && webcam_size.is_some() {
+        let sr = center_screen_px(canvas, screen_size, max_content, SceneFrame::None);
+        return ResolvedClipLayout {
+            screen_rect: to_frac(sr),
+            webcam_rect: Some(SceneRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            }),
+            screen_radius_frac: None,
+            webcam_radius_frac: Some(0.0),
+            webcam_shape: Some("rectangle".to_owned()),
+            screen_cover: format_fill,
+        };
+    }
+
+    if preset == "no-webcam" {
+        let sr = center_screen_px(canvas, screen_size, max_content, frame);
+        return ResolvedClipLayout {
+            screen_rect: to_frac(sr),
+            webcam_rect: None,
+            screen_radius_frac: None,
+            webcam_radius_frac: None,
+            webcam_shape: Some(webcam_mask_shape.to_owned()),
+            screen_cover: format_fill,
+        };
+    }
+
+    if matches!(preset, "dual-frame" | "vertical-stack") {
+        let Some((cw, ch)) = webcam_size.filter(|&(w, h)| w > 0.0 && h > 0.0) else {
+            let sr = center_screen_px(canvas, screen_size, max_content, frame);
+            return ResolvedClipLayout {
+                screen_rect: to_frac(sr),
+                webcam_rect: None,
+                screen_radius_frac: None,
+                webcam_radius_frac: None,
+                webcam_shape: Some(webcam_mask_shape.to_owned()),
+                screen_cover: format_fill,
+            };
+        };
+        let _ = (cw, ch);
+        let is_row = preset == "dual-frame";
+        let gap = 0.02_f32;
+        let screen_ar = screen_size.0 / screen_size.1.max(1.0);
+        let unit_sh = 1.0 / screen_ar;
+        let unit_canvas = (canvas.0 / canvas.1.max(1.0), 1.0_f32);
+        let u = frame_unit((1.0, unit_sh), unit_canvas);
+        let (body, outer) = frame_footprint_insets(frame, (1.0, unit_sh), u);
+        let el_w = 1.0 + outer[0] + outer[2];
+        let el_h = unit_sh + outer[1] + outer[3];
+        let content_w = max_content.0.min(canvas.0).max(1.0);
+        let content_h = max_content.1.min(canvas.1).max(1.0);
+        let content_ar = content_w / content_h;
+        let cam_cross = if is_row {
+            body[1] + unit_sh + body[3]
+        } else {
+            body[0] + 1.0 + body[2]
+        };
+        let along_for_fill = if is_row {
+            content_ar * el_h - el_w - gap
+        } else {
+            el_w / content_ar - el_h - gap
+        };
+        let cam_along = along_for_fill.clamp(cam_cross / 1.25, cam_cross * 1.25);
+        let (unit_cw, unit_ch) = if is_row {
+            (cam_along, cam_cross)
+        } else {
+            (cam_cross, cam_along)
+        };
+        let (bw, bh) = if is_row {
+            (el_w + gap + cam_along, el_h)
+        } else {
+            (el_w, el_h + gap + cam_along)
+        };
+        let scale = (content_w / bw).min(content_h / bh);
+        let ox = (canvas.0 - bw * scale) * 0.5;
+        let oy = (canvas.1 - bh * scale) * 0.5;
+        let sr = snap_rect(ox + outer[0] * scale, oy + outer[1] * scale, scale, unit_sh * scale);
+        let cr = snap_rect(
+            if is_row {
+                ox + (el_w + gap) * scale
+            } else {
+                ox + (outer[0] - body[0]) * scale
+            },
+            if is_row {
+                oy + (outer[1] - body[1]) * scale
+            } else {
+                oy + (el_h + gap) * scale
+            },
+            unit_cw * scale,
+            unit_ch * scale,
+        );
+        let min_r = if is_row { 12.0_f32 } else { 8.0_f32 };
+        let cam_rad = (cr.2.min(cr.3) * 0.06).round().clamp(min_r, 24.0);
+        return ResolvedClipLayout {
+            screen_rect: to_frac(sr),
+            webcam_rect: Some(to_frac(cr)),
+            screen_radius_frac: rad_frac(sr, cam_rad),
+            webcam_radius_frac: rad_frac(cr, cam_rad),
+            webcam_shape: Some("rectangle".to_owned()),
+            screen_cover: true,
+        };
+    }
+
+    // Picture-in-Picture overlay
+    let sr = center_screen_px(canvas, screen_size, max_content, frame);
+    let Some((cw, ch)) = webcam_size.filter(|&(w, h)| w > 0.0 && h > 0.0) else {
+        return ResolvedClipLayout {
+            screen_rect: to_frac(sr),
+            webcam_rect: None,
+            screen_radius_frac: None,
+            webcam_radius_frac: None,
+            webcam_shape: Some(webcam_mask_shape.to_owned()),
+            screen_cover: format_fill,
+        };
+    };
+    let ref_dim = canvas.0.min(canvas.1);
+    let margin = (ref_dim * 0.02).round();
+    let max_dim = ref_dim * webcam_size_frac.clamp(0.15, 0.50);
+    let scale = (max_dim / cw).min(max_dim / ch);
+    let mut w = (cw * scale).round();
+    let mut h = (ch * scale).round();
+    if matches!(webcam_mask_shape, "circle" | "square") {
+        let side = w.min(h);
+        w = side;
+        h = side;
+    }
+    let (fx, fy) = webcam_anchor_fractions(webcam_anchor);
+    let wx = (margin + fx * (canvas.0 - 2.0 * margin - w)).round().max(0.0);
+    let wy = (margin + fy * (canvas.1 - 2.0 * margin - h)).round().max(0.0);
+    let rad_px = (webcam_roundness.clamp(0.0, 1.0) * w.min(h) * 0.5).round();
+    let wr = (wx, wy, w.max(1.0), h.max(1.0));
+    ResolvedClipLayout {
+        screen_rect: to_frac(sr),
+        webcam_rect: Some(to_frac(wr)),
+        screen_radius_frac: None,
+        webcam_radius_frac: rad_frac(wr, rad_px),
+        webcam_shape: Some(webcam_mask_shape.to_owned()),
+        screen_cover: format_fill,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1576,5 +2011,104 @@ mod tests {
         assert_eq!(scene.audio_tracks[0].kind, SceneAudioTrackKind::Voiceover);
         let crop = scene.layout.webcam_crop.expect("webcamCropPan fallback");
         assert!((crop.width - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn composite_layout_matches_legacy_even_border_pip_frame_and_9_16_follow() {
+        use crate::document::{AxcutAsset, AxcutAssetVideo, AxcutCameraTrack, AxcutClip, RegionOrigin};
+
+        let mut doc = create_empty_document("r3_layout", "R3 Layout", "2026-12-13T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: crate::document::AssetKind::Video,
+            label: "screen.mp4".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(12.0),
+            size_bytes: Some(4_243_229),
+            video: Some(AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: Some(AxcutCameraTrack {
+                source_path: "webcam.mp4".into(),
+                start_ms: 0.0,
+                offset_ms: 0,
+                visible: true,
+                width: Some(1280),
+                height: Some(720),
+            }),
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Clip 1".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        doc.legacy_editor = Some(serde_json::json!({
+            "aspectRatio": "auto",
+            "padding": 45,
+            "borderRadius": 12,
+            "frame": "none",
+            "webcamLayoutPreset": "picture-in-picture",
+            "webcamMaskShape": "square",
+            "webcamRoundness": 0.85,
+            "webcamSizePreset": 24,
+            "webcamAnchor": "bottom-right"
+        }));
+
+        // Legacy 02_editor_dark viewport: 683×417 (`autoFrameAspect(16/9, 45) = 1.6378`)
+        let scene = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 683,
+                height: 417,
+                fps: Some(60.0),
+            },
+        );
+        let sr = scene.layout.screen_rect.expect("screen_rect populated");
+        let sr_w = sr.width * 683.0;
+        let sr_h = sr.height * 417.0;
+        assert!(
+            (sr_w - 607.0).abs() <= 2.0 && (sr_h - 342.0).abs() <= 2.0,
+            "expected ~607x342 inner screen rect, got {sr_w:.1}x{sr_h:.1}"
+        );
+        assert!(scene.layout.screen_radius_frac.is_none());
+
+        let wr = scene.layout.webcam_rect.expect("webcam_rect populated");
+        let wr_w = wr.width * 683.0;
+        let wr_h = wr.height * 417.0;
+        assert!(
+            (wr_w - 56.0).abs() <= 2.0 && (wr_h - 56.0).abs() <= 2.0,
+            "expected ~56x56 square PiP bubble on 683x417, got {wr_w:.1}x{wr_h:.1}"
+        );
+
+        // Window & Monitor wire names map to real SceneFrame variants (never None)
+        doc.legacy_editor.as_mut().unwrap()["frame"] = serde_json::json!("window");
+        let win_scene = build_scene_description(&doc, SceneOutput { width: 683, height: 417, fps: Some(60.0) });
+        assert_eq!(win_scene.effects.frame, SceneFrame::Window);
+        doc.legacy_editor.as_mut().unwrap()["frame"] = serde_json::json!("monitor");
+        let mon_scene = build_scene_description(&doc, SceneOutput { width: 683, height: 417, fps: Some(60.0) });
+        assert_eq!(mon_scene.effects.frame, SceneFrame::Monitor);
+
+        // 9:16 portrait format with formatFollowCursor=true activates screen_cover + screen_follow
+        doc.legacy_editor.as_mut().unwrap()["frame"] = serde_json::json!("none");
+        doc.legacy_editor.as_mut().unwrap()["aspectRatio"] = serde_json::json!("9:16");
+        doc.legacy_editor.as_mut().unwrap()["formatFollowCursor"] = serde_json::json!(true);
+        let p_scene = build_scene_description(&doc, SceneOutput { width: 1080, height: 1920, fps: Some(60.0) });
+        assert_eq!(p_scene.layout.screen_cover, Some(true));
+        assert_eq!(p_scene.layout.screen_follow, Some(true));
     }
 }

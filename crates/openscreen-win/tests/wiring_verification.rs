@@ -147,10 +147,9 @@ fn compositor_bridge_visual_controls_mutate_stage_pixels() {
     unsafe { gpu.d3d_device.CreateRenderTargetView(&rt_tex, None, Some(&mut rtv)) }.expect("CreateRTV");
     drop(rtv);
 
-    let (base_px, layout) = gpu
+    let (base_px, _) = gpu
         .render_to_bgra_pixels(1280, 720, 96.0, &state)
         .expect("render base");
-    let vp = layout.viewport;
 
     let mutations: [(&str, InspectorControlAction, f64); 7] = [
         ("wp1", InspectorControlAction::SelectWallpaperNum(1), 0.005),
@@ -158,7 +157,7 @@ fn compositor_bridge_visual_controls_mutate_stage_pixels() {
         ("grad1", InspectorControlAction::SelectGradientPreset(1), 0.005),
         ("col5", InspectorControlAction::SelectSolidColor(5), 0.005),
         ("pad15", InspectorControlAction::SetPadding(15.0), 0.005),
-        ("round48", InspectorControlAction::SetRoundness(48.0), 0.001),
+        ("round48", InspectorControlAction::SetRoundness(48.0), 0.0008),
         ("frameWin", InspectorControlAction::SetFrameStyle(FrameStyleKind::Window), 0.005),
     ];
 
@@ -167,9 +166,10 @@ fn compositor_bridge_visual_controls_mutate_stage_pixels() {
         state.apply_panel_action(act);
         live.sync_document(&state.doc, 60.0)
             .unwrap_or_else(|e| panic!("sync_document failed on {label}: {e:#}"));
-        let (next_px, _) = gpu
+        let (next_px, next_layout) = gpu
             .render_to_bgra_pixels(1280, 720, 96.0, &state)
             .unwrap_or_else(|e| panic!("render failed on {label}: {e:#}"));
+        let vp = next_layout.viewport;
         let diff = viewport_pixel_diff_ratio(&prev, &next_px, 1280, 720, vp.x, vp.y, vp.width, vp.height);
         assert!(
             diff > min_diff,

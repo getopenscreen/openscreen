@@ -55,6 +55,8 @@ pub struct ThemeTokens {
     pub border: RgbaColor,
     pub border_soft: RgbaColor,
     pub border_hi: RgbaColor,
+    pub shell_rule: RgbaColor,
+    pub shell_rule_soft: RgbaColor,
     pub fg: RgbaColor,
     pub fg_2: RgbaColor,
     pub fg_emphasis: RgbaColor,
@@ -84,7 +86,7 @@ impl ThemeTokens {
     pub const fn light() -> Self {
         Self {
             mode: ThemeMode::Light,
-            bg: RgbaColor::from_hex(0xf8fafc, 1.0),
+            bg: RgbaColor::from_hex(0xeaeef3, 1.0),
             bg_glow: RgbaColor::from_hex(0xffffff, 1.0),
             surface: RgbaColor::from_hex(0xffffff, 1.0),
             surface_1: RgbaColor::from_hex(0xf1f5f9, 1.0),
@@ -94,6 +96,8 @@ impl ThemeTokens {
             border: RgbaColor::from_hex(0xe2e8f0, 1.0),
             border_soft: RgbaColor::from_hex(0xe6eaef, 1.0),
             border_hi: RgbaColor::from_hex(0xcbd5e1, 1.0),
+            shell_rule: RgbaColor::from_hex(0xcbd5e1, 1.0),
+            shell_rule_soft: RgbaColor::from_hex(0xd3dbe4, 1.0),
             fg: RgbaColor::from_hex(0x0f172a, 1.0),
             fg_2: RgbaColor::from_hex(0x334155, 1.0),
             fg_emphasis: RgbaColor::from_hex(0x020617, 1.0),
@@ -112,11 +116,11 @@ impl ThemeTokens {
             danger_soft: RgbaColor::from_hex(0xef4444, 0.12),
             warn: RgbaColor::from_hex(0xf59e0b, 1.0),
             warn_soft: RgbaColor::from_hex(0xf59e0b, 0.14),
-            topbar_h: 48.0,
-            rail_w: 48.0,
-            inspector_w: 300.0,
-            chat_w: 332.0,
-            bottom_h: 268.0,
+            topbar_h: 57.0,
+            rail_w: 52.0,
+            inspector_w: 316.0,
+            chat_w: 392.0,
+            bottom_h: 392.0,
         }
     }
 
@@ -133,6 +137,8 @@ impl ThemeTokens {
             border: RgbaColor::from_hex(0x252a35, 1.0),
             border_soft: RgbaColor::from_hex(0x1c2029, 1.0),
             border_hi: RgbaColor::from_hex(0x3a4150, 1.0),
+            shell_rule: RgbaColor::from_hex(0x252a35, 1.0),
+            shell_rule_soft: RgbaColor::from_hex(0x1c2029, 1.0),
             fg: RgbaColor::from_hex(0xe6e9ef, 1.0),
             fg_2: RgbaColor::from_hex(0xf3f5f8, 1.0),
             fg_emphasis: RgbaColor::from_hex(0xffffff, 1.0),
@@ -141,7 +147,7 @@ impl ThemeTokens {
             brand: RgbaColor::from_hex(0x10b981, 1.0),
             brand_lo: RgbaColor::from_hex(0x34d399, 1.0),
             accent_on: RgbaColor::from_hex(0x0a0d12, 1.0),
-            accent_soft: RgbaColor::from_hex(0x10b981, 0.16),
+            accent_soft: RgbaColor::from_hex(0x10b981, 0.14),
             accent_border: RgbaColor::from_hex(0x10b981, 0.30),
             playhead: RgbaColor::from_hex(0x6c55ff, 1.0),
             zoom: RgbaColor::from_hex(0x3b82f6, 1.0),
@@ -151,11 +157,11 @@ impl ThemeTokens {
             danger_soft: RgbaColor::from_hex(0xf87171, 0.16),
             warn: RgbaColor::from_hex(0xfbbf24, 1.0),
             warn_soft: RgbaColor::from_hex(0xfbbf24, 0.16),
-            topbar_h: 48.0,
-            rail_w: 48.0,
-            inspector_w: 300.0,
-            chat_w: 332.0,
-            bottom_h: 268.0,
+            topbar_h: 57.0,
+            rail_w: 52.0,
+            inspector_w: 316.0,
+            chat_w: 392.0,
+            bottom_h: 392.0,
         }
     }
 

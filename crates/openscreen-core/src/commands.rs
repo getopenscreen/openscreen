@@ -354,22 +354,37 @@ pub fn apply_command_raw(
             {
                 bail!("invalid zoom range [{start_ms}, {end_ms}]");
             }
-            let anchored_clip = clip_id.or_else(|| {
-                let s = start_ms / 1000.0;
-                doc.timeline
-                    .clips
-                    .iter()
-                    .find(|c| s >= c.timeline_start_sec && s <= c.timeline_end_sec)
-                    .map(|c| c.id.clone())
-            });
+            let anchored_clip_obj = clip_id
+                .as_deref()
+                .and_then(|cid| doc.timeline.clips.iter().find(|c| c.id == cid))
+                .or_else(|| {
+                    let s = start_ms / 1000.0;
+                    doc.timeline
+                        .clips
+                        .iter()
+                        .find(|c| s >= c.timeline_start_sec && s <= c.timeline_end_sec)
+                });
+            let anchored_clip = anchored_clip_obj.map(|c| c.id.clone()).or(clip_id);
+            let (source_start_sec, source_end_sec) = if let Some(c) = anchored_clip_obj {
+                let s0 = c.source_start_sec + ((start_ms / 1000.0) - c.timeline_start_sec).max(0.0);
+                let max_src = c.resolved_source_end_sec();
+                let s1 = (c.source_start_sec + ((end_ms / 1000.0) - c.timeline_start_sec)).min(max_src);
+                if s1 > s0 + 0.01 {
+                    (Some(s0), Some(s1))
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
             let zoom_id = next_unique_id("zoom");
             doc.zoom_ranges.push(AxcutZoomRegion {
                 id: zoom_id.clone(),
                 start_ms,
                 end_ms,
                 clip_id: anchored_clip,
-                source_start_sec: None,
-                source_end_sec: None,
+                source_start_sec,
+                source_end_sec,
                 depth: depth.clamp(1, 6),
                 focus: ZoomFocus {
                     cx: cx.clamp(0.0, 1.0),

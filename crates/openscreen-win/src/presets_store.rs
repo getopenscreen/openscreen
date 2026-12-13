@@ -124,40 +124,37 @@ fn slug_for_name(name: &str) -> String {
 }
 
 pub fn builtin_style_presets() -> Vec<StylePresetEntry> {
-    STUDIO_PRESETS
-        .iter()
-        .enumerate()
-        .map(|(i, spec)| StylePresetEntry {
-            id: format!("builtin_{i}"),
-            name: spec.label.to_owned(),
-            builtin: true,
-            default_for_new: false,
-            appearance: StylePresetAppearance {
-                wallpaper_value: spec.wallpaper.to_owned(),
-                wallpaper_motion: WallpaperMotionKind::None,
-                bg_blur_pct: 12.0,
-                aspect_ratio: spec.ratio.to_owned(),
-                frame_style: spec.frame,
-                frame_theme: FrameThemeKind::Dark,
-                shadow_level: spec.shadow,
-                padding_pct: spec.padding_pct,
-                roundness_px: spec.roundness_px,
-                motion_blur_pct: 20.0,
-                cam_preset: CamLayoutPreset::PictureInPicture,
-                cam_shape: CamMaskShape::Square,
-                cam_anchor: CamAnchorKind::BottomRight,
-                cam_size_pct: 24.0,
-                cam_bg_mode: CamBackgroundMode::None,
-                cam_shadow: ShadowLevelKind::Medium,
-                cursor_theme: "default".to_owned(),
-                cursor_size: 100.0,
-                cursor_smooth: true,
-                cursor_3d: false,
-                click_bounce: true,
-                click_impact: false,
-            },
-        })
-        .collect()
+    let spec = &STUDIO_PRESETS[0];
+    vec![StylePresetEntry {
+        id: "builtin_openscreen".to_owned(),
+        name: "OpenScreen".to_owned(),
+        builtin: true,
+        default_for_new: false,
+        appearance: StylePresetAppearance {
+            wallpaper_value: "/wallpapers/wallpaper11.jpg".to_owned(),
+            wallpaper_motion: WallpaperMotionKind::None,
+            bg_blur_pct: 0.0,
+            aspect_ratio: spec.ratio.to_owned(),
+            frame_style: FrameStyleKind::None,
+            frame_theme: FrameThemeKind::Dark,
+            shadow_level: ShadowLevelKind::Medium,
+            padding_pct: 45.0,
+            roundness_px: 12.0,
+            motion_blur_pct: 0.0,
+            cam_preset: CamLayoutPreset::PictureInPicture,
+            cam_shape: CamMaskShape::Square,
+            cam_anchor: CamAnchorKind::BottomRight,
+            cam_size_pct: 24.0,
+            cam_bg_mode: CamBackgroundMode::None,
+            cam_shadow: ShadowLevelKind::Medium,
+            cursor_theme: "default".to_owned(),
+            cursor_size: 100.0,
+            cursor_smooth: true,
+            cursor_3d: false,
+            click_bounce: true,
+            click_impact: false,
+        },
+    }]
 }
 
 pub struct StylePresetStore {

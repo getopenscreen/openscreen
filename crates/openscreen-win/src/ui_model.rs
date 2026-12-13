@@ -388,16 +388,16 @@ pub fn pill_expanded_hit(rect: RectF, kind: TimelinePillKind, px: f32, py: f32) 
     rect.contains(px, py) || pill_resize_edge_hit(rect, kind, px, py).is_some()
 }
 
-/// Circular edit-clip badge centered on the top-left of roomy `Clip` pills in `V4Timeline`.
+/// Circular edit-clip badge (`30×30`, inset `8px`) matching `.tlClipEdit` in `EditorShellV4.module.css`.
 pub fn clip_edit_badge_rect(pill_rect: RectF) -> Option<RectF> {
-    if pill_rect.width <= 42.0 {
+    if pill_rect.width <= 46.0 {
         return None;
     }
     Some(RectF {
-        x: pill_rect.x + 6.0,
-        y: pill_rect.y + 6.0,
-        width: 24.0,
-        height: 24.0,
+        x: pill_rect.x + 8.0,
+        y: pill_rect.y + 8.0,
+        width: 30.0,
+        height: 30.0,
     })
 }
 
@@ -494,6 +494,8 @@ pub enum ActiveDialog {
     ManageRecordings,
     Shortcuts,
     About,
+    RecordSourcePicker,
+    ChatHistory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -684,6 +686,9 @@ pub enum AppMenuAction {
     ToggleNotes,
     ToggleTheme,
     CycleLocale,
+    ToggleLanguageSubmenu,
+    SelectLocale(&'static str),
+    CheckForUpdates,
     ShowAbout,
     SaveDiagnostics,
     StarOnGithub,
@@ -725,6 +730,56 @@ pub enum ControlVisual {
     CamAnchor(CamAnchorKind),
     DangerOutline,
     HelpPopover,
+    ProseWord {
+        active_playhead: bool,
+        trimmed: bool,
+        edited: bool,
+        editing: bool,
+    },
+    SilencePill {
+        trimmed: bool,
+    },
+    ClipBlockHead(usize),
+    DashedNotice,
+    EmptyTranscriptHero,
+    DisclosureRow {
+        expanded: bool,
+    },
+    InlineActionBadge(crate::lucide_data::VectorIcon),
+    RecRowToggle {
+        icon: crate::lucide_data::VectorIcon,
+    },
+    RecRowPicker {
+        icon: crate::lucide_data::VectorIcon,
+    },
+    SourceThumbCard {
+        is_window: bool,
+        resolution: String,
+    },
+    ExportFormatCard(crate::lucide_data::VectorIcon),
+    ExportQualityCard,
+    ProviderCard {
+        model: String,
+        connected: bool,
+    },
+    PrimaryIconButton(crate::lucide_data::VectorIcon),
+    SettingsToggleRow {
+        side_label: String,
+        note: Option<String>,
+    },
+    Zoom3dCard(&'static str),
+    ResetIconButton,
+    PresetMenuRow {
+        is_builtin: bool,
+        is_default: bool,
+    },
+    PresetDivider,
+    DividerLine,
+    InlineSectionHeader,
+    GhostButton,
+    GhostIconButton(crate::lucide_data::VectorIcon),
+    BgSegmentedTab,
+    InlineLabeledInput,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -740,6 +795,7 @@ pub enum InspectorControlAction {
     SetWallpaperMotion(WallpaperMotionKind),
     SetBgBlur(f32),
     SetAspectRatio(String),
+    SetFormatFollowCursor(bool),
     SetFrameStyle(FrameStyleKind),
     SetFrameTheme(FrameThemeKind),
     SetShadowLevel(ShadowLevelKind),
@@ -799,9 +855,14 @@ pub enum InspectorControlAction {
     DeleteCaptionTranslation,
     SetCaptionLane(&'static str),
     TranslateCaptions,
+    ToggleCaptionsCustomize,
     SeekTranscriptWord(f64),
     SelectTranscriptWord(String, f64),
     ToggleTrimSelectedWord,
+    TrimSelectedProseWords,
+    ToggleTrimSilence(f64, f64),
+    RevertEditedWord(String),
+    RestoreTrimmedWord(String),
     StartEditSelectedWord,
     CommitEditSelectedWord,
     InsertSynthWord,
@@ -897,6 +958,12 @@ pub enum InspectorControlAction {
     ToggleNotesWindow,
     RecSetSourceFilter(&'static str),
     RecCycleSource,
+    OpenRecordSourcePicker,
+    RefreshRecordSources,
+    SetRecordSourceModalTab(&'static str),
+    SelectRecordSourceById(String),
+    CycleRecMicDevice,
+    CycleRecCamDevice,
     RecToggleCountdown,
     RecChangeFolder,
     RecResetFolder,
@@ -906,6 +973,12 @@ pub enum InspectorControlAction {
     ManageRecReveal(PathBuf),
     ManageRecDelete(PathBuf),
     ShortcutBeginCapture(crate::shortcuts_store::ShortcutActionId),
+    SettingsOpenProvider(usize),
+    SettingsBackToProviders,
+    ToggleAudioTts,
+    PresetRequestDelete(String),
+    PresetCancelDelete,
+    OpenChatHistory,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -967,6 +1040,7 @@ pub struct EditorLayout {
     pub inspector_content_height: f32,
     pub inspector_help_btn: RectF,
     pub inspector_collapse_btn: RectF,
+    pub inspector_header_action_btn: Option<RectF>,
     pub inspector_facet_btns: Vec<(InspectorFacet, RectF)>,
     pub inspector_controls: Vec<PanelControl>,
     pub media_search_rect: RectF,
@@ -1002,7 +1076,12 @@ pub struct EditorLayout {
     pub presets_controls: Vec<PanelControl>,
     pub chat_controls: Vec<PanelControl>,
     pub dialog_panel: Option<RectF>,
+    pub dialog_body_rect: Option<RectF>,
+    pub dialog_content_height: f32,
     pub dialog_controls: Vec<PanelControl>,
+    pub clip_picker_panel: Option<RectF>,
+    pub clip_picker_controls: Vec<PanelControl>,
+    pub chat_resize_handle_rect: RectF,
     pub edit_clip_preview_rect: Option<RectF>,
     pub edit_clip_crop_rect: Option<RectF>,
     pub edit_clip_trim_track_rect: Option<RectF>,
@@ -1071,10 +1150,11 @@ pub struct HudPilotState {
 
 impl HudPilotState {
     pub fn bottom_centered(screen_w: f32, screen_h: f32, content_protection_enabled: bool) -> Self {
-        let bar_w = 576.0_f32;
+        // Exact v2.5.0 floating HUD dimensions measured from `01_hud.png` (`666×54` opaque pill)
+        let bar_w = 666.0_f32;
         let bar_h = 54.0_f32;
         let x = ((screen_w - bar_w) * 0.5).max(0.0);
-        let y = (screen_h - bar_h - 76.0).max(0.0);
+        let y = (screen_h - bar_h - 62.0).max(0.0);
         Self {
             visible: true,
             recording: false,
@@ -1082,8 +1162,8 @@ impl HudPilotState {
             elapsed_sec: 0.0,
             content_protection_enabled,
             vertical_layout: false,
-            mic_enabled: true,
-            system_audio_enabled: true,
+            mic_enabled: false,
+            system_audio_enabled: false,
             camera_enabled: false,
             editable_cursor: true,
             source_label: "Screen".into(),
@@ -1094,32 +1174,22 @@ impl HudPilotState {
                 width: bar_w,
                 height: bar_h,
             },
-            drag_btn: RectF { x: x + 8.0, y: y + 11.0, width: 18.0, height: 32.0 },
-            layout_toggle_btn: RectF { x: x + 28.0, y: y + 11.0, width: 28.0, height: 32.0 },
-            source_btn: RectF { x: x + 60.0, y: y + 11.0, width: 84.0, height: 32.0 },
-            sys_audio_btn: RectF { x: x + 150.0, y: y + 11.0, width: 32.0, height: 32.0 },
-            device_group_rect: RectF { x: x + 188.0, y: y + 10.0, width: 102.0, height: 34.0 },
-            mic_btn: RectF { x: x + 191.0, y: y + 12.0, width: 30.0, height: 30.0 },
-            camera_btn: RectF { x: x + 224.0, y: y + 12.0, width: 30.0, height: 30.0 },
-            device_settings_btn: RectF { x: x + 257.0, y: y + 12.0, width: 30.0, height: 30.0 },
-            cursor_btn: RectF { x: x + 296.0, y: y + 11.0, width: 32.0, height: 32.0 },
-            record_btn: RectF {
-                x: x + 336.0,
-                y: y + 9.0,
-                width: 36.0,
-                height: 36.0,
-            },
-            studio_btn: RectF {
-                x: x + 380.0,
-                y: y + 11.0,
-                width: 34.0,
-                height: 32.0,
-            },
-            cancel_btn: RectF { x: x + 416.0, y: y + 11.0, width: 46.0, height: 32.0 },
-            notes_btn: RectF { x: x + 422.0, y: y + 11.0, width: 30.0, height: 32.0 },
-            locale_btn: RectF { x: x + 456.0, y: y + 11.0, width: 34.0, height: 32.0 },
-            hide_btn: RectF { x: x + 494.0, y: y + 11.0, width: 30.0, height: 32.0 },
-            close_btn: RectF { x: x + 530.0, y: y + 11.0, width: 34.0, height: 32.0 },
+            drag_btn: RectF { x: x + 12.0, y: y + 10.0, width: 28.0, height: 34.0 },
+            layout_toggle_btn: RectF { x: x + 52.0, y: y + 10.0, width: 32.0, height: 34.0 },
+            source_btn: RectF { x: x + 90.0, y: y + 10.0, width: 88.0, height: 34.0 },
+            sys_audio_btn: RectF { x: x + 194.0, y: y + 10.0, width: 32.0, height: 34.0 },
+            device_group_rect: RectF { x: x + 235.0, y: y + 8.0, width: 106.0, height: 38.0 },
+            mic_btn: RectF { x: x + 238.0, y: y + 11.0, width: 32.0, height: 32.0 },
+            camera_btn: RectF { x: x + 272.0, y: y + 11.0, width: 32.0, height: 32.0 },
+            device_settings_btn: RectF { x: x + 306.0, y: y + 11.0, width: 32.0, height: 32.0 },
+            cursor_btn: RectF { x: x + 349.0, y: y + 10.0, width: 35.0, height: 34.0 },
+            record_btn: RectF { x: x + 394.0, y: y + 10.0, width: 34.0, height: 34.0 },
+            studio_btn: RectF { x: x + 433.0, y: y + 10.0, width: 34.0, height: 34.0 },
+            cancel_btn: RectF { x: x + 471.0, y: y + 10.0, width: 52.0, height: 34.0 },
+            notes_btn: RectF { x: x + 471.0, y: y + 10.0, width: 34.0, height: 34.0 },
+            locale_btn: RectF { x: x + 518.0, y: y + 10.0, width: 58.0, height: 34.0 },
+            hide_btn: RectF { x: x + 586.0, y: y + 10.0, width: 32.0, height: 34.0 },
+            close_btn: RectF { x: x + 622.0, y: y + 10.0, width: 34.0, height: 34.0 },
         }
     }
 
@@ -1252,6 +1322,17 @@ pub enum ActiveDrag {
         id: String,
         viewport_rect: RectF,
     },
+    MediaCardDrag {
+        asset_id: String,
+        anchor_x: f32,
+        anchor_y: f32,
+        cur_x: f32,
+        cur_y: f32,
+    },
+    TranscriptProseSelect {
+        anchor_word_id: String,
+    },
+    ChatResize,
 }
 
 pub const BG_PRESETS: &[(u32, u32, &str)] = &[
@@ -1461,7 +1542,14 @@ pub struct EditorPilotState {
     pub motion_blur_pct: f32,
     pub depth_of_field: bool,
     pub aspect_ratio: String,
+    pub format_follow_cursor: bool,
+    pub app_menu_lang_open: bool,
+    pub app_menu_lang_scroll: f32,
     pub help_popover_open: bool,
+    pub captions_customize_open: bool,
+    pub transcript_prose_selected_ids: Vec<String>,
+    pub transcript_hovered_word_id: Option<String>,
+    pub media_selected_asset_id: Option<String>,
     pub timeline_zoom: f32,
     pub timeline_scroll_x: f32,
     pub waveform_peaks: Vec<f32>,
@@ -1511,6 +1599,12 @@ pub struct EditorPilotState {
     pub preset_inline_mode: crate::presets_store::PresetInlineMode,
     pub preset_name_draft: String,
     pub preset_expanded_id: Option<String>,
+    pub preset_confirm_delete_id: Option<String>,
+    pub dialog_scroll_y: f32,
+    pub settings_provider_detail_open: bool,
+    pub clip_picker_open: bool,
+    pub chat_panel_width: f32,
+    pub audio_tts_expanded: bool,
     pub chat_sessions: crate::chat_store::ChatSessionStore,
     pub chat_undo_batch_doc: Option<AxcutDocument>,
     pub available_llm_models: Vec<String>,
@@ -1525,7 +1619,13 @@ pub struct EditorPilotState {
     pub rec_hide_icons: bool,
     pub rec_sources: Vec<DisplaySourceOption>,
     pub rec_source_idx: usize,
+    pub rec_source_chosen: bool,
+    pub rec_source_modal_tab: &'static str,
     pub rec_source_filter: String,
+    pub rec_mic_devices: Vec<String>,
+    pub rec_mic_device_idx: usize,
+    pub rec_cam_devices: Vec<String>,
+    pub rec_cam_device_idx: usize,
     pub rec_countdown_sec: u8,
     pub rec_countdown_remaining: Option<u8>,
     pub rec_mic_level: f32,
@@ -1666,8 +1766,10 @@ impl EditorPilotState {
             })
             .unwrap_or(ShadowLevelKind::Medium);
         let frame_style = match legacy.and_then(|m| m.get("frame")).and_then(|v| v.as_str()) {
-            Some("window") => FrameStyleKind::Window,
-            Some("browser") => FrameStyleKind::Browser,
+            Some("window") | Some("browser") | Some("window-light") | Some("window-dark") => {
+                FrameStyleKind::Window
+            }
+            Some("monitor") | Some("screen") => FrameStyleKind::Browser,
             Some("laptop") => FrameStyleKind::Laptop,
             Some("phone") => FrameStyleKind::Phone,
             _ => FrameStyleKind::None,
@@ -1689,6 +1791,10 @@ impl EditorPilotState {
             Some("auto") | Some("Auto") | None => "Auto".to_string(),
             Some(other) => other.to_string(),
         };
+        let format_follow_cursor = legacy
+            .and_then(|m| m.get("formatFollowCursor"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let mute_recording = legacy
             .and_then(|m| m.get("recordingMuted"))
             .and_then(|v| v.as_bool())
@@ -1700,7 +1806,7 @@ impl EditorPilotState {
         let cursor_auto_hide = legacy
             .and_then(|m| m.get("cursorAutoHide"))
             .and_then(|v| v.as_bool())
-            .unwrap_or(true);
+            .unwrap_or(false);
         let cursor_theme = legacy
             .and_then(|m| m.get("cursorTheme"))
             .and_then(|v| v.as_str())
@@ -1870,7 +1976,14 @@ impl EditorPilotState {
             motion_blur_pct,
             depth_of_field,
             aspect_ratio,
+            format_follow_cursor,
+            app_menu_lang_open: false,
+            app_menu_lang_scroll: 0.0,
             help_popover_open: false,
+            captions_customize_open: false,
+            transcript_prose_selected_ids: Vec::new(),
+            transcript_hovered_word_id: None,
+            media_selected_asset_id: None,
             timeline_zoom: 1.0,
             timeline_scroll_x: 0.0,
             waveform_peaks: Vec::new(),
@@ -1915,7 +2028,7 @@ impl EditorPilotState {
             caption_target_lang: "fr".into(),
             selected_transcript_word_id: None,
             transcript_word_edit_draft: String::new(),
-            mcp_server_enabled: true,
+            mcp_server_enabled: false,
             mcp_status: crate::mcp_runtime::McpRuntimeStatus::default(),
             mcp_port_draft: openscreen_core::secrets::DEFAULT_MCP_PORT.to_string(),
             mcp_show_token: false,
@@ -1923,14 +2036,20 @@ impl EditorPilotState {
             preset_inline_mode: crate::presets_store::PresetInlineMode::Idle,
             preset_name_draft: String::new(),
             preset_expanded_id: None,
+            preset_confirm_delete_id: None,
+            dialog_scroll_y: 0.0,
+            settings_provider_detail_open: false,
+            clip_picker_open: false,
+            chat_panel_width: 392.0,
+            audio_tts_expanded: false,
             chat_sessions,
             chat_undo_batch_doc: None,
             available_llm_models,
             export_running: false,
             export_last_output_path: None,
             auto_focus_all: false,
-            rec_system_audio: true,
-            rec_mic: true,
+            rec_system_audio: false,
+            rec_mic: false,
             rec_camera: false,
             rec_editable_cursor: true,
             rec_auto_zoom: true,
@@ -1943,7 +2062,19 @@ impl EditorPilotState {
                 height: 1080,
             }],
             rec_source_idx: 0,
+            rec_source_chosen: false,
+            rec_source_modal_tab: "screens",
             rec_source_filter: "display".into(),
+            rec_mic_devices: vec![
+                "Default Microphone".into(),
+                "System Communications Mic".into(),
+            ],
+            rec_mic_device_idx: 0,
+            rec_cam_devices: vec![
+                "Integrated Webcam".into(),
+                "Virtual Studio Camera".into(),
+            ],
+            rec_cam_device_idx: 0,
             rec_countdown_sec: 0,
             rec_countdown_remaining: None,
             rec_mic_level: 0.0,
@@ -2075,8 +2206,43 @@ impl EditorPilotState {
             .min(self.edit_clip_source_end_sec);
         self.edit_clip_crop_ratio = None;
         self.dialog = ActiveDialog::EditClip;
+        self.dialog_scroll_y = 0.0;
+        self.clip_picker_open = false;
         self.app_menu_open = false;
         self.presets_menu_open = false;
+    }
+
+    pub fn edit_clip_is_dirty(&self) -> bool {
+        let clip = self
+            .editing_clip_id
+            .as_deref()
+            .and_then(|cid| self.doc.timeline.clips.iter().find(|c| c.id == cid))
+            .or_else(|| self.doc.timeline.clips.first());
+        let Some(clip) = clip else {
+            return false;
+        };
+        let orig_start = clip.source_start_sec;
+        let orig_end = clip
+            .source_end_sec
+            .unwrap_or(clip.source_start_sec + (clip.timeline_end_sec - clip.timeline_start_sec).max(0.5));
+        let (ox, oy, ow, oh) = clip
+            .crop_region
+            .as_ref()
+            .map(|c| (c.x as f32, c.y as f32, c.width as f32, c.height as f32))
+            .unwrap_or((0.0, 0.0, 1.0, 1.0));
+        let orig_rot = match clip.rotation.unwrap_or(0) % 360 {
+            90 => 90,
+            180 => 180,
+            270 => 270,
+            _ => 0,
+        };
+        (self.edit_clip_source_start_sec - orig_start).abs() > 0.02
+            || (self.edit_clip_source_end_sec - orig_end).abs() > 0.02
+            || (self.edit_clip_crop_x - ox).abs() > 0.002
+            || (self.edit_clip_crop_y - oy).abs() > 0.002
+            || (self.edit_clip_crop_w - ow).abs() > 0.002
+            || (self.edit_clip_crop_h - oh).abs() > 0.002
+            || self.edit_clip_rotation_deg != orig_rot
     }
 
     pub fn hydrate_settings(
@@ -2112,7 +2278,8 @@ impl EditorPilotState {
         self.stt_language = loaded.tts_audio_config.stt_language.clone();
         self.auto_transcribe_import = loaded.tts_audio_config.auto_transcribe_import;
         self.voice_enhance_enabled = loaded.tts_audio_config.voice_enhance_enabled;
-        self.mute_recording = loaded.tts_audio_config.mute_recording;
+        // `mute_recording` is strictly per-project (`legacyEditor.recordingMuted`, default false);
+        // never let global `tts-config.json` overwrite an open project's mute state.
         self.tts_provider_idx = crate::settings_store::TTS_PROVIDER_SPECS
             .iter()
             .position(|(id, _, _, _)| *id == loaded.tts_audio_config.tts_provider)
@@ -2237,7 +2404,8 @@ impl EditorPilotState {
                 stt_language: self.stt_language.clone(),
                 auto_transcribe_import: self.auto_transcribe_import,
                 voice_enhance_enabled: self.voice_enhance_enabled,
-                mute_recording: self.mute_recording,
+                // Keep global tts-config.json clean; mute state lives per-project in `legacyEditor.recordingMuted`.
+                mute_recording: false,
             },
             recordings_dir: self
                 .recordings_dir_override
@@ -2388,6 +2556,36 @@ impl EditorPilotState {
         format!("{w}×{h}")
     }
 
+    pub fn format_fill_available(&self) -> bool {
+        if self.aspect_ratio.eq_ignore_ascii_case("auto")
+            || self.aspect_ratio.eq_ignore_ascii_case("native")
+        {
+            return false;
+        }
+        let target_ar = match self.aspect_ratio.as_str() {
+            "9:16" => 9.0_f32 / 16.0,
+            "1:1" => 1.0,
+            "4:3" => 4.0 / 3.0,
+            "4:5" => 4.0 / 5.0,
+            "16:10" => 16.0 / 10.0,
+            "10:16" => 10.0 / 16.0,
+            "16:9" => 16.0 / 9.0,
+            other => {
+                if let Some((a, b)) = other.split_once(':') {
+                    match (a.parse::<f32>(), b.parse::<f32>()) {
+                        (Ok(aw), Ok(ah)) if aw > 0.0 && ah > 0.0 => aw / ah,
+                        _ => return false,
+                    }
+                } else {
+                    return false;
+                }
+            }
+        };
+        let (rw, rh) = self.reference_video_dims();
+        let src_ar = (rw as f32) / (rh.max(1) as f32);
+        ((src_ar / target_ar) - 1.0).abs() >= 0.01
+    }
+
     pub fn original_format_info(&self) -> Option<(String, String)> {
         let (rw, rh) = self.reference_video_dims();
         if rw == 0 || rh == 0 {
@@ -2494,9 +2692,267 @@ impl EditorPilotState {
         Ok(out)
     }
 
+    pub fn sync_cached_fields_from_doc(&mut self) {
+        let legacy = self.doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+        let raw_wallpaper = legacy
+            .and_then(|m| m.get("wallpaper"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self.wallpaper_value = raw_wallpaper.unwrap_or_else(|| {
+            if let Some(grad) = legacy.and_then(|m| m.get("wallpaperGradient")) {
+                if let Some(stops) = grad.get("stops").and_then(|v| v.as_array()) {
+                    let s0 = stops.first().and_then(|v| v.as_str()).unwrap_or("#3b82f6");
+                    let s1 = stops.get(1).and_then(|v| v.as_str()).unwrap_or("#8b5cf6");
+                    return format!("linear-gradient(135deg, {s0}, {s1})");
+                }
+            }
+            "/wallpapers/wallpaper11.jpg".to_string()
+        });
+        self.bg_tab = if legacy.and_then(|m| m.get("wallpaperGradient")).is_some()
+            || self.wallpaper_value.starts_with("linear-gradient(")
+            || self.wallpaper_value.starts_with("radial-gradient(")
+            || self.wallpaper_value.starts_with("conic-gradient(")
+        {
+            BgTabKind::Gradient
+        } else if self.wallpaper_value.starts_with('#') {
+            BgTabKind::Color
+        } else {
+            BgTabKind::Image
+        };
+        self.wallpaper_motion =
+            match legacy.and_then(|m| m.get("wallpaperMotion")).and_then(|v| v.as_str()) {
+                Some("drift") => WallpaperMotionKind::Drift,
+                Some("aurora") => WallpaperMotionKind::Aurora,
+                Some("waves") => WallpaperMotionKind::Waves,
+                _ => WallpaperMotionKind::None,
+            };
+        self.bg_blur_pct = legacy
+            .and_then(|m| m.get("backgroundBlur"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(0.0);
+        self.padding_pct = legacy
+            .and_then(|m| m.get("padding"))
+            .and_then(|v| v.as_f64())
+            .map(|p| p.clamp(0.0, 100.0) as f32)
+            .unwrap_or(50.0);
+        self.roundness_px = legacy
+            .and_then(|m| m.get("borderRadius"))
+            .and_then(|v| v.as_f64())
+            .map(|r| r.clamp(0.0, 48.0) as f32)
+            .unwrap_or(12.0);
+        self.shadow_level = legacy
+            .and_then(|m| m.get("shadowIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|s| {
+                if s <= 0.05 {
+                    ShadowLevelKind::None
+                } else if s < 0.5 {
+                    ShadowLevelKind::Light
+                } else if s < 0.8 {
+                    ShadowLevelKind::Medium
+                } else {
+                    ShadowLevelKind::Strong
+                }
+            })
+            .unwrap_or(ShadowLevelKind::Medium);
+        self.frame_style = match legacy.and_then(|m| m.get("frame")).and_then(|v| v.as_str()) {
+            Some("window") | Some("browser") | Some("window-light") | Some("window-dark") => {
+                FrameStyleKind::Window
+            }
+            Some("monitor") | Some("screen") => FrameStyleKind::Browser,
+            Some("laptop") => FrameStyleKind::Laptop,
+            Some("phone") => FrameStyleKind::Phone,
+            _ => FrameStyleKind::None,
+        };
+        self.frame_theme = match legacy.and_then(|m| m.get("frameTheme")).and_then(|v| v.as_str()) {
+            Some("light") => FrameThemeKind::Light,
+            _ => FrameThemeKind::Dark,
+        };
+        self.motion_blur_pct = legacy
+            .and_then(|m| m.get("motionBlurAmount"))
+            .and_then(|v| v.as_f64())
+            .map(|m| (m * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(0.0);
+        self.depth_of_field = legacy
+            .and_then(|m| m.get("depthOfField"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.aspect_ratio = match legacy.and_then(|m| m.get("aspectRatio")).and_then(|v| v.as_str())
+        {
+            Some("auto") | Some("Auto") | None => "Auto".to_string(),
+            Some(other) => other.to_string(),
+        };
+        self.format_follow_cursor = legacy
+            .and_then(|m| m.get("formatFollowCursor"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        self.mute_recording = legacy
+            .and_then(|m| m.get("recordingMuted"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if let Some(db) = legacy.and_then(|m| m.get("outputGainDb")).and_then(|v| v.as_f64()) {
+            self.output_gain_pct = (100.0 + (db as f32 / 12.0) * 100.0).clamp(0.0, 200.0);
+        }
+        self.cursor_visible = legacy
+            .and_then(|m| m.get("cursorShow"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        self.cursor_auto_hide = legacy
+            .and_then(|m| m.get("cursorAutoHide"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        self.cursor_theme = legacy
+            .and_then(|m| m.get("cursorTheme"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string();
+        if let Some(csz) = legacy.and_then(|m| m.get("cursorSize")).and_then(|v| v.as_f64()) {
+            self.cursor_size_pct = ((csz as f32) * 50.0).clamp(60.0, 180.0);
+        }
+        self.cursor_3d = legacy
+            .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.click_impact = legacy
+            .and_then(|m| m.get("cursorClickImpact"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.cursor_motion_blur_pct = legacy
+            .and_then(|m| m.get("cursorMotionBlur"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(30.0);
+        self.cam_mirror = legacy
+            .and_then(|m| m.get("webcamMirrored").or_else(|| m.get("webcamMirror")))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        self.cam_layout_preset = legacy
+            .and_then(|m| m.get("webcamLayoutPreset"))
+            .and_then(|v| v.as_str())
+            .map(CamLayoutPreset::from_key)
+            .unwrap_or_else(|| {
+                if legacy.and_then(|m| m.get("showWebcam")).and_then(|v| v.as_bool()) == Some(false)
+                {
+                    CamLayoutPreset::NoWebcam
+                } else {
+                    CamLayoutPreset::PictureInPicture
+                }
+            });
+        self.cam_pip_enabled = self.cam_layout_preset != CamLayoutPreset::NoWebcam;
+        self.cam_reactive_zoom = legacy
+            .and_then(|m| m.get("webcamReactiveZoom"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        self.cam_mask_shape =
+            match legacy.and_then(|m| m.get("webcamMaskShape")).and_then(|v| v.as_str()) {
+                Some("rectangle") => CamMaskShape::Rectangle,
+                _ => CamMaskShape::Square,
+            };
+        self.cam_roundness_pct = legacy
+            .and_then(|m| m.get("webcamRoundness"))
+            .and_then(|v| v.as_f64())
+            .map(|r| (r * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(if self.cam_mask_shape == CamMaskShape::Square {
+                100.0
+            } else {
+                15.0
+            });
+        self.cam_size_pct = legacy
+            .and_then(|m| m.get("webcamSizePreset"))
+            .and_then(|v| v.as_f64())
+            .map(|s| (s as f32).clamp(12.0, 50.0))
+            .unwrap_or(24.0);
+        self.cam_anchor = legacy
+            .and_then(|m| m.get("webcamAnchor"))
+            .and_then(|v| v.as_str())
+            .map(CamAnchorKind::from_key)
+            .unwrap_or(CamAnchorKind::BottomRight);
+        self.cam_corner = match self.cam_anchor {
+            CamAnchorKind::TopLeft | CamAnchorKind::Top | CamAnchorKind::Left => {
+                CamCornerKind::TopLeft
+            }
+            CamAnchorKind::TopRight | CamAnchorKind::Right => CamCornerKind::TopRight,
+            CamAnchorKind::BottomLeft | CamAnchorKind::Bottom => CamCornerKind::BottomLeft,
+            CamAnchorKind::BottomRight => CamCornerKind::BottomRight,
+        };
+        self.cam_shadow_level = legacy
+            .and_then(|m| m.get("webcamShadowIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|s| {
+                if s <= 0.05 {
+                    ShadowLevelKind::None
+                } else if s < 0.35 {
+                    ShadowLevelKind::Light
+                } else if s < 0.65 {
+                    ShadowLevelKind::Medium
+                } else {
+                    ShadowLevelKind::Strong
+                }
+            })
+            .unwrap_or(ShadowLevelKind::Medium);
+        self.cam_bg_mode = legacy
+            .and_then(|m| m.get("webcamBackgroundMode"))
+            .and_then(|v| v.as_str())
+            .map(CamBackgroundMode::from_key)
+            .unwrap_or(CamBackgroundMode::None);
+        self.cam_blur_intensity_pct = legacy
+            .and_then(|m| m.get("webcamBlurIntensity"))
+            .and_then(|v| v.as_f64())
+            .map(|b| (b * 100.0).clamp(0.0, 100.0) as f32)
+            .unwrap_or(50.0);
+        self.cam_custom_bg = legacy
+            .and_then(|m| m.get("webcamWallpaper"))
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "#10b981".to_string());
+        let (csz, cpx, cpy) = legacy
+            .and_then(|m| m.get("webcamCropRegion"))
+            .and_then(|v| v.as_object())
+            .and_then(|cr| {
+                let s = (cr.get("width").and_then(|v| v.as_f64())? as f32)
+                    .clamp(WEBCAM_MIN_CROP_SIZE, 1.0);
+                let slack = (1.0 - s).max(0.0);
+                if slack <= 0.0005 {
+                    Some((s, 0.5, 0.5))
+                } else {
+                    let x = cr.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let y = cr.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    Some((s, (x / slack).clamp(0.0, 1.0), (y / slack).clamp(0.0, 1.0)))
+                }
+            })
+            .unwrap_or((1.0, 0.5, 0.5));
+        self.cam_crop_size = csz;
+        self.cam_crop_pan_x = cpx;
+        self.cam_crop_pan_y = cpy;
+
+        let mut caption_settings = openscreen_core::captions::read_caption_settings(&self.doc);
+        if legacy.is_none_or(|m| m.get("captions").is_none() && m.get("captionSettings").is_none())
+        {
+            caption_settings.enabled = false;
+        }
+        self.caption_style_idx = caption_settings
+            .active_style_id()
+            .and_then(|id| {
+                openscreen_core::captions::CAPTION_STYLE_NAMES
+                    .iter()
+                    .position(|s| *s == id)
+            })
+            .unwrap_or(0);
+        self.captions_enabled = caption_settings.enabled;
+        self.caption_language = caption_settings
+            .language
+            .clone()
+            .unwrap_or_else(|| "Original".into());
+        self.caption_settings = caption_settings;
+    }
+
     pub fn undo(&mut self) -> Option<String> {
         let res = self.history.undo(&mut self.doc);
         if res.is_some() {
+            self.sync_cached_fields_from_doc();
             self.dirty = true;
             self.scene_dirty = true;
         }
@@ -2506,6 +2962,7 @@ impl EditorPilotState {
     pub fn redo(&mut self) -> Option<String> {
         let res = self.history.redo(&mut self.doc);
         if res.is_some() {
+            self.sync_cached_fields_from_doc();
             self.dirty = true;
             self.scene_dirty = true;
         }
@@ -2736,8 +3193,82 @@ fn apply_bg_preset_to_doc(doc: &mut AxcutDocument, tab: BgTabKind, preset_idx: u
     }
 }
 
+fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> Option<&'static str> {
+    if dragging {
+        return None;
+    }
+    match action {
+        InspectorControlAction::SelectWallpaperNum(_)
+        | InspectorControlAction::SelectCustomWallpaper(_)
+        | InspectorControlAction::SelectGradientPreset(_)
+        | InspectorControlAction::SelectSolidColor(_)
+        | InspectorControlAction::SelectBgPreset(_) => Some("Change background"),
+        InspectorControlAction::SetWallpaperMotion(_) => Some("Change background motion"),
+        InspectorControlAction::SetBgBlur(_) => Some("Adjust background blur"),
+        InspectorControlAction::SetAspectRatio(_)
+        | InspectorControlAction::SetFormatFollowCursor(_) => Some("Change aspect ratio"),
+        InspectorControlAction::SetFrameStyle(_) | InspectorControlAction::SetFrameTheme(_) => {
+            Some("Change frame")
+        }
+        InspectorControlAction::SetShadowLevel(_) => Some("Change shadow"),
+        InspectorControlAction::SetPadding(_) => Some("Adjust padding"),
+        InspectorControlAction::SetRoundness(_) => Some("Adjust roundness"),
+        InspectorControlAction::SetMotionBlur(_) => Some("Adjust motion blur"),
+        InspectorControlAction::ToggleCamPip
+        | InspectorControlAction::SetCamCorner(_)
+        | InspectorControlAction::SetCamSize(_)
+        | InspectorControlAction::ToggleCamMirror
+        | InspectorControlAction::SetCamPreset(_)
+        | InspectorControlAction::ToggleCamReactiveZoom
+        | InspectorControlAction::SetCamShadow(_)
+        | InspectorControlAction::SetCamShape(_)
+        | InspectorControlAction::SetCamRoundness(_)
+        | InspectorControlAction::SetCamAnchor(_)
+        | InspectorControlAction::SetCamBgMode(_)
+        | InspectorControlAction::SetCamBlurIntensity(_)
+        | InspectorControlAction::SetCamCustomBg(_)
+        | InspectorControlAction::ResetCamFraming => Some("Update camera layout"),
+        InspectorControlAction::ToggleMuteRecording
+        | InspectorControlAction::SetOutputGain(_)
+        | InspectorControlAction::ToggleVoiceEnhance
+        | InspectorControlAction::GenerateVoiceover
+        | InspectorControlAction::ResetAudio => Some("Update audio"),
+        InspectorControlAction::ToggleShowCursor
+        | InspectorControlAction::ToggleCursorAutoHide
+        | InspectorControlAction::SelectCursorTheme(_)
+        | InspectorControlAction::SetCursorSize(_)
+        | InspectorControlAction::ResetCursorSize
+        | InspectorControlAction::ToggleCursorSmooth
+        | InspectorControlAction::ToggleClickBounce
+        | InspectorControlAction::ToggleClickImpact
+        | InspectorControlAction::ToggleCursor3d
+        | InspectorControlAction::SetCursorMotionBlur(_)
+        | InspectorControlAction::ResetCursorMotionBlur => Some("Update cursor"),
+        InspectorControlAction::ToggleCaptions
+        | InspectorControlAction::CycleCaptionStyle
+        | InspectorControlAction::SelectCaptionStyle(_)
+        | InspectorControlAction::CycleCaptionLanguage
+        | InspectorControlAction::SetCaptionFont(_)
+        | InspectorControlAction::ToggleCaptionBold
+        | InspectorControlAction::SetCaptionFontSize(_)
+        | InspectorControlAction::SetCaptionColor(_)
+        | InspectorControlAction::SetCaptionPlate(_)
+        | InspectorControlAction::SetCaptionPlateOpacity(_)
+        | InspectorControlAction::SetCaptionAnchor(_, _)
+        | InspectorControlAction::SetCaptionInsetY(_)
+        | InspectorControlAction::SetCaptionInsetX(_)
+        | InspectorControlAction::SetCaptionMinWords(_)
+        | InspectorControlAction::SetCaptionMaxWords(_)
+        | InspectorControlAction::SelectCaptionDisplayLang(_)
+        | InspectorControlAction::SetCaptionLane(_) => Some("Update captions"),
+        _ => None,
+    }
+}
+
 impl EditorPilotState {
     pub fn apply_panel_action(&mut self, action: InspectorControlAction) {
+        let undo_snapshot =
+            panel_action_undo_label(&action, self.active_drag.is_some()).map(|lbl| (lbl, self.doc.clone()));
         match action {
             InspectorControlAction::None => {}
             InspectorControlAction::SetBgTab(tab) => {
@@ -2854,12 +3385,22 @@ impl EditorPilotState {
                 self.dirty = true;
                 self.scene_dirty = true;
             }
+            InspectorControlAction::SetFormatFollowCursor(follow) => {
+                self.format_follow_cursor = follow;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "formatFollowCursor",
+                    serde_json::json!(follow),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
             InspectorControlAction::SetFrameStyle(s) => {
                 self.frame_style = s;
                 let str_val = match s {
                     FrameStyleKind::None => "none",
                     FrameStyleKind::Window => "window",
-                    FrameStyleKind::Browser => "browser",
+                    FrameStyleKind::Browser => "monitor",
                     FrameStyleKind::Laptop => "laptop",
                     FrameStyleKind::Phone => "phone",
                 };
@@ -3312,31 +3853,93 @@ impl EditorPilotState {
                 // Async LLM translation handled cleanly in win_shell::handle_ui_hit.
                 self.status_banner = Some(format!("Translating captions -> {}...", self.caption_target_lang));
             }
+            InspectorControlAction::ToggleCaptionsCustomize => {
+                self.captions_customize_open = !self.captions_customize_open;
+            }
             InspectorControlAction::SeekTranscriptWord(sec) => {
-                let max_t = edited_timeline_duration_sec(&self.doc).max(1.0);
+                let max_t = raw_timeline_duration_sec(&self.doc).max(1.0);
                 self.timeline_sec = sec.clamp(0.0, max_t);
             }
             InspectorControlAction::SelectTranscriptWord(word_id, sec) => {
-                let max_t = edited_timeline_duration_sec(&self.doc).max(1.0);
+                let max_t = raw_timeline_duration_sec(&self.doc).max(1.0);
                 self.timeline_sec = sec.clamp(0.0, max_t);
                 let lane = self.caption_settings.caption_lane.clone();
                 let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
                 if let Some(w) = words.iter().find(|item| item.word_id == word_id) {
                     self.transcript_word_edit_draft = w.text.clone();
                 }
-                self.selected_transcript_word_id = Some(word_id);
+                self.selected_transcript_word_id = Some(word_id.clone());
+                self.transcript_prose_selected_ids = vec![word_id];
             }
             InspectorControlAction::ToggleTrimSelectedWord => {
-                if let Some(wid) = self.selected_transcript_word_id.clone() {
+                let target_ids: Vec<String> = if !self.transcript_prose_selected_ids.is_empty() {
+                    self.transcript_prose_selected_ids.clone()
+                } else {
+                    self.selected_transcript_word_id.clone().into_iter().collect()
+                };
+                if !target_ids.is_empty() {
                     let lane = self.caption_settings.caption_lane.clone();
                     let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
-                    if let Some(item) = words.into_iter().find(|w| w.word_id == wid) {
+                    let matched: Vec<_> = words
+                        .into_iter()
+                        .filter(|w| target_ids.iter().any(|id| id == &w.word_id))
+                        .collect();
+                    if !matched.is_empty() {
                         let prev = self.doc.clone();
-                        if crate::transcript_ops::toggle_trim_for_word(&mut self.doc, &item) {
+                        let changed = if matched.len() == 1 {
+                            crate::transcript_ops::toggle_trim_for_word(&mut self.doc, &matched[0])
+                        } else {
+                            crate::transcript_ops::trim_word_span(&mut self.doc, &matched)
+                        };
+                        if changed {
                             self.history.push_snapshot("Toggle transcript trim", prev);
                             self.dirty = true;
                             self.scene_dirty = true;
                         }
+                    }
+                }
+            }
+            InspectorControlAction::TrimSelectedProseWords => {
+                self.apply_panel_action(InspectorControlAction::ToggleTrimSelectedWord);
+            }
+            InspectorControlAction::ToggleTrimSilence(s0, s1) => {
+                if s1 > s0 + 0.05 {
+                    let asset_id = self
+                        .doc
+                        .timeline
+                        .clips
+                        .first()
+                        .map(|c| c.asset_id.clone())
+                        .unwrap_or_else(|| "asset_screen_1".into());
+                    let prev = self.doc.clone();
+                    if crate::transcript_ops::toggle_trim_span(&mut self.doc, &asset_id, s0, s1, "Silence cut") {
+                        self.history.push_snapshot("Toggle silence trim", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::RestoreTrimmedWord(word_id) => {
+                let lane = self.caption_settings.caption_lane.clone();
+                let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                if let Some(item) = words.into_iter().find(|w| w.word_id == word_id && w.trimmed) {
+                    let prev = self.doc.clone();
+                    if crate::transcript_ops::toggle_trim_for_word(&mut self.doc, &item) {
+                        self.history.push_snapshot("Restore trimmed word", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::RevertEditedWord(word_id) => {
+                let lane = self.caption_settings.caption_lane.clone();
+                let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                if let Some(item) = words.into_iter().find(|w| w.word_id == word_id) {
+                    let prev = self.doc.clone();
+                    if crate::transcript_ops::revert_word_text(&mut self.doc, &item.asset_id, &word_id) {
+                        self.history.push_snapshot("Revert edited word", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
                     }
                 }
             }
@@ -3537,6 +4140,21 @@ impl EditorPilotState {
             }
             InspectorControlAction::DialogSelectFormat(fmt) => {
                 self.export_format = fmt.to_string();
+                if fmt == "gif" {
+                    if ![10_u32, 15, 20, 30].contains(&self.export_fps) {
+                        self.export_fps = 15;
+                    }
+                    if self.export_quality == "Source" {
+                        self.export_quality = "720p".to_string();
+                    }
+                } else {
+                    if ![24_u32, 30, 60].contains(&self.export_fps) {
+                        self.export_fps = 60;
+                    }
+                    if self.export_quality == "480p" {
+                        self.export_quality = "1080p".to_string();
+                    }
+                }
             }
             InspectorControlAction::DialogSelectFps(fps) => {
                 self.export_fps = fps;
@@ -3554,12 +4172,35 @@ impl EditorPilotState {
                     self.export_fps
                 ));
                 self.dialog = ActiveDialog::None;
+                self.dialog_scroll_y = 0.0;
             }
             InspectorControlAction::DialogCancel => {
                 self.dialog = ActiveDialog::None;
+                self.dialog_scroll_y = 0.0;
+                self.settings_provider_detail_open = false;
+                self.capturing_shortcut = None;
+                self.focused_input = None;
             }
             InspectorControlAction::DialogSettingsTab(tab) => {
                 self.settings_tab = tab;
+            }
+            InspectorControlAction::SettingsOpenProvider(idx) => {
+                self.apply_llm_provider_selection(idx);
+                self.settings_provider_detail_open = true;
+                self.dialog_scroll_y = 0.0;
+                self.focused_input = None;
+            }
+            InspectorControlAction::SettingsBackToProviders => {
+                self.settings_provider_detail_open = false;
+                self.dialog_scroll_y = 0.0;
+                self.focused_input = None;
+            }
+            InspectorControlAction::ToggleAudioTts => {
+                self.audio_tts_expanded = !self.audio_tts_expanded;
+            }
+            InspectorControlAction::OpenChatHistory => {
+                self.dialog = ActiveDialog::ChatHistory;
+                self.dialog_scroll_y = 0.0;
             }
             InspectorControlAction::DialogToggleAgentEdits => {
                 self.allow_agent_edits = !self.allow_agent_edits;
@@ -3657,6 +4298,53 @@ impl EditorPilotState {
                     self.rec_source_idx = idx;
                 }
             }
+            InspectorControlAction::OpenRecordSourcePicker => {
+                self.dialog = ActiveDialog::RecordSourcePicker;
+                self.app_menu_open = false;
+                self.presets_menu_open = false;
+            }
+            InspectorControlAction::RefreshRecordSources => {
+                let prev_id = self
+                    .rec_sources
+                    .get(self.rec_source_idx)
+                    .map(|s| s.id.clone());
+                self.rec_sources = crate::capture::enumerate_capture_sources();
+                if let Some(pid) = prev_id {
+                    if let Some(pos) = self.rec_sources.iter().position(|s| s.id == pid) {
+                        self.rec_source_idx = pos;
+                    } else {
+                        self.rec_source_idx = 0;
+                    }
+                }
+            }
+            InspectorControlAction::SetRecordSourceModalTab(tab) => {
+                self.rec_source_modal_tab = tab;
+                self.rec_source_filter = if tab == "windows" {
+                    "window".into()
+                } else {
+                    "display".into()
+                };
+            }
+            InspectorControlAction::SelectRecordSourceById(id) => {
+                if let Some(pos) = self.rec_sources.iter().position(|s| s.id == id) {
+                    self.rec_source_idx = pos;
+                    self.rec_source_chosen = true;
+                    self.rec_source_filter = self.rec_sources[pos].source_type.clone();
+                }
+                self.dialog = ActiveDialog::None;
+            }
+            InspectorControlAction::CycleRecMicDevice => {
+                if !self.rec_mic_devices.is_empty() {
+                    self.rec_mic_device_idx =
+                        (self.rec_mic_device_idx + 1) % self.rec_mic_devices.len();
+                }
+            }
+            InspectorControlAction::CycleRecCamDevice => {
+                if !self.rec_cam_devices.is_empty() {
+                    self.rec_cam_device_idx =
+                        (self.rec_cam_device_idx + 1) % self.rec_cam_devices.len();
+                }
+            }
             InspectorControlAction::RecCycleSource => {
                 let matching: Vec<usize> = self
                     .rec_sources
@@ -3711,6 +4399,9 @@ impl EditorPilotState {
                         "Demandez à l'éditeur IA d'ajouter des zooms ou de couper les silences.",
                     )
                 )];
+                if self.dialog == ActiveDialog::ChatHistory {
+                    self.dialog = ActiveDialog::None;
+                }
             }
             InspectorControlAction::ChatSelectSession(id) => {
                 if self.chat_sessions.select_session(&id) {
@@ -3740,6 +4431,9 @@ impl EditorPilotState {
                             })
                             .collect()
                     };
+                    if self.dialog == ActiveDialog::ChatHistory {
+                        self.dialog = ActiveDialog::None;
+                    }
                 }
             }
             InspectorControlAction::ChatDeleteSession(id) => {
@@ -3857,6 +4551,12 @@ impl EditorPilotState {
                     self.status_banner = Some("Preset updated from current composition".into());
                 }
             }
+            InspectorControlAction::PresetRequestDelete(id) => {
+                self.preset_confirm_delete_id = Some(id);
+            }
+            InspectorControlAction::PresetCancelDelete => {
+                self.preset_confirm_delete_id = None;
+            }
             InspectorControlAction::PresetDelete(id) => {
                 let store = crate::presets_store::StylePresetStore::new(&self.settings_dir);
                 if let Err(err) = store.delete(&id) {
@@ -3864,6 +4564,7 @@ impl EditorPilotState {
                 } else {
                     self.style_presets = store.list();
                     self.preset_expanded_id = None;
+                    self.preset_confirm_delete_id = None;
                     self.status_banner = Some("Preset deleted".into());
                 }
             }
@@ -4030,6 +4731,11 @@ impl EditorPilotState {
                             .to_string(),
                     );
                 }
+            }
+        }
+        if let Some((lbl, prev_doc)) = undo_snapshot {
+            if self.doc != prev_doc {
+                self.history.push_snapshot(lbl, prev_doc);
             }
         }
     }
@@ -4290,7 +4996,7 @@ pub fn create_demo_project_document() -> AxcutDocument {
         ("timeline", 4.9, 5.8),
         ("editor.", 5.8, 6.6),
     ];
-    doc.transcript = Some(AxcutTranscript {
+    doc.transcripts.push(AxcutTranscript {
         asset_id: "asset_screen_1".into(),
         language: "en".into(),
         source_dsl_path: None,
@@ -4394,7 +5100,7 @@ fn solve_shell_taffy(spec: ShellTaffySpec) -> ShellTaffyBoxes {
         })
         .expect("taffy stage leaf");
 
-    let inspector_pad = if show_inspector { 12.0_f32 } else { 0.0 };
+    let inspector_pad = if show_inspector { 20.0_f32 } else { 0.0 };
     let inspector_node = tree
         .new_leaf(Style {
             size: Size {
@@ -4403,8 +5109,8 @@ fn solve_shell_taffy(spec: ShellTaffySpec) -> ShellTaffyBoxes {
             },
             flex_shrink: 0.0,
             margin: Rect {
-                left: if inspector_w > 0.0 { length(8.0) } else { zero() },
-                right: if inspector_w > 0.0 { length(8.0) } else { zero() },
+                left: if inspector_w > 0.0 { length(1.0) } else { zero() },
+                right: if inspector_w > 0.0 { length(10.0) } else { zero() },
                 top: length(inspector_pad),
                 bottom: length(inspector_pad),
             },
@@ -4513,7 +5219,7 @@ fn solve_shell_taffy(spec: ShellTaffySpec) -> ShellTaffyBoxes {
         width: insp_full.width,
         height: if inspector_w > 0.0 { avail_h } else { 0.0 },
     };
-    let rail_h = 276.0_f32.min(avail_h);
+    let rail_h = 260.0_f32.min(avail_h);
     ShellTaffyBoxes {
         topbar,
         chat_panel: if chat_w > 0.0 { Some(chat_r) } else { None },
@@ -4535,8 +5241,8 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let h = height.max(540.0);
     let rtl = is_rtl_locale(&state.locale);
 
-    // ── TopBar (48px) ───────────────────────────────────────────────────────
-    let top_btn_y = (tokens.topbar_h - 30.0) * 0.5;
+    // ── TopBar (57px, matching EditorTopBar.tsx + EditorShellV4.module.css) ──
+    let top_btn_y = (tokens.topbar_h - 32.0) * 0.5;
     let show_chat_toggle = state.mode == EditorWorkspaceMode::Edit;
     let chat_toggle_btn = if !show_chat_toggle {
         RectF {
@@ -4547,70 +5253,70 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         }
     } else if rtl {
         RectF {
-            x: w - 42.0,
+            x: w - 50.0,
             y: top_btn_y,
-            width: 30.0,
-            height: 30.0,
+            width: 32.0,
+            height: 32.0,
         }
     } else {
         RectF {
-            x: 12.0,
+            x: 18.0,
             y: top_btn_y,
-            width: 30.0,
-            height: 30.0,
+            width: 32.0,
+            height: 32.0,
         }
     };
     let brand_menu_btn = if rtl {
         RectF {
-            x: w - 182.0,
+            x: w - 226.0,
             y: top_btn_y,
-            width: 132.0,
-            height: 30.0,
+            width: 154.0,
+            height: 32.0,
         }
     } else {
         RectF {
-            x: 50.0,
+            x: 72.0,
             y: top_btn_y,
-            width: 132.0,
-            height: 30.0,
+            width: 154.0,
+            height: 32.0,
         }
     };
-    let project_w = if w < 1220.0 { 148.0 } else { 184.0 };
+    let project_w = if w < 1240.0 { 130.0 } else { 180.0 };
     let presets_w = if rtl || state.locale.starts_with("fr") {
-        118.0
+        112.0
     } else {
-        98.0
+        88.0
     };
     let export_w = if state.locale.starts_with("fr") {
-        100.0
+        104.0
     } else {
-        90.0
+        93.0
     };
     let project_badge_rect = if rtl {
         RectF {
-            x: w - 190.0 - project_w,
-            y: top_btn_y,
+            x: w - 250.0 - project_w,
+            y: top_btn_y + 1.0,
             width: project_w,
             height: 30.0,
         }
     } else {
         RectF {
-            x: 190.0,
-            y: top_btn_y,
+            x: 250.0,
+            y: top_btn_y + 1.0,
             width: project_w,
             height: 30.0,
         }
     };
 
     // Right action cluster matching Electron EditorTopBar.tsx: Undo, Redo, Presets, Export
-    // plus integrated frameless Win32 caption buttons (Minimize, Maximize/Restore, Close).
+    // plus Windows 11 WCO caption buttons (46px each -> 138px reserve + 18px right gutter).
     let hidden_rect = RectF {
         x: 0.0,
         y: 0.0,
         width: 0.0,
         height: 0.0,
     };
-    let cap_w = 36.0;
+    let cap_w = 46.0;
     let cap_h = tokens.topbar_h;
     let (win_min_btn, win_max_btn, win_close_btn) = if rtl {
         (
@@ -4628,88 +5334,100 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let cap_reserve = cap_w * 3.0;
     let (export_btn, settings_btn, locale_btn, theme_btn, presets_btn, redo_btn, undo_btn) =
         if rtl {
-            let x0 = cap_reserve + 10.0;
+            let x0 = cap_reserve + 18.0;
+            let p_x = x0 + export_w + 14.0;
+            let r_x = p_x + presets_w + 14.0;
+            let u_x = r_x + 32.0 + 14.0;
             (
-                RectF { x: x0, y: top_btn_y, width: export_w, height: 30.0 },
+                RectF { x: x0, y: top_btn_y, width: export_w, height: 32.0 },
                 hidden_rect,
                 hidden_rect,
                 hidden_rect,
-                RectF { x: x0 + 8.0 + export_w, y: top_btn_y, width: presets_w, height: 30.0 },
-                RectF { x: x0 + 14.0 + export_w + presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
-                RectF { x: x0 + 46.0 + export_w + presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
+                RectF { x: p_x, y: top_btn_y, width: presets_w, height: 32.0 },
+                RectF { x: r_x, y: top_btn_y, width: 32.0, height: 32.0 },
+                RectF { x: u_x, y: top_btn_y, width: 32.0, height: 32.0 },
             )
         } else {
-            let xr = w - cap_reserve - 10.0;
+            let xr = w - cap_reserve - 18.0;
+            let exp_x = xr - export_w;
+            let pre_x = exp_x - 14.0 - presets_w;
+            let redo_x = pre_x - 14.0 - 32.0;
+            let undo_x = redo_x - 14.0 - 32.0;
             (
-                RectF { x: xr - export_w, y: top_btn_y, width: export_w, height: 30.0 },
+                RectF { x: exp_x, y: top_btn_y, width: export_w, height: 32.0 },
                 hidden_rect,
                 hidden_rect,
                 hidden_rect,
-                RectF { x: xr - export_w - 8.0 - presets_w, y: top_btn_y, width: presets_w, height: 30.0 },
-                RectF { x: xr - export_w - 42.0 - presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
-                RectF { x: xr - export_w - 74.0 - presets_w, y: top_btn_y, width: 28.0, height: 30.0 },
+                RectF { x: pre_x, y: top_btn_y, width: presets_w, height: 32.0 },
+                RectF { x: redo_x, y: top_btn_y, width: 32.0, height: 32.0 },
+                RectF { x: undo_x, y: top_btn_y, width: 32.0, height: 32.0 },
             )
         };
 
-    // Centered equal-width 3-tab segmented switch (Media | Edit | Rec), responsive to window width
+    // Centered equal-width 3-tab segmented switch (Media | Edit | Record) matching CSS `margin: 0 auto`
     let left_edge = if rtl {
-        undo_btn.x + undo_btn.width + 10.0
+        undo_btn.x + undo_btn.width + 14.0
     } else {
-        project_badge_rect.x + project_badge_rect.width + 10.0
+        project_badge_rect.x + project_badge_rect.width + 14.0
     };
     let right_edge = if rtl {
-        project_badge_rect.x - 10.0
+        project_badge_rect.x - 14.0
     } else {
-        undo_btn.x - 10.0
+        undo_btn.x - 14.0
     };
     let avail_mid = (right_edge - left_edge).max(180.0);
-    let tab_w = ((avail_mid - 16.0) / 3.0).clamp(62.0, 92.0);
+    let tab_w = ((avail_mid - 16.0) / 3.0).clamp(62.0, 77.0);
     let switch_w = tab_w * 3.0 + 10.0;
-    let switch_x = ((w - switch_w) * 0.5)
+    let switch_x = ((left_edge + right_edge - switch_w) * 0.5)
         .clamp(left_edge, (right_edge - switch_w).max(left_edge));
     let mode_switch_bg = RectF {
         x: switch_x,
-        y: (tokens.topbar_h - 32.0) * 0.5,
+        y: (tokens.topbar_h - 36.0) * 0.5,
         width: switch_w,
-        height: 32.0,
+        height: 36.0,
     };
     let mode_media_btn = RectF {
         x: switch_x + 3.0,
         y: mode_switch_bg.y + 3.0,
         width: tab_w,
-        height: 26.0,
+        height: 30.0,
     };
     let mode_edit_btn = RectF {
         x: switch_x + 5.0 + tab_w,
         y: mode_switch_bg.y + 3.0,
         width: tab_w,
-        height: 26.0,
+        height: 30.0,
     };
     let mode_rec_btn = RectF {
         x: switch_x + 7.0 + tab_w * 2.0,
         y: mode_switch_bg.y + 3.0,
         width: tab_w,
-        height: 26.0,
+        height: 30.0,
     };
 
     // ── Body & Timeline Regions solved via Taffy Flexbox Engine ───────────────
     let body_top = tokens.topbar_h;
     let bottom_h = match state.mode {
-        EditorWorkspaceMode::Edit => tokens.bottom_h.min((h - body_top) * 0.42),
-        EditorWorkspaceMode::Media => 140.0,
+        EditorWorkspaceMode::Edit => tokens.bottom_h.min((h - body_top) * 0.48),
+        EditorWorkspaceMode::Media => 188.0_f32.min((h - body_top) * 0.32),
         EditorWorkspaceMode::Rec => 0.0,
     };
     let chat_w = if state.chat_open {
-        tokens.chat_w.min((w * 0.28).max(240.0))
+        state
+            .chat_panel_width
+            .clamp(280.0, 560.0)
+            .min((w * 0.42).max(280.0))
     } else {
         0.0
     };
     let show_right_inspector = state.mode == EditorWorkspaceMode::Edit;
-    let effective_inspector_w = if show_right_inspector && (state.inspector_open || state.selected_id.is_some()) {
-        tokens.inspector_w.min((w - chat_w) * 0.36).max(240.0)
-    } else {
-        0.0
-    };
+    let target_inspector_w = (w * 0.22).clamp(300.0, 380.0);
+    let effective_inspector_w =
+        if show_right_inspector && (state.inspector_open || state.selected_id.is_some()) {
+            target_inspector_w.min((w - chat_w) * 0.38).max(240.0)
+        } else {
+            0.0
+        };
     let shell = solve_shell_taffy(ShellTaffySpec {
         w,
         h,
@@ -4729,139 +5447,109 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         width: 0.0,
         height: 0.0,
     });
-    let chat_close_btn = RectF {
-        x: chat_panel_rect.x + (chat_panel_rect.width - 30.0).max(0.0),
-        y: chat_panel_rect.y + 8.0,
-        width: 22.0,
-        height: 22.0,
+    let chat_resize_handle_rect = if state.chat_open && chat_panel_rect.width > 0.0 {
+        RectF {
+            x: if rtl {
+                chat_panel_rect.x - 4.0
+            } else {
+                chat_panel_rect.x + chat_panel_rect.width - 4.0
+            },
+            y: chat_panel_rect.y,
+            width: 8.0,
+            height: chat_panel_rect.height,
+        }
+    } else {
+        hidden_rect
     };
+    // Exact v2.5.0 Left Chat Header (`06_chat_panel.png`, 48px high):
+    // left soft-green `0% context` pill; right 4 ghost 30×30 icons (Compact, Settings, History, New Chat).
+    let chat_close_btn = hidden_rect;
     let chat_new_btn = RectF {
-        x: chat_close_btn.x - 26.0,
-        y: chat_panel_rect.y + 8.0,
-        width: 22.0,
-        height: 22.0,
+        x: chat_panel_rect.x + (chat_panel_rect.width - 40.0).max(0.0),
+        y: chat_panel_rect.y + 9.0,
+        width: 30.0,
+        height: 30.0,
     };
     let chat_history_btn = RectF {
-        x: chat_new_btn.x - 26.0,
-        y: chat_panel_rect.y + 8.0,
-        width: 22.0,
-        height: 22.0,
+        x: chat_new_btn.x - 34.0,
+        y: chat_panel_rect.y + 9.0,
+        width: 30.0,
+        height: 30.0,
     };
     let chat_settings_btn = RectF {
-        x: chat_history_btn.x - 26.0,
-        y: chat_panel_rect.y + 8.0,
-        width: 22.0,
-        height: 22.0,
+        x: chat_history_btn.x - 34.0,
+        y: chat_panel_rect.y + 9.0,
+        width: 30.0,
+        height: 30.0,
     };
     let chat_summarize_btn = RectF {
-        x: chat_settings_btn.x - 26.0,
-        y: chat_panel_rect.y + 8.0,
-        width: 22.0,
-        height: 22.0,
+        x: chat_settings_btn.x - 34.0,
+        y: chat_panel_rect.y + 9.0,
+        width: 30.0,
+        height: 30.0,
     };
     let chat_messages_rect = RectF {
-        x: chat_panel_rect.x + 12.0,
-        y: chat_panel_rect.y + 72.0,
-        width: (chat_panel_rect.width - 24.0).max(0.0),
-        height: (chat_panel_rect.height - 164.0).max(0.0),
+        x: chat_panel_rect.x + 16.0,
+        y: chat_panel_rect.y + 52.0,
+        width: (chat_panel_rect.width - 32.0).max(0.0),
+        height: (chat_panel_rect.height - 178.0).max(0.0),
     };
     let mut chat_controls = Vec::new();
-    if state.chat_open && chat_panel_rect.width > 120.0 {
-        let sx0 = chat_panel_rect.x + 12.0;
-        let sw = (chat_panel_rect.width - 24.0).max(80.0);
-        let sy = chat_panel_rect.y + 40.0;
-        let n_sess = state.chat_sessions.sessions.len().clamp(1, 3);
-        let tab_w = ((sw - 98.0) / (n_sess as f32)).max(44.0);
-        for (si, sess) in state.chat_sessions.sessions.iter().take(3).enumerate() {
-            let active = sess.id == state.chat_sessions.active_session_id;
-            let short: String = sess.title.chars().take(10).collect();
-            chat_controls.push(PanelControl {
-                id: format!("chat.sess.{si}"),
-                rect: RectF {
-                    x: sx0 + (si as f32) * (tab_w + 3.0),
-                    y: sy,
-                    width: tab_w,
-                    height: 22.0,
-                },
-                kind: PanelControlKind::SegmentedTab,
-                label: short,
-                value_label: String::new(),
-                active,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::ChatSelectSession(sess.id.clone()),
-            });
-        }
+    if state.chat_open && chat_panel_rect.width > 120.0 && state.chat_undo_batch_doc.is_some() {
         chat_controls.push(PanelControl {
-            id: "chat.tok".into(),
+            id: "chat.undoAi".into(),
             rect: RectF {
-                x: sx0 + sw - 92.0,
-                y: sy,
-                width: 44.0,
-                height: 22.0,
-            },
-            kind: PanelControlKind::SectionHeader,
-            label: state.chat_sessions.active_budget_label(),
-            value_label: String::new(),
-            active: false,
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::Default,
-            action: InspectorControlAction::None,
-        });
-        let right_action = if state.chat_undo_batch_doc.is_some() {
-            InspectorControlAction::ChatUndoBatch
-        } else {
-            InspectorControlAction::ChatCancelTurn
-        };
-        chat_controls.push(PanelControl {
-            id: "chat.undoOrStop".into(),
-            rect: RectF {
-                x: sx0 + sw - 45.0,
-                y: sy,
-                width: 45.0,
-                height: 22.0,
+                x: chat_panel_rect.x + 16.0,
+                y: chat_panel_rect.y + (chat_panel_rect.height - 144.0).max(56.0),
+                width: 96.0,
+                height: 24.0,
             },
             kind: PanelControlKind::PillButton,
-            label: if state.chat_undo_batch_doc.is_some() {
-                "Undo AI".into()
-            } else {
-                "Stop".into()
-            },
+            label: "Undo AI".into(),
             value_label: String::new(),
             active: false,
             slider_frac: 0.0,
             swatch_colors: None,
             visual: ControlVisual::Default,
-            action: right_action,
+            action: InspectorControlAction::ChatUndoBatch,
         });
     }
+    let ob_card_w = (chat_messages_rect.width - 8.0).clamp(220.0, 326.0);
+    let ob_card_x = chat_messages_rect.x + (chat_messages_rect.width - ob_card_w) * 0.5;
+    let ob_top = chat_messages_rect.y + ((chat_messages_rect.height - 252.0) * 0.5).max(8.0);
     let chat_onboarding_btn = RectF {
-        x: chat_messages_rect.x + 14.0,
-        y: chat_messages_rect.y + 114.0,
-        width: (chat_messages_rect.width - 28.0).max(120.0),
-        height: 32.0,
+        x: ob_card_x,
+        y: ob_top + 210.0,
+        width: ob_card_w,
+        height: 38.0,
     };
     let chat_input_rect = RectF {
-        x: chat_panel_rect.x + 12.0,
-        y: chat_panel_rect.y + (chat_panel_rect.height - 82.0).max(0.0),
-        width: (chat_panel_rect.width - 24.0).max(0.0),
-        height: 70.0,
+        x: chat_panel_rect.x + 14.0,
+        y: chat_panel_rect.y + (chat_panel_rect.height - 114.0).max(0.0),
+        width: (chat_panel_rect.width - 28.0).max(0.0),
+        height: 98.0,
     };
     let chat_send_btn = RectF {
-        x: chat_input_rect.x + (chat_input_rect.width - 36.0).max(0.0),
-        y: chat_input_rect.y + 34.0,
-        width: 28.0,
-        height: 28.0,
+        x: chat_input_rect.x + (chat_input_rect.width - 42.0).max(0.0),
+        y: chat_input_rect.y + chat_input_rect.height - 40.0,
+        width: 32.0,
+        height: 32.0,
     };
     let rail = shell.rail;
-    let inspector = shell.inspector;
+    let mut inspector = shell.inspector;
     let stage = shell.stage;
     let timeline_dock = shell.timeline_dock;
     let _body_h = stage.height;
 
-    // Floating vertical rail buttons (5 facets + edit clip)
+    // Floating vertical rail buttons (5 facets + edit clip, evenly spaced 6x38px inside 52x260 rail)
+    let rail_btn_w = 38.0_f32;
+    let rail_btn_x = rail.x + (rail.width - rail_btn_w) * 0.5;
+    let rail_step = if rail.height < 252.0 {
+        ((rail.height - 12.0) / 6.0).max(28.0)
+    } else {
+        42.0
+    };
+    let rail_btn_h = (rail_step - 4.0).clamp(24.0, 38.0);
     let inspector_facet_btns: Vec<(InspectorFacet, RectF)> = if show_right_inspector {
         ALL_INSPECTOR_FACETS
             .iter()
@@ -4870,10 +5558,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 (
                     facet,
                     RectF {
-                        x: rail.x + 6.0,
-                        y: rail.y + 8.0 + (i as f32) * 42.0,
-                        width: 36.0,
-                        height: 36.0,
+                        x: rail_btn_x,
+                        y: rail.y + 6.0 + (i as f32) * rail_step,
+                        width: rail_btn_w,
+                        height: rail_btn_h,
                     },
                 )
             })
@@ -4882,28 +5570,74 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         Vec::new()
     };
     let rail_edit_clip_btn = RectF {
-        x: rail.x + 6.0,
-        y: rail.y + rail.height - 42.0,
-        width: 36.0,
-        height: 34.0,
+        x: rail_btn_x,
+        y: rail.y + 6.0 + (ALL_INSPECTOR_FACETS.len() as f32) * rail_step,
+        width: rail_btn_w,
+        height: rail_btn_h,
     };
-    let inspector_help_btn = RectF {
-        x: inspector.x + (inspector.width - 60.0).max(0.0),
-        y: inspector.y + 10.0,
-        width: 24.0,
-        height: 24.0,
+    let insp_header_h = 52.0_f32;
+    let is_selection_pane = state.mode == EditorWorkspaceMode::Edit && state.selected_id.is_some();
+    let inspector_collapse_btn = if is_selection_pane {
+        hidden_rect
+    } else {
+        RectF {
+            x: inspector.x + (inspector.width - 39.0).max(0.0),
+            y: inspector.y + 16.0,
+            width: 26.0,
+            height: 26.0,
+        }
     };
-    let inspector_collapse_btn = RectF {
-        x: inspector.x + (inspector.width - 32.0).max(0.0),
-        y: inspector.y + 10.0,
-        width: 24.0,
-        height: 24.0,
+    let is_captions_pane = state.mode == EditorWorkspaceMode::Edit
+        && state.selected_id.is_none()
+        && state.facet == InspectorFacet::Transcript
+        && state.transcript_subtab == TranscriptSubtab::Captions;
+    let is_transcript_pane = state.mode == EditorWorkspaceMode::Edit
+        && state.selected_id.is_none()
+        && state.facet == InspectorFacet::Transcript
+        && state.transcript_subtab == TranscriptSubtab::Transcript;
+    let inspector_help_btn = if is_captions_pane || is_selection_pane {
+        hidden_rect
+    } else {
+        RectF {
+            x: inspector.x + (inspector.width - 76.0).max(0.0),
+            y: inspector.y + 16.0,
+            width: 26.0,
+            height: 26.0,
+        }
     };
-    let inspector_body_rect = RectF {
+    let inspector_header_action_btn = if show_right_inspector && effective_inspector_w > 0.0 {
+        if is_selection_pane {
+            Some(RectF {
+                x: inspector.x + (inspector.width - 39.0).max(0.0),
+                y: inspector.y + 16.0,
+                width: 26.0,
+                height: 26.0,
+            })
+        } else if is_transcript_pane {
+            Some(RectF {
+                x: inspector_help_btn.x - 101.0,
+                y: inspector.y + 14.0,
+                width: 94.0,
+                height: 30.0,
+            })
+        } else if is_captions_pane {
+            Some(RectF {
+                x: inspector.x + (inspector.width - 76.0).max(0.0),
+                y: inspector.y + 16.0,
+                width: 26.0,
+                height: 26.0,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut inspector_body_rect = RectF {
         x: inspector.x,
-        y: inspector.y + 44.0,
+        y: inspector.y + insp_header_h,
         width: inspector.width,
-        height: (inspector.height - 52.0).max(0.0),
+        height: (inspector.height - insp_header_h - 10.0).max(0.0),
     };
 
     // Stage preview viewport (respects selected aspect ratio including exact Auto dimensions!)
@@ -4935,12 +5669,12 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             }
         }
     };
-    let rel_vp = compute_preview_viewport(stage.width, stage.height, ar_w * 100.0, ar_h * 100.0, 14.0);
+    let rel_vp = compute_preview_viewport(stage.width, stage.height, ar_w * 100.0, ar_h * 100.0, 17.0);
     let viewport = ViewportRect {
-        x: stage.x + rel_vp.x,
-        y: stage.y + rel_vp.y,
-        width: rel_vp.width,
-        height: rel_vp.height,
+        x: (stage.x + rel_vp.x).floor(),
+        y: (stage.y + rel_vp.y).round(),
+        width: rel_vp.width.round(),
+        height: rel_vp.height.round(),
         scale: rel_vp.scale,
     };
     let overlays = project_overlays_at_time(&state.doc, state.timeline_sec, viewport);
@@ -4952,31 +5686,45 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         } else {
             (Vec::new(), 0.0)
         };
+    if show_right_inspector && effective_inspector_w > 0.0 && inspector_content_height > 0.0 {
+        let natural_h = insp_header_h + inspector_content_height + 10.0;
+        if natural_h < inspector.height {
+            inspector.height = natural_h.max(160.0);
+            inspector_body_rect.height = (inspector.height - insp_header_h - 10.0).max(0.0);
+        }
+    }
 
-    // ── Media Stage Controls ────────────────────────────────────────────────
-    let media_panel_w = (stage.width - 80.0).clamp(320.0, 760.0);
+    // ── Media Stage Controls (exact v2.5.0 MediaStage.tsx 900px centered layout) ─
+    let media_panel_w = (stage.width - 80.0).clamp(320.0, 900.0);
     let media_panel_x = stage.x + (stage.width - media_panel_w) * 0.5;
     let media_search_rect = RectF {
-        x: media_panel_x,
-        y: stage.y + 24.0,
-        width: media_panel_w,
-        height: 36.0,
+        x: media_panel_x + 28.0,
+        y: stage.y + 34.0,
+        width: (media_panel_w - 28.0).max(160.0),
+        height: 40.0,
     };
     let mut media_cards = Vec::new();
-    let card_w = 216.0_f32;
-    let card_h = 150.0_f32;
-    let cols = ((media_panel_w + 16.0) / (card_w + 16.0)).floor().max(1.0) as usize;
+    let card_gap = 18.0_f32;
+    let cols = if media_panel_w >= 640.0 { 3 } else { 2 };
+    let card_w = ((media_panel_w - card_gap * (cols as f32 - 1.0)) / (cols as f32)).max(160.0);
+    let card_h = 141.0_f32;
+    let media_q = state.media_search_query.trim().to_ascii_lowercase();
     for (idx, asset) in state
         .doc
         .assets
         .iter()
-        .filter(|a| a.kind != AssetKind::Audio)
+        .filter(|a| {
+            a.kind != AssetKind::Audio
+                && (media_q.is_empty()
+                    || a.label.to_ascii_lowercase().contains(&media_q)
+                    || a.original_path.to_ascii_lowercase().contains(&media_q))
+        })
         .enumerate()
     {
         let col = idx % cols;
         let row = idx / cols;
-        let cx = media_panel_x + (col as f32) * (card_w + 16.0);
-        let cy = media_search_rect.y + 52.0 + (row as f32) * (card_h + 16.0);
+        let cx = media_panel_x + (col as f32) * (card_w + card_gap);
+        let cy = media_search_rect.y + 57.0 + (row as f32) * (card_h + card_gap);
         media_cards.push((
             asset.id.clone(),
             asset.label.clone(),
@@ -4993,73 +5741,82 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     } else {
         ((media_cards.len() - 1) / cols) + 1
     };
+    let cards_bottom = if rows_used == 0 {
+        media_search_rect.y + 62.0
+    } else {
+        media_search_rect.y + 57.0 + (rows_used as f32) * card_h + ((rows_used - 1) as f32) * card_gap
+    };
     let media_import_btn = RectF {
         x: media_panel_x,
-        y: media_search_rect.y + 62.0 + (rows_used as f32) * (card_h + 16.0),
+        y: cards_bottom + 52.0,
         width: media_panel_w,
         height: 44.0,
     };
 
-    // ── Rec Stage Controls (with 2-button open-project vs new-recording UX!) ─
-    let rec_card_w = 320.0_f32.min(stage.width * 0.38);
+    // ── Rec Stage Controls (exact v2.5.0 RecStage.tsx 08_mode_record.png + T-001) ─
+    let rec_card_w = 360.0_f32.min(stage.width * 0.38);
+    let rec_card_h = (stage.height - 143.0).clamp(480.0, 700.0);
     let rec_settings_card = RectF {
         x: if rtl {
-            stage.x + 20.0
+            stage.x + 30.0
         } else {
-            stage.x + stage.width - rec_card_w - 20.0
+            stage.x + stage.width - rec_card_w - 30.0
         },
-        y: stage.y + 20.0,
+        y: stage.y + 25.0,
         width: rec_card_w,
-        height: (stage.height - 96.0).max(260.0),
+        height: rec_card_h,
     };
-    let rec_preview_area_w = (stage.width - rec_card_w - 64.0).max(220.0);
-    let rec_pv_w = rec_preview_area_w.min(620.0);
-    let rec_pv_h = (rec_pv_w * 9.0 / 16.0).min((stage.height - 120.0).max(160.0));
+    let rec_left_area_w = (stage.width - rec_card_w - 30.0).max(240.0);
+    let rec_pv_w = (rec_left_area_w - 40.0).clamp(240.0, 720.0);
+    let rec_pv_h = (rec_pv_w * 9.0 / 16.0).min((rec_card_h - 40.0).max(160.0));
     let rec_preview_rect = RectF {
         x: if rtl {
-            rec_settings_card.x + rec_settings_card.width + (rec_preview_area_w - rec_pv_w) * 0.5 + 16.0
+            rec_settings_card.x + rec_settings_card.width + (rec_left_area_w - rec_pv_w) * 0.5
         } else {
-            stage.x + (rec_preview_area_w - rec_pv_w) * 0.5 + 20.0
+            stage.x + (rec_left_area_w - rec_pv_w) * 0.5
         },
-        y: stage.y + ((stage.height - 76.0) - rec_pv_h) * 0.5,
+        y: rec_settings_card.y + (rec_card_h - rec_pv_h) * 0.5,
         width: rec_pv_w,
         height: rec_pv_h,
     };
     let rec_source_pill = RectF {
         x: rec_preview_rect.x + 14.0,
         y: rec_preview_rect.y + 14.0,
-        width: 248.0_f32.min((rec_pv_w - 28.0).max(160.0)),
-        height: 28.0,
+        width: 188.0_f32.min((rec_pv_w - 28.0).max(140.0)),
+        height: 30.0,
     };
-    let rec_btn_y = stage.y + stage.height - 60.0;
-    let rec_add_to_project_btn = RectF {
-        x: stage.x + stage.width * 0.5 - 230.0,
-        y: rec_btn_y,
-        width: 210.0,
-        height: 40.0,
+    // Exact v2.5.0 RecordFooter: centered `Cancel` (82×44) + mint `Start recording` (176×52)
+    let rec_footer_mid_x = stage.x + stage.width * 0.5;
+    let rec_footer_y = rec_settings_card.y + rec_settings_card.height + 15.0;
+    let rec_cancel_btn = RectF {
+        x: rec_footer_mid_x - 134.0,
+        y: rec_footer_y + 4.0,
+        width: 82.0,
+        height: 44.0,
     };
     let rec_new_recording_btn = RectF {
-        x: stage.x + stage.width * 0.5 - 10.0,
-        y: rec_btn_y,
-        width: 190.0,
-        height: 40.0,
+        x: rec_footer_mid_x - 42.0,
+        y: rec_footer_y,
+        width: 176.0,
+        height: 52.0,
     };
-    let rec_cancel_btn = RectF {
-        x: stage.x + stage.width * 0.5 + 190.0,
-        y: rec_btn_y,
-        width: 86.0,
-        height: 40.0,
+    // T-001 additive `Add to current project` button cleanly housed inside bottom of settings card
+    let rec_add_to_project_btn = RectF {
+        x: rec_settings_card.x + 18.0,
+        y: rec_settings_card.y + rec_settings_card.height - 52.0,
+        width: (rec_settings_card.width - 36.0).max(140.0),
+        height: 34.0,
     };
 
-    // ── Bottom V4Timeline Dock (taken directly from Taffy shell) ─────────────
+    // ── Bottom V4Timeline Dock (exact v2.5.0 proportions: 48px toolbar, 41px ruler, bottom-anchored tracks) ─
     let timeline_toolbar_rect = RectF {
         x: 0.0,
         y: timeline_dock.y,
         width: w,
-        height: if bottom_h > 0.0 { 42.0 } else { 0.0 },
+        height: if bottom_h > 0.0 { 48.0 } else { 0.0 },
     };
 
-    // Left timeline tool strip (exact 9 Lucide icons matching Electron V4Timeline)
+    // Left timeline tool strip (exact 9 Lucide icons + 2 dividers matching V4Timeline.tsx)
     let mut timeline_tools = Vec::new();
     if state.mode == EditorWorkspaceMode::Edit {
         let tools = [
@@ -5074,36 +5831,38 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             TimelineToolKind::ClearTimeline,
         ];
         for (i, kind) in tools.iter().enumerate() {
-            let extra_gap = if i >= 8 { 14.0 } else if i >= 1 { 8.0 } else { 0.0 };
-            let tx = if rtl {
-                w - 42.0 - (i as f32) * 30.0 - extra_gap
+            let offset_x = if i == 0 {
+                16.0
+            } else if i <= 7 {
+                68.0 + ((i - 1) as f32) * 38.0
             } else {
-                12.0 + (i as f32) * 30.0 + extra_gap
+                350.0
             };
+            let tx = if rtl { w - 32.0 - offset_x } else { offset_x };
             timeline_tools.push((
                 *kind,
                 RectF {
                     x: tx,
-                    y: timeline_dock.y + 6.0,
-                    width: 28.0,
-                    height: 28.0,
+                    y: timeline_dock.y + 8.0,
+                    width: 32.0,
+                    height: 32.0,
                 },
             ));
         }
     }
 
-    // Center transport cluster (White circular Play/Pause + monospace timecode, no extra mute icon)
+    // Center transport cluster (34px white circular Play/Pause + tabular timecode)
     let transport_play_btn = RectF {
-        x: w * 0.5 - 64.0,
-        y: timeline_dock.y + 5.0,
-        width: 30.0,
-        height: 30.0,
+        x: w * 0.5 - 75.0,
+        y: timeline_dock.y + 7.5,
+        width: 34.0,
+        height: 34.0,
     };
     let transport_timecode_rect = RectF {
         x: w * 0.5 - 26.0,
-        y: timeline_dock.y + 7.0,
-        width: 112.0,
-        height: 26.0,
+        y: timeline_dock.y + 10.0,
+        width: 132.0,
+        height: 28.0,
     };
     let transport_mute_btn = RectF {
         x: 0.0,
@@ -5112,13 +5871,21 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         height: 0.0,
     };
 
-    let track_x = 16.0_f32;
-    let track_w = (w - 32.0).max(120.0);
+    let track_x = if state.mode == EditorWorkspaceMode::Media {
+        20.0_f32
+    } else {
+        21.0_f32
+    };
+    let track_w = (w - track_x * 2.0).max(120.0);
     let scrub_track = RectF {
         x: track_x,
-        y: timeline_dock.y + 42.0,
+        y: if state.mode == EditorWorkspaceMode::Media {
+            timeline_dock.y + 52.0
+        } else {
+            timeline_dock.y + 49.0
+        },
         width: track_w,
-        height: 22.0,
+        height: 41.0,
     };
 
     let total_dur = raw_timeline_duration_sec(&state.doc).max(1.0);
@@ -5132,51 +5899,64 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         scrub_track.x + frac * scrub_track.width
     };
 
-    // Lanes match Electron V4Timeline top -> bottom: Annotations, Speed, Trim, Zoom, Audio, Video
-    let lane_ann_rect = RectF {
-        x: track_x,
-        y: timeline_dock.y + 68.0,
-        width: track_w,
-        height: 22.0,
-    };
-    let lane_speed_rect = RectF {
-        x: track_x,
-        y: timeline_dock.y + 93.0,
-        width: track_w,
-        height: 22.0,
-    };
-    let lane_trim_rect = RectF {
-        x: track_x,
-        y: timeline_dock.y + 118.0,
-        width: track_w,
-        height: 22.0,
-    };
-    let lane_zoom_rect = RectF {
-        x: track_x,
-        y: timeline_dock.y + 143.0,
-        width: track_w,
-        height: 24.0,
-    };
-    let lane_audio_rect = RectF {
-        x: track_x,
-        y: timeline_dock.y + 170.0,
-        width: track_w,
-        height: 22.0,
+    // Bottom-anchored lanes matching V4Timeline.tsx flex-direction: column-reverse.
+    let dock_bottom = timeline_dock.y + timeline_dock.height;
+    let nav_band_h = 36.0_f32; // 14px nav thumb + 8px bottom + 14px top gap
+    let clip_h = if state.mode == EditorWorkspaceMode::Media {
+        65.0_f32.min((timeline_dock.height - 96.0).max(40.0))
+    } else if timeline_dock.height < 320.0 {
+        48.0
+    } else {
+        66.0
     };
     let lane_clip_rect = if state.mode == EditorWorkspaceMode::Media {
         RectF {
             x: track_x,
-            y: timeline_dock.y + 72.0,
+            y: (dock_bottom - 9.0 - clip_h).max(scrub_track.y + scrub_track.height + 6.0),
             width: track_w,
-            height: 48.0,
+            height: clip_h,
         }
     } else {
         RectF {
             x: track_x,
-            y: timeline_dock.y + 196.0,
+            y: (dock_bottom - nav_band_h - clip_h - 1.0).max(scrub_track.y + scrub_track.height + 6.0),
             width: track_w,
-            height: 48.0,
+            height: clip_h,
         }
+    };
+    let compact_lanes = timeline_dock.height < 320.0;
+    let audio_h = if compact_lanes { 22.0 } else { 32.0 };
+    let effect_h = if compact_lanes { 20.0 } else { 24.0 };
+    let lane_gap = if compact_lanes { 3.0 } else { 5.0 };
+    let lane_audio_rect = RectF {
+        x: track_x,
+        y: lane_clip_rect.y - 6.0 - audio_h,
+        width: track_w,
+        height: audio_h,
+    };
+    let lane_zoom_rect = RectF {
+        x: track_x,
+        y: lane_audio_rect.y - lane_gap - effect_h,
+        width: track_w,
+        height: effect_h,
+    };
+    let lane_trim_rect = RectF {
+        x: track_x,
+        y: lane_zoom_rect.y - lane_gap - effect_h,
+        width: track_w,
+        height: effect_h,
+    };
+    let lane_speed_rect = RectF {
+        x: track_x,
+        y: lane_trim_rect.y - lane_gap - effect_h,
+        width: track_w,
+        height: effect_h,
+    };
+    let lane_ann_rect = RectF {
+        x: track_x,
+        y: lane_speed_rect.y - lane_gap - effect_h,
+        width: track_w,
+        height: effect_h,
     };
 
     let pill_x_for = |start_s: f64, end_s: f64| -> (f32, f32) {
@@ -5226,8 +6006,16 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         }
         None
     };
-    for clip in &state.doc.timeline.clips {
-        let (px, pw) = pill_x_for(clip.timeline_start_sec, clip.timeline_end_sec);
+    let clip_count = state.doc.timeline.clips.len();
+    for (ci, clip) in state.doc.timeline.clips.iter().enumerate() {
+        let (mut px, mut pw) = pill_x_for(clip.timeline_start_sec, clip.timeline_end_sec);
+        // Subtract 6px gutter between adjacent clips without displacing clip start times (V4Timeline.tsx).
+        if ci + 1 < clip_count && pw > 10.0 {
+            pw -= 6.0;
+            if rtl {
+                px += 6.0;
+            }
+        }
         let dur_lbl = format_timecode(clip.timeline_end_sec - clip.timeline_start_sec);
         pills.push(TimelinePillRect {
             id: clip.id.clone(),
@@ -5438,17 +6226,37 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         }
     }
 
-    // ── AppMenu Popover (matching Electron EditorTopBar.tsx 100%) ─────────
+    // ── AppMenu Popover (exact v2.5.0 EditorTopBar.tsx + inline scrollable locale list) ─
     let (app_menu_panel, app_menu_items) = if state.app_menu_open {
-        let mw = 258.0_f32;
+        let mw = 230.0_f32;
         let mx = if rtl {
             brand_menu_btn.x + brand_menu_btn.width - mw
         } else {
-            brand_menu_btn.x
+            80.0_f32
         }
         .clamp(8.0, w - mw - 8.0);
-        let my = tokens.topbar_h + 6.0;
-        let entries = [
+        let my = tokens.topbar_h - 6.0;
+        let lang_name = match state.locale.split('-').next().unwrap_or("en") {
+            "ar" => "عربي",
+            "cs" => "Čeština",
+            "de" => "Deutsch",
+            "es" => "Español",
+            "fa" => "فارسی",
+            "fr" => "Français",
+            "hi" => "हिन्दी",
+            "id" => "Bahasa Indonesia",
+            "it" => "Italiano",
+            "ja" => "日本語",
+            "ko" => "한국어",
+            "nl" => "Nederlands",
+            "pl" => "Polski",
+            "pt" => "Português",
+            "ru" => "Русский",
+            "tr" => "Türkçe",
+            "zh" => "中文",
+            _ => "English",
+        };
+        let mut entries: Vec<(AppMenuAction, String, bool)> = vec![
             (
                 AppMenuAction::NewProject,
                 state.tr("editor.topbar.newProject", "New project").to_string(),
@@ -5471,17 +6279,12 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             ),
             (
                 AppMenuAction::OpenShortcuts,
-                state.tr("shortcuts.title", "Keyboard shortcuts").to_string(),
+                state.tr("shortcuts.title", "Keyboard Shortcuts").to_string(),
                 false,
             ),
             (
                 AppMenuAction::OpenSettings,
-                state.tr("editor.providerSettings.title", "AI providers & audio").to_string(),
-                false,
-            ),
-            (
-                AppMenuAction::ToggleNotes,
-                state.tr("hud.notes", "Floating notes").to_string(),
+                state.tr("editor.providerSettings.title", "AI settings").to_string(),
                 false,
             ),
             (
@@ -5494,40 +6297,65 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 false,
             ),
             (
-                AppMenuAction::CycleLocale,
-                {
-                    let lang_name = match state.locale.split('-').next().unwrap_or("en") {
-                        "fr" => "Français",
-                        "es" => "Español",
-                        "de" => "Deutsch",
-                        "it" => "Italiano",
-                        "pt" => "Português",
-                        "ja" => "日本語",
-                        "ko" => "한국어",
-                        "zh" => "中文",
-                        "ar" => "العربية",
-                        "hi" => "हिन्दी",
-                        _ => "English",
-                    };
-                    format!(
-                        "{}   {} ▾",
-                        state.tr("editor.topbar.changeLanguage", "Change language"),
-                        lang_name
-                    )
-                },
-                true,
+                AppMenuAction::ToggleLanguageSubmenu,
+                format!(
+                    "{}\t{}",
+                    state.tr("editor.topbar.changeLanguage", "Change language"),
+                    lang_name
+                ),
+                !state.app_menu_lang_open,
+            ),
+        ];
+        if state.app_menu_lang_open {
+            const LOCALE_LABELS: &[(&str, &str)] = &[
+                ("en", "English"),
+                ("ar", "عربي"),
+                ("cs", "Čeština"),
+                ("de", "Deutsch"),
+                ("es", "Español"),
+                ("fa", "فارسی"),
+                ("fr", "Français"),
+                ("hi", "हिन्दी"),
+                ("id", "Bahasa Indonesia"),
+                ("it", "Italiano"),
+                ("ja", "日本語"),
+                ("ko", "한국어"),
+                ("nl", "Nederlands"),
+                ("pl", "Polski"),
+                ("pt", "Português"),
+                ("ru", "Русский"),
+                ("tr", "Türkçe"),
+                ("zh", "中文"),
+            ];
+            let visible_count = 7usize;
+            let max_start = LOCALE_LABELS.len().saturating_sub(visible_count);
+            let start = (state.app_menu_lang_scroll.round() as usize).min(max_start);
+            let slice = &LOCALE_LABELS[start..(start + visible_count).min(LOCALE_LABELS.len())];
+            for (idx, &(code, label)) in slice.iter().enumerate() {
+                entries.push((
+                    AppMenuAction::SelectLocale(code),
+                    label.to_string(),
+                    idx + 1 == slice.len(),
+                ));
+            }
+        }
+        entries.extend([
+            (
+                AppMenuAction::CheckForUpdates,
+                state.tr("common.actions.checkForUpdates", "Check for Updates").to_string(),
+                false,
             ),
             (
                 AppMenuAction::ShowAbout,
                 format!(
-                    "{}   2.5.0",
+                    "{}\t2.5.0",
                     state.tr("common.actions.about", "About OpenScreen")
                 ),
                 false,
             ),
             (
                 AppMenuAction::SaveDiagnostics,
-                state.tr("common.actions.saveDiagnostics", "Save diagnostics").to_string(),
+                state.tr("common.actions.saveDiagnostics", "Save Diagnostics").to_string(),
                 false,
             ),
             (
@@ -5535,10 +6363,12 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 state.tr("common.actions.starOnGithub", "Star on GitHub").to_string(),
                 false,
             ),
-        ];
+        ]);
         let mut cy = my + 8.0;
         let mut items = Vec::with_capacity(entries.len());
         for (act, lbl, sep_after) in entries {
+            let is_sub_locale = matches!(act, AppMenuAction::SelectLocale(_));
+            let row_h = 29.0_f32;
             items.push((
                 act,
                 lbl,
@@ -5546,16 +6376,16 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                     x: mx + 8.0,
                     y: cy,
                     width: mw - 16.0,
-                    height: 30.0,
+                    height: row_h,
                 },
                 sep_after,
             ));
-            cy += 32.0;
+            cy += if is_sub_locale { 29.0 } else { 31.0 };
             if sep_after {
-                cy += 9.0;
+                cy += 8.0;
             }
         }
-        let mh = (cy - my) + 6.0;
+        let mh = (cy - my) + 8.0;
         (
             Some(RectF {
                 x: mx,
@@ -5569,25 +6399,24 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         (None, Vec::new())
     };
 
-    // ── Style Presets Popover ───────────────────────────────────────────────
+    // ── Style Presets Popover (exact v2.5.0 `04_presets_menu.png`, 216px wide) ─
     let (presets_menu_panel, presets_menu_items, presets_controls) = if state.presets_menu_open {
-        let pmw = 278.0_f32;
+        let pmw = 216.0_f32;
         let pmx = (presets_btn.x + presets_btn.width - pmw).clamp(8.0, w - pmw - 8.0);
-        let pmy = tokens.topbar_h + 6.0;
-        let mut pcy = pmy + 52.0;
+        let pmy = tokens.topbar_h - 6.0;
+        let mut pcy = pmy + 36.0;
         let mut pitems = Vec::new();
         let mut pctrls = Vec::new();
         for (i, entry) in state.style_presets.iter().enumerate() {
-            let row_w = pmw - 46.0;
+            let row_w = if entry.builtin { pmw - 16.0 } else { pmw - 44.0 };
             let r = RectF {
                 x: pmx + 8.0,
                 y: pcy,
                 width: row_w,
-                height: 28.0,
+                height: 30.0,
             };
-            let suffix = if entry.default_for_new { " ★" } else { "" };
-            let lbl = format!("{}{}", entry.name, suffix);
-            if i < STUDIO_PRESETS.len() && entry.builtin {
+            let lbl = entry.name.clone();
+            if entry.builtin {
                 pitems.push((i, lbl.clone(), r));
             }
             pctrls.push(PanelControl {
@@ -5595,62 +6424,71 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 rect: r,
                 kind: PanelControlKind::PillButton,
                 label: lbl,
-                value_label: if entry.builtin { "Built-in" } else { "Saved" }.into(),
-                active: i == state.bg_preset_idx && entry.builtin,
+                value_label: if entry.builtin { "Built-in".into() } else { String::new() },
+                active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
-                visual: ControlVisual::Default,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: entry.builtin,
+                    is_default: entry.default_for_new,
+                },
                 action: InspectorControlAction::ApplyStylePresetById(entry.id.clone()),
             });
-            pctrls.push(PanelControl {
-                id: format!("preset.more.{}", entry.id),
-                rect: RectF {
-                    x: pmx + pmw - 34.0,
-                    y: pcy,
-                    width: 26.0,
-                    height: 28.0,
-                },
-                kind: PanelControlKind::PillButton,
-                label: "⋯".into(),
-                value_label: String::new(),
-                active: state.preset_expanded_id.as_deref() == Some(entry.id.as_str()),
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::PresetExpandRow(entry.id.clone()),
-            });
-            pcy += 31.0;
+            if !entry.builtin {
+                pctrls.push(PanelControl {
+                    id: format!("preset.more.{}", entry.id),
+                    rect: RectF {
+                        x: pmx + pmw - 34.0,
+                        y: pcy + 2.0,
+                        width: 26.0,
+                        height: 26.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: "⋯".into(),
+                    value_label: String::new(),
+                    active: state.preset_expanded_id.as_deref() == Some(entry.id.as_str()),
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::PresetExpandRow(entry.id.clone()),
+                });
+            }
+            pcy += 34.0;
 
-            if state.preset_expanded_id.as_deref() == Some(entry.id.as_str()) {
-                if entry.builtin {
+            if !entry.builtin && state.preset_expanded_id.as_deref() == Some(entry.id.as_str()) {
+                if state.preset_confirm_delete_id.as_deref() == Some(entry.id.as_str()) {
+                    let hw = (pmw - 24.0) * 0.5;
                     pctrls.push(PanelControl {
-                        id: format!("preset.def.{}", entry.id),
-                        rect: RectF { x: pmx + 12.0, y: pcy, width: pmw - 24.0, height: 24.0 },
+                        id: format!("preset.delCancel.{}", entry.id),
+                        rect: RectF { x: pmx + 10.0, y: pcy, width: hw, height: 24.0 },
                         kind: PanelControlKind::PillButton,
-                        label: if entry.default_for_new {
-                            "Default for new ✓".into()
-                        } else {
-                            "Set default for new".into()
-                        },
+                        label: "Cancel".into(),
                         value_label: String::new(),
-                        active: entry.default_for_new,
+                        active: false,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::PresetSetDefault(entry.id.clone()),
+                        action: InspectorControlAction::PresetCancelDelete,
                     });
-                    pcy += 28.0;
+                    pctrls.push(PanelControl {
+                        id: format!("preset.delConfirm.{}", entry.id),
+                        rect: RectF { x: pmx + 14.0 + hw, y: pcy, width: hw, height: 24.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: "Delete".into(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DangerOutline,
+                        action: InspectorControlAction::PresetDelete(entry.id.clone()),
+                    });
+                    pcy += 30.0;
                 } else {
-                    let bw = (pmw - 30.0) / 4.0;
+                    let bw = (pmw - 28.0) / 3.0;
                     for (bi, (bid, blbl, act)) in [
                         ("upd", "Update", InspectorControlAction::PresetUpdate(entry.id.clone())),
                         ("ren", "Rename", InspectorControlAction::PresetStartRename(entry.id.clone())),
-                        (
-                            "def",
-                            if entry.default_for_new { "Def ✓" } else { "Default" },
-                            InspectorControlAction::PresetSetDefault(entry.id.clone()),
-                        ),
-                        ("del", "Delete", InspectorControlAction::PresetDelete(entry.id.clone())),
+                        ("del", "Delete", InspectorControlAction::PresetRequestDelete(entry.id.clone())),
                     ]
                     .into_iter()
                     .enumerate()
@@ -5658,7 +6496,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                         pctrls.push(PanelControl {
                             id: format!("preset.{bid}.{}", entry.id),
                             rect: RectF {
-                                x: pmx + 12.0 + (bi as f32) * (bw + 2.0),
+                                x: pmx + 10.0 + (bi as f32) * (bw + 4.0),
                                 y: pcy,
                                 width: bw,
                                 height: 24.0,
@@ -5666,18 +6504,31 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                             kind: PanelControlKind::PillButton,
                             label: blbl.into(),
                             value_label: String::new(),
-                            active: bid == "def" && entry.default_for_new,
+                            active: false,
                             slider_frac: 0.0,
                             swatch_colors: None,
                             visual: ControlVisual::Default,
                             action: act,
                         });
                     }
-                    pcy += 28.0;
+                    pcy += 30.0;
                 }
             }
         }
-        pcy += 4.0;
+        // Subtle divider above footer (`04_presets_menu.png`)
+        pctrls.push(PanelControl {
+            id: "preset.divider".into(),
+            rect: RectF { x: pmx + 1.0, y: pcy + 2.0, width: pmw - 2.0, height: 1.0 },
+            kind: PanelControlKind::SectionHeader,
+            label: String::new(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::PresetDivider,
+            action: InspectorControlAction::None,
+        });
+        pcy += 8.0;
         if state.preset_inline_mode != crate::presets_store::PresetInlineMode::Idle {
             let is_ren = matches!(
                 state.preset_inline_mode,
@@ -5685,9 +6536,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             );
             pctrls.push(PanelControl {
                 id: "preset.nameInput".into(),
-                rect: RectF { x: pmx + 8.0, y: pcy, width: pmw - 16.0, height: 28.0 },
+                rect: RectF { x: pmx + 8.0, y: pcy, width: pmw - 16.0, height: 30.0 },
                 kind: PanelControlKind::TextInput,
-                label: if is_ren { "Name".into() } else { "New".into() },
+                label: if is_ren { "Name".into() } else { "Preset".into() },
                 value_label: state.preset_name_draft.clone(),
                 active: state.focused_input == Some(InputFocusTarget::PresetNameInput),
                 slider_frac: 0.0,
@@ -5695,11 +6546,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::FocusSettingsField(InputFocusTarget::PresetNameInput),
             });
-            pcy += 32.0;
-            let hw = (pmw - 20.0) * 0.5;
+            pcy += 36.0;
+            let hw = (pmw - 22.0) * 0.5;
             pctrls.push(PanelControl {
                 id: "preset.inlineCancel".into(),
-                rect: RectF { x: pmx + 8.0, y: pcy, width: hw, height: 26.0 },
+                rect: RectF { x: pmx + 8.0, y: pcy, width: hw, height: 28.0 },
                 kind: PanelControlKind::PillButton,
                 label: "Cancel".into(),
                 value_label: String::new(),
@@ -5711,7 +6562,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             });
             pctrls.push(PanelControl {
                 id: "preset.inlineSave".into(),
-                rect: RectF { x: pmx + 12.0 + hw, y: pcy, width: hw, height: 26.0 },
+                rect: RectF { x: pmx + 14.0 + hw, y: pcy, width: hw, height: 28.0 },
                 kind: PanelControlKind::ActionButton,
                 label: "Save".into(),
                 value_label: String::new(),
@@ -5725,43 +6576,33 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                     InspectorControlAction::PresetSubmitCreate
                 },
             });
-            pcy += 30.0;
+            pcy += 34.0;
         } else {
-            let bw = (pmw - 20.0) * 0.5;
             pctrls.push(PanelControl {
                 id: "preset.create".into(),
-                rect: RectF { x: pmx + 8.0, y: pcy, width: bw + 26.0, height: 28.0 },
-                kind: PanelControlKind::ActionButton,
-                label: state
-                    .tr("settings.stylePresets.createNew", "+ New preset")
-                    .to_string(),
-                value_label: String::new(),
-                active: true,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::PresetStartCreate,
-            });
-            pctrls.push(PanelControl {
-                id: "preset.folder".into(),
-                rect: RectF { x: pmx + bw + 38.0, y: pcy, width: bw - 26.0, height: 28.0 },
+                rect: RectF { x: pmx + 8.0, y: pcy, width: pmw - 16.0, height: 32.0 },
                 kind: PanelControlKind::PillButton,
-                label: "Folder".into(),
+                label: state
+                    .tr("settings.stylePresets.createNew", "Create new preset...")
+                    .to_string(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::PresetRevealFolder,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::PresetStartCreate,
             });
-            pcy += 32.0;
+            pcy += 38.0;
         }
         (
             Some(RectF {
                 x: pmx,
                 y: pmy,
                 width: pmw,
-                height: (pcy - pmy) + 6.0,
+                height: (pcy - pmy) + 4.0,
             }),
             pitems,
             pctrls,
@@ -5770,9 +6611,66 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         (None, Vec::new(), Vec::new())
     };
 
-    // ── Export, Settings, EditClip, Shortcuts & About Modals ─────────────────
+    // ── Portalled "Choose a clip to edit" Popover (`S06/step_01..02`) ────────
+    let (clip_picker_panel, clip_picker_controls) =
+        if state.clip_picker_open && state.mode == EditorWorkspaceMode::Edit && state.dialog == ActiveDialog::None {
+            let cpw = 224.0_f32;
+            let cpx = if rtl {
+                (rail_edit_clip_btn.x + rail_edit_clip_btn.width + 10.0).min(w - cpw - 8.0)
+            } else {
+                (rail_edit_clip_btn.x - cpw - 10.0).max(8.0)
+            };
+            let mut cctrls = Vec::new();
+            let n_clips = state.doc.timeline.clips.len().clamp(1, 8);
+            let cph = 40.0 + (n_clips as f32) * 34.0 + 8.0;
+            let cpy = (rail_edit_clip_btn.y - 16.0).clamp(tokens.topbar_h + 8.0, (h - cph - 12.0).max(tokens.topbar_h + 8.0));
+            let mut row_y = cpy + 36.0;
+            for (ci, clip) in state.doc.timeline.clips.iter().take(8).enumerate() {
+                let dur_lbl = format!(
+                    "{}–{}",
+                    format_timecode(clip.timeline_start_sec),
+                    format_timecode(clip.timeline_end_sec)
+                );
+                cctrls.push(PanelControl {
+                    id: format!("clipPicker.{ci}"),
+                    rect: RectF {
+                        x: cpx + 8.0,
+                        y: row_y,
+                        width: cpw - 16.0,
+                        height: 30.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: format!("Clip {}", ci + 1),
+                    value_label: dur_lbl,
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::PresetMenuRow {
+                        is_builtin: false,
+                        is_default: false,
+                    },
+                    action: InspectorControlAction::OpenEditClip(Some(clip.id.clone())),
+                });
+                row_y += 34.0;
+            }
+            (
+                Some(RectF {
+                    x: cpx,
+                    y: cpy,
+                    width: cpw,
+                    height: cph,
+                }),
+                cctrls,
+            )
+        } else {
+            (None, Vec::new())
+        };
+
+    // ── Export, Settings, EditClip, Shortcuts, ChatHistory & About Modals ────
     let crate::dialogs_layout::DialogLayoutResult {
         panel: dialog_panel,
+        body_rect: dialog_body_rect,
+        content_height: dialog_content_height,
         controls: dialog_controls,
         preview_rect: edit_clip_preview_rect,
         crop_rect: edit_clip_crop_rect,
@@ -5872,6 +6770,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         inspector_content_height,
         inspector_help_btn,
         inspector_collapse_btn,
+        inspector_header_action_btn,
         inspector_facet_btns,
         inspector_controls: all_controls,
         media_search_rect,
@@ -5907,7 +6806,12 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         presets_controls,
         chat_controls,
         dialog_panel,
+        dialog_body_rect,
+        dialog_content_height,
         dialog_controls,
+        clip_picker_panel,
+        clip_picker_controls,
+        chat_resize_handle_rect,
         edit_clip_preview_rect,
         edit_clip_crop_rect,
         edit_clip_trim_track_rect,
@@ -6010,6 +6914,19 @@ pub fn hit_test_editor_ui(
     if let Some(dialog_rect) = layout.dialog_panel {
         for ctrl in &layout.dialog_controls {
             if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                let is_fixed = ctrl.id == "dlg.closeX"
+                    || ctrl.id == "dlg.set.back"
+                    || ctrl.id.starts_with("dlg.sc.reset")
+                    || ctrl.id.starts_with("dlg.sc.cancel")
+                    || ctrl.id.starts_with("dlg.sc.save")
+                    || ctrl.id.starts_with("dlg.ch.");
+                if !is_fixed {
+                    if let Some(body_r) = layout.dialog_body_rect {
+                        if !body_r.contains(px, py) {
+                            continue;
+                        }
+                    }
+                }
                 if ctrl.kind == PanelControlKind::Slider {
                     if let Some(updated) = slider_action_for_state(state, ctrl.rect, px, &ctrl.action) {
                         return Some(UiControlHit::PanelControl(updated));
@@ -6022,6 +6939,18 @@ pub fn hit_test_editor_ui(
             return Some(UiControlHit::OpenDialog(ActiveDialog::None));
         }
         return None;
+    }
+
+    // 1b. Portalled "Choose a clip to edit" popover blocks background hits when open
+    if let Some(cp_rect) = layout.clip_picker_panel {
+        for ctrl in &layout.clip_picker_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        if !cp_rect.contains(px, py) && !layout.rail_edit_clip_btn.contains(px, py) {
+            return Some(UiControlHit::OpenEditClip(None));
+        }
     }
 
     // 2. AppMenu & Style Presets Popovers block background hits when open
@@ -6099,11 +7028,14 @@ pub fn hit_test_editor_ui(
         return Some(UiControlHit::FocusInput(InputFocusTarget::ProjectTitle));
     }
     if layout.chat_panel.is_some() {
-        if layout.chat_close_btn.contains(px, py) {
+        if layout.chat_close_btn.width > 0.0 && layout.chat_close_btn.contains(px, py) {
             return Some(UiControlHit::CloseChatPanel);
         }
         if layout.chat_settings_btn.contains(px, py) {
             return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
+        }
+        if layout.chat_history_btn.contains(px, py) {
+            return Some(UiControlHit::PanelControl(InspectorControlAction::OpenChatHistory));
         }
         if layout.chat_new_btn.contains(px, py) {
             return Some(UiControlHit::PanelControl(InspectorControlAction::ChatNewConversation));
@@ -6137,10 +7069,25 @@ pub fn hit_test_editor_ui(
         }
     }
     if state.mode == EditorWorkspaceMode::Edit && layout.inspector.width > 0.0 {
-        if layout.inspector_help_btn.contains(px, py) {
+        if let Some(act_btn) = layout.inspector_header_action_btn {
+            if act_btn.contains(px, py) {
+                if state.selected_id.is_some() {
+                    return Some(UiControlHit::PanelControl(InspectorControlAction::ClearSelection));
+                }
+                let target_tab = if state.transcript_subtab == TranscriptSubtab::Captions {
+                    TranscriptSubtab::Transcript
+                } else {
+                    TranscriptSubtab::Captions
+                };
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::SetTranscriptSubtab(target_tab),
+                ));
+            }
+        }
+        if layout.inspector_help_btn.width > 0.0 && layout.inspector_help_btn.contains(px, py) {
             return Some(UiControlHit::ToggleInspectorHelp);
         }
-        if layout.inspector_collapse_btn.contains(px, py) {
+        if layout.inspector_collapse_btn.width > 0.0 && layout.inspector_collapse_btn.contains(px, py) {
             return Some(UiControlHit::ToggleInspectorOpen);
         }
     }
@@ -6150,7 +7097,7 @@ pub fn hit_test_editor_ui(
     let in_scroll_area =
         state.mode == EditorWorkspaceMode::Rec || layout.inspector_body_rect.contains(px, py);
     if in_scroll_area {
-        for ctrl in &layout.inspector_controls {
+        for ctrl in layout.inspector_controls.iter().rev() {
             if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
                 if ctrl.kind == PanelControlKind::Slider {
                     if let Some(updated) = slider_value_from_x(ctrl.rect, px, &ctrl.action) {
@@ -6177,7 +7124,9 @@ pub fn hit_test_editor_ui(
         }
     } else if state.mode == EditorWorkspaceMode::Rec {
         if layout.rec_source_pill.contains(px, py) {
-            return Some(UiControlHit::RecCycleSource);
+            return Some(UiControlHit::PanelControl(
+                InspectorControlAction::OpenRecordSourcePicker,
+            ));
         }
         if layout.rec_add_to_project_btn.contains(px, py) {
             return Some(UiControlHit::RecAddToCurrentProject);
@@ -6245,10 +7194,12 @@ pub fn resolve_editor_cursor(
             | ActiveDrag::TimelinePillResizeRight { .. }
             | ActiveDrag::TimelineScrub
             | ActiveDrag::Slider { .. }
-            | ActiveDrag::DialogSlider { .. } => NativeCursorKind::ResizeEw,
-            ActiveDrag::TimelinePillMove { .. } | ActiveDrag::ZoomFocus { .. } => {
-                NativeCursorKind::GrabMove
-            }
+            | ActiveDrag::DialogSlider { .. }
+            | ActiveDrag::ChatResize => NativeCursorKind::ResizeEw,
+            ActiveDrag::TimelinePillMove { .. }
+            | ActiveDrag::ZoomFocus { .. }
+            | ActiveDrag::MediaCardDrag { .. } => NativeCursorKind::GrabMove,
+            ActiveDrag::TranscriptProseSelect { .. } => NativeCursorKind::TextIbeam,
             ActiveDrag::EditClipCrop { handle, .. }
             | ActiveDrag::WebcamFraming { handle, .. } => cursor_for_crop_handle(*handle),
             ActiveDrag::EditClipTrim { handle, .. } => match handle {
@@ -6325,6 +7276,21 @@ pub fn resolve_editor_cursor(
         }
     }
 
+    if layout.chat_resize_handle_rect.width > 0.0 && layout.chat_resize_handle_rect.contains(px, py) {
+        return NativeCursorKind::ResizeEw;
+    }
+
+    if let Some(cp_rect) = layout.clip_picker_panel {
+        for ctrl in &layout.clip_picker_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if cp_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
     if layout.project_badge_rect.contains(px, py)
         || (layout.chat_panel.is_some() && layout.chat_input_rect.contains(px, py))
         || (state.mode == EditorWorkspaceMode::Media && layout.media_search_rect.contains(px, py))
@@ -6340,9 +7306,17 @@ pub fn resolve_editor_cursor(
                     return cursor_for_crop_handle(handle);
                 }
             }
-            for ctrl in &layout.inspector_controls {
-                if ctrl.kind == PanelControlKind::Slider && ctrl.rect.contains(px, py) {
-                    return NativeCursorKind::ResizeEw;
+            for ctrl in layout.inspector_controls.iter().rev() {
+                if ctrl.rect.contains(px, py) {
+                    if ctrl.kind == PanelControlKind::Slider {
+                        return NativeCursorKind::ResizeEw;
+                    }
+                    if matches!(ctrl.visual, ControlVisual::ProseWord { editing: true, .. }) {
+                        return NativeCursorKind::TextIbeam;
+                    }
+                    if ctrl.action != InspectorControlAction::None {
+                        return NativeCursorKind::Hand;
+                    }
                 }
             }
         }
@@ -6572,16 +7546,35 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
 
     let mut inspector_children = Vec::new();
     if state.mode == EditorWorkspaceMode::Edit && layout.inspector.width > 0.0 {
-        inspector_children.push(UiAutomationNode {
-            automation_id: "inspector.help".into(),
-            role: UiaRole::Button,
-            name: state.tr("settings.panes.help", "Help").into(),
-            locale: state.locale.clone(),
-            rtl: layout.rtl,
-            bounds: layout.inspector_help_btn,
-            value: Some(state.help_popover_open.to_string()),
-            children: Vec::new(),
-        });
+        if let Some(act_btn) = layout.inspector_header_action_btn {
+            let (aid, name) = if state.transcript_subtab == TranscriptSubtab::Captions {
+                ("inspector.captionsClose", "Back to transcript")
+            } else {
+                ("inspector.captionsBtn", "Captions")
+            };
+            inspector_children.push(UiAutomationNode {
+                automation_id: aid.into(),
+                role: UiaRole::Button,
+                name: name.into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: act_btn,
+                value: None,
+                children: Vec::new(),
+            });
+        }
+        if layout.inspector_help_btn.width > 0.0 {
+            inspector_children.push(UiAutomationNode {
+                automation_id: "inspector.help".into(),
+                role: UiaRole::Button,
+                name: state.tr("settings.panes.help", "Help").into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.inspector_help_btn,
+                value: Some(state.help_popover_open.to_string()),
+                children: Vec::new(),
+            });
+        }
         inspector_children.push(UiAutomationNode {
             automation_id: "inspector.collapse".into(),
             role: UiaRole::Button,
@@ -6660,6 +7653,94 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         });
     }
 
+    let mut stage_children = Vec::new();
+    if state.mode == EditorWorkspaceMode::Rec {
+        let src_name = if state.rec_source_chosen {
+            state
+                .rec_sources
+                .get(state.rec_source_idx)
+                .map(|s| s.label.clone())
+                .unwrap_or_else(|| "Display 1".into())
+        } else {
+            state
+                .tr("editor.rec.selectSource", "Choose what to record")
+                .to_string()
+        };
+        stage_children.extend([
+            UiAutomationNode {
+                automation_id: "rec.sourcePill".into(),
+                role: UiaRole::Button,
+                name: src_name,
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.rec_source_pill,
+                value: None,
+                children: Vec::new(),
+            },
+            UiAutomationNode {
+                automation_id: "rec.cancel".into(),
+                role: UiaRole::Button,
+                name: state.tr("editor.rec.cancel", "Cancel").into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.rec_cancel_btn,
+                value: None,
+                children: Vec::new(),
+            },
+            UiAutomationNode {
+                automation_id: "rec.startRecording".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr("editor.rec.startRecording", "Start recording")
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.rec_new_recording_btn,
+                value: None,
+                children: Vec::new(),
+            },
+            UiAutomationNode {
+                automation_id: "rec.addToProject".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr_bi(
+                        "editor.rec.addToProject",
+                        "Add to current project",
+                        "Ajouter à ce projet",
+                    )
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.rec_add_to_project_btn,
+                value: None,
+                children: Vec::new(),
+            },
+        ]);
+    } else if state.mode == EditorWorkspaceMode::Media {
+        stage_children.push(UiAutomationNode {
+            automation_id: "media.search".into(),
+            role: UiaRole::TextInput,
+            name: state
+                .tr("editor.mediaStage.searchPlaceholder", "Search media...")
+                .into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.media_search_rect,
+            value: Some(state.media_search_query.clone()),
+            children: Vec::new(),
+        });
+        stage_children.push(UiAutomationNode {
+            automation_id: "media.import".into(),
+            role: UiaRole::Button,
+            name: state.tr("editor.mediaStage.importMedia", "Import media").into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.media_import_btn,
+            value: None,
+            children: Vec::new(),
+        });
+    }
+
     let mut root_children = vec![
             UiAutomationNode {
                 automation_id: "openscreen.topbar".into(),
@@ -6679,7 +7760,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 rtl: layout.rtl,
                 bounds: layout.stage,
                 value: None,
-                children: Vec::new(),
+                children: stage_children,
             },
             UiAutomationNode {
                 automation_id: "openscreen.inspector".into(),
@@ -6785,9 +7866,69 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         });
     }
 
+    if let Some(cp_bounds) = layout.clip_picker_panel {
+        let cp_children: Vec<UiAutomationNode> = layout
+            .clip_picker_controls
+            .iter()
+            .map(uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.clipPicker".into(),
+            role: UiaRole::Pane,
+            name: "Choose a clip to edit".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: cp_bounds,
+            value: None,
+            children: cp_children,
+        });
+    }
+
     if let Some(chat_bounds) = layout.chat_panel {
-        let chat_children: Vec<UiAutomationNode> =
+        let mut chat_children: Vec<UiAutomationNode> =
             layout.chat_controls.iter().map(uia_node_from_ctrl).collect();
+        for (aid, name, rect) in [
+            ("chat.compact", "Compact context", layout.chat_summarize_btn),
+            ("chat.settings", "AI settings", layout.chat_settings_btn),
+            ("chat.history", "Chat history", layout.chat_history_btn),
+            ("chat.new", "New chat", layout.chat_new_btn),
+            ("chat.send", "Send", layout.chat_send_btn),
+        ] {
+            if rect.width > 0.0 {
+                chat_children.push(UiAutomationNode {
+                    automation_id: aid.into(),
+                    role: UiaRole::Button,
+                    name: name.into(),
+                    locale: state.locale.clone(),
+                    rtl: layout.rtl,
+                    bounds: rect,
+                    value: None,
+                    children: Vec::new(),
+                });
+            }
+        }
+        if state.settings_api_key_status == "Not set" && state.chat_history.is_empty() {
+            chat_children.push(UiAutomationNode {
+                automation_id: "chat.setupProvider".into(),
+                role: UiaRole::Button,
+                name: "Set up a provider".into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.chat_onboarding_btn,
+                value: None,
+                children: Vec::new(),
+            });
+        }
+        chat_children.push(UiAutomationNode {
+            automation_id: "chat.input".into(),
+            role: UiaRole::TextInput,
+            name: "Chat prompt".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: layout.chat_input_rect,
+            value: None,
+            children: Vec::new(),
+        });
         root_children.push(UiAutomationNode {
             automation_id: "openscreen.chat".into(),
             role: UiaRole::Pane,
@@ -6835,6 +7976,10 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 ActiveDialog::ManageRecordings => state.tr("editor.recordingsDialog.title", "Manage recordings").into(),
                 ActiveDialog::Shortcuts => state.tr("common.actions.shortcuts", "Keyboard Shortcuts").into(),
                 ActiveDialog::About => state.tr("common.actions.about", "About OpenScreen").into(),
+                ActiveDialog::RecordSourcePicker => {
+                    state.tr("editor.rec.selectSource", "Choose what to record").into()
+                }
+                ActiveDialog::ChatHistory => "Chat history".into(),
                 ActiveDialog::None => "Dialog".into(),
             },
             locale: state.locale.clone(),
@@ -6859,6 +8004,127 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         },
         value: None,
         children: root_children,
+    }
+}
+
+/// Build the full Windows UI Automation (UIA) child tree for the floating click-through HUD window
+/// using HUD window-client coordinates (`0..width, 0..height`), so AccessKit exposes every control.
+pub fn build_hud_uia_tree(hud: &HudPilotState) -> UiAutomationNode {
+    let ox = hud.bounds.x;
+    let oy = hud.bounds.y;
+    let local = |r: RectF| RectF {
+        x: r.x - ox,
+        y: r.y - oy,
+        width: r.width,
+        height: r.height,
+    };
+    let btn = |id: &str, name: &str, rect: RectF, val: Option<String>| UiAutomationNode {
+        automation_id: id.into(),
+        role: UiaRole::Button,
+        name: name.into(),
+        locale: "en".into(),
+        rtl: false,
+        bounds: local(rect),
+        value: val,
+        children: Vec::new(),
+    };
+    let mut children = vec![
+        btn("hud.drag", "Drag recording bar", hud.drag_btn, None),
+        btn(
+            "hud.orientation",
+            "Switch bar orientation",
+            hud.layout_toggle_btn,
+            Some(hud.vertical_layout.to_string()),
+        ),
+        btn(
+            "hud.source",
+            &format!("Source: {}", hud.source_label),
+            hud.source_btn,
+            Some(hud.source_label.clone()),
+        ),
+        btn(
+            "hud.sysAudio",
+            "System audio",
+            hud.sys_audio_btn,
+            Some(hud.system_audio_enabled.to_string()),
+        ),
+        btn(
+            "hud.mic",
+            "Microphone",
+            hud.mic_btn,
+            Some(hud.mic_enabled.to_string()),
+        ),
+        btn(
+            "hud.camera",
+            "Camera",
+            hud.camera_btn,
+            Some(hud.camera_enabled.to_string()),
+        ),
+        btn(
+            "hud.deviceSettings",
+            "Device settings",
+            hud.device_settings_btn,
+            None,
+        ),
+        btn(
+            "hud.cursor",
+            "Editable cursor",
+            hud.cursor_btn,
+            Some(hud.editable_cursor.to_string()),
+        ),
+        btn(
+            "hud.record",
+            if hud.recording {
+                "Stop recording"
+            } else {
+                "Start recording"
+            },
+            hud.record_btn,
+            Some(hud.recording.to_string()),
+        ),
+        btn(
+            "hud.openStudio",
+            if hud.recording {
+                if hud.paused {
+                    "Resume recording"
+                } else {
+                    "Pause recording"
+                }
+            } else {
+                "Open Studio"
+            },
+            hud.studio_btn,
+            None,
+        ),
+    ];
+    if hud.recording {
+        children.push(btn("hud.cancel", "Cancel recording", hud.cancel_btn, None));
+    } else {
+        children.push(btn("hud.notes", "Speaker notes", hud.notes_btn, None));
+        children.push(btn(
+            "hud.language",
+            &format!("Language: {}", hud.locale_label),
+            hud.locale_btn,
+            Some(hud.locale_label.clone()),
+        ));
+    }
+    children.push(btn("hud.hide", "Hide recording bar", hud.hide_btn, None));
+    children.push(btn("hud.quit", "Quit OpenScreen", hud.close_btn, None));
+
+    UiAutomationNode {
+        automation_id: "openscreen.hud.root".into(),
+        role: UiaRole::Window,
+        name: "OpenScreen HUD".into(),
+        locale: "en".into(),
+        rtl: false,
+        bounds: RectF {
+            x: 0.0,
+            y: 0.0,
+            width: hud.bounds.width,
+            height: hud.bounds.height,
+        },
+        value: None,
+        children,
     }
 }
 

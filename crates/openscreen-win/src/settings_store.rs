@@ -17,13 +17,16 @@ use openscreen_core::stt::resolve_model_paths;
 pub const TTS_CONFIG_FILE: &str = "tts-config.json";
 
 /// Canonical LLM provider specs matching `openscreen_core::ai::PROVIDER_DEFINITIONS`.
+/// Index 0 remains `"google"` for persisted-settings compatibility; UI displays all 8 in v2.5.0 order.
 pub const LLM_PROVIDER_SPECS: &[(&str, &str)] = &[
-    ("google", "Gemini"),
-    ("openai", "OpenAI"),
-    ("anthropic", "Claude"),
-    ("mistral", "Mistral"),
-    ("openrouter", "OpenRouter"),
-    ("openai-compatible", "Custom / Ollama"),
+    ("google", "Gemini API"),
+    ("openai", "OpenAI API"),
+    ("anthropic", "Claude API"),
+    ("mistral", "Mistral API"),
+    ("openrouter", "OpenRouter API"),
+    ("minimax", "MiniMax API"),
+    ("minimax-token-plan", "MiniMax Token Plan"),
+    ("openai-compatible", "OpenAI Compatible"),
 ];
 
 /// Canonical TTS & HeyGen specs `(id, display_label, default_voice, is_local)`.
@@ -101,8 +104,8 @@ impl Default for PersistedNativeSettings {
                 allow_agent_edits: Some(true),
             },
             mcp_settings: McpSettings {
-                enabled: true,
-                allow_edits: true,
+                enabled: false,
+                allow_edits: false,
                 ..McpSettings::default()
             },
             audio_config: AudioConfig::default(),
@@ -129,6 +132,8 @@ pub fn normalize_llm_provider_id(raw: &str) -> &'static str {
         "anthropic" | "claude" => "anthropic",
         "mistral" => "mistral",
         "openrouter" => "openrouter",
+        "minimax" => "minimax",
+        "minimax-token-plan" => "minimax-token-plan",
         "ollama" | "local ollama" | "openai-compatible" | "custom" => "openai-compatible",
         _ => "google",
     }
@@ -1109,7 +1114,7 @@ pub fn decode_video_frame_png(
     let ffmpeg = resolve_ffmpeg_executable()?;
     let t = time_sec.max(0.0);
     let vf = format!(
-        "scale='min({},iw)':'min({},ih)':force_original_aspect_ratio=decrease",
+        "scale='min({},iw)':'min({},ih)':force_original_aspect_ratio=decrease:in_color_matrix=bt709",
         max_w.max(32),
         max_h.max(32)
     );

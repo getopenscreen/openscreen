@@ -26,7 +26,11 @@ pub mod vault;
 #[cfg(all(windows, feature = "compositor-bridge"))]
 pub mod compositor_bridge;
 #[cfg(windows)]
+pub mod fonts;
+#[cfg(windows)]
 pub mod gpu_dialogs;
+#[cfg(windows)]
+pub mod gpu_timeline;
 #[cfg(windows)]
 pub mod win_gpu;
 #[cfg(windows)]
@@ -818,6 +822,11 @@ mod tests {
         state.apply_panel_action(InspectorControlAction::SetCamPreset(CamLayoutPreset::PictureInPicture));
         state.sync_camera_to_doc();
 
+        let initial_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        // Webcam crop now sits at the bottom of the Camera inspector (`12_inspector_camera_cutout_bottom.png`)
+        state.inspector_scroll_y = (initial_layout.inspector_content_height
+            - initial_layout.inspector_body_rect.height)
+            .max(0.0);
         let layout = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(layout.webcam_framing_box_rect.is_some());
         let wf_crop = layout.webcam_framing_crop_rect.expect("webcam framing crop rect");
@@ -848,5 +857,839 @@ mod tests {
             scene.webcam_effect.as_ref().map(|e| e.mode.as_str()),
             Some("transparent")
         );
+    }
+
+    #[test]
+    fn wave_a_shell_layout_matches_v250_1438x898_split_and_lanes() {
+        let state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        let layout = compute_editor_layout(&state, 1438.0, 898.0);
+
+        assert!((layout.topbar.height - 57.0).abs() <= 1.0, "topbar_h={}", layout.topbar.height);
+        assert!(
+            (layout.timeline_dock.y - 506.0).abs() <= 1.5,
+            "timeline_dock.y={}",
+            layout.timeline_dock.y
+        );
+        assert!(
+            (layout.inspector.x - 1040.0).abs() <= 2.0
+                && (layout.inspector.width - 316.0).abs() <= 2.0
+                && (layout.inspector.y - 77.0).abs() <= 2.0
+                && (layout.inspector.y + layout.inspector.height - 486.0).abs() <= 2.0,
+            "inspector={:?}",
+            layout.inspector
+        );
+        assert!(
+            (layout.rail.x - 1366.0).abs() <= 2.0
+                && (layout.rail.width - 52.0).abs() <= 1.0
+                && (layout.rail.y - 77.0).abs() <= 2.0,
+            "rail={:?}",
+            layout.rail
+        );
+        assert!(
+            (layout.lane_clip_rect.y - 796.0).abs() <= 2.0
+                && (layout.lane_clip_rect.height - 66.0).abs() <= 1.0,
+            "lane_clip_rect={:?}",
+            layout.lane_clip_rect
+        );
+    }
+
+    #[test]
+    fn wave_a_composition_edits_push_undo_snapshots_and_revert_cached_state() {
+        use crate::ui_model::{BgTabKind, FrameStyleKind, InspectorControlAction};
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        assert!(!state.history.can_undo());
+        assert!(!state.history.can_redo());
+
+        let orig_wp = state.wallpaper_value.clone();
+        let orig_frame = state.frame_style;
+
+        state.apply_panel_action(InspectorControlAction::SelectWallpaperNum(3));
+        assert!(state.history.can_undo());
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper3.jpg");
+
+        state.apply_panel_action(InspectorControlAction::SetBgTab(BgTabKind::Gradient));
+        state.apply_panel_action(InspectorControlAction::SelectGradientPreset(2));
+        let grad_wp = state.wallpaper_value.clone();
+        assert!(grad_wp.starts_with("linear-gradient("));
+
+        state.apply_panel_action(InspectorControlAction::SetFrameStyle(FrameStyleKind::Browser));
+        assert_eq!(state.frame_style, FrameStyleKind::Browser);
+
+        // Undo frame style -> reverts frame_style to orig_frame
+        assert!(state.undo().is_some());
+        assert_eq!(state.frame_style, orig_frame);
+        assert!(state.history.can_redo());
+
+        // Undo gradient preset -> reverts wallpaper back to wallpaper3
+        assert!(state.undo().is_some());
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper3.jpg");
+        assert_eq!(state.bg_tab, BgTabKind::Image);
+
+        // Undo wallpaper3 -> reverts to initial wallpaper
+        assert!(state.undo().is_some());
+        assert_eq!(state.wallpaper_value, orig_wp);
+        assert!(!state.history.can_undo());
+
+        // Redo restores wallpaper3
+        assert!(state.redo().is_some());
+        assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper3.jpg");
+    }
+
+    #[test]
+    fn wave_a_playhead_survives_transcript_trim_and_captions_toggle() {
+        use crate::transcript_ops::build_transcript_words;
+        use crate::ui_model::InspectorControlAction;
+        use openscreen_core::document::{
+            AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
+        };
+
+        let mut doc = pilot_sample_doc();
+        let asset_id = doc.timeline.clips[0].asset_id.clone();
+        doc.transcripts.push(AxcutTranscript {
+            asset_id,
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "s1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.4,
+                end_sec: 3.0,
+                text: "Welcome to OpenScreen".into(),
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
+            }],
+            words: vec![
+                AxcutWord { id: "w1".into(), segment_id: "s1".into(), start_sec: 0.4, end_sec: 0.9, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w2".into(), segment_id: "s1".into(), start_sec: 1.0, end_sec: 1.3, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w3".into(), segment_id: "s1".into(), start_sec: 2.2, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
+            ],
+        });
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        let words = build_transcript_words(&state.doc, "recording");
+        let w = words.get(2).expect("sample transcript has >= 3 words");
+        state.apply_panel_action(InspectorControlAction::SelectTranscriptWord(
+            w.word_id.clone(),
+            w.start_sec,
+        ));
+        let sought_sec = state.timeline_sec;
+        assert!(sought_sec > 2.0, "expected seek past 2.0s, got {sought_sec}");
+
+        state.apply_panel_action(InspectorControlAction::ToggleTrimSelectedWord);
+        assert!(
+            (state.timeline_sec - sought_sec).abs() < 1e-6,
+            "trimming transcript word must not reset playhead: before={sought_sec}, after={}",
+            state.timeline_sec
+        );
+
+        state.apply_panel_action(InspectorControlAction::ToggleCaptions);
+        assert!(
+            (state.timeline_sec - sought_sec).abs() < 1e-6,
+            "toggling captions must not reset playhead: before={sought_sec}, after={}",
+            state.timeline_sec
+        );
+    }
+
+    #[test]
+    fn round3_wave_b_transcript_prose_captions_media_search_9_16_and_lang_picker() {
+        use crate::ui_model::{
+            AppMenuAction, ControlVisual, EditorWorkspaceMode, InspectorControlAction,
+            TranscriptSubtab,
+        };
+        use openscreen_core::document::{
+            AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
+        };
+
+        // 1. Schema v9 document with ONLY singular legacy `transcript` (no `transcripts[]`)
+        //    must render the exact v2.5.0 Empty Transcript state (`h ~= 308px`) & Captions disabled notice.
+        let mut empty_v9 = pilot_sample_doc();
+        let asset_id = empty_v9.timeline.clips[0].asset_id.clone();
+        empty_v9.transcripts.clear();
+        empty_v9.transcript = Some(AxcutTranscript {
+            asset_id: asset_id.clone(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "s1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 1.5,
+                text: "Legacy".into(),
+                word_ids: vec!["w1".into()],
+            }],
+            words: vec![AxcutWord {
+                id: "w1".into(),
+                segment_id: "s1".into(),
+                start_sec: 0.5,
+                end_sec: 1.5,
+                text: "Legacy".into(),
+                original_text: None,
+                source: Some(WordSource::Asr),
+            }],
+        });
+        let mut state = EditorPilotState::new(empty_v9, ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Transcript;
+        state.transcript_subtab = TranscriptSubtab::Transcript;
+        let layout_empty = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(
+            layout_empty.inspector_header_action_btn.is_some(),
+            "Transcript header must expose [Captions] pill button"
+        );
+        assert!(
+            layout_empty
+                .inspector_controls
+                .iter()
+                .any(|c| matches!(c.visual, ControlVisual::EmptyTranscriptHero)),
+            "v9 doc without transcripts[] must render EmptyTranscriptHero"
+        );
+        assert!(
+            (layout_empty.inspector.height - 308.0).abs() <= 6.0,
+            "empty transcript card should auto-shrink to ~308px, got {}",
+            layout_empty.inspector.height
+        );
+
+        // Switching to Captions view shows disabled toggle + dashed notice + close X button (no ?)
+        state.apply_panel_action(InspectorControlAction::SetTranscriptSubtab(
+            TranscriptSubtab::Captions,
+        ));
+        let layout_cap = compute_editor_layout(&state, 1438.0, 898.0);
+        assert_eq!(layout_cap.inspector_help_btn.width, 0.0);
+        assert!(layout_cap.inspector_header_action_btn.is_some());
+        assert!(
+            layout_cap
+                .inspector_controls
+                .iter()
+                .any(|c| matches!(c.visual, ControlVisual::DashedNotice)),
+            "Captions without transcript must render DashedNotice"
+        );
+
+        // 2. Populated v9 `transcripts[]` renders flowing ProseWord + ClipBlockHead + trim/restore + edit/revert
+        state.doc.transcripts.push(AxcutTranscript {
+            asset_id,
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "seg1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 2.8,
+                text: "Welcome to OpenScreen".into(),
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
+            }],
+            words: vec![
+                AxcutWord { id: "w1".into(), segment_id: "seg1".into(), start_sec: 0.5, end_sec: 1.0, text: "Welcome".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w2".into(), segment_id: "seg1".into(), start_sec: 1.4, end_sec: 1.8, text: "to".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord { id: "w3".into(), segment_id: "seg1".into(), start_sec: 2.0, end_sec: 2.8, text: "OpenScreen".into(), original_text: None, source: Some(WordSource::Asr) },
+            ],
+        });
+        state.transcript_subtab = TranscriptSubtab::Transcript;
+        let layout_filled = compute_editor_layout(&state, 1438.0, 898.0);
+        let prose_words: Vec<_> = layout_filled
+            .inspector_controls
+            .iter()
+            .filter(|c| matches!(c.visual, ControlVisual::ProseWord { .. }))
+            .collect();
+        assert_eq!(prose_words.len(), 3, "expected 3 flowing ProseWord controls");
+        assert!(
+            (prose_words[0].rect.y - prose_words[1].rect.y).abs() < 1.0
+                && prose_words[1].rect.x > prose_words[0].rect.x,
+            "ProseWord controls must flow horizontally on the same line"
+        );
+        assert!(
+            layout_filled
+                .inspector_controls
+                .iter()
+                .any(|c| matches!(c.visual, ControlVisual::SilencePill { .. })),
+            "0.4s gap between w1 and w2 must emit inline SilencePill"
+        );
+
+        // Trim word w2, then restore it
+        let trims_before = state.doc.timeline.trim_ranges.len();
+        state.apply_panel_action(InspectorControlAction::SelectTranscriptWord("w2".into(), 1.4));
+        state.apply_panel_action(InspectorControlAction::ToggleTrimSelectedWord);
+        assert_eq!(state.doc.timeline.trim_ranges.len(), trims_before + 1);
+        state.apply_panel_action(InspectorControlAction::RestoreTrimmedWord("w2".into()));
+        assert_eq!(state.doc.timeline.trim_ranges.len(), trims_before);
+
+        // Inline edit w3 -> marks edited -> revert restores original_text
+        state.apply_panel_action(InspectorControlAction::SelectTranscriptWord("w3".into(), 2.0));
+        state.apply_panel_action(InspectorControlAction::StartEditSelectedWord);
+        state.transcript_word_edit_draft = "OpenScreen25".into();
+        state.apply_panel_action(InspectorControlAction::CommitEditSelectedWord);
+        assert_eq!(state.doc.transcripts[0].words[2].text, "OpenScreen25");
+        assert_eq!(
+            state.doc.transcripts[0].words[2].original_text.as_deref(),
+            Some("OpenScreen")
+        );
+        state.apply_panel_action(InspectorControlAction::RevertEditedWord("w3".into()));
+        assert_eq!(state.doc.transcripts[0].words[2].text, "OpenScreen");
+
+        // 3. Media mode live search filtering
+        state.mode = EditorWorkspaceMode::Media;
+        let lay_media_all = compute_editor_layout(&state, 1438.0, 898.0);
+        assert_eq!(lay_media_all.media_cards.len(), 1);
+        state.media_search_query = "no-such-clip".into();
+        let lay_media_none = compute_editor_layout(&state, 1438.0, 898.0);
+        assert_eq!(lay_media_none.media_cards.len(), 0);
+        state.media_search_query.clear();
+
+        // 4. 9:16 portrait format exposes `Recording: Whole | Follow cursor`
+        state.mode = EditorWorkspaceMode::Edit;
+        state.facet = InspectorFacet::Effects;
+        state.apply_panel_action(InspectorControlAction::SetAspectRatio("9:16".into()));
+        assert!(state.format_fill_available());
+        let lay_916 = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(
+            lay_916
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "fx.recfill.1" && c.label == "Follow cursor"),
+            "9:16 must reveal Follow cursor control"
+        );
+
+        // 5. Wordmark Change language inline scrollable locale list (7 visible rows)
+        state.app_menu_open = true;
+        state.app_menu_lang_open = true;
+        let lay_menu = compute_editor_layout(&state, 1438.0, 898.0);
+        let locale_rows = lay_menu
+            .app_menu_items
+            .iter()
+            .filter(|(a, _, _, _)| matches!(a, AppMenuAction::SelectLocale(_)))
+            .count();
+        assert_eq!(locale_rows, 7, "inline language list should show 7 scrollable rows");
+    }
+
+    #[test]
+    fn round4_wave_ab_micro_nudges_and_wave_c_record_source_modal_t001_and_hud_uia() {
+        use crate::ui_model::{
+            build_hud_uia_tree, build_uia_tree, hit_test_editor_ui, ActiveDialog, ControlVisual,
+            DisplaySourceOption, EditorWorkspaceMode, HudPilotState, InspectorControlAction,
+            UiControlHit,
+        };
+
+        // 1. Wave A/B exact micro-nudge checks at 1440×900 (1px window border -> 1438×898 inner)
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.padding_pct = 45.0; // ISO Audit Fixture padding=45 -> Auto 1280×782 (aspect 1.6378)
+        let lay_ed = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            (lay_ed.viewport.width - 683.0).abs() <= 1.5
+                && (lay_ed.viewport.height - 417.0).abs() <= 1.0
+                && (lay_ed.viewport.x - 178.5).abs() <= 1.5
+                && (lay_ed.viewport.y - 74.0).abs() <= 1.0,
+            "Stage viewport should match v2.5.0 683×417 at (178.5, 74): {:?}",
+            lay_ed.viewport
+        );
+        assert!(
+            (lay_ed.lane_clip_rect.x - 21.0).abs() <= 0.5,
+            "Edit clip track x should be 21px: {:?}",
+            lay_ed.lane_clip_rect
+        );
+
+        // Media mode card height (141px = 84px thumb + 57px meta) & import button spacing (44px)
+        state.mode = EditorWorkspaceMode::Media;
+        let lay_med = compute_editor_layout(&state, 1440.0, 900.0);
+        assert_eq!(lay_med.media_cards.len(), 1);
+        assert!((lay_med.media_cards[0].2.height - 141.0).abs() <= 0.5);
+        assert!((lay_med.media_import_btn.height - 44.0).abs() <= 0.5);
+
+        // Wordmark popover exact geometry (80, 51, 230×404)
+        state.mode = EditorWorkspaceMode::Edit;
+        state.app_menu_open = true;
+        let lay_pop = compute_editor_layout(&state, 1440.0, 900.0);
+        let pop = lay_pop.app_menu_panel.expect("app menu panel");
+        assert!((pop.x - 80.0).abs() <= 0.5, "pop.x={}", pop.x);
+        assert!((pop.y - 51.0).abs() <= 0.5, "pop.y={}", pop.y);
+        assert!((pop.width - 230.0).abs() <= 0.5, "pop.w={}", pop.width);
+        assert!((pop.height - 404.0).abs() <= 6.0, "pop.h={}", pop.height);
+        state.app_menu_open = false;
+
+        // 2. Wave C: Record mode exact 8 rows, defaults, T-001 button & SourceModal flow
+        state.mode = EditorWorkspaceMode::Rec;
+        state.rec_sources = vec![
+            DisplaySourceOption {
+                id: "0".into(),
+                source_type: "display".into(),
+                label: "Display 1 · 1920×1080".into(),
+                width: 1920,
+                height: 1080,
+            },
+            DisplaySourceOption {
+                id: "9001".into(),
+                source_type: "window".into(),
+                label: "Browser Window · 1280×720".into(),
+                width: 1280,
+                height: 720,
+            },
+        ];
+        assert!(!state.rec_system_audio);
+        assert!(!state.rec_mic);
+        assert!(!state.rec_camera);
+        assert!(state.rec_editable_cursor);
+        assert!(state.rec_auto_zoom);
+        assert!(!state.rec_hide_icons);
+        assert!(!state.rec_source_chosen);
+
+        let lay_rec = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            (lay_rec.rec_settings_card.width - 360.0).abs() <= 1.0
+                && (lay_rec.rec_preview_rect.width - 720.0).abs() <= 1.0
+                && (lay_rec.rec_preview_rect.height - 405.0).abs() <= 1.0,
+            "Record card/preview geometry mismatch: card={:?}, pv={:?}",
+            lay_rec.rec_settings_card,
+            lay_rec.rec_preview_rect
+        );
+        assert_eq!(lay_rec.inspector_controls.len(), 8, "Record card must show 8 default rows");
+        // Verify T-001 Add to current project button is hit-testable & in UIA tree
+        let add_cx = lay_rec.rec_add_to_project_btn.x + lay_rec.rec_add_to_project_btn.width * 0.5;
+        let add_cy = lay_rec.rec_add_to_project_btn.y + lay_rec.rec_add_to_project_btn.height * 0.5;
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay_rec, add_cx, add_cy),
+            Some(UiControlHit::RecAddToCurrentProject)
+        );
+        let rec_uia = build_uia_tree(&state, &lay_rec);
+        let stage_uia = rec_uia
+            .children
+            .iter()
+            .find(|n| n.automation_id == "openscreen.stage")
+            .expect("stage UIA node");
+        assert!(stage_uia.children.iter().any(|n| n.automation_id == "rec.addToProject"));
+        assert!(stage_uia.children.iter().any(|n| n.automation_id == "rec.startRecording"));
+        assert!(stage_uia.children.iter().any(|n| n.automation_id == "rec.cancel"));
+
+        // Toggling Mic On expands inline Mic device selector row
+        state.apply_panel_action(InspectorControlAction::RecToggleMic);
+        assert!(state.rec_mic);
+        let lay_rec_mic = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_rec_mic.inspector_controls.iter().any(|c| c.id == "rec.mic.device"),
+            "turning Mic On must reveal inline Mic device selector"
+        );
+
+        // Clicking Source row opens 660×540 visual SourceModal with Screens/Windows tabs & selection
+        state.apply_panel_action(InspectorControlAction::OpenRecordSourcePicker);
+        assert_eq!(state.dialog, ActiveDialog::RecordSourcePicker);
+        let lay_src = compute_editor_layout(&state, 1440.0, 900.0);
+        let dlg = lay_src.dialog_panel.expect("SourceModal dialog panel");
+        assert!((dlg.width - 660.0).abs() <= 1.0 && (dlg.height - 540.0).abs() <= 1.0);
+        assert!(lay_src.dialog_controls.iter().any(|c| c.id == "src.tab.screens" && c.active));
+        assert!(lay_src
+            .dialog_controls
+            .iter()
+            .any(|c| matches!(c.visual, ControlVisual::SourceThumbCard { is_window: false, .. })));
+
+        // Switch to Windows tab and pick the window source
+        state.apply_panel_action(InspectorControlAction::SetRecordSourceModalTab("windows"));
+        let lay_win = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_win
+            .dialog_controls
+            .iter()
+            .any(|c| matches!(c.visual, ControlVisual::SourceThumbCard { is_window: true, .. })));
+        state.apply_panel_action(InspectorControlAction::SelectRecordSourceById("9001".into()));
+        assert_eq!(state.dialog, ActiveDialog::None);
+        assert!(state.rec_source_chosen);
+        assert_eq!(state.rec_source_idx, 1);
+
+        // 3. Wave C: Floating HUD 666×54 pill defaults & full UIA child tree (14 buttons)
+        let hud = HudPilotState::bottom_centered(1440.0, 900.0, false);
+        assert!((hud.bounds.width - 666.0).abs() <= 1.0);
+        assert!((hud.bounds.height - 54.0).abs() <= 1.0);
+        assert_eq!(hud.source_label, "Screen");
+        assert_eq!(hud.locale_label, "EN");
+        assert!(!hud.system_audio_enabled);
+        assert!(!hud.mic_enabled);
+        assert!(!hud.camera_enabled);
+        assert!(hud.editable_cursor);
+
+        let hud_uia = build_hud_uia_tree(&hud);
+        assert_eq!(hud_uia.automation_id, "openscreen.hud.root");
+        assert_eq!(hud_uia.children.len(), 14, "idle HUD must expose 14 UIA child buttons");
+        for child in &hud_uia.children {
+            assert!(
+                child.bounds.x >= 0.0
+                    && child.bounds.y >= 0.0
+                    && child.bounds.x + child.bounds.width <= hud.bounds.width + 0.5
+                    && child.bounds.y + child.bounds.height <= hud.bounds.height + 0.5,
+                "HUD UIA child {} out of local bounds: {:?}",
+                child.automation_id,
+                child.bounds
+            );
+        }
+    }
+
+    #[test]
+    fn round5_wave_d_modals_inspectors_presets_chat_and_nudges() {
+        use crate::shortcuts_store::{ShortcutActionId, ShortcutMap};
+        use crate::ui_model::{
+            build_uia_tree, compute_editor_layout, ActiveDialog, ControlVisual,
+            InspectorControlAction, InspectorFacet,
+        };
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.padding_pct = 45.0;
+
+        // 1. Viewport integer snapping & Edit track_x = 21.0
+        let base = compute_editor_layout(&state, 1440.0, 900.0);
+        assert_eq!(base.viewport.x.fract(), 0.0);
+        assert_eq!(base.viewport.y.fract(), 0.0);
+        assert_eq!(base.viewport.width.fract(), 0.0);
+        assert_eq!(base.viewport.height.fract(), 0.0);
+        assert!((base.scrub_track.x - 21.0).abs() < 0.01);
+
+        // 2. Export modal: 960×392 compact card + GIF FPS ladder switch (10/15/20/30)
+        state.dialog = ActiveDialog::Export;
+        let exp_mp4 = compute_editor_layout(&state, 1440.0, 900.0);
+        let ep = exp_mp4.dialog_panel.expect("export dialog");
+        assert!((ep.width - 960.0).abs() <= 1.0 && (ep.height - 392.0).abs() <= 1.0);
+        assert!(exp_mp4.dialog_controls.iter().any(|c| c.id == "dlg.fps.60" && c.active));
+        state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
+        assert_eq!(state.export_fps, 15);
+        let exp_gif = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.10"));
+        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.15" && c.active));
+        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.20"));
+        assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.30"));
+
+        // 3. AI Settings modal: 720×825 single-scroll (8 providers above fold, T-002 below fold, click -> detail w/ Back)
+        state.dialog = ActiveDialog::Settings;
+        state.settings_provider_detail_open = false;
+        state.dialog_scroll_y = 0.0;
+        let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let sp = set_lay.dialog_panel.expect("settings panel");
+        assert!((sp.width - 720.0).abs() <= 1.0 && (sp.height - 825.0).abs() <= 1.0);
+        let prov_cards = set_lay
+            .dialog_controls
+            .iter()
+            .filter(|c| matches!(c.visual, ControlVisual::ProviderCard { .. }))
+            .count();
+        assert_eq!(prov_cards, 8, "AI settings must display all 8 v2.5.0 BYOK provider cards");
+        let body_r = set_lay.dialog_body_rect.expect("settings body rect");
+        let tts_hdr = set_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.tts.hdr")
+            .expect("T-002 Voice & TTS header");
+        assert!(
+            tts_hdr.rect.y >= body_r.y + body_r.height,
+            "T-002 Voice & TTS must start cleanly below the fold at scroll=0"
+        );
+        state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(2));
+        assert!(state.settings_provider_detail_open);
+        let det_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(det_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.back"));
+        state.apply_panel_action(InspectorControlAction::SettingsBackToProviders);
+        assert!(!state.settings_provider_detail_open);
+
+        // 4. Shortcuts modal: 420×815 + exact Legacy bindings (C=Change layout, A=Add Annotation, M=Add Audio, Ctrl+D=Delete)
+        let sc_map = ShortcutMap::default_bindings();
+        assert_eq!(sc_map.binding_for(ShortcutActionId::SplitClip).format_keycap(), "C");
+        assert_eq!(sc_map.binding_for(ShortcutActionId::AddAnnotation).format_keycap(), "A");
+        assert_eq!(sc_map.binding_for(ShortcutActionId::AddAudio).format_keycap(), "M");
+        assert_eq!(ShortcutActionId::Duplicate.label(), "Delete Selected");
+        state.dialog = ActiveDialog::Shortcuts;
+        let sc_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let scp = sc_lay.dialog_panel.expect("shortcuts panel");
+        assert!((scp.width - 420.0).abs() <= 1.0 && (scp.height - 764.0).abs() <= 1.0);
+        assert!(sc_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.sc.fix.1" && c.value_label == "Ctrl + Shift + Z"));
+
+        // 5. Edit Clip modal: 720×805 + portalled clip picker
+        state.dialog = ActiveDialog::None;
+        state.clip_picker_open = true;
+        let cp_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(cp_lay.clip_picker_panel.is_some());
+        assert!(cp_lay.clip_picker_controls.iter().any(|c| c.id == "clipPicker.0"));
+        state.open_edit_clip(None);
+        assert!(!state.clip_picker_open);
+        let ec_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let ecp = ec_lay.dialog_panel.expect("edit clip panel");
+        assert!((ecp.width - 720.0).abs() <= 1.0 && (ecp.height - 824.0).abs() <= 1.0);
+
+        // 6. Presets popover (216px, single OpenScreen Built-in row) & Left Chat (392px + History modal)
+        state.dialog = ActiveDialog::None;
+        state.presets_menu_open = true;
+        let pm_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let pmp = pm_lay.presets_menu_panel.expect("presets panel");
+        assert!((pmp.width - 216.0).abs() <= 1.0);
+        assert!(pm_lay
+            .presets_controls
+            .iter()
+            .any(|c| c.label == "OpenScreen" && c.value_label == "Built-in"));
+        state.presets_menu_open = false;
+
+        state.chat_open = true;
+        let ch_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let chp = ch_lay.chat_panel.expect("chat panel");
+        assert!((chp.width - 392.0).abs() <= 1.0);
+        assert!(ch_lay.inspector.width >= 240.0, "right inspector must remain open alongside chat");
+        assert!(ch_lay.chat_resize_handle_rect.width >= 6.0);
+        let ch_uia = build_uia_tree(&state, &ch_lay);
+        assert!(ch_uia.children.iter().any(|n| n.automation_id == "openscreen.chat"));
+        state.apply_panel_action(InspectorControlAction::OpenChatHistory);
+        assert_eq!(state.dialog, ActiveDialog::ChatHistory);
+        state.dialog = ActiveDialog::None;
+
+        // 7. Wave D Inspectors: Cursor (5-col, auto_hide off), Audio (compact Reset + T-002), Zoom (4 icon 3D cards, single header ×)
+        assert!(!state.cursor_auto_hide);
+        state.selected_id = None;
+        state.facet = InspectorFacet::Audio;
+        let aud_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(aud_lay.inspector_controls.iter().any(|c| c.id == "aud.enhance"));
+        assert!(aud_lay.inspector_controls.iter().any(|c| c.id == "aud.tts.toggle"));
+        state.selected_id = Some(state.doc.zoom_ranges[0].id.clone());
+        let zm_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert_eq!(zm_lay.inspector_help_btn.width, 0.0);
+        assert_eq!(zm_lay.inspector_collapse_btn.width, 0.0);
+        assert!(zm_lay.inspector_header_action_btn.is_some());
+        assert_eq!(
+            zm_lay
+                .inspector_controls
+                .iter()
+                .filter(|c| matches!(c.visual, ControlVisual::Zoom3dCard(_)))
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn round6_surgical_polish_and_p1_fixes() {
+        use crate::ui_model::{
+            compute_editor_layout, hit_test_editor_ui, ActiveDialog, ControlVisual,
+            EditorWorkspaceMode, InspectorControlAction, InspectorFacet, UiControlHit,
+        };
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.padding_pct = 45.0;
+
+        // 1. P1 Fix: AI Settings sits at y=52 (not clamped to 36) & `← Back` hit-test returns cleanly to providers
+        state.dialog = ActiveDialog::Settings;
+        state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(1));
+        assert!(state.settings_provider_detail_open);
+        let det_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let sp = det_lay.dialog_panel.expect("settings panel");
+        assert!((sp.y - 52.0).abs() <= 0.5, "AI settings panel.y={}", sp.y);
+        let back_btn = det_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.back")
+            .expect("dlg.set.back control");
+        assert!(
+            back_btn.rect.y >= 136.0 && back_btn.rect.y <= 146.0,
+            "dlg.set.back should align with Legacy y=140: {:?}",
+            back_btn.rect
+        );
+        let hit = hit_test_editor_ui(
+            &state,
+            &det_lay,
+            back_btn.rect.x + back_btn.rect.width * 0.5,
+            back_btn.rect.y + back_btn.rect.height * 0.5,
+        );
+        assert_eq!(
+            hit,
+            Some(UiControlHit::PanelControl(
+                InspectorControlAction::SettingsBackToProviders
+            ))
+        );
+        state.apply_panel_action(InspectorControlAction::SettingsBackToProviders);
+        assert!(!state.settings_provider_detail_open);
+
+        // 2. Export modal exact Legacy label "Quality" & exact y=54..446 (border y=53..444) geometry
+        state.dialog = ActiveDialog::Export;
+        let exp_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let ep = exp_lay.dialog_panel.expect("export panel");
+        assert!((ep.y - 54.0).abs() <= 0.5 && (ep.height - 392.0).abs() <= 0.5);
+        let q_hdr = exp_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.q.hdr")
+            .expect("quality header");
+        assert_eq!(q_hdr.label, "Quality");
+
+        // 3. Shortcuts modal exact Legacy y=66..830 (h=764) & ghost buttons
+        state.dialog = ActiveDialog::Shortcuts;
+        let sc_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let scp = sc_lay.dialog_panel.expect("shortcuts panel");
+        assert!((scp.y - 66.0).abs() <= 0.5 && (scp.height - 764.0).abs() <= 0.5);
+        assert!(sc_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.sc.cancel" && matches!(c.visual, ControlVisual::GhostButton)));
+
+        // 4. Edit Clip modal: y=52, preview y=144, trim y=604, single-row Ratio+Rotation, dirty-gated Apply
+        state.open_edit_clip(None);
+        let ec_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(!state.edit_clip_is_dirty());
+        let apply_btn = ec_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.apply")
+            .expect("apply button");
+        assert!(!apply_btn.active, "Apply must render muted/inactive before any edit");
+        let ratio0 = ec_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.ratio.0")
+            .expect("ratio 0");
+        let rot0 = ec_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.rot.0")
+            .expect("rot 0");
+        assert!((ratio0.rect.y - rot0.rect.y).abs() <= 0.5, "Ratio and Rotation must share one row");
+        assert!((ec_lay.edit_clip_preview_rect.expect("pv").y - 144.0).abs() <= 1.0);
+        assert!((ec_lay.edit_clip_trim_track_rect.expect("tr").y - 602.0).abs() <= 1.0);
+        assert!((ec_lay.edit_clip_trim_track_rect.expect("tr").height - 36.0).abs() <= 0.5);
+        state.apply_panel_action(InspectorControlAction::EditClipSetRotation(180));
+        assert!(state.edit_clip_is_dirty());
+        let ec_dirty = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(
+            ec_dirty
+                .dialog_controls
+                .iter()
+                .any(|c| c.id == "dlg.clip.apply" && c.active),
+            "Apply must activate mint once clip is edited"
+        );
+
+        // 5. Inspectors: exact Legacy padding, square wallpaper swatches, 38px Camera tiles, Zoom [1.5×, 1.8×, 2.2×, custom]
+        state.dialog = ActiveDialog::None;
+        state.selected_id = None;
+        state.facet = InspectorFacet::Effects;
+        let fx_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let wp_ctrl = fx_lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "fx.wp.11")
+            .expect("wallpaper 11 swatch");
+        assert!(
+            (wp_ctrl.rect.width - wp_ctrl.rect.height).abs() <= 0.5,
+            "Wallpaper swatches must be square: {:?}",
+            wp_ctrl.rect
+        );
+        state.facet = InspectorFacet::Layout;
+        let cam_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let preset0 = cam_lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "lay.preset.0")
+            .expect("cam preset 0");
+        assert!((preset0.rect.height - 38.0).abs() <= 0.5);
+        assert!(cam_lay.inspector_controls.iter().any(|c| {
+            c.id == "lay.preset.hdr"
+                && c.value_label == "Picture in picture"
+                && matches!(c.visual, ControlVisual::InlineSectionHeader)
+        }));
+
+        state.selected_id = Some(state.doc.zoom_ranges[0].id.clone());
+        let zm_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        let z2 = zm_lay.inspector_controls.iter().find(|c| c.id == "sel.zoom.2").expect("1.5x");
+        let z3 = zm_lay.inspector_controls.iter().find(|c| c.id == "sel.zoom.3").expect("1.8x");
+        let z4 = zm_lay.inspector_controls.iter().find(|c| c.id == "sel.zoom.4").expect("2.2x");
+        assert!(z2.rect.x < z3.rect.x && z3.rect.x < z4.rect.x);
+        assert!(zm_lay.inspector_controls.iter().any(|c| {
+            c.id == "sel.zoom.3dHdr" && matches!(c.visual, ControlVisual::InlineSectionHeader)
+        }));
+
+        // 6. Record mode Start recording footer exact y=796
+        state.selected_id = None;
+        state.mode = EditorWorkspaceMode::Rec;
+        let rec_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(
+            (rec_lay.rec_new_recording_btn.y - 796.0).abs() <= 2.0,
+            "Start recording button y={} should match Legacy 796",
+            rec_lay.rec_new_recording_btn.y
+        );
+    }
+
+    #[test]
+    fn round7_mute_isolation_and_final_polish() {
+        use crate::ui_model::{
+            compute_editor_layout, ActiveDialog, InspectorControlAction, InspectorFacet,
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_round7_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // 1. P2 Regression Guard: global `tts-config.json` with `muteRecording: true` must NEVER
+        // bleed into a clean project whose `legacyEditor.recordingMuted` is false/absent.
+        std::fs::write(
+            dir.join("tts-config.json"),
+            r#"{"ttsProvider":"openai","ttsVoice":"alloy","whisperModel":"base","sttLanguage":"auto","autoTranscribeImport":false,"voiceEnhanceEnabled":false,"muteRecording":true}"#,
+        )
+        .expect("write tts-config.json");
+
+        let vault = openscreen_core::secrets::InMemorySecretStore::default();
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        assert!(!state.mute_recording, "fresh document starts unmuted");
+        state.hydrate_settings(dir.clone(), &vault);
+        assert!(
+            !state.mute_recording,
+            "global tts-config.json muteRecording=true must not overwrite clean project"
+        );
+
+        // Toggling mute updates the project's `legacyEditor.recordingMuted`, never global persisted settings.
+        state.apply_panel_action(InspectorControlAction::ToggleMuteRecording);
+        assert!(state.mute_recording);
+        assert_eq!(
+            state
+                .doc
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("recordingMuted")),
+            Some(&serde_json::json!(true))
+        );
+        assert!(
+            !state.to_persisted_settings().tts_audio_config.mute_recording,
+            "to_persisted_settings must not leak project mute state globally"
+        );
+
+        // Reloading a clean project resets mute_recording to false; reloading the muted project preserves true.
+        let muted_doc = state.doc.clone();
+        state.doc = pilot_sample_doc();
+        state.sync_cached_fields_from_doc();
+        assert!(!state.mute_recording, "clean project must open unmuted");
+        state.doc = muted_doc;
+        state.sync_cached_fields_from_doc();
+        assert!(state.mute_recording, "project with legacyEditor.recordingMuted=true stays muted");
+
+        // 2. Composition conditional ResetIconButton (`fx.padding.reset`, `fx.roundness.reset`, `fx.motionblur.reset`)
+        state.facet = InspectorFacet::Effects;
+        state.padding_pct = 50.0;
+        state.roundness_px = 12.0;
+        state.motion_blur_pct = 0.0;
+        let def_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(!def_lay.inspector_controls.iter().any(|c| c.id == "fx.padding.reset"));
+        assert!(!def_lay.inspector_controls.iter().any(|c| c.id == "fx.roundness.reset"));
+        assert!(!def_lay.inspector_controls.iter().any(|c| c.id == "fx.motionblur.reset"));
+
+        state.apply_panel_action(InspectorControlAction::SetPadding(25.0));
+        state.apply_panel_action(InspectorControlAction::SetRoundness(24.0));
+        state.apply_panel_action(InspectorControlAction::SetMotionBlur(30.0));
+        let mod_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!(mod_lay.inspector_controls.iter().any(|c| c.id == "fx.padding.reset"));
+        assert!(mod_lay.inspector_controls.iter().any(|c| c.id == "fx.roundness.reset"));
+        assert!(mod_lay.inspector_controls.iter().any(|c| c.id == "fx.motionblur.reset"));
+        let pad_rst = mod_lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "fx.padding.reset")
+            .unwrap()
+            .action
+            .clone();
+        state.apply_panel_action(pad_rst);
+        assert!((state.padding_pct - 50.0).abs() < 0.01);
+
+        // 3. Export modal exact top alignment (y=54 -> top border y=53, MP4 y=145/143)
+        state.dialog = ActiveDialog::Export;
+        let exp_lay = compute_editor_layout(&state, 1438.0, 898.0);
+        assert!((exp_lay.dialog_panel.expect("export panel").y - 54.0).abs() <= 0.5);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

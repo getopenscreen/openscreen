@@ -1034,7 +1034,10 @@ impl ZeroCopyGpuPipeline {
 
         // ── Violet Playhead (`#6c55ff`) + 16×18 Map-Pin Head Overshooting Toolbar ─
         if state.mode == EditorWorkspaceMode::Edit {
-            let ph_x = layout.playhead_x.round();
+            // Always derive playhead X directly from live `state.timeline_sec` in O(1) so
+            // cached layouts during live playback and scrubbing never lag behind the playhead!
+            let ph_x =
+                crate::ui_model::compute_playhead_x(state, layout.scrub_track, layout.rtl).round();
             let head_w = 16.0_f32;
             let head_h = 18.0_f32;
             // Overshoots toolbar bottom border (`timeline_dock.y + 48.0`) upward by 4px (`y = 550..568`)
@@ -1236,111 +1239,151 @@ impl ZeroCopyGpuPipeline {
         if n < 2 || wave_rect.width < 4.0 || wave_rect.height < 4.0 {
             return;
         }
-        let ys: Vec<f32> = peaks
-            .iter()
-            .map(|&pk| {
-                let pct = (pk * gain).clamp(0.0, 1.0).max(0.08);
-                wave_rect.y + wave_rect.height * (1.0 - pct)
-            })
-            .collect();
-        let x_of = |i: f32| wave_rect.x + (i / ((n - 1) as f32)) * wave_rect.width;
-        let y_of = |idx: isize| ys[idx.clamp(0, (n - 1) as isize) as usize];
-        let clamp_y = |v: f32| v.clamp(wave_rect.y, wave_rect.y + wave_rect.height);
-
-        let Ok(area_geom) = self.d2d_factory.CreatePathGeometry() else {
-            return;
+        let mut peaks_hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let step = (n / 32).max(1);
+        for &pk in peaks.iter().step_by(step) {
+            peaks_hash ^= (pk.to_bits() as u64) & 0xffff_ff00;
+            peaks_hash = peaks_hash.wrapping_mul(0x100_0000_01b3);
+        }
+        let cache_key = crate::win_gpu::WaveformCacheKey {
+            peaks_len: n,
+            peaks_hash,
+            wave_rect: [
+                (wave_rect.x * 2.0).round() as i32,
+                (wave_rect.y * 2.0).round() as i32,
+                (wave_rect.width * 2.0).round() as i32,
+                (wave_rect.height * 2.0).round() as i32,
+            ],
+            clip_rect: [
+                (clip_rect.x * 2.0).round() as i32,
+                (clip_rect.y * 2.0).round() as i32,
+                (clip_rect.width * 2.0).round() as i32,
+                (clip_rect.height * 2.0).round() as i32,
+            ],
+            radius_tenths: (clip_radius * 10.0).round() as i32,
+            gain_tenths: (gain * 20.0).round() as i32,
         };
-        let Ok(line_geom) = self.d2d_factory.CreatePathGeometry() else {
-            return;
-        };
-        if let (Ok(asink), Ok(lsink)) = (area_geom.Open(), line_geom.Open()) {
-            let bottom_y = wave_rect.y + wave_rect.height;
-            let p0 = D2D_POINT_2F {
-                x: x_of(0.0),
-                y: ys[0],
-            };
-            asink.BeginFigure(
-                D2D_POINT_2F {
-                    x: wave_rect.x,
-                    y: bottom_y,
-                },
-                D2D1_FIGURE_BEGIN_FILLED,
-            );
-            asink.AddLine(p0);
-            lsink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
 
-            for i in 0..(n - 1) {
-                let ii = i as isize;
-                let c1y = clamp_y(y_of(ii) + (y_of(ii + 1) - y_of(ii - 1)) / 6.0);
-                let c2y = clamp_y(y_of(ii + 1) - (y_of(ii + 2) - y_of(ii)) / 6.0);
-                let seg = D2D1_BEZIER_SEGMENT {
-                    point1: D2D_POINT_2F {
-                        x: x_of(i as f32 + 1.0 / 6.0),
-                        y: c1y,
-                    },
-                    point2: D2D_POINT_2F {
-                        x: x_of(i as f32 + 5.0 / 6.0),
-                        y: c2y,
-                    },
-                    point3: D2D_POINT_2F {
-                        x: x_of((i + 1) as f32),
-                        y: ys[i + 1],
-                    },
-                };
-                asink.AddBezier(&seg);
-                lsink.AddBezier(&seg);
-            }
-
-            asink.AddLine(D2D_POINT_2F {
-                x: wave_rect.x + wave_rect.width,
-                y: bottom_y,
+        let cached_geoms = {
+            let mut guard = self.waveform_cache.borrow_mut();
+            let hit = guard.as_ref().and_then(|c| {
+                if c.key == cache_key {
+                    Some((c.area_geom.clone(), c.line_geom.clone(), c.clip_geom.clone()))
+                } else {
+                    None
+                }
             });
-            asink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            lsink.EndFigure(D2D1_FIGURE_END_OPEN);
+            if let Some(g) = hit {
+                Some(g)
+            } else {
+                let ys: Vec<f32> = peaks
+                    .iter()
+                    .map(|&pk| {
+                        let pct = (pk * gain).clamp(0.0, 1.0).max(0.08);
+                        wave_rect.y + wave_rect.height * (1.0 - pct)
+                    })
+                    .collect();
+                let x_of = |i: f32| wave_rect.x + (i / ((n - 1) as f32)) * wave_rect.width;
+                let y_of = |idx: isize| ys[idx.clamp(0, (n - 1) as isize) as usize];
+                let clamp_y = |v: f32| v.clamp(wave_rect.y, wave_rect.y + wave_rect.height);
 
-            if asink.Close().is_ok() && lsink.Close().is_ok() {
-                // Clip to the rounded clip card so the waveform respects the 12px bottom corners.
-                if let Ok(clip_geom) =
+                if let (Ok(area_geom), Ok(line_geom), Ok(clip_geom)) = (
+                    self.d2d_factory.CreatePathGeometry(),
+                    self.d2d_factory.CreatePathGeometry(),
                     self.d2d_factory
                         .CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
                             rect: d2d_rect(clip_rect),
                             radiusX: clip_radius,
                             radiusY: clip_radius,
-                        })
-                {
-                    let params = D2D1_LAYER_PARAMETERS1 {
-                        contentBounds: D2D_RECT_F {
-                            left: clip_rect.x,
-                            top: clip_rect.y,
-                            right: clip_rect.x + clip_rect.width,
-                            bottom: clip_rect.y + clip_rect.height,
-                        },
-                        geometricMask: std::mem::ManuallyDrop::new(Some(clip_geom.into())),
-                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
-                        opacity: 1.0,
-                        opacityBrush: std::mem::ManuallyDrop::new(None),
-                        layerOptions: Default::default(),
-                    };
-                    self.d2d_context.PushLayer(&params, None);
-                    self.d2d_context.FillGeometry(&area_geom, area_brush, None);
-                    self.d2d_context
-                        .DrawGeometry(&line_geom, line_brush, 1.5, None);
-                    self.d2d_context.PopLayer();
-                    // Drop the manually-dropped COM pointer cleanly.
-                    let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
-                    let _ = std::mem::ManuallyDrop::into_inner(params.opacityBrush);
+                        }),
+                ) {
+                    if let (Ok(asink), Ok(lsink)) = (area_geom.Open(), line_geom.Open()) {
+                        let bottom_y = wave_rect.y + wave_rect.height;
+                        let p0 = D2D_POINT_2F {
+                            x: x_of(0.0),
+                            y: ys[0],
+                        };
+                        asink.BeginFigure(
+                            D2D_POINT_2F {
+                                x: wave_rect.x,
+                                y: bottom_y,
+                            },
+                            D2D1_FIGURE_BEGIN_FILLED,
+                        );
+                        asink.AddLine(p0);
+                        lsink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+
+                        for i in 0..(n - 1) {
+                            let ii = i as isize;
+                            let c1y = clamp_y(y_of(ii) + (y_of(ii + 1) - y_of(ii - 1)) / 6.0);
+                            let c2y = clamp_y(y_of(ii + 1) - (y_of(ii + 2) - y_of(ii)) / 6.0);
+                            let seg = D2D1_BEZIER_SEGMENT {
+                                point1: D2D_POINT_2F {
+                                    x: x_of(i as f32 + 1.0 / 6.0),
+                                    y: c1y,
+                                },
+                                point2: D2D_POINT_2F {
+                                    x: x_of(i as f32 + 5.0 / 6.0),
+                                    y: c2y,
+                                },
+                                point3: D2D_POINT_2F {
+                                    x: x_of((i + 1) as f32),
+                                    y: ys[i + 1],
+                                },
+                            };
+                            asink.AddBezier(&seg);
+                            lsink.AddBezier(&seg);
+                        }
+
+                        asink.AddLine(D2D_POINT_2F {
+                            x: wave_rect.x + wave_rect.width,
+                            y: bottom_y,
+                        });
+                        asink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        lsink.EndFigure(D2D1_FIGURE_END_OPEN);
+
+                        if asink.Close().is_ok() && lsink.Close().is_ok() {
+                            *guard = Some(crate::win_gpu::CachedWaveform {
+                                key: cache_key,
+                                area_geom: area_geom.clone(),
+                                line_geom: line_geom.clone(),
+                                clip_geom: clip_geom.clone(),
+                            });
+                            Some((area_geom, line_geom, clip_geom))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
                 } else {
-                    self.d2d_context.PushAxisAlignedClip(
-                        &d2d_rect(clip_rect),
-                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    );
-                    self.d2d_context.FillGeometry(&area_geom, area_brush, None);
-                    self.d2d_context
-                        .DrawGeometry(&line_geom, line_brush, 1.5, None);
-                    self.d2d_context.PopAxisAlignedClip();
+                    None
                 }
             }
+        };
+
+        if let Some((area_geom, line_geom, clip_geom)) = cached_geoms {
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: D2D_RECT_F {
+                    left: clip_rect.x,
+                    top: clip_rect.y,
+                    right: clip_rect.x + clip_rect.width,
+                    bottom: clip_rect.y + clip_rect.height,
+                },
+                geometricMask: std::mem::ManuallyDrop::new(Some(clip_geom.into())),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: Default::default(),
+            };
+            self.d2d_context.PushLayer(&params, None);
+            self.d2d_context.FillGeometry(&area_geom, area_brush, None);
+            self.d2d_context
+                .DrawGeometry(&line_geom, line_brush, 1.5, None);
+            self.d2d_context.PopLayer();
+            let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
+            let _ = std::mem::ManuallyDrop::into_inner(params.opacityBrush);
         }
     }
 }
@@ -1368,5 +1411,86 @@ mod tests {
         let long_step = choose_ruler_major_step(1800.0, 1394.0);
         assert_eq!(long_step, 120.0);
         assert_eq!(format_ruler_tick(600.0, long_step), "10:00");
+    }
+
+    #[test]
+    fn playhead_needle_tracks_live_timeline_sec_on_cached_layout_during_scrub_and_playback() {
+        let mut doc = openscreen_core::document::create_empty_document(
+            "playhead-test",
+            "Playhead Live Test",
+            "2026-12-13T12:00:00Z",
+        );
+        doc.timeline.clips.push(openscreen_core::document::AxcutClip {
+            id: "clip_1".into(),
+            asset_id: "asset_1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(20.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 20.0,
+            word_refs: Vec::new(),
+            origin: openscreen_core::document::RegionOrigin::User,
+            reason: "clip".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        let mut state =
+            crate::ui_model::EditorPilotState::new(doc, crate::theme::ThemeMode::Dark, "en");
+        let gpu = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("ZeroCopyGpuPipeline::new");
+
+        let w: u32 = 1280;
+        let h: u32 = 800;
+        let dpi: f32 = 96.0;
+        // Cache layout at t = 1.0s (simulating warm cached_layout before scrub/playback).
+        state.timeline_sec = 1.0;
+        let cached_layout = crate::ui_model::compute_editor_layout(&state, w as f32, h as f32);
+        let start_x = cached_layout.playhead_x.round() as u32;
+
+        // Now advance state.timeline_sec to 10.0s mid-scrub WITHOUT rebuilding cached_layout!
+        state.timeline_sec = 10.0;
+        state.active_drag = Some(crate::ui_model::ActiveDrag::TimelineScrub);
+        let expected_x =
+            crate::ui_model::compute_playhead_x(&state, cached_layout.scrub_track, cached_layout.rtl)
+                .round() as u32;
+        assert!(
+            expected_x > start_x + 300,
+            "10.0s playhead must be well right of 1.0s ({expected_x} vs {start_x})"
+        );
+
+        let bgra = gpu
+            .render_to_bgra_pixels_with_cached_layout(w, h, dpi, &state, &cached_layout, false)
+            .expect("render with stale cached_layout during mid-scrub");
+
+        // Sample the playhead stem band (`y = head_bot + 10 .. head_bot + 40`) for violet `#6c55ff`.
+        let y_mid = (cached_layout.timeline_dock.y
+            + cached_layout.timeline_toolbar_rect.height
+            + 26.0)
+            .round() as u32;
+        let is_violet_at = |px: u32| -> bool {
+            let mut hits = 0;
+            for dx in -2_i32..=2_i32 {
+                let x = (px as i32 + dx).clamp(0, w as i32 - 1) as u32;
+                let idx = ((y_mid as usize) * (w as usize) + (x as usize)) * 4;
+                let (b, g, r) = (bgra[idx], bgra[idx + 1], bgra[idx + 2]);
+                if b > 180 && r > 70 && g < 130 {
+                    hits += 1;
+                }
+            }
+            hits > 0
+        };
+
+        assert!(
+            is_violet_at(expected_x),
+            "violet playhead stem must render at live t=10.0s x={expected_x} even with cached layout!"
+        );
+        assert!(
+            !is_violet_at(start_x),
+            "violet playhead stem must NOT stay frozen at old t=1.0s x={start_x}!"
+        );
+
+        // Also verify RTL coordinate math cleanly.
+        let rtl_x =
+            crate::ui_model::compute_playhead_x(&state, cached_layout.scrub_track, true);
+        let expected_rtl = cached_layout.scrub_track.x + cached_layout.scrub_track.width * 0.5;
+        assert!((rtl_x - expected_rtl).abs() < 1.0);
     }
 }

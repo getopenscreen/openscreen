@@ -13,6 +13,7 @@ pub mod icons;
 pub mod inspector_layout;
 pub mod lucide_data;
 pub mod mcp_runtime;
+pub mod perf_telemetry;
 pub mod presets_store;
 pub mod recordings_store;
 pub mod settings_store;

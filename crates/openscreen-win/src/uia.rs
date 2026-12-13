@@ -75,6 +75,7 @@ pub struct WindowsAccessKitHost {
     queue: Arc<Mutex<SharedActionQueue>>,
     snapshot: Arc<Mutex<Option<TreeUpdate>>>,
     last_tree_hash: u64,
+    uia_activated: bool,
 }
 
 #[cfg(windows)]
@@ -118,7 +119,12 @@ impl WindowsAccessKitHost {
             queue,
             snapshot,
             last_tree_hash: initial_hash,
+            uia_activated: false,
         }
+    }
+
+    pub fn is_activated(&self) -> bool {
+        self.uia_activated
     }
 
     pub fn handle_wm_getobject(
@@ -142,18 +148,25 @@ impl WindowsAccessKitHost {
         origin: (f32, f32),
         scale: f32,
     ) -> Option<LRESULT> {
-        self.last_tree_hash = hash_uia_tree(uia_root, origin, scale);
-        let (fresh, map) = build_accesskit_update_from_root(uia_root, scale);
-        if let Ok(mut g) = self.queue.lock() {
-            g.id_to_automation = map;
-        }
-        if let Ok(mut snap) = self.snapshot.lock() {
-            *snap = Some(fresh);
-        }
+        let tree_hash = hash_uia_tree(uia_root, origin, scale);
+        let was_activated = self.uia_activated;
+        let fresh_if_changed = if !was_activated || tree_hash != self.last_tree_hash {
+            let (fresh, map) = build_accesskit_update_from_root(uia_root, scale);
+            if let Ok(mut g) = self.queue.lock() {
+                g.id_to_automation = map;
+            }
+            if let Ok(mut snap) = self.snapshot.lock() {
+                *snap = Some(fresh.clone());
+            }
+            Some(fresh)
+        } else {
+            None
+        };
         let mut activation = OpenScreenActivationHandler {
             initial: Arc::clone(&self.snapshot),
         };
-        self.adapter
+        let res = self
+            .adapter
             .handle_wm_getobject(
                 accesskit_windows::WPARAM(wparam.0),
                 accesskit_windows::LPARAM(lparam.0),
@@ -162,7 +175,19 @@ impl WindowsAccessKitHost {
             .map(|res| {
                 let lres: accesskit_windows::LRESULT = res.into();
                 LRESULT(lres.0)
-            })
+            });
+        if res.is_some() {
+            if was_activated {
+                if let Some(fresh) = fresh_if_changed {
+                    if let Some(events) = self.adapter.update_if_active(|| fresh) {
+                        events.raise();
+                    }
+                }
+            }
+            self.uia_activated = true;
+            self.last_tree_hash = tree_hash;
+        }
+        res
     }
 
     pub fn sync_tree(
@@ -171,15 +196,26 @@ impl WindowsAccessKitHost {
         layout: &EditorLayout,
         origin: (f32, f32),
         scale: f32,
-    ) {
+    ) -> bool {
+        if !self.uia_activated {
+            return false;
+        }
         let uia_root = build_uia_tree(state, layout);
-        self.sync_root(&uia_root, origin, scale);
+        self.sync_root(&uia_root, origin, scale)
     }
 
-    pub fn sync_root(&mut self, uia_root: &UiAutomationNode, origin: (f32, f32), scale: f32) {
+    pub fn sync_root(
+        &mut self,
+        uia_root: &UiAutomationNode,
+        origin: (f32, f32),
+        scale: f32,
+    ) -> bool {
+        if !self.uia_activated {
+            return false;
+        }
         let tree_hash = hash_uia_tree(uia_root, origin, scale);
         if tree_hash == self.last_tree_hash {
-            return;
+            return false;
         }
         self.last_tree_hash = tree_hash;
 
@@ -193,6 +229,7 @@ impl WindowsAccessKitHost {
         if let Some(events) = self.adapter.update_if_active(|| update) {
             events.raise();
         }
+        true
     }
 
     pub fn drain_actions(&self) -> Vec<PendingUiaAction> {

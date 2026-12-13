@@ -324,18 +324,320 @@ pub fn parse_svg_path(d: &str) -> Result<Vec<PathCmd>, String> {
 
 #[cfg(windows)]
 mod win_d2d {
+    use std::collections::HashMap;
+    use windows::Foundation::Numerics::Matrix3x2;
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
         D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
     };
     use windows::Win32::Graphics::Direct2D::{
-        ID2D1DeviceContext, ID2D1Factory1, ID2D1GeometrySink, ID2D1StrokeStyle,
-        D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
-        D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
-        D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+        ID2D1DeviceContext, ID2D1Factory1, ID2D1GeometrySink, ID2D1PathGeometry1,
+        ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE,
+        D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND,
+        D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
     };
 
     use super::{icon_shapes, parse_svg_path, PathCmd, SvgShape, VectorIcon};
+
+    enum CachedIconShape {
+        Line { x1: f32, y1: f32, x2: f32, y2: f32 },
+        Circle { cx: f32, cy: f32, r: f32 },
+        Rect { x: f32, y: f32, width: f32, height: f32, rx: f32 },
+        Geometry(ID2D1PathGeometry1),
+    }
+
+    /// Pre-parsed canonical `24×24` Lucide `ID2D1PathGeometry` cache — eliminates per-frame
+    /// `parse_svg_path`, `CreatePathGeometry`, and `CreateSolidColorBrush` allocations.
+    #[derive(Default)]
+    pub struct IconGeometryCache {
+        entries: HashMap<(u16, bool), Vec<CachedIconShape>>,
+    }
+
+    impl IconGeometryCache {
+        fn build_shapes(
+            factory: &ID2D1Factory1,
+            icon: VectorIcon,
+            filled: bool,
+        ) -> Vec<CachedIconShape> {
+            let mut out = Vec::new();
+            let begin = if filled {
+                D2D1_FIGURE_BEGIN_FILLED
+            } else {
+                D2D1_FIGURE_BEGIN_HOLLOW
+            };
+            for &shape in icon_shapes(icon) {
+                match shape {
+                    SvgShape::Line { x1, y1, x2, y2 } => {
+                        out.push(CachedIconShape::Line { x1, y1, x2, y2 });
+                    }
+                    SvgShape::Circle { cx, cy, r } => {
+                        out.push(CachedIconShape::Circle { cx, cy, r });
+                    }
+                    SvgShape::Rect { x, y, width, height, rx } => {
+                        out.push(CachedIconShape::Rect { x, y, width, height, rx });
+                    }
+                    SvgShape::Polyline(pts) | SvgShape::Polygon(pts) => {
+                        if pts.len() < 2 {
+                            continue;
+                        }
+                        let closed = matches!(shape, SvgShape::Polygon(_));
+                        let Ok(geom) = (unsafe { factory.CreatePathGeometry() }) else {
+                            continue;
+                        };
+                        let Ok(sink): windows_core::Result<ID2D1GeometrySink> =
+                            (unsafe { geom.Open() })
+                        else {
+                            continue;
+                        };
+                        unsafe {
+                            sink.BeginFigure(D2D_POINT_2F { x: pts[0].0, y: pts[0].1 }, begin);
+                            for &(px, py) in &pts[1..] {
+                                sink.AddLine(D2D_POINT_2F { x: px, y: py });
+                            }
+                            sink.EndFigure(if closed {
+                                D2D1_FIGURE_END_CLOSED
+                            } else {
+                                D2D1_FIGURE_END_OPEN
+                            });
+                            if sink.Close().is_ok() {
+                                out.push(CachedIconShape::Geometry(geom));
+                            }
+                        }
+                    }
+                    SvgShape::Path(d) => {
+                        let Ok(cmds) = parse_svg_path(d) else {
+                            continue;
+                        };
+                        let Ok(geom) = (unsafe { factory.CreatePathGeometry() }) else {
+                            continue;
+                        };
+                        let Ok(sink): windows_core::Result<ID2D1GeometrySink> =
+                            (unsafe { geom.Open() })
+                        else {
+                            continue;
+                        };
+                        let mut in_figure = false;
+                        let mut cur_x = 0.0_f32;
+                        let mut cur_y = 0.0_f32;
+                        unsafe {
+                            for cmd in cmds {
+                                match cmd {
+                                    PathCmd::MoveTo(x, y) => {
+                                        if in_figure {
+                                            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                                        }
+                                        sink.BeginFigure(D2D_POINT_2F { x, y }, begin);
+                                        in_figure = true;
+                                        cur_x = x;
+                                        cur_y = y;
+                                    }
+                                    PathCmd::LineTo(x, y) => {
+                                        if !in_figure {
+                                            sink.BeginFigure(
+                                                D2D_POINT_2F { x: cur_x, y: cur_y },
+                                                begin,
+                                            );
+                                            in_figure = true;
+                                        }
+                                        sink.AddLine(D2D_POINT_2F { x, y });
+                                        cur_x = x;
+                                        cur_y = y;
+                                    }
+                                    PathCmd::CubicTo { x1, y1, x2, y2, x, y } => {
+                                        if !in_figure {
+                                            sink.BeginFigure(
+                                                D2D_POINT_2F { x: cur_x, y: cur_y },
+                                                begin,
+                                            );
+                                            in_figure = true;
+                                        }
+                                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                                            point1: D2D_POINT_2F { x: x1, y: y1 },
+                                            point2: D2D_POINT_2F { x: x2, y: y2 },
+                                            point3: D2D_POINT_2F { x, y },
+                                        });
+                                        cur_x = x;
+                                        cur_y = y;
+                                    }
+                                    PathCmd::QuadTo { qx, qy, x, y } => {
+                                        if !in_figure {
+                                            sink.BeginFigure(
+                                                D2D_POINT_2F { x: cur_x, y: cur_y },
+                                                begin,
+                                            );
+                                            in_figure = true;
+                                        }
+                                        let c1x = cur_x + (2.0 / 3.0) * (qx - cur_x);
+                                        let c1y = cur_y + (2.0 / 3.0) * (qy - cur_y);
+                                        let c2x = x + (2.0 / 3.0) * (qx - x);
+                                        let c2y = y + (2.0 / 3.0) * (qy - y);
+                                        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                                            point1: D2D_POINT_2F { x: c1x, y: c1y },
+                                            point2: D2D_POINT_2F { x: c2x, y: c2y },
+                                            point3: D2D_POINT_2F { x, y },
+                                        });
+                                        cur_x = x;
+                                        cur_y = y;
+                                    }
+                                    PathCmd::ArcTo {
+                                        rx,
+                                        ry,
+                                        x_rot,
+                                        large_arc,
+                                        sweep,
+                                        x,
+                                        y,
+                                    } => {
+                                        if !in_figure {
+                                            sink.BeginFigure(
+                                                D2D_POINT_2F { x: cur_x, y: cur_y },
+                                                begin,
+                                            );
+                                            in_figure = true;
+                                        }
+                                        if rx <= 0.0 || ry <= 0.0 {
+                                            sink.AddLine(D2D_POINT_2F { x, y });
+                                        } else {
+                                            sink.AddArc(&D2D1_ARC_SEGMENT {
+                                                point: D2D_POINT_2F { x, y },
+                                                size: D2D_SIZE_F { width: rx, height: ry },
+                                                rotationAngle: x_rot,
+                                                sweepDirection: if sweep {
+                                                    D2D1_SWEEP_DIRECTION_CLOCKWISE
+                                                } else {
+                                                    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+                                                },
+                                                arcSize: if large_arc {
+                                                    D2D1_ARC_SIZE_LARGE
+                                                } else {
+                                                    D2D1_ARC_SIZE_SMALL
+                                                },
+                                            });
+                                        }
+                                        cur_x = x;
+                                        cur_y = y;
+                                    }
+                                    PathCmd::Close => {
+                                        if in_figure {
+                                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                                            in_figure = false;
+                                        }
+                                    }
+                                }
+                            }
+                            if in_figure {
+                                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                            }
+                            if sink.Close().is_ok() {
+                                out.push(CachedIconShape::Geometry(geom));
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        }
+
+        /// Draw a pre-cached 24×24 icon geometry transformed into `(cx, cy, size)`.
+        ///
+        /// # Safety
+        /// `d2d` must be inside an active `BeginDraw` / `EndDraw` pair on the matching device.
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe fn draw_cached(
+            &mut self,
+            d2d: &ID2D1DeviceContext,
+            factory: &ID2D1Factory1,
+            stroke_style: Option<&ID2D1StrokeStyle>,
+            icon: VectorIcon,
+            cx: f32,
+            cy: f32,
+            size: f32,
+            brush: &ID2D1SolidColorBrush,
+            filled: bool,
+        ) {
+            if size <= 0.5 {
+                return;
+            }
+            let key = (icon as u16, filled);
+            let shapes = self
+                .entries
+                .entry(key)
+                .or_insert_with(|| Self::build_shapes(factory, icon, filled));
+            let s = size / 24.0;
+            let sw_local = (1.9 * s).clamp(1.2, 2.35) / s;
+            let x0 = cx - size * 0.5;
+            let y0 = cy - size * 0.5;
+            let mut prev_xf = Matrix3x2::identity();
+            d2d.GetTransform(&mut prev_xf);
+            let local_xf = Matrix3x2 {
+                M11: s,
+                M12: 0.0,
+                M21: 0.0,
+                M22: s,
+                M31: x0,
+                M32: y0,
+            };
+            let combined = Matrix3x2 {
+                M11: local_xf.M11 * prev_xf.M11 + local_xf.M12 * prev_xf.M21,
+                M12: local_xf.M11 * prev_xf.M12 + local_xf.M12 * prev_xf.M22,
+                M21: local_xf.M21 * prev_xf.M11 + local_xf.M22 * prev_xf.M21,
+                M22: local_xf.M21 * prev_xf.M12 + local_xf.M22 * prev_xf.M22,
+                M31: local_xf.M31 * prev_xf.M11 + local_xf.M32 * prev_xf.M21 + prev_xf.M31,
+                M32: local_xf.M31 * prev_xf.M12 + local_xf.M32 * prev_xf.M22 + prev_xf.M32,
+            };
+            d2d.SetTransform(&combined);
+            for shape in shapes.iter() {
+                match shape {
+                    CachedIconShape::Line { x1, y1, x2, y2 } => {
+                        d2d.DrawLine(
+                            D2D_POINT_2F { x: *x1, y: *y1 },
+                            D2D_POINT_2F { x: *x2, y: *y2 },
+                            brush,
+                            sw_local,
+                            stroke_style,
+                        );
+                    }
+                    CachedIconShape::Circle { cx: ccx, cy: ccy, r } => {
+                        let ell = D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: *ccx, y: *ccy },
+                            radiusX: *r,
+                            radiusY: *r,
+                        };
+                        if filled {
+                            d2d.FillEllipse(&ell, brush);
+                        } else {
+                            d2d.DrawEllipse(&ell, brush, sw_local, stroke_style);
+                        }
+                    }
+                    CachedIconShape::Rect { x, y, width, height, rx } => {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: *x,
+                                top: *y,
+                                right: *x + *width,
+                                bottom: *y + *height,
+                            },
+                            radiusX: *rx,
+                            radiusY: *rx,
+                        };
+                        if filled {
+                            d2d.FillRoundedRectangle(&rr, brush);
+                        } else {
+                            d2d.DrawRoundedRectangle(&rr, brush, sw_local, stroke_style);
+                        }
+                    }
+                    CachedIconShape::Geometry(geom) => {
+                        if filled {
+                            d2d.FillGeometry(geom, brush, None);
+                        }
+                        d2d.DrawGeometry(geom, brush, sw_local, stroke_style);
+                    }
+                }
+            }
+            d2d.SetTransform(&prev_xf);
+        }
+    }
 
     pub fn round_stroke_style(factory: &ID2D1Factory1) -> Option<ID2D1StrokeStyle> {
         let props = D2D1_STROKE_STYLE_PROPERTIES1 {
@@ -624,7 +926,9 @@ mod win_d2d {
 }
 
 #[cfg(windows)]
-pub use win_d2d::{draw_icon_at, draw_icon_filled_at, round_stroke_style, IconPlacement};
+pub use win_d2d::{
+    draw_icon_at, draw_icon_filled_at, round_stroke_style, IconGeometryCache, IconPlacement,
+};
 pub use crate::lucide_data::VectorIcon as LucideVectorIcon;
 
 #[cfg(test)]

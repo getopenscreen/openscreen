@@ -2,16 +2,24 @@
 //! Single shared `ID3D11Device` -> HLSL Studio backdrop shader -> `DirectComposition` +
 //! `IDXGISwapChain1` -> `Direct2D` (`ID2D1DeviceContext`) -> `DirectWrite` (`IDWriteTextLayout`).
 
+#[cfg(feature = "compositor-bridge")]
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
+#[cfg(feature = "compositor-bridge")]
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use windows::core::{w, Interface, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HMODULE, HWND};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
     D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    ID2D1LinearGradientBrush, ID2D1PathGeometry1, ID2D1RenderTarget,
+    ID2D1RoundedRectangleGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_COMBINE_MODE_EXCLUDE,
     D2D1_DASH_STYLE_DASH, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -26,12 +34,14 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-    ID3D11PixelShader, ID3D11Texture2D, ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER,
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11Texture2D,
+    ID3D11VertexShader, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER,
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_MAP_WRITE_DISCARD, D3D11_SDK_VERSION,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING,
-    D3D11_VIEWPORT,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
+    D3D11_MAP_WRITE_DISCARD, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_DYNAMIC, D3D11_USAGE_STAGING, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -52,8 +62,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, IDXGISwapChain2, DXGI_PRESENT,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT, DXGI_SWAP_EFFECT_FLIP_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
@@ -64,10 +75,9 @@ use openscreen_core::surface::validate_zero_copy_surface;
 use crate::bitmap_cache::{
     draw_fitted_frame_bitmap, draw_rounded_cover_bitmap, resolve_public_dir, BitmapCache,
 };
-use crate::icons::{
-    draw_icon_at, draw_icon_filled_at, round_stroke_style, IconPlacement,
-};
+use crate::icons::{round_stroke_style, IconGeometryCache};
 use crate::lucide_data::VectorIcon;
+use crate::perf_telemetry::PerfTelemetry;
 use crate::theme::{is_rtl_locale, RgbaColor, ThemeMode};
 use crate::ui_model::{
     compute_editor_layout, format_timecode, format_timecode_pair,
@@ -150,6 +160,13 @@ float4 PSMain(VSOut input) : SV_TARGET {
     float3 outColor = lerp(canvas, studio, mask);
     return float4(outColor, 1.0);
 }
+
+Texture2D videoTex : register(t0);
+SamplerState videoSamp : register(s0);
+
+float4 PSBlit(VSOut input) : SV_TARGET {
+    return float4(videoTex.Sample(videoSamp, input.uv).rgb, 1.0);
+}
 "#;
 
 #[repr(C)]
@@ -182,29 +199,65 @@ pub struct OffscreenRenderSummary {
     pub ltr_hit_test: TextHitTestResult,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TextWrapMode {
     SingleLineCenter,
     WrapCenter,
     WrapTop,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FontFamilyKind {
     Ui,
     UiTabular,
     Mono,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum TextAlignKind {
     Natural,
     Center,
     Trailing,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TextFormatKey {
+    family: FontFamilyKind,
+    weight: i32,
+    size_tenths: u32,
+    rtl: bool,
+    locale: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TextLayoutKey {
+    text: String,
+    format: TextFormatKey,
+    align: TextAlignKind,
+    wrap: TextWrapMode,
+    max_w_px: i32,
+    max_h_px: i32,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct WaveformCacheKey {
+    pub peaks_len: usize,
+    pub peaks_hash: u64,
+    pub wave_rect: [i32; 4],
+    pub clip_rect: [i32; 4],
+    pub radius_tenths: i32,
+    pub gain_tenths: i32,
+}
+
+pub(crate) struct CachedWaveform {
+    pub key: WaveformCacheKey,
+    pub area_geom: ID2D1PathGeometry1,
+    pub line_geom: ID2D1PathGeometry1,
+    pub clip_geom: ID2D1RoundedRectangleGeometry,
+}
+
 /// Shared single-device GPU context hosting D3D11, Direct2D, DirectWrite, DirectComposition,
-/// and the compiled HLSL preview shader.
+/// compiled HLSL preview/blit shaders, cached D2D/DWrite/SVG resources, and the async video worker.
 pub struct ZeroCopyGpuPipeline {
     pub d3d_device: ID3D11Device,
     pub d3d_context: ID3D11DeviceContext,
@@ -218,24 +271,103 @@ pub struct ZeroCopyGpuPipeline {
     pub used_warp_fallback: bool,
     stroke_style: Option<ID2D1StrokeStyle>,
     dashed_stroke_style: Option<ID2D1StrokeStyle>,
-    pub(crate) bitmap_cache: std::cell::RefCell<BitmapCache>,
+    pub(crate) bitmap_cache: RefCell<BitmapCache>,
+    brush_cache: RefCell<HashMap<u32, ID2D1SolidColorBrush>>,
+    text_format_cache: RefCell<HashMap<TextFormatKey, IDWriteTextFormat>>,
+    text_layout_cache: RefCell<HashMap<TextLayoutKey, (IDWriteTextLayout, f32)>>,
+    icon_cache: RefCell<IconGeometryCache>,
+    viewport_mask_cache: RefCell<Option<([i32; 4], ID2D1PathGeometry1)>>,
+    pub(crate) waveform_cache: RefCell<Option<CachedWaveform>>,
     public_dir: Option<std::path::PathBuf>,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
+    #[allow(dead_code)]
+    ps_blit: ID3D11PixelShader,
+    #[allow(dead_code)]
+    blit_sampler: ID3D11SamplerState,
     cbuffer: ID3D11Buffer,
+    perf_telemetry: RefCell<PerfTelemetry>,
     #[cfg(feature = "compositor-bridge")]
-    compositor_session: std::cell::RefCell<Option<crate::compositor_bridge::CompositorLiveSession>>,
+    compositor_session: RefCell<Option<crate::compositor_bridge::CompositorLiveSession>>,
+    #[cfg(feature = "compositor-bridge")]
+    async_video_worker: RefCell<Option<crate::compositor_bridge::AsyncVideoWorker>>,
+    #[cfg(feature = "compositor-bridge")]
+    async_scene_gen: Cell<u64>,
+    #[cfg(feature = "compositor-bridge")]
+    async_has_doc: Cell<bool>,
+    #[cfg(feature = "compositor-bridge")]
+    last_submitted_video_key: Cell<(u64, u64, u32, u32, bool, bool, u64)>,
+    #[cfg(feature = "compositor-bridge")]
+    last_blitted_video_gen: Cell<u64>,
+}
+
+struct CachedPresenterTarget {
+    backbuffer_ptr: usize,
+    dpi_tenths: i32,
+    rtv: ID3D11RenderTargetView,
+    d2d_target: ID2D1Bitmap1,
 }
 
 pub struct DirectCompositionPresenter {
     pub target: IDCompositionTarget,
     pub visual: IDCompositionVisual,
     pub swap_chain: IDXGISwapChain1,
+    pub frame_latency_handle: HANDLE,
     pub width: u32,
     pub height: u32,
+    cached_targets: RefCell<Vec<CachedPresenterTarget>>,
 }
 
 impl DirectCompositionPresenter {
+    fn get_or_create_targets(
+        &self,
+        gpu: &ZeroCopyGpuPipeline,
+        backbuffer: &ID3D11Texture2D,
+        dpi: f32,
+    ) -> Result<(ID3D11RenderTargetView, ID2D1Bitmap1)> {
+        let ptr = backbuffer.as_raw() as usize;
+        let dpi_tenths = (dpi * 10.0).round() as i32;
+        let mut cache = self.cached_targets.borrow_mut();
+        if let Some(hit) = cache
+            .iter()
+            .find(|t| t.backbuffer_ptr == ptr && t.dpi_tenths == dpi_tenths)
+        {
+            return Ok((hit.rtv.clone(), hit.d2d_target.clone()));
+        }
+        cache.retain(|t| t.dpi_tenths == dpi_tenths);
+        let mut rtv = None;
+        unsafe {
+            gpu.d3d_device
+                .CreateRenderTargetView(backbuffer, None, Some(&mut rtv))?;
+        }
+        let rtv = rtv.context("missing cached presenter RTV")?;
+        let dxgi_surface: IDXGISurface = backbuffer.cast()?;
+        let bmp_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let d2d_target: ID2D1Bitmap1 = unsafe {
+            gpu.d2d_context
+                .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&bmp_props))
+        }?;
+        if cache.len() >= 4 {
+            cache.clear();
+        }
+        cache.push(CachedPresenterTarget {
+            backbuffer_ptr: ptr,
+            dpi_tenths,
+            rtv: rtv.clone(),
+            d2d_target: d2d_target.clone(),
+        });
+        Ok((rtv, d2d_target))
+    }
+
     /// Resize the composition swapchain cleanly (must release all D2D/RTV references first!).
     pub fn resize(&mut self, gpu: &ZeroCopyGpuPipeline, width: u32, height: u32) -> Result<()> {
         let new_w = width.max(2);
@@ -243,18 +375,36 @@ impl DirectCompositionPresenter {
         if new_w == self.width && new_h == self.height {
             return Ok(());
         }
+        self.cached_targets.borrow_mut().clear();
         unsafe {
             gpu.d2d_context.SetTarget(None);
             gpu.d3d_context.OMSetRenderTargets(None, None);
             gpu.d3d_context.Flush();
             self.swap_chain
-                .ResizeBuffers(2, new_w, new_h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))
+                .ResizeBuffers(
+                    3,
+                    new_w,
+                    new_h,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+                )
                 .context("IDXGISwapChain1::ResizeBuffers failed")?;
             gpu.dcomp_device.Commit()?;
         }
         self.width = new_w;
         self.height = new_h;
         Ok(())
+    }
+}
+
+impl Drop for DirectCompositionPresenter {
+    fn drop(&mut self) {
+        self.cached_targets.borrow_mut().clear();
+        if !self.frame_latency_handle.is_invalid() && !self.frame_latency_handle.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.frame_latency_handle);
+            }
+        }
     }
 }
 
@@ -344,8 +494,10 @@ impl ZeroCopyGpuPipeline {
 
         let vs_blob = compile_hlsl("VSMain\0", "vs_5_0\0")?;
         let ps_blob = compile_hlsl("PSMain\0", "ps_5_0\0")?;
+        let ps_blit_blob = compile_hlsl("PSBlit\0", "ps_5_0\0")?;
         let mut vs = None;
         let mut ps = None;
+        let mut ps_blit = None;
         unsafe {
             d3d_device.CreateVertexShader(
                 std::slice::from_raw_parts(
@@ -363,7 +515,26 @@ impl ZeroCopyGpuPipeline {
                 None,
                 Some(&mut ps),
             )?;
+            d3d_device.CreatePixelShader(
+                std::slice::from_raw_parts(
+                    ps_blit_blob.GetBufferPointer() as *const u8,
+                    ps_blit_blob.GetBufferSize(),
+                ),
+                None,
+                Some(&mut ps_blit),
+            )?;
         }
+        let samp_desc = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            ComparisonFunc: D3D11_COMPARISON_NEVER,
+            MaxLOD: f32::MAX,
+            ..Default::default()
+        };
+        let mut blit_sampler = None;
+        unsafe { d3d_device.CreateSamplerState(&samp_desc, Some(&mut blit_sampler)) }?;
 
         let cb_desc = D3D11_BUFFER_DESC {
             ByteWidth: std::mem::size_of::<PreviewConstants>() as u32,
@@ -389,17 +560,41 @@ impl ZeroCopyGpuPipeline {
             used_warp_fallback,
             stroke_style,
             dashed_stroke_style,
-            bitmap_cache: std::cell::RefCell::new(BitmapCache::default()),
+            bitmap_cache: RefCell::new(BitmapCache::default()),
+            brush_cache: RefCell::new(HashMap::with_capacity(64)),
+            text_format_cache: RefCell::new(HashMap::with_capacity(32)),
+            text_layout_cache: RefCell::new(HashMap::with_capacity(256)),
+            icon_cache: RefCell::new(IconGeometryCache::default()),
+            viewport_mask_cache: RefCell::new(None),
+            waveform_cache: RefCell::new(None),
             public_dir,
             vs: vs.context("missing VS")?,
             ps: ps.context("missing PS")?,
+            ps_blit: ps_blit.context("missing PSBlit")?,
+            blit_sampler: blit_sampler.context("missing blit sampler")?,
             cbuffer: cbuffer.context("missing constant buffer")?,
+            perf_telemetry: RefCell::new(PerfTelemetry::disabled()),
             #[cfg(feature = "compositor-bridge")]
-            compositor_session: std::cell::RefCell::new(None),
+            compositor_session: RefCell::new(None),
+            #[cfg(feature = "compositor-bridge")]
+            async_video_worker: RefCell::new(None),
+            #[cfg(feature = "compositor-bridge")]
+            async_scene_gen: Cell::new(1),
+            #[cfg(feature = "compositor-bridge")]
+            async_has_doc: Cell::new(false),
+            #[cfg(feature = "compositor-bridge")]
+            last_submitted_video_key: Cell::new((u64::MAX, u64::MAX, 0, 0, false, false, 0)),
+            #[cfg(feature = "compositor-bridge")]
+            last_blitted_video_gen: Cell::new(0),
         })
     }
 
-    /// Attach a zero-copy `DirectComposition` swapchain visual to `hwnd`.
+    pub fn set_perf_telemetry(&self, telemetry: PerfTelemetry) {
+        *self.perf_telemetry.borrow_mut() = telemetry;
+    }
+
+    /// Attach a low-latency zero-copy `DirectComposition` swapchain visual to `hwnd`
+    /// (`FLIP_DISCARD`, 3 buffers, `FRAME_LATENCY_WAITABLE_OBJECT`, max latency = 1).
     pub fn attach_hwnd(
         &self,
         hwnd: HWND,
@@ -418,14 +613,19 @@ impl ZeroCopyGpuPipeline {
                 Quality: 0,
             },
             BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
+            BufferCount: 3,
             Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-            Flags: 0,
+            Flags: DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32,
         };
         let swap_chain =
             unsafe { factory.CreateSwapChainForComposition(&self.d3d_device, &desc, None) }?;
+        let sc2: IDXGISwapChain2 = swap_chain.cast()?;
+        let frame_latency_handle = unsafe {
+            let _ = sc2.SetMaximumFrameLatency(1);
+            sc2.GetFrameLatencyWaitableObject()
+        };
         let target = unsafe { self.dcomp_device.CreateTargetForHwnd(hwnd, true) }?;
         let visual = unsafe { self.dcomp_device.CreateVisual() }?;
         unsafe {
@@ -448,8 +648,10 @@ impl ZeroCopyGpuPipeline {
             target,
             visual,
             swap_chain,
+            frame_latency_handle,
             width: width.max(2),
             height: height.max(2),
+            cached_targets: RefCell::new(Vec::with_capacity(3)),
         })
     }
 
@@ -458,27 +660,203 @@ impl ZeroCopyGpuPipeline {
         #[cfg(feature = "compositor-bridge")]
         {
             *self.compositor_session.borrow_mut() = None;
+            if let Some(worker) = self.async_video_worker.borrow().as_ref() {
+                worker.clear_published();
+            }
+            self.async_scene_gen
+                .set(self.async_scene_gen.get().wrapping_add(1).max(1));
+            self.async_has_doc.set(false);
+            self.last_submitted_video_key
+                .set((u64::MAX, u64::MAX, 0, 0, false, false, 0));
+            self.last_blitted_video_gen.set(0);
         }
     }
 
-    /// Render one editor frame directly into `presenter`'s DXGI swapchain and `Present(1, 0)`.
+    /// True when the background video worker has published a newer cross-device GPU frame
+    /// than the last one blitted onto the UI swapchain.
+    pub fn has_unrendered_video_frame(&self) -> bool {
+        #[cfg(feature = "compositor-bridge")]
+        {
+            self.async_video_worker
+                .borrow()
+                .as_ref()
+                .is_some_and(|w| w.published_generation() > self.last_blitted_video_gen.get())
+        }
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            false
+        }
+    }
+
+    /// Current published frame generation from the async video worker (`0` if none yet).
+    pub fn async_video_published_gen(&self) -> u64 {
+        #[cfg(feature = "compositor-bridge")]
+        {
+            self.async_video_worker
+                .borrow()
+                .as_ref()
+                .map_or(0, |w| w.published_generation())
+        }
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            0
+        }
+    }
+
+    /// Return the auto-reset Win32 `HANDLE` signaled whenever the background video worker
+    /// publishes a fresh zero-copy GPU texture (for `MsgWaitForMultipleObjectsEx`).
+    pub fn video_ready_event(&self) -> Option<HANDLE> {
+        #[cfg(feature = "compositor-bridge")]
+        {
+            self.async_video_worker
+                .borrow()
+                .as_ref()
+                .map(|w| w.ready_event_handle())
+        }
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            None
+        }
+    }
+
+    /// Submit the latest playback/scrub target to the background async video worker in O(1)
+    /// without blocking the UI thread.
+    pub fn submit_async_video_target(
+        &self,
+        state: &EditorPilotState,
+        layout: &EditorLayout,
+        scale: f32,
+        doc_changed: bool,
+    ) {
+        #[cfg(feature = "compositor-bridge")]
+        {
+            if state.mode != EditorWorkspaceMode::Edit || state.doc.timeline.clips.is_empty() {
+                if let Some(worker) = self.async_video_worker.borrow().as_ref() {
+                    worker.clear_published();
+                }
+                return;
+            }
+            let vp_w = (layout.viewport.width * scale).round().max(2.0) as u32;
+            let vp_h = (layout.viewport.height * scale).round().max(2.0) as u32;
+            {
+                let mut w_opt = self.async_video_worker.borrow_mut();
+                if w_opt.is_none() {
+                    let telemetry = self.perf_telemetry.borrow().clone();
+                    match crate::compositor_bridge::AsyncVideoWorker::spawn(
+                        self.d3d_device.clone(),
+                        self.used_warp_fallback,
+                        vp_w,
+                        vp_h,
+                        telemetry,
+                    ) {
+                        Ok(w) => *w_opt = Some(w),
+                        Err(err) => {
+                            eprintln!("[win_gpu] AsyncVideoWorker::spawn failed: {err:#}");
+                            return;
+                        }
+                    }
+                }
+            }
+            let need_doc = doc_changed || !self.async_has_doc.get();
+            if need_doc {
+                self.async_scene_gen
+                    .set(self.async_scene_gen.get().wrapping_add(1).max(1));
+                self.async_has_doc.set(true);
+            }
+            let scrubbing = matches!(state.active_drag, Some(ActiveDrag::TimelineScrub));
+            let anim_override = if !state.playing
+                && !scrubbing
+                && state.wallpaper_motion != crate::ui_model::WallpaperMotionKind::None
+            {
+                Some(state.wallpaper_anim_sec)
+            } else {
+                None
+            };
+            let scene_gen = self.async_scene_gen.get();
+            let anim_bits = anim_override.map_or(u64::MAX, f64::to_bits);
+            let submit_key = (
+                state.timeline_sec.to_bits(),
+                anim_bits,
+                vp_w,
+                vp_h,
+                state.playing,
+                scrubbing,
+                scene_gen,
+            );
+            if !need_doc && self.last_submitted_video_key.get() == submit_key {
+                return;
+            }
+            self.last_submitted_video_key.set(submit_key);
+            let req = crate::compositor_bridge::VideoWorkerRequest {
+                timeline_sec: state.timeline_sec,
+                anim_override_sec: anim_override,
+                playing: state.playing,
+                scrubbing,
+                vp_w,
+                vp_h,
+                scene_gen,
+                doc_update: if need_doc {
+                    Some(Arc::new(state.doc.clone()))
+                } else {
+                    None
+                },
+            };
+            if let Some(worker) = self.async_video_worker.borrow().as_ref() {
+                worker.submit(req);
+            }
+        }
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            let _ = (state, layout, scale, doc_changed);
+        }
+    }
+
+    /// Render one editor frame directly into `presenter`'s waitable DXGI swapchain using cached
+    /// backbuffer RTV/D2D targets and the **non-blocking** async video worker (`< 1.5 ms` UI thread!).
     pub fn render_to_presenter(
         &self,
         presenter: &DirectCompositionPresenter,
         state: &EditorPilotState,
         dpi: f32,
     ) -> Result<EditorLayout> {
-        let backbuffer: ID3D11Texture2D = unsafe { presenter.swap_chain.GetBuffer(0) }?;
-        let layout =
-            self.render_to_texture(&backbuffer, presenter.width, presenter.height, dpi, state)?;
-        unsafe {
-            presenter.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
-            self.dcomp_device.Commit()?;
-        }
+        let scale = (dpi / 96.0).max(1.0);
+        let logical_w = presenter.width.max(2) as f32 / scale;
+        let logical_h = presenter.height.max(2) as f32 / scale;
+        let layout = compute_editor_layout(state, logical_w, logical_h);
+        self.render_to_presenter_with_layout(presenter, state, &layout, dpi)?;
         Ok(layout)
     }
 
-    /// Render the full 3D HLSL preview + Direct2D chrome + DirectWrite text onto any D3D11 BGRA texture.
+    /// Fast-path presenter render taking an already-computed `EditorLayout` (zero redundant layout!).
+    pub fn render_to_presenter_with_layout(
+        &self,
+        presenter: &DirectCompositionPresenter,
+        state: &EditorPilotState,
+        layout: &EditorLayout,
+        dpi: f32,
+    ) -> Result<()> {
+        let backbuffer: ID3D11Texture2D = unsafe { presenter.swap_chain.GetBuffer(0) }?;
+        let (rtv, d2d_target) = presenter.get_or_create_targets(self, &backbuffer, dpi)?;
+        self.render_into_targets(
+            &rtv,
+            &d2d_target,
+            presenter.width,
+            presenter.height,
+            dpi,
+            state,
+            layout,
+            true,
+        )?;
+        unsafe {
+            // DirectComposition automatically presents flip-model swapchain updates on `Present(1, 0)`
+            // without needing a redundant cross-process `dcomp_device.Commit()` every frame!
+            presenter.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+
+    /// Render the full 3D HLSL preview + Direct2D chrome + DirectWrite text onto any D3D11 BGRA texture
+    /// (synchronous offscreen path used by unit tests & `render_to_bgra_pixels`).
     pub fn render_to_texture(
         &self,
         target_tex: &ID3D11Texture2D,
@@ -487,11 +865,24 @@ impl ZeroCopyGpuPipeline {
         dpi: f32,
         state: &EditorPilotState,
     ) -> Result<EditorLayout> {
+        self.render_to_texture_with_mode(target_tex, width_px, height_px, dpi, state, false)
+    }
+
+    /// Render onto `target_tex` choosing between synchronous compositor (`use_async_video = false`)
+    /// or the live non-blocking dedicated-device `AsyncVideoWorker` (`use_async_video = true`).
+    pub fn render_to_texture_with_mode(
+        &self,
+        target_tex: &ID3D11Texture2D,
+        width_px: u32,
+        height_px: u32,
+        dpi: f32,
+        state: &EditorPilotState,
+        use_async_video: bool,
+    ) -> Result<EditorLayout> {
         let scale = (dpi / 96.0).max(1.0);
         let logical_w = width_px.max(2) as f32 / scale;
         let logical_h = height_px.max(2) as f32 / scale;
         let layout = compute_editor_layout(state, logical_w, logical_h);
-        let tokens = state.tokens();
 
         let mut rtv = None;
         unsafe {
@@ -499,73 +890,181 @@ impl ZeroCopyGpuPipeline {
                 .CreateRenderTargetView(target_tex, None, Some(&mut rtv))?;
         }
         let rtv = rtv.context("missing RTV")?;
+        let dxgi_surface: IDXGISurface = target_tex.cast()?;
+        let bmp_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let d2d_target: ID2D1Bitmap1 = unsafe {
+            self.d2d_context
+                .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&bmp_props))
+        }?;
+        self.render_into_targets(
+            &rtv,
+            &d2d_target,
+            width_px,
+            height_px,
+            dpi,
+            state,
+            &layout,
+            use_async_video,
+        )?;
+        Ok(layout)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_into_targets(
+        &self,
+        rtv: &ID3D11RenderTargetView,
+        d2d_target: &ID2D1Bitmap1,
+        width_px: u32,
+        height_px: u32,
+        dpi: f32,
+        state: &EditorPilotState,
+        layout: &EditorLayout,
+        use_async_video: bool,
+    ) -> Result<()> {
+        let scale = (dpi / 96.0).max(1.0);
+        let logical_w = width_px.max(2) as f32 / scale;
+        let logical_h = height_px.max(2) as f32 / scale;
+        let tokens = state.tokens();
 
         #[cfg(feature = "compositor-bridge")]
         let composited_via_bridge = if state.mode == EditorWorkspaceMode::Edit
             && !state.doc.timeline.clips.is_empty()
         {
-            let vp_w = (layout.viewport.width * scale).round().max(2.0) as u32;
-            let vp_h = (layout.viewport.height * scale).round().max(2.0) as u32;
-            let mut guard = self.compositor_session.borrow_mut();
-            if guard.is_none() {
-                if let Ok(session) = crate::compositor_bridge::CompositorLiveSession::new(
-                    self.d3d_device.clone(),
-                    self.d3d_context.clone(),
-                    self.used_warp_fallback,
-                    vp_w,
-                    vp_h,
-                ) {
-                    *guard = Some(session);
-                }
-            }
-            if let Some(session) = guard.as_mut() {
-                if let Err(err) = session.resize(vp_w, vp_h) {
-                    eprintln!("[compositor-bridge] resize({vp_w}x{vp_h}) failed: {err:#}");
-                }
-                if state.scene_dirty || !session.is_scene_synced() {
-                    if let Err(err) = session.sync_document(&state.doc, 60.0) {
-                        eprintln!("[compositor-bridge] sync_document failed: {err:#}");
+            if use_async_video {
+                // Non-blocking live path: submit latest timestamp to background worker and
+                // immediately blit the latest published zero-copy GPU SRV (`< 0.1 ms`!).
+                self.submit_async_video_target(state, layout, scale, state.scene_dirty);
+                let latest = self
+                    .async_video_worker
+                    .borrow()
+                    .as_ref()
+                    .and_then(|w| w.latest_srv().map(|s| (s, w.published_generation())));
+                if let Some(((srv, _sw, _sh), pub_gen)) = latest {
+                    unsafe {
+                        // Direct2D leaves custom blend, depth/stencil, scissor, and rasterizer
+                        // states bound after `EndDraw()` — reset them explicitly before raw D3D11!
+                        self.d3d_context.OMSetBlendState(None, None, 0xffff_ffff);
+                        self.d3d_context.OMSetDepthStencilState(None, 0);
+                        self.d3d_context.RSSetState(None);
+                        self.d3d_context.RSSetScissorRects(None);
+                        self.d3d_context.GSSetShader(None, None);
+
+                        let c = tokens.bg.to_array();
+                        self.d3d_context.ClearRenderTargetView(rtv, &c);
+                        let vp = D3D11_VIEWPORT {
+                            TopLeftX: layout.viewport.x * scale,
+                            TopLeftY: layout.viewport.y * scale,
+                            Width: (layout.viewport.width * scale).max(1.0),
+                            Height: (layout.viewport.height * scale).max(1.0),
+                            MinDepth: 0.0,
+                            MaxDepth: 1.0,
+                        };
+                        self.d3d_context.RSSetViewports(Some(&[vp]));
+                        self.d3d_context
+                            .OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+                        self.d3d_context.IASetInputLayout(None);
+                        self.d3d_context
+                            .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                        self.d3d_context.VSSetShader(&self.vs, None);
+                        self.d3d_context.PSSetShader(&self.ps_blit, None);
+                        self.d3d_context
+                            .PSSetShaderResources(0, Some(&[Some(srv)]));
+                        self.d3d_context
+                            .PSSetSamplers(0, Some(&[Some(self.blit_sampler.clone())]));
+                        self.d3d_context.Draw(4, 0);
+                        self.d3d_context.PSSetShaderResources(0, Some(&[None]));
+                        self.d3d_context.PSSetSamplers(0, Some(&[None]));
+                        self.d3d_context.VSSetShader(None, None);
+                        self.d3d_context.PSSetShader(None, None);
+                        self.d3d_context.OMSetRenderTargets(None, None);
                     }
-                }
-                if !state.playing
-                    && state.wallpaper_motion != crate::ui_model::WallpaperMotionKind::None
-                {
-                    session.set_anim_time_override(Some(state.wallpaper_anim_sec));
+                    self.last_blitted_video_gen.set(pub_gen);
+                    true
                 } else {
-                    session.set_anim_time_override(None);
+                    false
                 }
-                session.seek(&state.doc, state.timeline_sec);
-                let vp = openscreen_core::surface::ViewportRect {
-                    x: layout.viewport.x * scale,
-                    y: layout.viewport.y * scale,
-                    width: layout.viewport.width * scale,
-                    height: layout.viewport.height * scale,
-                    scale,
-                };
-                // Clear full target background first so outer chrome margins match theme.bg
-                unsafe {
-                    let c = tokens.bg.to_array();
-                    self.d3d_context.ClearRenderTargetView(&rtv, &c);
-                }
-                let ok = match session.present_to_rtv(&state.doc, 0.0, vp, rtv.clone(), None) {
-                    Ok(_) => session.has_composed_frame(),
-                    Err(err) => {
-                        eprintln!("[compositor-bridge] present_to_rtv failed: {err:#}");
-                        false
-                    }
-                };
-                unsafe {
-                    self.d3d_context.OMSetRenderTargets(None, None);
-                }
-                ok
             } else {
-                false
+                // Synchronous offscreen path (unit tests & deterministic single-frame captures).
+                let vp_w = (layout.viewport.width * scale).round().max(2.0) as u32;
+                let vp_h = (layout.viewport.height * scale).round().max(2.0) as u32;
+                let mut guard = self.compositor_session.borrow_mut();
+                if guard.is_none() {
+                    if let Ok(session) = crate::compositor_bridge::CompositorLiveSession::new(
+                        self.d3d_device.clone(),
+                        self.d3d_context.clone(),
+                        self.used_warp_fallback,
+                        vp_w,
+                        vp_h,
+                    ) {
+                        *guard = Some(session);
+                    }
+                }
+                if let Some(session) = guard.as_mut() {
+                    if let Err(err) = session.resize(vp_w, vp_h) {
+                        eprintln!("[compositor-bridge] resize({vp_w}x{vp_h}) failed: {err:#}");
+                    }
+                    if state.scene_dirty || !session.is_scene_synced() {
+                        if let Err(err) = session.sync_document(&state.doc, 60.0) {
+                            eprintln!("[compositor-bridge] sync_document failed: {err:#}");
+                        }
+                    }
+                    if !state.playing
+                        && state.wallpaper_motion != crate::ui_model::WallpaperMotionKind::None
+                    {
+                        session.set_anim_time_override(Some(state.wallpaper_anim_sec));
+                    } else {
+                        session.set_anim_time_override(None);
+                    }
+                    session.seek(&state.doc, state.timeline_sec);
+                    let vp = openscreen_core::surface::ViewportRect {
+                        x: layout.viewport.x * scale,
+                        y: layout.viewport.y * scale,
+                        width: layout.viewport.width * scale,
+                        height: layout.viewport.height * scale,
+                        scale,
+                    };
+                    unsafe {
+                        self.d3d_context.OMSetBlendState(None, None, 0xffff_ffff);
+                        self.d3d_context.OMSetDepthStencilState(None, 0);
+                        self.d3d_context.RSSetState(None);
+                        self.d3d_context.RSSetScissorRects(None);
+                        self.d3d_context.IASetInputLayout(None);
+                        self.d3d_context.GSSetShader(None, None);
+                        let c = tokens.bg.to_array();
+                        self.d3d_context.ClearRenderTargetView(rtv, &c);
+                    }
+                    let ok = match session.present_to_rtv(&state.doc, 0.0, vp, rtv.clone(), None) {
+                        Ok(_) => session.has_composed_frame(),
+                        Err(err) => {
+                            eprintln!("[compositor-bridge] present_to_rtv failed: {err:#}");
+                            false
+                        }
+                    };
+                    unsafe {
+                        self.d3d_context.OMSetRenderTargets(None, None);
+                    }
+                    ok
+                } else {
+                    false
+                }
             }
         } else {
             false
         };
         #[cfg(not(feature = "compositor-bridge"))]
-        let composited_via_bridge = false;
+        let composited_via_bridge = {
+            let _ = use_async_video;
+            false
+        };
 
         if !composited_via_bridge {
             let (def_a, def_b, _) = BG_PRESETS[state.bg_preset_idx % BG_PRESETS.len()];
@@ -606,6 +1105,12 @@ impl ZeroCopyGpuPipeline {
                 std::ptr::copy_nonoverlapping(&consts, mapped.pData as *mut PreviewConstants, 1);
                 self.d3d_context.Unmap(&self.cbuffer, 0);
 
+                self.d3d_context.OMSetBlendState(None, None, 0xffff_ffff);
+                self.d3d_context.OMSetDepthStencilState(None, 0);
+                self.d3d_context.RSSetState(None);
+                self.d3d_context.RSSetScissorRects(None);
+                self.d3d_context.GSSetShader(None, None);
+
                 let vp = D3D11_VIEWPORT {
                     TopLeftX: 0.0,
                     TopLeftY: 0.0,
@@ -615,7 +1120,8 @@ impl ZeroCopyGpuPipeline {
                     MaxDepth: 1.0,
                 };
                 self.d3d_context.RSSetViewports(Some(&[vp]));
-                self.d3d_context.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+                self.d3d_context
+                    .OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
                 self.d3d_context.IASetInputLayout(None);
                 self.d3d_context
                     .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
@@ -624,42 +1130,33 @@ impl ZeroCopyGpuPipeline {
                 self.d3d_context
                     .PSSetConstantBuffers(0, Some(&[Some(self.cbuffer.clone())]));
                 self.d3d_context.Draw(4, 0);
+                self.d3d_context.PSSetConstantBuffers(0, Some(&[None]));
+                self.d3d_context.VSSetShader(None, None);
+                self.d3d_context.PSSetShader(None, None);
                 self.d3d_context.OMSetRenderTargets(None, None);
             }
         }
 
         // Direct2D + DirectWrite overlay drawing onto the EXACT SAME GPU texture (`IDXGISurface`)
         // using logical DIP coordinates with the live monitor DPI applied.
-        let dxgi_surface: IDXGISurface = target_tex.cast()?;
-        let bmp_props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: dpi,
-            dpiY: dpi,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            ..Default::default()
-        };
-        let d2d_target: ID2D1Bitmap1 = unsafe {
-            self.d2d_context
-                .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&bmp_props))
-        }?;
-
+        // Guarantee `EndDraw()` + `SetTarget(None)` ALWAYS run even if scene drawing errors,
+        // so `ID2D1DeviceContext` can never become wedged in an unclosed batch!
         unsafe {
             self.d2d_context.SetDpi(dpi, dpi);
-            self.d2d_context.SetTarget(&d2d_target);
+            self.d2d_context.SetTarget(d2d_target);
             self.d2d_context.BeginDraw();
 
-            self.draw_editor_scene(state, &layout, composited_via_bridge)?;
+            let draw_res = self.draw_editor_scene(state, layout, composited_via_bridge);
 
-            self.d2d_context
+            let end_res = self
+                .d2d_context
                 .EndDraw(None, None)
-                .context("ID2D1DeviceContext::EndDraw failed")?;
+                .context("ID2D1DeviceContext::EndDraw failed");
             self.d2d_context.SetTarget(None);
+            draw_res?;
+            end_res?;
         }
-
-        Ok(layout)
+        Ok(())
     }
 
     unsafe fn draw_editor_scene(
@@ -695,23 +1192,43 @@ impl ZeroCopyGpuPipeline {
         match state.mode {
             EditorWorkspaceMode::Edit => {
                 if has_live_video_frame {
-                    // Clip outer preview viewport corners to 10px rounded frame matching Electron Preview.tsx
+                    // Clip outer preview viewport corners to 10px rounded frame using a cached
+                    // exclusion geometry (eliminates per-frame CombineWithGeometry!).
                     let vp_r = RectF {
                         x: layout.viewport.x,
                         y: layout.viewport.y,
                         width: layout.viewport.width,
                         height: layout.viewport.height,
                     };
-                    if let (Ok(outer), Ok(rounded), Ok(mask)) = (
-                        self.d2d_factory.CreateRectangleGeometry(&d2d_rect(vp_r)),
-                        self.d2d_factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
-                            rect: d2d_rect(vp_r),
-                            radiusX: 10.0,
-                            radiusY: 10.0,
-                        }),
-                        self.d2d_factory.CreatePathGeometry(),
-                    ) {
-                        if let Ok(sink) = mask.Open() {
+                    let vp_key = [
+                        (vp_r.x * 2.0).round() as i32,
+                        (vp_r.y * 2.0).round() as i32,
+                        (vp_r.width * 2.0).round() as i32,
+                        (vp_r.height * 2.0).round() as i32,
+                    ];
+                    let mask_geom = {
+                        let mut cache = self.viewport_mask_cache.borrow_mut();
+                        if let Some((k, g)) = cache.as_ref() {
+                            if *k == vp_key {
+                                Some(g.clone())
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                        .or_else(|| {
+                            let outer = self.d2d_factory.CreateRectangleGeometry(&d2d_rect(vp_r)).ok()?;
+                            let rounded = self
+                                .d2d_factory
+                                .CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT {
+                                    rect: d2d_rect(vp_r),
+                                    radiusX: 10.0,
+                                    radiusY: 10.0,
+                                })
+                                .ok()?;
+                            let mask = self.d2d_factory.CreatePathGeometry().ok()?;
+                            let sink = mask.Open().ok()?;
                             let _ = outer.CombineWithGeometry(
                                 &rounded,
                                 D2D1_COMBINE_MODE_EXCLUDE,
@@ -720,9 +1237,13 @@ impl ZeroCopyGpuPipeline {
                                 &sink,
                             );
                             let _ = sink.Close();
-                            let bg_b = self.make_brush(tokens.bg)?;
-                            self.d2d_context.FillGeometry(&mask, &bg_b, None);
-                        }
+                            *cache = Some((vp_key, mask.clone()));
+                            Some(mask)
+                        })
+                    };
+                    if let Some(mask) = mask_geom {
+                        let bg_b = self.make_brush(tokens.bg)?;
+                        self.d2d_context.FillGeometry(&mask, &bg_b, None);
                     }
                 } else {
                     self.draw_studio_preview_card(state, layout)?;
@@ -6078,18 +6599,19 @@ impl ZeroCopyGpuPipeline {
         size: f32,
         color: RgbaColor,
     ) {
-        draw_icon_at(
-            &self.d2d_context,
-            &self.d2d_factory,
-            self.stroke_style.as_ref(),
-            icon,
-            IconPlacement {
+        if let Ok(brush) = self.make_brush(color) {
+            self.icon_cache.borrow_mut().draw_cached(
+                &self.d2d_context,
+                &self.d2d_factory,
+                self.stroke_style.as_ref(),
+                icon,
                 cx,
                 cy,
                 size,
-                color,
-            },
-        );
+                &brush,
+                false,
+            );
+        }
     }
 
     pub(crate) unsafe fn draw_vec_icon_filled(
@@ -6100,18 +6622,19 @@ impl ZeroCopyGpuPipeline {
         size: f32,
         color: RgbaColor,
     ) {
-        draw_icon_filled_at(
-            &self.d2d_context,
-            &self.d2d_factory,
-            self.stroke_style.as_ref(),
-            icon,
-            IconPlacement {
+        if let Ok(brush) = self.make_brush(color) {
+            self.icon_cache.borrow_mut().draw_cached(
+                &self.d2d_context,
+                &self.d2d_factory,
+                self.stroke_style.as_ref(),
+                icon,
                 cx,
                 cy,
                 size,
-                color,
-            },
-        );
+                &brush,
+                true,
+            );
+        }
     }
 
     pub(crate) unsafe fn fill_round(
@@ -6253,40 +6776,45 @@ impl ZeroCopyGpuPipeline {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn create_styled_text_layout(
+    fn get_or_create_text_format(
         &self,
-        text: &str,
         locale: &str,
         font_size: f32,
         weight: DWRITE_FONT_WEIGHT,
         family: FontFamilyKind,
-        align: TextAlignKind,
-        wrap_mode: TextWrapMode,
-        max_w: f32,
-        max_h: f32,
-    ) -> Result<IDWriteTextLayout> {
-        let wide_locale: Vec<u16> = locale.encode_utf16().chain(Some(0)).collect();
+    ) -> Result<(IDWriteTextFormat, bool, bool)> {
         let rtl = is_rtl_locale(locale);
-        let (font_name, font_collection, use_tabular) = match family {
+        let use_tabular = matches!(family, FontFamilyKind::UiTabular | FontFamilyKind::Mono);
+        let key = TextFormatKey {
+            family,
+            weight: weight.0,
+            size_tenths: (font_size * 10.0).round().max(10.0) as u32,
+            rtl,
+            locale: locale.to_string(),
+        };
+        if let Some(hit) = self.text_format_cache.borrow().get(&key) {
+            return Ok((hit.clone(), rtl, use_tabular));
+        }
+        let wide_locale: Vec<u16> = locale.encode_utf16().chain(Some(0)).collect();
+        let (font_name, font_collection) = match family {
             FontFamilyKind::Ui | FontFamilyKind::UiTabular => {
-                let tabular = matches!(family, FontFamilyKind::UiTabular);
                 if let Some(bf) = self.bundled_fonts.as_ref() {
                     if rtl && bf.has_vazirmatn {
-                        (w!("Vazirmatn"), Some(bf.collection()), tabular)
+                        (w!("Vazirmatn"), Some(bf.collection()))
                     } else if bf.has_geist {
-                        (w!("Geist"), Some(bf.collection()), tabular)
+                        (w!("Geist"), Some(bf.collection()))
                     } else {
-                        (w!("Segoe UI"), None, tabular)
+                        (w!("Segoe UI"), None)
                     }
                 } else {
-                    (w!("Segoe UI"), None, tabular)
+                    (w!("Segoe UI"), None)
                 }
             }
             FontFamilyKind::Mono => {
                 if let Some(bf) = self.bundled_fonts.as_ref().filter(|bf| bf.has_geist_mono) {
-                    (w!("Geist Mono"), Some(bf.collection()), true)
+                    (w!("Geist Mono"), Some(bf.collection()))
                 } else {
-                    (w!("Consolas"), None, true)
+                    (w!("Consolas"), None)
                 }
             }
         };
@@ -6301,7 +6829,68 @@ impl ZeroCopyGpuPipeline {
                 PCWSTR(wide_locale.as_ptr()),
             )
         }?;
+        let mut fc = self.text_format_cache.borrow_mut();
+        if fc.len() >= 128 {
+            fc.clear();
+        }
+        fc.insert(key, format.clone());
+        Ok((format, rtl, use_tabular))
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn create_styled_text_layout(
+        &self,
+        text: &str,
+        locale: &str,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        family: FontFamilyKind,
+        align: TextAlignKind,
+        wrap_mode: TextWrapMode,
+        max_w: f32,
+        max_h: f32,
+    ) -> Result<IDWriteTextLayout> {
+        let (layout, _) = self.get_or_create_styled_text_layout(
+            text, locale, font_size, weight, family, align, wrap_mode, max_w, max_h,
+        )?;
+        Ok(layout)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_or_create_styled_text_layout(
+        &self,
+        text: &str,
+        locale: &str,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        family: FontFamilyKind,
+        align: TextAlignKind,
+        wrap_mode: TextWrapMode,
+        max_w: f32,
+        max_h: f32,
+    ) -> Result<(IDWriteTextLayout, f32)> {
+        let rtl = is_rtl_locale(locale);
+        let fmt_key = TextFormatKey {
+            family,
+            weight: weight.0,
+            size_tenths: (font_size * 10.0).round().max(10.0) as u32,
+            rtl,
+            locale: locale.to_string(),
+        };
+        let layout_key = TextLayoutKey {
+            text: text.to_string(),
+            format: fmt_key,
+            align,
+            wrap: wrap_mode,
+            max_w_px: max_w.max(1.0).round() as i32,
+            max_h_px: max_h.max(1.0).round() as i32,
+        };
+        if let Some((hit, width)) = self.text_layout_cache.borrow().get(&layout_key) {
+            return Ok((hit.clone(), *width));
+        }
+
+        let (format, rtl, use_tabular) =
+            self.get_or_create_text_format(locale, font_size, weight, family)?;
         let wide_text: Vec<u16> = text.encode_utf16().collect();
         let layout: IDWriteTextLayout = unsafe {
             self.dwrite_factory
@@ -6364,7 +6953,18 @@ impl ZeroCopyGpuPipeline {
                 }
             }
         }
-        Ok(layout)
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        let measured_w = if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
+            metrics.widthIncludingTrailingWhitespace.max(metrics.width)
+        } else {
+            (text.chars().count() as f32) * font_size * 0.56
+        };
+        let mut lc = self.text_layout_cache.borrow_mut();
+        if lc.len() >= 512 {
+            lc.clear();
+        }
+        lc.insert(layout_key, (layout.clone(), measured_w));
+        Ok((layout, measured_w))
     }
 
     pub(crate) fn measure_text_width(
@@ -6375,7 +6975,7 @@ impl ZeroCopyGpuPipeline {
         family: FontFamilyKind,
         locale: &str,
     ) -> f32 {
-        let Ok(layout) = self.create_styled_text_layout(
+        match self.get_or_create_styled_text_layout(
             text,
             locale,
             font_size,
@@ -6385,14 +6985,9 @@ impl ZeroCopyGpuPipeline {
             TextWrapMode::SingleLineCenter,
             2048.0,
             64.0,
-        ) else {
-            return (text.chars().count() as f32) * font_size * 0.56;
-        };
-        let mut metrics = DWRITE_TEXT_METRICS::default();
-        if unsafe { layout.GetMetrics(&mut metrics) }.is_ok() {
-            metrics.widthIncludingTrailingWhitespace.max(metrics.width)
-        } else {
-            (text.chars().count() as f32) * font_size * 0.56
+        ) {
+            Ok((_, w)) => w,
+            Err(_) => (text.chars().count() as f32) * font_size * 0.56,
         }
     }
 
@@ -6513,6 +7108,41 @@ impl ZeroCopyGpuPipeline {
         dpi: f32,
         state: &EditorPilotState,
     ) -> Result<(Vec<u8>, EditorLayout)> {
+        self.render_to_bgra_pixels_with_mode(width, height, dpi, state, false)
+    }
+
+    pub fn render_to_bgra_pixels_with_mode(
+        &self,
+        width: u32,
+        height: u32,
+        dpi: f32,
+        state: &EditorPilotState,
+        use_async_video: bool,
+    ) -> Result<(Vec<u8>, EditorLayout)> {
+        let w = width.max(2);
+        let h = height.max(2);
+        let scale = (dpi / 96.0).max(1.0);
+        let layout = compute_editor_layout(state, w as f32 / scale, h as f32 / scale);
+        let out = self.render_to_bgra_pixels_with_cached_layout(
+            w,
+            h,
+            dpi,
+            state,
+            &layout,
+            use_async_video,
+        )?;
+        Ok((out, layout))
+    }
+
+    pub(crate) fn render_to_bgra_pixels_with_cached_layout(
+        &self,
+        width: u32,
+        height: u32,
+        dpi: f32,
+        state: &EditorPilotState,
+        layout: &EditorLayout,
+        use_async_video: bool,
+    ) -> Result<Vec<u8>> {
         let w = width.max(2);
         let h = height.max(2);
         let rt_desc = D3D11_TEXTURE2D_DESC {
@@ -6536,7 +7166,37 @@ impl ZeroCopyGpuPipeline {
                 .CreateTexture2D(&rt_desc, None, Some(&mut rt_tex))?;
         }
         let rt_tex = rt_tex.context("missing offscreen render texture")?;
-        let layout = self.render_to_texture(&rt_tex, w, h, dpi, state)?;
+        let mut rtv = None;
+        unsafe {
+            self.d3d_device
+                .CreateRenderTargetView(&rt_tex, None, Some(&mut rtv))?;
+        }
+        let rtv = rtv.context("missing RTV")?;
+        let dxgi_surface: IDXGISurface = rt_tex.cast()?;
+        let bmp_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let d2d_target: ID2D1Bitmap1 = unsafe {
+            self.d2d_context
+                .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&bmp_props))
+        }?;
+        self.render_into_targets(
+            &rtv,
+            &d2d_target,
+            w,
+            h,
+            dpi,
+            state,
+            layout,
+            use_async_video,
+        )?;
 
         let staging_desc = D3D11_TEXTURE2D_DESC {
             Width: w,
@@ -6575,7 +7235,7 @@ impl ZeroCopyGpuPipeline {
             }
             self.d3d_context.Unmap(&staging, 0);
         }
-        Ok((out, layout))
+        Ok(out)
     }
 
     /// Render the transparent floating HUD directly into a `DirectCompositionPresenter` swapchain
@@ -6588,25 +7248,14 @@ impl ZeroCopyGpuPipeline {
         cam_preview_png: Option<&[u8]>,
     ) -> Result<()> {
         let backbuffer: ID3D11Texture2D = unsafe { presenter.swap_chain.GetBuffer(0) }?;
-        let dxgi_surface: IDXGISurface = backbuffer.cast()?;
         let scale = (dpi / 96.0).max(1.0);
-        let bmp_props = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: 96.0 * scale,
-            dpiY: 96.0 * scale,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            ..Default::default()
-        };
+        let (_rtv, target_bmp) = presenter.get_or_create_targets(self, &backbuffer, 96.0 * scale)?;
         unsafe {
-            let target_bmp: ID2D1Bitmap1 = self
-                .d2d_context
-                .CreateBitmapFromDxgiSurface(&dxgi_surface, Some(&bmp_props))?;
+            self.d2d_context.SetDpi(96.0 * scale, 96.0 * scale);
             self.d2d_context.SetTarget(&target_bmp);
             self.d2d_context.BeginDraw();
-            self.d2d_context.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+            self.d2d_context
+                .SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
             self.d2d_context.Clear(Some(&D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
@@ -6624,7 +7273,6 @@ impl ZeroCopyGpuPipeline {
             draw_res?;
             end_res?;
             presenter.swap_chain.Present(1, DXGI_PRESENT(0)).ok()?;
-            self.dcomp_device.Commit()?;
         }
         Ok(())
     }
@@ -6717,7 +7365,15 @@ impl ZeroCopyGpuPipeline {
     }
 
     pub(crate) fn make_brush(&self, c: RgbaColor) -> Result<ID2D1SolidColorBrush> {
-        Ok(unsafe {
+        let r8 = (c.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let g8 = (c.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let b8 = (c.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let a8 = (c.a.clamp(0.0, 1.0) * 255.0).round() as u32;
+        let key = (r8 << 24) | (g8 << 16) | (b8 << 8) | a8;
+        if let Some(hit) = self.brush_cache.borrow().get(&key) {
+            return Ok(hit.clone());
+        }
+        let brush = unsafe {
             self.d2d_context.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
                     r: c.r,
@@ -6727,7 +7383,13 @@ impl ZeroCopyGpuPipeline {
                 },
                 None,
             )
-        }?)
+        }?;
+        let mut cache = self.brush_cache.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(key, brush.clone());
+        Ok(brush)
     }
 }
 

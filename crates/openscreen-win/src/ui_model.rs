@@ -6667,12 +6667,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let vis_span = (total_dur / (state.timeline_zoom.max(1.0) as f64)).max(0.25);
     let max_scroll_s = (total_dur - vis_span).max(0.0);
     let scroll_s = (state.timeline_scroll_x as f64).clamp(0.0, max_scroll_s);
-    let frac = ((state.timeline_sec - scroll_s) / vis_span).clamp(0.0, 1.0) as f32;
-    let playhead_x = if rtl {
-        scrub_track.x + (1.0 - frac) * scrub_track.width
-    } else {
-        scrub_track.x + frac * scrub_track.width
-    };
+    let playhead_x = compute_playhead_x(state, scrub_track, rtl);
 
     // Bottom-anchored lanes matching V4Timeline.tsx flex-direction: column-reverse.
     let dock_bottom = timeline_dock.y + timeline_dock.height;
@@ -7669,6 +7664,21 @@ pub fn slider_action_for_state(
     }
 }
 
+/// Compute the live playhead horizontal coordinate (`playhead_x`) in `O(1)` from
+/// `state.timeline_sec`, zoom, scroll, and `scrub_track` without rebuilding `EditorLayout`.
+pub fn compute_playhead_x(state: &EditorPilotState, scrub_track: RectF, rtl: bool) -> f32 {
+    let total_dur = raw_timeline_duration_sec(&state.doc).max(1.0);
+    let vis_span = (total_dur / (state.timeline_zoom.max(1.0) as f64)).max(0.25);
+    let max_scroll_s = (total_dur - vis_span).max(0.0);
+    let scroll_s = (state.timeline_scroll_x as f64).clamp(0.0, max_scroll_s);
+    let frac = ((state.timeline_sec - scroll_s) / vis_span).clamp(0.0, 1.0) as f32;
+    if rtl {
+        scrub_track.x + (1.0 - frac) * scrub_track.width
+    } else {
+        scrub_track.x + frac * scrub_track.width
+    }
+}
+
 pub fn scrub_sec_from_x(state: &EditorPilotState, layout: &EditorLayout, px: f32) -> f64 {
     let raw_frac = ((px - layout.scrub_track.x) / layout.scrub_track.width.max(1.0)).clamp(0.0, 1.0);
     let frac = if layout.rtl { 1.0 - raw_frac } else { raw_frac } as f64;
@@ -8411,7 +8421,11 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             locale: state.locale.clone(),
             rtl: layout.rtl,
             bounds: layout.scrub_track,
-            value: Some(format!("{:.2}s", state.timeline_sec)),
+            value: Some(if state.playing {
+                format!("{}s", state.timeline_sec as u64)
+            } else {
+                format!("{:.2}s", state.timeline_sec)
+            }),
             children: Vec::new(),
         },
     ];

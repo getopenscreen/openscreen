@@ -15,7 +15,9 @@ use std::time::Instant;
 
 use anyhow::Result;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    BOOL, COLORREF, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -26,6 +28,7 @@ use windows::Win32::Graphics::Gdi::{
     DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::UI::Controls::{SetWindowTheme, MARGINS};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -46,18 +49,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, LoadIconW, MoveWindow, PeekMessageW,
-    PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, SetWindowTextW,
-    ShowWindow, SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW,
-    CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-    HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO,
-    IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
-    IDC_SIZEWE, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, NCCALCSIZE_PARAMS, PM_REMOVE,
-    SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SPI_GETWORKAREA,
+    IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, LoadIconW, MoveWindow,
+    MsgWaitForMultipleObjectsEx, PeekMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetCursor, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowLongW,
+    SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
+    TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, HICON,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+    HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL,
+    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
+    MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXPADDEDBORDER,
+    SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SPI_GETWORKAREA,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
     SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_STYLE, WM_APP, WM_CHAR, WM_CLOSE, WM_CTLCOLOREDIT,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOW_STYLE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLOSE, WM_CTLCOLOREDIT,
     WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION,
     WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
@@ -83,7 +88,8 @@ use openscreen_core::secrets::{
 use openscreen_core::store::next_unique_id;
 use openscreen_core::stt::{normalize_whisper_inference, parse_backend, SttTiming, TcpWhisperTransport};
 
-use crate::audio_wasapi::SharedAudioMixerState;
+use crate::audio_wasapi::{AtomicPlaybackClock, SharedAudioMixerState};
+use crate::perf_telemetry::PerfTelemetry;
 use crate::capture::{
     append_capture_to_document, capture_webcam_preview_png, enumerate_capture_sources,
     enumerate_dshow_devices, resolve_cursor_sampler_exe, resolve_wgc_capture_exe, unix_millis_now,
@@ -98,9 +104,10 @@ use crate::theme::{ThemeMode, SUPPORTED_LOCALES};
 use crate::uia::WindowsAccessKitHost;
 use crate::ui_model::{
     apply_crop_drag, apply_webcam_framing_drag, build_hud_uia_tree, clip_edit_badge_rect,
-    compute_editor_layout, hit_test_crop_handles, hit_test_edit_clip_trim, hit_test_editor_ui,
-    load_document_any_version, pill_expanded_hit, pill_resize_edge_hit, raw_timeline_duration_sec,
-    resolve_editor_cursor, resolve_hud_cursor, scrub_sec_from_x, slider_action_for_state,
+    compute_editor_layout, compute_playhead_x, hit_test_crop_handles, hit_test_edit_clip_trim,
+    hit_test_editor_ui, load_document_any_version, pill_expanded_hit, pill_resize_edge_hit,
+    raw_timeline_duration_sec, resolve_editor_cursor, resolve_hud_cursor, scrub_sec_from_x,
+    slider_action_for_state,
     ActiveDialog, ActiveDrag, AppMenuAction, EditClipTrimHandle, EditorPilotState,
     EditorWorkspaceMode, HudHitAction, HudPilotState, HudPopoverAction, HudPopoverKind,
     HudSourceTab, InputFocusTarget, InspectorControlAction, InspectorFacet, NativeCursorKind,
@@ -393,15 +400,22 @@ struct EditorWindowCtx {
     tray_icon_idle: HICON,
     tray_icon_rec: HICON,
     audio: Arc<Mutex<SharedAudioMixerState>>,
+    audio_clock: Arc<AtomicPlaybackClock>,
     gpu: ZeroCopyGpuPipeline,
     presenter: DirectCompositionPresenter,
     hud_presenter: DirectCompositionPresenter,
     uia: WindowsAccessKitHost,
     hud_uia: WindowsAccessKitHost,
     last_tick: Instant,
+    last_uia_sync: Instant,
+    uia_deferred: bool,
     needs_render: bool,
     hud_needs_paint: bool,
     hud_last_timer_paint: Instant,
+    cached_layout: Option<(u32, u32, i32, crate::ui_model::EditorLayout)>,
+    layout_dirty: bool,
+    last_scrub_mouse_instant: Option<Instant>,
+    telemetry: PerfTelemetry,
     export_job: Arc<Mutex<ExportJobState>>,
     ai_job: Arc<Mutex<AsyncAiJobState>>,
     current_cursor: NativeCursorKind,
@@ -719,7 +733,13 @@ impl Win32PilotSession {
         let tray_icon_idle = create_tray_icon(false);
         let tray_icon_rec = create_tray_icon(true);
 
+        let telemetry = PerfTelemetry::from_env();
+        let audio_clock = audio
+            .lock()
+            .map(|g| Arc::clone(&g.atomic_clock))
+            .unwrap_or_else(|_| Arc::new(AtomicPlaybackClock::new()));
         let gpu = ZeroCopyGpuPipeline::new()?;
+        gpu.set_perf_telemetry(telemetry.clone());
         let presenter = gpu.attach_hwnd(editor_hwnd, client_w, client_h)?;
         let hud_presenter = gpu.attach_hwnd(hud_hwnd, hud_px_w as u32, hud_px_h as u32)?;
         let scale = window_dpi(editor_hwnd) / 96.0;
@@ -747,15 +767,22 @@ impl Win32PilotSession {
             tray_icon_idle,
             tray_icon_rec,
             audio,
+            audio_clock,
             gpu,
             presenter,
             hud_presenter,
             uia,
             hud_uia,
             last_tick: Instant::now(),
+            last_uia_sync: Instant::now(),
+            uia_deferred: false,
             needs_render: true,
             hud_needs_paint: true,
             hud_last_timer_paint: Instant::now(),
+            cached_layout: Some((client_w, client_h, (scale * 960.0).round() as i32, init_layout)),
+            layout_dirty: false,
+            last_scrub_mouse_instant: None,
+            telemetry,
             export_job: Arc::new(Mutex::new(ExportJobState::default())),
             ai_job: Arc::new(Mutex::new(AsyncAiJobState::default())),
             current_cursor: NativeCursorKind::Arrow,
@@ -834,6 +861,16 @@ impl Win32PilotSession {
                     hud_scale,
                 );
             } else {
+                // Immediately prime the dedicated-device async video worker for `t = 0.0s` +
+                // wallpaper so the opening stage frame displays live video without waiting for
+                // Spacebar or scrubbing.
+                if !ctx.state.doc.timeline.clips.is_empty() {
+                    let init_scale = (window_dpi(editor_hwnd) / 96.0).max(1.0);
+                    let init_lay = current_layout(&mut ctx, editor_hwnd);
+                    ctx.gpu
+                        .submit_async_video_target(&ctx.state, &init_lay, init_scale, true);
+                    ctx.state.scene_dirty = false;
+                }
                 let _ = ShowWindow(editor_hwnd, SW_SHOW);
             }
         }
@@ -1002,9 +1039,10 @@ impl Win32PilotSession {
         // Drain pending AccessKit UIA Invoke/Click actions cleanly on main UI thread.
         for pending in self.ctx.uia.drain_actions() {
             if let Some(hit) =
-                map_uia_action_to_hit(&self.ctx, self.editor_hwnd, &pending.automation_id)
+                map_uia_action_to_hit(&mut self.ctx, self.editor_hwnd, &pending.automation_id)
             {
                 handle_ui_hit(self.editor_hwnd, &mut self.ctx, hit);
+                self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             }
         }
@@ -1111,31 +1149,42 @@ impl Win32PilotSession {
             .as_secs_f64()
             .clamp(0.0, 0.1);
         self.ctx.last_tick = now;
-        if let Ok(mut guard) = self.ctx.audio.lock() {
-            if self.ctx.state.waveform_peaks.is_empty() {
+
+        // Grab waveform peaks non-blockingly if not yet populated.
+        if self.ctx.state.waveform_peaks.is_empty() {
+            if let Ok(guard) = self.ctx.audio.try_lock() {
                 if let Some(ref peaks) = guard.waveform_peaks {
                     self.ctx.state.waveform_peaks = peaks.clone();
                     self.ctx.needs_render = true;
                 }
             }
-            if self.ctx.state.playing {
-                if dt > 0.0 {
-                    let dur = edited_timeline_duration_sec(&self.ctx.state.doc).max(0.1);
-                    let mut next = guard.clock.timeline_sec + dt;
-                    if next >= dur {
-                        next = 0.0;
-                        self.ctx.state.playing = false;
-                        guard.clock.playing = false;
-                    }
-                    guard.clock.seek(next, &self.ctx.state.doc);
+        }
+
+        // Single authoritative 1.000× master playback clock:
+        // - When WASAPI render thread is active, it alone advances `clock.timeline_sec` at exact
+        //   hardware sample rate and publishes hardware-padding-compensated heard time atomically.
+        //   The UI thread NEVER adds `dt` on top of WASAPI and NEVER calls `seek()` during playback!
+        // - Only when WASAPI is unavailable (headless/no audio endpoint) do we advance via wall `dt`.
+        if self.ctx.state.playing {
+            if self.ctx.audio_clock.is_wasapi_active() {
+                let (heard_sec, still_playing) = self.ctx.audio_clock.read_heard_state();
+                self.ctx.state.timeline_sec = heard_sec;
+                if !still_playing {
+                    self.ctx.state.playing = false;
+                    self.ctx.needs_render = true;
+                    self.ctx.uia_deferred = true;
                 }
-                self.ctx.state.timeline_sec = guard.clock.timeline_sec;
-                self.ctx.state.playing = guard.clock.playing;
-            } else if (self.ctx.state.timeline_sec - guard.clock.timeline_sec).abs() > 1e-4 {
-                // While paused, UI state is authoritative: keep the audio clock aligned with
-                // UI seeks (transcript word click, scrub, undo) instead of clobbering `timeline_sec`
-                // back to 0.0 on the next tick.
-                guard.clock.seek(self.ctx.state.timeline_sec, &self.ctx.state.doc);
+            } else if dt > 0.0 {
+                if let Ok(mut guard) = self.ctx.audio.lock() {
+                    guard.clock.playing = true;
+                    let _ = guard.clock.advance(dt, &self.ctx.state.doc);
+                    self.ctx.state.timeline_sec = guard.clock.timeline_sec;
+                    self.ctx.state.playing = guard.clock.playing;
+                    if !self.ctx.state.playing {
+                        self.ctx.needs_render = true;
+                        self.ctx.uia_deferred = true;
+                    }
+                }
             }
         }
 
@@ -1185,7 +1234,7 @@ impl Win32PilotSession {
                     self.ctx.state.rec_camera_preview_png.as_deref(),
                 );
                 let hud_scale = window_dpi(self.hud_hwnd) / 96.0;
-                self.ctx.hud_uia.sync_root(
+                let _ = self.ctx.hud_uia.sync_root(
                     &build_hud_uia_tree(&self.ctx.hud),
                     client_screen_origin(self.hud_hwnd),
                     hud_scale,
@@ -1193,28 +1242,106 @@ impl Win32PilotSession {
                 self.ctx.hud_needs_paint = false;
             }
         }
+        let has_new_video_frame = self.ctx.gpu.has_unrendered_video_frame();
         if unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool()
-            && (self.ctx.needs_render || self.ctx.state.playing || self.ctx.state.scene_dirty)
+            && (self.ctx.needs_render
+                || self.ctx.state.playing
+                || self.ctx.state.scene_dirty
+                || has_new_video_frame)
         {
-            let layout = self
-                .ctx
-                .gpu
-                .render_to_presenter(&self.ctx.presenter, &self.ctx.state, dpi)?;
-            self.ctx.state.scene_dirty = false;
-            self.ctx.needs_render = false;
-            self.ctx.uia.sync_tree(
+            if self.ctx.state.scene_dirty {
+                self.ctx.layout_dirty = true;
+            }
+            // Align smoothly to DXGI's low-latency presentation slot (max 1 frame queued,
+            // zero `Sleep(16)`!), then render coalesced UI + async video SRV in `< 1.5 ms`.
+            let flh = self.ctx.presenter.frame_latency_handle;
+            if !flh.is_invalid() && !flh.0.is_null() {
+                unsafe {
+                    let _ = WaitForSingleObject(flh, 16);
+                }
+            }
+            let frame_t0 = Instant::now();
+            let layout = ensure_cached_layout(&mut self.ctx, self.editor_hwnd).clone();
+            self.ctx.gpu.render_to_presenter_with_layout(
+                &self.ctx.presenter,
                 &self.ctx.state,
                 &layout,
-                client_screen_origin(self.editor_hwnd),
-                dpi / 96.0,
+                dpi,
+            )?;
+            let frame_ms = frame_t0.elapsed().as_secs_f64() * 1000.0;
+            let scrubbing = matches!(self.ctx.state.active_drag, Some(ActiveDrag::TimelineScrub));
+            let m2p = self
+                .ctx
+                .last_scrub_mouse_instant
+                .take()
+                .map(|t| t.elapsed().as_secs_f64() * 1000.0);
+            self.ctx.telemetry.record_ui_frame(
+                frame_ms,
+                self.ctx.state.playing,
+                scrubbing,
+                self.ctx.state.timeline_sec,
+                m2p,
             );
+            self.ctx.state.scene_dirty = false;
+            self.ctx.needs_render = false;
+            let force_uia = self.ctx.uia_deferred && self.ctx.state.active_drag.is_none();
+            maybe_sync_editor_uia(&mut self.ctx, self.editor_hwnd, &layout, dpi, force_uia);
+        } else if self.ctx.uia_deferred
+            && self.ctx.state.active_drag.is_none()
+            && unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool()
+        {
+            let layout = ensure_cached_layout(&mut self.ctx, self.editor_hwnd).clone();
+            maybe_sync_editor_uia(&mut self.ctx, self.editor_hwnd, &layout, dpi, true);
         }
         Ok(true)
     }
 
     pub fn run_event_loop(&mut self) -> Result<()> {
         while self.pump_once()? {
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            let editor_vis = unsafe { IsWindowVisible(self.editor_hwnd) }.as_bool();
+            let hud_vis = unsafe { IsWindowVisible(self.hud_hwnd) }.as_bool();
+            let active_editor = editor_vis
+                && (self.ctx.needs_render
+                    || self.ctx.state.playing
+                    || self.ctx.state.active_drag.is_some()
+                    || self.ctx.state.scene_dirty
+                    || self.ctx.gpu.has_unrendered_video_frame()
+                    || (self.ctx.state.mode == EditorWorkspaceMode::Edit
+                        && self.ctx.state.wallpaper_motion != WallpaperMotionKind::None
+                        && self.ctx.state.dialog == ActiveDialog::None));
+
+            let mut handles: [HANDLE; 1] = [HANDLE::default(); 1];
+            let mut n_handles: usize = 0;
+            if let Some(vev) = self.ctx.gpu.video_ready_event() {
+                handles[0] = vev;
+                n_handles = 1;
+            }
+
+            if active_editor {
+                // Non-blocking check for any newly published video worker texture; VSync cadence
+                // is governed cleanly by `WaitForSingleObject(frame_latency_handle, 16)` + `Present(1, 0)`.
+                if n_handles > 0 {
+                    let wr = unsafe { WaitForSingleObject(handles[0], 0) };
+                    if wr == WAIT_OBJECT_0 {
+                        self.ctx.needs_render = true;
+                    }
+                }
+            } else {
+                // Idle or HUD-only: event-driven 0% CPU wait waking immediately on Win32 input
+                // OR background video worker completion!
+                let timeout_ms = if hud_vis || self.ctx.capture.is_some() { 16 } else { 50 };
+                let wait_res = unsafe {
+                    MsgWaitForMultipleObjectsEx(
+                        if n_handles > 0 { Some(&handles[..n_handles]) } else { None },
+                        timeout_ms,
+                        QS_ALLINPUT,
+                        MWMO_INPUTAVAILABLE,
+                    )
+                };
+                if n_handles > 0 && wait_res == WAIT_OBJECT_0 {
+                    self.ctx.needs_render = true;
+                }
+            }
         }
         Ok(())
     }
@@ -1222,6 +1349,7 @@ impl Win32PilotSession {
 
 impl Drop for Win32PilotSession {
     fn drop(&mut self) {
+        self.ctx.telemetry.flush_now();
         if let Some(cap) = self.ctx.capture.take() {
             if let Some(cs) = cap.cursor_sampler {
                 cs.cancel();
@@ -1252,13 +1380,165 @@ impl Drop for Win32PilotSession {
     }
 }
 
-fn current_layout(ctx: &EditorWindowCtx, hwnd: HWND) -> crate::ui_model::EditorLayout {
-    let scale = window_dpi(hwnd) / 96.0;
-    compute_editor_layout(
-        &ctx.state,
-        ctx.presenter.width as f32 / scale,
-        ctx.presenter.height as f32 / scale,
-    )
+fn ensure_cached_layout(
+    ctx: &mut EditorWindowCtx,
+    hwnd: HWND,
+) -> &crate::ui_model::EditorLayout {
+    let dpi = window_dpi(hwnd);
+    let dpi_tenths = (dpi * 10.0).round() as i32;
+    let w = ctx.presenter.width;
+    let h = ctx.presenter.height;
+    let need_recompute = ctx.layout_dirty
+        || ctx
+            .cached_layout
+            .as_ref()
+            .is_none_or(|(cw, ch, cd, _)| *cw != w || *ch != h || *cd != dpi_tenths);
+    if need_recompute {
+        let scale = (dpi / 96.0).max(1.0);
+        let lay = compute_editor_layout(&ctx.state, w as f32 / scale, h as f32 / scale);
+        ctx.cached_layout = Some((w, h, dpi_tenths, lay));
+        ctx.layout_dirty = false;
+    } else if let Some((_, _, _, ref mut lay)) = ctx.cached_layout {
+        // Keep time-dependent layout fields live in O(1) without rebuilding the full layout!
+        lay.playhead_x = compute_playhead_x(&ctx.state, lay.scrub_track, lay.rtl);
+        if !ctx.state.doc.annotations.is_empty() {
+            lay.overlays = openscreen_core::surface::project_overlays_at_time(
+                &ctx.state.doc,
+                ctx.state.timeline_sec,
+                lay.viewport,
+            );
+        }
+    }
+    &ctx.cached_layout.as_ref().expect("cached layout").3
+}
+
+fn current_layout(ctx: &mut EditorWindowCtx, hwnd: HWND) -> crate::ui_model::EditorLayout {
+    ensure_cached_layout(ctx, hwnd).clone()
+}
+
+fn maybe_sync_editor_uia(
+    ctx: &mut EditorWindowCtx,
+    hwnd: HWND,
+    layout: &crate::ui_model::EditorLayout,
+    dpi: f32,
+    force: bool,
+) {
+    if !force && ctx.state.active_drag.is_some() {
+        ctx.uia_deferred = true;
+        return;
+    }
+    if !force && ctx.state.playing && ctx.last_uia_sync.elapsed().as_millis() < 250 {
+        ctx.uia_deferred = true;
+        return;
+    }
+    let synced = ctx
+        .uia
+        .sync_tree(&ctx.state, layout, client_screen_origin(hwnd), dpi / 96.0);
+    if synced {
+        ctx.telemetry
+            .record_uia_sync(matches!(ctx.state.active_drag, Some(ActiveDrag::TimelineScrub)));
+    }
+    ctx.last_uia_sync = Instant::now();
+    ctx.uia_deferred = false;
+}
+
+fn toggle_play_pause(ctx: &mut EditorWindowCtx) {
+    let dur = edited_timeline_duration_sec(&ctx.state.doc).max(0.1);
+    if !ctx.state.playing && ctx.state.timeline_sec >= dur - 0.02 {
+        ctx.state.timeline_sec = 0.0;
+        ctx.audio_clock.request_seek(0.0);
+        if !ctx.audio_clock.is_wasapi_active() {
+            if let Ok(mut g) = ctx.audio.lock() {
+                g.clock.seek(0.0, &ctx.state.doc);
+            }
+        }
+    }
+    ctx.state.playing = !ctx.state.playing;
+    ctx.audio_clock
+        .set_playing(ctx.state.playing, ctx.state.timeline_sec);
+    if !ctx.audio_clock.is_wasapi_active() {
+        if let Ok(mut g) = ctx.audio.lock() {
+            g.clock.playing = ctx.state.playing;
+        }
+    }
+    ctx.layout_dirty = true;
+    ctx.needs_render = true;
+}
+
+fn seek_timeline_lock_free(ctx: &mut EditorWindowCtx, sec: f64) {
+    ctx.state.timeline_sec = sec;
+    ctx.audio_clock.request_seek(sec);
+    if !ctx.audio_clock.is_wasapi_active() {
+        if let Ok(mut g) = ctx.audio.try_lock() {
+            g.clock.seek(sec, &ctx.state.doc);
+        }
+    }
+}
+
+/// Unified drag completion used by `WM_LBUTTONUP`, `WM_CAPTURECHANGED`, `WM_CANCELMODE`,
+/// and the `WM_MOUSEMOVE` (`MK_LBUTTON == 0`) safety guard so `active_drag` can NEVER
+/// remain stuck and deferred post-scrub UIA (`timeline.scrub`) always syncs immediately.
+fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bool) {
+    if let Some(drag) = ctx.state.active_drag.take() {
+        if let ActiveDrag::MediaCardDrag {
+            asset_id,
+            cur_x,
+            cur_y,
+            ..
+        } = drag
+        {
+            let layout = current_layout(ctx, hwnd);
+            if layout.timeline_dock.contains(cur_x, cur_y) {
+                if let Some(asset) =
+                    ctx.state.doc.assets.iter().find(|a| a.id == asset_id).cloned()
+                {
+                    let prev = ctx.state.doc.clone();
+                    let dur = asset.duration_sec.unwrap_or(6.0).max(0.5);
+                    let start_sec = raw_timeline_duration_sec(&ctx.state.doc);
+                    let new_id = next_unique_id("clip");
+                    ctx.state.doc.timeline.clips.push(AxcutClip {
+                        id: new_id,
+                        asset_id: asset.id,
+                        source_start_sec: 0.0,
+                        source_end_sec: Some(dur),
+                        timeline_start_sec: start_sec,
+                        timeline_end_sec: start_sec + dur,
+                        word_refs: Vec::new(),
+                        origin: RegionOrigin::User,
+                        reason: asset.label,
+                        crop_region: None,
+                        rotation: None,
+                    });
+                    ctx.state.history.push_snapshot("Add clip to timeline", prev);
+                    ctx.state.dirty = true;
+                    ctx.state.scene_dirty = true;
+                    if let Ok(mut g) = ctx.audio.lock() {
+                        g.doc = ctx.state.doc.clone();
+                    }
+                }
+            }
+        } else if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
+            if ctx.state.doc != orig_doc {
+                ctx.state.history.push_snapshot(label, orig_doc);
+                if let Ok(mut g) = ctx.audio.lock() {
+                    g.doc = ctx.state.doc.clone();
+                }
+            }
+        }
+        if release_capture {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        ctx.layout_dirty = true;
+        ctx.uia_deferred = true;
+        ctx.needs_render = true;
+        // Immediately sync AccessKit UIA now that `active_drag` is `None` (0 syncs during scrub,
+        // 1 exact sync right on drag release so post-scrub UIA queries see the final timestamp!).
+        let dpi = window_dpi(hwnd);
+        let layout = ensure_cached_layout(ctx, hwnd).clone();
+        maybe_sync_editor_uia(ctx, hwnd, &layout, dpi, true);
+    }
 }
 
 unsafe extern "system" fn editor_wnd_proc(
@@ -1318,7 +1598,8 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
                 let scale = window_dpi(hwnd) / 96.0;
                 let (lx, ly) = (pt.x as f32 / scale, pt.y as f32 / scale);
-                let layout = current_layout(ctx, hwnd);
+                let _ = ensure_cached_layout(ctx, hwnd);
+                let layout = &ctx.cached_layout.as_ref().expect("layout").3;
                 let tokens = ctx.state.tokens();
                 let blocked_by_overlay = layout.dialog_panel.is_some_and(|r| r.contains(lx, ly))
                     || layout.app_menu_panel.is_some_and(|r| r.contains(lx, ly))
@@ -1338,7 +1619,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     && ly < tokens.topbar_h
                     && !blocked_by_overlay
                     && !on_topbar_control
-                    && hit_test_editor_ui(&ctx.state, &layout, lx, ly).is_none()
+                    && hit_test_editor_ui(&ctx.state, layout, lx, ly).is_none()
                 {
                     return LRESULT(HTCAPTION as isize);
                 }
@@ -1355,6 +1636,9 @@ unsafe extern "system" fn editor_wnd_proc(
                     client_screen_origin(hwnd),
                     scale,
                 ) {
+                    if ctx.state.active_drag.is_none() {
+                        ctx.uia_deferred = false;
+                    }
                     return res;
                 }
             }
@@ -1378,18 +1662,18 @@ unsafe extern "system" fn editor_wnd_proc(
                         eprintln!("[win_shell] presenter resize failed: {err:#}");
                     }
                 }
+                ctx.layout_dirty = true;
                 ctx.needs_render = true;
                 let dpi = window_dpi(hwnd);
-                match ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi) {
-                    Ok(layout) => {
+                let layout = ensure_cached_layout(ctx, hwnd).clone();
+                match ctx
+                    .gpu
+                    .render_to_presenter_with_layout(&ctx.presenter, &ctx.state, &layout, dpi)
+                {
+                    Ok(()) => {
                         ctx.state.scene_dirty = false;
                         ctx.needs_render = false;
-                        ctx.uia.sync_tree(
-                            &ctx.state,
-                            &layout,
-                            client_screen_origin(hwnd),
-                            dpi / 96.0,
-                        );
+                        maybe_sync_editor_uia(ctx, hwnd, &layout, dpi, true);
                     }
                     Err(err) => {
                         eprintln!("[win_shell] render_to_presenter (WM_SIZE) failed: {err:#}");
@@ -1450,16 +1734,20 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     let scale = window_dpi(hwnd) / 96.0;
                     let (x, y) = (pt.x as f32 / scale, pt.y as f32 / scale);
-                    let layout = current_layout(ctx, hwnd);
-                    resolve_editor_cursor(&ctx.state, &layout, x, y)
+                    let _ = ensure_cached_layout(ctx, hwnd);
+                    let layout = &ctx.cached_layout.as_ref().expect("layout").3;
+                    resolve_editor_cursor(&ctx.state, layout, x, y)
                 } else {
                     ctx.current_cursor
                 };
-                ctx.current_cursor = kind;
+                if kind != ctx.current_cursor {
+                    ctx.current_cursor = kind;
+                }
                 apply_native_cursor(kind);
                 return LRESULT(1);
             }
             WM_CHAR => {
+                ctx.layout_dirty = true;
                 if let Some(ch) = char::from_u32(wparam.0 as u32) {
                     match ctx.state.focused_input {
                         Some(InputFocusTarget::ProjectTitle) => {
@@ -1614,6 +1902,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_KEYDOWN => {
+                ctx.layout_dirty = true;
                 let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                 let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                 let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
@@ -1788,6 +2077,8 @@ unsafe extern "system" fn editor_wnd_proc(
                         g.doc = ctx.state.doc.clone();
                         g.clock.seek(ctx.state.timeline_sec, &ctx.state.doc);
                     }
+                    ctx.audio_clock.request_seek(ctx.state.timeline_sec);
+                    ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     return LRESULT(0);
                 } else if ctx.state.focused_input.is_none()
@@ -1842,10 +2133,7 @@ unsafe extern "system" fn editor_wnd_proc(
                                 return LRESULT(0);
                             }
                             ShortcutActionId::PlayPause => {
-                                ctx.state.playing = !ctx.state.playing;
-                                if let Ok(mut g) = ctx.audio.lock() {
-                                    g.clock.playing = ctx.state.playing;
-                                }
+                                toggle_play_pause(ctx);
                                 return LRESULT(0);
                             }
                             ShortcutActionId::Copy | ShortcutActionId::Paste => {}
@@ -1855,51 +2143,70 @@ unsafe extern "system" fn editor_wnd_proc(
                         let delta = if vk == VK_RIGHT.0 { 0.2 } else { -0.2 };
                         let dur = edited_timeline_duration_sec(&ctx.state.doc).max(1.0);
                         let next = (ctx.state.timeline_sec + delta).clamp(0.0, dur);
-                        ctx.state.timeline_sec = next;
-                        if let Ok(mut g) = ctx.audio.lock() {
-                            g.clock.seek(next, &ctx.state.doc);
-                        }
+                        seek_timeline_lock_free(ctx, next);
+                        ctx.needs_render = true;
                         return LRESULT(0);
                     }
                 } else if vk == VK_LEFT.0 || vk == VK_RIGHT.0 {
                     let delta = if vk == VK_RIGHT.0 { 0.2 } else { -0.2 };
                     let dur = edited_timeline_duration_sec(&ctx.state.doc).max(1.0);
                     let next = (ctx.state.timeline_sec + delta).clamp(0.0, dur);
-                    ctx.state.timeline_sec = next;
-                    if let Ok(mut g) = ctx.audio.lock() {
-                        g.clock.seek(next, &ctx.state.doc);
-                    }
+                    seek_timeline_lock_free(ctx, next);
+                    ctx.needs_render = true;
                     return LRESULT(0);
                 }
             }
             WM_MOUSEMOVE => {
+                // Safety guard: if a drag lost its `WM_LBUTTONUP` (e.g. external window capture
+                // steal or synthesized mouse sequence) and `MK_LBUTTON` (`0x0001`) is no longer
+                // held, finalize the drag immediately so `active_drag` never stays wedged.
+                if ctx.state.active_drag.is_some() && (wparam.0 & 0x0001) == 0 {
+                    finish_active_drag(ctx, hwnd, true);
+                }
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.state.hover_point = Some((x, y));
-                let layout = current_layout(ctx, hwnd);
-                let next_cur = resolve_editor_cursor(&ctx.state, &layout, x, y);
-                ctx.current_cursor = next_cur;
-                apply_native_cursor(next_cur);
+                let _ = ensure_cached_layout(ctx, hwnd);
+                let next_cur = {
+                    let layout = &ctx.cached_layout.as_ref().expect("layout").3;
+                    resolve_editor_cursor(&ctx.state, layout, x, y)
+                };
+                if next_cur != ctx.current_cursor {
+                    ctx.current_cursor = next_cur;
+                    apply_native_cursor(next_cur);
+                }
+                // Ultra-fast zero-allocation path for timeline scrubbing (0 clones, 0 layout rebuilds, 0 mutex locks!).
+                if matches!(ctx.state.active_drag, Some(ActiveDrag::TimelineScrub)) {
+                    let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                    let sec = {
+                        let layout = &ctx.cached_layout.as_ref().expect("layout").3;
+                        scrub_sec_from_x(&ctx.state, layout, x)
+                    };
+                    seek_timeline_lock_free(ctx, sec);
+                    ctx.last_scrub_mouse_instant = Some(Instant::now());
+                    if let Some((_, _, _, ref layout)) = ctx.cached_layout {
+                        ctx.gpu
+                            .submit_async_video_target(&ctx.state, layout, scale, false);
+                    }
+                    ctx.needs_render = true;
+                    return LRESULT(0);
+                }
                 if let Some(drag) = ctx.state.active_drag.clone() {
+                    let layout = ctx.cached_layout.as_ref().expect("layout").3.clone();
                     let dur = raw_timeline_duration_sec(&ctx.state.doc).max(1.0);
                     let vis_span = (dur / (ctx.state.timeline_zoom.max(1.0) as f64)).max(0.25);
                     let track_w = layout.scrub_track.width.max(1.0);
                     let dir = if layout.rtl { -1.0_f64 } else { 1.0_f64 };
                     match drag {
-                        ActiveDrag::TimelineScrub => {
-                            let sec = scrub_sec_from_x(&ctx.state, &layout, x);
-                            ctx.state.timeline_sec = sec;
-                            if let Ok(mut g) = ctx.audio.lock() {
-                                g.clock.seek(sec, &ctx.state.doc);
-                            }
-                        }
+                        ActiveDrag::TimelineScrub => {}
                         ActiveDrag::Slider { index } => {
                             if let Some(ctrl) = layout.inspector_controls.get(index) {
                                 if let Some(act) =
                                     slider_action_for_state(&ctx.state, ctrl.rect, x, &ctrl.action)
                                 {
                                     ctx.state.apply_panel_action(act.clone());
+                                    ctx.layout_dirty = true;
                                     if matches!(act, InspectorControlAction::SetOutputGain(_)) {
-                                        if let Ok(mut g) = ctx.audio.lock() {
+                                        if let Ok(mut g) = ctx.audio.try_lock() {
                                             g.output_gain_linear =
                                                 (ctx.state.output_gain_pct / 100.0).clamp(0.0, 4.0);
                                         }
@@ -1913,6 +2220,7 @@ unsafe extern "system" fn editor_wnd_proc(
                                     slider_action_for_state(&ctx.state, ctrl.rect, x, &ctrl.action)
                                 {
                                     ctx.state.apply_panel_action(act);
+                                    ctx.layout_dirty = true;
                                 }
                             }
                         }
@@ -1927,6 +2235,7 @@ unsafe extern "system" fn editor_wnd_proc(
                             let span = (orig_end_sec - orig_start_sec).max(0.2);
                             let new_s = (orig_start_sec + dt).clamp(0.0, (dur - span).max(0.0));
                             apply_pill_span(&mut ctx.state, id, kind, new_s, new_s + span);
+                            ctx.layout_dirty = true;
                         }
                         ActiveDrag::TimelinePillResizeLeft {
                             ref id,
@@ -2073,27 +2382,33 @@ unsafe extern "system" fn editor_wnd_proc(
                         ActiveDrag::ChatResize => {
                             let new_w = if layout.rtl { layout.width - x } else { x };
                             ctx.state.chat_panel_width = new_w.clamp(280.0, 560.0);
+                            ctx.layout_dirty = true;
                         }
                     }
                     ctx.needs_render = true;
                 } else if ctx.state.mode == EditorWorkspaceMode::Edit
                     && ctx.state.facet == InspectorFacet::Transcript
                     && ctx.state.transcript_subtab == crate::ui_model::TranscriptSubtab::Transcript
-                    && layout.inspector_body_rect.contains(x, y)
+                    && ctx
+                        .cached_layout
+                        .as_ref()
+                        .is_some_and(|(_, _, _, l)| l.inspector_body_rect.contains(x, y))
                 {
-                    let hov_word = layout.inspector_controls.iter().find_map(|c| {
-                        if c.rect.contains(x, y) {
-                            match &c.action {
-                                InspectorControlAction::SelectTranscriptWord(wid, _)
-                                | InspectorControlAction::RestoreTrimmedWord(wid)
-                                | InspectorControlAction::RevertEditedWord(wid) => {
-                                    Some(wid.clone())
+                    let hov_word = ctx.cached_layout.as_ref().and_then(|(_, _, _, l)| {
+                        l.inspector_controls.iter().find_map(|c| {
+                            if c.rect.contains(x, y) {
+                                match &c.action {
+                                    InspectorControlAction::SelectTranscriptWord(wid, _)
+                                    | InspectorControlAction::RestoreTrimmedWord(wid)
+                                    | InspectorControlAction::RevertEditedWord(wid) => {
+                                        Some(wid.clone())
+                                    }
+                                    _ => None,
                                 }
-                                _ => None,
+                            } else {
+                                None
                             }
-                        } else {
-                            None
-                        }
+                        })
                     });
                     if hov_word != ctx.state.transcript_hovered_word_id {
                         ctx.state.transcript_hovered_word_id = hov_word;
@@ -2106,6 +2421,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_MOUSEWHEEL => {
+                ctx.layout_dirty = true;
                 let delta_lines = (((wparam.0 >> 16) as u16) as i16) as f32 / 120.0;
                 let low_flags = (wparam.0 & 0xffff) as u32;
                 let mut pt = POINT {
@@ -2183,61 +2499,20 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
-                if let Some(drag) = ctx.state.active_drag.take() {
-                    if let ActiveDrag::MediaCardDrag {
-                        asset_id,
-                        cur_x,
-                        cur_y,
-                        ..
-                    } = drag
-                    {
-                        let layout = current_layout(ctx, hwnd);
-                        if layout.timeline_dock.contains(cur_x, cur_y) {
-                            if let Some(asset) =
-                                ctx.state.doc.assets.iter().find(|a| a.id == asset_id).cloned()
-                            {
-                                let prev = ctx.state.doc.clone();
-                                let dur = asset.duration_sec.unwrap_or(6.0).max(0.5);
-                                let start_sec = raw_timeline_duration_sec(&ctx.state.doc);
-                                let new_id = next_unique_id("clip");
-                                ctx.state.doc.timeline.clips.push(AxcutClip {
-                                    id: new_id,
-                                    asset_id: asset.id,
-                                    source_start_sec: 0.0,
-                                    source_end_sec: Some(dur),
-                                    timeline_start_sec: start_sec,
-                                    timeline_end_sec: start_sec + dur,
-                                    word_refs: Vec::new(),
-                                    origin: RegionOrigin::User,
-                                    reason: asset.label,
-                                    crop_region: None,
-                                    rotation: None,
-                                });
-                                ctx.state.history.push_snapshot("Add clip to timeline", prev);
-                                ctx.state.dirty = true;
-                                ctx.state.scene_dirty = true;
-                                if let Ok(mut g) = ctx.audio.lock() {
-                                    g.doc = ctx.state.doc.clone();
-                                }
-                            }
-                        }
-                    } else if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
-                        if ctx.state.doc != orig_doc {
-                            ctx.state.history.push_snapshot(label, orig_doc);
-                            if let Ok(mut g) = ctx.audio.lock() {
-                                g.doc = ctx.state.doc.clone();
-                            }
-                        }
-                    }
-                    ctx.needs_render = true;
-                    unsafe {
-                        let _ = ReleaseCapture();
-                    }
-                }
+                finish_active_drag(ctx, hwnd, true);
+                return LRESULT(0);
+            }
+            WM_CAPTURECHANGED => {
+                finish_active_drag(ctx, hwnd, false);
+                return LRESULT(0);
+            }
+            WM_CANCELMODE => {
+                finish_active_drag(ctx, hwnd, true);
                 return LRESULT(0);
             }
             WM_LBUTTONDBLCLK => {
                 let (x, y) = logical_coords(hwnd, lparam);
+                ctx.layout_dirty = true;
                 let layout = current_layout(ctx, hwnd);
                 if ctx.state.mode == EditorWorkspaceMode::Edit
                     && ctx.state.dialog == ActiveDialog::None
@@ -2261,20 +2536,8 @@ unsafe extern "system" fn editor_wnd_proc(
                             ctx.state
                                 .apply_panel_action(InspectorControlAction::StartEditSelectedWord);
                             ctx.input_all_selected = true;
+                            ctx.layout_dirty = true;
                             ctx.needs_render = true;
-                            let dpi = window_dpi(hwnd);
-                            if let Ok(next_layout) =
-                                ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi)
-                            {
-                                ctx.state.scene_dirty = false;
-                                ctx.needs_render = false;
-                                ctx.uia.sync_tree(
-                                    &ctx.state,
-                                    &next_layout,
-                                    client_screen_origin(hwnd),
-                                    dpi / 96.0,
-                                );
-                            }
                             return LRESULT(0);
                         }
                     }
@@ -2283,6 +2546,7 @@ unsafe extern "system" fn editor_wnd_proc(
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = logical_coords(hwnd, lparam);
+                ctx.layout_dirty = true;
                 let layout = current_layout(ctx, hwnd);
 
                 // Clicking outside an active inline transcript word edit commits it (v2.5.0 blur parity).
@@ -2437,15 +2701,17 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     if !started_direct_drag && layout.scrub_track.contains(x, y) {
                         let sec = scrub_sec_from_x(&ctx.state, &layout, x);
-                        ctx.state.timeline_sec = sec;
+                        seek_timeline_lock_free(ctx, sec);
+                        ctx.last_scrub_mouse_instant = Some(Instant::now());
                         ctx.state.focused_input = None;
                         ctx.state.selected_transcript_word_id = None;
                         ctx.state.transcript_prose_selected_ids.clear();
-                        if let Ok(mut g) = ctx.audio.lock() {
-                            g.clock.seek(sec, &ctx.state.doc);
-                        }
                         ctx.state.active_drag = Some(ActiveDrag::TimelineScrub);
+                        let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                        ctx.gpu
+                            .submit_async_video_target(&ctx.state, &layout, scale, false);
                         unsafe { SetCapture(hwnd) };
+                        started_direct_drag = true;
                     } else if !started_direct_drag
                         && ctx.state.mode == EditorWorkspaceMode::Media
                     {
@@ -2559,37 +2825,24 @@ unsafe extern "system" fn editor_wnd_proc(
                         handle_ui_hit(hwnd, ctx, hit);
                     }
                 }
+                // Never block `WM_LBUTTONDOWN` inside a synchronous GPU/FFmpeg render —
+                // mark dirty so the unified VSync event loop paints immediately after the message burst!
+                ctx.layout_dirty = true;
                 ctx.needs_render = true;
-                let dpi = window_dpi(hwnd);
-                match ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi) {
-                    Ok(layout) => {
-                        ctx.state.scene_dirty = false;
-                        ctx.needs_render = false;
-                        ctx.uia.sync_tree(
-                            &ctx.state,
-                            &layout,
-                            client_screen_origin(hwnd),
-                            dpi / 96.0,
-                        );
-                    }
-                    Err(err) => {
-                        eprintln!("[win_shell] render_to_presenter (WM_LBUTTONDOWN) failed: {err:#}");
-                    }
-                }
                 return LRESULT(0);
             }
             WM_PAINT => {
                 let dpi = window_dpi(hwnd);
-                match ctx.gpu.render_to_presenter(&ctx.presenter, &ctx.state, dpi) {
-                    Ok(layout) => {
+                let layout = ensure_cached_layout(ctx, hwnd).clone();
+                match ctx
+                    .gpu
+                    .render_to_presenter_with_layout(&ctx.presenter, &ctx.state, &layout, dpi)
+                {
+                    Ok(()) => {
                         ctx.state.scene_dirty = false;
                         ctx.needs_render = false;
-                        ctx.uia.sync_tree(
-                            &ctx.state,
-                            &layout,
-                            client_screen_origin(hwnd),
-                            dpi / 96.0,
-                        );
+                        let force_uia = ctx.uia_deferred && ctx.state.active_drag.is_none();
+                        maybe_sync_editor_uia(ctx, hwnd, &layout, dpi, force_uia);
                     }
                     Err(err) => {
                         eprintln!("[win_shell] render_to_presenter (WM_PAINT) failed: {err:#}");
@@ -2652,6 +2905,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             match act {
                 AppMenuAction::NewProject => {
                     ctx.state.reset_to_new_project();
+                    ctx.gpu.reset_compositor_session();
                     if let Ok(mut g) = ctx.audio.lock() {
                         g.doc = ctx.state.doc.clone();
                         g.decoded_pcm = None;
@@ -2659,6 +2913,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         g.output_gain_linear = 1.0;
                         g.clock.seek(0.0, &ctx.state.doc);
                     }
+                    ctx.audio_clock.set_playing(false, 0.0);
+                    ctx.audio_clock.request_seek(0.0);
                 }
                 AppMenuAction::OpenProject => {
                     open_project_from_dialog(ctx);
@@ -3418,6 +3674,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             g.doc = ctx.state.doc.clone();
                             g.clock.seek(ctx.state.timeline_sec, &ctx.state.doc);
                         }
+                        ctx.audio_clock.request_seek(ctx.state.timeline_sec);
                     }
                     if is_mcp_runtime_change {
                         let persisted = ctx.state.to_persisted_settings();
@@ -3843,10 +4100,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             }
         }
         UiControlHit::PlayPause => {
-            ctx.state.playing = !ctx.state.playing;
-            if let Ok(mut g) = ctx.audio.lock() {
-                g.clock.playing = ctx.state.playing;
-            }
+            toggle_play_pause(ctx);
         }
         UiControlHit::MuteToggle => {
             ctx.state
@@ -3854,12 +4108,11 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             if let Ok(mut g) = ctx.audio.lock() {
                 g.clock.mute_recording = ctx.state.mute_recording;
             }
+            ctx.layout_dirty = true;
         }
         UiControlHit::ScrubToSec(sec) => {
-            ctx.state.timeline_sec = sec;
-            if let Ok(mut g) = ctx.audio.lock() {
-                g.clock.seek(sec, &ctx.state.doc);
-            }
+            seek_timeline_lock_free(ctx, sec);
+            ctx.needs_render = true;
         }
         UiControlHit::OpenEditClip(clip_id) => {
             if clip_id.is_none() && ctx.state.doc.timeline.clips.len() > 1 {
@@ -4163,7 +4416,7 @@ fn spawn_stt_transcription(ctx: &mut EditorWindowCtx) {
 }
 
 fn map_uia_action_to_hit(
-    ctx: &EditorWindowCtx,
+    ctx: &mut EditorWindowCtx,
     hwnd: HWND,
     automation_id: &str,
 ) -> Option<UiControlHit> {
@@ -4948,6 +5201,7 @@ fn execute_hud_action(hwnd: HWND, ctx: &mut EditorWindowCtx, act: HudHitAction) 
             let _ = ShowWindow(hwnd, SW_HIDE);
             let _ = ShowWindow(ctx.editor_hwnd, SW_SHOW);
             let _ = SetForegroundWindow(ctx.editor_hwnd);
+            ctx.layout_dirty = true;
             ctx.needs_render = true;
         },
         HudHitAction::CloseHud => unsafe {
@@ -5216,6 +5470,8 @@ fn spawn_decode_audio_for_doc(doc: &AxcutDocument, audio: &Arc<Mutex<SharedAudio
         g.decoded_pcm = None;
         g.waveform_peaks = None;
         g.clock.seek(0.0, doc);
+        g.atomic_clock.set_playing(false, 0.0);
+        g.atomic_clock.request_seek(0.0);
     }
     #[cfg(feature = "compositor-bridge")]
     if let Some(first_clip) = doc.timeline.clips.first() {

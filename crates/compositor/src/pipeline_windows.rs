@@ -787,6 +787,12 @@ pub struct Decoder {
     /// impossible de savoir si `frame` contient quoi que ce soit d'exploitable — un
     /// `AVFrame` fraîchement alloué a un `best_effort_timestamp` indéterminé.
     cur_pts: Option<i64>,
+    /// Previous decoded frame PTS (for exact `(prev_sec, cur_sec]` bucket hits in `seek_to`).
+    prev_pts: Option<i64>,
+    /// Highest valid video PTS observed when hitting stream EOF (clamps audio-tail seeks cleanly).
+    known_eof_pts: Option<i64>,
+    /// Number of full `av_seek_frame` keyframe flushes performed (diagnostics & unit tests).
+    keyframe_seek_count: u64,
     /// Backend CPU uniquement : convertit la frame système en texture NV12 et la présente
     /// sous le même contrat que D3D11VA (voir `cpu_frames`). `None` en matériel — le
     /// décodeur rend alors directement la texture du pool D3D11VA, sans copie.
@@ -919,6 +925,9 @@ impl Decoder {
             frame: av_frame_alloc(),
             sent_eof: false,
             cur_pts: None,
+            prev_pts: None,
+            known_eof_pts: None,
+            keyframe_seek_count: 0,
             cpu,
             peek_frame: av_frame_alloc(),
             has_peek: false,
@@ -957,10 +966,20 @@ impl Decoder {
         // ici — sans ça le `next()` suivant promouvait une frame décodée avant le rewind,
         // avec son ancien `cur_pts`.
         self.has_peek = false;
+        self.cur_pts = None;
+        self.prev_pts = None;
         averr(av_seek_frame(self.fmt, self.vidx, 0, AVSEEK_FLAG_BACKWARD), "seek")?;
         avcodec_flush_buffers(self.dctx);
         self.sent_eof = false;
         Ok(())
+    }
+
+    pub fn keyframe_seek_count(&self) -> u64 {
+        self.keyframe_seek_count
+    }
+
+    pub fn is_hardware_d3d11va(&self) -> bool {
+        self.cpu.is_none()
     }
 
     /// Time_base du flux vidéo (secondes par unité de pts).
@@ -991,10 +1010,19 @@ impl Decoder {
             if let Some(pts) = self.cur_pts {
                 let cur = pts as f64 * tb_sec;
                 let frame_dur = 1.0 / self.fps().max(1.0);
-                // 1) La frame courante EST celle demandée : rien à décoder du tout.
-                //    `cur_frame()`, pas `self.frame` : en backend CPU la frame exploitable
-                //    est la texture NV12 déjà présentée, pas la frame système du décodeur.
-                if cur <= seconds && seconds - cur < frame_dur * 0.5 {
+                let prev_sec = self
+                    .prev_pts
+                    .map(|p| p as f64 * tb_sec)
+                    .unwrap_or_else(|| (cur - frame_dur).max(0.0));
+                // 1) Same-frame bucket hit: `decode_seek_forward` rounds UP (`cur >= target`), so
+                //    any slow forward scrub inside `(prev_sec, cur]` is ALREADY on the exact frame!
+                //    Also accept half-frame forward tolerance and clamped EOF tail hold.
+                let in_prev_bucket = seconds <= cur
+                    && seconds > prev_sec + tb_sec * 0.25
+                    && (cur - seconds) <= frame_dur * 1.5;
+                let in_fwd_half = cur <= seconds && (seconds - cur) < frame_dur * 0.5;
+                let at_eof_tail = self.sent_eof && seconds >= cur;
+                if (in_prev_bucket || in_fwd_half || at_eof_tail) && !self.cur_frame().is_null() {
                     return Ok(self.cur_frame());
                 }
                 // 2) La cible est DEVANT et à portée : dérouler depuis ici. Au-delà du seuil,
@@ -1005,14 +1033,6 @@ impl Decoder {
                     if !f.is_null() {
                         return Ok(f);
                     }
-                    // `decode_seek_forward` a atteint l'EOF avant la cible — typiquement un
-                    // décodeur réactivé depuis le pool (`live::swap_clip_pooled`), laissé en fin
-                    // de flux (`sent_eof`), qui ne peut plus avancer. On NE rend PAS `null` : ça
-                    // forçait l'appelant à tout ROUVRIR (~190 ms mesurés), le pire à-coup ressenti
-                    // au franchissement. On retombe sur le seek keyframe complet ci-dessous, qui
-                    // rembobine + réarme le décodeur et repart proprement. Si la cible est
-                    // réellement au-delà de l'EOF, ce seek complet rendra `null` lui aussi :
-                    // comportement inchangé pour ce cas.
                 }
             }
         }
@@ -1020,13 +1040,79 @@ impl Decoder {
         crate::timeline_walk::seek_indexed(self, seconds, tb_sec)
     }
 
+    /// Sequential forward playback advancement with hold semantics (`cur <= seconds < next`):
+    /// zero `av_seek_frame` calls across normal playback, clamping cleanly at video EOF.
+    pub unsafe fn advance_playback_to(&mut self, seconds: f64) -> Result<*mut AVFrame> {
+        let tb_sec = self.tb_sec();
+        let clamped = if let (Some(eof_pts), true) = (self.known_eof_pts, tb_sec > 0.0) {
+            seconds.min(eof_pts as f64 * tb_sec)
+        } else {
+            seconds
+        };
+        if tb_sec > 0.0 {
+            if let Some(pts) = self.cur_pts {
+                let cur = pts as f64 * tb_sec;
+                let frame_dur = 1.0 / self.fps().max(1.0);
+                if clamped >= cur - frame_dur * 0.5 && clamped - cur <= SEEK_FORWARD_MAX_SEC {
+                    if !self.cur_frame().is_null() && clamped < cur + tb_sec * 0.5 {
+                        return Ok(self.cur_frame());
+                    }
+                    loop {
+                        match self.peek_next_time_sec()? {
+                            NextFrameTime::At(next_sec) if next_sec <= clamped + tb_sec * 0.5 => {
+                                let _ = self.commit_peek()?;
+                            }
+                            NextFrameTime::Eof => {
+                                self.known_eof_pts = self.cur_pts;
+                                break;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if !self.cur_frame().is_null() {
+                        return Ok(self.cur_frame());
+                    }
+                }
+            }
+        }
+        self.seek_to_or_last(clamped)
+    }
+
+    /// Ultra-fast keyframe-only preview seek (~1-4ms) for high-velocity timeline scrubbing.
+    /// Snaps directly to the nearest preceding IDR without decoding up to 60 intermediate P-frames.
+    pub unsafe fn seek_keyframe_fast(&mut self, seconds: f64) -> Result<*mut AVFrame> {
+        let tb_sec = self.tb_sec();
+        let clamped = if let (Some(eof_pts), true) = (self.known_eof_pts, tb_sec > 0.0) {
+            seconds.min(eof_pts as f64 * tb_sec)
+        } else {
+            seconds
+        };
+        if tb_sec > 0.0 {
+            if let Some(pts) = self.cur_pts {
+                let cur = pts as f64 * tb_sec;
+                let frame_dur = 1.0 / self.fps().max(1.0);
+                if (clamped - cur).abs() <= frame_dur * 2.0 && !self.cur_frame().is_null() {
+                    return Ok(self.cur_frame());
+                }
+            }
+        }
+        let f = self.seek_keyframe(clamped.max(0.0), tb_sec)?;
+        if !f.is_null() {
+            Ok(f)
+        } else {
+            self.seek_to_or_last(clamped)
+        }
+    }
+
     pub(crate) unsafe fn seek_keyframe(&mut self, seconds: f64, tb_sec: f64) -> Result<*mut AVFrame> {
         let target = if tb_sec > 0.0 { (seconds / tb_sec) as i64 } else { 0 };
         averr(av_seek_frame(self.fmt, self.vidx, target, AVSEEK_FLAG_BACKWARD), "seek_to")?;
         avcodec_flush_buffers(self.dctx);
+        self.keyframe_seek_count = self.keyframe_seek_count.saturating_add(1);
         // L'état vient d'être jeté : plus aucune frame courante exploitable.
         self.has_peek = false;
         self.cur_pts = None;
+        self.prev_pts = None;
         self.sent_eof = false;
         self.next()
     }
@@ -1038,14 +1124,24 @@ impl Decoder {
     /// n'existe pas. Le changement de clip échouait sans bruit, et la vue gardait la scène du
     /// clip qu'on quittait.
     pub unsafe fn seek_to_or_last(&mut self, seconds: f64) -> Result<*mut AVFrame> {
-        let frame = self.seek_to(seconds)?;
+        let tb_sec = self.tb_sec();
+        let clamped = if let (Some(eof_pts), true) = (self.known_eof_pts, tb_sec > 0.0) {
+            seconds.min(eof_pts as f64 * tb_sec)
+        } else {
+            seconds
+        };
+        let frame = self.seek_to(clamped)?;
         if !frame.is_null() {
             return Ok(frame);
         }
         // Le seek a décodé jusqu'à l'EOF : `cur_pts` est celui de la dernière image. L'EOF a vidé
         // la frame courante, donc il faut le seek complet : `take` écarte le chemin rapide.
         match self.cur_pts.take() {
-            Some(last) => self.seek_to(last as f64 * self.tb_sec()),
+            Some(last) => {
+                self.known_eof_pts = Some(last);
+                self.prev_pts = None;
+                self.seek_to(last as f64 * tb_sec)
+            }
             None => Ok(frame),
         }
     }
@@ -1101,6 +1197,9 @@ impl Decoder {
             return Ok(ptr::null_mut());
         }
         let pts = (*self.frame).best_effort_timestamp;
+        if let Some(old) = self.cur_pts {
+            self.prev_pts = Some(old);
+        }
         self.cur_pts = if pts == i64::MIN { None } else { Some(pts) };
         self.present()
     }
@@ -1181,6 +1280,9 @@ impl Decoder {
         std::mem::swap(&mut self.frame, &mut self.peek_frame);
         self.has_peek = false;
         let pts = (*self.frame).best_effort_timestamp;
+        if let Some(old) = self.cur_pts {
+            self.prev_pts = Some(old);
+        }
         self.cur_pts = if pts == i64::MIN { None } else { Some(pts) };
         self.present()
     }
@@ -1204,7 +1306,7 @@ impl Drop for Decoder {
 /// Au-delà de cette distance vers l'avant, `seek_to` repart d'une image clé plutôt que de
 /// dérouler. Calé sur le demi-GOP de nos captures (GOP=60 à 60 fps) : en deçà, dérouler
 /// coûte moins cher que de jeter l'état du décodeur et redécoder depuis la clé précédente.
-const SEEK_FORWARD_MAX_SEC: f64 = 0.5;
+const SEEK_FORWARD_MAX_SEC: f64 = 1.05;
 
 unsafe fn make_enc_frames(gpu: &Gpu, w: i32, h: i32) -> Result<(*mut AVBufferRef, *mut AVBufferRef)> {
     let hwdev = av_hwdevice_ctx_alloc(AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA);

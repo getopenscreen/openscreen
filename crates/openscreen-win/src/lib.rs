@@ -4,23 +4,20 @@
 //! Compiles on all platforms (cross-platform UI model, tokens `v4.css`, UIA tree,
 //! IME state, hit-testing) and enables the real GPU/Win32 backend under `#[cfg(windows)]`.
 
+pub use openscreen_app::{
+    chat_store, lucide_data, mcp_runtime, settings_store, shortcuts_store, theme, transcript_ops,
+};
+pub use openscreen_core::perf_telemetry;
+
 pub mod audio_wasapi;
 pub mod bitmap_cache;
 pub mod camera_preview;
 pub mod capture;
-pub mod chat_store;
 pub mod dialogs_layout;
 pub mod icons;
 pub mod inspector_layout;
-pub mod lucide_data;
-pub mod mcp_runtime;
-pub mod perf_telemetry;
 pub mod presets_store;
 pub mod recordings_store;
-pub mod settings_store;
-pub mod shortcuts_store;
-pub mod theme;
-pub mod transcript_ops;
 pub mod uia;
 pub mod ui_model;
 pub mod vault;

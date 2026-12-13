@@ -2,183 +2,20 @@
 //!
 //! Feeds stereo f32 PCM blocks from `MasterAvClock` + `resolve_audio_mix` + `mix_pcm_buffers`.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::Result;
 
+pub use openscreen_core::audio_live::AtomicPlaybackClock;
 use openscreen_core::audio_live::{
     mix_pcm_buffers, resolve_audio_mix, AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::AxcutDocument;
 
-/// Lock-free UI <-> WASAPI playback clock bridge.
-///
-/// - The WASAPI render thread is the **sole** author of playback advancement when active,
-///   publishing hardware-heard presentation time (`written - queued_padding`) atomically.
-/// - The Win32 UI thread reads smoothly interpolated heard time (`read_heard_state`) and
-///   submits play/pause/seek requests via atomics — **zero mutex contention** on `WM_MOUSEMOVE`
-///   or `pump_once()`.
-pub struct AtomicPlaybackClock {
-    origin: Instant,
-    playing: AtomicBool,
-    wasapi_active: AtomicBool,
-    /// Last published hardware-heard timeline position (f64 bits).
-    heard_base_bits: AtomicU64,
-    /// Last published write-head ceiling (f64 bits) so interpolation stays bounded.
-    written_ceil_bits: AtomicU64,
-    /// Last published effective playback rate (f64 bits, honoring speed regions).
-    rate_bits: AtomicU64,
-    /// Monotonic nanoseconds since `origin` when `heard_base_bits` was published.
-    publish_ns: AtomicU64,
-    /// Pending UI seek target (f64 bits) + generation counter.
-    pending_seek_bits: AtomicU64,
-    pending_seek_gen: AtomicU64,
-    applied_seek_gen: AtomicU64,
-    /// Pending UI play/pause toggle generation so UI changes override stale WASAPI state.
-    play_cmd_gen: AtomicU64,
-    applied_play_gen: AtomicU64,
-    play_cmd_val: AtomicBool,
-    /// Monotonic floor to prevent sub-millisecond backward jitter between WASAPI wakes.
-    last_reported_bits: AtomicU64,
-}
-
-impl Default for AtomicPlaybackClock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl AtomicPlaybackClock {
-    pub fn new() -> Self {
-        Self {
-            origin: Instant::now(),
-            playing: AtomicBool::new(false),
-            wasapi_active: AtomicBool::new(false),
-            heard_base_bits: AtomicU64::new(0.0_f64.to_bits()),
-            written_ceil_bits: AtomicU64::new(0.0_f64.to_bits()),
-            rate_bits: AtomicU64::new(1.0_f64.to_bits()),
-            publish_ns: AtomicU64::new(0),
-            pending_seek_bits: AtomicU64::new(0.0_f64.to_bits()),
-            pending_seek_gen: AtomicU64::new(0),
-            applied_seek_gen: AtomicU64::new(0),
-            play_cmd_gen: AtomicU64::new(0),
-            applied_play_gen: AtomicU64::new(0),
-            play_cmd_val: AtomicBool::new(false),
-            last_reported_bits: AtomicU64::new(0.0_f64.to_bits()),
-        }
-    }
-
-    fn now_ns(&self) -> u64 {
-        self.origin.elapsed().as_nanos().min(u64::MAX as u128) as u64
-    }
-
-    pub fn set_wasapi_active(&self, active: bool) {
-        self.wasapi_active.store(active, Ordering::Release);
-    }
-
-    pub fn is_wasapi_active(&self) -> bool {
-        self.wasapi_active.load(Ordering::Acquire)
-    }
-
-    /// Lock-free UI seek request (used on `WM_MOUSEMOVE` scrub, keyboard step, click-to-seek).
-    pub fn request_seek(&self, sec: f64) {
-        let clamped = sec.max(0.0);
-        let bits = clamped.to_bits();
-        self.pending_seek_bits.store(bits, Ordering::Relaxed);
-        self.heard_base_bits.store(bits, Ordering::Relaxed);
-        self.written_ceil_bits.store(bits, Ordering::Relaxed);
-        self.last_reported_bits.store(bits, Ordering::Relaxed);
-        self.publish_ns.store(self.now_ns(), Ordering::Relaxed);
-        self.pending_seek_gen.fetch_add(1, Ordering::Release);
-    }
-
-    /// Lock-free UI play/pause command.
-    pub fn set_playing(&self, playing: bool, current_sec: f64) {
-        let clamped = current_sec.max(0.0);
-        let bits = clamped.to_bits();
-        self.play_cmd_val.store(playing, Ordering::Relaxed);
-        self.playing.store(playing, Ordering::Relaxed);
-        self.heard_base_bits.store(bits, Ordering::Relaxed);
-        self.written_ceil_bits
-            .store((clamped + 0.06).to_bits(), Ordering::Relaxed);
-        self.last_reported_bits.store(bits, Ordering::Relaxed);
-        self.publish_ns.store(self.now_ns(), Ordering::Relaxed);
-        self.play_cmd_gen.fetch_add(1, Ordering::Release);
-    }
-
-    /// Called by the WASAPI thread to apply any pending UI seek/play commands into `state`.
-    pub fn drain_commands_into(&self, state: &mut SharedAudioMixerState) {
-        let p_gen = self.play_cmd_gen.load(Ordering::Acquire);
-        if p_gen != self.applied_play_gen.load(Ordering::Relaxed) {
-            let want_play = self.play_cmd_val.load(Ordering::Relaxed);
-            state.clock.playing = want_play;
-            self.applied_play_gen.store(p_gen, Ordering::Release);
-        }
-        let s_gen = self.pending_seek_gen.load(Ordering::Acquire);
-        if s_gen != self.applied_seek_gen.load(Ordering::Relaxed) {
-            let target = f64::from_bits(self.pending_seek_bits.load(Ordering::Relaxed));
-            state.clock.seek(target, &state.doc);
-            state.last_write_instant = Instant::now();
-            self.applied_seek_gen.store(s_gen, Ordering::Release);
-        }
-    }
-
-    /// Published by the WASAPI thread right after writing a PCM block into the hardware ring.
-    pub fn publish_wasapi_state(
-        &self,
-        heard_sec: f64,
-        written_sec: f64,
-        effective_rate: f64,
-        playing: bool,
-    ) {
-        // Ignore stale WASAPI publication if UI just issued a newer seek or play toggle.
-        if self.pending_seek_gen.load(Ordering::Acquire)
-            != self.applied_seek_gen.load(Ordering::Relaxed)
-            || self.play_cmd_gen.load(Ordering::Acquire)
-                != self.applied_play_gen.load(Ordering::Relaxed)
-        {
-            return;
-        }
-        self.heard_base_bits
-            .store(heard_sec.max(0.0).to_bits(), Ordering::Relaxed);
-        self.written_ceil_bits
-            .store(written_sec.max(heard_sec).max(0.0).to_bits(), Ordering::Relaxed);
-        self.rate_bits
-            .store(effective_rate.max(0.01).to_bits(), Ordering::Relaxed);
-        self.publish_ns.store(self.now_ns(), Ordering::Relaxed);
-        self.playing.store(playing, Ordering::Release);
-        if !playing {
-            self.last_reported_bits
-                .store(written_sec.max(0.0).to_bits(), Ordering::Relaxed);
-        }
-    }
-
-    /// Lock-free read of smoothly interpolated hardware-heard playback time & playing state.
-    pub fn read_heard_state(&self) -> (f64, bool) {
-        let playing = self.playing.load(Ordering::Acquire);
-        let base = f64::from_bits(self.heard_base_bits.load(Ordering::Relaxed));
-        if !playing {
-            let ceil = f64::from_bits(self.written_ceil_bits.load(Ordering::Relaxed));
-            return (ceil.max(base), false);
-        }
-        let ceil = f64::from_bits(self.written_ceil_bits.load(Ordering::Relaxed));
-        let rate = f64::from_bits(self.rate_bits.load(Ordering::Relaxed)).clamp(0.05, 16.0);
-        let pub_ns = self.publish_ns.load(Ordering::Relaxed);
-        let now_ns = self.now_ns();
-        let elapsed = (now_ns.saturating_sub(pub_ns) as f64 / 1_000_000_000.0).clamp(0.0, 0.030);
-        let interp = (base + elapsed * rate).clamp(0.0, ceil.max(base));
-        let prev = f64::from_bits(self.last_reported_bits.load(Ordering::Relaxed));
-        // Keep forward playback strictly monotonic within small jitter bounds.
-        let mono = if interp + 0.050 >= prev && interp < prev {
-            prev
-        } else {
-            interp
-        };
-        self.last_reported_bits
-            .store(mono.to_bits(), Ordering::Relaxed);
-        (mono, true)
+fn drain_atomic_commands(atomic_clock: &AtomicPlaybackClock, state: &mut SharedAudioMixerState) {
+    if atomic_clock.drain_commands(&mut state.clock, &state.doc) {
+        state.last_write_instant = Instant::now();
     }
 }
 
@@ -567,7 +404,7 @@ pub mod wasapi {
                             let padding = client.GetCurrentPadding().unwrap_or(buffer_frames);
                             let avail = buffer_frames.saturating_sub(padding) as usize;
                             if let Ok(mut guard) = state.lock() {
-                                atomic_clock.drain_commands_into(&mut guard);
+                                drain_atomic_commands(&atomic_clock, &mut guard);
                                 if avail > 0 {
                                     scratch.resize(avail * 2, 0.0);
                                     guard.render_block(&mut scratch);
@@ -1074,7 +911,7 @@ mod tests {
         // Simulate initial 50ms ring fill (2400 frames) followed by 250 × 8ms ticks (2.000s total).
         let ac = Arc::clone(&mixer.atomic_clock);
         let mut buf_init = vec![0.0_f32; 2400 * 2];
-        ac.drain_commands_into(&mut mixer);
+        drain_atomic_commands(&ac, &mut mixer);
         let snap0 = mixer.render_block(&mut buf_init);
         mixer.update_hardware_padding_frames(2400);
         assert!(
@@ -1096,7 +933,7 @@ mod tests {
 
         let mut buf_tick = vec![0.0_f32; 384 * 2]; // exact 8.000 ms @ 48 kHz
         for _ in 0..250 {
-            ac.drain_commands_into(&mut mixer);
+            drain_atomic_commands(&ac, &mut mixer);
             mixer.render_block(&mut buf_tick);
             // Ring remains full at 2400 frames (2016 existing + 384 written)
             mixer.update_hardware_padding_frames(2400);
@@ -1118,7 +955,7 @@ mod tests {
         ac.request_seek(4.5);
         let (heard_seek, _) = ac.read_heard_state();
         assert!((heard_seek - 4.5).abs() < 0.001);
-        ac.drain_commands_into(&mut mixer);
+        drain_atomic_commands(&ac, &mut mixer);
         assert!((mixer.clock.timeline_sec - 4.5).abs() < 0.001);
     }
 }

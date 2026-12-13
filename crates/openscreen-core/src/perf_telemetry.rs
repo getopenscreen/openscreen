@@ -3,7 +3,8 @@
 //! When `OPENSCREEN_PERF_LOG` is unset, every recording method returns immediately after
 //! a single relaxed `AtomicBool` check (zero heap allocations, zero syscalls).
 //! When set, collects frame/scrub/decode/playback-rate metrics and flushes clean JSON
-//! periodically and on drop so live benchmarks can verify Screen-Studio-grade fluidity.
+//! periodically and on flush so cross-platform benchmarks (Windows Direct3D/UIA,
+//! macOS Metal/VoiceOver, Linux Vulkan/AT-SPI) can verify Screen-Studio-grade fluidity.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +15,7 @@ use serde::Serialize;
 
 const MAX_SAMPLES: usize = 8192;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 pub struct PercentileStats {
     pub count: usize,
     pub min_ms: f64,
@@ -24,7 +25,7 @@ pub struct PercentileStats {
     pub mean_ms: f64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PerfSummaryReport {
     pub elapsed_wall_sec: f64,
     pub frames_presented: u64,
@@ -38,11 +39,20 @@ pub struct PerfSummaryReport {
     pub playback_rate_measured: Option<f64>,
     pub playback_wall_span_sec: f64,
     pub playback_timeline_span_sec: f64,
+    /// Cross-platform accessibility tree sync counter (UIA / VoiceOver / AT-SPI).
+    pub a11y_syncs_total: u64,
+    pub a11y_syncs_during_scrub: u64,
+    /// Legacy Windows Round 9.6 JSON aliases kept in sync with `a11y_syncs_*`.
     pub uia_syncs_total: u64,
     pub uia_syncs_during_scrub: u64,
     pub video_cache_hits: u64,
     pub video_keyframe_previews: u64,
     pub video_exact_decodes: u64,
+    /// Cross-platform hardware video decode flag (D3D11VA / VideoToolbox / VAAPI).
+    pub video_hw_decode: Option<bool>,
+    /// Optional platform hardware decode backend label (e.g. `"d3d11va"`, `"videotoolbox"`, `"vaapi"`).
+    pub hw_backend: Option<String>,
+    /// Legacy Windows Round 9.6 JSON alias for hardware decode status.
     pub video_d3d11va_hw: Option<bool>,
 }
 
@@ -64,11 +74,13 @@ struct PerfInner {
     playback_first: Option<(f64, f64)>,
     playback_last: Option<(f64, f64)>,
     best_playback_span: Option<(f64, f64)>,
-    uia_syncs_total: u64,
-    uia_syncs_during_scrub: u64,
+    a11y_syncs_total: u64,
+    a11y_syncs_during_scrub: u64,
     video_cache_hits: u64,
     video_keyframe_previews: u64,
     video_exact_decodes: u64,
+    video_hw_decode: Option<bool>,
+    hw_backend: Option<String>,
     video_d3d11va_hw: Option<bool>,
 }
 
@@ -147,11 +159,15 @@ impl PerfInner {
             playback_rate_measured,
             playback_wall_span_sec,
             playback_timeline_span_sec,
-            uia_syncs_total: self.uia_syncs_total,
-            uia_syncs_during_scrub: self.uia_syncs_during_scrub,
+            a11y_syncs_total: self.a11y_syncs_total,
+            a11y_syncs_during_scrub: self.a11y_syncs_during_scrub,
+            uia_syncs_total: self.a11y_syncs_total,
+            uia_syncs_during_scrub: self.a11y_syncs_during_scrub,
             video_cache_hits: self.video_cache_hits,
             video_keyframe_previews: self.video_keyframe_previews,
             video_exact_decodes: self.video_exact_decodes,
+            video_hw_decode: self.video_hw_decode,
+            hw_backend: self.hw_backend.clone(),
             video_d3d11va_hw: self.video_d3d11va_hw,
         }
     }
@@ -223,11 +239,13 @@ impl PerfTelemetry {
                 playback_first: None,
                 playback_last: None,
                 best_playback_span: None,
-                uia_syncs_total: 0,
-                uia_syncs_during_scrub: 0,
+                a11y_syncs_total: 0,
+                a11y_syncs_during_scrub: 0,
                 video_cache_hits: 0,
                 video_keyframe_previews: 0,
                 video_exact_decodes: 0,
+                video_hw_decode: None,
+                hw_backend: None,
                 video_d3d11va_hw: None,
             }))),
         }
@@ -312,15 +330,60 @@ impl PerfTelemetry {
         }
     }
 
-    pub fn record_uia_sync(&self, during_scrub: bool) {
+    /// Record an accessibility tree sync (UIA on Windows, VoiceOver on macOS, AT-SPI on Linux).
+    pub fn record_a11y_sync(&self, during_scrub: bool) {
         if !self.is_enabled() {
             return;
         }
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(ref mut inner) = *guard {
-                inner.uia_syncs_total = inner.uia_syncs_total.saturating_add(1);
+                inner.a11y_syncs_total = inner.a11y_syncs_total.saturating_add(1);
                 if during_scrub {
-                    inner.uia_syncs_during_scrub = inner.uia_syncs_during_scrub.saturating_add(1);
+                    inner.a11y_syncs_during_scrub =
+                        inner.a11y_syncs_during_scrub.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// Windows UIA alias for [`Self::record_a11y_sync`].
+    pub fn record_uia_sync(&self, during_scrub: bool) {
+        self.record_a11y_sync(during_scrub);
+    }
+
+    /// Record a video decode event with optional platform hardware backend label.
+    pub fn record_video_decode_with_backend(
+        &self,
+        decode_ms: f64,
+        cache_hit: bool,
+        keyframe_preview: bool,
+        is_hw: Option<bool>,
+        backend: Option<&str>,
+    ) {
+        if !self.is_enabled() {
+            return;
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(ref mut inner) = *guard {
+                PerfInner::push_bounded(&mut inner.video_decode_ms, decode_ms);
+                if cache_hit {
+                    inner.video_cache_hits = inner.video_cache_hits.saturating_add(1);
+                } else if keyframe_preview {
+                    inner.video_keyframe_previews =
+                        inner.video_keyframe_previews.saturating_add(1);
+                } else {
+                    inner.video_exact_decodes = inner.video_exact_decodes.saturating_add(1);
+                }
+                if is_hw.is_some() {
+                    inner.video_hw_decode = is_hw;
+                    if backend.is_none() || backend == Some("d3d11va") {
+                        inner.video_d3d11va_hw = is_hw;
+                    }
+                }
+                if let Some(b) = backend {
+                    if !b.is_empty() {
+                        inner.hw_backend = Some(b.to_string());
+                    }
                 }
             }
         }
@@ -333,24 +396,21 @@ impl PerfTelemetry {
         keyframe_preview: bool,
         is_hw: Option<bool>,
     ) {
+        self.record_video_decode_with_backend(
+            decode_ms,
+            cache_hit,
+            keyframe_preview,
+            is_hw,
+            None,
+        );
+    }
+
+    pub fn snapshot_report(&self) -> Option<PerfSummaryReport> {
         if !self.is_enabled() {
-            return;
+            return None;
         }
-        if let Ok(mut guard) = self.inner.lock() {
-            if let Some(ref mut inner) = *guard {
-                PerfInner::push_bounded(&mut inner.video_decode_ms, decode_ms);
-                if cache_hit {
-                    inner.video_cache_hits = inner.video_cache_hits.saturating_add(1);
-                } else if keyframe_preview {
-                    inner.video_keyframe_previews = inner.video_keyframe_previews.saturating_add(1);
-                } else {
-                    inner.video_exact_decodes = inner.video_exact_decodes.saturating_add(1);
-                }
-                if is_hw.is_some() {
-                    inner.video_d3d11va_hw = is_hw;
-                }
-            }
-        }
+        let guard = self.inner.lock().ok()?;
+        guard.as_ref().map(|inner| inner.build_report())
     }
 
     pub fn flush_now(&self) {
@@ -362,5 +422,56 @@ impl PerfTelemetry {
                 inner.flush();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perf_telemetry_disabled_is_noop_and_enabled_flushes_both_legacy_and_portable_fields() {
+        let off = PerfTelemetry::disabled();
+        assert!(!off.is_enabled());
+        off.record_ui_frame(2.0, true, false, 0.5, Some(1.0));
+        off.record_a11y_sync(true);
+        assert!(off.snapshot_report().is_none());
+
+        let tmp = std::env::temp_dir().join(format!(
+            "openscreen-core-perf-test-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+
+        let perf = PerfTelemetry::with_path(tmp.clone());
+        assert!(perf.is_enabled());
+        perf.record_ui_frame(4.2, false, true, 1.0, Some(3.1));
+        perf.record_ui_frame(3.8, true, false, 1.1, None);
+        perf.record_a11y_sync(false);
+        perf.record_uia_sync(true);
+        perf.record_video_decode_with_backend(
+            2.5,
+            false,
+            false,
+            Some(true),
+            Some("videotoolbox"),
+        );
+        perf.flush_now();
+
+        let report = perf.snapshot_report().expect("report available");
+        assert_eq!(report.frames_presented, 2);
+        assert_eq!(report.a11y_syncs_total, 2);
+        assert_eq!(report.a11y_syncs_during_scrub, 1);
+        assert_eq!(report.uia_syncs_total, 2);
+        assert_eq!(report.uia_syncs_during_scrub, 1);
+        assert_eq!(report.video_hw_decode, Some(true));
+        assert_eq!(report.hw_backend.as_deref(), Some("videotoolbox"));
+
+        let raw = std::fs::read_to_string(&tmp).expect("perf json written");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(parsed["uia_syncs_total"], 2);
+        assert_eq!(parsed["a11y_syncs_total"], 2);
+        assert_eq!(parsed["hw_backend"], "videotoolbox");
+        let _ = std::fs::remove_file(&tmp);
     }
 }

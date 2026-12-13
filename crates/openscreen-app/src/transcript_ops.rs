@@ -8,6 +8,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
 use openscreen_core::ai::{build_wire_request, AgentTransport, ChatMessage, ChatRole};
 use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
 use openscreen_core::document::{
@@ -23,7 +25,8 @@ const FILLER_TOKENS: &[&str] = &[
     "um", "uh", "erm", "er", "ah", "hmm", "euh", "heu", "ben", "bah", "quoi",
 ];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TranscriptWordItem {
     pub word_id: String,
     pub segment_id: String,
@@ -161,7 +164,15 @@ pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<Transcript
                     .source_end_sec
                     .unwrap_or(s0 + track.duration_sec.max(3600.0));
                 seen_assets.insert(tr.asset_id.clone());
-                append_transcript_words(doc, tr, Some(&track.id), s0, s1, track.start_ms / 1000.0, &mut out);
+                append_transcript_words(
+                    doc,
+                    tr,
+                    Some(&track.id),
+                    s0,
+                    s1,
+                    track.start_ms / 1000.0,
+                    &mut out,
+                );
             }
         }
         return out;
@@ -176,7 +187,15 @@ pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<Transcript
                 .source_end_sec
                 .unwrap_or(s0 + (clip.timeline_end_sec - clip.timeline_start_sec).max(3600.0));
             seen_assets.insert(tr.asset_id.clone());
-            append_transcript_words(doc, tr, Some(&clip.id), s0, s1, clip.timeline_start_sec, &mut out);
+            append_transcript_words(
+                doc,
+                tr,
+                Some(&clip.id),
+                s0,
+                s1,
+                clip.timeline_start_sec,
+                &mut out,
+            );
         }
     }
 
@@ -198,7 +217,9 @@ pub fn build_transcript_words(doc: &AxcutDocument, lane: &str) -> Vec<Transcript
 pub fn active_cue_word_id(words: &[TranscriptWordItem], playhead_sec: f64) -> Option<&str> {
     words
         .iter()
-        .find(|w| !w.trimmed && playhead_sec >= w.timeline_start_sec && playhead_sec <= w.timeline_end_sec)
+        .find(|w| {
+            !w.trimmed && playhead_sec >= w.timeline_start_sec && playhead_sec <= w.timeline_end_sec
+        })
         .map(|w| w.word_id.as_str())
 }
 
@@ -504,7 +525,9 @@ pub fn cut_silences(doc: &mut AxcutDocument, min_gap_sec: f64) -> usize {
             let s1 = (next.start_sec - pad).max(s0);
             if s1 - s0 >= 0.15 {
                 let already = doc.timeline.trim_ranges.iter().any(|t| {
-                    t.asset_id == prev.asset_id && t.start_sec <= s0 + 0.05 && t.end_sec >= s1 - 0.05
+                    t.asset_id == prev.asset_id
+                        && t.start_sec <= s0 + 0.05
+                        && t.end_sec >= s1 - 0.05
                 });
                 if !already {
                     doc.timeline.trim_ranges.push(AxcutTrimRange {
@@ -550,7 +573,7 @@ pub fn whisper_server_is_up(port: u16) -> bool {
 }
 
 /// Ensure a local Whisper HTTP inference server is reachable on `127.0.0.1:8788`,
-/// starting `whisper-server.exe` invisibly if bundled on disk.
+/// starting `whisper-stt-server` invisibly if bundled on disk.
 pub fn ensure_whisper_server_running(
     models_dir: &Path,
     managed_child: &mut Option<Child>,
@@ -561,7 +584,7 @@ pub fn ensure_whisper_server_running(
     }
     let probe = probe_stt_runtime(models_dir);
     let Some(bin) = probe.server_bin else {
-        bail!("whisper-server.exe not found on PATH or runtime dir");
+        bail!("whisper-stt-server not found on PATH or runtime dir");
     };
     let model_path = std::fs::read_dir(models_dir)
         .ok()
@@ -605,7 +628,7 @@ pub fn ensure_whisper_server_running(
         }
         std::thread::sleep(Duration::from_millis(120));
     }
-    bail!("whisper-server did not listen on 127.0.0.1:{WHISPER_PORT} within 5s")
+    bail!("whisper-stt-server did not listen on 127.0.0.1:{WHISPER_PORT} within 5s")
 }
 
 /// Translate transcript segments into `target_lang_label` via the configured LLM provider.
@@ -702,9 +725,33 @@ mod tests {
                 word_ids: vec!["w1".into(), "w2".into(), "w3".into()],
             }],
             words: vec![
-                AxcutWord { id: "w1".into(), segment_id: "s1".into(), start_sec: 0.5, end_sec: 0.8, text: "Um".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { id: "w2".into(), segment_id: "s1".into(), start_sec: 0.9, end_sec: 1.3, text: "hello".into(), original_text: None, source: Some(WordSource::Asr) },
-                AxcutWord { id: "w3".into(), segment_id: "s1".into(), start_sec: 3.1, end_sec: 3.6, text: "world".into(), original_text: None, source: Some(WordSource::Asr) },
+                AxcutWord {
+                    id: "w1".into(),
+                    segment_id: "s1".into(),
+                    start_sec: 0.5,
+                    end_sec: 0.8,
+                    text: "Um".into(),
+                    original_text: None,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w2".into(),
+                    segment_id: "s1".into(),
+                    start_sec: 0.9,
+                    end_sec: 1.3,
+                    text: "hello".into(),
+                    original_text: None,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w3".into(),
+                    segment_id: "s1".into(),
+                    start_sec: 3.1,
+                    end_sec: 3.6,
+                    text: "world".into(),
+                    original_text: None,
+                    source: Some(WordSource::Asr),
+                },
             ],
         });
         doc

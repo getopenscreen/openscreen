@@ -1,5 +1,5 @@
 //! Native persisted configuration & runtime probing for AI / LLM, STT (Whisper),
-//! TTS / HeyGen providers, and Electron `safeStorage` migration.
+//! TTS / HeyGen providers, bundled assets, ONNX Runtime, and FFmpeg discovery.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,6 +39,21 @@ pub const TTS_PROVIDER_SPECS: &[(&str, &str, &str, bool)] = &[
 ];
 
 pub const STT_LANGUAGE_CODES: &[&str] = &["auto", "en", "fr", "es", "de", "ja", "ar"];
+
+/// Platform native binary staging directory under `electron/native/bin/<platform_bin_dir>/`.
+pub const fn platform_bin_dir() -> &'static str {
+    if cfg!(windows) {
+        "win32-x64"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "darwin-arm64"
+    } else if cfg!(target_os = "macos") {
+        "darwin-x64"
+    } else if cfg!(target_arch = "aarch64") {
+        "linux-arm64"
+    } else {
+        "linux-x64"
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -116,7 +131,8 @@ impl Default for PersistedNativeSettings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SttProbeStatus {
     pub server_bin: Option<PathBuf>,
     pub whisper_model_present: bool,
@@ -140,6 +156,18 @@ pub fn normalize_llm_provider_id(raw: &str) -> &'static str {
 }
 
 pub fn default_app_config_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("OpenScreen");
+            }
+        }
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let trimmed = appdata.trim();
         if !trimmed.is_empty() {
@@ -162,10 +190,34 @@ pub fn default_app_config_dir() -> PathBuf {
 }
 
 pub fn default_electron_user_data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let trimmed = home.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Openscreen");
+            }
+        }
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let trimmed = appdata.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed).join("Openscreen");
+        }
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("Openscreen");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".config").join("Openscreen");
         }
     }
     default_app_config_dir()
@@ -249,7 +301,10 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
     out
 }
 
-pub fn save_persisted_settings(config_dir: &Path, settings: &PersistedNativeSettings) -> Result<()> {
+pub fn save_persisted_settings(
+    config_dir: &Path,
+    settings: &PersistedNativeSettings,
+) -> Result<()> {
     fs::create_dir_all(config_dir)
         .with_context(|| format!("failed to create settings dir {}", config_dir.display()))?;
     fs::write(
@@ -280,16 +335,19 @@ pub fn save_persisted_settings(config_dir: &Path, settings: &PersistedNativeSett
 
 pub fn find_binary_candidate(names: &[&str]) -> Option<PathBuf> {
     let mut dirs = Vec::new();
+    let plat_dir = platform_bin_dir();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             dirs.push(dir.to_path_buf());
             dirs.push(dir.join("native"));
+            dirs.push(dir.join("../Resources"));
+            dirs.push(dir.join("../Resources/native"));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
         dirs.push(cwd.clone());
-        dirs.push(cwd.join("electron/native/bin/win32-x64"));
-        dirs.push(cwd.join("../electron/native/bin/win32-x64"));
+        dirs.push(cwd.join("electron/native/bin").join(plat_dir));
+        dirs.push(cwd.join("../electron/native/bin").join(plat_dir));
     }
     if let Ok(path_var) = std::env::var("PATH") {
         dirs.extend(std::env::split_paths(&path_var));
@@ -344,10 +402,18 @@ pub fn probe_local_tts_runtime(tts_id: &str) -> (bool, String) {
             }
         }
         "kokoro" => {
-            if let Some(bin) = find_binary_candidate(&["kokoro-tts.exe", "kokoro.exe", "kokoro-tts", "kokoro"]) {
+            if let Some(bin) = find_binary_candidate(&[
+                "kokoro-tts.exe",
+                "kokoro.exe",
+                "kokoro-tts",
+                "kokoro",
+            ]) {
                 (true, format!("Local Kokoro OK ({})", bin.display()))
             } else {
-                (false, "Missing `kokoro-tts` / `kokoro` binary in PATH or app dir".to_string())
+                (
+                    false,
+                    "Missing `kokoro-tts` / `kokoro` binary in PATH or app dir".to_string(),
+                )
             }
         }
         _ => (false, format!("Cloud provider `{tts_id}`")),
@@ -355,6 +421,8 @@ pub fn probe_local_tts_runtime(tts_id: &str) -> (bool, String) {
 }
 
 /// Real TTS / HeyGen synthesis output persisted under `<config_dir>/tts_cache/`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TtsSynthesisResult {
     pub file_path: PathBuf,
     pub duration_sec: f64,
@@ -369,10 +437,10 @@ pub fn winhttp_request_bytes(
     body: Option<&[u8]>,
     timeout: std::time::Duration,
 ) -> Result<(u16, Vec<u8>)> {
-    use std::ffi::c_void;
-    use std::ptr;
     use anyhow::bail;
     use openscreen_core::ai_http::parse_http_url;
+    use std::ffi::c_void;
+    use std::ptr;
 
     let url = parse_http_url(url_str)?;
     if !url.tls {
@@ -499,7 +567,13 @@ pub fn winhttp_request_bytes(
     let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
     let ua = to_wide("OpenScreen-Native/0.3");
     let session = HandleGuard(unsafe {
-        WinHttpOpen(ua.as_ptr(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, ptr::null(), ptr::null(), 0)
+        WinHttpOpen(
+            ua.as_ptr(),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            ptr::null(),
+            ptr::null(),
+            0,
+        )
     });
     if session.0.is_null() {
         bail!("WinHttpOpen failed: {}", std::io::Error::last_os_error());
@@ -527,7 +601,10 @@ pub fn winhttp_request_bytes(
         )
     });
     if req.0.is_null() {
-        bail!("WinHttpOpenRequest failed: {}", std::io::Error::last_os_error());
+        bail!(
+            "WinHttpOpenRequest failed: {}",
+            std::io::Error::last_os_error()
+        );
     }
     if !headers.is_empty() {
         let mut hdr_block = String::new();
@@ -536,8 +613,13 @@ pub fn winhttp_request_bytes(
         }
         let hdr_w = to_wide(&hdr_block);
         unsafe {
-            if WinHttpAddRequestHeaders(req.0, hdr_w.as_ptr(), u32::MAX, WINHTTP_ADDREQ_FLAG_ADD) == 0 {
-                bail!("WinHttpAddRequestHeaders failed: {}", std::io::Error::last_os_error());
+            if WinHttpAddRequestHeaders(req.0, hdr_w.as_ptr(), u32::MAX, WINHTTP_ADDREQ_FLAG_ADD)
+                == 0
+            {
+                bail!(
+                    "WinHttpAddRequestHeaders failed: {}",
+                    std::io::Error::last_os_error()
+                );
             }
         }
     }
@@ -558,10 +640,16 @@ pub fn winhttp_request_bytes(
             0,
         ) == 0
         {
-            bail!("WinHttpSendRequest failed: {}", std::io::Error::last_os_error());
+            bail!(
+                "WinHttpSendRequest failed: {}",
+                std::io::Error::last_os_error()
+            );
         }
         if WinHttpReceiveResponse(req.0, ptr::null_mut()) == 0 {
-            bail!("WinHttpReceiveResponse failed: {}", std::io::Error::last_os_error());
+            bail!(
+                "WinHttpReceiveResponse failed: {}",
+                std::io::Error::last_os_error()
+            );
         }
     }
     let mut status_code: u32 = 0;
@@ -581,10 +669,18 @@ pub fn winhttp_request_bytes(
     loop {
         let mut read_len: u32 = 0;
         let ok = unsafe {
-            WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read_len)
+            WinHttpReadData(
+                req.0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut read_len,
+            )
         };
         if ok == 0 {
-            bail!("WinHttpReadData failed: {}", std::io::Error::last_os_error());
+            bail!(
+                "WinHttpReadData failed: {}",
+                std::io::Error::last_os_error()
+            );
         }
         if read_len == 0 {
             break;
@@ -594,7 +690,79 @@ pub fn winhttp_request_bytes(
     Ok((status_code as u16, out))
 }
 
-#[cfg(windows)]
+#[cfg(not(windows))]
+fn http_request_bytes_unix(
+    method: &str,
+    url_str: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout: std::time::Duration,
+) -> Result<(u16, Vec<u8>)> {
+    use anyhow::bail;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let secs = timeout.as_secs().max(1).to_string();
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-sS",
+        "-X",
+        method,
+        "--max-time",
+        &secs,
+        "-w",
+        "\n%{http_code}",
+    ]);
+    for (k, v) in headers {
+        cmd.arg("-H").arg(format!("{k}: {v}"));
+    }
+    if body.is_some() {
+        cmd.args(["--data-binary", "@-"]).stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.arg(url_str)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("failed to invoke curl for {url_str}"))?;
+    if let Some(payload) = body {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(payload)?;
+        }
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        bail!("curl failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let Some(nl) = out.stdout.iter().rposition(|&b| b == b'\n') else {
+        bail!("unexpected curl output");
+    };
+    let status: u16 = std::str::from_utf8(&out.stdout[nl + 1..])
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
+    Ok((status, out.stdout[..nl].to_vec()))
+}
+
+fn http_request_bytes(
+    method: &str,
+    url_str: &str,
+    headers: &[(&str, &str)],
+    body: Option<&[u8]>,
+    timeout: std::time::Duration,
+) -> Result<(u16, Vec<u8>)> {
+    #[cfg(windows)]
+    {
+        winhttp_request_bytes(method, url_str, headers, body, timeout)
+    }
+    #[cfg(not(windows))]
+    {
+        http_request_bytes_unix(method, url_str, headers, body, timeout)
+    }
+}
+
 fn decode_base64_simple(input: &str) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity((input.len() * 3) / 4);
     let mut acc = 0_u32;
@@ -621,7 +789,6 @@ fn decode_base64_simple(input: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-#[cfg(windows)]
 fn wrap_pcm16_as_wav(pcm: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
     let byte_rate = sample_rate * (channels as u32) * 2;
     let block_align = channels * 2;
@@ -644,7 +811,6 @@ fn wrap_pcm16_as_wav(pcm: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
     wav
 }
 
-#[cfg(windows)]
 pub fn synthesize_tts_take(
     config_dir: &Path,
     tts_id: &str,
@@ -652,10 +818,10 @@ pub fn synthesize_tts_take(
     text: &str,
     api_key: &str,
 ) -> Result<TtsSynthesisResult> {
+    use anyhow::bail;
     use std::io::Write;
     use std::process::{Command, Stdio};
     use std::time::Duration;
-    use anyhow::bail;
 
     let out_dir = config_dir.join("tts_cache");
     fs::create_dir_all(&out_dir)?;
@@ -664,14 +830,18 @@ pub fn synthesize_tts_take(
 
     match tts_id {
         "elevenlabs" => {
-            let voice_id = if voice.trim().is_empty() { "21m00Tcm4TlvDq8ikWAM" } else { voice.trim() };
+            let voice_id = if voice.trim().is_empty() {
+                "21m00Tcm4TlvDq8ikWAM"
+            } else {
+                voice.trim()
+            };
             let url = format!("https://api.elevenlabs.io/v1/text-to-speech/{voice_id}");
             let body = serde_json::json!({
                 "text": text,
                 "model_id": "eleven_multilingual_v2"
             });
             let body_bytes = serde_json::to_vec(&body)?;
-            let (status, resp) = winhttp_request_bytes(
+            let (status, resp) = http_request_bytes(
                 "POST",
                 &url,
                 &[
@@ -694,7 +864,11 @@ pub fn synthesize_tts_take(
             })
         }
         "gemini" => {
-            let vname = if voice.trim().is_empty() { "Kore" } else { voice.trim() };
+            let vname = if voice.trim().is_empty() {
+                "Kore"
+            } else {
+                voice.trim()
+            };
             let url = format!(
                 "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
             );
@@ -710,7 +884,7 @@ pub fn synthesize_tts_take(
                 }
             });
             let body_bytes = serde_json::to_vec(&body)?;
-            let (status, resp) = winhttp_request_bytes(
+            let (status, resp) = http_request_bytes(
                 "POST",
                 &url,
                 &[("Content-Type", "application/json")],
@@ -746,7 +920,7 @@ pub fn synthesize_tts_take(
                 "text": text
             });
             let body_bytes = serde_json::to_vec(&body)?;
-            let (status, resp) = winhttp_request_bytes(
+            let (status, resp) = http_request_bytes(
                 "POST",
                 "https://api.heygen.com/v2/audio/tts",
                 &[("X-Api-Key", api_key), ("Content-Type", "application/json")],
@@ -762,7 +936,7 @@ pub fn synthesize_tts_take(
                 .or_else(|| val["audio_url"].as_str())
                 .ok_or_else(|| anyhow::anyhow!("HeyGen response missing audio_url"))?;
             let (dl_status, audio_bytes) =
-                winhttp_request_bytes("GET", audio_url, &[], None, timeout)?;
+                http_request_bytes("GET", audio_url, &[], None, timeout)?;
             if !(200..300).contains(&dl_status) {
                 bail!("HeyGen audio download HTTP {dl_status}");
             }
@@ -791,7 +965,11 @@ pub fn synthesize_tts_take(
             }
             let out = child.wait_with_output()?;
             if !out.status.success() {
-                bail!("piper exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr));
+                bail!(
+                    "piper exited with {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                );
             }
             Ok(TtsSynthesisResult {
                 file_path: out_path,
@@ -800,7 +978,12 @@ pub fn synthesize_tts_take(
             })
         }
         "kokoro" => {
-            let Some(bin) = find_binary_candidate(&["kokoro-tts.exe", "kokoro.exe", "kokoro-tts", "kokoro"]) else {
+            let Some(bin) = find_binary_candidate(&[
+                "kokoro-tts.exe",
+                "kokoro.exe",
+                "kokoro-tts",
+                "kokoro",
+            ]) else {
                 bail!("Missing `kokoro-tts` / `kokoro` executable in PATH or app dir");
             };
             let out_path = out_dir.join(format!("{take_id}.wav"));
@@ -809,7 +992,11 @@ pub fn synthesize_tts_take(
                 .arg(&out_path)
                 .output()?;
             if !out.status.success() {
-                bail!("kokoro exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr));
+                bail!(
+                    "kokoro exited with {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                );
             }
             Ok(TtsSynthesisResult {
                 file_path: out_path,
@@ -836,6 +1023,9 @@ pub fn resolve_bundled_asset_path(raw: &str) -> String {
     let rel = trimmed.trim_start_matches(['/', '\\']);
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.join("../Resources"));
+        }
         for anc in exe.ancestors() {
             roots.push(anc.to_path_buf());
         }
@@ -883,9 +1073,14 @@ pub fn resolve_onnx_runtime_dll() -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let beside = dir.join(dll_name);
-            if beside.is_file() {
-                return Some(beside);
+            for cand in [
+                dir.join(dll_name),
+                dir.join("../Frameworks").join(dll_name),
+                dir.join("../Resources").join(dll_name),
+            ] {
+                if cand.is_file() {
+                    return Some(cand);
+                }
             }
         }
         for anc in exe.ancestors() {
@@ -900,13 +1095,7 @@ pub fn resolve_onnx_runtime_dll() -> Option<PathBuf> {
     for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
         roots.push(anc.to_path_buf());
     }
-    let platform_dir = if cfg!(windows) {
-        "win32-x64"
-    } else if cfg!(target_os = "macos") {
-        "darwin-arm64"
-    } else {
-        "linux-x64"
-    };
+    let platform_dir = platform_bin_dir();
     for root in roots {
         let bin_cand = root
             .join("electron")
@@ -966,7 +1155,8 @@ pub fn onnx_segmentation_ready() -> bool {
 }
 
 /// Resolved compositor cursor sprite contract matching `src/lib/cursor/cursorThemes.ts`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolvedCursorSprite {
     pub state: &'static str,
     pub path: String,
@@ -1071,14 +1261,16 @@ pub fn resolve_cursor_sprite_entries(theme: &str) -> Vec<ResolvedCursorSprite> {
     out
 }
 
-/// Locate an FFmpeg CLI binary (`ffmpeg-shared.exe` or `ffmpeg.exe`) without spawning a console window.
+/// Locate an FFmpeg CLI binary (`ffmpeg-shared` / `ffmpeg`) without spawning a console window.
 pub fn resolve_ffmpeg_executable() -> Option<PathBuf> {
-    if let Some(found) = find_binary_candidate(&["ffmpeg-shared.exe", "ffmpeg.exe", "ffmpeg"]) {
+    if let Some(found) =
+        find_binary_candidate(&["ffmpeg-shared.exe", "ffmpeg.exe", "ffmpeg-shared", "ffmpeg"])
+    {
         return Some(found);
     }
     if let Some(ort) = resolve_onnx_runtime_dll() {
         if let Some(dir) = ort.parent() {
-            for name in ["ffmpeg-shared.exe", "ffmpeg.exe"] {
+            for name in ["ffmpeg-shared.exe", "ffmpeg.exe", "ffmpeg-shared", "ffmpeg"] {
                 let cand = dir.join(name);
                 if cand.is_file() {
                     return Some(cand);
@@ -1086,15 +1278,23 @@ pub fn resolve_ffmpeg_executable() -> Option<PathBuf> {
             }
         }
     }
+    let plat_dir = platform_bin_dir();
+    let bin_names: &[&str] = if cfg!(windows) {
+        &["ffmpeg-shared.exe", "ffmpeg.exe"]
+    } else {
+        &["ffmpeg-shared", "ffmpeg"]
+    };
     for anc in Path::new(env!("CARGO_MANIFEST_DIR")).ancestors() {
-        let cand = anc
-            .join("electron")
-            .join("native")
-            .join("bin")
-            .join("win32-x64")
-            .join("ffmpeg-shared.exe");
-        if cand.is_file() {
-            return Some(cand);
+        for name in bin_names {
+            let cand = anc
+                .join("electron")
+                .join("native")
+                .join("bin")
+                .join(plat_dir)
+                .join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
         }
     }
     None
@@ -1148,5 +1348,3 @@ pub fn decode_video_frame_png(
     }
     Some(output.stdout)
 }
-
-

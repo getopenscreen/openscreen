@@ -1,0 +1,211 @@
+#ifndef OPENSCREEN_APP_H
+#define OPENSCREEN_APP_H
+
+/* Generated contract matching crates/openscreen-app/src/ffi.rs and cbindgen.toml */
+
+#include "openscreen_core.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct OsMcpRuntime OsMcpRuntime;
+
+const char *os_app_version(void);
+
+struct OsStatus os_app_default_config_dir(struct OsOwnedStr *out_path);
+struct OsStatus os_app_default_recordings_dir(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    struct OsOwnedStr *out_path);
+
+struct OsStatus os_app_theme_tokens_json(
+    bool dark_mode,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_supported_locales_json(struct OsOwnedStr *out_json);
+struct OsStatus os_app_locale_bundle_json(
+    const char *locales_dir_ptr,
+    size_t locales_dir_len,
+    const char *locale_ptr,
+    size_t locale_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_lucide_icon_shapes_json(
+    const char *icon_name_ptr,
+    size_t icon_name_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_studio_presets_json(struct OsOwnedStr *out_json);
+
+struct OsStatus os_app_presets_list_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_presets_create_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *name_ptr,
+    size_t name_len,
+    const char *appearance_json_ptr,
+    size_t appearance_json_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_presets_rename_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *id_ptr,
+    size_t id_len,
+    const char *new_name_ptr,
+    size_t new_name_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_presets_update_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *id_ptr,
+    size_t id_len,
+    const char *appearance_json_ptr,
+    size_t appearance_json_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_presets_delete(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *id_ptr,
+    size_t id_len);
+struct OsStatus os_app_presets_set_default(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *id_ptr,
+    size_t id_len);
+
+struct OsStatus os_app_shortcuts_load_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_shortcuts_save_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *shortcuts_json_ptr,
+    size_t shortcuts_json_len);
+struct OsStatus os_app_shortcuts_rebind_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *action_json_ptr,
+    size_t action_json_len,
+    const char *binding_json_ptr,
+    size_t binding_json_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_shortcuts_reset_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    struct OsOwnedStr *out_json);
+
+struct OsStatus os_app_settings_load_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_settings_save_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *settings_json_ptr,
+    size_t settings_json_len);
+struct OsStatus os_app_probe_stt_json(
+    const char *models_dir_ptr,
+    size_t models_dir_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_curated_models_json(
+    const char *provider_ptr,
+    size_t provider_len,
+    struct OsOwnedStr *out_json);
+
+struct OsStatus os_app_chat_load_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_chat_save_json(
+    const char *config_dir_ptr,
+    size_t config_dir_len,
+    const char *store_json_ptr,
+    size_t store_json_len);
+struct OsStatus os_app_chat_compact_json(
+    const char *store_json_ptr,
+    size_t store_json_len,
+    struct OsOwnedStr *out_json);
+
+struct OsStatus os_app_transcript_words_json(
+    const struct OsDocument *doc,
+    const char *lane_ptr,
+    size_t lane_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_transcript_set_word(
+    struct OsDocument *doc,
+    const char *asset_id_ptr,
+    size_t asset_id_len,
+    const char *word_id_ptr,
+    size_t word_id_len,
+    const char *text_ptr,
+    size_t text_len);
+struct OsStatus os_app_transcript_revert_word(
+    struct OsDocument *doc,
+    const char *asset_id_ptr,
+    size_t asset_id_len,
+    const char *word_id_ptr,
+    size_t word_id_len);
+struct OsStatus os_app_transcript_toggle_trim_span(
+    struct OsDocument *doc,
+    const char *asset_id_ptr,
+    size_t asset_id_len,
+    double start_sec,
+    double end_sec,
+    const char *reason_ptr,
+    size_t reason_len);
+struct OsStatus os_app_transcript_cut_fillers(
+    struct OsDocument *doc,
+    size_t *out_added);
+struct OsStatus os_app_transcript_cut_silences(
+    struct OsDocument *doc,
+    double min_gap_sec,
+    size_t *out_added);
+
+struct OsMcpRuntime *os_app_mcp_create(
+    const char *projects_dir_ptr,
+    size_t projects_dir_len);
+void os_app_mcp_destroy(struct OsMcpRuntime *rt);
+struct OsStatus os_app_mcp_apply_json(
+    struct OsMcpRuntime *rt,
+    const char *settings_json_ptr,
+    size_t settings_json_len,
+    const char *token_ptr,
+    size_t token_len,
+    struct OsOwnedStr *out_status_json);
+struct OsStatus os_app_mcp_status_json(
+    const struct OsMcpRuntime *rt,
+    struct OsOwnedStr *out_status_json);
+void os_app_mcp_stop(struct OsMcpRuntime *rt);
+
+struct OsStatus os_app_recordings_scan_json(
+    const char *dir_ptr,
+    size_t dir_len,
+    struct OsOwnedStr *out_json);
+struct OsStatus os_app_recordings_trash(
+    const char *path_ptr,
+    size_t path_len);
+struct OsStatus os_app_diagnostics_zip(
+    const char *snapshot_json_ptr,
+    size_t snapshot_json_len,
+    struct OsOwnedBytes *out_zip_bytes);
+struct OsStatus os_app_resolve_scene_assets_json(
+    const char *scene_json_ptr,
+    size_t scene_json_len,
+    struct OsOwnedStr *out_scene_json);
+struct OsStatus os_app_plan_auto_zooms_json(
+    const char *cursor_json_ptr,
+    size_t cursor_json_len,
+    double clip_duration_ms,
+    const char *clip_id_ptr,
+    size_t clip_id_len,
+    double clip_timeline_start_sec,
+    double clip_source_start_sec,
+    struct OsOwnedStr *out_zooms_json);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OPENSCREEN_APP_H */

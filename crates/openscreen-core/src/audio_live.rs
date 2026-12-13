@@ -4,6 +4,9 @@
 //! native scheduling across primary recording audio, `muteRanges`, `trimRanges`,
 //! speed segments, and auxiliary voiceover/mic/music tracks (`doc.audio_tracks`).
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
 
 use crate::document::{AudioTrackKind, AxcutAudioTrack, AxcutDocument};
@@ -82,6 +85,203 @@ impl MasterAvClock {
             }
         }
         resolve_audio_mix(doc, self.timeline_sec, self.mute_recording)
+    }
+}
+
+/// Lock-free UI <-> native audio engine playback clock bridge.
+///
+/// - The hardware audio render thread (WASAPI on Windows, CoreAudio/AVAudioEngine on macOS,
+///   PipeWire/PulseAudio on Linux) is the **sole** author of playback advancement when active,
+///   publishing hardware-heard presentation time (`written - queued_padding`) atomically.
+/// - The UI thread reads smoothly interpolated heard time (`read_heard_state`) and submits
+///   play/pause/seek requests via atomics — **zero mutex contention** during mouse scrubbing
+///   or high-refresh UI ticks.
+pub struct AtomicPlaybackClock {
+    origin: Instant,
+    playing: AtomicBool,
+    audio_active: AtomicBool,
+    /// Last published hardware-heard timeline position (f64 bits).
+    heard_base_bits: AtomicU64,
+    /// Last published write-head ceiling (f64 bits) so interpolation stays bounded.
+    written_ceil_bits: AtomicU64,
+    /// Last published effective playback rate (f64 bits, honoring speed regions).
+    rate_bits: AtomicU64,
+    /// Monotonic nanoseconds since `origin` when `heard_base_bits` was published.
+    publish_ns: AtomicU64,
+    /// Pending UI seek target (f64 bits) + generation counter.
+    pending_seek_bits: AtomicU64,
+    pending_seek_gen: AtomicU64,
+    applied_seek_gen: AtomicU64,
+    /// Pending UI play/pause toggle generation so UI changes override stale audio state.
+    play_cmd_gen: AtomicU64,
+    applied_play_gen: AtomicU64,
+    play_cmd_val: AtomicBool,
+    /// Monotonic floor to prevent sub-millisecond backward jitter between audio wakes.
+    last_reported_bits: AtomicU64,
+}
+
+impl Default for AtomicPlaybackClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AtomicPlaybackClock {
+    pub fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+            playing: AtomicBool::new(false),
+            audio_active: AtomicBool::new(false),
+            heard_base_bits: AtomicU64::new(0.0_f64.to_bits()),
+            written_ceil_bits: AtomicU64::new(0.0_f64.to_bits()),
+            rate_bits: AtomicU64::new(1.0_f64.to_bits()),
+            publish_ns: AtomicU64::new(0),
+            pending_seek_bits: AtomicU64::new(0.0_f64.to_bits()),
+            pending_seek_gen: AtomicU64::new(0),
+            applied_seek_gen: AtomicU64::new(0),
+            play_cmd_gen: AtomicU64::new(0),
+            applied_play_gen: AtomicU64::new(0),
+            play_cmd_val: AtomicBool::new(false),
+            last_reported_bits: AtomicU64::new(0.0_f64.to_bits()),
+        }
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.origin.elapsed().as_nanos().min(u64::MAX as u128) as u64
+    }
+
+    pub fn set_audio_active(&self, active: bool) {
+        self.audio_active.store(active, Ordering::Release);
+    }
+
+    pub fn is_audio_active(&self) -> bool {
+        self.audio_active.load(Ordering::Acquire)
+    }
+
+    /// Windows WASAPI alias for [`Self::set_audio_active`].
+    pub fn set_wasapi_active(&self, active: bool) {
+        self.set_audio_active(active);
+    }
+
+    /// Windows WASAPI alias for [`Self::is_audio_active`].
+    pub fn is_wasapi_active(&self) -> bool {
+        self.is_audio_active()
+    }
+
+    /// Lock-free UI seek request (used on pointer scrub, keyboard step, click-to-seek).
+    pub fn request_seek(&self, sec: f64) {
+        let clamped = if sec.is_finite() { sec.max(0.0) } else { 0.0 };
+        let bits = clamped.to_bits();
+        self.pending_seek_bits.store(bits, Ordering::Relaxed);
+        self.heard_base_bits.store(bits, Ordering::Relaxed);
+        self.written_ceil_bits.store(bits, Ordering::Relaxed);
+        self.last_reported_bits.store(bits, Ordering::Relaxed);
+        self.publish_ns.store(self.now_ns(), Ordering::Relaxed);
+        self.pending_seek_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Lock-free UI play/pause command.
+    pub fn set_playing(&self, playing: bool, current_sec: f64) {
+        let clamped = if current_sec.is_finite() {
+            current_sec.max(0.0)
+        } else {
+            0.0
+        };
+        let bits = clamped.to_bits();
+        self.play_cmd_val.store(playing, Ordering::Relaxed);
+        self.playing.store(playing, Ordering::Relaxed);
+        self.heard_base_bits.store(bits, Ordering::Relaxed);
+        self.written_ceil_bits
+            .store((clamped + 0.06).to_bits(), Ordering::Relaxed);
+        self.last_reported_bits.store(bits, Ordering::Relaxed);
+        self.publish_ns.store(self.now_ns(), Ordering::Relaxed);
+        self.play_cmd_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Called by the audio render thread to apply any pending UI seek/play commands
+    /// onto `clock` against `doc`. Returns `true` if a seek was applied.
+    pub fn drain_commands(&self, clock: &mut MasterAvClock, doc: &AxcutDocument) -> bool {
+        let p_gen = self.play_cmd_gen.load(Ordering::Acquire);
+        if p_gen != self.applied_play_gen.load(Ordering::Relaxed) {
+            let want_play = self.play_cmd_val.load(Ordering::Relaxed);
+            clock.playing = want_play;
+            self.applied_play_gen.store(p_gen, Ordering::Release);
+        }
+        let s_gen = self.pending_seek_gen.load(Ordering::Acquire);
+        if s_gen != self.applied_seek_gen.load(Ordering::Relaxed) {
+            let target = f64::from_bits(self.pending_seek_bits.load(Ordering::Relaxed));
+            clock.seek(target, doc);
+            self.applied_seek_gen.store(s_gen, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    /// Published by the audio render thread right after writing a PCM block into the hardware ring.
+    pub fn publish_audio_state(
+        &self,
+        heard_sec: f64,
+        written_sec: f64,
+        effective_rate: f64,
+        playing: bool,
+    ) {
+        // Ignore stale audio publication if UI just issued a newer seek or play toggle.
+        if self.pending_seek_gen.load(Ordering::Acquire)
+            != self.applied_seek_gen.load(Ordering::Relaxed)
+            || self.play_cmd_gen.load(Ordering::Acquire)
+                != self.applied_play_gen.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        self.heard_base_bits
+            .store(heard_sec.max(0.0).to_bits(), Ordering::Relaxed);
+        self.written_ceil_bits
+            .store(written_sec.max(heard_sec).max(0.0).to_bits(), Ordering::Relaxed);
+        self.rate_bits
+            .store(effective_rate.max(0.01).to_bits(), Ordering::Relaxed);
+        self.publish_ns.store(self.now_ns(), Ordering::Relaxed);
+        self.playing.store(playing, Ordering::Release);
+        if !playing {
+            self.last_reported_bits
+                .store(written_sec.max(0.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Windows WASAPI alias for [`Self::publish_audio_state`].
+    pub fn publish_wasapi_state(
+        &self,
+        heard_sec: f64,
+        written_sec: f64,
+        effective_rate: f64,
+        playing: bool,
+    ) {
+        self.publish_audio_state(heard_sec, written_sec, effective_rate, playing);
+    }
+
+    /// Lock-free read of smoothly interpolated hardware-heard playback time & playing state.
+    pub fn read_heard_state(&self) -> (f64, bool) {
+        let playing = self.playing.load(Ordering::Acquire);
+        let base = f64::from_bits(self.heard_base_bits.load(Ordering::Relaxed));
+        if !playing {
+            let ceil = f64::from_bits(self.written_ceil_bits.load(Ordering::Relaxed));
+            return (ceil.max(base), false);
+        }
+        let ceil = f64::from_bits(self.written_ceil_bits.load(Ordering::Relaxed));
+        let rate = f64::from_bits(self.rate_bits.load(Ordering::Relaxed)).clamp(0.05, 16.0);
+        let pub_ns = self.publish_ns.load(Ordering::Relaxed);
+        let now_ns = self.now_ns();
+        let elapsed = (now_ns.saturating_sub(pub_ns) as f64 / 1_000_000_000.0).clamp(0.0, 0.030);
+        let interp = (base + elapsed * rate).clamp(0.0, ceil.max(base));
+        let prev = f64::from_bits(self.last_reported_bits.load(Ordering::Relaxed));
+        // Keep forward playback strictly monotonic within small jitter bounds.
+        let mono = if interp + 0.050 >= prev && interp < prev {
+            prev
+        } else {
+            interp
+        };
+        self.last_reported_bits
+            .store(mono.to_bits(), Ordering::Relaxed);
+        (mono, true)
     }
 }
 
@@ -312,5 +512,48 @@ mod tests {
         // PCM mix clamps safely
         let mixed = mix_pcm_buffers(&[(&[0.8, -0.8], 1.0), (&[0.5, -0.5], 1.0)], 2);
         assert_eq!(mixed, vec![1.0, -1.0]);
+    }
+
+    #[test]
+    fn atomic_playback_clock_syncs_seek_play_and_monotonic_reads() {
+        let mut doc = create_empty_document("clk_p", "Clock Test", "2026-01-01T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+        });
+
+        let atomic = AtomicPlaybackClock::new();
+        assert!(!atomic.is_audio_active());
+        atomic.set_audio_active(true);
+        assert!(atomic.is_audio_active());
+        assert!(atomic.is_wasapi_active());
+
+        let mut master = MasterAvClock::default();
+        atomic.set_playing(true, 1.5);
+        atomic.request_seek(3.25);
+        let sought = atomic.drain_commands(&mut master, &doc);
+        assert!(sought);
+        assert!(master.playing);
+        assert!((master.timeline_sec - 3.25).abs() < 1e-6);
+
+        atomic.publish_audio_state(3.25, 3.35, 1.0, true);
+        let (t1, playing1) = atomic.read_heard_state();
+        assert!(playing1);
+        assert!((3.25..=3.35).contains(&t1));
+
+        // Tiny backward jitter from hardware wake is clamped monotonically.
+        atomic.publish_audio_state(3.24, 3.35, 1.0, true);
+        let (t2, playing2) = atomic.read_heard_state();
+        assert!(playing2);
+        assert!(t2 >= t1);
     }
 }

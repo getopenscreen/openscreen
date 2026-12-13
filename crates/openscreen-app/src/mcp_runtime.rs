@@ -7,14 +7,19 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use openscreen_core::secrets::{McpSettings, SecretStore, SecretString, DEFAULT_MCP_PORT, MCP_TOKEN_FILE};
+use serde::{Deserialize, Serialize};
+
+use openscreen_core::secrets::{
+    McpSettings, SecretStore, SecretString, DEFAULT_MCP_PORT, MCP_TOKEN_FILE,
+};
 use openscreen_core::store::ProjectStore;
 use openscreen_mcp::http::McpHttpServer;
 use openscreen_mcp::McpServer;
 
 const VAULT_MCP_TOKEN_ACCOUNT: &str = "openscreen.mcp.token";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McpRuntimeStatus {
     pub running: bool,
     pub enabled: bool,
@@ -40,7 +45,9 @@ impl Default for McpRuntimeStatus {
 }
 
 pub fn claude_code_command(url: &str, token: &str) -> String {
-    format!("claude mcp add --transport http openscreen {url} --header \"Authorization: Bearer {token}\"")
+    format!(
+        "claude mcp add --transport http openscreen {url} --header \"Authorization: Bearer {token}\""
+    )
 }
 
 pub fn codex_command(url: &str) -> String {
@@ -82,6 +89,15 @@ fn fill_entropy(buf: &mut [u8]) {
             return;
         }
     }
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = fs::File::open("/dev/urandom") {
+            if f.read_exact(buf).is_ok() {
+                return;
+            }
+        }
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -107,7 +123,9 @@ pub fn load_or_create_mcp_token(vault: &dyn SecretStore, config_dir: &Path) -> S
     if let Ok(raw) = fs::read_to_string(&token_path) {
         let s = raw.trim().to_owned();
         if !s.is_empty() {
-            if let Err(err) = vault.set_secret(VAULT_MCP_TOKEN_ACCOUNT, &SecretString::new(s.clone())) {
+            if let Err(err) =
+                vault.set_secret(VAULT_MCP_TOKEN_ACCOUNT, &SecretString::new(s.clone()))
+            {
                 eprintln!("[mcp_runtime] vault set_secret failed: {err:#}");
             }
             return s;
@@ -125,7 +143,10 @@ pub fn regenerate_mcp_token(vault: &dyn SecretStore, config_dir: &Path) -> Strin
 }
 
 fn store_mcp_token(vault: &dyn SecretStore, config_dir: &Path, token: &str) {
-    if let Err(err) = vault.set_secret(VAULT_MCP_TOKEN_ACCOUNT, &SecretString::new(token.to_owned())) {
+    if let Err(err) = vault.set_secret(
+        VAULT_MCP_TOKEN_ACCOUNT,
+        &SecretString::new(token.to_owned()),
+    ) {
         eprintln!("[mcp_runtime] vault set_secret failed: {err:#}");
     }
     if let Err(err) = fs::create_dir_all(config_dir) {

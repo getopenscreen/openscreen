@@ -33,7 +33,8 @@ struct ChatSessionsDisk {
     pub sessions: Vec<ChatSessionRecord>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatSessionStore {
     pub active_session_id: String,
     pub sessions: Vec<ChatSessionRecord>,
@@ -279,8 +280,8 @@ pub fn list_provider_models(
                 let hdr_refs: Vec<(&str, &str)> =
                     hdrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
                 if let Ok((200..=299, bytes)) = crate::settings_store::winhttp_request_bytes(
-                    &endpoint,
                     "GET",
+                    &endpoint,
                     &hdr_refs,
                     None,
                     std::time::Duration::from_secs(8),

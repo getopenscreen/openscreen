@@ -20,6 +20,8 @@ include = [
     "OsDocument",
     "OsStore",
     "OsHistory",
+    "OsPerfTelemetry",
+    "OsPlaybackClock",
 ]
 
 [parse]

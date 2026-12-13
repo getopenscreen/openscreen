@@ -11,7 +11,7 @@ pub enum ThemeMode {
     Dark,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RgbaColor {
     pub r: f32,
     pub g: f32,
@@ -42,7 +42,8 @@ impl RgbaColor {
 }
 
 /// Exact palette and layout metrics from `design/tokens/v4.css` (Light & Dark themes).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ThemeTokens {
     pub mode: ThemeMode,
     pub bg: RgbaColor,
@@ -189,7 +190,8 @@ pub fn is_rtl_locale(locale: &str) -> bool {
 }
 
 /// Loaded i18n JSON namespaces from `src/i18n/locales/<locale>/*.json` with English fallback.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LocaleBundle {
     pub locale: String,
     pub rtl: bool,
@@ -255,13 +257,18 @@ pub fn resolve_locale_bundle(locales_dir: Option<&Path>, locale: &str) -> Locale
             }
         }
     }
-    for rel in ["src/i18n/locales", "../src/i18n/locales", "../../src/i18n/locales"] {
+    for rel in [
+        "src/i18n/locales",
+        "../src/i18n/locales",
+        "../../src/i18n/locales",
+    ] {
         let p = Path::new(rel);
         if p.is_dir() {
             return LocaleBundle::load_from_dir(p, locale);
         }
     }
-    let manifest_locales = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src/i18n/locales");
+    let manifest_locales =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src/i18n/locales");
     if manifest_locales.is_dir() {
         return LocaleBundle::load_from_dir(&manifest_locales, locale);
     }

@@ -17,6 +17,7 @@ members = [
     "compositor-view-napi",
     "openscreen-core",
     "openscreen-mcp",
+    "openscreen-app",
     "openscreen-cli",
     "openscreen-eval",
     "openscreen-win",
@@ -34,6 +35,7 @@ edition = "2021"
 openscreen-compositor = { path = "compositor" }
 openscreen-core = { path = "openscreen-core" }
 openscreen-mcp = { path = "openscreen-mcp" }
+openscreen-app = { path = "openscreen-app" }
 openscreen-eval = { path = "openscreen-eval" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

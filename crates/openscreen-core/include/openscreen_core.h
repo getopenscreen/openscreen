@@ -33,6 +33,8 @@ typedef struct OsEngine OsEngine;
 typedef struct OsDocument OsDocument;
 typedef struct OsStore OsStore;
 typedef struct OsHistory OsHistory;
+typedef struct OsPerfTelemetry OsPerfTelemetry;
+typedef struct OsPlaybackClock OsPlaybackClock;
 
 typedef struct OsGpuSurfaceDesc {
     enum OsGpuBackend backend;
@@ -176,6 +178,59 @@ struct OsStatus os_export_plan_json(
     const char *cfg_json_ptr,
     size_t cfg_json_len,
     struct OsOwnedStr *out_plan_json);
+
+struct OsPerfTelemetry *os_perf_create_from_env(void);
+struct OsPerfTelemetry *os_perf_create_with_path(
+    const char *path_ptr,
+    size_t path_len);
+void os_perf_destroy(struct OsPerfTelemetry *perf);
+bool os_perf_is_enabled(const struct OsPerfTelemetry *perf);
+void os_perf_record_ui_frame(
+    const struct OsPerfTelemetry *perf,
+    double frame_ms,
+    bool playing,
+    bool scrubbing,
+    double timeline_sec,
+    double mouse_to_present_ms);
+void os_perf_record_a11y_sync(
+    const struct OsPerfTelemetry *perf,
+    bool during_scrub);
+void os_perf_record_video_decode(
+    const struct OsPerfTelemetry *perf,
+    double decode_ms,
+    bool cache_hit,
+    bool keyframe_preview,
+    int8_t is_hw,
+    const char *backend_ptr,
+    size_t backend_len);
+void os_perf_flush(const struct OsPerfTelemetry *perf);
+struct OsStatus os_perf_report_json(
+    const struct OsPerfTelemetry *perf,
+    struct OsOwnedStr *out_json);
+
+struct OsPlaybackClock *os_clock_create(void);
+void os_clock_destroy(struct OsPlaybackClock *clock);
+void os_clock_set_audio_active(
+    const struct OsPlaybackClock *clock,
+    bool active);
+bool os_clock_is_audio_active(const struct OsPlaybackClock *clock);
+void os_clock_request_seek(
+    const struct OsPlaybackClock *clock,
+    double sec);
+void os_clock_set_playing(
+    const struct OsPlaybackClock *clock,
+    bool playing,
+    double current_sec);
+void os_clock_publish_audio_state(
+    const struct OsPlaybackClock *clock,
+    double heard_sec,
+    double written_sec,
+    double effective_rate,
+    bool playing);
+struct OsStatus os_clock_read_heard_state(
+    const struct OsPlaybackClock *clock,
+    double *out_heard_sec,
+    bool *out_playing);
 
 #ifdef __cplusplus
 }

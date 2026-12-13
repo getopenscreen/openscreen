@@ -427,7 +427,7 @@ fn mcp_http_server_enforces_bearer_and_allow_edits_gate() {
 #[test]
 fn style_preset_crud_and_apply_mutates_stage_pixels() {
     use openscreen_core::store::next_unique_id;
-    use openscreen_win::presets_store::{StylePresetAppearance, StylePresetStore};
+    use openscreen_win::presets_store::{appearance_from_editor_state, StylePresetStore};
 
     let root = std::env::temp_dir().join(format!("os_presets_e2e_{}", next_unique_id("p")));
     std::fs::create_dir_all(&root).unwrap();
@@ -440,7 +440,7 @@ fn style_preset_crud_and_apply_mutates_stage_pixels() {
     );
     state.apply_panel_action(InspectorControlAction::SelectWallpaperNum(1));
     let created = store
-        .create("Neon Desk", StylePresetAppearance::from_state(&state))
+        .create("Neon Desk", appearance_from_editor_state(&state))
         .unwrap();
     let renamed = store.rename(&created.id, "Neon Studio").unwrap();
     assert_eq!(renamed.name, "Neon Studio");

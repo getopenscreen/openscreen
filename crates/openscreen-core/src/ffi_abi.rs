@@ -14,10 +14,11 @@ use std::slice;
 
 use crate::ai::{run_agent_loop, AgentLoopConfig, ChatMessage, PROVIDER_DEFINITIONS};
 use crate::ai_http::{HttpsSseTransport, HttpsTransportConfig};
-use crate::audio_live::resolve_audio_mix;
+use crate::audio_live::{resolve_audio_mix, AtomicPlaybackClock};
 use crate::commands::{apply_command_raw, CommandHistory, CommandOutcome, DocumentCommand};
 use crate::document::{parse_document_file, validate_document, AxcutDocument};
 use crate::export::{build_export_plan, ExportConfig};
+use crate::perf_telemetry::PerfTelemetry;
 use crate::scene::{build_scene_description, SceneOutput};
 use crate::secrets::{
     migrate_electron_safestorage, InMemorySecretStore, NativeSafeStorageDecryptor,
@@ -112,6 +113,14 @@ impl OsOwnedBytes {
             cap: 0,
         }
     }
+
+    pub fn from_vec(mut bytes: Vec<u8>) -> Self {
+        let len = bytes.len();
+        let cap = bytes.capacity();
+        let ptr = bytes.as_mut_ptr();
+        std::mem::forget(bytes);
+        Self { ptr, len, cap }
+    }
 }
 
 #[repr(C)]
@@ -122,14 +131,14 @@ pub struct OsStatus {
 }
 
 impl OsStatus {
-    fn ok() -> Self {
+    pub fn ok() -> Self {
         Self {
             code: OsStatusCode::Ok,
             message: OsOwnedStr::empty(),
         }
     }
 
-    fn err(code: OsStatusCode, msg: impl Into<String>) -> Self {
+    pub fn err(code: OsStatusCode, msg: impl Into<String>) -> Self {
         Self {
             code,
             message: OsOwnedStr::from_string(msg.into()),
@@ -145,6 +154,20 @@ pub struct OsEngine {
 /// Opaque parsed `AxcutDocument` v9 handle.
 pub struct OsDocument {
     doc: AxcutDocument,
+}
+
+impl OsDocument {
+    pub fn from_doc(doc: AxcutDocument) -> Self {
+        Self { doc }
+    }
+
+    pub fn doc(&self) -> &AxcutDocument {
+        &self.doc
+    }
+
+    pub fn doc_mut(&mut self) -> &mut AxcutDocument {
+        &mut self.doc
+    }
 }
 
 #[no_mangle]
@@ -670,6 +693,16 @@ pub struct OsHistory {
     history: CommandHistory,
 }
 
+impl OsHistory {
+    pub fn inner(&self) -> &CommandHistory {
+        &self.history
+    }
+
+    pub fn inner_mut(&mut self) -> &mut CommandHistory {
+        &mut self.history
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn os_history_create() -> *mut OsHistory {
     Box::into_raw(Box::new(OsHistory {
@@ -980,5 +1013,330 @@ pub unsafe extern "C" fn os_export_plan_json(
             OsStatus::ok()
         }
         Err(err) => OsStatus::err(OsStatusCode::ValidationError, format!("{err:#}")),
+    }
+}
+
+/// Opaque opt-in performance telemetry handle (`OPENSCREEN_PERF_LOG`).
+pub struct OsPerfTelemetry {
+    telemetry: PerfTelemetry,
+}
+
+/// Create an [`OsPerfTelemetry`] handle configured from `OPENSCREEN_PERF_LOG`.
+#[no_mangle]
+pub extern "C" fn os_perf_create_from_env() -> *mut OsPerfTelemetry {
+    Box::into_raw(Box::new(OsPerfTelemetry {
+        telemetry: PerfTelemetry::from_env(),
+    }))
+}
+
+/// Create an enabled [`OsPerfTelemetry`] handle writing JSON summaries to `path`.
+///
+/// # Safety
+/// `path_ptr` must be valid for `path_len` UTF-8 bytes (or null/0 to create a disabled handle).
+#[no_mangle]
+pub unsafe extern "C" fn os_perf_create_with_path(
+    path_ptr: *const c_char,
+    path_len: usize,
+) -> *mut OsPerfTelemetry {
+    let telemetry = if !path_ptr.is_null() && path_len > 0 {
+        match unsafe { slice_to_utf8(path_ptr, path_len) } {
+            Some(p) if !p.is_empty() => PerfTelemetry::with_path(PathBuf::from(p)),
+            _ => PerfTelemetry::disabled(),
+        }
+    } else {
+        PerfTelemetry::disabled()
+    };
+    Box::into_raw(Box::new(OsPerfTelemetry { telemetry }))
+}
+
+/// # Safety
+/// `perf` must be null or a valid pointer previously returned by `os_perf_create_*`.
+#[no_mangle]
+pub unsafe extern "C" fn os_perf_destroy(perf: *mut OsPerfTelemetry) {
+    if !perf.is_null() {
+        drop(unsafe { Box::from_raw(perf) });
+    }
+}
+
+/// Return `true` when telemetry is active.
+///
+/// # Safety
+/// `perf` may be null (returns `false`).
+#[no_mangle]
+pub unsafe extern "C" fn os_perf_is_enabled(perf: *const OsPerfTelemetry) -> bool {
+    if perf.is_null() {
+        return false;
+    }
+    unsafe { &*perf }.telemetry.is_enabled()
+}
+
+/// Record a presented UI frame sample. Pass negative/NaN `mouse_to_present_ms` when unavailable.
+///
+/// # Safety
+/// `perf` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_perf_record_ui_frame(
+    perf: *const OsPerfTelemetry,
+    frame_ms: f64,
+    playing: bool,
+    scrubbing: bool,
+    timeline_sec: f64,
+    mouse_to_present_ms: f64,
+) {
+    if perf.is_null() {
+        return;
+    }
+    let m2p = if mouse_to_present_ms.is_finite() && mouse_to_present_ms >= 0.0 {
+        Some(mouse_to_present_ms)
+    } else {
+        None
+    };
+    unsafe { &*perf }
+        .telemetry
+        .record_ui_frame(frame_ms, playing, scrubbing, timeline_sec, m2p);
+}
+
+/// Record an accessibility tree sync (UIA / VoiceOver / AT-SPI).
+///
+/// # Safety
+/// `perf` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_perf_record_a11y_sync(
+    perf: *const OsPerfTelemetry,
+    during_scrub: bool,
+) {
+    if perf.is_null() {
+        return;
+    }
+    unsafe { &*perf }.telemetry.record_a11y_sync(during_scrub);
+}
+
+/// Record a video decode sample. `is_hw`: `-1` = unknown, `0` = software, `1` = hardware.
+///
+/// # Safety
+/// `perf` may be null (no-op); `backend_ptr` may be null if `backend_len == 0`.
+#[no_mangle]
+pub unsafe extern "C" fn os_perf_record_video_decode(
+    perf: *const OsPerfTelemetry,
+    decode_ms: f64,
+    cache_hit: bool,
+    keyframe_preview: bool,
+    is_hw: i8,
+    backend_ptr: *const c_char,
+    backend_len: usize,
+) {
+    if perf.is_null() {
+        return;
+    }
+    let hw = match is_hw {
+        v if v > 0 => Some(true),
+        0 => Some(false),
+        _ => None,
+    };
+    let backend = if !backend_ptr.is_null() && backend_len > 0 {
+        unsafe { slice_to_utf8(backend_ptr, backend_len) }
+    } else {
+        None
+    };
+    unsafe { &*perf }.telemetry.record_video_decode_with_backend(
+        decode_ms,
+        cache_hit,
+        keyframe_preview,
+        hw,
+        backend,
+    );
+}
+
+/// Immediately flush the telemetry JSON summary to disk.
+///
+/// # Safety
+/// `perf` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_perf_flush(perf: *const OsPerfTelemetry) {
+    if perf.is_null() {
+        return;
+    }
+    unsafe { &*perf }.telemetry.flush_now();
+}
+
+/// Serialize the current telemetry summary report to JSON without waiting for periodic flush.
+///
+/// # Safety
+/// `perf` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_perf_report_json(
+    perf: *const OsPerfTelemetry,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if perf.is_null() || out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_perf_report_json");
+    }
+    let Some(report) = unsafe { &*perf }.telemetry.snapshot_report() else {
+        return OsStatus::err(OsStatusCode::NotFound, "telemetry is disabled");
+    };
+    match serde_json::to_string(&report) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Opaque lock-free playback clock handle bridging UI and native audio threads.
+pub struct OsPlaybackClock {
+    clock: AtomicPlaybackClock,
+}
+
+#[no_mangle]
+pub extern "C" fn os_clock_create() -> *mut OsPlaybackClock {
+    Box::into_raw(Box::new(OsPlaybackClock {
+        clock: AtomicPlaybackClock::new(),
+    }))
+}
+
+/// # Safety
+/// `clock` must be null or a valid pointer previously returned by [`os_clock_create`].
+#[no_mangle]
+pub unsafe extern "C" fn os_clock_destroy(clock: *mut OsPlaybackClock) {
+    if !clock.is_null() {
+        drop(unsafe { Box::from_raw(clock) });
+    }
+}
+
+/// # Safety
+/// `clock` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_clock_set_audio_active(clock: *const OsPlaybackClock, active: bool) {
+    if !clock.is_null() {
+        unsafe { &*clock }.clock.set_audio_active(active);
+    }
+}
+
+/// # Safety
+/// `clock` may be null (returns `false`).
+#[no_mangle]
+pub unsafe extern "C" fn os_clock_is_audio_active(clock: *const OsPlaybackClock) -> bool {
+    if clock.is_null() {
+        return false;
+    }
+    unsafe { &*clock }.clock.is_audio_active()
+}
+
+/// # Safety
+/// `clock` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_clock_request_seek(clock: *const OsPlaybackClock, sec: f64) {
+    if !clock.is_null() {
+        unsafe { &*clock }.clock.request_seek(sec);
+    }
+}
+
+/// # Safety
+/// `clock` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_clock_set_playing(
+    clock: *const OsPlaybackClock,
+    playing: bool,
+    current_sec: f64,
+) {
+    if !clock.is_null() {
+        unsafe { &*clock }.clock.set_playing(playing, current_sec);
+    }
+}
+
+/// # Safety
+/// `clock` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_clock_publish_audio_state(
+    clock: *const OsPlaybackClock,
+    heard_sec: f64,
+    written_sec: f64,
+    effective_rate: f64,
+    playing: bool,
+) {
+    if !clock.is_null() {
+        unsafe { &*clock }
+            .clock
+            .publish_audio_state(heard_sec, written_sec, effective_rate, playing);
+    }
+}
+
+/// # Safety
+/// `clock`, `out_heard_sec`, and `out_playing` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_clock_read_heard_state(
+    clock: *const OsPlaybackClock,
+    out_heard_sec: *mut f64,
+    out_playing: *mut bool,
+) -> OsStatus {
+    if clock.is_null() || out_heard_sec.is_null() || out_playing.is_null() {
+        return OsStatus::err(
+            OsStatusCode::InvalidArgument,
+            "null pointer in os_clock_read_heard_state",
+        );
+    }
+    let (heard, playing) = unsafe { &*clock }.clock.read_heard_state();
+    unsafe {
+        *out_heard_sec = heard;
+        *out_playing = playing;
+    }
+    OsStatus::ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perf_and_clock_ffi_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openscreen-core-ffi-perf-{}.json",
+            std::process::id()
+        ));
+        let path_str = tmp.to_string_lossy().to_string();
+        unsafe {
+            let perf = os_perf_create_with_path(path_str.as_ptr() as *const c_char, path_str.len());
+            assert!(os_perf_is_enabled(perf));
+            os_perf_record_ui_frame(perf, 4.0, true, false, 1.25, 2.5);
+            os_perf_record_a11y_sync(perf, false);
+            let backend = "videotoolbox";
+            os_perf_record_video_decode(
+                perf,
+                1.8,
+                false,
+                true,
+                1,
+                backend.as_ptr() as *const c_char,
+                backend.len(),
+            );
+            let mut out = OsOwnedStr::empty();
+            let status = os_perf_report_json(perf, &mut out);
+            assert_eq!(status.code, OsStatusCode::Ok);
+            let s = std::str::from_utf8(slice::from_raw_parts(out.ptr as *const u8, out.len))
+                .unwrap()
+                .to_string();
+            assert!(s.contains("\"videotoolbox\""));
+            assert!(s.contains("\"a11y_syncs_total\":1"));
+            os_str_free(out);
+            os_perf_flush(perf);
+            os_perf_destroy(perf);
+        }
+        let _ = std::fs::remove_file(&tmp);
+
+        unsafe {
+            let clk = os_clock_create();
+            assert!(!os_clock_is_audio_active(clk));
+            os_clock_set_audio_active(clk, true);
+            assert!(os_clock_is_audio_active(clk));
+            os_clock_set_playing(clk, true, 2.0);
+            let mut heard = 0.0;
+            let mut playing = false;
+            let st = os_clock_read_heard_state(clk, &mut heard, &mut playing);
+            assert_eq!(st.code, OsStatusCode::Ok);
+            assert!(playing);
+            assert!((2.0..=2.07).contains(&heard));
+            os_clock_destroy(clk);
+        }
     }
 }

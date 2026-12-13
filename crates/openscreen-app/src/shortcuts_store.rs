@@ -1,4 +1,8 @@
 //! Rebindable editor keyboard shortcuts persisted to `<config_dir>/shortcuts.json`.
+//!
+//! Stores canonical virtual-key codes (`vk`) for backwards compatibility with existing
+//! `shortcuts.json` files while exposing portable [`KeyCode`] conversion and OS-aware
+//! keycap formatting (`Cmd` on macOS, `Ctrl` on Windows/Linux).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -64,10 +68,83 @@ impl ShortcutActionId {
     }
 }
 
+/// Portable logical key representation mapped losslessly to/from `ShortcutBinding::vk`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum KeyCode {
+    Space,
+    Left,
+    Up,
+    Right,
+    Down,
+    Backspace,
+    Delete,
+    Enter,
+    Escape,
+    Function(u8),
+    Char(char),
+    Raw(u16),
+}
+
+impl KeyCode {
+    pub fn from_vk(vk: u16) -> Self {
+        match vk {
+            0x20 => Self::Space,
+            0x25 => Self::Left,
+            0x26 => Self::Up,
+            0x27 => Self::Right,
+            0x28 => Self::Down,
+            0x08 => Self::Backspace,
+            0x2E => Self::Delete,
+            0x0D => Self::Enter,
+            0x1B => Self::Escape,
+            0x70..=0x7B => Self::Function((vk - 0x70 + 1) as u8),
+            0x30..=0x39 | 0x41..=0x5A => Self::Char((vk as u8) as char),
+            other => Self::Raw(other),
+        }
+    }
+
+    pub fn to_vk(self) -> u16 {
+        match self {
+            Self::Space => 0x20,
+            Self::Left => 0x25,
+            Self::Up => 0x26,
+            Self::Right => 0x27,
+            Self::Down => 0x28,
+            Self::Backspace => 0x08,
+            Self::Delete => 0x2E,
+            Self::Enter => 0x0D,
+            Self::Escape => 0x1B,
+            Self::Function(n) if (1..=12).contains(&n) => 0x70 + (n as u16 - 1),
+            Self::Function(n) => n as u16,
+            Self::Char(ch) => ch.to_ascii_uppercase() as u16,
+            Self::Raw(v) => v,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Space => "Space".to_owned(),
+            Self::Left => "Left".to_owned(),
+            Self::Up => "Up".to_owned(),
+            Self::Right => "Right".to_owned(),
+            Self::Down => "Down".to_owned(),
+            Self::Backspace => "Backspace".to_owned(),
+            Self::Delete => "Delete".to_owned(),
+            Self::Enter => "Enter".to_owned(),
+            Self::Escape => "Esc".to_owned(),
+            Self::Function(n) => format!("F{n}"),
+            Self::Char(c) => c.to_ascii_uppercase().to_string(),
+            Self::Raw(other) => format!("Key({other:#x})"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShortcutBinding {
     pub vk: u16,
+    /// Primary command modifier (`Ctrl` on Windows/Linux, `Cmd` on macOS).
     #[serde(default)]
     pub ctrl: bool,
     #[serde(default)]
@@ -77,35 +154,44 @@ pub struct ShortcutBinding {
 }
 
 impl ShortcutBinding {
-    pub fn format_keycap(&self) -> String {
+    pub fn from_key_code(key: KeyCode, primary_mod: bool, shift: bool, alt: bool) -> Self {
+        Self {
+            vk: key.to_vk(),
+            ctrl: primary_mod,
+            shift,
+            alt,
+        }
+    }
+
+    pub fn key_code(&self) -> KeyCode {
+        KeyCode::from_vk(self.vk)
+    }
+
+    pub fn format_keycap_for_os(&self, is_macos: bool) -> String {
         let mut parts = Vec::new();
         if self.ctrl {
-            parts.push("Ctrl".to_owned());
+            parts.push(if is_macos {
+                "Cmd".to_owned()
+            } else {
+                "Ctrl".to_owned()
+            });
         }
         if self.shift {
             parts.push("Shift".to_owned());
         }
         if self.alt {
-            parts.push("Alt".to_owned());
+            parts.push(if is_macos {
+                "Option".to_owned()
+            } else {
+                "Alt".to_owned()
+            });
         }
-        parts.push(vk_label(self.vk));
+        parts.push(self.key_code().label());
         parts.join(" + ")
     }
-}
 
-fn vk_label(vk: u16) -> String {
-    match vk {
-        0x20 => "Space".to_owned(),
-        0x25 => "Left".to_owned(),
-        0x26 => "Up".to_owned(),
-        0x27 => "Right".to_owned(),
-        0x28 => "Down".to_owned(),
-        0x08 => "Backspace".to_owned(),
-        0x2E => "Delete".to_owned(),
-        0x0D => "Enter".to_owned(),
-        0x70..=0x7B => format!("F{}", vk - 0x70 + 1),
-        0x30..=0x39 | 0x41..=0x5A => ((vk as u8) as char).to_string(),
-        other => format!("Key({other:#x})"),
+    pub fn format_keycap(&self) -> String {
+        self.format_keycap_for_os(cfg!(target_os = "macos"))
     }
 }
 
@@ -126,51 +212,111 @@ impl ShortcutMap {
         let mut bindings = BTreeMap::new();
         bindings.insert(
             ShortcutActionId::ToggleRecording,
-            ShortcutBinding { vk: b'O' as u16, ctrl: true, shift: true, alt: false },
+            ShortcutBinding {
+                vk: b'O' as u16,
+                ctrl: true,
+                shift: true,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::AddZoom,
-            ShortcutBinding { vk: b'Z' as u16, ctrl: false, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'Z' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::AddTrim,
-            ShortcutBinding { vk: b'T' as u16, ctrl: false, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'T' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::AddSpeed,
-            ShortcutBinding { vk: b'S' as u16, ctrl: false, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'S' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::SplitClip,
-            ShortcutBinding { vk: b'C' as u16, ctrl: false, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'C' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::AddAnnotation,
-            ShortcutBinding { vk: b'A' as u16, ctrl: false, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'A' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::AddAudio,
-            ShortcutBinding { vk: b'M' as u16, ctrl: false, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'M' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::RecordVoiceover,
-            ShortcutBinding { vk: b'V' as u16, ctrl: false, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'V' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::Duplicate,
-            ShortcutBinding { vk: b'D' as u16, ctrl: true, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'D' as u16,
+                ctrl: true,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::PlayPause,
-            ShortcutBinding { vk: 0x20, ctrl: false, shift: false, alt: false },
+            ShortcutBinding {
+                vk: 0x20,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::Copy,
-            ShortcutBinding { vk: b'C' as u16, ctrl: true, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'C' as u16,
+                ctrl: true,
+                shift: false,
+                alt: false,
+            },
         );
         bindings.insert(
             ShortcutActionId::Paste,
-            ShortcutBinding { vk: b'V' as u16, ctrl: true, shift: false, alt: false },
+            ShortcutBinding {
+                vk: b'V' as u16,
+                ctrl: true,
+                shift: false,
+                alt: false,
+            },
         );
         Self { bindings }
     }
@@ -200,9 +346,15 @@ impl ShortcutMap {
                 && defaults.bindings.get(&ShortcutActionId::AddAnnotation) == Some(&plain(b'C'))
                 && defaults.bindings.get(&ShortcutActionId::AddAudio) == Some(&plain(b'A'))
             {
-                defaults.bindings.insert(ShortcutActionId::SplitClip, plain(b'C'));
-                defaults.bindings.insert(ShortcutActionId::AddAnnotation, plain(b'A'));
-                defaults.bindings.insert(ShortcutActionId::AddAudio, plain(b'M'));
+                defaults
+                    .bindings
+                    .insert(ShortcutActionId::SplitClip, plain(b'C'));
+                defaults
+                    .bindings
+                    .insert(ShortcutActionId::AddAnnotation, plain(b'A'));
+                defaults
+                    .bindings
+                    .insert(ShortcutActionId::AddAudio, plain(b'M'));
                 let _ = defaults.save(config_dir);
             }
         }
@@ -245,11 +397,27 @@ impl ShortcutMap {
             .unwrap_or_else(|| Self::default_bindings().bindings[&action])
     }
 
-    pub fn match_keydown(&self, vk: u16, ctrl: bool, shift: bool, alt: bool) -> Option<ShortcutActionId> {
+    pub fn match_keydown(
+        &self,
+        vk: u16,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    ) -> Option<ShortcutActionId> {
         self.bindings
             .iter()
             .find(|(_, b)| b.vk == vk && b.ctrl == ctrl && b.shift == shift && b.alt == alt)
             .map(|(act, _)| *act)
+    }
+
+    pub fn match_key_code(
+        &self,
+        key: KeyCode,
+        primary_mod: bool,
+        shift: bool,
+        alt: bool,
+    ) -> Option<ShortcutActionId> {
+        self.match_keydown(key.to_vk(), primary_mod, shift, alt)
     }
 }
 
@@ -271,8 +439,24 @@ mod tests {
             alt: false,
         };
         map.rebind(ShortcutActionId::AddZoom, custom);
-        assert_eq!(map.match_keydown(b'K' as u16, true, false, false), Some(ShortcutActionId::AddZoom));
-        assert_eq!(map.binding_for(ShortcutActionId::AddZoom).format_keycap(), "Ctrl + K");
+        assert_eq!(
+            map.match_keydown(b'K' as u16, true, false, false),
+            Some(ShortcutActionId::AddZoom)
+        );
+        assert_eq!(
+            map.match_key_code(KeyCode::Char('k'), true, false, false),
+            Some(ShortcutActionId::AddZoom)
+        );
+        assert_eq!(
+            map.binding_for(ShortcutActionId::AddZoom)
+                .format_keycap_for_os(false),
+            "Ctrl + K"
+        );
+        assert_eq!(
+            map.binding_for(ShortcutActionId::AddZoom)
+                .format_keycap_for_os(true),
+            "Cmd + K"
+        );
 
         map.save(&dir).unwrap();
         let reloaded = ShortcutMap::load(&dir);
@@ -280,7 +464,10 @@ mod tests {
 
         let mut reset_map = reloaded;
         reset_map.reset_defaults();
-        assert_eq!(reset_map.binding_for(ShortcutActionId::AddZoom).format_keycap(), "Z");
+        assert_eq!(
+            reset_map.binding_for(ShortcutActionId::AddZoom).format_keycap(),
+            "Z"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -297,15 +484,32 @@ mod tests {
             alt: false,
         };
         let mut stale = ShortcutMap::default_bindings();
-        stale.bindings.insert(ShortcutActionId::SplitClip, plain(b'M'));
-        stale.bindings.insert(ShortcutActionId::AddAnnotation, plain(b'C'));
-        stale.bindings.insert(ShortcutActionId::AddAudio, plain(b'A'));
+        stale
+            .bindings
+            .insert(ShortcutActionId::SplitClip, plain(b'M'));
+        stale
+            .bindings
+            .insert(ShortcutActionId::AddAnnotation, plain(b'C'));
+        stale
+            .bindings
+            .insert(ShortcutActionId::AddAudio, plain(b'A'));
         stale.save(&dir).unwrap();
 
         let migrated = ShortcutMap::load(&dir);
-        assert_eq!(migrated.binding_for(ShortcutActionId::SplitClip).format_keycap(), "C");
-        assert_eq!(migrated.binding_for(ShortcutActionId::AddAnnotation).format_keycap(), "A");
-        assert_eq!(migrated.binding_for(ShortcutActionId::AddAudio).format_keycap(), "M");
+        assert_eq!(
+            migrated.binding_for(ShortcutActionId::SplitClip).format_keycap(),
+            "C"
+        );
+        assert_eq!(
+            migrated
+                .binding_for(ShortcutActionId::AddAnnotation)
+                .format_keycap(),
+            "A"
+        );
+        assert_eq!(
+            migrated.binding_for(ShortcutActionId::AddAudio).format_keycap(),
+            "M"
+        );
 
         // Verify migrated bindings were persisted back to disk
         let raw = fs::read_to_string(ShortcutMap::file_path(&dir)).unwrap();

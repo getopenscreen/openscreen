@@ -2,7 +2,10 @@
 //!
 //! Generated directly from `lucide-react/dist/esm/icons/*.js`.
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
 pub enum SvgShape {
     Path(&'static str),
     Circle { cx: f32, cy: f32, r: f32 },
@@ -628,4 +631,97 @@ pub fn icon_shapes(icon: VectorIcon) -> &'static [SvgShape] {
             SvgShape::Path("m2 2 20 20"),
         ],
     }
+}
+
+pub fn icon_name(icon: VectorIcon) -> &'static str {
+    match icon {
+        VectorIcon::PanelLeft => "panel-left",
+        VectorIcon::ChevronDown => "chevron-down",
+        VectorIcon::ChevronRight => "chevron-right",
+        VectorIcon::ChevronLeft => "chevron-left",
+        VectorIcon::Undo2 => "undo-2",
+        VectorIcon::Redo2 => "redo-2",
+        VectorIcon::SwatchBook => "swatch-book",
+        VectorIcon::Download => "download",
+        VectorIcon::FolderPlus => "folder-plus",
+        VectorIcon::FolderOpen => "folder-open",
+        VectorIcon::HardDrive => "hard-drive",
+        VectorIcon::Save => "save",
+        VectorIcon::Keyboard => "keyboard",
+        VectorIcon::Sparkles => "sparkles",
+        VectorIcon::Sun => "sun",
+        VectorIcon::Moon => "moon",
+        VectorIcon::Languages => "languages",
+        VectorIcon::RefreshCw => "refresh-cw",
+        VectorIcon::Info => "info",
+        VectorIcon::LifeBuoy => "life-buoy",
+        VectorIcon::Star => "star",
+        VectorIcon::CircleArrowDown => "circle-arrow-down",
+        VectorIcon::SlidersHorizontal => "sliders-horizontal",
+        VectorIcon::Camera => "camera",
+        VectorIcon::AudioLines => "audio-lines",
+        VectorIcon::MousePointer2 => "mouse-pointer-2",
+        VectorIcon::MousePointerClick => "mouse-pointer-click",
+        VectorIcon::FileText => "file-text",
+        VectorIcon::Pencil => "pencil",
+        VectorIcon::HelpCircle => "help-circle",
+        VectorIcon::ImagePlus => "image-plus",
+        VectorIcon::Captions => "captions",
+        VectorIcon::Music => "music",
+        VectorIcon::Trash2 => "trash-2",
+        VectorIcon::Close => "x",
+        VectorIcon::RotateCcw => "rotate-ccw",
+        VectorIcon::Monitor => "monitor",
+        VectorIcon::Laptop => "laptop",
+        VectorIcon::Smartphone => "smartphone",
+        VectorIcon::AppWindow => "app-window",
+        VectorIcon::SquareDashed => "square-dashed",
+        VectorIcon::Wand2 => "wand-2",
+        VectorIcon::Scissors => "scissors",
+        VectorIcon::MessageSquare => "message-square",
+        VectorIcon::Clock => "clock",
+        VectorIcon::ZoomIn => "zoom-in",
+        VectorIcon::Crosshair => "crosshair",
+        VectorIcon::PanelsTopLeft => "panels-top-left",
+        VectorIcon::Eraser => "eraser",
+        VectorIcon::Play => "play",
+        VectorIcon::Pause => "pause",
+        VectorIcon::Volume2 => "volume-2",
+        VectorIcon::VolumeX => "volume-x",
+        VectorIcon::Search => "search",
+        VectorIcon::Plus => "plus",
+        VectorIcon::Film => "film",
+        VectorIcon::Mic => "mic",
+        VectorIcon::Send => "send",
+        VectorIcon::Check => "check",
+        VectorIcon::RecordDot => "circle-dot",
+        VectorIcon::Square => "square",
+        VectorIcon::Settings => "settings",
+        VectorIcon::Globe => "globe",
+        VectorIcon::ChevronUp => "chevron-up",
+        VectorIcon::ArrowDown => "arrow-down",
+        VectorIcon::MonitorSmartphone => "monitor-smartphone",
+        VectorIcon::MicOff => "mic-off",
+        VectorIcon::CameraOff => "camera-off",
+        VectorIcon::VideoOff => "video-off",
+        VectorIcon::LayoutGrid => "layout-grid",
+        VectorIcon::Clapperboard => "clapperboard",
+        VectorIcon::NotepadText => "notepad-text",
+        VectorIcon::Minus => "minus",
+        VectorIcon::SlidersVertical => "sliders-vertical",
+        VectorIcon::User => "user",
+        VectorIcon::Image => "image",
+        VectorIcon::CircleDotDashed => "circle-dot-dashed",
+        VectorIcon::FoldVertical => "fold-vertical",
+        VectorIcon::Eye => "eye",
+        VectorIcon::EyeOff => "eye-off",
+    }
+}
+
+pub fn icon_by_name(name: &str) -> Option<VectorIcon> {
+    let needle = name.trim().to_ascii_lowercase();
+    ALL_VECTOR_ICONS
+        .iter()
+        .copied()
+        .find(|&icon| icon_name(icon) == needle)
 }

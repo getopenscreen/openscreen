@@ -1,0 +1,1160 @@
+//! Pure C-ABI facade (`openscreen_app.h`) exposing `openscreen-app` services to
+//! macOS SwiftUI (`COpenScreenApp`) and other native shells.
+//!
+//! Ownership rules match `openscreen_core::ffi_abi`:
+//! - Input string slices (`ptr`, `len`) are borrowed only for the duration of the call.
+//! - Returned `OsOwnedStr` / `OsOwnedBytes` values MUST be freed via `os_str_free` /
+//!   `os_bytes_free` (from `openscreen_core`).
+//! - Opaque handles (`OsMcpRuntime*`) MUST be freed with `os_app_mcp_destroy`.
+
+use std::ffi::c_char;
+use std::path::{Path, PathBuf};
+use std::slice;
+
+use openscreen_core::ffi_abi::{OsDocument, OsOwnedBytes, OsOwnedStr, OsStatus, OsStatusCode};
+use openscreen_core::scene::SceneDescription;
+use openscreen_core::secrets::McpSettings;
+
+use crate::auto_zoom::plan_auto_zooms_from_cursor_str;
+use crate::chat_store::{curated_models_for_provider, ChatSessionStore};
+use crate::lucide_data::{icon_by_name, icon_shapes};
+use crate::mcp_runtime::McpRuntimeController;
+use crate::presets_store::{StylePresetAppearance, StylePresetStore};
+use crate::recordings_store::{
+    build_diagnostics_zip_from_snapshot, default_recordings_dir, move_to_trash,
+    scan_recordings_dir, DiagnosticsSnapshot,
+};
+use crate::scene_assets::resolve_scene_assets_in_place;
+use crate::settings_store::{
+    default_app_config_dir, load_persisted_settings, probe_stt_runtime, save_persisted_settings,
+    PersistedNativeSettings,
+};
+use crate::shortcuts_store::{ShortcutActionId, ShortcutBinding, ShortcutMap};
+use crate::style_types::STUDIO_PRESETS;
+use crate::theme::{resolve_locale_bundle, ThemeMode, ThemeTokens, SUPPORTED_LOCALES};
+use crate::transcript_ops::{
+    build_transcript_words, cut_fillers, cut_silences, revert_word_text, set_word_text,
+    toggle_trim_span,
+};
+
+static APP_VERSION_CSTR: &[u8] = b"0.1.0-round11\0";
+
+unsafe fn slice_to_utf8<'a>(ptr: *const c_char, len: usize) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    let bytes = unsafe { slice::from_raw_parts(ptr as *const u8, len) };
+    std::str::from_utf8(bytes).ok()
+}
+
+unsafe fn optional_utf8<'a>(ptr: *const c_char, len: usize) -> Option<&'a str> {
+    if ptr.is_null() || len == 0 {
+        return None;
+    }
+    unsafe { slice_to_utf8(ptr, len) }.filter(|s| !s.is_empty())
+}
+
+fn write_json_out<T: serde::Serialize>(val: &T, out_json: *mut OsOwnedStr) -> OsStatus {
+    match serde_json::to_string(val) {
+        Ok(json) => {
+            unsafe { *out_json = OsOwnedStr::from_string(json) };
+            OsStatus::ok()
+        }
+        Err(err) => OsStatus::err(OsStatusCode::Internal, format!("{err:#}")),
+    }
+}
+
+/// Return static NUL-terminated version string for `openscreen-app`.
+#[no_mangle]
+pub extern "C" fn os_app_version() -> *const c_char {
+    APP_VERSION_CSTR.as_ptr() as *const c_char
+}
+
+/// Return the default OS configuration directory for OpenScreen.
+///
+/// # Safety
+/// `out_path` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_default_config_dir(out_path: *mut OsOwnedStr) -> OsStatus {
+    if out_path.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_path");
+    }
+    let dir = default_app_config_dir();
+    unsafe { *out_path = OsOwnedStr::from_string(dir.to_string_lossy().into_owned()) };
+    OsStatus::ok()
+}
+
+/// Return the default OS recordings directory (`~/Movies/OpenScreen` on macOS,
+/// `Videos/OpenScreen` on Windows/Linux).
+///
+/// # Safety
+/// `config_dir_ptr` may be null if `config_dir_len == 0`; `out_path` must be non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_default_recordings_dir(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    out_path: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_path.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_path");
+    }
+    let cfg = unsafe { optional_utf8(config_dir_ptr, config_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(default_app_config_dir);
+    let rec = default_recordings_dir(&cfg);
+    unsafe { *out_path = OsOwnedStr::from_string(rec.to_string_lossy().into_owned()) };
+    OsStatus::ok()
+}
+
+/// Return `v4.css` Dark or Light [`ThemeTokens`] JSON.
+///
+/// # Safety
+/// `out_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_theme_tokens_json(
+    dark_mode: bool,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let mode = if dark_mode {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    write_json_out(&ThemeTokens::for_mode(mode), out_json)
+}
+
+/// Return the JSON array of 18 supported locale codes.
+///
+/// # Safety
+/// `out_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_supported_locales_json(out_json: *mut OsOwnedStr) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    write_json_out(&SUPPORTED_LOCALES, out_json)
+}
+
+/// Load a [`LocaleBundle`] with English fallback and return it as JSON.
+///
+/// # Safety
+/// `locales_dir_ptr` may be null/0 for auto-discovery; `locale_ptr` and `out_json` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_locale_bundle_json(
+    locales_dir_ptr: *const c_char,
+    locales_dir_len: usize,
+    locale_ptr: *const c_char,
+    locale_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let locale = unsafe { optional_utf8(locale_ptr, locale_len) }.unwrap_or("en");
+    let dir = unsafe { optional_utf8(locales_dir_ptr, locales_dir_len) }.map(Path::new);
+    let bundle = resolve_locale_bundle(dir, locale);
+    write_json_out(&bundle, out_json)
+}
+
+/// Return the canonical Lucide 24x24 [`SvgShape`] array JSON for a kebab-case icon name.
+///
+/// # Safety
+/// `icon_name_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_lucide_icon_shapes_json(
+    icon_name_ptr: *const c_char,
+    icon_name_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(name) = (unsafe { optional_utf8(icon_name_ptr, icon_name_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "missing icon name");
+    };
+    let Some(icon) = icon_by_name(name) else {
+        return OsStatus::err(OsStatusCode::NotFound, format!("unknown icon: {name}"));
+    };
+    write_json_out(&icon_shapes(icon), out_json)
+}
+
+/// Return built-in curated [`STUDIO_PRESETS`] JSON.
+///
+/// # Safety
+/// `out_json` must be a valid non-null pointer.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_studio_presets_json(out_json: *mut OsOwnedStr) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    write_json_out(&STUDIO_PRESETS, out_json)
+}
+
+// ── Style Presets CRUD ──────────────────────────────────────────────────────────────────
+
+/// List all built-in and user style presets from `config_dir` as JSON.
+///
+/// # Safety
+/// `config_dir_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_presets_list_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(dir) = (unsafe { optional_utf8(config_dir_ptr, config_dir_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid config_dir");
+    };
+    let store = StylePresetStore::new(dir);
+    write_json_out(&store.list(), out_json)
+}
+
+/// Create a user style preset in `config_dir` and return the created entry JSON.
+///
+/// # Safety
+/// All pointers must be valid UTF-8 / non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_presets_create_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    name_ptr: *const c_char,
+    name_len: usize,
+    appearance_json_ptr: *const c_char,
+    appearance_json_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let (Some(dir), Some(name), Some(app_raw)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(name_ptr, name_len) },
+        unsafe { optional_utf8(appearance_json_ptr, appearance_json_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_presets_create_json");
+    };
+    let appearance: StylePresetAppearance = match serde_json::from_str(app_raw) {
+        Ok(a) => a,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid appearance JSON: {err}"))
+        }
+    };
+    let store = StylePresetStore::new(dir);
+    match store.create(name, appearance) {
+        Ok(entry) => write_json_out(&entry, out_json),
+        Err(err) => OsStatus::err(OsStatusCode::ValidationError, format!("{err:#}")),
+    }
+}
+
+/// Rename an existing user style preset and return the updated entry JSON.
+///
+/// # Safety
+/// All pointers must be valid UTF-8 / non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_presets_rename_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    id_ptr: *const c_char,
+    id_len: usize,
+    new_name_ptr: *const c_char,
+    new_name_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let (Some(dir), Some(id), Some(new_name)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(id_ptr, id_len) },
+        unsafe { optional_utf8(new_name_ptr, new_name_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_presets_rename_json");
+    };
+    let store = StylePresetStore::new(dir);
+    match store.rename(id, new_name) {
+        Ok(entry) => write_json_out(&entry, out_json),
+        Err(err) => OsStatus::err(OsStatusCode::ValidationError, format!("{err:#}")),
+    }
+}
+
+/// Update an existing user style preset's appearance and return the updated entry JSON.
+///
+/// # Safety
+/// All pointers must be valid UTF-8 / non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_presets_update_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    id_ptr: *const c_char,
+    id_len: usize,
+    appearance_json_ptr: *const c_char,
+    appearance_json_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let (Some(dir), Some(id), Some(app_raw)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(id_ptr, id_len) },
+        unsafe { optional_utf8(appearance_json_ptr, appearance_json_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_presets_update_json");
+    };
+    let appearance: StylePresetAppearance = match serde_json::from_str(app_raw) {
+        Ok(a) => a,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid appearance JSON: {err}"))
+        }
+    };
+    let store = StylePresetStore::new(dir);
+    match store.update(id, appearance) {
+        Ok(entry) => write_json_out(&entry, out_json),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Delete a user style preset by id.
+///
+/// # Safety
+/// `config_dir_ptr` and `id_ptr` must be valid UTF-8 slices.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_presets_delete(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    id_ptr: *const c_char,
+    id_len: usize,
+) -> OsStatus {
+    let (Some(dir), Some(id)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(id_ptr, id_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_presets_delete");
+    };
+    let store = StylePresetStore::new(dir);
+    match store.delete(id) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Mark a preset id as default for new recordings (pass null/0 id to clear).
+///
+/// # Safety
+/// `config_dir_ptr` must be valid UTF-8; `id_ptr` may be null if `id_len == 0`.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_presets_set_default(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    id_ptr: *const c_char,
+    id_len: usize,
+) -> OsStatus {
+    let Some(dir) = (unsafe { optional_utf8(config_dir_ptr, config_dir_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid config_dir");
+    };
+    let id = unsafe { optional_utf8(id_ptr, id_len) };
+    let store = StylePresetStore::new(dir);
+    match store.set_default_for_new(id) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+// ── Shortcuts ───────────────────────────────────────────────────────────────────────────
+
+/// Load keyboard shortcuts from `config_dir` (running migrations automatically) as JSON.
+///
+/// # Safety
+/// `config_dir_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_shortcuts_load_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(dir) = (unsafe { optional_utf8(config_dir_ptr, config_dir_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid config_dir");
+    };
+    let map = ShortcutMap::load(Path::new(dir));
+    write_json_out(&map, out_json)
+}
+
+/// Save a [`ShortcutMap`] JSON payload to `config_dir`.
+///
+/// # Safety
+/// `config_dir_ptr` and `shortcuts_json_ptr` must be valid UTF-8 slices.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_shortcuts_save_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    shortcuts_json_ptr: *const c_char,
+    shortcuts_json_len: usize,
+) -> OsStatus {
+    let (Some(dir), Some(raw)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(shortcuts_json_ptr, shortcuts_json_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_shortcuts_save_json");
+    };
+    let map: ShortcutMap = match serde_json::from_str(raw) {
+        Ok(m) => m,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid shortcuts JSON: {err}"))
+        }
+    };
+    match map.save(Path::new(dir)) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Rebind one [`ShortcutActionId`] (JSON string, e.g. `"addZoom"`) to a [`ShortcutBinding`] JSON,
+/// persist to `config_dir`, and return the updated [`ShortcutMap`] JSON.
+///
+/// # Safety
+/// All pointers must be valid UTF-8 / non-null.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_shortcuts_rebind_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    action_json_ptr: *const c_char,
+    action_json_len: usize,
+    binding_json_ptr: *const c_char,
+    binding_json_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let (Some(dir), Some(action_raw), Some(binding_raw)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(action_json_ptr, action_json_len) },
+        unsafe { optional_utf8(binding_json_ptr, binding_json_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_shortcuts_rebind_json");
+    };
+    let action: ShortcutActionId = match serde_json::from_str(action_raw) {
+        Ok(a) => a,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid action JSON: {err}"))
+        }
+    };
+    let binding: ShortcutBinding = match serde_json::from_str(binding_raw) {
+        Ok(b) => b,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid binding JSON: {err}"))
+        }
+    };
+    let mut map = ShortcutMap::load(Path::new(dir));
+    map.rebind(action, binding);
+    if let Err(err) = map.save(Path::new(dir)) {
+        return OsStatus::err(OsStatusCode::IoError, format!("{err:#}"));
+    }
+    write_json_out(&map, out_json)
+}
+
+/// Reset shortcuts in `config_dir` back to canonical defaults and return the JSON.
+///
+/// # Safety
+/// `config_dir_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_shortcuts_reset_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(dir) = (unsafe { optional_utf8(config_dir_ptr, config_dir_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid config_dir");
+    };
+    let map = ShortcutMap::default_bindings();
+    if let Err(err) = map.save(Path::new(dir)) {
+        return OsStatus::err(OsStatusCode::IoError, format!("{err:#}"));
+    }
+    write_json_out(&map, out_json)
+}
+
+// ── Persisted Settings & Probes ─────────────────────────────────────────────────────────
+
+/// Load [`PersistedNativeSettings`] JSON from `config_dir`.
+///
+/// # Safety
+/// `config_dir_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_settings_load_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(dir) = (unsafe { optional_utf8(config_dir_ptr, config_dir_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid config_dir");
+    };
+    let settings = load_persisted_settings(Path::new(dir));
+    write_json_out(&settings, out_json)
+}
+
+/// Save [`PersistedNativeSettings`] JSON to `config_dir`.
+///
+/// # Safety
+/// `config_dir_ptr` and `settings_json_ptr` must be valid UTF-8 slices.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_settings_save_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    settings_json_ptr: *const c_char,
+    settings_json_len: usize,
+) -> OsStatus {
+    let (Some(dir), Some(raw)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(settings_json_ptr, settings_json_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_settings_save_json");
+    };
+    let settings: PersistedNativeSettings = match serde_json::from_str(raw) {
+        Ok(s) => s,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid settings JSON: {err}"))
+        }
+    };
+    match save_persisted_settings(Path::new(dir), &settings) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Probe local Whisper STT runtime availability under `models_dir`, returning JSON.
+///
+/// # Safety
+/// `models_dir_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_probe_stt_json(
+    models_dir_ptr: *const c_char,
+    models_dir_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(dir) = (unsafe { optional_utf8(models_dir_ptr, models_dir_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid models_dir");
+    };
+    write_json_out(&probe_stt_runtime(Path::new(dir)), out_json)
+}
+
+/// Return curated model names for an LLM provider id as a JSON array.
+///
+/// # Safety
+/// `provider_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_curated_models_json(
+    provider_ptr: *const c_char,
+    provider_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let provider = unsafe { optional_utf8(provider_ptr, provider_len) }.unwrap_or("google");
+    write_json_out(&curated_models_for_provider(provider), out_json)
+}
+
+// ── Chat Sessions & Compaction ──────────────────────────────────────────────────────────
+
+/// Load persistent [`ChatSessionStore`] JSON from `config_dir`.
+///
+/// # Safety
+/// `config_dir_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_chat_load_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(dir) = (unsafe { optional_utf8(config_dir_ptr, config_dir_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid config_dir");
+    };
+    let store = ChatSessionStore::load(Path::new(dir));
+    write_json_out(&store, out_json)
+}
+
+/// Save a [`ChatSessionStore`] JSON payload to `config_dir`.
+///
+/// # Safety
+/// `config_dir_ptr` and `store_json_ptr` must be valid UTF-8 slices.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_chat_save_json(
+    config_dir_ptr: *const c_char,
+    config_dir_len: usize,
+    store_json_ptr: *const c_char,
+    store_json_len: usize,
+) -> OsStatus {
+    let (Some(dir), Some(raw)) = (
+        unsafe { optional_utf8(config_dir_ptr, config_dir_len) },
+        unsafe { optional_utf8(store_json_ptr, store_json_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_chat_save_json");
+    };
+    let store: ChatSessionStore = match serde_json::from_str(raw) {
+        Ok(s) => s,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid chat store JSON: {err}"))
+        }
+    };
+    match store.save(Path::new(dir)) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Compact the active session inside a [`ChatSessionStore`] JSON payload, returning
+/// `{ reduced, beforeTokens, afterTokens, store }`.
+///
+/// # Safety
+/// `store_json_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_chat_compact_json(
+    store_json_ptr: *const c_char,
+    store_json_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(raw) = (unsafe { optional_utf8(store_json_ptr, store_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid store_json");
+    };
+    let mut store: ChatSessionStore = match serde_json::from_str(raw) {
+        Ok(s) => s,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid chat store JSON: {err}"))
+        }
+    };
+    let (reduced, before_tokens, after_tokens) = store.compact_active_session();
+    let payload = serde_json::json!({
+        "reduced": reduced,
+        "beforeTokens": before_tokens,
+        "afterTokens": after_tokens,
+        "store": store,
+    });
+    write_json_out(&payload, out_json)
+}
+
+// ── Transcript Operations ───────────────────────────────────────────────────────────────
+
+/// Build the continuous transcript word list for `doc` (`lane` = `"recording"` or `"voiceover"`).
+///
+/// # Safety
+/// `doc` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_transcript_words_json(
+    doc: *const OsDocument,
+    lane_ptr: *const c_char,
+    lane_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if doc.is_null() || out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_app_transcript_words_json");
+    }
+    let lane = unsafe { optional_utf8(lane_ptr, lane_len) }.unwrap_or("recording");
+    let words = build_transcript_words(unsafe { &*doc }.doc(), lane);
+    write_json_out(&words, out_json)
+}
+
+/// Edit a single transcript word's text inline in `doc`.
+///
+/// # Safety
+/// `doc` and all UTF-8 slices must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_transcript_set_word(
+    doc: *mut OsDocument,
+    asset_id_ptr: *const c_char,
+    asset_id_len: usize,
+    word_id_ptr: *const c_char,
+    word_id_len: usize,
+    text_ptr: *const c_char,
+    text_len: usize,
+) -> OsStatus {
+    if doc.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null doc");
+    }
+    let (Some(asset_id), Some(word_id), Some(text)) = (
+        unsafe { optional_utf8(asset_id_ptr, asset_id_len) },
+        unsafe { optional_utf8(word_id_ptr, word_id_len) },
+        unsafe { optional_utf8(text_ptr, text_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_transcript_set_word");
+    };
+    if set_word_text(unsafe { &mut *doc }.doc_mut(), asset_id, word_id, text) {
+        OsStatus::ok()
+    } else {
+        OsStatus::err(OsStatusCode::NotFound, "word not found or unchanged")
+    }
+}
+
+/// Revert an edited transcript word back to its original ASR text.
+///
+/// # Safety
+/// `doc`, `asset_id_ptr`, and `word_id_ptr` must be valid.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_transcript_revert_word(
+    doc: *mut OsDocument,
+    asset_id_ptr: *const c_char,
+    asset_id_len: usize,
+    word_id_ptr: *const c_char,
+    word_id_len: usize,
+) -> OsStatus {
+    if doc.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null doc");
+    }
+    let (Some(asset_id), Some(word_id)) = (
+        unsafe { optional_utf8(asset_id_ptr, asset_id_len) },
+        unsafe { optional_utf8(word_id_ptr, word_id_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_transcript_revert_word");
+    };
+    if revert_word_text(unsafe { &mut *doc }.doc_mut(), asset_id, word_id) {
+        OsStatus::ok()
+    } else {
+        OsStatus::err(OsStatusCode::NotFound, "word not found or not edited")
+    }
+}
+
+/// Toggle a non-destructive trim range covering `[start_sec, end_sec]` for `asset_id`.
+///
+/// # Safety
+/// `doc` and `asset_id_ptr` must be valid; `reason_ptr` may be null/0.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_transcript_toggle_trim_span(
+    doc: *mut OsDocument,
+    asset_id_ptr: *const c_char,
+    asset_id_len: usize,
+    start_sec: f64,
+    end_sec: f64,
+    reason_ptr: *const c_char,
+    reason_len: usize,
+) -> OsStatus {
+    if doc.is_null() || !start_sec.is_finite() || !end_sec.is_finite() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_transcript_toggle_trim_span");
+    }
+    let Some(asset_id) = (unsafe { optional_utf8(asset_id_ptr, asset_id_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "missing asset_id");
+    };
+    let reason = unsafe { optional_utf8(reason_ptr, reason_len) }.unwrap_or("Transcript cut");
+    if toggle_trim_span(unsafe { &mut *doc }.doc_mut(), asset_id, start_sec, end_sec, reason) {
+        OsStatus::ok()
+    } else {
+        OsStatus::err(OsStatusCode::ValidationError, "trim span too short")
+    }
+}
+
+/// Auto-cut untrimmed filler words in `doc` and write the number of added trims to `out_added`.
+///
+/// # Safety
+/// `doc` and `out_added` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_transcript_cut_fillers(
+    doc: *mut OsDocument,
+    out_added: *mut usize,
+) -> OsStatus {
+    if doc.is_null() || out_added.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_app_transcript_cut_fillers");
+    }
+    let added = cut_fillers(unsafe { &mut *doc }.doc_mut());
+    unsafe { *out_added = added };
+    OsStatus::ok()
+}
+
+/// Auto-cut speech silence gaps `>= min_gap_sec` in `doc` and write count to `out_added`.
+///
+/// # Safety
+/// `doc` and `out_added` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_transcript_cut_silences(
+    doc: *mut OsDocument,
+    min_gap_sec: f64,
+    out_added: *mut usize,
+) -> OsStatus {
+    if doc.is_null() || out_added.is_null() || !min_gap_sec.is_finite() || min_gap_sec <= 0.0 {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_transcript_cut_silences");
+    }
+    let added = cut_silences(unsafe { &mut *doc }.doc_mut(), min_gap_sec);
+    unsafe { *out_added = added };
+    OsStatus::ok()
+}
+
+// ── MCP Loopback Runtime ────────────────────────────────────────────────────────────────
+
+/// Opaque handle owning the in-process loopback HTTP/JSON-RPC MCP server thread.
+pub struct OsMcpRuntime {
+    ctrl: McpRuntimeController,
+}
+
+/// Create an [`OsMcpRuntime`] handle serving projects from `projects_dir`.
+///
+/// # Safety
+/// `projects_dir_ptr` must be valid for `projects_dir_len` UTF-8 bytes (or null/0 for empty path).
+#[no_mangle]
+pub unsafe extern "C" fn os_app_mcp_create(
+    projects_dir_ptr: *const c_char,
+    projects_dir_len: usize,
+) -> *mut OsMcpRuntime {
+    let dir = unsafe { optional_utf8(projects_dir_ptr, projects_dir_len) }
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_app_config_dir().join("projects"));
+    Box::into_raw(Box::new(OsMcpRuntime {
+        ctrl: McpRuntimeController::new(dir),
+    }))
+}
+
+/// Stop and destroy an [`OsMcpRuntime`] handle.
+///
+/// # Safety
+/// `rt` must be null or a pointer returned by [`os_app_mcp_create`].
+#[no_mangle]
+pub unsafe extern "C" fn os_app_mcp_destroy(rt: *mut OsMcpRuntime) {
+    if !rt.is_null() {
+        drop(unsafe { Box::from_raw(rt) });
+    }
+}
+
+/// Apply [`McpSettings`] JSON and bearer token onto `rt`, starting or stopping the loopback server.
+///
+/// # Safety
+/// `rt`, `settings_json_ptr`, and `out_status_json` must be valid; `token_ptr` may be null/0.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_mcp_apply_json(
+    rt: *mut OsMcpRuntime,
+    settings_json_ptr: *const c_char,
+    settings_json_len: usize,
+    token_ptr: *const c_char,
+    token_len: usize,
+    out_status_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if rt.is_null() || out_status_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_app_mcp_apply_json");
+    }
+    let Some(raw) = (unsafe { optional_utf8(settings_json_ptr, settings_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid settings JSON");
+    };
+    let settings: McpSettings = match serde_json::from_str(raw) {
+        Ok(s) => s,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid McpSettings JSON: {err}"))
+        }
+    };
+    let token = unsafe { optional_utf8(token_ptr, token_len) }.unwrap_or("");
+    let status = unsafe { &mut *rt }.ctrl.apply_settings(&settings, token);
+    write_json_out(&status, out_status_json)
+}
+
+/// Return current [`McpRuntimeStatus`] JSON for `rt`.
+///
+/// # Safety
+/// `rt` and `out_status_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_mcp_status_json(
+    rt: *const OsMcpRuntime,
+    out_status_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if rt.is_null() || out_status_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null pointer in os_app_mcp_status_json");
+    }
+    write_json_out(unsafe { &*rt }.ctrl.status(), out_status_json)
+}
+
+/// Stop the loopback MCP HTTP server without freeing the handle.
+///
+/// # Safety
+/// `rt` may be null (no-op).
+#[no_mangle]
+pub unsafe extern "C" fn os_app_mcp_stop(rt: *mut OsMcpRuntime) {
+    if !rt.is_null() {
+        unsafe { &mut *rt }.ctrl.stop();
+    }
+}
+
+// ── Recordings, Diagnostics, Scene Assets, Auto-Zoom ────────────────────────────────────
+
+/// Scan `dir` for `.openscreen` projects and recorded media clips (newest first), returning JSON.
+///
+/// # Safety
+/// `dir_ptr` and `out_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_recordings_scan_json(
+    dir_ptr: *const c_char,
+    dir_len: usize,
+    out_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_json");
+    }
+    let Some(dir) = (unsafe { optional_utf8(dir_ptr, dir_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid recordings dir");
+    };
+    write_json_out(&scan_recordings_dir(Path::new(dir)), out_json)
+}
+
+/// Move a recording or project file to the OS trash (or delete if trash is unavailable).
+///
+/// # Safety
+/// `path_ptr` must be a valid UTF-8 slice.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_recordings_trash(
+    path_ptr: *const c_char,
+    path_len: usize,
+) -> OsStatus {
+    let Some(path) = (unsafe { optional_utf8(path_ptr, path_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid path");
+    };
+    match move_to_trash(Path::new(path)) {
+        Ok(()) => OsStatus::ok(),
+        Err(err) => OsStatus::err(OsStatusCode::IoError, format!("{err:#}")),
+    }
+}
+
+/// Build an uncompressed diagnostics `.zip` archive from a [`DiagnosticsSnapshot`] JSON payload.
+///
+/// # Safety
+/// `snapshot_json_ptr` and `out_zip_bytes` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_diagnostics_zip(
+    snapshot_json_ptr: *const c_char,
+    snapshot_json_len: usize,
+    out_zip_bytes: *mut OsOwnedBytes,
+) -> OsStatus {
+    if out_zip_bytes.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_zip_bytes");
+    }
+    let Some(raw) = (unsafe { optional_utf8(snapshot_json_ptr, snapshot_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid snapshot JSON");
+    };
+    let snap: DiagnosticsSnapshot = match serde_json::from_str(raw) {
+        Ok(s) => s,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid DiagnosticsSnapshot JSON: {err}"))
+        }
+    };
+    let bytes = build_diagnostics_zip_from_snapshot(&snap);
+    unsafe { *out_zip_bytes = OsOwnedBytes::from_vec(bytes) };
+    OsStatus::ok()
+}
+
+/// Resolve wallpaper, clip, cursor sprite, and selfie-segmentation ONNX asset paths
+/// inside a [`SceneDescription`] JSON payload.
+///
+/// # Safety
+/// `scene_json_ptr` and `out_scene_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_resolve_scene_assets_json(
+    scene_json_ptr: *const c_char,
+    scene_json_len: usize,
+    out_scene_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_scene_json.is_null() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "null out_scene_json");
+    }
+    let Some(raw) = (unsafe { optional_utf8(scene_json_ptr, scene_json_len) }) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid scene JSON");
+    };
+    let mut scene: SceneDescription = match serde_json::from_str(raw) {
+        Ok(s) => s,
+        Err(err) => {
+            return OsStatus::err(OsStatusCode::ValidationError, format!("invalid SceneDescription JSON: {err}"))
+        }
+    };
+    resolve_scene_assets_in_place(&mut scene);
+    write_json_out(&scene, out_scene_json)
+}
+
+/// Plan deterministic click-clustered auto-zoom regions from a raw `.cursor.json` payload,
+/// returning a JSON array of [`AxcutZoomRegion`].
+///
+/// # Safety
+/// `cursor_json_ptr`, `clip_id_ptr`, and `out_zooms_json` must be valid non-null pointers.
+#[no_mangle]
+pub unsafe extern "C" fn os_app_plan_auto_zooms_json(
+    cursor_json_ptr: *const c_char,
+    cursor_json_len: usize,
+    clip_duration_ms: f64,
+    clip_id_ptr: *const c_char,
+    clip_id_len: usize,
+    clip_timeline_start_sec: f64,
+    clip_source_start_sec: f64,
+    out_zooms_json: *mut OsOwnedStr,
+) -> OsStatus {
+    if out_zooms_json.is_null() || !clip_duration_ms.is_finite() {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "invalid arguments to os_app_plan_auto_zooms_json");
+    }
+    let (Some(raw), Some(clip_id)) = (
+        unsafe { optional_utf8(cursor_json_ptr, cursor_json_len) },
+        unsafe { optional_utf8(clip_id_ptr, clip_id_len) },
+    ) else {
+        return OsStatus::err(OsStatusCode::InvalidArgument, "missing cursor JSON or clip_id");
+    };
+    let zooms = plan_auto_zooms_from_cursor_str(
+        raw,
+        clip_duration_ms,
+        clip_id,
+        clip_timeline_start_sec,
+        clip_source_start_sec,
+    );
+    write_json_out(&zooms, out_zooms_json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openscreen_core::ffi_abi::{os_bytes_free, os_str_free};
+
+    unsafe fn take_owned_str(s: OsOwnedStr) -> String {
+        let out = std::str::from_utf8(slice::from_raw_parts(s.ptr as *const u8, s.len))
+            .unwrap()
+            .to_string();
+        os_str_free(s);
+        out
+    }
+
+    #[test]
+    fn ffi_theme_icons_presets_shortcuts_autozoom_and_diagnostics_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!(
+            "openscreen_app_ffi_{}",
+            openscreen_core::store::next_unique_id("ffi")
+        ));
+        let tmp_str = tmp.to_string_lossy().to_string();
+
+        unsafe {
+            // Theme tokens
+            let mut out = OsOwnedStr::empty();
+            assert_eq!(os_app_theme_tokens_json(true, &mut out).code, OsStatusCode::Ok);
+            let theme_json = take_owned_str(out);
+            assert!(theme_json.contains("\"mode\":\"dark\""));
+
+            // Lucide icon lookup
+            let icon = "sparkles";
+            let mut icon_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_lucide_icon_shapes_json(
+                    icon.as_ptr() as *const c_char,
+                    icon.len(),
+                    &mut icon_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let icon_json = take_owned_str(icon_out);
+            assert!(icon_json.contains("path"));
+
+            // Shortcuts load + rebind
+            let mut sc_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_shortcuts_load_json(
+                    tmp_str.as_ptr() as *const c_char,
+                    tmp_str.len(),
+                    &mut sc_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let sc_json = take_owned_str(sc_out);
+            assert!(sc_json.contains("\"addZoom\""));
+
+            // Presets list
+            let mut pr_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_presets_list_json(
+                    tmp_str.as_ptr() as *const c_char,
+                    tmp_str.len(),
+                    &mut pr_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let pr_json = take_owned_str(pr_out);
+            assert!(pr_json.contains("builtin_openscreen"));
+
+            // Auto-zoom planner
+            let cursor = r#"{"samples":[{"timeMs":4200,"cx":0.4,"cy":0.5,"visible":true,"interactionType":"click"},{"timeMs":4300,"cx":0.4,"cy":0.5,"visible":true,"interactionType":"mouseup"}]}"#;
+            let clip_id = "c1";
+            let mut z_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_plan_auto_zooms_json(
+                    cursor.as_ptr() as *const c_char,
+                    cursor.len(),
+                    10_000.0,
+                    clip_id.as_ptr() as *const c_char,
+                    clip_id.len(),
+                    0.0,
+                    0.0,
+                    &mut z_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let z_json = take_owned_str(z_out);
+            assert!(z_json.contains("\"clipId\":\"c1\""));
+
+            // Diagnostics ZIP
+            let snap = serde_json::to_string(&DiagnosticsSnapshot {
+                app_version: "2.5.0-macos".into(),
+                project_title: "FFI Demo".into(),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut zip_bytes = OsOwnedBytes::empty();
+            assert_eq!(
+                os_app_diagnostics_zip(
+                    snap.as_ptr() as *const c_char,
+                    snap.len(),
+                    &mut zip_bytes,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let slice_zip = slice::from_raw_parts(zip_bytes.ptr, zip_bytes.len);
+            assert!(slice_zip.starts_with(b"PK\x03\x04"));
+            os_bytes_free(zip_bytes);
+
+            // MCP runtime create / apply / stop / destroy
+            let proj_dir = tmp.join("projects").to_string_lossy().to_string();
+            let rt = os_app_mcp_create(proj_dir.as_ptr() as *const c_char, proj_dir.len());
+            let mcp_cfg = r#"{"enabled":true,"port":0,"allowEdits":false}"#;
+            let tok = "testtoken0123456789";
+            let mut mcp_out = OsOwnedStr::empty();
+            assert_eq!(
+                os_app_mcp_apply_json(
+                    rt,
+                    mcp_cfg.as_ptr() as *const c_char,
+                    mcp_cfg.len(),
+                    tok.as_ptr() as *const c_char,
+                    tok.len(),
+                    &mut mcp_out,
+                )
+                .code,
+                OsStatusCode::Ok
+            );
+            let mcp_json = take_owned_str(mcp_out);
+            assert!(mcp_json.contains("\"running\":true"));
+            os_app_mcp_stop(rt);
+            os_app_mcp_destroy(rt);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

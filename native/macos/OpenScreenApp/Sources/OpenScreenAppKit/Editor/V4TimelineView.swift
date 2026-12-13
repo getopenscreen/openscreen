@@ -10,7 +10,8 @@ public struct V4TimelineView: View {
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var services: AppServicesStore
 
-    @State private var pixelsPerSecond: Double = 96.0
+    @State private var zoomMultiplier: Double = 1.0
+    @State private var viewportWidth: CGFloat = 1406
     @State private var dragStartOffsetSec: [String: Double] = [:]
     @State private var showAutoEnhancePopover: Bool = false
     @State private var autoEnhanceNotice: String?
@@ -25,8 +26,13 @@ public struct V4TimelineView: View {
         max(10.0, controller.totalDurationSec, controller.document.timeline.clips.map(\.timelineEndSec).max() ?? 10.0)
     }
 
+    private var pixelsPerSecond: Double {
+        let basePps = max(32.0, Double(max(640, viewportWidth - 32)) / max(1.0, timelineDuration))
+        return basePps * zoomMultiplier
+    }
+
     private var trackWidth: CGFloat {
-        max(1280, CGFloat(timelineDuration * pixelsPerSecond) + 48)
+        max(viewportWidth, CGFloat(timelineDuration * pixelsPerSecond) + 32)
     }
 
     public var body: some View {
@@ -34,39 +40,56 @@ public struct V4TimelineView: View {
         VStack(spacing: 0) {
             transportToolbar(palette: p)
             Divider().overlay(p.shellRuleSoft)
-            ScrollView(.horizontal) {
-                ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        rulerView(palette: p)
-                        Spacer(minLength: 4)
-                        if controller.mode == .edit {
-                            annotationsLane(palette: p)
-                            speedLane(palette: p)
-                            trimLane(palette: p)
-                            zoomLane(palette: p)
-                            audioTracksLane(palette: p)
+            GeometryReader { geo in
+                ScrollView(.horizontal) {
+                    ZStack(alignment: .topLeading) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            rulerView(palette: p)
+                            Spacer(minLength: 4)
+                            if controller.mode == .edit {
+                                annotationsLane(palette: p)
+                                speedLane(palette: p)
+                                trimLane(palette: p)
+                                zoomLane(palette: p)
+                                audioTracksLane(palette: p)
+                            }
+                            clipsLane(palette: p)
                         }
-                        clipsLane(palette: p)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
-                    .frame(width: trackWidth, alignment: .leading)
-                    .frame(minHeight: controller.mode == .media ? 126 : 310, alignment: .bottomLeading)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        controller.selection = nil
-                    }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 12)
+                        .frame(width: trackWidth, alignment: .leading)
+                        .frame(minHeight: max(120, geo.size.height - 4), alignment: .bottomLeading)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            controller.selection = nil
+                        }
 
-                    playheadPinAndLine(palette: p)
+                        playheadPinAndLine(palette: p, lineHeight: max(110, geo.size.height - 20))
+                    }
                 }
+                .onAppear { viewportWidth = max(640, geo.size.width) }
+                .onChange(of: geo.size.width) { newW in viewportWidth = max(640, newW) }
             }
         }
         .background(p.surface)
     }
 
+    @ViewBuilder
     private func transportToolbar(palette p: ResolvedThemePalette) -> some View {
-        HStack(spacing: 6) {
-            // Left tools: Auto-enhance, Trim, Speed, Zoom, Annotation, Audio, Split
+        if controller.mode == .media {
+            VStack(spacing: 2) {
+                Text("Arrange clips")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                Text("Drag clips below to reorder or drop new ones in")
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.muted)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+        } else {
+            HStack(spacing: 6) {
+                // Left tools: Auto-enhance, Trim, Speed, Zoom, Annotation, Audio, Split
             Button {
                 showAutoEnhancePopover.toggle()
             } label: {
@@ -148,21 +171,23 @@ public struct V4TimelineView: View {
 
             Spacer()
 
-            // Centered Play/Pause + Timecode readout
+            // Centered Play/Pause + Timecode readout (`02_editor_dark.png`)
             HStack(spacing: 10) {
                 Button {
                     controller.togglePlay()
                 } label: {
-                    LucideIconView(controller.playing ? "pause" : "play", size: 15, strokeWidth: 2.2, fallback: controller.playing ? "pause.fill" : "play.fill")
-                        .foregroundStyle(p.accentOn)
-                        .frame(width: 32, height: 32)
-                        .background(p.brand, in: Circle())
+                    Image(systemName: controller.playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(p.isDark ? Color(hex: "#0d0d10") : .white)
+                        .offset(x: controller.playing ? 0 : 1)
+                        .frame(width: 28, height: 28)
+                        .background(p.isDark ? Color.white : p.fgEmphasis, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.space, modifiers: [])
 
-                Text("\(formatTimecode(controller.timelineSec)) / \(formatTimecode(timelineDuration))")
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                Text("\(formatDetailedTimecode(controller.timelineSec)) / \(formatDetailedTimecode(timelineDuration))")
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(p.fg2)
 
@@ -185,13 +210,14 @@ public struct V4TimelineView: View {
             HStack(spacing: 6) {
                 LucideIconView("search", size: 13, strokeWidth: 2.0, fallback: "magnifyingglass")
                     .foregroundStyle(p.muted)
-                Slider(value: $pixelsPerSecond, in: 32...220)
+                Slider(value: $zoomMultiplier, in: 0.5...4.0)
                     .frame(width: 108)
                     .tint(p.brand)
             }
         }
         .padding(.horizontal, 14)
         .frame(height: 48)
+        }
     }
 
     private func toolIconButton(
@@ -381,43 +407,41 @@ public struct V4TimelineView: View {
 
     private func clipsLane(palette p: ResolvedThemePalette) -> some View {
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(p.surface1.opacity(0.65))
-                .frame(height: 66)
+            RoundedRectangle(cornerRadius: 10)
+                .fill(p.surface1.opacity(0.45))
+                .frame(height: 58)
             ForEach(controller.document.timeline.clips) { clip in
                 let x = CGFloat(clip.timelineStartSec * pixelsPerSecond)
-                let w = max(36, CGFloat((clip.timelineEndSec - clip.timelineStartSec) * pixelsPerSecond))
+                let w = max(44, CGFloat((clip.timelineEndSec - clip.timelineStartSec) * pixelsPerSecond) - 4)
                 let selected = controller.selection == .clip(id: clip.id)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(clip.reason.isEmpty ? clip.id : clip.reason)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(p.fgEmphasis)
-                            .lineLimit(1)
-                        Spacer()
-                        Text(String(format: "%.1fs", max(0, clip.timelineEndSec - clip.timelineStartSec)))
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(p.muted)
+                let dur = max(0, clip.timelineEndSec - clip.timelineStartSec)
+                HStack(spacing: 8) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.black.opacity(0.22))
+                            .frame(width: 24, height: 24)
+                        LucideIconView("pencil", size: 11, strokeWidth: 2.0, fallback: "pencil")
+                            .foregroundStyle(.white)
                     }
-                    // Audio waveform bars strip
-                    Canvas { ctx, sz in
-                        let barCount = max(8, Int(sz.width / 5))
-                        for i in 0..<barCount {
-                            let hRatio = 0.25 + 0.65 * abs(sin(Double(i) * 0.45 + clip.timelineStartSec))
-                            let bh = max(3, sz.height * hRatio)
-                            let rect = CGRect(x: CGFloat(i) * 5, y: (sz.height - bh) * 0.5, width: 2.5, height: bh)
-                            ctx.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(p.brand.opacity(0.55)))
-                        }
-                    }
-                    .frame(height: 26)
+                    Text(formatDetailedTimecode(dur))
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color(hex: "#052e16"))
+                    Spacer()
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .frame(width: w, height: 62, alignment: .topLeading)
-                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+                .padding(.top, 9)
+                .frame(width: w, height: 54, alignment: .topLeading)
+                .background(
+                    LinearGradient(
+                        colors: [Color(hex: "#34d399"), Color(hex: "#2dd4bf").opacity(0.88)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: 10)
+                )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 9)
-                        .stroke(selected ? p.fgEmphasis : p.brand.opacity(0.65), lineWidth: selected ? 2 : 1.5)
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(selected ? Color.white : Color.white.opacity(0.28), lineWidth: selected ? 2 : 1)
                 )
                 .offset(x: x)
                 .onTapGesture {
@@ -425,7 +449,7 @@ public struct V4TimelineView: View {
                 }
             }
         }
-        .frame(height: 66)
+        .frame(height: 58)
     }
 
     private func laneRow<Content: View>(height: CGFloat, @ViewBuilder content: () -> Content) -> some View {
@@ -450,7 +474,7 @@ public struct V4TimelineView: View {
             )
     }
 
-    private func playheadPinAndLine(palette p: ResolvedThemePalette) -> some View {
+    private func playheadPinAndLine(palette p: ResolvedThemePalette, lineHeight: CGFloat) -> some View {
         let x = CGFloat(controller.timelineSec * pixelsPerSecond) + 16
         return VStack(spacing: 0) {
             // Map-pin cap (`#6c55ff`)
@@ -460,7 +484,7 @@ public struct V4TimelineView: View {
                 .shadow(color: p.playhead.opacity(0.45), radius: 4)
             Rectangle()
                 .fill(p.playhead)
-                .frame(width: 2, height: controller.mode == .media ? 114 : 290)
+                .frame(width: 2, height: lineHeight)
         }
         .offset(x: x - 6, y: 12)
         .allowsHitTesting(false)
@@ -469,5 +493,12 @@ public struct V4TimelineView: View {
     private func formatTimecode(_ sec: Double) -> String {
         let s = max(0, Int(sec.rounded(.down)))
         return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    private func formatDetailedTimecode(_ sec: Double) -> String {
+        let clamped = max(0, sec)
+        let mins = Int(clamped) / 60
+        let rem = clamped - Double(mins * 60)
+        return String(format: "%d:%04.1f", mins, rem)
     }
 }

@@ -39,6 +39,7 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
     private var lastValidPixelBuffer: CVPixelBuffer?
     private var lastDecodedSourceSec: Double = -1
 
+    @Published public var previewFrameImage: NSImage?
     public var perfTelemetry: OpenScreenPerfTelemetry?
 
     public init(perfTelemetry: OpenScreenPerfTelemetry? = nil) {
@@ -215,7 +216,9 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
 
     /// Synchronous warm-decode helper used by offline benchmarks/tests to verify decoded pixel buffer availability.
     public func decodeSynchronouslyForBenchmark(atSourceSec sourceSec: Double, keyframeFast: Bool) -> CVPixelBuffer? {
-        performDecode(sourceSec: sourceSec, keyframeFast: keyframeFast)
+        decodeQueue.sync {
+            performDecode(sourceSec: sourceSec, keyframeFast: keyframeFast)
+        }
     }
 
     private func storeFrame(_ pb: CVPixelBuffer, bucket: Int, sourceSec: Double) {
@@ -288,6 +291,12 @@ public final class ZeroCopyPreviewPlayer: ObservableObject, @unchecked Sendable 
         }
         let decodeMs = (CACurrentMediaTime() - t0) * 1000.0
         storeFrame(pb, bucket: bucket, sourceSec: safeSec)
+        if !keyframeFast {
+            let img = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            DispatchQueue.main.async { [weak self] in
+                self?.previewFrameImage = img
+            }
+        }
         perf?.recordVideoDecode(
             decodeMs: decodeMs,
             cacheHit: false,
@@ -586,6 +595,8 @@ public struct MetalPreviewContainerView: View {
     public var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
+                composedStaticStageView(in: geo.size)
+
                 MetalZeroCopyCanvasRepresentable(
                     controller: controller,
                     previewPlayer: previewPlayer,
@@ -593,6 +604,7 @@ public struct MetalPreviewContainerView: View {
                     viewportRect: $viewportRect
                 )
                 .frame(width: geo.size.width, height: geo.size.height)
+                .opacity((controller.playing || controller.isScrubbing) ? 1.0 : 0.001)
 
                 // Interactive Overlay Handles aligned to C-ABI OsViewportRect
                 ZStack(alignment: .topLeading) {
@@ -617,6 +629,91 @@ public struct MetalPreviewContainerView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12))
+        .onAppear {
+            let assetPath = controller.document.assets.first(where: { $0.kind == .video })?.originalPath
+            previewPlayer.loadIfNeeded(path: assetPath)
+        }
+        .onChange(of: controller.document.assets.first(where: { $0.kind == .video })?.originalPath) { newPath in
+            previewPlayer.loadIfNeeded(path: newPath)
+        }
+    }
+
+    private func composedStaticStageView(in size: CGSize) -> some View {
+        let comp = controller.composition
+        let targetAspect: CGFloat = {
+            switch comp.aspectRatio {
+            case "16:10": return 16.0 / 10.0
+            case "9:16": return 9.0 / 16.0
+            case "1:1": return 1.0
+            case "4:3": return 4.0 / 3.0
+            default: return 16.0 / 9.0
+            }
+        }()
+        let availW = max(1, size.width - 12)
+        let availH = max(1, size.height - 12)
+        let canvasW = min(availW, availH * targetAspect)
+        let canvasH = canvasW / targetAspect
+        let padFraction = min(0.14, max(0.0, CGFloat(comp.padding) / 720.0))
+        let insetX = canvasW * padFraction
+        let insetY = canvasH * padFraction
+        let videoW = max(24, canvasW - insetX * 2)
+        let videoH = max(24, canvasH - insetY * 2)
+        let activeZoom = controller.activeZoom(at: controller.timelineSec)
+        let zoomScale = CGFloat(activeZoom?.effectiveScale ?? 1.0)
+        let radius = CGFloat(max(0, min(28, comp.cornerRadius)))
+
+        return ZStack {
+            Color.clear
+            ZStack {
+                // Wallpaper / Gradient / Solid backdrop
+                Group {
+                    if comp.backgroundKind == .image,
+                       let wpImg = WallpaperAssetLoader.shared.image(for: comp.wallpaperValue, thumbnail: false) {
+                        Image(nsImage: wpImg)
+                            .resizable()
+                            .scaledToFill()
+                    } else if comp.backgroundKind == .solid {
+                        Color(hex: comp.backgroundColorHex)
+                    } else {
+                        let (c1, c2): (Color, Color) = {
+                            switch comp.backgroundGradientIndex % 4 {
+                            case 1: return (Color(hex: "#0f172a"), Color(hex: "#1e3a8a"))
+                            case 2: return (Color(hex: "#064e3b"), Color(hex: "#0f172a"))
+                            case 3: return (Color(hex: "#3b0764"), Color(hex: "#0a0d12"))
+                            default: return (Color(hex: "#0a0d12"), Color(hex: "#192030"))
+                            }
+                        }()
+                        LinearGradient(colors: [c1, c2], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    }
+                }
+                .frame(width: canvasW, height: canvasH)
+                .clipped()
+                .blur(radius: CGFloat(comp.backgroundBlur) * 18.0)
+
+                // Screen recording frame with rounded bezel & shadow
+                if let frameImg = previewPlayer.previewFrameImage {
+                    Image(nsImage: frameImg)
+                        .resizable()
+                        .scaledToFit()
+                        .scaleEffect(zoomScale)
+                        .frame(width: videoW, height: videoH)
+                        .clipShape(RoundedRectangle(cornerRadius: radius))
+                        .shadow(
+                            color: Color.black.opacity(min(0.85, max(0.15, comp.shadowIntensity))),
+                            radius: 18 * CGFloat(max(0.25, comp.shadowIntensity)),
+                            y: 8
+                        )
+                } else if !controller.document.assets.isEmpty {
+                    RoundedRectangle(cornerRadius: radius)
+                        .fill(Color(hex: "#11141c"))
+                        .frame(width: videoW, height: videoH)
+                        .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
+                }
+            }
+            .frame(width: canvasW, height: canvasH)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .frame(width: size.width, height: size.height)
     }
 
     private var emptyStageHint: some View {

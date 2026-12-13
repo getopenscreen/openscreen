@@ -59,6 +59,10 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/OpenScreenApp"
 chmod +x "${MACOS_DIR}/OpenScreenApp"
 
+if [[ -d "${REPO_ROOT}/public/wallpapers" ]]; then
+  cp -R "${REPO_ROOT}/public/wallpapers" "${RESOURCES_DIR}/wallpapers"
+fi
+
 if [[ -f "${REPO_ROOT}/icons/icons/mac/icon.icns" ]]; then
   cp "${REPO_ROOT}/icons/icons/mac/icon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 elif [[ -f "${REPO_ROOT}/icons/icons/png/1024x1024.png" ]] && command -v iconutil >/dev/null 2>&1; then
@@ -115,9 +119,9 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "==> Verifying static linkage of openscreen_core"
-if otool -L "${MACOS_DIR}/OpenScreenApp" | grep -q "openscreen_core"; then
-  echo "Error: OpenScreenApp dynamically links openscreen_core instead of staticlib" >&2
+echo "==> Verifying static linkage of openscreen_core & openscreen_app"
+if otool -L "${MACOS_DIR}/OpenScreenApp" | grep -qE "openscreen_core|openscreen_app"; then
+  echo "Error: OpenScreenApp dynamically links openscreen_core/openscreen_app instead of staticlib" >&2
   exit 1
 fi
 

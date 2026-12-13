@@ -272,12 +272,14 @@ public struct StylePresetsPopoverView: View {
 public struct ShortcutsModalView: View {
     @ObservedObject var services: AppServicesStore
     @Environment(\.dismiss) private var dismiss
+    public var onClose: (() -> Void)?
 
     @State private var capturingAction: ShortcutActionIdDTO?
     @State private var keyMonitor: Any?
 
-    public init(services: AppServicesStore = .shared) {
+    public init(services: AppServicesStore = .shared, onClose: (() -> Void)? = nil) {
         self.services = services
+        self.onClose = onClose
     }
 
     private let configurableActions: [ShortcutActionIdDTO] = [
@@ -295,7 +297,7 @@ public struct ShortcutsModalView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(p.fgEmphasis)
                 Spacer()
-                Button { dismiss() } label: {
+                Button { onClose?(); dismiss() } label: {
                     LucideIconView("close", size: 15, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                         .frame(width: 28, height: 28)
@@ -379,6 +381,7 @@ public struct ShortcutsModalView: View {
 
                 Button("Done") {
                     stopCapturing()
+                    onClose?()
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -467,12 +470,14 @@ public struct ManageRecordingsModalView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var services: AppServicesStore
     @Environment(\.dismiss) private var dismiss
+    public var onClose: (() -> Void)?
 
     @State private var selectedPaths: Set<String> = []
 
-    public init(controller: AppDocumentController, services: AppServicesStore = .shared) {
+    public init(controller: AppDocumentController, services: AppServicesStore = .shared, onClose: (() -> Void)? = nil) {
         self.controller = controller
         self.services = services
+        self.onClose = onClose
     }
 
     private var totalSizeBytes: UInt64 {
@@ -493,7 +498,7 @@ public struct ManageRecordingsModalView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Button { dismiss() } label: {
+                Button { onClose?(); dismiss() } label: {
                     LucideIconView("close", size: 16, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                 }
@@ -601,6 +606,7 @@ public struct EditClipModalView: View {
     @ObservedObject var services: AppServicesStore
     public let clipId: String
     @Environment(\.dismiss) private var dismiss
+    public var onClose: (() -> Void)?
 
     @State private var sourceStartSec: Double = 0
     @State private var sourceEndSec: Double = 6
@@ -611,10 +617,11 @@ public struct EditClipModalView: View {
     @State private var cropH: Double = 1
     @State private var rotated180: Bool = false
 
-    public init(controller: AppDocumentController, services: AppServicesStore = .shared, clipId: String) {
+    public init(controller: AppDocumentController, services: AppServicesStore = .shared, clipId: String, onClose: (() -> Void)? = nil) {
         self.controller = controller
         self.services = services
         self.clipId = clipId
+        self.onClose = onClose
     }
 
     public var body: some View {
@@ -625,7 +632,7 @@ public struct EditClipModalView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(p.fgEmphasis)
                 Spacer()
-                Button { dismiss() } label: {
+                Button { onClose?(); dismiss() } label: {
                     LucideIconView("close", size: 16, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                 }
@@ -718,7 +725,7 @@ public struct EditClipModalView: View {
 
                 Spacer()
 
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { onClose?(); dismiss() }
                     .buttonStyle(.bordered)
 
                 Button("Apply") {
@@ -731,6 +738,7 @@ public struct EditClipModalView: View {
                         cropRegion: crop,
                         rotation: rotated180 ? 180 : nil
                     )
+                    onClose?()
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -761,10 +769,12 @@ public struct OpenProjectModalView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var services: AppServicesStore
     @Environment(\.dismiss) private var dismiss
+    public var onClose: (() -> Void)?
 
-    public init(controller: AppDocumentController, services: AppServicesStore = .shared) {
+    public init(controller: AppDocumentController, services: AppServicesStore = .shared, onClose: (() -> Void)? = nil) {
         self.controller = controller
         self.services = services
+        self.onClose = onClose
     }
 
     public var body: some View {
@@ -785,7 +795,7 @@ public struct OpenProjectModalView: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                Button { dismiss() } label: {
+                Button { onClose?(); dismiss() } label: {
                     LucideIconView("close", size: 16, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                 }

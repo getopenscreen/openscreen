@@ -13,6 +13,8 @@ private struct LaunchArguments {
     var chatOpenOverride: Bool?
     var facetOverride: InspectorFacet?
     var modalOverride: EditorModalKind = .none
+    var selectFirstZoom: Bool = false
+    var captureOutPath: String?
     var benchmarkM2: Bool = false
 
     static func parse(_ args: [String]) -> LaunchArguments {
@@ -31,6 +33,13 @@ private struct LaunchArguments {
             case "--benchmark-m2":
                 parsed.benchmarkM2 = true
                 parsed.forceEditor = true
+            case "--select-zoom":
+                parsed.selectFirstZoom = true
+            case "--capture-out":
+                if idx + 1 < args.count {
+                    parsed.captureOutPath = args[idx + 1]
+                    idx += 1
+                }
             case "--project":
                 if idx + 1 < args.count {
                     parsed.projectPath = args[idx + 1]
@@ -73,6 +82,7 @@ private struct LaunchArguments {
                     case "shortcuts": parsed.modalOverride = .shortcuts
                     case "recordings": parsed.modalOverride = .manageRecordings
                     case "open-project": parsed.modalOverride = .openProject
+                    case "edit-clip": parsed.modalOverride = .editClip("clip_1")
                     default: break
                     }
                     idx += 1
@@ -270,12 +280,13 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
         if let chatOpen = launchArgs.chatOpenOverride {
             editor.controller.chatOpen = chatOpen
-            if chatOpen {
-                editor.controller.inspectorOpen = false
-            }
         }
         if let facet = launchArgs.facetOverride {
             editor.controller.selectedFacet = facet
+            editor.controller.inspectorOpen = true
+        }
+        if launchArgs.selectFirstZoom, let firstZoom = editor.controller.document.zoomRanges.first {
+            editor.controller.selection = .zoom(id: firstZoom.id)
             editor.controller.inspectorOpen = true
         }
 
@@ -285,11 +296,93 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             hud.show(capture: capture, webcam: webcam, services: services)
         }
 
-        if launchArgs.benchmarkM2 {
+        if let capturePath = launchArgs.captureOutPath {
+            let targetWindow: NSWindow? = (launchArgs.forceEditor && !launchArgs.forceHud) ? editor.window : hud.panel
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                if let win = targetWindow {
+                    captureWindowToPNG(win, outputURL: URL(fileURLWithPath: capturePath))
+                }
+                NSApp.terminate(nil)
+            }
+        } else if launchArgs.benchmarkM2 {
             Task { @MainActor in
                 await runM2PlaybackAndScrubBenchmark(controller: editor.controller)
                 NSApp.terminate(nil)
             }
+        }
+    }
+
+    private func captureWindowToPNG(_ window: NSWindow, outputURL: URL) {
+        try? FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let contentView = window.contentView else { return }
+        contentView.layoutSubtreeIfNeeded()
+        contentView.displayIfNeeded()
+
+        // Try live macOS `screencapture -l <wid> -o -x` first (captures real Metal CAMetalLayer pixels when TCC allows).
+        let wid = window.windowNumber
+        if wid > 0 {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            proc.arguments = ["-l", "\(wid)", "-o", "-x", outputURL.path]
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                if proc.terminationStatus == 0,
+                   let attrs = try? FileManager.default.attributesOfItem(atPath: outputURL.path),
+                   let size = attrs[.size] as? UInt64, size > 2048 {
+                    normalizeCapturedImage(at: outputURL, targetSize: contentView.bounds.size)
+                    return
+                }
+            }
+        }
+
+        // Fallback: in-process deterministic AppKit `cacheDisplay` bitmap at exact logical DIP size.
+        let bounds = contentView.bounds
+        let width = max(1, Int(bounds.width.rounded()))
+        let height = max(1, Int(bounds.height.rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return }
+        rep.size = bounds.size
+        contentView.cacheDisplay(in: bounds, to: rep)
+        if let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: outputURL, options: .atomic)
+        }
+    }
+
+    private func normalizeCapturedImage(at url: URL, targetSize: CGSize) {
+        guard let img = NSImage(contentsOf: url) else { return }
+        let w = max(1, Int(targetSize.width.rounded()))
+        let h = max(1, Int(targetSize.height.rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: w,
+            pixelsHigh: h,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return }
+        rep.size = targetSize
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        img.draw(in: NSRect(origin: .zero, size: targetSize), from: NSRect(origin: .zero, size: img.size), operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+        if let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: url, options: .atomic)
         }
     }
 

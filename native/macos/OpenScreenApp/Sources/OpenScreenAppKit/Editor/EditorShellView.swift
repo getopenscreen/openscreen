@@ -106,35 +106,46 @@ public struct EditorShellView: View {
             if controller.mode != .rec {
                 Divider().overlay(p.shellRule)
                 V4TimelineView(controller: controller, i18n: i18n, services: services)
-                    .frame(height: controller.mode == .media ? 188 : 340)
+                    .frame(height: controller.mode == .media ? 188 : 392)
             }
         }
         .background(p.bg)
+        .overlay {
+            if activeModal != .none {
+                ZStack {
+                    Color.black.opacity(0.56)
+                        .ignoresSafeArea()
+                        .onTapGesture { activeModal = .none }
+
+                    modalSheetContent
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16)
+                                .stroke(p.border, lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.55), radius: 32, y: 12)
+                }
+            }
+        }
         .environment(\.layoutDirection, i18n.layoutDirection)
         .preferredColorScheme(services.darkMode ? .dark : .light)
-        .sheet(isPresented: Binding(
-            get: { activeModal != .none },
-            set: { if !$0 { activeModal = .none } }
-        )) {
-            modalSheetContent
-        }
     }
 
     @ViewBuilder
     private var modalSheetContent: some View {
         switch activeModal {
         case .export:
-            ExportSheetView(controller: controller, i18n: i18n)
+            ExportSheetView(controller: controller, i18n: i18n, onClose: { activeModal = .none })
         case .aiSettings:
-            SettingsView(i18n: i18n, services: services)
+            SettingsView(i18n: i18n, services: services, onClose: { activeModal = .none })
         case .shortcuts:
-            ShortcutsModalView(services: services)
+            ShortcutsModalView(services: services, onClose: { activeModal = .none })
         case .manageRecordings:
-            ManageRecordingsModalView(controller: controller, services: services)
+            ManageRecordingsModalView(controller: controller, services: services, onClose: { activeModal = .none })
         case .openProject:
-            OpenProjectModalView(controller: controller, services: services)
+            OpenProjectModalView(controller: controller, services: services, onClose: { activeModal = .none })
         case let .editClip(clipId):
-            EditClipModalView(controller: controller, services: services, clipId: clipId)
+            EditClipModalView(controller: controller, services: services, clipId: clipId, onClose: { activeModal = .none })
         case .none:
             EmptyView()
         }
@@ -157,16 +168,20 @@ public struct EditorShellView: View {
 
     private var mediaStage: some View {
         let p = services.palette
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Project Media")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(p.fgEmphasis)
+        return VStack(spacing: 18) {
+            // Centered search field matching `07_mode_media.png`
+            HStack(spacing: 8) {
+                LucideIconView("search", size: 14, strokeWidth: 2.0, fallback: "magnifyingglass")
+                    .foregroundStyle(p.muted)
+                Text("Search media...")
+                    .font(.system(size: 13))
+                    .foregroundStyle(p.muted)
                 Spacer()
-                Button("Import Video…", action: openVideoPanel)
-                    .buttonStyle(.borderedProminent)
-                    .tint(p.brand)
             }
+            .padding(.horizontal, 14)
+            .frame(height: 38)
+            .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
 
             if controller.document.assets.isEmpty {
                 VStack(spacing: 10) {
@@ -175,41 +190,73 @@ public struct EditorShellView: View {
                     Text("No media assets yet. Record your screen or import MP4/MOV clips.")
                         .foregroundStyle(p.muted)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 160)
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 12)], spacing: 12) {
-                        ForEach(controller.document.assets) { asset in
-                            HStack(spacing: 12) {
-                                LucideIconView(asset.kind == .video ? "film" : "music", size: 22, strokeWidth: 1.8, fallback: "film")
-                                    .foregroundStyle(p.brand)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(asset.label)
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundStyle(p.fg)
-                                        .lineLimit(1)
-                                    Text(asset.originalPath)
-                                        .font(.caption2)
-                                        .foregroundStyle(p.muted)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                Spacer()
-                                if let dur = asset.durationSec {
-                                    Text(String(format: "%.1fs", dur))
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 220), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
+                    ForEach(controller.document.assets) { asset in
+                        VStack(alignment: .leading, spacing: 8) {
+                            ZStack {
+                                LinearGradient(
+                                    colors: [Color(hex: "#fb7185"), Color(hex: "#f97316")],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(height: 92)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(asset.label)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(p.fgEmphasis)
+                                    .lineLimit(1)
+                                HStack {
+                                    Text(String(format: "0:%04.1f", asset.durationSec ?? 0))
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(p.muted)
+                                    Spacer()
+                                    Circle()
+                                        .fill(p.brand)
+                                        .frame(width: 6, height: 6)
                                 }
                             }
-                            .padding(12)
-                            .background(p.surface1, in: RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                            .padding(.horizontal, 4)
+                            .padding(.bottom, 4)
                         }
+                        .padding(6)
+                        .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            Text("+ Drag a clip onto the timeline below to add it")
+                .font(.caption)
+                .foregroundStyle(p.muted)
+
+            Button(action: openVideoPanel) {
+                HStack(spacing: 6) {
+                    LucideIconView("plus", size: 14, strokeWidth: 2.0, fallback: "plus")
+                    Text("Import media")
+                }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(p.fg2)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(p.borderHi, style: StrokeStyle(lineWidth: 1, dash: [4]))
+                )
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
         }
-        .padding(24)
+        .frame(maxWidth: 640)
+        .padding(.top, 24)
+        .padding(.horizontal, 24)
     }
 
     private var recStage: some View {

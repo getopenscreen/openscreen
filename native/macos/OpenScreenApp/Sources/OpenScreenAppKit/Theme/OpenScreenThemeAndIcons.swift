@@ -584,3 +584,73 @@ public enum SVGPathParser {
         }
     }
 }
+
+// MARK: - Built-in Wallpaper & Thumbnail Asset Loader
+
+public final class WallpaperAssetLoader: @unchecked Sendable {
+    public static let shared = WallpaperAssetLoader()
+
+    private let cache = NSCache<NSString, NSImage>()
+    private let searchDirs: [URL]
+
+    private init() {
+        var dirs: [URL] = []
+        if let res = Bundle.main.resourceURL {
+            dirs.append(res.appendingPathComponent("wallpapers", isDirectory: true))
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        dirs.append(cwd.appendingPathComponent("public/wallpapers", isDirectory: true))
+        // Walk up from executable path to find repo `public/wallpapers` in dev/test runs
+        var walk = Bundle.main.bundleURL.deletingLastPathComponent()
+        for _ in 0..<8 {
+            let candidate = walk.appendingPathComponent("public/wallpapers", isDirectory: true)
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                dirs.append(candidate)
+                break
+            }
+            let parent = walk.deletingLastPathComponent()
+            if parent.path == walk.path { break }
+            walk = parent
+        }
+        self.searchDirs = dirs
+    }
+
+    public func image(for value: String, thumbnail: Bool = false) -> NSImage? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let cacheKey = "\(thumbnail ? "thumb:" : "full:")\(trimmed)" as NSString
+        if let hit = cache.object(forKey: cacheKey) {
+            return hit
+        }
+
+        // Direct absolute path support (user uploaded custom image)
+        if !trimmed.hasPrefix("/wallpapers/"), FileManager.default.fileExists(atPath: trimmed),
+           let img = NSImage(contentsOfFile: trimmed) {
+            cache.setObject(img, forKey: cacheKey)
+            return img
+        }
+
+        let filename = URL(fileURLWithPath: trimmed).lastPathComponent
+        guard !filename.isEmpty else { return nil }
+
+        for dir in searchDirs {
+            let primary = thumbnail
+                ? dir.appendingPathComponent("thumbs", isDirectory: true).appendingPathComponent(filename)
+                : dir.appendingPathComponent(filename)
+            if FileManager.default.fileExists(atPath: primary.path),
+               let img = NSImage(contentsOfFile: primary.path) {
+                cache.setObject(img, forKey: cacheKey)
+                return img
+            }
+            if thumbnail {
+                let fallback = dir.appendingPathComponent(filename)
+                if FileManager.default.fileExists(atPath: fallback.path),
+                   let img = NSImage(contentsOfFile: fallback.path) {
+                    cache.setObject(img, forKey: cacheKey)
+                    return img
+                }
+            }
+        }
+        return nil
+    }
+}

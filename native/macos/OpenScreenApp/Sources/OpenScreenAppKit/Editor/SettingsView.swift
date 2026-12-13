@@ -209,16 +209,19 @@ public struct SettingsView: View {
     @State private var showAudioTtsHeyGen: Bool = false
     @State private var importedHandoffJSON: String = ""
     @Environment(\.dismiss) private var dismiss
+    public var onClose: (() -> Void)?
 
     @MainActor
     public init(
         i18n: LocalizationManager = .shared,
         services: AppServicesStore = .shared,
-        secretStore: SecretStoreProtocol = KeychainSecretStore()
+        secretStore: SecretStoreProtocol = KeychainSecretStore(),
+        onClose: (() -> Void)? = nil
     ) {
         self.i18n = i18n
         self.services = services
         self._vm = StateObject(wrappedValue: SettingsViewModel(secretStore: secretStore, services: services))
+        self.onClose = onClose
     }
 
     public var body: some View {
@@ -235,7 +238,7 @@ public struct SettingsView: View {
                         .foregroundStyle(p.muted)
                 }
                 Spacer()
-                Button { dismiss() } label: {
+                Button { onClose?(); dismiss() } label: {
                     LucideIconView("close", size: 16, strokeWidth: 2.0, fallback: "xmark")
                         .foregroundStyle(p.muted)
                         .frame(width: 32, height: 32)
@@ -301,7 +304,7 @@ public struct SettingsView: View {
                 .background(p.surface1)
             }
         }
-        .frame(width: 720, height: 740)
+        .frame(width: 720, height: 820)
         .background(p.surface)
         .onAppear {
             mcpPortDraft = String(services.settings.mcpSettings.port)

@@ -77,7 +77,7 @@ public struct FloatingInspectorView: View {
                     }
                 }
                 .frame(width: p.inspectorW)
-                .frame(maxHeight: 440)
+                .frame(maxHeight: 409)
                 .background(p.surface1, in: RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
                 .shadow(color: .black.opacity(p.isDark ? 0.35 : 0.08), radius: 14, y: 6)
@@ -293,17 +293,26 @@ public struct FloatingInspectorView: View {
                             controller.composition.wallpaperValue = val
                             controller.composition.backgroundGradientIndex = idx % 4
                         } label: {
-                            RoundedRectangle(cornerRadius: 7)
-                                .fill(LinearGradient(
-                                    colors: [gradientLabels[idx % 4].2, gradientLabels[idx % 4].3],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ))
-                                .aspectRatio(1, contentMode: .fit)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7)
-                                        .stroke(active ? p.brand : Color.clear, lineWidth: 2)
-                                )
+                            Group {
+                                if let nsImg = WallpaperAssetLoader.shared.image(for: val, thumbnail: true) {
+                                    Image(nsImage: nsImg)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    LinearGradient(
+                                        colors: [gradientLabels[idx % 4].2, gradientLabels[idx % 4].3],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                }
+                            }
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                            .aspectRatio(1, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7)
+                                    .stroke(active ? p.brand : Color.white.opacity(0.08), lineWidth: active ? 2 : 0.5)
+                            )
                         }
                         .buttonStyle(.plain)
                     }

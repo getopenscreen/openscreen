@@ -257,7 +257,7 @@ public struct FloatingHUDView: View {
 
             // Orientation toggle
             hudIconButton(
-                icon: hud.isVertical ? "panel-left" : "layout-grid",
+                icon: hud.isVertical ? "panel-left" : "rows-2",
                 fallback: hud.isVertical ? "rectangle.split.3x1" : "rectangle.split.1x2",
                 active: false,
                 help: "Switch horizontal/vertical bar"
@@ -266,24 +266,22 @@ public struct FloatingHUDView: View {
                 hud.isVertical.toggle()
             }
 
-            // Source selector button
+            // Source selector button (intrinsic width, crisp monitor icon + label)
             Button {
                 hud.activePopover = .none
                 hud.onOpenSourceSelector?()
             } label: {
                 HStack(spacing: 6) {
-                    LucideIconView("monitor", size: 17, strokeWidth: 2.0, fallback: "display")
+                    LucideIconView("monitor", size: 18, strokeWidth: 2.1, fallback: "display")
                     if !hud.isVertical {
                         Text(capture.selectedSource?.title ?? i18n.string("hud.source"))
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .lineLimit(1)
-                            .frame(maxWidth: 112, alignment: .leading)
                     }
                 }
-                .foregroundStyle(Color(hex: "#e6e9ef"))
-                .padding(.horizontal, hud.isVertical ? 0 : 10)
+                .foregroundStyle(Color(hex: "#f3f5f8"))
+                .padding(.horizontal, hud.isVertical ? 0 : 8)
                 .frame(minWidth: 34, minHeight: 34)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
             }
             .buttonStyle(.plain)
             .opacity(locked ? 0.5 : 1.0)
@@ -454,7 +452,7 @@ public struct FloatingHUDView: View {
                     }
                 }
             } else {
-                // Record red dot button (34x34, r=11, rgba(248,113,113,0.12), 12px dot #f87171)
+                // Record red dot button (36x36 circle, rgba(248,113,113,0.14), 12px dot #f87171)
                 Button {
                     hud.activePopover = .none
                     hud.onStartCountdownAndRecord?()
@@ -462,8 +460,8 @@ public struct FloatingHUDView: View {
                     Circle()
                         .fill(red)
                         .frame(width: 12, height: 12)
-                        .frame(width: 34, height: 34)
-                        .background(red.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
+                        .frame(width: 36, height: 36)
+                        .background(red.opacity(0.14), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help(capture.selectedSource == nil ? "Choose a screen or window to record" : "Record")

@@ -303,6 +303,7 @@ public final class NativeExportCoordinator: ObservableObject {
 public struct ExportSheetView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
+    @ObservedObject var services: AppServicesStore
     @StateObject private var coordinator = NativeExportCoordinator()
 
     @State private var format: NativeExportFormat = .mp4
@@ -310,89 +311,231 @@ public struct ExportSheetView: View {
     @State private var fps: Int = 60
     @State private var gifLoop: Bool = true
     @Environment(\.dismiss) private var dismiss
+    public var onClose: (() -> Void)?
 
-    public init(controller: AppDocumentController, i18n: LocalizationManager) {
+    public init(
+        controller: AppDocumentController,
+        i18n: LocalizationManager,
+        services: AppServicesStore = .shared,
+        onClose: (() -> Void)? = nil
+    ) {
         self.controller = controller
         self.i18n = i18n
+        self.services = services
+        self.onClose = onClose
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(i18n.string("export.title"))
-                .font(.title3.weight(.semibold))
-
-            Picker("Format", selection: $format) {
-                ForEach(NativeExportFormat.allCases) { f in
-                    Text(f.rawValue).tag(f)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            if format == .mp4 {
-                Picker("Quality", selection: $quality) {
-                    ForEach(NativeExportQuality.allCases) { q in
-                        Text(q.rawValue).tag(q)
-                    }
-                }
-                Picker("Frame Rate", selection: $fps) {
-                    Text("24 fps").tag(24)
-                    Text("30 fps").tag(30)
-                    Text("60 fps").tag(60)
-                }
-            } else {
-                Picker("GIF FPS", selection: $fps) {
-                    Text("15 fps").tag(15)
-                    Text("24 fps").tag(24)
-                    Text("30 fps").tag(30)
-                }
-                Toggle("Loop GIF", isOn: $gifLoop)
-            }
-
-            if coordinator.isExporting {
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressView(value: coordinator.progress)
-                    Text(coordinator.statusText)
+        let p = services.palette
+        VStack(spacing: 0) {
+            // Header
+            HStack(spacing: 10) {
+                LucideIconView("download", size: 17, strokeWidth: 2.0, fallback: "square.and.arrow.up")
+                    .foregroundStyle(p.brand)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(i18n.string("export.title"))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(p.fgEmphasis)
+                    Text("Hardware-accelerated VideoToolbox H.264 MP4 & GIF export")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(p.muted)
                 }
-            } else if let url = coordinator.exportedURL {
-                HStack {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text(url.lastPathComponent)
-                        .font(.caption)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Reveal in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                    }
-                    .buttonStyle(.bordered)
-                }
-            } else if let err = coordinator.errorMessage {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            HStack {
-                Button(coordinator.isExporting ? "Cancel Export" : "Close") {
+                Spacer()
+                Button {
                     if coordinator.isExporting {
                         coordinator.cancel()
                     } else {
+                        onClose?()
+                        dismiss()
+                    }
+                } label: {
+                    LucideIconView("x", size: 15, strokeWidth: 2.0, fallback: "xmark")
+                        .foregroundStyle(p.muted)
+                        .frame(width: 28, height: 28)
+                        .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+
+            Divider().overlay(p.borderSoft)
+
+            HStack(alignment: .top, spacing: 20) {
+                // Left column: Summary & resolution card
+                VStack(alignment: .leading, spacing: 12) {
+                    ZStack {
+                        if let wp = WallpaperAssetLoader.shared.image(for: controller.composition.wallpaperValue) {
+                            Image(nsImage: wp)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            LinearGradient(colors: [Color(hex: "#0f172a"), Color(hex: "#1e3a8a")], startPoint: .topLeading, endPoint: .bottomTrailing)
+                        }
+                        VStack(spacing: 6) {
+                            LucideIconView("film", size: 22, strokeWidth: 2.0, fallback: "film")
+                                .foregroundStyle(.white)
+                            Text("\(quality.dimensions.width) × \(quality.dimensions.height) · \(fps) fps")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.45), in: Capsule())
+                        }
+                    }
+                    .frame(height: 196)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        exportMetaRow("Project", controller.document.project.title, palette: p)
+                        exportMetaRow("Duration", String(format: "%.1fs", controller.totalDurationSec), palette: p)
+                        exportMetaRow("Aspect ratio", controller.composition.aspectRatio, palette: p)
+                        exportMetaRow("Encoder", format == .mp4 ? "VideoToolbox H.264" : "ImageIO GIF", palette: p)
+                    }
+                    .padding(12)
+                    .background(p.surface2.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.borderSoft, lineWidth: 1))
+                }
+                .frame(width: 310)
+
+                // Right column: Format, quality, FPS & status
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Format").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
+                        Picker("Format", selection: $format) {
+                            ForEach(NativeExportFormat.allCases) { f in
+                                Text(f.rawValue).tag(f)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                    }
+
+                    if format == .mp4 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Quality").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
+                            Picker("Quality", selection: $quality) {
+                                ForEach(NativeExportQuality.allCases) { q in
+                                    Text(q.rawValue).tag(q)
+                                }
+                            }
+                            .labelsHidden()
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Frame Rate").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
+                            Picker("Frame Rate", selection: $fps) {
+                                Text("24 fps").tag(24)
+                                Text("30 fps").tag(30)
+                                Text("60 fps").tag(60)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("GIF Frame Rate").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
+                            Picker("GIF FPS", selection: $fps) {
+                                Text("15 fps").tag(15)
+                                Text("24 fps").tag(24)
+                                Text("30 fps").tag(30)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                        }
+                        Toggle("Loop GIF seamlessly", isOn: $gifLoop)
+                            .foregroundStyle(p.fg)
+                    }
+
+                    if coordinator.isExporting {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ProgressView(value: coordinator.progress)
+                                .tint(p.brand)
+                            Text(coordinator.statusText)
+                                .font(.caption)
+                                .foregroundStyle(p.muted)
+                        }
+                    } else if let url = coordinator.exportedURL {
+                        HStack {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(p.brand)
+                            Text(url.lastPathComponent)
+                                .font(.caption)
+                                .foregroundStyle(p.fg)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("Reveal in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    } else if let err = coordinator.errorMessage {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(p.danger)
+                    }
+
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(20)
+
+            Divider().overlay(p.borderSoft)
+
+            HStack {
+                Button(coordinator.isExporting ? "Cancel Export" : "Cancel") {
+                    if coordinator.isExporting {
+                        coordinator.cancel()
+                    } else {
+                        onClose?()
                         dismiss()
                     }
                 }
+                .buttonStyle(.plain)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(p.fg2)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 8))
+
                 Spacer()
-                Button(format == .mp4 ? "Export MP4…" : "Export GIF…") {
+
+                Button {
                     chooseSavePathAndExport()
+                } label: {
+                    HStack(spacing: 7) {
+                        LucideIconView("download", size: 14, strokeWidth: 2.0, fallback: "square.and.arrow.up")
+                        Text(format == .mp4 ? "Export MP4…" : "Export GIF…")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(p.accentOn)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(p.brand, in: RoundedRectangle(cornerRadius: 8))
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color(red: 0x10 / 255.0, green: 0xb9 / 255.0, blue: 0x81 / 255.0))
+                .buttonStyle(.plain)
                 .disabled(coordinator.isExporting)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
-        .padding(24)
-        .frame(width: 460)
+        .frame(width: 780, height: 500)
+        .background(p.surface1)
+    }
+
+    private func exportMetaRow(_ label: String, _ value: String, palette p: ResolvedThemePalette) -> some View {
+        HStack {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(p.muted)
+            Spacer()
+            Text(value)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(p.fg)
+                .lineLimit(1)
+        }
     }
 
     private func chooseSavePathAndExport() {

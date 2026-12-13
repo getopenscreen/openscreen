@@ -206,8 +206,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     @Published public private(set) var isPaused: Bool = false
     @Published public private(set) var isSaving: Bool = false
     @Published public private(set) var elapsedSeconds: TimeInterval = 0
-    @Published public var captureSystemAudio: Bool = true
-    @Published public var captureMicrophone: Bool = true
+    @Published public var captureSystemAudio: Bool = false
+    @Published public var captureMicrophone: Bool = false
     @Published public var captureWebcam: Bool = false
     @Published public var captureEditableCursor: Bool = true
     @Published public var hideDesktopIcons: Bool = false

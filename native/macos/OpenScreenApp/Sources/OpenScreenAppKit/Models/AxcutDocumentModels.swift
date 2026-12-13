@@ -1,4 +1,5 @@
 import Foundation
+import OpenScreenCoreBridge
 import SwiftUI
 
 // MARK: - Editor Mode, Theme & Inspector Facets
@@ -158,6 +159,21 @@ public struct AxcutDocumentModel: Codable, Equatable, Sendable {
         self.audioTracks = audioTracks
         self.layoutRegions = layoutRegions
         self.legacyEditor = legacyEditor
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(UInt32.self, forKey: .schemaVersion) ?? 9
+        self.project = try c.decode(AxcutProjectModel.self, forKey: .project)
+        self.assets = try c.decodeIfPresent([AxcutAssetModel].self, forKey: .assets) ?? []
+        self.transcript = try c.decodeIfPresent(AxcutTranscriptModel.self, forKey: .transcript)
+        self.transcripts = try c.decodeIfPresent([AxcutTranscriptModel].self, forKey: .transcripts) ?? []
+        self.timeline = try c.decodeIfPresent(AxcutTimelineModel.self, forKey: .timeline) ?? AxcutTimelineModel()
+        self.annotations = try c.decodeIfPresent([AxcutAnnotationRegionModel].self, forKey: .annotations) ?? []
+        self.zoomRanges = try c.decodeIfPresent([AxcutZoomRegionModel].self, forKey: .zoomRanges) ?? []
+        self.audioTracks = try c.decodeIfPresent([AxcutAudioTrackModel].self, forKey: .audioTracks) ?? []
+        self.layoutRegions = try c.decodeIfPresent([LayoutRegionModel].self, forKey: .layoutRegions)
+        self.legacyEditor = try c.decodeIfPresent([String: AnyCodableValue].self, forKey: .legacyEditor)
     }
 }
 
@@ -555,31 +571,147 @@ public enum WebcamShape: String, CaseIterable, Codable, Sendable {
 }
 
 public struct EditorCompositionSettings: Equatable, Sendable {
-    public var framePreset: FramePreset = .windowDark
-    public var padding: Double = 32
-    public var cornerRadius: Double = 14
+    public var framePreset: FramePreset = .none
+    public var frameTheme: String = "Dark"
+    public var shadowLevel: String = "Medium"
+    public var padding: Double = 45
+    public var cornerRadius: Double = 12
     public var shadowIntensity: Double = 0.45
     public var motionBlur: Double = 0.0
     public var aspectRatio: String = "16:9"
-    public var backgroundKind: BackgroundKind = .gradient
+    public var backgroundKind: BackgroundKind = .image
+    public var wallpaperValue: String = "/wallpapers/wallpaper11.jpg"
     public var backgroundColorHex: String = "#0f172a"
     public var backgroundGradientIndex: Int = 0
     public var backgroundMotion: BackgroundMotion = .none
     public var backgroundBlur: Double = 0.0
     public var customBackgroundPath: String?
     public var layoutPreset: LayoutPresetModel = .pictureInPicture
-    public var webcamSize: Double = 0.22
+    public var webcamSize: Double = 0.24
     public var webcamShape: WebcamShape = .rounded
+    public var webcamAnchor: String = "BottomRight"
+    public var webcamBackgroundMode: String = "None"
+    public var webcamShadow: String = "Medium"
     public var webcamMirror: Bool = true
     public var webcamReactiveZoom: Bool = true
     public var webcamNormalizedX: Double = 0.86
     public var webcamNormalizedY: Double = 0.80
     public var editableCursorEnabled: Bool = true
+    public var cursorTheme: String = "default"
     public var cursorScale: Double = 1.4
     public var cursorSmoothing: Double = 0.65
+    public var cursor3D: Bool = false
     public var clickHighlight: Bool = true
+    public var clickBounce: Bool = true
+    public var clickImpact: Bool = false
 
     public init() {}
+
+    public func toStylePresetAppearance() -> StylePresetAppearanceDTO {
+        StylePresetAppearanceDTO(
+            wallpaperValue: backgroundKind == .solid ? backgroundColorHex : wallpaperValue,
+            wallpaperMotion: {
+                switch backgroundMotion {
+                case .none: return "None"
+                case .drift: return "Drift"
+                case .aurora: return "Aurora"
+                case .waves: return "Waves"
+                }
+            }(),
+            bgBlurPct: Float(backgroundBlur * 100.0),
+            aspectRatio: aspectRatio,
+            frameStyle: {
+                switch framePreset {
+                case .none: return "None"
+                case .window, .windowDark, .windowLight: return "Window"
+                case .laptop: return "Laptop"
+                case .monitor: return "Browser"
+                case .phone: return "Phone"
+                }
+            }(),
+            frameTheme: frameTheme,
+            shadowLevel: shadowLevel,
+            paddingPct: Float(padding),
+            roundnessPx: Float(cornerRadius),
+            motionBlurPct: Float(motionBlur * 100.0),
+            camPreset: {
+                switch layoutPreset {
+                case .pictureInPicture: return "PictureInPicture"
+                case .dualFrame: return "DualFrame"
+                case .verticalStack: return "VerticalStack"
+                case .cameraOnly: return "CameraOnly"
+                case .noWebcam: return "NoWebcam"
+                }
+            }(),
+            camShape: webcamShape == .square ? "Square" : "Rectangle",
+            camAnchor: webcamAnchor,
+            camSizePct: Float(webcamSize * 100.0),
+            camBgMode: webcamBackgroundMode,
+            camShadow: webcamShadow,
+            cursorTheme: cursorTheme,
+            cursorSize: Float(cursorScale * 100.0),
+            cursorSmooth: cursorSmoothing > 0.1,
+            cursor3d: cursor3D,
+            clickBounce: clickBounce,
+            clickImpact: clickImpact
+        )
+    }
+
+    public mutating func apply(appearance: StylePresetAppearanceDTO) {
+        wallpaperValue = appearance.wallpaperValue
+        if appearance.wallpaperValue.hasPrefix("#") {
+            backgroundKind = .solid
+            backgroundColorHex = appearance.wallpaperValue
+        } else if appearance.wallpaperValue.contains("gradient") {
+            backgroundKind = .gradient
+        } else {
+            backgroundKind = .image
+        }
+        switch appearance.wallpaperMotion {
+        case "Drift": backgroundMotion = .drift
+        case "Aurora": backgroundMotion = .aurora
+        case "Waves": backgroundMotion = .waves
+        default: backgroundMotion = .none
+        }
+        backgroundBlur = Double(appearance.bgBlurPct) / 100.0
+        aspectRatio = appearance.aspectRatio
+        frameTheme = appearance.frameTheme
+        shadowLevel = appearance.shadowLevel
+        switch appearance.frameStyle {
+        case "Window": framePreset = frameTheme == "Light" ? .windowLight : .windowDark
+        case "Browser": framePreset = .monitor
+        case "Laptop": framePreset = .laptop
+        case "Phone": framePreset = .phone
+        default: framePreset = .none
+        }
+        switch appearance.shadowLevel {
+        case "None": shadowIntensity = 0.0
+        case "Light": shadowIntensity = 0.25
+        case "Strong": shadowIntensity = 0.75
+        default: shadowIntensity = 0.45
+        }
+        padding = Double(appearance.paddingPct)
+        cornerRadius = Double(appearance.roundnessPx)
+        motionBlur = Double(appearance.motionBlurPct) / 100.0
+        switch appearance.camPreset {
+        case "DualFrame": layoutPreset = .dualFrame
+        case "VerticalStack": layoutPreset = .verticalStack
+        case "CameraOnly": layoutPreset = .cameraOnly
+        case "NoWebcam": layoutPreset = .noWebcam
+        default: layoutPreset = .pictureInPicture
+        }
+        webcamShape = appearance.camShape == "Square" ? .square : .rounded
+        webcamAnchor = appearance.camAnchor
+        webcamSize = max(0.12, min(0.45, Double(appearance.camSizePct) / 100.0))
+        webcamBackgroundMode = appearance.camBgMode
+        webcamShadow = appearance.camShadow
+        cursorTheme = appearance.cursorTheme
+        cursorScale = max(0.6, min(3.0, Double(appearance.cursorSize) / 100.0))
+        cursorSmoothing = appearance.cursorSmooth ? 0.65 : 0.0
+        cursor3D = appearance.cursor3d
+        clickBounce = appearance.clickBounce
+        clickImpact = appearance.clickImpact
+    }
 }
 
 // MARK: - AnyCodableValue (preserves legacyEditor fields across Rust round-trips)

@@ -1,8 +1,94 @@
 import AppKit
+import Foundation
 import OpenScreenAppKit
+import OpenScreenCoreBridge
+
+private struct LaunchArguments {
+    var forceHud: Bool = false
+    var forceEditor: Bool = false
+    var useDemo: Bool = false
+    var projectPath: String?
+    var themeOverride: String?
+    var modeOverride: EditorMode?
+    var chatOpenOverride: Bool?
+    var facetOverride: InspectorFacet?
+    var modalOverride: EditorModalKind = .none
+
+    static func parse(_ args: [String]) -> LaunchArguments {
+        var parsed = LaunchArguments()
+        var idx = 1
+        while idx < args.count {
+            let arg = args[idx]
+            switch arg {
+            case "--hud":
+                parsed.forceHud = true
+            case "--editor":
+                parsed.forceEditor = true
+            case "--demo":
+                parsed.useDemo = true
+                parsed.forceEditor = true
+            case "--project":
+                if idx + 1 < args.count {
+                    parsed.projectPath = args[idx + 1]
+                    parsed.forceEditor = true
+                    idx += 1
+                }
+            case "--theme":
+                if idx + 1 < args.count {
+                    parsed.themeOverride = args[idx + 1].lowercased()
+                    idx += 1
+                }
+            case "--mode":
+                if idx + 1 < args.count {
+                    let v = args[idx + 1].lowercased()
+                    parsed.modeOverride = (v == "media") ? .media : (v == "rec" || v == "record" ? .rec : .edit)
+                    idx += 1
+                }
+            case "--chat":
+                if idx + 1 < args.count {
+                    parsed.chatOpenOverride = args[idx + 1].lowercased() == "open"
+                    idx += 1
+                }
+            case "--facet":
+                if idx + 1 < args.count {
+                    switch args[idx + 1].lowercased() {
+                    case "composition", "effects": parsed.facetOverride = .effects
+                    case "camera", "layout": parsed.facetOverride = .layout
+                    case "audio": parsed.facetOverride = .audio
+                    case "cursor": parsed.facetOverride = .cursor
+                    case "transcript", "captions": parsed.facetOverride = .transcript
+                    default: break
+                    }
+                    idx += 1
+                }
+            case "--modal":
+                if idx + 1 < args.count {
+                    switch args[idx + 1].lowercased() {
+                    case "export": parsed.modalOverride = .export
+                    case "ai-settings", "settings": parsed.modalOverride = .aiSettings
+                    case "shortcuts": parsed.modalOverride = .shortcuts
+                    case "recordings": parsed.modalOverride = .manageRecordings
+                    case "open-project": parsed.modalOverride = .openProject
+                    default: break
+                    }
+                    idx += 1
+                }
+            default:
+                if !arg.hasPrefix("-") && arg.hasSuffix(".openscreen") {
+                    parsed.projectPath = arg
+                    parsed.forceEditor = true
+                }
+            }
+            idx += 1
+        }
+        return parsed
+    }
+}
 
 @MainActor
 final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
+    private let launchArgs = LaunchArguments.parse(CommandLine.arguments)
+
     nonisolated override init() {
         super.init()
     }
@@ -10,26 +96,83 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
 
+        let services = AppServicesStore.shared
         let hud = FloatingHUDController.shared
         let capture = NativeScreenCaptureManager.shared
         let webcam = WebcamCaptureManager.shared
         let editor = EditorMainWindowController.shared
         let notes = NotesWindowController.shared
         let camPreview = FloatingCameraPreviewController.shared
+        let countdown = CountdownOverlayController.shared
 
-        // Exclude HUD, Notes, and FloatingCameraPreview via `SCContentFilter(excludingWindows:)`
+        if let theme = launchArgs.themeOverride {
+            services.darkMode = (theme != "light")
+        }
+
+        // Exclude HUD, Notes, FloatingCameraPreview, and Countdown via `SCContentFilter(excludingWindows:)`
         // rather than `NSWindow.sharingType = .none` (macOS 26+ Tahoe safety).
         capture.ownExcludedWindowIDsProvider = {
-            [hud.excludedWindowNumber, notes.excludedWindowNumber, camPreview.excludedWindowNumber]
-                .compactMap { $0 }
+            [
+                hud.excludedWindowNumber,
+                notes.excludedWindowNumber,
+                camPreview.excludedWindowNumber,
+                countdown.excludedWindowNumber,
+            ].compactMap { $0 }
+        }
+
+        let startCountdownAndCapture: (Bool) -> Void = { appendToCurrent in
+            let beginCapture = {
+                let sec = Int(services.settings.recCountdownSec)
+                countdown.startCountdown(seconds: sec) {
+                    Task { @MainActor in
+                        await capture.startRecording(appendToCurrentProject: appendToCurrent)
+                        MenuBarStatusController.shared.updateState(
+                            isRecording: capture.isRecording,
+                            sourceTitle: capture.selectedSource?.title
+                        )
+                    }
+                }
+            }
+
+            if capture.selectedSource == nil {
+                SourceSelectorWindowController.shared.show(capture: capture) { chosen in
+                    if chosen != nil {
+                        beginCapture()
+                    }
+                }
+            } else {
+                beginCapture()
+            }
         }
 
         capture.onSessionCompleted = { session in
             Task { @MainActor in
                 MenuBarStatusController.shared.updateState(isRecording: false, sourceTitle: nil)
-                editor.controller.loadCapturedSession(session)
+                hud.hide()
+                camPreview.hide()
+                if session.appendToCurrentProject {
+                    editor.controller.appendCapturedSession(session, autoZoom: services.autoZoomAfterRecording)
+                } else {
+                    editor.controller.loadCapturedSession(session, autoZoom: services.autoZoomAfterRecording)
+                }
                 editor.show()
             }
+        }
+
+        capture.onRecordingCancelled = { wasAppend in
+            Task { @MainActor in
+                MenuBarStatusController.shared.updateState(isRecording: false, sourceTitle: nil)
+                if wasAppend {
+                    hud.hide()
+                    editor.show()
+                }
+            }
+        }
+
+        editor.onHandoffToHudRecord = { appendToCurrent in
+            editor.hide()
+            hud.show(capture: capture, webcam: webcam, services: services)
+            startCountdownAndCapture(appendToCurrent)
         }
 
         hud.onOpenStudio = {
@@ -50,15 +193,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         hud.onStartCountdownAndRecord = {
-            CountdownOverlayController.shared.startCountdown(seconds: 3) {
-                Task { @MainActor in
-                    await capture.startRecording()
-                    MenuBarStatusController.shared.updateState(
-                        isRecording: capture.isRecording,
-                        sourceTitle: capture.selectedSource?.title
-                    )
-                }
-            }
+            startCountdownAndCapture(false)
         }
 
         hud.onQuit = {
@@ -70,7 +205,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             if editor.isVisible {
                 editor.show()
             } else {
-                hud.show(capture: capture, webcam: webcam)
+                hud.show(capture: capture, webcam: webcam, services: services)
             }
         }
         menuBar.onToggleRecording = {
@@ -78,7 +213,7 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
                 if capture.isRecording {
                     _ = await capture.stopRecording()
                 } else {
-                    await capture.startRecording()
+                    startCountdownAndCapture(false)
                 }
                 menuBar.updateState(
                     isRecording: capture.isRecording,
@@ -90,13 +225,16 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             PermissionsWindowController.shared.show()
         }
         menuBar.onOpenSettings = {
-            editor.show()
+            hud.hide()
+            editor.show(initialModal: .aiSettings)
         }
         menuBar.onSaveDiagnostics = {
-            let info = "OpenScreen macOS Native\nOS: \(ProcessInfo.processInfo.operatingSystemVersionString)\n"
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("openscreen-diagnostics.txt")
-            try? info.write(to: url, atomically: true, encoding: .utf8)
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            if let zipData = try? services.buildDiagnosticsZip(for: editor.controller) {
+                let url = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("openscreen-diagnostics-\(Int(Date().timeIntervalSince1970)).zip")
+                try? zipData.write(to: url, options: .atomic)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
         }
         menuBar.onQuit = {
             NSApp.terminate(nil)
@@ -109,11 +247,44 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             } else if hud.isVisible {
                 hud.hide()
             } else {
-                hud.show(capture: capture, webcam: webcam)
+                hud.show(capture: capture, webcam: webcam, services: services)
             }
         }
 
-        hud.show(capture: capture, webcam: webcam)
+        // Apply opt-in CLI arguments cleanly; default no-arg launch opens the floating HUD.
+        if let path = launchArgs.projectPath {
+            _ = editor.controller.loadProjectFile(url: URL(fileURLWithPath: path))
+        } else if launchArgs.useDemo {
+            let demo = AppDocumentController.makeSampleDemoDocument()
+            editor.controller.document = demo
+            editor.controller.syncCoreDocumentFromModel()
+            editor.controller.refreshAudioMix()
+        }
+
+        if let mode = launchArgs.modeOverride {
+            editor.controller.mode = mode
+        }
+        if let chatOpen = launchArgs.chatOpenOverride {
+            editor.controller.chatOpen = chatOpen
+            if chatOpen {
+                editor.controller.inspectorOpen = false
+            }
+        }
+        if let facet = launchArgs.facetOverride {
+            editor.controller.selectedFacet = facet
+            editor.controller.inspectorOpen = true
+        }
+
+        if launchArgs.forceEditor && !launchArgs.forceHud {
+            editor.show(initialModal: launchArgs.modalOverride)
+        } else {
+            hud.show(capture: capture, webcam: webcam, services: services)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        AppServicesStore.shared.stopMcpServer()
+        EditorMainWindowController.shared.controller.perfTelemetry.flush()
     }
 }
 

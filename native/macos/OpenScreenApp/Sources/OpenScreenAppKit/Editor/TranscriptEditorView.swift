@@ -135,130 +135,294 @@ public final class WhisperSTTLoopbackClient: Sendable {
     }
 }
 
+/// Transcript & Captions Inspector pane backed by Rust `os_app_transcript_*`
+/// (`15_inspector_transcript.png` & `16_inspector_captions.png`).
 public struct TranscriptEditorView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
+    @ObservedObject var services: AppServicesStore
 
+    @State private var showCaptionsSubpane: Bool = false
     @State private var searchQuery: String = ""
-    @State private var editingWordId: String?
+    @State private var editingWordKey: String?
     @State private var editingDraft: String = ""
     @State private var selectedLanguage: String = "auto"
     @State private var whisperPortText: String = "8178"
     @State private var isTranscribing: Bool = false
-    @State private var sttError: String?
-    @State private var sttManifest: STTModelManifestDTO?
+    @State private var statusBanner: String?
+    @State private var captionFontSize: Double = 36
+    @State private var captionPosition: String = "Bottom"
 
-    public init(controller: AppDocumentController, i18n: LocalizationManager) {
+    public init(controller: AppDocumentController, i18n: LocalizationManager, services: AppServicesStore = .shared) {
         self.controller = controller
         self.i18n = i18n
+        self.services = services
     }
 
-    private var transcript: AxcutTranscriptModel? {
-        controller.document.transcript ?? controller.document.transcripts.first
+    private var rustWords: [TranscriptWordItemDTO] {
+        let all = controller.transcriptWordsFromCore(lane: "recording")
+        if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return all
+        }
+        return all.filter { $0.text.localizedCaseInsensitiveContains(searchQuery) }
     }
 
     private var isTranscriptRTL: Bool {
-        let lang = transcript?.language ?? i18n.currentLocale
-        let sample = transcript?.words.prefix(5).map(\.text).joined(separator: " ") ?? ""
+        let lang = controller.document.transcripts.first?.language
+            ?? controller.document.transcript?.language
+            ?? i18n.currentLocale
+        let sample = rustWords.prefix(5).map(\.text).joined(separator: " ")
         return TranscriptDirectionHelper.isRTL(languageCode: lang, textSample: sample)
     }
 
     public var body: some View {
+        let p = services.palette
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                TextField("Search words…", text: $searchQuery)
-                    .textFieldStyle(.roundedBorder)
+            // Subpane toggle: Transcript <-> Captions
+            HStack {
+                if showCaptionsSubpane {
+                    Button {
+                        showCaptionsSubpane = false
+                    } label: {
+                        HStack(spacing: 4) {
+                            LucideIconView("chevron-left", size: 13, strokeWidth: 2.0, fallback: "chevron.left")
+                            Text("Transcript")
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.fg2)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Spacer()
+                } else {
+                    TextField("Search words…", text: $searchQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
 
-                Picker("Language", selection: $selectedLanguage) {
-                    Text("Auto").tag("auto")
-                    Text("EN").tag("en")
-                    Text("FR").tag("fr")
-                    Text("AR").tag("ar")
-                    Text("FA").tag("fa")
+                    Button {
+                        showCaptionsSubpane = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            LucideIconView("captions", size: 13, strokeWidth: 2.0, fallback: "captions.bubble")
+                            Text("Captions")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .labelsHidden()
-                .frame(width: 72)
+            }
+
+            if showCaptionsSubpane {
+                captionsSubpane(palette: p)
+            } else {
+                transcriptSubpane(palette: p)
+            }
+        }
+    }
+
+    private func transcriptSubpane(palette p: ResolvedThemePalette) -> some View {
+        let words = rustWords
+        return VStack(alignment: .leading, spacing: 10) {
+            // Quick actions powered by Rust `os_app_transcript_cut_fillers` & `os_app_transcript_cut_silences`
+            HStack(spacing: 6) {
+                Button("Cut Fillers") {
+                    let added = controller.cutTranscriptFillersCore()
+                    statusBanner = added > 0 ? "Trimmed \(added) filler word(s)" : "No untrimmed fillers found"
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Button("Cut Silences") {
+                    let added = controller.cutTranscriptSilencesCore(minGapSec: 0.8)
+                    statusBanner = added > 0 ? "Trimmed \(added) silence gap(s)" : "No silences >= 0.8s"
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+
+                Spacer()
 
                 Button(isTranscribing ? "…" : "Transcribe") {
                     Task { await transcribeViaLoopback() }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .tint(p.brand)
+                .controlSize(.mini)
                 .disabled(isTranscribing)
             }
 
-            if let sttError {
-                Text(sttError)
+            if let statusBanner {
+                Text(statusBanner)
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(p.brand)
             }
 
-            if let transcript, !transcript.words.isEmpty {
+            if !words.isEmpty {
                 ScrollView {
-                    LazyVStack(alignment: isTranscriptRTL ? .trailing : .leading, spacing: 8) {
-                        ForEach(transcript.segments) { segment in
-                            segmentCard(segment, words: wordsForSegment(segment, in: transcript))
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 52, maximum: 140), spacing: 4)], alignment: isTranscriptRTL ? .trailing : .leading, spacing: 5) {
+                        ForEach(words) { word in
+                            wordChip(word, palette: p)
                         }
                     }
                     .environment(\.layoutDirection, isTranscriptRTL ? .rightToLeft : .leftToRight)
+                    .padding(8)
                 }
+                .background(p.surface2.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                .frame(minHeight: 190)
 
                 HStack {
-                    Button("Generate Captions") {
-                        controller.mutate { doc in
-                            doc.timeline.captionRanges = transcript.segments.map {
-                                AxcutRangeModel(startSec: $0.startSec, endSec: $0.endSec, reason: $0.text)
-                            }
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Spacer()
-
-                    Text("\(transcript.words.count) words · \(transcript.language.uppercased())")
+                    Text("\(words.count) words")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(p.muted)
+                    Spacer()
+                    Text("Double-click to edit · Right-click to cut")
+                        .font(.caption2)
+                        .foregroundStyle(p.muted)
                 }
             } else {
                 VStack(spacing: 8) {
-                    Image(systemName: "text.bubble")
-                        .font(.title)
-                        .foregroundStyle(.secondary)
+                    LucideIconView("file-text", size: 24, strokeWidth: 1.8, fallback: "doc.text")
+                        .foregroundStyle(p.muted)
                     Text(i18n.string("transcript.empty"))
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(p.muted)
                         .multilineTextAlignment(.center)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
-            if let sttManifest {
-                Text("STT: \(sttManifest.models.map(\.id).joined(separator: ", "))")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 180)
+                .padding(14)
+                .background(p.surface2.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
             }
         }
-        .task {
-            if sttManifest == nil {
-                sttManifest = try? OpenScreenEngine.sttModelManifest()
+    }
+
+    private func captionsSubpane(palette p: ResolvedThemePalette) -> some View {
+        let hasWords = !controller.transcriptWordsFromCore().isEmpty
+        return VStack(alignment: .leading, spacing: 12) {
+            if !hasWords {
+                Text("Transcribe your recording first to enable styled captions.")
+                    .font(.caption)
+                    .foregroundStyle(p.muted)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.surface2.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             }
+
+            Button("Generate Captions from Transcript") {
+                let words = controller.transcriptWordsFromCore()
+                guard !words.isEmpty else { return }
+                // Group every 5 words into a caption cue
+                var ranges: [AxcutRangeModel] = []
+                var idx = 0
+                while idx < words.count {
+                    let slice = words[idx..<min(words.count, idx + 5)]
+                    if let first = slice.first, let last = slice.last {
+                        ranges.append(AxcutRangeModel(
+                            startSec: first.timelineStartSec,
+                            endSec: last.timelineEndSec,
+                            reason: slice.map(\.text).joined(separator: " ")
+                        ))
+                    }
+                    idx += 5
+                }
+                controller.mutate { $0.timeline.captionRanges = ranges }
+                statusBanner = "Generated \(ranges.count) caption cues"
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(p.brand)
+            .controlSize(.small)
+            .disabled(!hasWords)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Font size").font(.caption).foregroundStyle(p.fg2)
+                    Spacer()
+                    Text("\(Int(captionFontSize)) px")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.muted)
+                }
+                Slider(value: $captionFontSize, in: 18...72)
+                    .disabled(!hasWords)
+            }
+
+            Picker("Position", selection: $captionPosition) {
+                Text("Top").tag("Top")
+                Text("Center").tag("Center")
+                Text("Bottom").tag("Bottom")
+            }
+            .pickerStyle(.segmented)
+            .disabled(!hasWords)
+
+            if !controller.document.timeline.captionRanges.isEmpty {
+                Text("\(controller.document.timeline.captionRanges.count) active caption cues")
+                    .font(.caption)
+                    .foregroundStyle(p.brand)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func wordChip(_ word: TranscriptWordItemDTO, palette p: ResolvedThemePalette) -> some View {
+        let isActive = controller.timelineSec >= word.timelineStartSec && controller.timelineSec <= word.timelineEndSec
+        if editingWordKey == word.id {
+            TextField("", text: $editingDraft, onCommit: {
+                controller.setTranscriptWordCore(assetId: word.assetId, wordId: word.wordId, text: editingDraft)
+                editingWordKey = nil
+            })
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 90)
+        } else {
+            Text(word.text)
+                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                .strikethrough(word.trimmed, color: p.danger)
+                .foregroundStyle(word.trimmed ? p.muted : (isActive ? p.brand : (word.isFiller ? p.warn : p.fg)))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(
+                    isActive ? p.accentSoft : (word.edited ? p.zoom.opacity(0.16) : p.surface2),
+                    in: RoundedRectangle(cornerRadius: 5)
+                )
+                .onTapGesture(count: 2) {
+                    editingWordKey = word.id
+                    editingDraft = word.text
+                }
+                .onTapGesture {
+                    controller.seek(to: word.timelineStartSec)
+                }
+                .contextMenu {
+                    Button("Edit Word") {
+                        editingWordKey = word.id
+                        editingDraft = word.text
+                    }
+                    if word.edited {
+                        Button("Revert to Original") {
+                            controller.revertTranscriptWordCore(assetId: word.assetId, wordId: word.wordId)
+                        }
+                    }
+                    Button(word.trimmed ? "Restore Word" : "Cut Word from Timeline") {
+                        controller.toggleTranscriptTrimSpanCore(
+                            assetId: word.assetId,
+                            startSec: word.startSec,
+                            endSec: word.endSec,
+                            reason: "Cut word: \(word.text)"
+                        )
+                    }
+                }
         }
     }
 
     private func transcribeViaLoopback() async {
         guard let asset = controller.document.assets.first else {
-            sttError = "No media asset in project."
+            statusBanner = "No media asset in project."
             return
         }
         isTranscribing = true
-        sttError = nil
+        statusBanner = nil
         defer { isTranscribing = false }
 
         let port = UInt16(whisperPortText) ?? 8178
         let url = URL(fileURLWithPath: asset.originalPath)
 
-        // Prefer shared Rust C-ABI `os_stt_transcribe_json` when WAV audio is on disk.
         if url.pathExtension.lowercased() == "wav", FileManager.default.fileExists(atPath: url.path) {
             let req = SttTranscribeRequestDTO(
                 wavPath: url.path,
@@ -293,13 +457,16 @@ public struct TranscriptEditorView: View {
                         )
                     }
                 }
+                let tr = AxcutTranscriptModel(
+                    assetId: asset.id,
+                    language: coreResp.detectedLanguage ?? (selectedLanguage == "auto" ? "en" : selectedLanguage),
+                    segments: segments,
+                    words: words
+                )
                 controller.mutate { doc in
-                    doc.transcript = AxcutTranscriptModel(
-                        assetId: asset.id,
-                        language: coreResp.detectedLanguage ?? (selectedLanguage == "auto" ? "en" : selectedLanguage),
-                        segments: segments,
-                        words: words
-                    )
+                    doc.transcript = tr
+                    doc.transcripts.removeAll { $0.assetId == asset.id }
+                    doc.transcripts.append(tr)
                 }
                 return
             }
@@ -321,94 +488,11 @@ public struct TranscriptEditorView: View {
             )
             controller.mutate { doc in
                 doc.transcript = model
+                doc.transcripts.removeAll { $0.assetId == asset.id }
+                doc.transcripts.append(model)
             }
         } catch {
-            sttError = "whisper-stt-server (127.0.0.1:\(port)): \(error.localizedDescription)"
-        }
-    }
-
-    private func wordsForSegment(_ segment: AxcutTranscriptSegmentModel, in transcript: AxcutTranscriptModel) -> [AxcutWordModel] {
-        let filtered = transcript.words.filter { $0.segmentId == segment.id }
-        if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return filtered
-        }
-        return filtered.filter { $0.text.localizedCaseInsensitiveContains(searchQuery) }
-    }
-
-    private func segmentCard(_ segment: AxcutTranscriptSegmentModel, words: [AxcutWordModel]) -> some View {
-        VStack(alignment: isTranscriptRTL ? .trailing : .leading, spacing: 6) {
-            HStack {
-                Text(String(format: "%.2fs – %.2fs", segment.startSec, segment.endSec))
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(isTranscriptRTL ? "RTL" : "LTR")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-
-            FlowWordWrap(words: words) { word in
-                wordChip(word)
-            }
-        }
-        .padding(8)
-        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    @ViewBuilder
-    private func wordChip(_ word: AxcutWordModel) -> some View {
-        let isActive = controller.timelineSec >= word.startSec && controller.timelineSec <= word.endSec
-        let isTrimmed = controller.document.timeline.trimRanges.contains {
-            word.startSec >= $0.startSec - 0.02 && word.endSec <= $0.endSec + 0.02
-        }
-
-        if editingWordId == word.id {
-            TextField("", text: $editingDraft, onCommit: {
-                controller.updateWordText(wordId: word.id, newText: editingDraft)
-                editingWordId = nil
-            })
-            .textFieldStyle(.roundedBorder)
-            .frame(width: 90)
-        } else {
-            Text(word.text)
-                .font(.caption.weight(isActive ? .bold : .regular))
-                .strikethrough(isTrimmed, color: .red)
-                .foregroundStyle(isTrimmed ? .secondary : (isActive ? Color.green : .primary))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(
-                    isActive ? Color.green.opacity(0.16) : Color.secondary.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: 5)
-                )
-                .onTapGesture(count: 2) {
-                    editingWordId = word.id
-                    editingDraft = word.text
-                }
-                .onTapGesture {
-                    controller.seek(to: word.startSec)
-                }
-                .contextMenu {
-                    Button("Edit Word") {
-                        editingWordId = word.id
-                        editingDraft = word.text
-                    }
-                    Button(isTrimmed ? "Restore Word" : "Cut Word from Timeline") {
-                        controller.toggleTrimForWord(wordId: word.id)
-                    }
-                }
-        }
-    }
-}
-
-private struct FlowWordWrap<Content: View>: View {
-    let words: [AxcutWordModel]
-    @ViewBuilder let content: (AxcutWordModel) -> Content
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 54, maximum: 140), spacing: 4)], alignment: .leading, spacing: 4) {
-            ForEach(words) { word in
-                content(word)
-            }
+            statusBanner = "whisper-stt-server (127.0.0.1:\(port)): \(error.localizedDescription)"
         }
     }
 }

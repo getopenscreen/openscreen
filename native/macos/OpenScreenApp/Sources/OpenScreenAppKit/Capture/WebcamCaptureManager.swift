@@ -1,3 +1,4 @@
+import AVFAudio
 import AVFoundation
 import CoreMedia
 import Foundation
@@ -9,23 +10,64 @@ public struct CaptureDeviceDescriptor: Identifiable, Equatable, Sendable {
     public let isDefault: Bool
 }
 
+public enum CameraQualityPreset: String, CaseIterable, Identifiable, Sendable {
+    case p720 = "720p"
+    case p1080 = "1080p"
+    case max = "Max"
+
+    public var id: String { rawValue }
+
+    public var avSessionPreset: AVCaptureSession.Preset {
+        switch self {
+        case .p720: return .hd1280x720
+        case .p1080: return .hd1920x1080
+        case .max: return .high
+        }
+    }
+
+    public var dimensions: (width: Int, height: Int) {
+        switch self {
+        case .p720: return (1280, 720)
+        case .p1080, .max: return (1920, 1080)
+        }
+    }
+}
+
 @MainActor
 public final class WebcamCaptureManager: NSObject, ObservableObject {
     public static let shared = WebcamCaptureManager()
 
     @Published public private(set) var cameras: [CaptureDeviceDescriptor] = []
     @Published public private(set) var microphones: [CaptureDeviceDescriptor] = []
-    @Published public var selectedCameraId: String?
+    @Published public var selectedCameraId: String? {
+        didSet {
+            if isRunning && oldValue != selectedCameraId {
+                restartPreview()
+            }
+        }
+    }
     @Published public var selectedMicrophoneId: String?
+    @Published public var qualityPreset: CameraQualityPreset = .p720 {
+        didSet {
+            if isRunning && oldValue != qualityPreset {
+                restartPreview()
+            }
+        }
+    }
     @Published public private(set) var isRunning: Bool = false
+    @Published public private(set) var isRecordingWebcam: Bool = false
     @Published public private(set) var micInputLevel: Float = 0.0
     @Published public var lastError: String?
     public private(set) var latestPixelBuffer: CVPixelBuffer?
 
     public nonisolated let captureSession = AVCaptureSession()
     private nonisolated(unsafe) var videoOutput: AVCaptureVideoDataOutput?
-    private nonisolated(unsafe) var audioOutput: AVCaptureAudioDataOutput?
     private let sessionQueue = DispatchQueue(label: "com.getopenscreen.webcam.session")
+    private let webcamWriter = WebcamFileWriter()
+
+    // Live CoreAudio / AVAudioEngine microphone VU meter
+    private var meterEngine: AVAudioEngine?
+    private var isMeteringMic: Bool = false
 
     public var onVideoSampleBuffer: ((CVPixelBuffer, CMTime) -> Void)?
 
@@ -75,40 +117,67 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
     public func startPreview() {
         guard !isRunning else { return }
         let camID = selectedCameraId
+        let preset = qualityPreset.avSessionPreset
         sessionQueue.async { [weak self] in
             guard let self else { return }
-            self.captureSession.beginConfiguration()
-            self.captureSession.sessionPreset = .hd1280x720
-
-            for input in self.captureSession.inputs {
-                self.captureSession.removeInput(input)
+            self.configureSessionLocked(camID: camID, preset: preset)
+            if !self.captureSession.isRunning {
+                self.captureSession.startRunning()
             }
-
-            if let device = (camID.flatMap { AVCaptureDevice(uniqueID: $0) }) ?? AVCaptureDevice.default(for: .video),
-               let input = try? AVCaptureDeviceInput(device: device),
-               self.captureSession.canAddInput(input) {
-                self.captureSession.addInput(input)
-            }
-
-            if self.videoOutput == nil {
-                let output = AVCaptureVideoDataOutput()
-                output.videoSettings = [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                ]
-                output.alwaysDiscardsLateVideoFrames = true
-                output.setSampleBufferDelegate(self, queue: self.sessionQueue)
-                if self.captureSession.canAddOutput(output) {
-                    self.captureSession.addOutput(output)
-                    self.videoOutput = output
-                }
-            }
-
-            self.captureSession.commitConfiguration()
-            self.captureSession.startRunning()
+            let running = self.captureSession.isRunning
             Task { @MainActor [weak self] in
-                self?.isRunning = self?.captureSession.isRunning ?? false
+                self?.isRunning = running
             }
         }
+    }
+
+    public func restartPreview() {
+        let camID = selectedCameraId
+        let preset = qualityPreset.avSessionPreset
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.configureSessionLocked(camID: camID, preset: preset)
+            if !self.captureSession.isRunning {
+                self.captureSession.startRunning()
+            }
+            let running = self.captureSession.isRunning
+            Task { @MainActor [weak self] in
+                self?.isRunning = running
+            }
+        }
+    }
+
+    private nonisolated func configureSessionLocked(camID: String?, preset: AVCaptureSession.Preset) {
+        captureSession.beginConfiguration()
+        if captureSession.canSetSessionPreset(preset) {
+            captureSession.sessionPreset = preset
+        } else {
+            captureSession.sessionPreset = .hd1280x720
+        }
+
+        for input in captureSession.inputs {
+            captureSession.removeInput(input)
+        }
+
+        if let device = (camID.flatMap { AVCaptureDevice(uniqueID: $0) }) ?? AVCaptureDevice.default(for: .video),
+           let input = try? AVCaptureDeviceInput(device: device),
+           captureSession.canAddInput(input) {
+            captureSession.addInput(input)
+        }
+
+        if videoOutput == nil {
+            let output = AVCaptureVideoDataOutput()
+            output.videoSettings = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            ]
+            output.alwaysDiscardsLateVideoFrames = true
+            output.setSampleBufferDelegate(self, queue: sessionQueue)
+            if captureSession.canAddOutput(output) {
+                captureSession.addOutput(output)
+                videoOutput = output
+            }
+        }
+        captureSession.commitConfiguration()
     }
 
     public func stopPreview() {
@@ -122,6 +191,82 @@ public final class WebcamCaptureManager: NSObject, ObservableObject {
             }
         }
     }
+
+    // MARK: - Concurrent Webcam MP4 Recording
+
+    public func startRecordingWebcam(to url: URL) {
+        if !isRunning {
+            startPreview()
+        }
+        let dims = qualityPreset.dimensions
+        do {
+            try webcamWriter.start(outputURL: url, width: dims.width, height: dims.height)
+            isRecordingWebcam = true
+        } catch {
+            lastError = "Webcam writer failed: \(error.localizedDescription)"
+            isRecordingWebcam = false
+        }
+    }
+
+    public func setWebcamRecordingPaused(_ paused: Bool) {
+        webcamWriter.setPaused(paused)
+    }
+
+    public func stopRecordingWebcam() async -> URL? {
+        guard isRecordingWebcam else { return nil }
+        isRecordingWebcam = false
+        return await webcamWriter.finish(on: sessionQueue)
+    }
+
+    public func cancelRecordingWebcam() {
+        isRecordingWebcam = false
+        webcamWriter.cancelAndDelete()
+    }
+
+    // MARK: - Live CoreAudio / AVAudioEngine Mic VU Meter
+
+    public func startMicLevelMetering() {
+        guard !isMeteringMic else { return }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) != .denied else { return }
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else { return }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            guard let ch = buffer.floatChannelData?[0] else { return }
+            let count = Int(buffer.frameLength)
+            guard count > 0 else { return }
+            var sumSq: Float = 0
+            for i in 0..<count {
+                let s = ch[i]
+                sumSq += s * s
+            }
+            let rms = sqrt(sumSq / Float(count))
+            // Map RMS dBFS [-54, -4] -> [0.0, 1.0] for 12-segment VU bar
+            let db = 20.0 * log10(max(rms, 1e-6))
+            let normalized = max(0.0, min(1.0, (db + 54.0) / 50.0))
+            Task { @MainActor [weak self] in
+                self?.micInputLevel = normalized
+            }
+        }
+        do {
+            try engine.start()
+            meterEngine = engine
+            isMeteringMic = true
+        } catch {
+            input.removeTap(onBus: 0)
+            isMeteringMic = false
+        }
+    }
+
+    public func stopMicLevelMetering() {
+        guard isMeteringMic else { return }
+        meterEngine?.inputNode.removeTap(onBus: 0)
+        meterEngine?.stop()
+        meterEngine = nil
+        isMeteringMic = false
+        micInputLevel = 0.0
+    }
 }
 
 extension WebcamCaptureManager: AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -130,11 +275,118 @@ extension WebcamCaptureManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
+        webcamWriter.append(sampleBuffer: sampleBuffer)
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         Task { @MainActor [weak self] in
             self?.latestPixelBuffer = pixelBuffer
             self?.onVideoSampleBuffer?(pixelBuffer, pts)
+        }
+    }
+}
+
+private final class WebcamFileWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var writer: AVAssetWriter?
+    private var input: AVAssetWriterInput?
+    private var outputURL: URL?
+    private var startedSession = false
+    private var paused = false
+
+    func start(outputURL: URL, width: Int, height: Int) throws {
+        try? FileManager.default.removeItem(at: outputURL)
+        let w = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 4_000_000,
+                AVVideoExpectedSourceFrameRateKey: 30,
+            ],
+        ]
+        let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        vIn.expectsMediaDataInRealTime = true
+        if w.canAdd(vIn) {
+            w.add(vIn)
+        }
+        w.startWriting()
+        lock.lock()
+        self.writer = w
+        self.input = vIn
+        self.outputURL = outputURL
+        self.startedSession = false
+        self.paused = false
+        lock.unlock()
+    }
+
+    func setPaused(_ p: Bool) {
+        lock.lock()
+        paused = p
+        lock.unlock()
+    }
+
+    func append(sampleBuffer: CMSampleBuffer) {
+        guard sampleBuffer.isValid else { return }
+        lock.lock()
+        guard !paused, let writer, let input else {
+            lock.unlock()
+            return
+        }
+        if !startedSession {
+            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            writer.startSession(atSourceTime: pts)
+            startedSession = true
+        }
+        lock.unlock()
+        if input.isReadyForMoreMediaData {
+            input.append(sampleBuffer)
+        }
+    }
+
+    func finish(on queue: DispatchQueue) async -> URL? {
+        lock.lock()
+        let w = writer
+        let vIn = input
+        let url = outputURL
+        let hadFrames = startedSession
+        writer = nil
+        input = nil
+        outputURL = nil
+        startedSession = false
+        paused = false
+        lock.unlock()
+
+        guard let w, let url else { return nil }
+        if !hadFrames {
+            w.cancelWriting()
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        await withCheckedContinuation { continuation in
+            queue.async {
+                vIn?.markAsFinished()
+                w.finishWriting {
+                    continuation.resume()
+                }
+            }
+        }
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func cancelAndDelete() {
+        lock.lock()
+        let w = writer
+        let url = outputURL
+        writer = nil
+        input = nil
+        outputURL = nil
+        startedSession = false
+        paused = false
+        lock.unlock()
+        w?.cancelWriting()
+        if let url {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 }

@@ -244,9 +244,15 @@ final class OpenScreenAppTests: XCTestCase {
             XCTFail("Expected toolCallReady")
         }
 
-        // ChatViewModel offline execution + rewind
+        // ChatViewModel offline execution + rewind (isolated config dir so tests never pollute user data)
+        let tmpChatDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_chat_test_\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tmpChatDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpChatDir) }
+
         let store = InMemorySecretStore()
-        let chat = ChatAgentViewModel(secretStore: store)
+        let isolatedServices = AppServicesStore(configDir: tmpChatDir, secretStore: store)
+        let chat = ChatAgentViewModel(secretStore: store, services: isolatedServices)
         chat.draftPrompt = "Add a zoom here"
         await chat.sendPrompt(controller: controller)
         XCTAssertEqual(controller.document.zoomRanges.count, beforeZooms + 2)
@@ -319,6 +325,118 @@ final class OpenScreenAppTests: XCTestCase {
         XCTAssertNotNil(host.lastViewportRect)
         if host.device != nil {
             XCTAssertNotNil(host.pipelines)
+        }
+    }
+
+    @MainActor
+    func testNoDemoFallbackAndT001AppendSessionAndAutoZoom() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m1_t001_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // Default startup in empty workspace MUST NOT inject hardcoded demo data
+        let controller = AppDocumentController(projectsDirectory: tmpDir)
+        XCTAssertTrue(controller.document.assets.isEmpty)
+        XCTAssertTrue(controller.document.timeline.clips.isEmpty)
+
+        // First captured session with click cluster for auto-zoom
+        let cursorURL = tmpDir.appendingPathComponent("take1.mp4.cursor.json")
+        let cursorPayload = #"{"version":2,"provider":"native","samples":[{"timeMs":4200,"cx":0.4,"cy":0.5,"visible":true,"interactionType":"click"},{"timeMs":4300,"cx":0.4,"cy":0.5,"visible":true,"interactionType":"mouseup"}]}"#
+        try cursorPayload.write(to: cursorURL, atomically: true, encoding: .utf8)
+
+        let take1 = CapturedSessionResult(
+            videoURL: tmpDir.appendingPathComponent("take1.mp4"),
+            cursorURL: cursorURL,
+            durationSec: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            sourceTitle: "Display 1",
+            appendToCurrentProject: false
+        )
+        controller.loadCapturedSession(take1, autoZoom: true)
+        XCTAssertEqual(controller.document.timeline.clips.count, 1)
+        XCTAssertFalse(controller.document.zoomRanges.isEmpty, "Auto-zoom should generate zoom region from click cluster")
+
+        // T-001: Add to current project appends a second clip sequentially
+        let take2 = CapturedSessionResult(
+            videoURL: tmpDir.appendingPathComponent("take2.mp4"),
+            cursorURL: nil,
+            durationSec: 5.0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            sourceTitle: "Display 1 Take 2",
+            appendToCurrentProject: true
+        )
+        controller.appendCapturedSession(take2, autoZoom: false)
+        XCTAssertEqual(controller.document.timeline.clips.count, 2)
+        XCTAssertEqual(controller.document.timeline.clips[1].timelineStartSec, 10.0, accuracy: 0.01)
+        XCTAssertEqual(controller.document.timeline.clips[1].timelineEndSec, 15.0, accuracy: 0.01)
+    }
+
+    @MainActor
+    func testAppServicesStoreThemePresetsShortcutsMcpChatTranscriptAndDiagnostics() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m1_services_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = AppServicesStore(configDir: tmpDir, secretStore: InMemorySecretStore())
+        XCTAssertTrue(store.palette.isDark)
+        store.darkMode = false
+        XCTAssertFalse(store.palette.isDark)
+        store.darkMode = true
+
+        // Style presets CRUD
+        let created = store.createStylePreset(name: "Audit Look", appearance: StylePresetAppearanceDTO(paddingPct: 40))
+        XCTAssertNotNil(created)
+        XCTAssertTrue(store.stylePresets.contains(where: { $0.name == "Audit Look" }))
+        if let id = created?.id {
+            store.renameStylePreset(id: id, newName: "Audit Look v2")
+            XCTAssertTrue(store.stylePresets.contains(where: { $0.name == "Audit Look v2" }))
+            store.deleteStylePreset(id: id)
+            XCTAssertFalse(store.stylePresets.contains(where: { $0.id == id }))
+        }
+
+        // Shortcuts with macOS Cmd keycap
+        store.rebindShortcut(action: .addZoom, binding: ShortcutBindingDTO(vk: 0x4A, ctrl: true, shift: false, alt: false))
+        XCTAssertEqual(store.shortcuts.binding(for: .addZoom)?.macOSKeycap, "Cmd + J")
+        store.resetShortcuts()
+        XCTAssertEqual(store.shortcuts.binding(for: .addZoom)?.keyLabel, "Z")
+
+        // Embedded MCP loopback runtime
+        store.settings.mcpSettings = McpSettingsDTO(enabled: true, port: 0, allowEdits: false)
+        let mcpStatus = store.applyMcpSettings()
+        XCTAssertTrue(mcpStatus.running)
+        XCTAssertFalse(mcpStatus.token.isEmpty)
+        store.stopMcpServer()
+
+        // Diagnostics ZIP via Rust
+        let controller = AppDocumentController(projectsDirectory: tmpDir.appendingPathComponent("projects"))
+        let zip = try store.buildDiagnosticsZip(for: controller)
+        XCTAssertTrue(zip.starts(with: Data([0x50, 0x4B, 0x03, 0x04])))
+
+        // Lucide SVG path parser
+        let path = SVGPathParser.parse("M 2 2 L 22 2 L 22 22 Z")
+        XCTAssertFalse(path.isEmpty)
+
+        // Load real localized oracle fixture if present on disk
+        let fixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project.openscreen")
+        if FileManager.default.fileExists(atPath: fixtureURL.path) {
+            XCTAssertTrue(controller.loadProjectFile(url: fixtureURL))
+            XCTAssertEqual(controller.document.project.title, "ISO Audit Fixture")
+            XCTAssertEqual(controller.document.timeline.clips.count, 2)
+            XCTAssertTrue(controller.hasRecordedCursor)
+        }
+
+        // Load v9 transcripts fixture & verify Rust transcript operations
+        let v9FixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project-with-v9-transcripts.openscreen")
+        if FileManager.default.fileExists(atPath: v9FixtureURL.path) {
+            XCTAssertTrue(controller.loadProjectFile(url: v9FixtureURL))
+            let words = controller.transcriptWordsFromCore()
+            XCTAssertFalse(words.isEmpty)
         }
     }
 }

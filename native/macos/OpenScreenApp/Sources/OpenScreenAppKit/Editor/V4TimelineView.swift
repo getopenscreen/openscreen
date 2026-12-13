@@ -1,15 +1,24 @@
 import Foundation
+import OpenScreenCoreBridge
 import SwiftUI
 
+/// v4 Timeline matching `02_editor_dark.png` & `05_editor_light.png`:
+/// 48px toolbar (Auto-enhance popover, Trim, Speed, Annotation, Zoom, Audio, Split, Play/Pause, Zoom slider),
+/// 29px major/minor tick ruler with violet `#6c55ff` map-pin playhead, and bottom-anchored region & clip lanes.
 public struct V4TimelineView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
-    @State private var pixelsPerSecond: Double = 42.0
-    @State private var dragStartOffsetSec: [String: Double] = [:]
+    @ObservedObject var services: AppServicesStore
 
-    public init(controller: AppDocumentController, i18n: LocalizationManager) {
+    @State private var pixelsPerSecond: Double = 96.0
+    @State private var dragStartOffsetSec: [String: Double] = [:]
+    @State private var showAutoEnhancePopover: Bool = false
+    @State private var autoEnhanceNotice: String?
+
+    public init(controller: AppDocumentController, i18n: LocalizationManager, services: AppServicesStore = .shared) {
         self.controller = controller
         self.i18n = i18n
+        self.services = services
     }
 
     private var timelineDuration: Double {
@@ -17,388 +26,448 @@ public struct V4TimelineView: View {
     }
 
     private var trackWidth: CGFloat {
-        max(680, CGFloat(timelineDuration * pixelsPerSecond))
+        max(1280, CGFloat(timelineDuration * pixelsPerSecond) + 48)
     }
 
     public var body: some View {
+        let p = services.palette
         VStack(spacing: 0) {
-            transportToolbar
-            Divider()
+            transportToolbar(palette: p)
+            Divider().overlay(p.shellRuleSoft)
             ScrollView(.horizontal) {
                 ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        rulerView
-                        layoutLane
-                        clipsLane
-                        zoomLane
-                        annotationsLane
-                        audioTracksLane
+                    VStack(alignment: .leading, spacing: 3) {
+                        rulerView(palette: p)
+                        Spacer(minLength: 4)
+                        if controller.mode == .edit {
+                            annotationsLane(palette: p)
+                            speedLane(palette: p)
+                            trimLane(palette: p)
+                            zoomLane(palette: p)
+                            audioTracksLane(palette: p)
+                        }
+                        clipsLane(palette: p)
                     }
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                     .frame(width: trackWidth, alignment: .leading)
+                    .frame(minHeight: controller.mode == .media ? 126 : 310, alignment: .bottomLeading)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         controller.selection = nil
                     }
 
-                    playheadLine
+                    playheadPinAndLine(palette: p)
                 }
             }
         }
+        .background(p.surface)
     }
 
-    private var transportToolbar: some View {
-        HStack(spacing: 8) {
+    private func transportToolbar(palette p: ResolvedThemePalette) -> some View {
+        HStack(spacing: 6) {
+            // Left tools: Auto-enhance, Trim, Speed, Zoom, Annotation, Audio, Split
             Button {
-                controller.togglePlay()
+                showAutoEnhancePopover.toggle()
             } label: {
-                Image(systemName: controller.playing ? "pause.fill" : "play.fill")
-                    .frame(width: 22)
+                LucideIconView("wand-2", size: 15, strokeWidth: 2.0, fallback: "wand.and.stars")
+                    .foregroundStyle(p.muted)
+                    .frame(width: 30, height: 30)
+                    .background(showAutoEnhancePopover ? p.surface2 : Color.clear, in: RoundedRectangle(cornerRadius: 8))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(red: 0x10 / 255.0, green: 0xb9 / 255.0, blue: 0x81 / 255.0))
-            .keyboardShortcut(.space, modifiers: [])
+            .buttonStyle(.plain)
+            .help("Auto-enhance")
+            .popover(isPresented: $showAutoEnhancePopover, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Auto-enhance").font(.caption.weight(.semibold)).foregroundStyle(p.muted)
+                    Button {
+                        let count = controller.planAndApplyAutoZooms()
+                        autoEnhanceNotice = count > 0 ? "Added \(count) click-clustered zoom(s)" : "No click clusters found"
+                        showAutoEnhancePopover = false
+                    } label: {
+                        HStack(spacing: 8) {
+                            LucideIconView("zoom-in", size: 14, strokeWidth: 2.0, fallback: "plus.magnifyingglass")
+                            Text("Automatic zooms")
+                        }
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.fg)
+                    }
+                    .buttonStyle(.plain)
 
-            Button {
-                controller.loopEnabled.toggle()
-            } label: {
-                Image(systemName: "repeat")
-                    .foregroundStyle(controller.loopEnabled ? Color.green : .primary)
+                    Button {
+                        let fillers = controller.cutTranscriptFillersCore()
+                        let silences = controller.cutTranscriptSilencesCore(minGapSec: 0.8)
+                        autoEnhanceNotice = "Smart cuts: \(fillers) filler(s), \(silences) silence(s)"
+                        showAutoEnhancePopover = false
+                    } label: {
+                        HStack(spacing: 8) {
+                            LucideIconView("scissors", size: 14, strokeWidth: 2.0, fallback: "scissors")
+                            Text("Smart cuts (fillers & silences)")
+                        }
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.fg)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(12)
+                .frame(width: 230)
+                .background(p.surface1)
             }
-            .buttonStyle(.bordered)
 
-            Button {
-                controller.muteRecording.toggle()
-                controller.refreshAudioMix()
-            } label: {
-                Image(systemName: controller.muteRecording ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .foregroundStyle(controller.muteRecording ? Color.red : .primary)
+            toolIconButton("scissors", fallback: "scissors", help: "Trim (T)", palette: p) {
+                controller.addTrimRange(startSec: controller.timelineSec, endSec: controller.timelineSec + 1.0)
             }
-            .buttonStyle(.bordered)
-            .help("Mute Recording Audio")
+            toolIconButton("clock", fallback: "gauge.with.needle", help: "Speed (S)", palette: p) {
+                controller.addSpeedRange(at: controller.timelineSec, durationSec: 2.0, speed: 1.5)
+            }
+            toolIconButton("zoom-in", fallback: "plus.magnifyingglass", help: "Add Zoom (Z)", palette: p) {
+                controller.addZoomRegion()
+            }
+            toolIconButton("message-square", fallback: "text.bubble", help: "Add Annotation (A)", palette: p) {
+                controller.addAnnotation(type: .text)
+            }
+            toolIconButton("music", fallback: "music.note", help: "Add Audio (M)", palette: p) {
+                controller.addAudioTrack(kind: .voiceover, label: "Voiceover", path: "/tmp/voiceover.wav")
+            }
+            toolIconButton("panels-top-left", fallback: "scissors.badge.ellipsis", help: "Split Clip (Cmd+B)", palette: p) {
+                controller.splitClip(atTimelineSec: controller.timelineSec)
+            }
 
-            Text("\(formatTimecode(controller.timelineSec)) / \(formatTimecode(timelineDuration))")
-                .font(.system(.caption, design: .monospaced))
+            if controller.selection != nil {
+                toolIconButton("trash-2", fallback: "trash", tint: p.danger, help: "Delete Selected", palette: p) {
+                    controller.deleteSelectedElement()
+                }
+            }
 
-            if let plan = controller.latestAudioPlan {
-                Text(String(format: "%.1fx · Audio %.0f%%", plan.playbackRate, plan.primaryGain * 100))
+            if let autoEnhanceNotice {
+                Text(autoEnhanceNotice)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(p.brand)
+                    .lineLimit(1)
             }
 
             Spacer()
 
-            Button("Split") {
-                controller.splitClip(atTimelineSec: controller.timelineSec)
-            }
-            .keyboardShortcut("b", modifiers: .command)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Button("+ Trim") {
-                controller.addTrimRange(startSec: controller.timelineSec, endSec: controller.timelineSec + 1.0)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Button("Mute 2s") {
-                controller.toggleMuteRecordingRange()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            Button("+ Zoom") { controller.addZoomRegion() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            Button("+ Text") { controller.addAnnotation(type: .text) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            Button("+ Blur") { controller.addAnnotation(type: .blur) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            Button("+ Voiceover") {
-                controller.addAudioTrack(kind: .voiceover, label: "Voiceover", path: "/tmp/voiceover.wav")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
-            if controller.selection != nil {
-                Button(role: .destructive) {
-                    controller.deleteSelectedElement()
+            // Centered Play/Pause + Timecode readout
+            HStack(spacing: 10) {
+                Button {
+                    controller.togglePlay()
                 } label: {
-                    Image(systemName: "trash")
+                    LucideIconView(controller.playing ? "pause" : "play", size: 15, strokeWidth: 2.2, fallback: controller.playing ? "pause.fill" : "play.fill")
+                        .foregroundStyle(p.accentOn)
+                        .frame(width: 32, height: 32)
+                        .background(p.brand, in: Circle())
                 }
-                .keyboardShortcut(.delete, modifiers: [])
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .keyboardShortcut(.space, modifiers: [])
+
+                Text("\(formatTimecode(controller.timelineSec)) / \(formatTimecode(timelineDuration))")
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(p.fg2)
+
+                Button {
+                    controller.loopEnabled.toggle()
+                } label: {
+                    Image(systemName: "repeat")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(controller.loopEnabled ? p.brand : p.muted)
+                        .frame(width: 26, height: 26)
+                        .background(controller.loopEnabled ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Loop playback")
             }
 
-            HStack(spacing: 4) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Slider(value: $pixelsPerSecond, in: 16...120)
-                    .frame(width: 90)
+            Spacer()
+
+            // Right timeline zoom slider
+            HStack(spacing: 6) {
+                LucideIconView("search", size: 13, strokeWidth: 2.0, fallback: "magnifyingglass")
+                    .foregroundStyle(p.muted)
+                Slider(value: $pixelsPerSecond, in: 32...220)
+                    .frame(width: 108)
+                    .tint(p.brand)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 14)
+        .frame(height: 48)
     }
 
-    private var rulerView: some View {
-        let step = pixelsPerSecond > 60 ? 1 : 2
-        let count = Int(timelineDuration) / step + 1
-        return ZStack(alignment: .leading) {
-            Rectangle()
-                .fill(Color.secondary.opacity(0.08))
-                .frame(height: 22)
-            ForEach(0..<count, id: \.self) { i in
-                let sec = Double(i * step)
-                Text(formatTimecode(sec))
+    private func toolIconButton(
+        _ icon: String,
+        fallback: String,
+        tint: Color? = nil,
+        help: String,
+        palette p: ResolvedThemePalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            LucideIconView(icon, size: 15, strokeWidth: 2.0, fallback: fallback)
+                .foregroundStyle(tint ?? p.muted)
+                .frame(width: 30, height: 30)
+                .background(Color.clear, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    // MARK: - Ruler (`29px`, major/minor ticks, zero-contention scrub)
+
+    private func rulerView(palette p: ResolvedThemePalette) -> some View {
+        let majorStep = pixelsPerSecond >= 76 ? 1 : 2
+        let totalMajors = Int(ceil(timelineDuration)) / majorStep + 1
+        return Canvas { ctx, size in
+            for i in 0..<totalMajors {
+                let sec = Double(i * majorStep)
+                let x = CGFloat(sec * pixelsPerSecond)
+                // Major tick
+                var majorPath = Path()
+                majorPath.move(to: CGPoint(x: x, y: size.height - 9))
+                majorPath.addLine(to: CGPoint(x: x, y: size.height))
+                ctx.stroke(majorPath, with: .color(p.borderHi), lineWidth: 1)
+
+                let label = Text(formatTimecode(sec))
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .offset(x: CGFloat(sec * pixelsPerSecond) + 2)
+                    .foregroundColor(p.meta)
+                ctx.draw(label, at: CGPoint(x: x + 16, y: 8))
+
+                // 4 minor ticks per major interval
+                for m in 1..<5 {
+                    let mx = x + CGFloat((Double(m) / 5.0) * Double(majorStep) * pixelsPerSecond)
+                    var minorPath = Path()
+                    minorPath.move(to: CGPoint(x: mx, y: size.height - 4))
+                    minorPath.addLine(to: CGPoint(x: mx, y: size.height))
+                    ctx.stroke(minorPath, with: .color(p.border), lineWidth: 1)
+                }
             }
         }
-        .frame(height: 22)
+        .frame(height: 29)
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { val in
+                    if !controller.isScrubbing {
+                        controller.isScrubbing = true
+                    }
                     let raw = Double(val.location.x / CGFloat(pixelsPerSecond))
                     let sec = i18n.isRTL ? max(0, timelineDuration - raw) : max(0, raw)
                     controller.seek(to: sec)
                 }
+                .onEnded { _ in
+                    controller.isScrubbing = false
+                }
         )
     }
 
-    private var layoutLane: some View {
-        let regions = controller.document.layoutRegions ?? []
-        return laneContainer(title: "Layout", color: .purple, height: 24) {
-            ForEach(regions) { region in
-                let x = CGFloat((region.startMs / 1000.0) * pixelsPerSecond)
-                let w = max(24, CGFloat(((region.endMs - region.startMs) / 1000.0) * pixelsPerSecond))
+    // MARK: - Bottom-Anchored Lanes (`02_editor_dark.png`)
+
+    private func annotationsLane(palette p: ResolvedThemePalette) -> some View {
+        laneRow(height: 26) {
+            ForEach(controller.document.annotations) { ann in
+                let x = CGFloat((ann.startMs / 1000.0) * pixelsPerSecond)
+                let w = max(28, CGFloat(((ann.endMs - ann.startMs) / 1000.0) * pixelsPerSecond))
                 pillView(
-                    title: region.preset.rawValue,
-                    color: .purple,
-                    selected: controller.selection == .layoutRegion(id: region.id),
+                    title: ann.textContent ?? ann.content,
+                    color: p.annotation,
+                    selected: controller.selection == .annotation(id: ann.id),
                     width: w,
-                    height: 20
+                    height: 24,
+                    palette: p
                 )
                 .offset(x: x)
-                .onTapGesture {
-                    controller.selection = .layoutRegion(id: region.id)
-                }
+                .onTapGesture { controller.selection = .annotation(id: ann.id) }
+                .gesture(
+                    DragGesture()
+                        .onChanged { val in
+                            let baseSec = dragStartOffsetSec[ann.id] ?? (ann.startMs / 1000.0)
+                            if dragStartOffsetSec[ann.id] == nil { dragStartOffsetSec[ann.id] = baseSec }
+                            let nextSec = max(0, baseSec + Double(val.translation.width / CGFloat(pixelsPerSecond)))
+                            controller.moveAnnotationRegion(id: ann.id, newStartMs: nextSec * 1000.0)
+                            controller.selection = .annotation(id: ann.id)
+                        }
+                        .onEnded { _ in dragStartOffsetSec.removeValue(forKey: ann.id) }
+                )
             }
         }
     }
 
-    private var clipsLane: some View {
-        laneContainer(title: "Clips", color: .green, height: 34) {
+    private func speedLane(palette p: ResolvedThemePalette) -> some View {
+        laneRow(height: 26) {
+            ForEach(Array(controller.document.timeline.speedRanges.enumerated()), id: \.offset) { idx, spd in
+                let x = CGFloat(spd.startSec * pixelsPerSecond)
+                let w = max(28, CGFloat((spd.endSec - spd.startSec) * pixelsPerSecond))
+                pillView(
+                    title: spd.reason.isEmpty ? "1.5x" : spd.reason,
+                    color: p.speed,
+                    selected: controller.selection == .speed(index: idx),
+                    width: w,
+                    height: 24,
+                    palette: p
+                )
+                .offset(x: x)
+                .onTapGesture { controller.selection = .speed(index: idx) }
+            }
+        }
+    }
+
+    private func trimLane(palette p: ResolvedThemePalette) -> some View {
+        laneRow(height: 26) {
+            ForEach(controller.document.timeline.trimRanges) { trim in
+                let x = CGFloat(trim.startSec * pixelsPerSecond)
+                let w = max(22, CGFloat((trim.endSec - trim.startSec) * pixelsPerSecond))
+                pillView(
+                    title: trim.reason.isEmpty ? "Cut" : trim.reason,
+                    color: p.danger,
+                    selected: controller.selection == .trim(id: trim.id),
+                    width: w,
+                    height: 24,
+                    palette: p
+                )
+                .offset(x: x)
+                .onTapGesture { controller.selection = .trim(id: trim.id) }
+            }
+        }
+    }
+
+    private func zoomLane(palette p: ResolvedThemePalette) -> some View {
+        laneRow(height: 26) {
+            ForEach(controller.document.zoomRanges) { zoom in
+                let x = CGFloat((zoom.startMs / 1000.0) * pixelsPerSecond)
+                let w = max(28, CGFloat(((zoom.endMs - zoom.startMs) / 1000.0) * pixelsPerSecond))
+                pillView(
+                    title: String(format: "%.2fx", zoom.effectiveScale),
+                    color: p.zoom,
+                    selected: controller.selection == .zoom(id: zoom.id),
+                    width: w,
+                    height: 24,
+                    palette: p
+                )
+                .offset(x: x)
+                .onTapGesture { controller.selection = .zoom(id: zoom.id) }
+                .gesture(
+                    DragGesture()
+                        .onChanged { val in
+                            let baseSec = dragStartOffsetSec[zoom.id] ?? (zoom.startMs / 1000.0)
+                            if dragStartOffsetSec[zoom.id] == nil { dragStartOffsetSec[zoom.id] = baseSec }
+                            let nextSec = max(0, baseSec + Double(val.translation.width / CGFloat(pixelsPerSecond)))
+                            controller.moveZoomRegion(id: zoom.id, newStartMs: nextSec * 1000.0)
+                            controller.selection = .zoom(id: zoom.id)
+                        }
+                        .onEnded { _ in dragStartOffsetSec.removeValue(forKey: zoom.id) }
+                )
+            }
+        }
+    }
+
+    private func audioTracksLane(palette p: ResolvedThemePalette) -> some View {
+        laneRow(height: 30) {
+            ForEach(controller.document.audioTracks) { track in
+                let x = CGFloat((track.startMs / 1000.0) * pixelsPerSecond)
+                let w = max(32, CGFloat(((track.endMs - track.startMs) / 1000.0) * pixelsPerSecond))
+                pillView(
+                    title: "\(track.label) (\(Int(track.gainDb))dB)",
+                    color: track.muted ? p.muted : p.audioPill,
+                    selected: controller.selection == .audioTrack(id: track.id),
+                    width: w,
+                    height: 26,
+                    palette: p
+                )
+                .offset(x: x)
+                .onTapGesture { controller.selection = .audioTrack(id: track.id) }
+            }
+        }
+    }
+
+    private func clipsLane(palette p: ResolvedThemePalette) -> some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(p.surface1.opacity(0.65))
+                .frame(height: 66)
             ForEach(controller.document.timeline.clips) { clip in
                 let x = CGFloat(clip.timelineStartSec * pixelsPerSecond)
-                let w = max(28, CGFloat((clip.timelineEndSec - clip.timelineStartSec) * pixelsPerSecond))
-                pillView(
-                    title: clip.reason.isEmpty ? clip.id : clip.reason,
-                    color: Color(red: 0x10 / 255.0, green: 0xb9 / 255.0, blue: 0x81 / 255.0),
-                    selected: controller.selection == .clip(id: clip.id),
-                    width: w,
-                    height: 30
+                let w = max(36, CGFloat((clip.timelineEndSec - clip.timelineStartSec) * pixelsPerSecond))
+                let selected = controller.selection == .clip(id: clip.id)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(clip.reason.isEmpty ? clip.id : clip.reason)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.fgEmphasis)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(String(format: "%.1fs", max(0, clip.timelineEndSec - clip.timelineStartSec)))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(p.muted)
+                    }
+                    // Audio waveform bars strip
+                    Canvas { ctx, sz in
+                        let barCount = max(8, Int(sz.width / 5))
+                        for i in 0..<barCount {
+                            let hRatio = 0.25 + 0.65 * abs(sin(Double(i) * 0.45 + clip.timelineStartSec))
+                            let bh = max(3, sz.height * hRatio)
+                            let rect = CGRect(x: CGFloat(i) * 5, y: (sz.height - bh) * 0.5, width: 2.5, height: bh)
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(p.brand.opacity(0.55)))
+                        }
+                    }
+                    .frame(height: 26)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(width: w, height: 62, alignment: .topLeading)
+                .background(p.surface2, in: RoundedRectangle(cornerRadius: 9))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9)
+                        .stroke(selected ? p.fgEmphasis : p.brand.opacity(0.65), lineWidth: selected ? 2 : 1.5)
                 )
                 .offset(x: x)
                 .onTapGesture {
                     controller.selection = .clip(id: clip.id)
                 }
             }
-            ForEach(controller.document.timeline.trimRanges) { trim in
-                let x = CGFloat(trim.startSec * pixelsPerSecond)
-                let w = max(18, CGFloat((trim.endSec - trim.startSec) * pixelsPerSecond))
-                HStack(spacing: 0) {
-                    // Left trim handle
-                    Rectangle()
-                        .fill(Color.white.opacity(0.65))
-                        .frame(width: 4, height: 30)
-                        .gesture(
-                            DragGesture()
-                                .onChanged { val in
-                                    let deltaSec = Double(val.translation.width / CGFloat(pixelsPerSecond))
-                                    controller.resizeTrimRange(
-                                        id: trim.id,
-                                        newStartSec: max(0, trim.startSec + deltaSec),
-                                        newEndSec: trim.endSec
-                                    )
-                                }
-                        )
-
-                    Text("Cut")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    // Right trim handle
-                    Rectangle()
-                        .fill(Color.white.opacity(0.65))
-                        .frame(width: 4, height: 30)
-                        .gesture(
-                            DragGesture()
-                                .onChanged { val in
-                                    let deltaSec = Double(val.translation.width / CGFloat(pixelsPerSecond))
-                                    controller.resizeTrimRange(
-                                        id: trim.id,
-                                        newStartSec: trim.startSec,
-                                        newEndSec: max(trim.startSec + 0.1, trim.endSec + deltaSec)
-                                    )
-                                }
-                        )
-                }
-                .frame(width: w, height: 30)
-                .background(Color.red.opacity(controller.selection == .trim(id: trim.id) ? 0.95 : 0.75), in: RoundedRectangle(cornerRadius: 6))
-                .offset(x: x)
-                .onTapGesture {
-                    controller.selection = .trim(id: trim.id)
-                }
-            }
         }
+        .frame(height: 66)
     }
 
-    private var zoomLane: some View {
-        laneContainer(title: "Zoom", color: .blue, height: 28) {
-            ForEach(controller.document.zoomRanges) { zoom in
-                let x = CGFloat((zoom.startMs / 1000.0) * pixelsPerSecond)
-                let w = max(24, CGFloat(((zoom.endMs - zoom.startMs) / 1000.0) * pixelsPerSecond))
-                pillView(
-                    title: String(format: "%.2fx", zoom.effectiveScale),
-                    color: .blue,
-                    selected: controller.selection == .zoom(id: zoom.id),
-                    width: w,
-                    height: 24
-                )
-                .offset(x: x)
-                .onTapGesture {
-                    controller.selection = .zoom(id: zoom.id)
-                }
-                .gesture(
-                    DragGesture()
-                        .onChanged { val in
-                            let baseSec = dragStartOffsetSec[zoom.id] ?? (zoom.startMs / 1000.0)
-                            if dragStartOffsetSec[zoom.id] == nil {
-                                dragStartOffsetSec[zoom.id] = baseSec
-                            }
-                            let nextSec = max(0, baseSec + Double(val.translation.width / CGFloat(pixelsPerSecond)))
-                            controller.moveZoomRegion(id: zoom.id, newStartMs: nextSec * 1000.0)
-                            controller.selection = .zoom(id: zoom.id)
-                        }
-                        .onEnded { _ in
-                            dragStartOffsetSec.removeValue(forKey: zoom.id)
-                        }
-                )
-            }
-        }
-    }
-
-    private var annotationsLane: some View {
-        laneContainer(title: "Annot", color: .yellow, height: 26) {
-            ForEach(controller.document.annotations) { ann in
-                let x = CGFloat((ann.startMs / 1000.0) * pixelsPerSecond)
-                let w = max(24, CGFloat(((ann.endMs - ann.startMs) / 1000.0) * pixelsPerSecond))
-                pillView(
-                    title: ann.textContent ?? ann.type.rawValue.capitalized,
-                    color: .orange,
-                    selected: controller.selection == .annotation(id: ann.id),
-                    width: w,
-                    height: 22
-                )
-                .offset(x: x)
-                .onTapGesture {
-                    controller.selection = .annotation(id: ann.id)
-                }
-                .gesture(
-                    DragGesture()
-                        .onChanged { val in
-                            let baseSec = dragStartOffsetSec[ann.id] ?? (ann.startMs / 1000.0)
-                            if dragStartOffsetSec[ann.id] == nil {
-                                dragStartOffsetSec[ann.id] = baseSec
-                            }
-                            let nextSec = max(0, baseSec + Double(val.translation.width / CGFloat(pixelsPerSecond)))
-                            controller.moveAnnotationRegion(id: ann.id, newStartMs: nextSec * 1000.0)
-                            controller.selection = .annotation(id: ann.id)
-                        }
-                        .onEnded { _ in
-                            dragStartOffsetSec.removeValue(forKey: ann.id)
-                        }
-                )
-            }
-        }
-    }
-
-    private var audioTracksLane: some View {
-        laneContainer(title: "Audio", color: .teal, height: 28) {
-            ForEach(controller.document.audioTracks) { track in
-                let x = CGFloat((track.startMs / 1000.0) * pixelsPerSecond)
-                let w = max(28, CGFloat(((track.endMs - track.startMs) / 1000.0) * pixelsPerSecond))
-                pillView(
-                    title: "\(track.label) (\(Int(track.gainDb))dB)",
-                    color: track.muted ? .gray : .teal,
-                    selected: controller.selection == .audioTrack(id: track.id),
-                    width: w,
-                    height: 24
-                )
-                .offset(x: x)
-                .onTapGesture {
-                    controller.selection = .audioTrack(id: track.id)
-                }
-            }
-        }
-    }
-
-    private func laneContainer<Content: View>(
-        title: String,
-        color: Color,
-        height: CGFloat,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
+    private func laneRow<Content: View>(height: CGFloat, @ViewBuilder content: () -> Content) -> some View {
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(color.opacity(0.08))
-                .frame(height: height)
+            Color.clear.frame(height: height)
             content()
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(.ultraThinMaterial, in: Capsule())
-                .padding(.leading, 4)
-                .allowsHitTesting(false)
         }
+        .frame(height: height)
     }
 
-    private func pillView(title: String, color: Color, selected: Bool, width: CGFloat, height: CGFloat) -> some View {
+    private func pillView(title: String, color: Color, selected: Bool, width: CGFloat, height: CGFloat, palette p: ResolvedThemePalette) -> some View {
         Text(title)
-            .font(.caption2.weight(.semibold))
+            .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.white)
             .lineLimit(1)
             .padding(.horizontal, 8)
             .frame(width: width, height: height, alignment: .leading)
-            .background(color.opacity(selected ? 0.95 : 0.72), in: RoundedRectangle(cornerRadius: 6))
+            .background(color.opacity(selected ? 0.96 : 0.78), in: RoundedRectangle(cornerRadius: 7))
             .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(selected ? Color.white : Color.white.opacity(0.18), lineWidth: selected ? 2 : 1)
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(selected ? Color.white : Color.white.opacity(0.18), lineWidth: selected ? 1.8 : 1)
             )
     }
 
-    private var playheadLine: some View {
-        let x = CGFloat(controller.timelineSec * pixelsPerSecond) + 10
-        return Rectangle()
-            .fill(Color(red: 0x6c / 255.0, green: 0x55 / 255.0, blue: 0xff / 255.0))
-            .frame(width: 2, height: 186)
-            .offset(x: x)
-            .allowsHitTesting(false)
+    private func playheadPinAndLine(palette p: ResolvedThemePalette) -> some View {
+        let x = CGFloat(controller.timelineSec * pixelsPerSecond) + 16
+        return VStack(spacing: 0) {
+            // Map-pin cap (`#6c55ff`)
+            Circle()
+                .fill(p.playhead)
+                .frame(width: 12, height: 12)
+                .shadow(color: p.playhead.opacity(0.45), radius: 4)
+            Rectangle()
+                .fill(p.playhead)
+                .frame(width: 2, height: controller.mode == .media ? 114 : 290)
+        }
+        .offset(x: x - 6, y: 12)
+        .allowsHitTesting(false)
     }
 
     private func formatTimecode(_ sec: Double) -> String {
         let s = max(0, Int(sec.rounded(.down)))
-        return String(format: "%02d:%02d", s / 60, s % 60)
+        return String(format: "%d:%02d", s / 60, s % 60)
     }
 }

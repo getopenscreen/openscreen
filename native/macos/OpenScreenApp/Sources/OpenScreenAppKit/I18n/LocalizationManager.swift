@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import OpenScreenCoreBridge
 import SwiftUI
 
 public struct LocaleDescriptor: Identifiable, Equatable, Sendable {
@@ -11,7 +12,8 @@ public struct LocaleDescriptor: Identifiable, Equatable, Sendable {
     public var id: String { code }
 }
 
-/// 18-locale i18n catalog matching `src/i18n/config.ts` and `src/i18n/locales/*`.
+/// 18-locale i18n catalog backed by Rust `openscreen-app` (`os_app_supported_locales_json`
+/// and `os_app_locale_bundle_json`) with English fallback.
 @MainActor
 public final class LocalizationManager: ObservableObject {
     public static let shared = LocalizationManager()
@@ -37,9 +39,12 @@ public final class LocalizationManager: ObservableObject {
         LocaleDescriptor(code: "zh-TW", nativeName: "繁體中文", shortCode: "繁", isRTL: false),
     ]
 
+    @Published public private(set) var rustBundle: LocaleBundleDTO?
+
     @Published public var currentLocale: String {
         didSet {
             UserDefaults.standard.set(currentLocale, forKey: "openscreen-locale")
+            reloadRustBundle()
         }
     }
 
@@ -48,7 +53,7 @@ public final class LocalizationManager: ObservableObject {
     }
 
     public var isRTL: Bool {
-        descriptor.isRTL
+        rustBundle?.rtl ?? descriptor.isRTL
     }
 
     public var layoutDirection: LayoutDirection {
@@ -61,7 +66,13 @@ public final class LocalizationManager: ObservableObject {
 
     public init(locale: String? = nil) {
         let initial = locale ?? UserDefaults.standard.string(forKey: "openscreen-locale") ?? "en"
-        self.currentLocale = Self.supportedLocales.contains(where: { $0.code == initial }) ? initial : "en"
+        let availableCodes = (try? OpenScreenAppServices.supportedLocales()) ?? Self.supportedLocales.map(\.code)
+        self.currentLocale = availableCodes.contains(initial) ? initial : "en"
+        reloadRustBundle()
+    }
+
+    private func reloadRustBundle() {
+        rustBundle = try? OpenScreenAppServices.localeBundle(locale: currentLocale)
     }
 
     public static func descriptor(for code: String) -> LocaleDescriptor {
@@ -72,14 +83,17 @@ public final class LocalizationManager: ObservableObject {
         return supportedLocales.first(where: { $0.code.lowercased().hasPrefix(base) }) ?? supportedLocales[0]
     }
 
-    public func string(_ key: String) -> String {
+    public func string(_ key: String, fallback: String? = nil) -> String {
+        if let rustValue = rustBundle?.strings[key], !rustValue.isEmpty {
+            return rustValue
+        }
         if let localized = Self.translations[currentLocale]?[key] {
             return localized
         }
-        if let fallback = Self.translations["en"]?[key] {
-            return fallback
+        if let enVal = Self.translations["en"]?[key] {
+            return enVal
         }
-        return key
+        return fallback ?? key
     }
 
     public func modeLabel(_ mode: EditorMode) -> String {

@@ -1,0 +1,689 @@
+import COpenScreenApp
+import COpenScreenCore
+import Foundation
+
+// MARK: - Opt-in Performance Telemetry (`os_perf_*`)
+
+/// Thread-safe zero-overhead wrapper around `openscreen_core::perf_telemetry::PerfTelemetry`.
+public final class OpenScreenPerfTelemetry: @unchecked Sendable {
+    internal let handle: OpaquePointer
+
+    public static func fromEnvironment() -> OpenScreenPerfTelemetry {
+        OpenScreenPerfTelemetry(handle: os_perf_create_from_env())
+    }
+
+    public static func withLogPath(_ url: URL) -> OpenScreenPerfTelemetry {
+        let path = url.path
+        let ptr: OpaquePointer = path.withCString { cstr in
+            os_perf_create_with_path(cstr, path.utf8.count)
+        }
+        return OpenScreenPerfTelemetry(handle: ptr)
+    }
+
+    internal init(handle: OpaquePointer) {
+        self.handle = handle
+    }
+
+    deinit {
+        os_perf_destroy(handle)
+    }
+
+    public var isEnabled: Bool {
+        os_perf_is_enabled(handle)
+    }
+
+    public func recordUIFrame(
+        frameMs: Double,
+        playing: Bool,
+        scrubbing: Bool,
+        timelineSec: Double,
+        mouseToPresentMs: Double = -1.0
+    ) {
+        os_perf_record_ui_frame(handle, frameMs, playing, scrubbing, timelineSec, mouseToPresentMs)
+    }
+
+    public func recordA11ySync(duringScrub: Bool) {
+        os_perf_record_a11y_sync(handle, duringScrub)
+    }
+
+    public func recordVideoDecode(
+        decodeMs: Double,
+        cacheHit: Bool,
+        keyframePreview: Bool,
+        isHardware: Bool? = true,
+        backend: String? = "videotoolbox"
+    ) {
+        let hwFlag: Int8
+        if let isHardware {
+            hwFlag = isHardware ? 1 : 0
+        } else {
+            hwFlag = -1
+        }
+        if let backend, !backend.isEmpty {
+            backend.withCString { cstr in
+                os_perf_record_video_decode(handle, decodeMs, cacheHit, keyframePreview, hwFlag, cstr, backend.utf8.count)
+            }
+        } else {
+            os_perf_record_video_decode(handle, decodeMs, cacheHit, keyframePreview, hwFlag, nil, 0)
+        }
+    }
+
+    public func flush() {
+        os_perf_flush(handle)
+    }
+
+    public func reportJSON() throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_perf_report_json(handle, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public func report() throws -> PerfSummaryReportDTO {
+        let json = try reportJSON()
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(PerfSummaryReportDTO.self, from: data)
+    }
+}
+
+// MARK: - Lock-Free Single Master Playback Clock (`os_clock_*`)
+
+/// Thread-safe lock-free playback clock backed by `openscreen_core::audio_live::AtomicPlaybackClock`.
+public final class OpenScreenPlaybackClock: @unchecked Sendable {
+    internal let handle: OpaquePointer
+
+    public init() {
+        self.handle = os_clock_create()
+    }
+
+    deinit {
+        os_clock_destroy(handle)
+    }
+
+    public var isAudioActive: Bool {
+        get { os_clock_is_audio_active(handle) }
+        set { os_clock_set_audio_active(handle, newValue) }
+    }
+
+    public func requestSeek(to sec: Double) {
+        os_clock_request_seek(handle, sec)
+    }
+
+    public func setPlaying(_ playing: Bool, currentSec: Double) {
+        os_clock_set_playing(handle, playing, currentSec)
+    }
+
+    public func publishAudioState(
+        heardSec: Double,
+        writtenSec: Double,
+        effectiveRate: Double,
+        playing: Bool
+    ) {
+        os_clock_publish_audio_state(handle, heardSec, writtenSec, effectiveRate, playing)
+    }
+
+    public func readHeardState() throws -> (heardSec: Double, playing: Bool) {
+        var heard: Double = 0
+        var playing: Bool = false
+        try checkStatus(os_clock_read_heard_state(handle, &heard, &playing))
+        return (heard, playing)
+    }
+}
+
+// MARK: - Embedded Loopback MCP HTTP/JSON-RPC Server (`os_app_mcp_*`)
+
+public final class OpenScreenMcpRuntime: @unchecked Sendable {
+    internal let handle: OpaquePointer
+
+    public init(projectsDirectory: URL? = nil) {
+        if let path = projectsDirectory?.path, !path.isEmpty {
+            self.handle = path.withCString { cstr in
+                os_app_mcp_create(cstr, path.utf8.count)
+            }
+        } else {
+            self.handle = os_app_mcp_create(nil, 0)
+        }
+    }
+
+    deinit {
+        os_app_mcp_destroy(handle)
+    }
+
+    @discardableResult
+    public func apply(settings: McpSettingsDTO, token: String) throws -> McpRuntimeStatusDTO {
+        let cfgData = try bridgeEncoder.encode(settings)
+        guard let cfgJSON = String(data: cfgData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try cfgJSON.withCString { cfgPtr in
+            try token.withCString { tokPtr in
+                try checkStatus(
+                    os_app_mcp_apply_json(
+                        handle,
+                        cfgPtr,
+                        cfgJSON.utf8.count,
+                        tokPtr,
+                        token.utf8.count,
+                        &owned
+                    )
+                )
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(McpRuntimeStatusDTO.self, from: data)
+    }
+
+    public func status() throws -> McpRuntimeStatusDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_mcp_status_json(handle, &owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        return try bridgeDecoder.decode(McpRuntimeStatusDTO.self, from: data)
+    }
+
+    public func stop() {
+        os_app_mcp_stop(handle)
+    }
+}
+
+// MARK: - Shared Rust `openscreen-app` Services (`os_app_*`)
+
+public enum OpenScreenAppServices {
+    public static var appVersion: String {
+        guard let cstr = os_app_version() else { return "unknown" }
+        return String(cString: cstr)
+    }
+
+    public static func defaultConfigDir() throws -> URL {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_default_config_dir(&owned))
+        return URL(fileURLWithPath: consumeOwnedString(owned), isDirectory: true)
+    }
+
+    public static func defaultRecordingsDir(configDir: URL? = nil) throws -> URL {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        if let path = configDir?.path, !path.isEmpty {
+            try path.withCString { cstr in
+                try checkStatus(os_app_default_recordings_dir(cstr, path.utf8.count, &owned))
+            }
+        } else {
+            try checkStatus(os_app_default_recordings_dir(nil, 0, &owned))
+        }
+        return URL(fileURLWithPath: consumeOwnedString(owned), isDirectory: true)
+    }
+
+    // MARK: Theme, Locales, Icons & Curated Presets
+
+    public static func themeTokensJSON(darkMode: Bool) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_theme_tokens_json(darkMode, &owned))
+        return consumeOwnedString(owned)
+    }
+
+    public static func themeTokens(darkMode: Bool) throws -> ThemeTokensDTO {
+        let json = try themeTokensJSON(darkMode: darkMode)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ThemeTokensDTO.self, from: data)
+    }
+
+    public static func supportedLocales() throws -> [String] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_supported_locales_json(&owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([String].self, from: data)
+    }
+
+    public static func localeBundle(localesDir: URL? = nil, locale: String) throws -> LocaleBundleDTO {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try locale.withCString { locPtr in
+            if let dir = localesDir?.path, !dir.isEmpty {
+                try dir.withCString { dirPtr in
+                    try checkStatus(os_app_locale_bundle_json(dirPtr, dir.utf8.count, locPtr, locale.utf8.count, &owned))
+                }
+            } else {
+                try checkStatus(os_app_locale_bundle_json(nil, 0, locPtr, locale.utf8.count, &owned))
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(LocaleBundleDTO.self, from: data)
+    }
+
+    public static func lucideIconShapes(name: String) throws -> [LucideSvgShapeDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try name.withCString { ptr in
+            try checkStatus(os_app_lucide_icon_shapes_json(ptr, name.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([LucideSvgShapeDTO].self, from: data)
+    }
+
+    public static func studioPresets() throws -> [StudioPresetSpecDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try checkStatus(os_app_studio_presets_json(&owned))
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([StudioPresetSpecDTO].self, from: data)
+    }
+
+    // MARK: Style Presets CRUD
+
+    public static func listPresets(configDir: URL) throws -> [StylePresetEntryDTO] {
+        let dir = configDir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { ptr in
+            try checkStatus(os_app_presets_list_json(ptr, dir.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([StylePresetEntryDTO].self, from: data)
+    }
+
+    public static func createPreset(
+        configDir: URL,
+        name: String,
+        appearance: StylePresetAppearanceDTO
+    ) throws -> StylePresetEntryDTO {
+        let dir = configDir.path
+        let appData = try bridgeEncoder.encode(appearance)
+        guard let appJSON = String(data: appData, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try name.withCString { namePtr in
+                try appJSON.withCString { appPtr in
+                    try checkStatus(
+                        os_app_presets_create_json(
+                            dirPtr, dir.utf8.count,
+                            namePtr, name.utf8.count,
+                            appPtr, appJSON.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(StylePresetEntryDTO.self, from: data)
+    }
+
+    public static func renamePreset(
+        configDir: URL,
+        id: String,
+        newName: String
+    ) throws -> StylePresetEntryDTO {
+        let dir = configDir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try id.withCString { idPtr in
+                try newName.withCString { namePtr in
+                    try checkStatus(
+                        os_app_presets_rename_json(
+                            dirPtr, dir.utf8.count,
+                            idPtr, id.utf8.count,
+                            namePtr, newName.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(StylePresetEntryDTO.self, from: data)
+    }
+
+    public static func updatePreset(
+        configDir: URL,
+        id: String,
+        appearance: StylePresetAppearanceDTO
+    ) throws -> StylePresetEntryDTO {
+        let dir = configDir.path
+        let appData = try bridgeEncoder.encode(appearance)
+        guard let appJSON = String(data: appData, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try id.withCString { idPtr in
+                try appJSON.withCString { appPtr in
+                    try checkStatus(
+                        os_app_presets_update_json(
+                            dirPtr, dir.utf8.count,
+                            idPtr, id.utf8.count,
+                            appPtr, appJSON.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(StylePresetEntryDTO.self, from: data)
+    }
+
+    public static func deletePreset(configDir: URL, id: String) throws {
+        let dir = configDir.path
+        try dir.withCString { dirPtr in
+            try id.withCString { idPtr in
+                try checkStatus(os_app_presets_delete(dirPtr, dir.utf8.count, idPtr, id.utf8.count))
+            }
+        }
+    }
+
+    public static func setDefaultPreset(configDir: URL, id: String?) throws {
+        let dir = configDir.path
+        try dir.withCString { dirPtr in
+            if let id, !id.isEmpty {
+                try id.withCString { idPtr in
+                    try checkStatus(os_app_presets_set_default(dirPtr, dir.utf8.count, idPtr, id.utf8.count))
+                }
+            } else {
+                try checkStatus(os_app_presets_set_default(dirPtr, dir.utf8.count, nil, 0))
+            }
+        }
+    }
+
+    // MARK: Keyboard Shortcuts
+
+    public static func loadShortcuts(configDir: URL) throws -> ShortcutMapDTO {
+        let dir = configDir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try checkStatus(os_app_shortcuts_load_json(dirPtr, dir.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ShortcutMapDTO.self, from: data)
+    }
+
+    public static func saveShortcuts(configDir: URL, map: ShortcutMapDTO) throws {
+        let dir = configDir.path
+        let payload = try bridgeEncoder.encode(map)
+        guard let raw = String(data: payload, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        try dir.withCString { dirPtr in
+            try raw.withCString { rawPtr in
+                try checkStatus(os_app_shortcuts_save_json(dirPtr, dir.utf8.count, rawPtr, raw.utf8.count))
+            }
+        }
+    }
+
+    public static func rebindShortcut(
+        configDir: URL,
+        action: ShortcutActionIdDTO,
+        binding: ShortcutBindingDTO
+    ) throws -> ShortcutMapDTO {
+        let dir = configDir.path
+        let actionData = try bridgeEncoder.encode(action)
+        let bindingData = try bridgeEncoder.encode(binding)
+        guard let actionJSON = String(data: actionData, encoding: .utf8),
+              let bindingJSON = String(data: bindingData, encoding: .utf8) else {
+            throw OpenScreenCoreError.invalidUtf8
+        }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try actionJSON.withCString { actPtr in
+                try bindingJSON.withCString { bindPtr in
+                    try checkStatus(
+                        os_app_shortcuts_rebind_json(
+                            dirPtr, dir.utf8.count,
+                            actPtr, actionJSON.utf8.count,
+                            bindPtr, bindingJSON.utf8.count,
+                            &owned
+                        )
+                    )
+                }
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ShortcutMapDTO.self, from: data)
+    }
+
+    public static func resetShortcuts(configDir: URL) throws -> ShortcutMapDTO {
+        let dir = configDir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try checkStatus(os_app_shortcuts_reset_json(dirPtr, dir.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ShortcutMapDTO.self, from: data)
+    }
+
+    // MARK: Settings, STT Probe & Curated Models
+
+    public static func loadSettings(configDir: URL) throws -> PersistedNativeSettingsDTO {
+        let dir = configDir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try checkStatus(os_app_settings_load_json(dirPtr, dir.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(PersistedNativeSettingsDTO.self, from: data)
+    }
+
+    public static func saveSettings(configDir: URL, settings: PersistedNativeSettingsDTO) throws {
+        let dir = configDir.path
+        let payload = try bridgeEncoder.encode(settings)
+        guard let raw = String(data: payload, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        try dir.withCString { dirPtr in
+            try raw.withCString { rawPtr in
+                try checkStatus(os_app_settings_save_json(dirPtr, dir.utf8.count, rawPtr, raw.utf8.count))
+            }
+        }
+    }
+
+    public static func probeStt(modelsDir: URL) throws -> SttProbeStatusDTO {
+        let dir = modelsDir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try checkStatus(os_app_probe_stt_json(dirPtr, dir.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(SttProbeStatusDTO.self, from: data)
+    }
+
+    public static func curatedModels(provider: String) throws -> [String] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try provider.withCString { ptr in
+            try checkStatus(os_app_curated_models_json(ptr, provider.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([String].self, from: data)
+    }
+
+    // MARK: Multi-Session AI Chat & Compaction
+
+    public static func loadChatStore(configDir: URL) throws -> ChatSessionStoreDTO {
+        let dir = configDir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try dir.withCString { dirPtr in
+            try checkStatus(os_app_chat_load_json(dirPtr, dir.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ChatSessionStoreDTO.self, from: data)
+    }
+
+    public static func saveChatStore(configDir: URL, store: ChatSessionStoreDTO) throws {
+        let dir = configDir.path
+        let payload = try bridgeEncoder.encode(store)
+        guard let raw = String(data: payload, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        try dir.withCString { dirPtr in
+            try raw.withCString { rawPtr in
+                try checkStatus(os_app_chat_save_json(dirPtr, dir.utf8.count, rawPtr, raw.utf8.count))
+            }
+        }
+    }
+
+    public static func compactChatStore(_ store: ChatSessionStoreDTO) throws -> ChatCompactResultDTO {
+        let payload = try bridgeEncoder.encode(store)
+        guard let raw = String(data: payload, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try raw.withCString { rawPtr in
+            try checkStatus(os_app_chat_compact_json(rawPtr, raw.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode(ChatCompactResultDTO.self, from: data)
+    }
+
+    // MARK: Recordings, Diagnostics ZIP, Scene Assets & Auto-Zoom
+
+    public static func scanRecordings(in dir: URL) throws -> [RecordingFolderEntryDTO] {
+        let path = dir.path
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try path.withCString { ptr in
+            try checkStatus(os_app_recordings_scan_json(ptr, path.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([RecordingFolderEntryDTO].self, from: data)
+    }
+
+    public static func trashRecording(at url: URL) throws {
+        let path = url.path
+        try path.withCString { ptr in
+            try checkStatus(os_app_recordings_trash(ptr, path.utf8.count))
+        }
+    }
+
+    public static func buildDiagnosticsZip(snapshot: DiagnosticsSnapshotDTO) throws -> Data {
+        let payload = try bridgeEncoder.encode(snapshot)
+        guard let raw = String(data: payload, encoding: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        var owned = OsOwnedBytes(ptr: nil, len: 0, cap: 0)
+        try raw.withCString { ptr in
+            try checkStatus(os_app_diagnostics_zip(ptr, raw.utf8.count, &owned))
+        }
+        return consumeOwnedBytes(owned)
+    }
+
+    public static func resolveSceneAssetsJSON(_ sceneJSON: String) throws -> String {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try sceneJSON.withCString { ptr in
+            try checkStatus(os_app_resolve_scene_assets_json(ptr, sceneJSON.utf8.count, &owned))
+        }
+        return consumeOwnedString(owned)
+    }
+
+    public static func planAutoZooms(
+        cursorJSON: String,
+        clipDurationMs: Double,
+        clipId: String,
+        clipTimelineStartSec: Double = 0,
+        clipSourceStartSec: Double = 0
+    ) throws -> [PlannedZoomRegionDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try cursorJSON.withCString { curPtr in
+            try clipId.withCString { clipPtr in
+                try checkStatus(
+                    os_app_plan_auto_zooms_json(
+                        curPtr,
+                        cursorJSON.utf8.count,
+                        clipDurationMs,
+                        clipPtr,
+                        clipId.utf8.count,
+                        clipTimelineStartSec,
+                        clipSourceStartSec,
+                        &owned
+                    )
+                )
+            }
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([PlannedZoomRegionDTO].self, from: data)
+    }
+}
+
+// MARK: - OpenScreenDocument Transcript Extensions (`os_app_transcript_*`)
+
+public extension OpenScreenDocument {
+    func transcriptWords(lane: String = "recording") throws -> [TranscriptWordItemDTO] {
+        var owned = OsOwnedStr(ptr: nil, len: 0, cap: 0)
+        try lane.withCString { lanePtr in
+            try checkStatus(os_app_transcript_words_json(handle, lanePtr, lane.utf8.count, &owned))
+        }
+        let json = consumeOwnedString(owned)
+        guard let data = json.data(using: .utf8) else { throw OpenScreenCoreError.invalidUtf8 }
+        return try bridgeDecoder.decode([TranscriptWordItemDTO].self, from: data)
+    }
+
+    func setTranscriptWord(assetId: String, wordId: String, text: String) throws {
+        try assetId.withCString { assetPtr in
+            try wordId.withCString { wordPtr in
+                try text.withCString { textPtr in
+                    try checkStatus(
+                        os_app_transcript_set_word(
+                            handle,
+                            assetPtr, assetId.utf8.count,
+                            wordPtr, wordId.utf8.count,
+                            textPtr, text.utf8.count
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    func revertTranscriptWord(assetId: String, wordId: String) throws {
+        try assetId.withCString { assetPtr in
+            try wordId.withCString { wordPtr in
+                try checkStatus(
+                    os_app_transcript_revert_word(
+                        handle,
+                        assetPtr, assetId.utf8.count,
+                        wordPtr, wordId.utf8.count
+                    )
+                )
+            }
+        }
+    }
+
+    func toggleTranscriptTrimSpan(
+        assetId: String,
+        startSec: Double,
+        endSec: Double,
+        reason: String = "Transcript cut"
+    ) throws {
+        try assetId.withCString { assetPtr in
+            try reason.withCString { reasonPtr in
+                try checkStatus(
+                    os_app_transcript_toggle_trim_span(
+                        handle,
+                        assetPtr, assetId.utf8.count,
+                        startSec,
+                        endSec,
+                        reasonPtr, reason.utf8.count
+                    )
+                )
+            }
+        }
+    }
+
+    @discardableResult
+    func cutTranscriptFillers() throws -> Int {
+        var added: Int = 0
+        try checkStatus(os_app_transcript_cut_fillers(handle, &added))
+        return added
+    }
+
+    @discardableResult
+    func cutTranscriptSilences(minGapSec: Double = 0.8) throws -> Int {
+        var added: Int = 0
+        try checkStatus(os_app_transcript_cut_silences(handle, minGapSec, &added))
+        return added
+    }
+}

@@ -5,7 +5,7 @@ import CoreVideo
 import Foundation
 import ScreenCaptureKit
 
-public struct CaptureSourceDescriptor: Identifiable, Equatable, Sendable {
+public struct CaptureSourceDescriptor: Identifiable, Equatable, @unchecked Sendable {
     public enum Kind: String, Sendable {
         case display
         case window
@@ -19,6 +19,33 @@ public struct CaptureSourceDescriptor: Identifiable, Equatable, Sendable {
     public let windowID: CGWindowID?
     public let width: Int
     public let height: Int
+    public var thumbnail: NSImage?
+
+    public init(
+        id: String,
+        kind: Kind,
+        title: String,
+        subtitle: String,
+        displayID: CGDirectDisplayID?,
+        windowID: CGWindowID?,
+        width: Int,
+        height: Int,
+        thumbnail: NSImage? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.displayID = displayID
+        self.windowID = windowID
+        self.width = width
+        self.height = height
+        self.thumbnail = thumbnail
+    }
+
+    public static func == (lhs: CaptureSourceDescriptor, rhs: CaptureSourceDescriptor) -> Bool {
+        lhs.id == rhs.id && lhs.kind == rhs.kind && lhs.title == rhs.title && lhs.width == rhs.width && lhs.height == rhs.height
+    }
 }
 
 public struct CaptureWindowInfo: Equatable, Sendable {
@@ -59,6 +86,35 @@ public struct RecordedCursorTrack: Codable, Equatable, Sendable {
     }
 }
 
+/// Canonical v2.5.0 `.cursor.json` sidecar schema parsed directly by `os_app_plan_auto_zooms_json`.
+public struct CursorSidecarV2Sample: Codable, Equatable, Sendable {
+    public let timeMs: Double
+    public let cx: Double
+    public let cy: Double
+    public let visible: Bool
+    public let interactionType: String
+
+    public init(timeMs: Double, cx: Double, cy: Double, visible: Bool = true, interactionType: String = "move") {
+        self.timeMs = timeMs
+        self.cx = cx
+        self.cy = cy
+        self.visible = visible
+        self.interactionType = interactionType
+    }
+}
+
+public struct CursorSidecarV2File: Codable, Equatable, Sendable {
+    public let version: Int
+    public let provider: String
+    public let samples: [CursorSidecarV2Sample]
+
+    public init(version: Int = 2, provider: String = "native", samples: [CursorSidecarV2Sample]) {
+        self.version = version
+        self.provider = provider
+        self.samples = samples
+    }
+}
+
 public struct CapturedSessionResult: Equatable, Sendable {
     public let videoURL: URL
     public let cursorURL: URL?
@@ -66,8 +122,10 @@ public struct CapturedSessionResult: Equatable, Sendable {
     public let durationSec: Double
     public let width: UInt32
     public let height: UInt32
+    public let fps: Double
     public let cursorSamples: [RecordedCursorSample]
     public let sourceTitle: String
+    public let appendToCurrentProject: Bool
 
     public init(
         videoURL: URL,
@@ -76,8 +134,10 @@ public struct CapturedSessionResult: Equatable, Sendable {
         durationSec: Double,
         width: UInt32,
         height: UInt32,
+        fps: Double = 60.0,
         cursorSamples: [RecordedCursorSample] = [],
-        sourceTitle: String = "Screen Recording"
+        sourceTitle: String = "Screen Recording",
+        appendToCurrentProject: Bool = false
     ) {
         self.videoURL = videoURL
         self.cursorURL = cursorURL
@@ -85,13 +145,15 @@ public struct CapturedSessionResult: Equatable, Sendable {
         self.durationSec = durationSec
         self.width = width
         self.height = height
+        self.fps = fps
         self.cursorSamples = cursorSamples
         self.sourceTitle = sourceTitle
+        self.appendToCurrentProject = appendToCurrentProject
     }
 }
 
 /// Pure exclusion resolver enforcing the macOS 26+ HUD rule:
-/// OpenScreen never uses `NSWindow.sharingType = .none`; instead own HUD/Notes/Camera
+/// OpenScreen never uses `NSWindow.sharingType = .none`; instead own HUD/Notes/Camera/Countdown
 /// windows are excluded via `SCContentFilter(display:excludingWindows:)`.
 public enum CaptureExclusionResolver {
     public static let notificationCenterBundleID = "com.apple.notificationcenterui"
@@ -142,19 +204,23 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     @Published public var selectedSource: CaptureSourceDescriptor?
     @Published public private(set) var isRecording: Bool = false
     @Published public private(set) var isPaused: Bool = false
+    @Published public private(set) var isSaving: Bool = false
     @Published public private(set) var elapsedSeconds: TimeInterval = 0
     @Published public var captureSystemAudio: Bool = true
     @Published public var captureMicrophone: Bool = true
+    @Published public var captureWebcam: Bool = false
     @Published public var captureEditableCursor: Bool = true
     @Published public var hideDesktopIcons: Bool = false
+    @Published public var appendToCurrentProjectOnStop: Bool = false
     @Published public private(set) var lastOutputURL: URL?
     @Published public private(set) var lastSession: CapturedSessionResult?
     @Published public private(set) var lastError: String?
 
-    /// Window numbers of HUD, Notes, and FloatingCameraPreview excluded via `SCContentFilter(excludingWindows:)`.
+    /// Window numbers of HUD, Notes, FloatingCameraPreview, and Countdown excluded via `SCContentFilter(excludingWindows:)`.
     public var ownExcludedWindowIDsProvider: () -> [UInt32] = { [] }
     public var onRecordingFinished: ((URL) -> Void)?
     public var onSessionCompleted: ((CapturedSessionResult) -> Void)?
+    public var onRecordingCancelled: ((Bool) -> Void)?
 
     private var stream: SCStream?
     private let writerSink = CaptureWriterSink()
@@ -165,6 +231,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     private var captureBounds: CGRect = CGRect(x: 0, y: 0, width: 1920, height: 1080)
     private var captureTargetSize: (width: Int, height: Int) = (1920, 1080)
     private var recordingStartTime: Date?
+    private var pausedStartedAt: Date?
+    private var totalPausedDuration: TimeInterval = 0
     private var lastContent: SCShareableContent?
     private var pickerBridge: AnyObject?
     private var pendingPickerFilter: SCContentFilter?
@@ -209,35 +277,49 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             lastContent = content
-            var sources: [CaptureSourceDescriptor] = content.displays.enumerated().map { idx, disp in
-                CaptureSourceDescriptor(
-                    id: "screen:\(disp.displayID)",
-                    kind: .display,
-                    title: content.displays.count == 1 ? "Entire Screen" : "Display \(idx + 1)",
-                    subtitle: "\(disp.width) × \(disp.height)",
-                    displayID: disp.displayID,
-                    windowID: nil,
-                    width: disp.width,
-                    height: disp.height
+            var sources: [CaptureSourceDescriptor] = []
+
+            for (idx, disp) in content.displays.enumerated() {
+                let thumb = await captureThumbnail(display: disp, excluding: [])
+                sources.append(
+                    CaptureSourceDescriptor(
+                        id: "screen:\(disp.displayID)",
+                        kind: .display,
+                        title: content.displays.count == 1 ? "Entire Screen" : "Display \(idx + 1)",
+                        subtitle: "\(disp.width) × \(disp.height)",
+                        displayID: disp.displayID,
+                        windowID: nil,
+                        width: disp.width,
+                        height: disp.height,
+                        thumbnail: thumb
+                    )
                 )
             }
+
+            let ownIDs = Set(ownExcludedWindowIDsProvider())
+            var windowCount = 0
             for win in content.windows {
+                guard !ownIDs.contains(win.windowID) else { continue }
                 let title = (win.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let appName = win.owningApplication?.applicationName ?? "Window"
                 guard !title.isEmpty, win.frame.width >= 100, win.frame.height >= 100 else { continue }
+                let thumb: NSImage? = windowCount < 12 ? await captureThumbnail(window: win) : nil
+                windowCount += 1
                 sources.append(
                     CaptureSourceDescriptor(
                         id: "window:\(win.windowID)",
                         kind: .window,
                         title: title,
-                        subtitle: appName,
+                        subtitle: "\(appName) · \(Int(win.frame.width))×\(Int(win.frame.height))",
                         displayID: nil,
                         windowID: win.windowID,
                         width: Int(win.frame.width),
-                        height: Int(win.frame.height)
+                        height: Int(win.frame.height),
+                        thumbnail: thumb
                     )
                 )
             }
+
             availableSources = sources
             if selectedSource == nil {
                 selectedSource = sources.first
@@ -248,8 +330,39 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         }
     }
 
-    public func startRecording(outputDirectory: URL? = nil) async {
-        guard !isRecording else { return }
+    private func captureThumbnail(display: SCDisplay, excluding: [SCWindow]) async -> NSImage? {
+        if #available(macOS 14.0, *) {
+            let filter = SCContentFilter(display: display, excludingWindows: excluding)
+            let cfg = SCStreamConfiguration()
+            cfg.width = 320
+            cfg.height = 180
+            cfg.showsCursor = false
+            if let cgImg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
+                return NSImage(cgImage: cgImg, size: NSSize(width: 320, height: 180))
+            }
+        }
+        return nil
+    }
+
+    private func captureThumbnail(window: SCWindow) async -> NSImage? {
+        if #available(macOS 14.0, *) {
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            let cfg = SCStreamConfiguration()
+            cfg.width = 320
+            cfg.height = 180
+            cfg.showsCursor = false
+            if let cgImg = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
+                return NSImage(cgImage: cgImg, size: NSSize(width: 320, height: 180))
+            }
+        }
+        return nil
+    }
+
+    public func startRecording(outputDirectory: URL? = nil, appendToCurrentProject: Bool? = nil) async {
+        guard !isRecording, !isSaving else { return }
+        if let appendToCurrentProject {
+            self.appendToCurrentProjectOnStop = appendToCurrentProject
+        }
         do {
             let content: SCShareableContent
             if let lastContent {
@@ -279,10 +392,11 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
                 config.captureMicrophone = captureMicrophone
             }
 
-            let dir = outputDirectory ?? Self.defaultRecordingsDirectory
+            let dir = outputDirectory ?? AppServicesStore.shared.recordingsDirectory
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let stamp = Int(Date().timeIntervalSince1970)
-            let outputURL = dir.appendingPathComponent("openscreen_\(stamp).mp4")
+            let stamp = Int(Date().timeIntervalSince1970 * 1000)
+            let outputURL = dir.appendingPathComponent("recording-\(stamp).mp4")
+            let webcamURL = dir.appendingPathComponent("recording-\(stamp)-webcam.mp4")
 
             let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
             let videoSettings: [String: Any] = [
@@ -321,6 +435,10 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             writerSink.configure(writer: writer, videoInput: vInput, audioInput: aInput)
             self.lastOutputURL = outputURL
 
+            if captureWebcam {
+                WebcamCaptureManager.shared.startRecordingWebcam(to: webcamURL)
+            }
+
             let scStream = SCStream(filter: filter, configuration: config, delegate: self)
             try scStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: writerQueue)
             if captureSystemAudio {
@@ -335,6 +453,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
             self.isRecording = true
             self.isPaused = false
             self.elapsedSeconds = 0
+            self.totalPausedDuration = 0
+            self.pausedStartedAt = nil
             self.recordingStartTime = Date()
             self.lastError = nil
 
@@ -345,7 +465,52 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     }
 
     public func togglePause() {
-        isPaused.toggle()
+        guard isRecording else { return }
+        if isPaused {
+            if let ps = pausedStartedAt {
+                totalPausedDuration += Date().timeIntervalSince(ps)
+            }
+            pausedStartedAt = nil
+            isPaused = false
+            writerSink.setPaused(false)
+            WebcamCaptureManager.shared.setWebcamRecordingPaused(false)
+        } else {
+            pausedStartedAt = Date()
+            isPaused = true
+            writerSink.setPaused(true)
+            WebcamCaptureManager.shared.setWebcamRecordingPaused(true)
+        }
+    }
+
+    public func cancelRecording() async {
+        guard isRecording else { return }
+        let wasAppend = appendToCurrentProjectOnStop
+        stopTimersAndCursorSampling()
+        isRecording = false
+        isPaused = false
+        appendToCurrentProjectOnStop = false
+
+        if let stream {
+            try? await stream.stopCapture()
+        }
+        stream = nil
+        pendingPickerFilter = nil
+        writerSink.cancel()
+        WebcamCaptureManager.shared.cancelRecordingWebcam()
+
+        if let outURL = lastOutputURL {
+            try? FileManager.default.removeItem(at: outURL)
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: outURL.path + ".cursor.json"))
+        }
+        lastOutputURL = nil
+        elapsedSeconds = 0
+        onRecordingCancelled?(wasAppend)
+    }
+
+    public func restartRecording() async {
+        let wasAppend = appendToCurrentProjectOnStop
+        await cancelRecording()
+        await startRecording(appendToCurrentProject: wasAppend)
     }
 
     public func stopRecording() async -> URL? {
@@ -353,6 +518,8 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         stopTimersAndCursorSampling()
         isRecording = false
         isPaused = false
+        isSaving = true
+        defer { isSaving = false }
 
         if let stream {
             try? await stream.stopCapture()
@@ -361,19 +528,26 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         pendingPickerFilter = nil
 
         let outURL = lastOutputURL
+        let appendFlag = appendToCurrentProjectOnStop
+        appendToCurrentProjectOnStop = false
+
         await writerSink.finish(on: writerQueue)
+        let webcamOutURL = await WebcamCaptureManager.shared.stopRecordingWebcam()
 
         if let outURL {
             let cursorURL = persistCursorSidecar(videoURL: outURL)
+            let probed = await probeRecordedVideo(url: outURL)
             let session = CapturedSessionResult(
                 videoURL: outURL,
                 cursorURL: cursorURL,
-                webcamURL: nil,
-                durationSec: max(0.5, elapsedSeconds),
-                width: UInt32(captureTargetSize.width),
-                height: UInt32(captureTargetSize.height),
+                webcamURL: webcamOutURL,
+                durationSec: max(0.25, probed.durationSec ?? elapsedSeconds),
+                width: probed.width ?? UInt32(captureTargetSize.width),
+                height: probed.height ?? UInt32(captureTargetSize.height),
+                fps: probed.fps ?? 60.0,
                 cursorSamples: cursorSamples,
-                sourceTitle: selectedSource?.title ?? "Screen Recording"
+                sourceTitle: selectedSource?.title ?? "Screen Recording",
+                appendToCurrentProject: appendFlag
             )
             lastSession = session
             onRecordingFinished?(outURL)
@@ -382,19 +556,34 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         return outURL
     }
 
-    private static var defaultRecordingsDirectory: URL {
-        let base = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("OpenScreen Recordings", isDirectory: true)
+    private func probeRecordedVideo(url: URL) async -> (durationSec: Double?, width: UInt32?, height: UInt32?, fps: Double?) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return (nil, nil, nil, nil) }
+        let asset = AVURLAsset(url: url)
+        let dur = try? await asset.load(.duration)
+        let durSec = dur.map { CMTimeGetSeconds($0) }.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        if let track = try? await asset.loadTracks(withMediaType: .video).first {
+            let natural = (try? await track.load(.naturalSize)) ?? .zero
+            let rate = (try? await track.load(.nominalFrameRate)) ?? 60
+            let w = natural.width > 0 ? UInt32(natural.width.rounded()) : nil
+            let h = natural.height > 0 ? UInt32(natural.height.rounded()) : nil
+            return (durSec, w, h, rate > 0 ? Double(rate) : 60.0)
+        }
+        return (durSec, nil, nil, nil)
+    }
+
+    private func currentRecordingElapsedSec() -> TimeInterval {
+        guard let start = recordingStartTime else { return 0 }
+        let pausedExtra = pausedStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+        return max(0, Date().timeIntervalSince(start) - totalPausedDuration - pausedExtra)
     }
 
     private func startTimersAndCursorSampling() {
         cursorSamples.removeAll()
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isRecording, !self.isPaused, let start = self.recordingStartTime else { return }
-                self.elapsedSeconds = Date().timeIntervalSince(start)
+                guard let self, self.isRecording, !self.isPaused else { return }
+                self.elapsedSeconds = self.currentRecordingElapsedSec()
             }
         }
 
@@ -425,7 +614,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
     }
 
     private func recordCursorSample(clicked: Bool) {
-        guard isRecording, !isPaused, let start = recordingStartTime else { return }
+        guard isRecording, !isPaused else { return }
         let screenPoint = NSEvent.mouseLocation
         let screenHeight = NSScreen.main?.frame.height ?? captureBounds.height
         let topDownY = screenHeight - screenPoint.y
@@ -433,7 +622,7 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
         let ny = min(1.0, max(0.0, Double((topDownY - captureBounds.minY) / max(1, captureBounds.height))))
         cursorSamples.append(
             RecordedCursorSample(
-                timeSec: Date().timeIntervalSince(start),
+                timeSec: currentRecordingElapsedSec(),
                 nx: nx,
                 ny: ny,
                 clicked: clicked
@@ -443,13 +632,21 @@ public final class NativeScreenCaptureManager: NSObject, ObservableObject {
 
     private func persistCursorSidecar(videoURL: URL) -> URL? {
         guard !cursorSamples.isEmpty else { return nil }
-        let cursorURL = videoURL.deletingPathExtension().appendingPathExtension("cursor.json")
-        let track = RecordedCursorTrack(
-            width: captureTargetSize.width,
-            height: captureTargetSize.height,
-            samples: cursorSamples
+        let cursorURL = URL(fileURLWithPath: videoURL.path + ".cursor.json")
+        let v2 = CursorSidecarV2File(
+            version: 2,
+            provider: "native",
+            samples: cursorSamples.map {
+                CursorSidecarV2Sample(
+                    timeMs: $0.timeSec * 1000.0,
+                    cx: $0.nx,
+                    cy: $0.ny,
+                    visible: true,
+                    interactionType: $0.clicked ? "click" : "move"
+                )
+            }
         )
-        if let data = try? JSONEncoder().encode(track) {
+        if let data = try? JSONEncoder().encode(v2) {
             try? data.write(to: cursorURL, options: .atomic)
             return cursorURL
         }
@@ -522,6 +719,7 @@ private final class CaptureWriterSink: @unchecked Sendable {
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
     private var firstSamplePTS: CMTime?
+    private var paused: Bool = false
 
     func configure(writer: AVAssetWriter, videoInput: AVAssetWriterInput, audioInput: AVAssetWriterInput?) {
         lock.lock()
@@ -529,6 +727,13 @@ private final class CaptureWriterSink: @unchecked Sendable {
         self.videoInput = videoInput
         self.audioInput = audioInput
         self.firstSamplePTS = nil
+        self.paused = false
+        lock.unlock()
+    }
+
+    func setPaused(_ p: Bool) {
+        lock.lock()
+        paused = p
         lock.unlock()
     }
 
@@ -537,6 +742,10 @@ private final class CaptureWriterSink: @unchecked Sendable {
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 
         lock.lock()
+        if paused {
+            lock.unlock()
+            return
+        }
         let writer = assetWriter
         let vIn = videoInput
         let aIn = audioInput
@@ -560,6 +769,18 @@ private final class CaptureWriterSink: @unchecked Sendable {
         }
     }
 
+    func cancel() {
+        lock.lock()
+        let writer = assetWriter
+        assetWriter = nil
+        videoInput = nil
+        audioInput = nil
+        firstSamplePTS = nil
+        paused = false
+        lock.unlock()
+        writer?.cancelWriting()
+    }
+
     func finish(on queue: DispatchQueue) async {
         lock.lock()
         let writer = assetWriter
@@ -569,6 +790,7 @@ private final class CaptureWriterSink: @unchecked Sendable {
         videoInput = nil
         audioInput = nil
         firstSamplePTS = nil
+        paused = false
         lock.unlock()
 
         guard let writer else { return }

@@ -255,4 +255,197 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertEqual(aiRes.answer, "Hello from Rust core")
         XCTAssertFalse(aiRes.mutated)
     }
+
+    func testPerfTelemetryAndPlaybackClockFFI() throws {
+        let tmpFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_perf_swift_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        let perf = OpenScreenPerfTelemetry.withLogPath(tmpFile)
+        XCTAssertTrue(perf.isEnabled)
+        perf.recordUIFrame(frameMs: 4.2, playing: true, scrubbing: false, timelineSec: 0.0)
+        perf.recordUIFrame(frameMs: 4.5, playing: true, scrubbing: false, timelineSec: 0.5, mouseToPresentMs: 2.1)
+        perf.recordA11ySync(duringScrub: false)
+        perf.recordVideoDecode(decodeMs: 1.6, cacheHit: false, keyframePreview: false, isHardware: true, backend: "videotoolbox")
+        perf.flush()
+
+        let report = try perf.report()
+        XCTAssertEqual(report.framesPresented, 2)
+        XCTAssertEqual(report.a11ySyncsTotal, 1)
+        XCTAssertEqual(report.a11ySyncsDuringScrub, 0)
+        XCTAssertEqual(report.hwBackend, "videotoolbox")
+        XCTAssertEqual(report.videoHwDecode, true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tmpFile.path))
+
+        let clock = OpenScreenPlaybackClock()
+        XCTAssertFalse(clock.isAudioActive)
+        clock.isAudioActive = true
+        XCTAssertTrue(clock.isAudioActive)
+        clock.publishAudioState(heardSec: 2.5, writtenSec: 2.56, effectiveRate: 1.0, playing: true)
+        let state = try clock.readHeardState()
+        XCTAssertTrue(state.playing)
+        XCTAssertGreaterThanOrEqual(state.heardSec, 2.5)
+        XCTAssertLessThanOrEqual(state.heardSec, 2.57)
+
+        clock.requestSeek(to: 5.0)
+        clock.setPlaying(false, currentSec: 5.0)
+        let paused = try clock.readHeardState()
+        XCTAssertFalse(paused.playing)
+        XCTAssertEqual(paused.heardSec, 5.06, accuracy: 0.1)
+    }
+
+    func testOpenscreenAppServicesEndToEndFFI() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_app_services_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        XCTAssertFalse(OpenScreenAppServices.appVersion.isEmpty)
+        XCTAssertFalse(try OpenScreenAppServices.defaultConfigDir().path.isEmpty)
+        XCTAssertFalse(try OpenScreenAppServices.defaultRecordingsDir(configDir: tmpDir).path.isEmpty)
+
+        // Theme tokens + 18 locales + Lucide icons + Studio presets
+        let dark = try OpenScreenAppServices.themeTokens(darkMode: true)
+        let light = try OpenScreenAppServices.themeTokens(darkMode: false)
+        XCTAssertEqual(dark.mode, "dark")
+        XCTAssertEqual(light.mode, "light")
+        XCTAssertEqual(dark.topbarH, 57.0, accuracy: 1.5)
+
+        let locales = try OpenScreenAppServices.supportedLocales()
+        XCTAssertEqual(locales.count, 18)
+        let frBundle = try OpenScreenAppServices.localeBundle(locale: "fr")
+        XCTAssertEqual(frBundle.locale, "fr")
+        XCTAssertFalse(frBundle.rtl)
+        let arBundle = try OpenScreenAppServices.localeBundle(locale: "ar")
+        XCTAssertTrue(arBundle.rtl)
+
+        let sparkles = try OpenScreenAppServices.lucideIconShapes(name: "sparkles")
+        XCTAssertFalse(sparkles.isEmpty)
+        let studioPresets = try OpenScreenAppServices.studioPresets()
+        XCTAssertGreaterThanOrEqual(studioPresets.count, 4)
+
+        // Style Presets CRUD
+        let initialPresets = try OpenScreenAppServices.listPresets(configDir: tmpDir)
+        XCTAssertTrue(initialPresets.contains(where: { $0.id == "builtin_openscreen" }))
+        let created = try OpenScreenAppServices.createPreset(
+            configDir: tmpDir,
+            name: "Mac Native Test",
+            appearance: StylePresetAppearanceDTO(paddingPct: 36, roundnessPx: 14)
+        )
+        XCTAssertEqual(created.name, "Mac Native Test")
+        let renamed = try OpenScreenAppServices.renamePreset(configDir: tmpDir, id: created.id, newName: "Mac Renamed")
+        XCTAssertEqual(renamed.name, "Mac Renamed")
+        let updated = try OpenScreenAppServices.updatePreset(
+            configDir: tmpDir,
+            id: renamed.id,
+            appearance: StylePresetAppearanceDTO(paddingPct: 24, roundnessPx: 16)
+        )
+        XCTAssertEqual(updated.appearance.paddingPct, 24, accuracy: 0.1)
+        try OpenScreenAppServices.setDefaultPreset(configDir: tmpDir, id: updated.id)
+        try OpenScreenAppServices.deletePreset(configDir: tmpDir, id: updated.id)
+
+        // Shortcuts load / rebind / save / reset
+        let loadedShortcuts = try OpenScreenAppServices.loadShortcuts(configDir: tmpDir)
+        XCTAssertNotNil(loadedShortcuts.binding(for: .addZoom))
+        let rebound = try OpenScreenAppServices.rebindShortcut(
+            configDir: tmpDir,
+            action: .addZoom,
+            binding: ShortcutBindingDTO(vk: 0x4B, ctrl: true, shift: false, alt: false)
+        )
+        XCTAssertEqual(rebound.binding(for: .addZoom)?.macOSKeycap, "Cmd + K")
+        try OpenScreenAppServices.saveShortcuts(configDir: tmpDir, map: rebound)
+        let reset = try OpenScreenAppServices.resetShortcuts(configDir: tmpDir)
+        XCTAssertEqual(reset.binding(for: .addZoom)?.keyLabel, "Z")
+
+        // Settings, STT probe, curated models
+        var settings = try OpenScreenAppServices.loadSettings(configDir: tmpDir)
+        settings.recCountdownSec = 3
+        try OpenScreenAppServices.saveSettings(configDir: tmpDir, settings: settings)
+        let reloadedSettings = try OpenScreenAppServices.loadSettings(configDir: tmpDir)
+        XCTAssertEqual(reloadedSettings.recCountdownSec, 3)
+
+        let sttProbe = try OpenScreenAppServices.probeStt(modelsDir: tmpDir)
+        XCTAssertFalse(sttProbe.summary.isEmpty)
+        let models = try OpenScreenAppServices.curatedModels(provider: "anthropic")
+        XCTAssertFalse(models.isEmpty)
+
+        // Multi-session Chat + Compaction
+        var chatStore = try OpenScreenAppServices.loadChatStore(configDir: tmpDir)
+        XCTAssertFalse(chatStore.sessions.isEmpty)
+        chatStore.sessions[0].messages = (0..<12).map { i in
+            ChatSessionMessageDTO(
+                id: "m_\(i)",
+                role: i % 2 == 0 ? "user" : "assistant",
+                content: "Turn \(i) " + String(repeating: "context ", count: 20)
+            )
+        }
+        try OpenScreenAppServices.saveChatStore(configDir: tmpDir, store: chatStore)
+        let compacted = try OpenScreenAppServices.compactChatStore(chatStore)
+        XCTAssertGreaterThan(compacted.beforeTokens, 0)
+
+        // Transcript operations (words, edit, revert, trim, fillers, silences)
+        let transcriptDocJSON = """
+        {
+          "schemaVersion": 9,
+          "project": { "id": "p_tr", "title": "TR", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" },
+          "assets": [{ "id": "a1", "kind": "video", "label": "Screen", "originalPath": "/tmp/s.mp4", "durationSec": 10.0 }],
+          "transcripts": [{
+            "assetId": "a1",
+            "language": "en",
+            "segments": [{ "id": "s1", "kind": "speech", "startSec": 0.0, "endSec": 5.0, "text": "um hello world", "wordIds": ["w1", "w2", "w3"] }],
+            "words": [
+              { "id": "w1", "segmentId": "s1", "startSec": 0.1, "endSec": 0.4, "text": "um", "source": "asr" },
+              { "id": "w2", "segmentId": "s1", "startSec": 0.5, "endSec": 1.0, "text": "hello", "source": "asr" },
+              { "id": "w3", "segmentId": "s1", "startSec": 3.0, "endSec": 3.6, "text": "world", "source": "asr" }
+            ]
+          }],
+          "timeline": {
+            "clips": [{ "id": "c1", "assetId": "a1", "sourceStartSec": 0.0, "sourceEndSec": 10.0, "timelineStartSec": 0.0, "timelineEndSec": 10.0, "origin": "system", "reason": "Screen" }],
+            "gaps": [], "trimRanges": [], "muteRanges": [], "speedRanges": [], "captionRanges": []
+          },
+          "annotations": [], "zoomRanges": [], "audioTracks": []
+        }
+        """
+        let trDoc = try OpenScreenDocument(json: transcriptDocJSON)
+        let words = try trDoc.transcriptWords(lane: "recording")
+        XCTAssertEqual(words.count, 3)
+        try trDoc.setTranscriptWord(assetId: "a1", wordId: "w2", text: "hi")
+        let editedWords = try trDoc.transcriptWords()
+        XCTAssertEqual(editedWords.first(where: { $0.wordId == "w2" })?.text, "hi")
+        XCTAssertEqual(editedWords.first(where: { $0.wordId == "w2" })?.edited, true)
+        try trDoc.revertTranscriptWord(assetId: "a1", wordId: "w2")
+        try trDoc.toggleTranscriptTrimSpan(assetId: "a1", startSec: 0.5, endSec: 1.0, reason: "Manual")
+        let fillersAdded = try trDoc.cutTranscriptFillers()
+        XCTAssertGreaterThanOrEqual(fillersAdded, 1)
+        let silencesAdded = try trDoc.cutTranscriptSilences(minGapSec: 1.0)
+        XCTAssertGreaterThanOrEqual(silencesAdded, 1)
+
+        // MCP Runtime
+        let mcp = OpenScreenMcpRuntime(projectsDirectory: tmpDir)
+        let mcpStatus = try mcp.apply(settings: McpSettingsDTO(enabled: true, port: 0, allowEdits: false), token: "testtoken1234567890")
+        XCTAssertTrue(mcpStatus.running)
+        let queriedStatus = try mcp.status()
+        XCTAssertEqual(queriedStatus.port, mcpStatus.port)
+        mcp.stop()
+
+        // Recordings scan, Diagnostics ZIP, Scene Assets, Auto-Zoom
+        let dummyMp4 = tmpDir.appendingPathComponent("demo.mp4")
+        try Data([0, 0, 0, 1]).write(to: dummyMp4)
+        let entries = try OpenScreenAppServices.scanRecordings(in: tmpDir)
+        XCTAssertTrue(entries.contains(where: { $0.name == "demo.mp4" }))
+
+        let zipData = try OpenScreenAppServices.buildDiagnosticsZip(
+            snapshot: DiagnosticsSnapshotDTO(appVersion: "2.5.0-macos", projectTitle: "Bridge Test")
+        )
+        XCTAssertTrue(zipData.starts(with: Data([0x50, 0x4B, 0x03, 0x04])))
+
+        let sceneJSON = try trDoc.buildSceneJSON(width: 1920, height: 1080, fps: 60)
+        let resolvedScene = try OpenScreenAppServices.resolveSceneAssetsJSON(sceneJSON)
+        XCTAssertTrue(resolvedScene.contains("1920"))
+
+        let cursorJSON = #"{"samples":[{"timeMs":4200,"cx":0.4,"cy":0.5,"visible":true,"interactionType":"click"},{"timeMs":4300,"cx":0.4,"cy":0.5,"visible":true,"interactionType":"mouseup"}]}"#
+        let zooms = try OpenScreenAppServices.planAutoZooms(cursorJSON: cursorJSON, clipDurationMs: 10_000, clipId: "c1")
+        XCTAssertFalse(zooms.isEmpty)
+        XCTAssertEqual(zooms.first?.clipId, "c1")
+    }
 }

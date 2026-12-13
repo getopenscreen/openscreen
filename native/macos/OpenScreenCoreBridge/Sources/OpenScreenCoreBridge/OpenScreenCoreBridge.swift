@@ -16,7 +16,7 @@ public enum OpenScreenCoreError: Error, LocalizedError {
 }
 
 @inline(__always)
-private func consumeOwnedString(_ owned: OsOwnedStr) -> String {
+internal func consumeOwnedString(_ owned: OsOwnedStr) -> String {
     defer { os_str_free(owned) }
     guard let ptr = owned.ptr, owned.len > 0 else { return "" }
     let data = Data(bytes: ptr, count: owned.len)
@@ -24,7 +24,14 @@ private func consumeOwnedString(_ owned: OsOwnedStr) -> String {
 }
 
 @inline(__always)
-private func checkStatus(_ status: OsStatus) throws {
+internal func consumeOwnedBytes(_ owned: OsOwnedBytes) -> Data {
+    defer { os_bytes_free(owned) }
+    guard let ptr = owned.ptr, owned.len > 0 else { return Data() }
+    return Data(bytes: ptr, count: owned.len)
+}
+
+@inline(__always)
+internal func checkStatus(_ status: OsStatus) throws {
     if status.code == Ok {
         os_str_free(status.message)
         return
@@ -33,8 +40,8 @@ private func checkStatus(_ status: OsStatus) throws {
     throw OpenScreenCoreError.status(code: status.code, message: msg)
 }
 
-private let bridgeDecoder = JSONDecoder()
-private let bridgeEncoder = JSONEncoder()
+internal let bridgeDecoder = JSONDecoder()
+internal let bridgeEncoder = JSONEncoder()
 
 /// Bounded Undo/Redo command history handle backed by `openscreen_core::commands::CommandHistory`.
 public final class OpenScreenCommandHistory {

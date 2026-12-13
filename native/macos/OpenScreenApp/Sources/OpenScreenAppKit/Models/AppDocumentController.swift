@@ -6,21 +6,27 @@ import SwiftUI
 public final class AppDocumentController: ObservableObject {
     public let engine: OpenScreenEngine
     public let store: OpenScreenProjectStore?
+    public let perfTelemetry: OpenScreenPerfTelemetry
+    public private(set) var playbackClock: OpenScreenPlaybackClock
     private var coreDocument: OpenScreenDocument?
     private var commandHistory = OpenScreenCommandHistory()
 
     @Published public var document: AxcutDocumentModel
     @Published public var projects: [ProjectSummaryDTO] = []
+    @Published public var currentProjectURL: URL?
     @Published public var mode: EditorMode = .edit
     @Published public var selectedFacet: InspectorFacet = .effects
     @Published public var inspectorOpen: Bool = true
-    @Published public var chatOpen: Bool = true
+    @Published public var chatOpen: Bool = false
     @Published public var selection: TimelineSelection?
     @Published public var composition: EditorCompositionSettings = EditorCompositionSettings()
+    @Published public var activeStylePresetId: String? = "builtin_openscreen"
 
     @Published public var timelineSec: Double = 0.0
     @Published public var playing: Bool = false
+    @Published public var isScrubbing: Bool = false
     @Published public var playbackRate: Double = 1.0
+    @Published public var outputGain: Float = 1.0
     @Published public var muteRecording: Bool = false
     @Published public var loopEnabled: Bool = false
     @Published public var dirty: Bool = false
@@ -28,6 +34,7 @@ public final class AppDocumentController: ObservableObject {
     @Published public var lastCommandLabel: String?
     @Published public var lastError: String?
     @Published public var cursorSamples: [RecordedCursorSample] = []
+    @Published public var cursorSidecarURL: URL?
 
     private enum HistorySource {
         case coreCommand
@@ -39,6 +46,7 @@ public final class AppDocumentController: ObservableObject {
 
     public var canUndo: Bool { !undoSources.isEmpty }
     public var canRedo: Bool { !redoSources.isEmpty }
+    public var hasRecordedCursor: Bool { !cursorSamples.isEmpty || cursorSidecarURL != nil }
 
     public var totalDurationSec: Double {
         let clipEnd = document.timeline.clips.map(\.timelineEndSec).max() ?? 0
@@ -46,33 +54,41 @@ public final class AppDocumentController: ObservableObject {
         return max(0.0, clipEnd - trimDuration)
     }
 
-    public init(projectsDirectory: URL? = nil) {
+    /// Initializes the controller with ZERO hardcoded demo data:
+    /// opens the most recent real project from `ProjectStore` if available, or a clean empty workspace.
+    public init(projectsDirectory: URL? = nil, perfTelemetry: OpenScreenPerfTelemetry? = nil) {
         self.engine = OpenScreenEngine()
-        let dir = projectsDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("OpenScreen/Projects", isDirectory: true)
-        if let dir {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            self.store = try? OpenScreenProjectStore(projectsDirectory: dir)
-        } else {
-            self.store = nil
-        }
+        self.perfTelemetry = perfTelemetry ?? OpenScreenPerfTelemetry.fromEnvironment()
+        self.playbackClock = OpenScreenPlaybackClock()
+        let dir = projectsDirectory ?? AppServicesStore.shared.projectsDir
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.store = try? OpenScreenProjectStore(projectsDirectory: dir)
 
-        if let store, let firstDoc = try? store.createProject(title: "Untitled Recording"),
-           let json = try? firstDoc.toJSON(),
+        let existingProjects = (try? self.store?.listProjects()) ?? []
+        self.projects = existingProjects
+
+        if let store = self.store,
+           let mostRecent = existingProjects.first,
+           let loaded = try? store.loadProject(id: mostRecent.id),
+           let json = try? loaded.toJSON(),
            let data = json.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(AxcutDocumentModel.self, from: data) {
-            self.coreDocument = firstDoc
+            self.coreDocument = loaded
             self.document = decoded
-            self.projects = (try? store.listProjects()) ?? []
+            self.currentProjectURL = URL(fileURLWithPath: mostRecent.filePath)
+            hydrateCompositionFromLegacyEditor()
+            loadCursorSidecarForCurrentAssets()
         } else {
-            self.document = Self.makeEmptyFallbackDocument(title: "Untitled Recording")
+            self.document = Self.makeEmptyFallbackDocument(title: "Untitled project")
             syncCoreDocumentFromModel()
         }
         refreshAudioMix()
     }
 
-    public init(document: AxcutDocumentModel, projectsDirectory: URL? = nil) {
+    public init(document: AxcutDocumentModel, projectsDirectory: URL? = nil, perfTelemetry: OpenScreenPerfTelemetry? = nil) {
         self.engine = OpenScreenEngine()
+        self.perfTelemetry = perfTelemetry ?? OpenScreenPerfTelemetry.fromEnvironment()
+        self.playbackClock = OpenScreenPlaybackClock()
         if let dir = projectsDirectory {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             self.store = try? OpenScreenProjectStore(projectsDirectory: dir)
@@ -80,8 +96,14 @@ public final class AppDocumentController: ObservableObject {
             self.store = nil
         }
         self.document = document
+        hydrateCompositionFromLegacyEditor()
         syncCoreDocumentFromModel()
+        loadCursorSidecarForCurrentAssets()
         refreshAudioMix()
+    }
+
+    public func resetPlaybackClock() {
+        playbackClock = OpenScreenPlaybackClock()
     }
 
     public static func makeEmptyFallbackDocument(title: String) -> AxcutDocumentModel {
@@ -275,6 +297,9 @@ public final class AppDocumentController: ObservableObject {
                 undoSources.removeAll()
                 redoSources.removeAll()
                 dirty = false
+                currentProjectURL = projects.first(where: { $0.id == id }).map { URL(fileURLWithPath: $0.filePath) }
+                hydrateCompositionFromLegacyEditor()
+                loadCursorSidecarForCurrentAssets()
                 seek(to: 0)
             }
         } catch {
@@ -282,8 +307,132 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
+    /// Loads any `.openscreen` project file from disk through `openscreen-core` (`os_document_parse`),
+    /// resolving relative asset paths and hydrating cursor sidecars & composition state.
+    @discardableResult
+    public func loadProjectFile(url: URL) -> Bool {
+        do {
+            let raw = try String(contentsOf: url, encoding: .utf8)
+            let parsedCore = try OpenScreenDocument(json: raw)
+            let normalizedJSON = try parsedCore.toJSON()
+            guard let data = normalizedJSON.data(using: .utf8) else { return false }
+            var decoded = try JSONDecoder().decode(AxcutDocumentModel.self, from: data)
+            let baseDir = url.deletingLastPathComponent()
+            for idx in decoded.assets.indices {
+                let p = decoded.assets[idx].originalPath
+                if !p.isEmpty && !p.hasPrefix("/") {
+                    let resolved = baseDir.appendingPathComponent(p).standardizedFileURL.path
+                    if FileManager.default.fileExists(atPath: resolved) {
+                        decoded.assets[idx].originalPath = resolved
+                    }
+                }
+                if let cam = decoded.assets[idx].cameraTrack?.sourcePath, !cam.isEmpty && !cam.hasPrefix("/") {
+                    let resolved = baseDir.appendingPathComponent(cam).standardizedFileURL.path
+                    if FileManager.default.fileExists(atPath: resolved) {
+                        decoded.assets[idx].cameraTrack?.sourcePath = resolved
+                    }
+                }
+            }
+            self.document = decoded
+            self.currentProjectURL = url
+            self.commandHistory = OpenScreenCommandHistory()
+            self.undoSources.removeAll()
+            self.redoSources.removeAll()
+            self.dirty = false
+            self.selection = nil
+            self.lastError = nil
+            syncCoreDocumentFromModel()
+            hydrateCompositionFromLegacyEditor()
+            loadCursorSidecarForCurrentAssets()
+            seek(to: 0)
+            return true
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+    }
+
+    public func hydrateCompositionFromLegacyEditor() {
+        guard let legacy = document.legacyEditor else { return }
+        if case let .string(wp) = legacy["wallpaper"] {
+            composition.wallpaperValue = wp
+            if wp.hasPrefix("#") {
+                composition.backgroundKind = .solid
+                composition.backgroundColorHex = wp
+            } else if wp.contains("gradient") {
+                composition.backgroundKind = .gradient
+            } else {
+                composition.backgroundKind = .image
+            }
+        }
+        if case let .double(p) = legacy["padding"] { composition.padding = p }
+        else if case let .int(p) = legacy["padding"] { composition.padding = Double(p) }
+        if case let .double(r) = legacy["borderRadius"] { composition.cornerRadius = r }
+        else if case let .int(r) = legacy["borderRadius"] { composition.cornerRadius = Double(r) }
+        if case let .double(s) = legacy["shadowIntensity"] { composition.shadowIntensity = s }
+        if case let .double(b) = legacy["backgroundBlur"] { composition.backgroundBlur = b }
+        if case let .double(m) = legacy["motionBlurAmount"] { composition.motionBlur = m }
+        if case let .string(f) = legacy["frame"] {
+            composition.framePreset = FramePreset(rawValue: f) ?? .none
+        }
+        if case let .string(preset) = legacy["webcamLayoutPreset"],
+           let parsed = LayoutPresetModel(rawValue: preset) {
+            composition.layoutPreset = parsed
+        }
+        if case let .bool(mirrored) = legacy["webcamMirrored"] { composition.webcamMirror = mirrored }
+        if case let .bool(reactive) = legacy["webcamReactiveZoom"] { composition.webcamReactiveZoom = reactive }
+        if case let .double(sz) = legacy["webcamSizePreset"] {
+            composition.webcamSize = max(0.12, min(0.45, sz / 100.0))
+        } else if case let .int(sz) = legacy["webcamSizePreset"] {
+            composition.webcamSize = max(0.12, min(0.45, Double(sz) / 100.0))
+        }
+        if case let .string(theme) = legacy["cursorTheme"] { composition.cursorTheme = theme }
+        if case let .double(cs) = legacy["cursorSize"] { composition.cursorScale = cs }
+        if case let .double(sm) = legacy["cursorSmoothing"] { composition.cursorSmoothing = sm }
+        if case let .bool(show) = legacy["cursorShow"] { composition.editableCursorEnabled = show }
+    }
+
+    public func loadCursorSidecarForCurrentAssets() {
+        cursorSamples = []
+        cursorSidecarURL = nil
+        guard let videoPath = document.assets.first(where: { $0.kind == .video })?.originalPath, !videoPath.isEmpty else {
+            return
+        }
+        let candidates = [
+            URL(fileURLWithPath: videoPath + ".cursor.json"),
+            URL(fileURLWithPath: videoPath).deletingPathExtension().appendingPathExtension("cursor.json"),
+        ]
+        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+            cursorSidecarURL = url
+            guard let data = try? Data(contentsOf: url) else { continue }
+            if let v2 = try? JSONDecoder().decode(CursorSidecarV2File.self, from: data) {
+                cursorSamples = v2.samples.map {
+                    RecordedCursorSample(
+                        timeSec: $0.timeMs / 1000.0,
+                        nx: $0.cx,
+                        ny: $0.cy,
+                        clicked: $0.interactionType == "click"
+                    )
+                }
+                return
+            }
+            if let legacy = try? JSONDecoder().decode(RecordedCursorTrack.self, from: data) {
+                cursorSamples = legacy.samples
+                return
+            }
+        }
+    }
+
     public func saveProject() {
         syncCoreDocumentFromModel()
+        if let projectURL = currentProjectURL, let coreDocument, let json = try? coreDocument.toJSON() {
+            do {
+                try json.write(to: projectURL, atomically: true, encoding: .utf8)
+                dirty = false
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
         guard let store, let coreDocument else {
             dirty = false
             return
@@ -305,7 +454,8 @@ public final class AppDocumentController: ObservableObject {
 
     public func buildSceneJSON(width: UInt32 = 1920, height: UInt32 = 1080, fps: Double = 60.0) -> String? {
         syncCoreDocumentFromModel()
-        return try? coreDocument?.buildSceneJSON(width: width, height: height, fps: fps)
+        guard let raw = try? coreDocument?.buildSceneJSON(width: width, height: height, fps: fps) else { return nil }
+        return (try? OpenScreenAppServices.resolveSceneAssetsJSON(raw)) ?? raw
     }
 
     public func buildExportPlan(
@@ -643,11 +793,13 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
-    /// Creates & persists a real `.openscreen` project from a finished `CapturedSessionResult`.
-    public func loadCapturedSession(_ session: CapturedSessionResult) {
+    /// Creates & persists a real `.openscreen` project from a finished `CapturedSessionResult`,
+    /// optionally applying click-clustered auto-zooms via `os_app_plan_auto_zooms_json`.
+    public func loadCapturedSession(_ session: CapturedSessionResult, autoZoom: Bool = false) {
         let title = "\(session.sourceTitle) \(DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short))"
         createProject(title: title)
         self.cursorSamples = session.cursorSamples
+        self.cursorSidecarURL = session.cursorURL
 
         let assetId = "rec_\(UUID().uuidString.prefix(6))"
         let clipId = "clip_\(UUID().uuidString.prefix(6))"
@@ -663,7 +815,7 @@ public final class AppDocumentController: ObservableObject {
                     waveformPath: nil,
                     durationSec: session.durationSec,
                     sizeBytes: nil,
-                    video: AxcutAssetVideoModel(codec: "h264", width: session.width, height: session.height, fps: 60),
+                    video: AxcutAssetVideoModel(codec: "h264", width: session.width, height: session.height, fps: session.fps),
                     audio: AxcutAssetAudioModel(codec: "aac", sampleRate: 48_000, channels: 2),
                     cameraTrack: session.webcamURL.map {
                         AxcutCameraTrackModel(sourcePath: $0.path, startMs: 0, offsetMs: 0, visible: true, width: 1280, height: 720)
@@ -686,9 +838,272 @@ public final class AppDocumentController: ObservableObject {
                 )
             )
         }
+        if autoZoom {
+            _ = planAndApplyAutoZooms(forClipId: clipId, cursorURLOverride: session.cursorURL)
+        }
         saveProject()
         mode = .edit
         seek(to: 0)
+    }
+
+    /// T-001 ("Add to current project"): appends a captured recording directly onto the active project's timeline.
+    public func appendCapturedSession(_ session: CapturedSessionResult, autoZoom: Bool = false) {
+        let startSec = document.timeline.clips.map(\.timelineEndSec).max() ?? 0.0
+        let assetId = "rec_\(UUID().uuidString.prefix(6))"
+        let clipId = "clip_\(UUID().uuidString.prefix(6))"
+        if cursorSamples.isEmpty {
+            cursorSamples = session.cursorSamples
+            cursorSidecarURL = session.cursorURL
+        }
+        mutate { doc in
+            if doc.project.primaryAssetId == nil {
+                doc.project.primaryAssetId = assetId
+            }
+            doc.assets.append(
+                AxcutAssetModel(
+                    id: assetId,
+                    kind: .video,
+                    label: session.sourceTitle,
+                    originalPath: session.videoURL.path,
+                    proxyPath: nil,
+                    waveformPath: nil,
+                    durationSec: session.durationSec,
+                    sizeBytes: nil,
+                    video: AxcutAssetVideoModel(codec: "h264", width: session.width, height: session.height, fps: session.fps),
+                    audio: AxcutAssetAudioModel(codec: "aac", sampleRate: 48_000, channels: 2),
+                    cameraTrack: session.webcamURL.map {
+                        AxcutCameraTrackModel(sourcePath: $0.path, startMs: 0, offsetMs: 0, visible: true, width: 1280, height: 720)
+                    }
+                )
+            )
+            doc.timeline.clips.append(
+                AxcutClipModel(
+                    id: clipId,
+                    assetId: assetId,
+                    sourceStartSec: 0,
+                    sourceEndSec: session.durationSec,
+                    timelineStartSec: startSec,
+                    timelineEndSec: startSec + session.durationSec,
+                    wordRefs: [],
+                    origin: .user,
+                    reason: session.sourceTitle,
+                    cropRegion: nil,
+                    rotation: nil
+                )
+            )
+        }
+        if autoZoom {
+            _ = planAndApplyAutoZooms(forClipId: clipId, cursorURLOverride: session.cursorURL)
+        }
+        selection = .clip(id: clipId)
+        saveProject()
+        mode = .edit
+        seek(to: startSec)
+    }
+
+    /// Runs `os_app_plan_auto_zooms_json` against a clip's `.cursor.json` sidecar and adds the planned zoom regions.
+    @discardableResult
+    public func planAndApplyAutoZooms(forClipId targetClipId: String? = nil, cursorURLOverride: URL? = nil) -> Int {
+        guard let clip = targetClipId.flatMap({ cid in document.timeline.clips.first(where: { $0.id == cid }) })
+            ?? document.timeline.clips.first else { return 0 }
+        let cursorJSON: String
+        if let url = cursorURLOverride ?? cursorSidecarURL,
+           let raw = try? String(contentsOf: url, encoding: .utf8) {
+            cursorJSON = raw
+        } else if !cursorSamples.isEmpty {
+            let v2 = CursorSidecarV2File(
+                version: 2,
+                provider: "native",
+                samples: cursorSamples.map {
+                    CursorSidecarV2Sample(
+                        timeMs: $0.timeSec * 1000.0,
+                        cx: $0.nx,
+                        cy: $0.ny,
+                        visible: true,
+                        interactionType: $0.clicked ? "click" : "move"
+                    )
+                }
+            )
+            guard let data = try? JSONEncoder().encode(v2), let str = String(data: data, encoding: .utf8) else {
+                return 0
+            }
+            cursorJSON = str
+        } else {
+            return 0
+        }
+
+        let clipDurMs = max(500.0, (clip.timelineEndSec - clip.timelineStartSec) * 1000.0)
+        guard let planned = try? OpenScreenAppServices.planAutoZooms(
+            cursorJSON: cursorJSON,
+            clipDurationMs: clipDurMs,
+            clipId: clip.id,
+            clipTimelineStartSec: clip.timelineStartSec,
+            clipSourceStartSec: clip.sourceStartSec
+        ), !planned.isEmpty else {
+            return 0
+        }
+
+        mutate { doc in
+            for z in planned {
+                doc.zoomRanges.append(
+                    AxcutZoomRegionModel(
+                        id: z.id,
+                        startMs: z.startMs,
+                        endMs: z.endMs,
+                        clipId: z.clipId ?? clip.id,
+                        depth: z.depth,
+                        focus: ZoomFocusModel(cx: z.focus.cx, cy: z.focus.cy),
+                        focusMode: z.focusMode ?? "manual",
+                        customScale: z.customScale,
+                        source: z.source ?? "auto",
+                        hideCursor: z.hideCursor ?? false
+                    )
+                )
+            }
+        }
+        return planned.count
+    }
+
+    // MARK: - Rust Transcript Operations (`os_app_transcript_*`)
+
+    public func transcriptWordsFromCore(lane: String = "recording") -> [TranscriptWordItemDTO] {
+        if coreDocument == nil {
+            syncCoreDocumentFromModel()
+        }
+        return (try? coreDocument?.transcriptWords(lane: lane)) ?? []
+    }
+
+    public func setTranscriptWordCore(assetId: String, wordId: String, text: String) {
+        if coreDocument == nil { syncCoreDocumentFromModel() }
+        guard let coreDocument else { return }
+        undoSources.append(.localSnapshot(document))
+        redoSources.removeAll()
+        do {
+            try coreDocument.setTranscriptWord(assetId: assetId, wordId: wordId, text: text)
+            dirty = true
+            syncModelFromCoreDocument()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func revertTranscriptWordCore(assetId: String, wordId: String) {
+        if coreDocument == nil { syncCoreDocumentFromModel() }
+        guard let coreDocument else { return }
+        undoSources.append(.localSnapshot(document))
+        redoSources.removeAll()
+        do {
+            try coreDocument.revertTranscriptWord(assetId: assetId, wordId: wordId)
+            dirty = true
+            syncModelFromCoreDocument()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func toggleTranscriptTrimSpanCore(assetId: String, startSec: Double, endSec: Double, reason: String = "Transcript cut") {
+        if coreDocument == nil { syncCoreDocumentFromModel() }
+        guard let coreDocument else { return }
+        undoSources.append(.localSnapshot(document))
+        redoSources.removeAll()
+        do {
+            try coreDocument.toggleTranscriptTrimSpan(assetId: assetId, startSec: startSec, endSec: endSec, reason: reason)
+            dirty = true
+            syncModelFromCoreDocument()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    public func cutTranscriptFillersCore() -> Int {
+        if coreDocument == nil { syncCoreDocumentFromModel() }
+        guard let coreDocument else { return 0 }
+        undoSources.append(.localSnapshot(document))
+        redoSources.removeAll()
+        do {
+            let added = try coreDocument.cutTranscriptFillers()
+            if added > 0 {
+                dirty = true
+                syncModelFromCoreDocument()
+            }
+            return added
+        } catch {
+            lastError = error.localizedDescription
+            return 0
+        }
+    }
+
+    @discardableResult
+    public func cutTranscriptSilencesCore(minGapSec: Double = 0.8) -> Int {
+        if coreDocument == nil { syncCoreDocumentFromModel() }
+        guard let coreDocument else { return 0 }
+        undoSources.append(.localSnapshot(document))
+        redoSources.removeAll()
+        do {
+            let added = try coreDocument.cutTranscriptSilences(minGapSec: minGapSec)
+            if added > 0 {
+                dirty = true
+                syncModelFromCoreDocument()
+            }
+            return added
+        } catch {
+            lastError = error.localizedDescription
+            return 0
+        }
+    }
+
+    // MARK: - Style Presets, Speed Regions & Clip Editing
+
+    public func applyStylePreset(_ preset: StylePresetEntryDTO) {
+        composition.apply(appearance: preset.appearance)
+        activeStylePresetId = preset.id
+        dirty = true
+    }
+
+    public func applyStudioPreset(_ spec: StudioPresetSpecDTO) {
+        composition.wallpaperValue = spec.wallpaper
+        switch spec.bgTab {
+        case "Gradient": composition.backgroundKind = .gradient
+        case "Color":
+            composition.backgroundKind = .solid
+            composition.backgroundColorHex = spec.wallpaper
+        default: composition.backgroundKind = .image
+        }
+        composition.padding = Double(spec.paddingPct)
+        composition.cornerRadius = Double(spec.roundnessPx)
+        composition.shadowLevel = spec.shadow
+        composition.aspectRatio = spec.ratio
+        dirty = true
+    }
+
+    public func addSpeedRange(at startSec: Double? = nil, durationSec: Double = 2.0, speed: Double = 1.5) {
+        let s = max(0, startSec ?? timelineSec)
+        let e = s + max(0.5, durationSec)
+        mutate { doc in
+            doc.timeline.speedRanges.append(AxcutRangeModel(startSec: s, endSec: e, reason: String(format: "%.2gx", speed)))
+        }
+        selection = .speed(index: max(0, document.timeline.speedRanges.count - 1))
+    }
+
+    public func updateClipEdit(
+        clipId: String,
+        sourceStartSec: Double,
+        sourceEndSec: Double,
+        cropRegion: AxcutClipCropRegionModel?,
+        rotation: UInt16?
+    ) {
+        guard let idx = document.timeline.clips.firstIndex(where: { $0.id == clipId }) else { return }
+        mutate { doc in
+            let s = max(0, sourceStartSec)
+            let e = max(s + 0.1, sourceEndSec)
+            doc.timeline.clips[idx].sourceStartSec = s
+            doc.timeline.clips[idx].sourceEndSec = e
+            doc.timeline.clips[idx].cropRegion = cropRegion
+            doc.timeline.clips[idx].rotation = (rotation == 180 ? 180 : nil)
+            let dur = e - s
+            doc.timeline.clips[idx].timelineEndSec = doc.timeline.clips[idx].timelineStartSec + dur
+        }
     }
 
     public func cursorSample(at timelineSec: Double) -> (x: Double, y: Double, clickPulse: Float) {

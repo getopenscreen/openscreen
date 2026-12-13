@@ -27,13 +27,14 @@ mkdir -p "${OUT_DIR}"
 OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 
 if [[ "${SKIP_RUST}" -eq 0 ]]; then
-  echo "==> Building openscreen-core staticlib (release)"
-  cargo build --release -p openscreen-core --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
+  echo "==> Building openscreen-core & openscreen-app staticlibs (release)"
+  cargo build --release -p openscreen-core -p openscreen-app --manifest-path "${REPO_ROOT}/crates/Cargo.toml"
 fi
 
-STATIC_LIB="${REPO_ROOT}/crates/target/release/libopenscreen_core.a"
-if [[ ! -f "${STATIC_LIB}" ]]; then
-  echo "Error: missing static library ${STATIC_LIB}" >&2
+STATIC_CORE_LIB="${REPO_ROOT}/crates/target/release/libopenscreen_core.a"
+STATIC_APP_LIB="${REPO_ROOT}/crates/target/release/libopenscreen_app.a"
+if [[ ! -f "${STATIC_CORE_LIB}" || ! -f "${STATIC_APP_LIB}" ]]; then
+  echo "Error: missing static library (${STATIC_CORE_LIB} or ${STATIC_APP_LIB})" >&2
   exit 1
 fi
 

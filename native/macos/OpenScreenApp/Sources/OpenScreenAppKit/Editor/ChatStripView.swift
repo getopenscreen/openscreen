@@ -311,21 +311,101 @@ public final class ChatAgentViewModel: ObservableObject {
     @Published public var selectedModel: String = "claude-haiku-4-5"
     @Published public var reasoningEffort: String = "medium"
     @Published public private(set) var providers: [AIProviderDefinitionDTO] = []
+    @Published public var compactionBanner: String?
 
     public let secretStore: SecretStoreProtocol
+    public let services: AppServicesStore
 
-    public init(secretStore: SecretStoreProtocol = KeychainSecretStore()) {
+    public init(secretStore: SecretStoreProtocol = KeychainSecretStore(), services: AppServicesStore = .shared) {
         self.secretStore = secretStore
+        self.services = services
         self.providers = (try? OpenScreenEngine.aiProviders()) ?? []
-        if let first = providers.first {
-            selectedProviderId = first.id
-            selectedModel = first.defaultModel
+        self.selectedProviderId = services.settings.llmConfig.provider
+        self.selectedModel = services.settings.llmConfig.model
+        syncMessagesFromRustStoreIfNonEmpty()
+    }
+
+    private func syncMessagesFromRustStoreIfNonEmpty() {
+        let store = services.chatStore
+        if let active = store.sessions.first(where: { $0.id == store.activeSessionId }),
+           !active.messages.isEmpty {
+            messages = active.messages.map {
+                ChatMessageModel(id: $0.id, role: $0.role == "user" ? .user : .assistant, content: $0.content)
+            }
+        }
+    }
+
+    private func persistMessagesToRustStore() {
+        let activeId = services.chatStore.activeSessionId
+        if let idx = services.chatStore.sessions.firstIndex(where: { $0.id == activeId }) {
+            let dtoMsgs = messages.map {
+                ChatSessionMessageDTO(id: $0.id, role: $0.role.rawValue, content: $0.content)
+            }
+            services.chatStore.sessions[idx].messages = dtoMsgs
+            if let firstUser = messages.first(where: { $0.role == .user }) {
+                services.chatStore.sessions[idx].title = String(firstUser.content.prefix(28))
+            }
+            services.chatStore.sessions[idx].updatedAt = ISO8601DateFormatter().string(from: Date())
+            services.saveChatStore()
+        }
+    }
+
+    public func createNewSession() {
+        let idx = services.chatStore.sessions.count + 1
+        let rec = ChatSessionRecordDTO(
+            id: "chat_\(UUID().uuidString.prefix(8))",
+            title: "Session \(idx)",
+            updatedAt: ISO8601DateFormatter().string(from: Date()),
+            messages: []
+        )
+        services.chatStore.sessions.append(rec)
+        services.chatStore.activeSessionId = rec.id
+        services.saveChatStore()
+        messages = []
+        compactionBanner = nil
+    }
+
+    public func selectSession(id: String) {
+        guard let sess = services.chatStore.sessions.first(where: { $0.id == id }) else { return }
+        services.chatStore.activeSessionId = id
+        services.saveChatStore()
+        messages = sess.messages.map {
+            ChatMessageModel(id: $0.id, role: $0.role == "user" ? .user : .assistant, content: $0.content)
+        }
+        compactionBanner = nil
+    }
+
+    public func deleteSession(id: String) {
+        if services.chatStore.sessions.count <= 1 {
+            services.chatStore.sessions[0].messages = []
+            messages = []
+        } else {
+            services.chatStore.sessions.removeAll { $0.id == id }
+            if !services.chatStore.sessions.contains(where: { $0.id == services.chatStore.activeSessionId }) {
+                services.chatStore.activeSessionId = services.chatStore.sessions[0].id
+            }
+            selectSession(id: services.chatStore.activeSessionId)
+        }
+        services.saveChatStore()
+    }
+
+    public func compactActiveSession() {
+        persistMessagesToRustStore()
+        if let res = services.compactActiveChatSession() {
+            syncMessagesFromRustStoreIfNonEmpty()
+            compactionBanner = res.reduced
+                ? "Compacted \(res.beforeTokens) → \(res.afterTokens) tokens"
+                : "Context already compact (\(res.beforeTokens) tok)"
         }
     }
 
     public var estimatedTokens: Int {
         let totalChars = messages.reduce(0) { $0 + $1.content.count } + draftPrompt.count
-        return max(1, totalChars / 4)
+        return max(0, totalChars / 4)
+    }
+
+    public var contextUsagePercent: Int {
+        min(100, Int((Double(estimatedTokens) / 16_000.0) * 100.0))
     }
 
     public var hasConfiguredCredential: Bool {
@@ -346,7 +426,10 @@ public final class ChatAgentViewModel: ObservableObject {
         messages.append(ChatMessageModel(role: .user, content: trimmed))
         draftPrompt = ""
         isThinking = true
-        defer { isThinking = false }
+        defer {
+            isThinking = false
+            persistMessagesToRustStore()
+        }
 
         if hasConfiguredCredential,
            let provider = providers.first(where: { $0.id == selectedProviderId }) {
@@ -385,7 +468,7 @@ public final class ChatAgentViewModel: ObservableObject {
             messages.append(
                 ChatMessageModel(
                     role: .assistant,
-                    content: "No API key stored in **Keychain** for `\(selectedProviderId)`. Configure it in **Settings → AI Providers** or ask for local timeline edits (`zoom`, `callout`, `trim`)."
+                    content: "No API key stored in **Keychain** for `\(selectedProviderId)`. Configure it in **AI settings** or ask for local timeline edits (`zoom`, `callout`, `trim`)."
                 )
             )
         }
@@ -394,6 +477,7 @@ public final class ChatAgentViewModel: ObservableObject {
     public func rewind(toMessageId id: String) {
         guard let idx = messages.firstIndex(where: { $0.id == id }) else { return }
         messages = Array(messages.prefix(idx + 1))
+        persistMessagesToRustStore()
     }
 
     private func streamProviderResponse(
@@ -444,8 +528,6 @@ public final class ChatAgentViewModel: ObservableObject {
         messages.append(assistantMsg)
         let msgIndex = messages.count - 1
 
-        // When using a local HTTP inference gateway or non-streaming turn, allow Rust core's
-        // unified `os_ai_chat_turn_json` agent loop as well as native URLSession SSE streaming.
         if (provider.baseUrl ?? "").hasPrefix("http://127.0.0.1") || (provider.baseUrl ?? "").hasPrefix("http://localhost") {
             let coreReq = AiChatTurnRequestDTO(
                 provider: provider.id,
@@ -499,92 +581,298 @@ public final class ChatAgentViewModel: ObservableObject {
     }
 }
 
+/// Docked Left AI Chat panel matching v2.5.0 `06_chat_panel.png` (`392px` width, context budget pill,
+/// compaction, session history, Welcome CTA, and composer footer).
 public struct ChatStripView: View {
     @ObservedObject var controller: AppDocumentController
     @ObservedObject var i18n: LocalizationManager
     @ObservedObject var viewModel: ChatAgentViewModel
+    @ObservedObject var services: AppServicesStore
     public var onOpenProviderSettings: () -> Void
+
+    @State private var showHistoryPopover = false
 
     public init(
         controller: AppDocumentController,
         i18n: LocalizationManager,
         viewModel: ChatAgentViewModel,
+        services: AppServicesStore = .shared,
         onOpenProviderSettings: @escaping () -> Void
     ) {
         self.controller = controller
         self.i18n = i18n
         self.viewModel = viewModel
+        self.services = services
         self.onOpenProviderSettings = onOpenProviderSettings
     }
 
-    public var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label(i18n.string("chat.title"), systemImage: "sparkles")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text("\(viewModel.estimatedTokens) tok")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Button(action: onOpenProviderSettings) {
-                    Image(systemName: "slider.horizontal.3")
-                }
-                .buttonStyle(.borderless)
-            }
-            .padding(10)
-
-            Divider()
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(viewModel.messages) { msg in
-                        messageCard(msg)
-                    }
-                }
-                .padding(10)
-            }
-
-            Divider()
-
-            VStack(spacing: 8) {
-                HStack {
-                    Picker("Provider", selection: $viewModel.selectedProviderId) {
-                        ForEach(viewModel.providers) { p in
-                            Text(p.label).tag(p.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .controlSize(.small)
-
-                    Circle()
-                        .fill(viewModel.hasConfiguredCredential ? Color.green : Color.orange)
-                        .frame(width: 7, height: 7)
-                }
-
-                HStack(alignment: .bottom, spacing: 6) {
-                    TextField(i18n.string("chat.placeholder"), text: $viewModel.draftPrompt, axis: .vertical)
-                        .lineLimit(1...4)
-                        .textFieldStyle(.roundedBorder)
-
-                    Button(i18n.string("chat.send")) {
-                        Task { await viewModel.sendPrompt(controller: controller) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color(red: 0x10 / 255.0, green: 0xb9 / 255.0, blue: 0x81 / 255.0))
-                    .disabled(viewModel.isThinking || viewModel.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(10)
-        }
-        .frame(width: 290)
+    private var showWelcomeState: Bool {
+        !viewModel.hasConfiguredCredential && !viewModel.messages.contains(where: { $0.role == .user })
     }
 
-    private func messageCard(_ msg: ChatMessageModel) -> some View {
+    public var body: some View {
+        let p = services.palette
+        VStack(spacing: 0) {
+            // Header strip: Context budget pill + Compact / Settings / History / New chat
+            HStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(viewModel.contextUsagePercent > 80 ? p.warn : p.brand)
+                        .frame(width: 5, height: 5)
+                    Text("\(viewModel.contextUsagePercent)% context")
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(viewModel.contextUsagePercent > 80 ? p.warn : p.brand)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(p.accentSoft, in: Capsule())
+
+                Spacer()
+
+                // Compact conversation (`os_app_chat_compact_json`)
+                Button {
+                    viewModel.compactActiveSession()
+                } label: {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                        .font(.system(size: 13))
+                        .foregroundStyle(p.muted)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.messages.count < 2)
+                .help("Compact conversation")
+
+                // AI Settings
+                Button(action: onOpenProviderSettings) {
+                    LucideIconView("settings", size: 15, strokeWidth: 2.0, fallback: "gearshape")
+                        .foregroundStyle(p.muted)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .help("AI settings")
+
+                // Chat history popover
+                Button {
+                    showHistoryPopover.toggle()
+                } label: {
+                    LucideIconView("clock", size: 15, strokeWidth: 2.0, fallback: "clock")
+                        .foregroundStyle(p.muted)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .help("Chat history")
+                .popover(isPresented: $showHistoryPopover) {
+                    chatHistoryPopover(palette: p)
+                }
+
+                // New chat session
+                Button {
+                    viewModel.createNewSession()
+                } label: {
+                    LucideIconView("message-square", size: 15, strokeWidth: 2.0, fallback: "plus.bubble")
+                        .foregroundStyle(p.muted)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .help("New chat")
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 47)
+
+            Divider().overlay(p.borderSoft)
+
+            if let banner = viewModel.compactionBanner {
+                Text(banner)
+                    .font(.caption2)
+                    .foregroundStyle(p.brand)
+                    .padding(.vertical, 4)
+            }
+
+            if showWelcomeState {
+                chatWelcomeView(palette: p)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(viewModel.messages) { msg in
+                            messageCard(msg, palette: p)
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+
+            Divider().overlay(p.borderSoft)
+
+            // Composer footer
+            VStack(spacing: 8) {
+                TextField(
+                    viewModel.hasConfiguredCredential ? "Ask OpenScreen to edit your video…" : "Set up a provider to start chatting.",
+                    text: $viewModel.draftPrompt,
+                    axis: .vertical
+                )
+                .lineLimit(1...4)
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(p.fg)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(p.surface1, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
+                .onSubmit {
+                    Task { await viewModel.sendPrompt(controller: controller) }
+                }
+
+                HStack {
+                    Button(action: onOpenProviderSettings) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(viewModel.hasConfiguredCredential ? p.brand : p.muted)
+                                .frame(width: 6, height: 6)
+                            Text(viewModel.hasConfiguredCredential ? viewModel.selectedModel : "Configure AI Model")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(p.fg2)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(p.surface2, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    let canSend = !viewModel.isThinking && !viewModel.draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Button {
+                        Task { await viewModel.sendPrompt(controller: controller) }
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(canSend ? p.accentOn : p.muted)
+                            .frame(width: 32, height: 32)
+                            .background(canSend ? p.brand : p.surface2, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                }
+            }
+            .padding(14)
+        }
+        .frame(width: p.chatW)
+        .background(p.surface)
+    }
+
+    private func chatWelcomeView(palette p: ResolvedThemePalette) -> some View {
+        VStack(spacing: 16) {
+            Spacer()
+            VStack(spacing: 8) {
+                LucideIconView("sparkles", size: 24, strokeWidth: 2.0, fallback: "sparkles")
+                    .foregroundStyle(p.brand)
+                Text("Bring your own AI")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(p.fgEmphasis)
+                Text("Connect Claude, OpenAI, Gemini, or another provider to edit with natural language.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.muted)
+                    .multilineTextAlignment(.center)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                bulletRow("Add zooms, cuts, speed ramps & annotations", palette: p)
+                bulletRow("Refine transcript wording & generate captions", palette: p)
+                bulletRow("Adjust backgrounds, frames & camera layouts", palette: p)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.fg.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+
+            Button(action: onOpenProviderSettings) {
+                HStack(spacing: 6) {
+                    Text("Set up a provider")
+                        .font(.system(size: 13, weight: .semibold))
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(p.accentOn)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .background(p.brand, in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+
+            HStack(alignment: .top, spacing: 6) {
+                LucideIconView("info", size: 13, strokeWidth: 2.0, fallback: "info.circle")
+                    .foregroundStyle(p.muted)
+                Text("Your API keys stay on this computer and go directly to the provider you choose.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.muted)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 22)
+    }
+
+    private func bulletRow(_ text: String, palette p: ResolvedThemePalette) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Circle()
+                .fill(p.brand)
+                .frame(width: 5, height: 5)
+                .padding(.top, 5)
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(p.fg2)
+        }
+    }
+
+    private func chatHistoryPopover(palette p: ResolvedThemePalette) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Chat History")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(p.fgEmphasis)
+                .padding(.horizontal, 6)
+            Divider().overlay(p.border)
+            ForEach(services.chatStore.sessions) { sess in
+                let active = sess.id == services.chatStore.activeSessionId
+                HStack {
+                    Button {
+                        viewModel.selectSession(id: sess.id)
+                        showHistoryPopover = false
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(sess.title)
+                                .font(.system(size: 12.5, weight: active ? .semibold : .regular))
+                                .foregroundStyle(active ? p.brand : p.fg)
+                                .lineLimit(1)
+                            Text("\(sess.messages.count) messages")
+                                .font(.caption2)
+                                .foregroundStyle(p.muted)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        viewModel.deleteSession(id: sess.id)
+                    } label: {
+                        LucideIconView("trash-2", size: 13, strokeWidth: 2.0, fallback: "trash")
+                            .foregroundStyle(p.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(6)
+                .background(active ? p.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            }
+        }
+        .padding(10)
+        .frame(width: 240)
+        .background(p.surface1)
+    }
+
+    private func messageCard(_ msg: ChatMessageModel, palette p: ResolvedThemePalette) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(msg.role == .user ? "You" : "OpenScreen")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(msg.role == .user ? Color.secondary : Color.green)
+                    .foregroundStyle(msg.role == .user ? p.muted : p.brand)
                 Spacer()
                 if msg.role == .user {
                     Button {
@@ -592,8 +880,9 @@ public struct ChatStripView: View {
                     } label: {
                         Image(systemName: "arrow.uturn.backward")
                             .font(.caption2)
+                            .foregroundStyle(p.muted)
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
                     .help("Rewind here")
                 }
             }
@@ -603,29 +892,36 @@ public struct ChatStripView: View {
                 options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
             ) {
                 Text(attributed)
-                    .font(.caption)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(p.fg)
                     .textSelection(.enabled)
             } else {
                 Text(msg.content)
-                    .font(.caption)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(p.fg)
             }
 
             if !msg.steps.isEmpty {
                 ForEach(msg.steps) { step in
                     HStack(spacing: 4) {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(p.brand)
                             .font(.caption2)
                         Text(step.title)
                             .font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(p.fg2)
                     }
                 }
             }
         }
-        .padding(8)
+        .padding(10)
         .background(
-            msg.role == .user ? Color.secondary.opacity(0.12) : Color.green.opacity(0.08),
-            in: RoundedRectangle(cornerRadius: 8)
+            msg.role == .user ? p.accentSoft : p.surface1,
+            in: RoundedRectangle(cornerRadius: 10)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(msg.role == .user ? p.accentBorder : p.border, lineWidth: 1)
         )
     }
 }

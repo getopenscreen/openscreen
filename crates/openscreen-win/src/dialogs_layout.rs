@@ -43,33 +43,13 @@ impl DialogLayoutResult {
     }
 }
 
-fn export_aspect_ratio(state: &EditorPilotState) -> f32 {
-    if state.aspect_ratio.eq_ignore_ascii_case("auto") {
-        state.resolved_auto_aspect_ratio()
-    } else {
-        match state.aspect_ratio.as_str() {
-            "9:16" => 9.0 / 16.0,
-            "1:1" => 1.0,
-            "4:3" => 4.0 / 3.0,
-            "4:5" => 4.0 / 5.0,
-            "16:10" => 16.0 / 10.0,
-            "10:16" => 10.0 / 16.0,
-            "16:9" => 16.0 / 9.0,
-            other => other
-                .split_once(':')
-                .and_then(|(a, b)| {
-                    let aw: f32 = a.parse().ok()?;
-                    let ah: f32 = b.parse().ok()?;
-                    (aw > 0.0 && ah > 0.0).then_some(aw / ah)
-                })
-                .unwrap_or(16.0 / 9.0),
-        }
-    }
-}
-
-fn even_width_for_height(ar: f32, h: u32) -> u32 {
-    let raw = (ar * h as f32).round().max(16.0) as u32;
-    (raw + (raw % 2)).max(16)
+fn format_export_dims(state: &EditorPilotState, quality: &str) -> String {
+    let (w, h) = openscreen_core::scene::compute_export_dimensions(
+        &state.doc,
+        quality,
+        Some(&state.aspect_ratio),
+    );
+    format!("{w} × {h}")
 }
 
 pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayoutResult {
@@ -150,20 +130,17 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 action: InspectorControlAction::None,
             });
             y += 23.0;
-            let ar = export_aspect_ratio(state);
-            let (_, src_h) = state.reference_video_dims();
-            let src_out_w = even_width_for_height(ar, src_h);
             let quality_opts: [(&str, String); 3] = if state.export_format == "gif" {
                 [
-                    ("480p", format!("{} × 480", even_width_for_height(ar, 480))),
-                    ("720p", format!("{} × 720", even_width_for_height(ar, 720))),
-                    ("1080p", format!("{} × 1080", even_width_for_height(ar, 1080))),
+                    ("480p", format_export_dims(state, "480p")),
+                    ("720p", format_export_dims(state, "720p")),
+                    ("1080p", format_export_dims(state, "1080p")),
                 ]
             } else {
                 [
-                    ("720p", format!("{} × 720", even_width_for_height(ar, 720))),
-                    ("1080p", format!("{} × 1080", even_width_for_height(ar, 1080))),
-                    ("Source", format!("{src_out_w} × {src_h}")),
+                    ("720p", format_export_dims(state, "720p")),
+                    ("1080p", format_export_dims(state, "1080p")),
+                    ("Source", format_export_dims(state, "Source")),
                 ]
             };
             let qw = (iw - 20.0) / 3.0;
@@ -417,9 +394,13 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 });
                 y += 46.0;
 
+                let has_model_list = !state.available_llm_models.is_empty();
+                let pick_w = if has_model_list { 76.0 } else { 0.0 };
+                let refresh_w = 88.0;
+                let model_input_w = (iw - refresh_w - pick_w - if has_model_list { 14.0 } else { 8.0 }).max(140.0);
                 body_ctrls.push(PanelControl {
                     id: "dlg.set.llmModel".into(),
-                    rect: RectF { x: ix, y, width: iw - 102.0, height: 36.0 },
+                    rect: RectF { x: ix, y, width: model_input_w, height: 36.0 },
                     kind: PanelControlKind::TextInput,
                     label: "Model".into(),
                     value_label: state.model_id.clone(),
@@ -429,9 +410,26 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SettingsModel),
                 });
+                if has_model_list {
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.llmModelMenu".into(),
+                        rect: RectF { x: ix + model_input_w + 6.0, y, width: pick_w, height: 36.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "List".into(),
+                        value_label: "▾".into(),
+                        active: state
+                            .open_dropdown
+                            .as_ref()
+                            .is_some_and(|d| d.kind == DropdownKind::LlmModel),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::OpenDropdown(DropdownKind::LlmModel),
+                    });
+                }
                 body_ctrls.push(PanelControl {
                     id: "dlg.set.refreshModels".into(),
-                    rect: RectF { x: ix + iw - 94.0, y, width: 94.0, height: 36.0 },
+                    rect: RectF { x: ix + iw - refresh_w, y, width: refresh_w, height: 36.0 },
                     kind: PanelControlKind::PillButton,
                     label: "Models ↻".into(),
                     value_label: String::new(),
@@ -442,29 +440,28 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     action: InspectorControlAction::RefreshLlmModels,
                 });
                 y += 44.0;
-                if !state.available_llm_models.is_empty() {
-                    let mw3 = (iw - 12.0) / 3.0;
-                    for (mi, mname) in state.available_llm_models.iter().take(3).enumerate() {
-                        let short: String = mname.chars().take(24).collect();
-                        body_ctrls.push(PanelControl {
-                            id: format!("dlg.set.modelPick.{mi}"),
-                            rect: RectF {
-                                x: ix + (mi as f32) * (mw3 + 6.0),
-                                y,
-                                width: mw3,
-                                height: 26.0,
-                            },
-                            kind: PanelControlKind::PillButton,
-                            label: short,
-                            value_label: String::new(),
-                            active: state.model_id == *mname,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::SelectLlmModel(mname.clone()),
-                        });
-                    }
-                    y += 36.0;
+                if crate::settings_store::provider_supports_reasoning(&state.provider_id) {
+                    let eff_lbl = crate::settings_store::REASONING_EFFORTS
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(&state.reasoning_effort))
+                        .map(|(_, l)| *l)
+                        .unwrap_or("Medium");
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.reasoningEffort".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Reasoning effort".into(),
+                        value_label: format!("{eff_lbl} ▾"),
+                        active: state
+                            .open_dropdown
+                            .as_ref()
+                            .is_some_and(|d| d.kind == DropdownKind::ReasoningEffort),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::OpenDropdown(DropdownKind::ReasoningEffort),
+                    });
+                    y += 42.0;
                 }
 
                 body_ctrls.push(PanelControl {
@@ -969,18 +966,23 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 });
                 y += 46.0;
 
-                // Whisper & Vault Migration tools cleanly accessible below Voice & TTS
+                // Whisper & Vault Migration tools cleanly accessible below Voice & TTS (`B-6`)
+                let (w_name, _, w_size) = crate::settings_store::WHISPER_MODEL_SPECS
+                    [state.whisper_model_idx % crate::settings_store::WHISPER_MODEL_SPECS.len()];
                 body_ctrls.push(PanelControl {
                     id: "dlg.set.whisper".into(),
                     rect: RectF { x: ix, y, width: iw, height: 32.0 },
                     kind: PanelControlKind::PillButton,
-                    label: format!("Whisper STT Model: {}", WHISPER_MODELS[state.whisper_model_idx]),
-                    value_label: "Switch".into(),
-                    active: false,
+                    label: format!("Whisper STT Model: {w_name} ({w_size})"),
+                    value_label: "▾".into(),
+                    active: state
+                        .open_dropdown
+                        .as_ref()
+                        .is_some_and(|d| d.kind == DropdownKind::WhisperModel),
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::CycleWhisperModel,
+                    action: InspectorControlAction::OpenDropdown(DropdownKind::WhisperModel),
                 });
                 y += 38.0;
                 let lw = (iw - 30.0) / 7.0;

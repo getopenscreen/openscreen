@@ -11,8 +11,8 @@ use openscreen_core::ai::{run_agent_loop, AgentLoopConfig, AgentTransport, ChatM
 use openscreen_core::audio_live::{edited_timeline_duration_sec, resolve_audio_mix, AudioMixerPlan};
 use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::{
-    create_empty_document, AnnotationStyle, AnnotationType, AssetKind, AudioTrackKind,
-    AxcutAnnotationRegion, AxcutAsset, AxcutAudioTrack, AxcutClip, AxcutClipCropRegion,
+    create_empty_document, AnnotationStyle, AnnotationType, AssetKind,
+    AxcutAnnotationRegion, AxcutAsset, AxcutClip, AxcutClipCropRegion,
     AxcutDocument, AxcutRange, AxcutTranscript, AxcutWord, AxcutZoomRegion, Point2D,
     RegionOrigin, Rotation3DPreset, Size2D, WordSource, ZoomFocus, ZoomFocusMode,
 };
@@ -40,6 +40,31 @@ pub struct RectF {
 impl RectF {
     pub fn contains(self, px: f32, py: f32) -> bool {
         px >= self.x && px <= self.x + self.width && py >= self.y && py <= self.y + self.height
+    }
+}
+
+/// Panic-free size clamp: never panics when dynamic upper bound `max_v` drops below `min_v`
+/// (e.g. narrow `9:16` portrait preview card or resized small window) or when any input is NaN.
+#[inline]
+pub fn safe_clamp_size(val: f32, min_v: f32, max_v: f32) -> f32 {
+    let hi = if max_v.is_finite() { max_v.max(1.0) } else { 1.0 };
+    let lo = if min_v.is_finite() { min_v.min(hi) } else { 1.0 };
+    if val.is_finite() {
+        val.clamp(lo, hi)
+    } else {
+        lo
+    }
+}
+
+/// Panic-free coordinate clamp: pins to `min_v` when `max_v < min_v` instead of panicking in `f32::clamp`.
+#[inline]
+pub fn safe_clamp_pos(val: f32, min_v: f32, max_v: f32) -> f32 {
+    let lo = if min_v.is_finite() { min_v } else { 0.0 };
+    let hi = if max_v.is_finite() { max_v.max(lo) } else { lo };
+    if val.is_finite() {
+        val.clamp(lo, hi)
+    } else {
+        lo
     }
 }
 
@@ -401,6 +426,19 @@ pub fn clip_edit_badge_rect(pill_rect: RectF) -> Option<RectF> {
     })
 }
 
+/// Circular delete-clip (`Trash2`) badge (`30×30`, top-right inset `8px`) shown on the selected clip card.
+pub fn clip_delete_badge_rect(pill_rect: RectF, selected: bool) -> Option<RectF> {
+    if !selected || pill_rect.width < 96.0 {
+        return None;
+    }
+    Some(RectF {
+        x: pill_rect.x + pill_rect.width - 38.0,
+        y: pill_rect.y + 8.0,
+        width: 30.0,
+        height: 30.0,
+    })
+}
+
 pub fn zoom_transition_sec(scale: f64) -> f64 {
     0.600 + 0.550 * scale.max(1.0).ln()
 }
@@ -527,7 +565,6 @@ pub enum AppMenuAction {
     OpenSettings,
     ToggleNotes,
     ToggleTheme,
-    CycleLocale,
     ToggleLanguageSubmenu,
     SelectLocale(&'static str),
     CheckForUpdates,
@@ -536,6 +573,163 @@ pub enum AppMenuAction {
     StarOnGithub,
     OpenExport,
     CloseMenu,
+}
+
+/// Identifies which selector or right-click menu opened the shared native dropdown overlay (`B-1..B-12`, `D-12`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropdownKind {
+    RecMicDevice,
+    RecCamDevice,
+    TtsProvider,
+    CaptionTargetLang,
+    CaptionDisplayLang,
+    WhisperModel,
+    Locale,
+    LlmModel,
+    ReasoningEffort,
+    MediaTranscriptLang,
+    TimelineContext,
+    MediaCardContext,
+}
+
+/// Action executed when a row inside `OpenDropdownState` is activated via click or `Enter`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DropdownOptionAction {
+    SelectRecMicDevice(usize),
+    SelectRecCamDevice(usize),
+    SelectTtsProvider(usize),
+    SelectCaptionTargetLang(String),
+    SelectCaptionDisplayLang(Option<String>),
+    SelectWhisperModel(usize),
+    SelectLocale(String),
+    SelectLlmModel(String),
+    SelectReasoningEffort(String),
+    SelectMediaTranscriptLang(String),
+    ContextDeleteItem(String),
+    ContextDuplicateItem(String),
+    ContextSplitClipAtPlayhead(String),
+    ContextEditClip(String),
+    ContextRevealInExplorer(String),
+    ContextAddMediaToTimeline(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DropdownOption {
+    pub id: String,
+    pub label: String,
+    pub badge: Option<String>,
+    pub checked: bool,
+    pub danger: bool,
+    pub action: DropdownOptionAction,
+}
+
+/// Reusable floating native dropdown / context-menu overlay rendered above all panels and dialogs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenDropdownState {
+    pub kind: DropdownKind,
+    pub anchor: RectF,
+    pub items: Vec<DropdownOption>,
+    pub scroll_y: f32,
+    pub hovered_idx: Option<usize>,
+    pub min_width: f32,
+}
+
+impl OpenDropdownState {
+    pub const ROW_H: f32 = 30.0;
+    pub const PAD_Y: f32 = 6.0;
+    pub const MAX_VISIBLE_ROWS: usize = 8;
+
+    pub fn visible_rows(&self) -> usize {
+        self.items.len().clamp(1, Self::MAX_VISIBLE_ROWS)
+    }
+
+    pub fn max_scroll(&self) -> f32 {
+        let content_h = (self.items.len() as f32) * Self::ROW_H;
+        let view_h = (self.visible_rows() as f32) * Self::ROW_H;
+        (content_h - view_h).max(0.0)
+    }
+
+    pub fn panel_rect(&self, win_w: f32, win_h: f32) -> RectF {
+        let w = self
+            .anchor
+            .width
+            .max(self.min_width)
+            .clamp(160.0, (win_w - 24.0).max(160.0));
+        let h = (self.visible_rows() as f32) * Self::ROW_H + Self::PAD_Y * 2.0;
+        let x = self.anchor.x.clamp(12.0, (win_w - w - 12.0).max(12.0));
+        let below_y = self.anchor.y + self.anchor.height + 4.0;
+        let y = if below_y + h <= win_h - 12.0 {
+            below_y
+        } else {
+            (self.anchor.y - h - 4.0).clamp(12.0, (win_h - h - 12.0).max(12.0))
+        };
+        RectF { x: x.round(), y: y.round(), width: w.round(), height: h.round() }
+    }
+
+    pub fn row_rect(&self, panel: RectF, idx: usize) -> RectF {
+        RectF {
+            x: panel.x + 5.0,
+            y: panel.y + Self::PAD_Y + (idx as f32) * Self::ROW_H - self.scroll_y,
+            width: (panel.width - 10.0).max(40.0),
+            height: Self::ROW_H - 2.0,
+        }
+    }
+
+    pub fn hit_test(&self, win_w: f32, win_h: f32, px: f32, py: f32) -> Option<usize> {
+        let panel = self.panel_rect(win_w, win_h);
+        if !panel.contains(px, py) {
+            return None;
+        }
+        let body_top = panel.y + Self::PAD_Y;
+        let body_bot = panel.y + panel.height - Self::PAD_Y;
+        if py < body_top || py > body_bot {
+            return None;
+        }
+        for i in 0..self.items.len() {
+            let r = self.row_rect(panel, i);
+            if r.y + r.height < body_top || r.y > body_bot {
+                continue;
+            }
+            if r.contains(px, py) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    pub fn scroll_by(&mut self, delta_px: f32) {
+        self.scroll_y = (self.scroll_y + delta_px).clamp(0.0, self.max_scroll());
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.items.is_empty() {
+            self.hovered_idx = None;
+            return;
+        }
+        let len = self.items.len() as isize;
+        let cur = self
+            .hovered_idx
+            .or_else(|| self.items.iter().position(|it| it.checked))
+            .map(|i| i as isize)
+            .unwrap_or(if delta >= 0 { -1 } else { 0 });
+        let next = (cur + delta).rem_euclid(len) as usize;
+        self.hovered_idx = Some(next);
+        let row_top = (next as f32) * Self::ROW_H;
+        let row_bot = row_top + Self::ROW_H;
+        let view_h = (self.visible_rows() as f32) * Self::ROW_H;
+        if row_top < self.scroll_y {
+            self.scroll_y = row_top;
+        } else if row_bot > self.scroll_y + view_h {
+            self.scroll_y = (row_bot - view_h).clamp(0.0, self.max_scroll());
+        }
+    }
+
+    pub fn active_action(&self) -> Option<DropdownOptionAction> {
+        let idx = self
+            .hovered_idx
+            .or_else(|| self.items.iter().position(|it| it.checked))?;
+        self.items.get(idx).map(|it| it.action.clone())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -661,7 +855,6 @@ pub enum InspectorControlAction {
     ToggleMuteRecording,
     SetOutputGain(f32),
     ToggleVoiceEnhance,
-    CycleTtsProvider,
     SelectTtsProvider(usize),
     GenerateVoiceover,
     ResetAudio,
@@ -678,9 +871,7 @@ pub enum InspectorControlAction {
     ResetCursorMotionBlur,
     SetTranscriptSubtab(TranscriptSubtab),
     ToggleCaptions,
-    CycleCaptionStyle,
     SelectCaptionStyle(usize),
-    CycleCaptionLanguage,
     SetCaptionFont(&'static str),
     ToggleCaptionBold,
     SetCaptionFontSize(f32),
@@ -693,7 +884,7 @@ pub enum InspectorControlAction {
     SetCaptionMinWords(usize),
     SetCaptionMaxWords(usize),
     SelectCaptionDisplayLang(Option<String>),
-    CycleCaptionTargetLang,
+    SelectCaptionTargetLang(String),
     DeleteCaptionTranslation,
     SetCaptionLane(&'static str),
     TranslateCaptions,
@@ -733,9 +924,11 @@ pub enum InspectorControlAction {
     DialogCancel,
     DialogSettingsTab(SettingsTab),
     DialogToggleAgentEdits,
-    CycleLlmProvider,
     SelectLlmProvider(usize),
-    CycleWhisperModel,
+    SelectWhisperModel(usize),
+    SelectReasoningEffort(String),
+    SelectMediaTranscriptLang(String),
+    OpenDropdown(DropdownKind),
     ToggleAutoTranscribe,
     SelectSttLanguage(&'static str),
     ProbeSttRuntime,
@@ -799,13 +992,12 @@ pub enum InspectorControlAction {
     RecordVoiceoverToggle,
     ToggleNotesWindow,
     RecSetSourceFilter(&'static str),
-    RecCycleSource,
     OpenRecordSourcePicker,
     RefreshRecordSources,
     SetRecordSourceModalTab(&'static str),
     SelectRecordSourceById(String),
-    CycleRecMicDevice,
-    CycleRecCamDevice,
+    SelectRecMicDevice(usize),
+    SelectRecCamDevice(usize),
     RecToggleCountdown,
     RecChangeFolder,
     RecResetFolder,
@@ -886,6 +1078,8 @@ pub struct EditorLayout {
     pub inspector_facet_btns: Vec<(InspectorFacet, RectF)>,
     pub inspector_controls: Vec<PanelControl>,
     pub media_search_rect: RectF,
+    pub media_stt_lang_btn: RectF,
+    pub media_regen_btn: RectF,
     pub media_import_btn: RectF,
     pub media_cards: Vec<(String, String, RectF)>,
     pub rec_preview_rect: RectF,
@@ -899,7 +1093,6 @@ pub struct EditorLayout {
     pub timeline_tools: Vec<(TimelineToolKind, RectF)>,
     pub transport_play_btn: RectF,
     pub transport_timecode_rect: RectF,
-    pub transport_mute_btn: RectF,
     pub scrub_track: RectF,
     pub lane_clip_rect: RectF,
     pub lane_zoom_rect: RectF,
@@ -1407,12 +1600,18 @@ impl HudPilotState {
                 } else {
                     left_x.max(bounds.x + 8.0)
                 };
-                let y = (bar.y + bar.height - h)
-                    .clamp(bounds.y + 8.0, bounds.y + bounds.height - h - 8.0);
+                let y = safe_clamp_pos(
+                    bar.y + bar.height - h,
+                    bounds.y + 8.0,
+                    bounds.y + bounds.height - h - 8.0,
+                );
                 (x, y)
             } else {
-                let x = (bounds.x + (bounds.width - pw) * 0.5)
-                    .clamp(bounds.x + 8.0, bounds.x + bounds.width - pw - 8.0);
+                let x = safe_clamp_pos(
+                    bounds.x + (bounds.width - pw) * 0.5,
+                    bounds.x + 8.0,
+                    bounds.x + bounds.width - pw - 8.0,
+                );
                 let y = (bar.y - 8.0 - h).max(bounds.y + 8.0);
                 (x, y)
             };
@@ -1524,12 +1723,20 @@ impl HudPilotState {
             }
             HudPopoverKind::DeviceSettings => {
                 let pw = 360.0_f32;
-                let mic_rows = mics.len().clamp(1, 4) as f32;
-                let cam_rows = cams.len().clamp(1, 4) as f32;
+                let mic_rows = mics.len().max(1) as f32;
+                let cam_rows = cams.len().max(1) as f32;
                 let preview_extra = if cams.is_empty() { 0.0 } else { 200.0 };
-                let ph = (206.0 + mic_rows * 30.0 + cam_rows * 30.0 + preview_extra).min(568.0);
+                let full_content_h = 206.0 + mic_rows * 30.0 + cam_rows * 30.0 + preview_extra;
+                let max_h = (self.bounds.height - 96.0).clamp(240.0, 568.0);
+                let ph = full_content_h.min(max_h);
                 let pr = anchor_box(self.bounds, self.bar_rect, self.vertical_layout, pw, ph);
                 self.popover_rect = Some(pr);
+
+                let max_scroll = (full_content_h - ph).max(0.0);
+                self.popover_scroll_y = self.popover_scroll_y.clamp(0.0, max_scroll);
+                let scroll = self.popover_scroll_y;
+                let vis_top = pr.y + 44.0;
+                let vis_bot = pr.y + pr.height - 34.0;
 
                 self.popover_items.push(HudPopoverItem {
                     id: "hud.pop.close".into(),
@@ -1541,71 +1748,76 @@ impl HudPilotState {
                     action: HudPopoverAction::Close,
                 });
 
-                let mut y = pr.y + 62.0;
+                let mut y = pr.y + 62.0 - scroll;
                 if mics.is_empty() {
                     y += 28.0;
                 } else {
-                    for (idx, name) in mics.iter().take(4).enumerate() {
-                        self.popover_items.push(HudPopoverItem {
-                            id: format!("hud.pop.mic.{idx}"),
-                            label: name.clone(),
-                            sublabel: String::new(),
-                            rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
-                            active: idx == active_mic_idx,
-                            kind: HudPopoverItemKind::RadioRow,
-                            action: HudPopoverAction::SelectMic(idx),
-                        });
+                    for (idx, name) in mics.iter().enumerate() {
+                        if y + 28.0 >= vis_top && y <= vis_bot {
+                            self.popover_items.push(HudPopoverItem {
+                                id: format!("hud.pop.mic.{idx}"),
+                                label: name.clone(),
+                                sublabel: String::new(),
+                                rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
+                                active: idx == active_mic_idx,
+                                kind: HudPopoverItemKind::RadioRow,
+                                action: HudPopoverAction::SelectMic(idx),
+                            });
+                        }
                         y += 30.0;
                     }
                 }
-                // Live 12-segment WASAPI mic meter row (`mr.y = y + 4`) + hint (`mr.y + 21`) +
-                // `"Camera"` section heading (`mr.y + 45`) + clear 23px gap -> first camera row at `mr.y + 68`.
-                self.popover_mic_meter_rect = Some(RectF {
-                    x: pr.x + 12.0,
-                    y: y + 4.0,
-                    width: pr.width - 24.0,
-                    height: 18.0,
-                });
+                if y + 22.0 >= vis_top && y <= vis_bot {
+                    self.popover_mic_meter_rect = Some(RectF {
+                        x: pr.x + 12.0,
+                        y: y + 4.0,
+                        width: pr.width - 24.0,
+                        height: 18.0,
+                    });
+                }
                 y += 72.0;
 
                 if !cams.is_empty() {
-                    for (idx, name) in cams.iter().take(4).enumerate() {
-                        self.popover_items.push(HudPopoverItem {
-                            id: format!("hud.pop.cam.{idx}"),
-                            label: name.clone(),
-                            sublabel: String::new(),
-                            rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
-                            active: idx == active_cam_idx,
-                            kind: HudPopoverItemKind::RadioRow,
-                            action: HudPopoverAction::SelectCamera(idx),
-                        });
+                    for (idx, name) in cams.iter().enumerate() {
+                        if y + 28.0 >= vis_top && y <= vis_bot {
+                            self.popover_items.push(HudPopoverItem {
+                                id: format!("hud.pop.cam.{idx}"),
+                                label: name.clone(),
+                                sublabel: String::new(),
+                                rect: RectF { x: pr.x + 8.0, y, width: pr.width - 16.0, height: 28.0 },
+                                active: idx == active_cam_idx,
+                                kind: HudPopoverItemKind::RadioRow,
+                                action: HudPopoverAction::SelectCamera(idx),
+                            });
+                        }
                         y += 30.0;
                     }
-                    // Camera quality chips (`720p` | `1080p` | `Max`)
                     let qw = (pr.width - 36.0) / 3.0;
-                    for (qi, &(qid, qlbl)) in [("720p", "720p"), ("1080p", "1080p"), ("max", "Max")]
-                        .iter()
-                        .enumerate()
-                    {
-                        self.popover_items.push(HudPopoverItem {
-                            id: format!("hud.pop.camq.{qid}"),
-                            label: qlbl.into(),
-                            sublabel: String::new(),
-                            rect: RectF {
-                                x: pr.x + 12.0 + (qi as f32) * (qw + 6.0),
-                                y: y + 4.0,
-                                width: qw,
-                                height: 26.0,
-                            },
-                            active: self.camera_quality == qid,
-                            kind: HudPopoverItemKind::QualityChip,
-                            action: HudPopoverAction::SelectCameraQuality(qid.into()),
-                        });
+                    if y + 30.0 >= vis_top && y <= vis_bot {
+                        for (qi, &(qid, qlbl)) in [("720p", "720p"), ("1080p", "1080p"), ("max", "Max")]
+                            .iter()
+                            .enumerate()
+                        {
+                            self.popover_items.push(HudPopoverItem {
+                                id: format!("hud.pop.camq.{qid}"),
+                                label: qlbl.into(),
+                                sublabel: String::new(),
+                                rect: RectF {
+                                    x: pr.x + 12.0 + (qi as f32) * (qw + 6.0),
+                                    y: y + 4.0,
+                                    width: qw,
+                                    height: 26.0,
+                                },
+                                active: self.camera_quality == qid,
+                                kind: HudPopoverItemKind::QualityChip,
+                                action: HudPopoverAction::SelectCameraQuality(qid.into()),
+                            });
+                        }
                     }
                     y += 38.0;
                     let pv_w = pr.width - 24.0;
-                    let pv_h = (pv_w * 9.0 / 16.0).min((pr.y + pr.height - 34.0 - y).max(80.0));
-                    if pv_h >= 60.0 {
+                    let pv_h = (pv_w * 9.0 / 16.0).round();
+                    if pv_h >= 60.0 && y + pv_h >= vis_top && y <= vis_bot {
                         self.popover_cam_preview_rect = Some(RectF {
                             x: pr.x + 12.0,
                             y,
@@ -1639,9 +1851,12 @@ impl HudPilotState {
                 let mut pr = anchor_box(self.bounds, self.bar_rect, self.vertical_layout, pw, ph);
                 if !self.vertical_layout {
                     // Align above Language button cleanly
-                    pr.x = (self.locale_btn.x + self.locale_btn.width * 0.5 - pw * 0.5)
-                        .clamp(self.bounds.x + 8.0, self.bounds.x + self.bounds.width - pw - 8.0)
-                        .round();
+                    pr.x = safe_clamp_pos(
+                        self.locale_btn.x + self.locale_btn.width * 0.5 - pw * 0.5,
+                        self.bounds.x + 8.0,
+                        self.bounds.x + self.bounds.width - pw - 8.0,
+                    )
+                    .round();
                 }
                 self.popover_rect = Some(pr);
                 let row_h = 30.0_f32;
@@ -1930,6 +2145,12 @@ pub enum ActiveDrag {
         orig_start_sec: f64,
         orig_end_sec: f64,
     },
+    ClipReorder {
+        clip_id: String,
+        orig_index: usize,
+        target_index: usize,
+        cur_x: f32,
+    },
     EditClipCrop {
         handle: CropHandleKind,
         anchor_x: f32,
@@ -2205,10 +2426,12 @@ pub struct EditorPilotState {
     pub rec_mic_devices: Vec<String>,
     pub rec_mic_device_ids: Vec<String>,
     pub rec_mic_device_idx: usize,
+    pub rec_preferred_mic_id: Option<String>,
     pub rec_cam_devices: Vec<String>,
     pub rec_cam_device_ids: Vec<String>,
     pub rec_cam_device_clsids: Vec<String>,
     pub rec_cam_device_idx: usize,
+    pub rec_preferred_cam_id: Option<String>,
     pub rec_camera_quality: String,
     pub rec_camera_preview_png: Option<Vec<u8>>,
     pub rec_countdown_sec: u8,
@@ -2262,6 +2485,27 @@ pub struct EditorPilotState {
     pub migration_status: String,
     pub settings_dir: PathBuf,
     pub settings_status_line: String,
+    /// In-memory timeline clipboard for `Copy` / `Paste` shortcuts (`C-3`).
+    pub clipboard_region: Option<CopiedRegion>,
+    /// Shared floating native dropdown / context-menu overlay (`B-1..B-12`, `D-12`).
+    pub open_dropdown: Option<OpenDropdownState>,
+    /// LLM reasoning effort (`"low"` | `"medium"` | `"high"`) persisted in `LlmConfig` (`B-8`).
+    pub reasoning_effort: String,
+    /// Language selected in Media Stage for regenerating clip transcripts (`B-9`).
+    pub media_transcript_lang: String,
+    /// Latest release download URL populated by real HTTPS `CheckForUpdates` (`D-7`).
+    pub available_update_url: Option<String>,
+}
+
+/// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum CopiedRegion {
+    Clip(AxcutClip),
+    Zoom(openscreen_core::document::AxcutZoomRegion),
+    Annotation(Box<AxcutAnnotationRegion>),
+    Speed(AxcutRange),
+    Trim(openscreen_core::document::AxcutTrimRange),
+    AudioTrack(openscreen_core::document::AxcutAudioTrack),
 }
 
 impl EditorPilotState {
@@ -2519,6 +2763,15 @@ impl EditorPilotState {
         let style_presets = crate::presets_store::StylePresetStore::new(&settings_dir).list();
         let chat_sessions = crate::chat_store::ChatSessionStore::load(&settings_dir);
         let available_llm_models = crate::chat_store::curated_models_for_provider("google");
+        let voice_enhance_enabled = legacy
+            .and_then(|m| m.get("voiceEnhance"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let cursor_size_pct = legacy
+            .and_then(|m| m.get("cursorSize"))
+            .and_then(|v| v.as_f64())
+            .map(|c| ((c as f32) * 50.0).clamp(75.0, 300.0))
+            .unwrap_or(180.0);
 
         Self {
             doc,
@@ -2590,13 +2843,13 @@ impl EditorPilotState {
             cam_crop_pan_y,
             onnx_ready,
             output_gain_pct: 100.0,
-            voice_enhance_enabled: true,
+            voice_enhance_enabled,
             tts_provider_idx: 0,
             status_banner: None,
             cursor_visible,
             cursor_auto_hide,
             cursor_theme,
-            cursor_size_pct: 100.0,
+            cursor_size_pct,
             cursor_smoothing: true,
             cursor_click_bounce: true,
             click_impact,
@@ -2647,10 +2900,12 @@ impl EditorPilotState {
             rec_mic_devices: Vec::new(),
             rec_mic_device_ids: Vec::new(),
             rec_mic_device_idx: 0,
+            rec_preferred_mic_id: None,
             rec_cam_devices: Vec::new(),
             rec_cam_device_ids: Vec::new(),
             rec_cam_device_clsids: Vec::new(),
             rec_cam_device_idx: 0,
+            rec_preferred_cam_id: None,
             rec_camera_quality: "1080p".into(),
             rec_camera_preview_png: None,
             rec_countdown_sec: 0,
@@ -2702,6 +2957,11 @@ impl EditorPilotState {
             migration_status: "Ready".into(),
             settings_dir,
             settings_status_line: String::new(),
+            clipboard_region: None,
+            open_dropdown: None,
+            reasoning_effort: "medium".into(),
+            media_transcript_lang: "auto".into(),
+            available_update_url: None,
         }
     }
 
@@ -2748,7 +3008,8 @@ impl EditorPilotState {
         self.editing_clip_id = Some(clip.id.clone());
         self.selected_id = Some(clip.id.clone());
         self.edit_clip_source_start_sec = clip.source_start_sec.clamp(0.0, (asset_dur - 0.2).max(0.0));
-        self.edit_clip_source_end_sec = end_src.clamp(self.edit_clip_source_start_sec + 0.2, asset_dur);
+        let min_end = self.edit_clip_source_start_sec + 0.2;
+        self.edit_clip_source_end_sec = end_src.clamp(min_end, asset_dur.max(min_end));
         self.edit_clip_orig_dur_sec = asset_dur;
         if let Some(crop) = &clip.crop_region {
             self.edit_clip_crop_x = (crop.x as f32).clamp(0.0, 0.9);
@@ -2844,6 +3105,14 @@ impl EditorPilotState {
             loaded.llm_config.model.clone()
         };
         self.llm_base_url = loaded.llm_config.base_url.clone().unwrap_or_default();
+        self.reasoning_effort = loaded
+            .llm_config
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("medium")
+            .to_string();
         self.allow_agent_edits = loaded
             .llm_config
             .allow_agent_edits
@@ -2854,8 +3123,18 @@ impl EditorPilotState {
             .position(|m| m.eq_ignore_ascii_case(&loaded.tts_audio_config.whisper_model))
             .unwrap_or(1);
         self.stt_language = loaded.tts_audio_config.stt_language.clone();
+        self.media_transcript_lang = self.stt_language.clone();
         self.auto_transcribe_import = loaded.tts_audio_config.auto_transcribe_import;
-        self.voice_enhance_enabled = loaded.tts_audio_config.voice_enhance_enabled;
+        // `voice_enhance_enabled` is per-project when stored in `legacyEditor.voiceEnhance`, falling back to global preference.
+        if self
+            .doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("voiceEnhance"))
+            .is_none()
+        {
+            self.voice_enhance_enabled = loaded.tts_audio_config.voice_enhance_enabled;
+        }
         // `mute_recording` is strictly per-project (`legacyEditor.recordingMuted`, default false);
         // never let global `tts-config.json` overwrite an open project's mute state.
         self.tts_provider_idx = crate::settings_store::TTS_PROVIDER_SPECS
@@ -2903,11 +3182,47 @@ impl EditorPilotState {
         self.recordings_dir_override = loaded
             .recordings_dir
             .as_deref()
+            .or(loaded.recording_prefs.recordings_dir.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        self.rec_countdown_sec = if loaded.rec_countdown_sec >= 3 { 3 } else { 0 };
+        let cd = if loaded.rec_countdown_sec > 0 {
+            loaded.rec_countdown_sec
+        } else {
+            loaded.recording_prefs.countdown_sec
+        };
+        self.rec_countdown_sec = if cd >= 3 { 3 } else { 0 };
+        self.rec_system_audio = loaded.recording_prefs.system_audio;
+        self.rec_mic = loaded.recording_prefs.mic_enabled;
+        self.rec_camera = loaded.recording_prefs.camera_enabled;
+        self.rec_editable_cursor = loaded.recording_prefs.editable_cursor;
+        self.rec_auto_zoom = loaded.recording_prefs.auto_zoom;
+        self.rec_hide_icons = loaded.recording_prefs.hide_desktop_icons;
+        if !loaded.recording_prefs.camera_quality.trim().is_empty() {
+            self.rec_camera_quality = loaded.recording_prefs.camera_quality.clone();
+        }
+        self.rec_preferred_mic_id = loaded
+            .recording_prefs
+            .mic_device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        self.rec_preferred_cam_id = loaded
+            .recording_prefs
+            .cam_device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
         self.refresh_credential_statuses(vault);
+    }
+
+    /// Linear playback gain derived from `output_gain_pct` (`0..200%` -> `-12..+12 dB`),
+    /// matching `compositor::audio::finish_audio`'s `10^(gain_db / 20)` curve.
+    pub fn output_gain_linear(&self) -> f32 {
+        let db = (((self.output_gain_pct - 100.0) / 100.0) * 12.0).clamp(-12.0, 12.0);
+        10.0_f32.powf(db / 20.0)
     }
 
     pub fn effective_recordings_dir(&self) -> PathBuf {
@@ -2955,7 +3270,8 @@ impl EditorPilotState {
                 model: self.model_id.clone(),
                 base_url: (!self.llm_base_url.trim().is_empty())
                     .then(|| self.llm_base_url.trim().to_string()),
-                reasoning_effort: None,
+                reasoning_effort: crate::settings_store::provider_supports_reasoning(&self.provider_id)
+                    .then(|| self.reasoning_effort.clone()),
                 allow_agent_edits: Some(self.allow_agent_edits),
             },
             mcp_settings: openscreen_core::secrets::McpSettings {
@@ -2990,6 +3306,32 @@ impl EditorPilotState {
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             rec_countdown_sec: self.rec_countdown_sec,
+            recording_prefs: crate::settings_store::RecordingPrefs {
+                system_audio: self.rec_system_audio,
+                mic_enabled: self.rec_mic,
+                camera_enabled: self.rec_camera,
+                mic_device_id: self
+                    .rec_mic_device_ids
+                    .get(self.rec_mic_device_idx)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| self.rec_preferred_mic_id.clone()),
+                cam_device_id: self
+                    .rec_cam_device_ids
+                    .get(self.rec_cam_device_idx)
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| self.rec_preferred_cam_id.clone()),
+                camera_quality: self.rec_camera_quality.clone(),
+                editable_cursor: self.rec_editable_cursor,
+                auto_zoom: self.rec_auto_zoom,
+                hide_desktop_icons: self.rec_hide_icons,
+                countdown_sec: self.rec_countdown_sec,
+                recordings_dir: self
+                    .recordings_dir_override
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+            },
         }
     }
 
@@ -3068,7 +3410,7 @@ impl EditorPilotState {
         {
             self.cursor_theme = t.to_owned();
         }
-        self.cursor_size_pct = a.cursor_size.clamp(60.0, 180.0);
+        self.cursor_size_pct = a.cursor_size.clamp(75.0, 300.0);
         self.cursor_smoothing = a.cursor_smooth;
         self.cursor_3d = a.cursor_3d;
         self.cursor_click_bounce = a.click_bounce;
@@ -3109,16 +3451,43 @@ impl EditorPilotState {
     }
 
     pub fn resolved_auto_aspect_ratio(&self) -> f32 {
-        let (rw, rh) = self.reference_video_dims();
-        let src_aspect = (rw as f32) / (rh.max(1) as f32);
-        let fit = 1.0 - (self.padding_pct.clamp(0.0, 100.0) / 100.0) * 0.4;
-        let elong = src_aspect.max(1.0 / src_aspect);
-        let framed = fit * elong + (1.0 - fit);
-        if src_aspect >= 1.0 {
-            framed
-        } else {
-            1.0 / framed
+        let mut screen = {
+            let (rw, rh) = self.reference_video_dims();
+            (rw as f32, rh as f32)
+        };
+        let mut has_cam = false;
+        for clip in &self.doc.timeline.clips {
+            if let Some(asset) = self.doc.assets.iter().find(|a| a.id == clip.asset_id) {
+                has_cam = asset
+                    .camera_track
+                    .as_ref()
+                    .is_some_and(|ct| ct.visible && !ct.source_path.trim().is_empty());
+                if let Some(v) = &asset.video {
+                    if v.width > 0 && v.height > 0 {
+                        let cw = clip.crop_region.map_or(1.0, |c| c.width as f32).clamp(0.05, 1.0);
+                        let ch = clip.crop_region.map_or(1.0, |c| c.height as f32).clamp(0.05, 1.0);
+                        screen = (
+                            (v.width as f32 * cw).round().max(2.0),
+                            (v.height as f32 * ch).round().max(2.0),
+                        );
+                        break;
+                    }
+                }
+            }
         }
+        let scene_frame = match self.frame_style {
+            FrameStyleKind::None => openscreen_core::scene::SceneFrame::None,
+            FrameStyleKind::Window => openscreen_core::scene::SceneFrame::Window,
+            FrameStyleKind::Browser => openscreen_core::scene::SceneFrame::Monitor,
+            FrameStyleKind::Laptop => openscreen_core::scene::SceneFrame::Laptop,
+            FrameStyleKind::Phone => openscreen_core::scene::SceneFrame::Phone,
+        };
+        let preset = if has_cam && self.cam_pip_enabled {
+            self.cam_layout_preset.as_str()
+        } else {
+            "no-webcam"
+        };
+        openscreen_core::scene::auto_format_aspect(screen, preset, scene_frame, self.padding_pct)
     }
 
     pub fn auto_dims_label(&self) -> String {
@@ -3140,24 +3509,20 @@ impl EditorPilotState {
         {
             return false;
         }
-        let target_ar = match self.aspect_ratio.as_str() {
-            "9:16" => 9.0_f32 / 16.0,
-            "1:1" => 1.0,
-            "4:3" => 4.0 / 3.0,
-            "4:5" => 4.0 / 5.0,
-            "16:10" => 16.0 / 10.0,
-            "10:16" => 10.0 / 16.0,
-            "16:9" => 16.0 / 9.0,
-            other => {
-                if let Some((a, b)) = other.split_once(':') {
-                    match (a.parse::<f32>(), b.parse::<f32>()) {
-                        (Ok(aw), Ok(ah)) if aw > 0.0 && ah > 0.0 => aw / ah,
-                        _ => return false,
-                    }
-                } else {
-                    return false;
-                }
-            }
+        // Device frames & block camera layouts (`dual-frame` / `vertical-stack`) constrain the
+        // screen box to their frame/slot geometry — Format Fill ("Follow cursor") only applies
+        // when no device frame is active and the layout is not a block layout.
+        if self.frame_style != FrameStyleKind::None
+            || matches!(
+                self.cam_layout_preset,
+                CamLayoutPreset::DualFrame | CamLayoutPreset::VerticalStack
+            )
+        {
+            return false;
+        }
+        let target_ar = match openscreen_core::scene::parse_aspect_ratio_token(&self.aspect_ratio) {
+            Some(ar) => ar,
+            None => return false,
         };
         let (rw, rh) = self.reference_video_dims();
         let src_ar = (rw as f32) / (rh.max(1) as f32);
@@ -3371,7 +3736,14 @@ impl EditorPilotState {
             .and_then(|m| m.get("recordingMuted"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        if let Some(db) = legacy.and_then(|m| m.get("outputGainDb")).and_then(|v| v.as_f64()) {
+        self.voice_enhance_enabled = legacy
+            .and_then(|m| m.get("voiceEnhance"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if let Some(db) = legacy
+            .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
+            .and_then(|v| v.as_f64())
+        {
             self.output_gain_pct = (100.0 + (db as f32 / 12.0) * 100.0).clamp(0.0, 200.0);
         }
         self.cursor_visible = legacy
@@ -3381,14 +3753,16 @@ impl EditorPilotState {
         self.cursor_auto_hide = legacy
             .and_then(|m| m.get("cursorAutoHide"))
             .and_then(|v| v.as_bool())
-            .unwrap_or(true);
+            .unwrap_or(false);
         self.cursor_theme = legacy
             .and_then(|m| m.get("cursorTheme"))
             .and_then(|v| v.as_str())
             .unwrap_or("default")
             .to_string();
         if let Some(csz) = legacy.and_then(|m| m.get("cursorSize")).and_then(|v| v.as_f64()) {
-            self.cursor_size_pct = ((csz as f32) * 50.0).clamp(60.0, 180.0);
+            self.cursor_size_pct = ((csz as f32) * 50.0).clamp(75.0, 300.0);
+        } else {
+            self.cursor_size_pct = 180.0;
         }
         self.cursor_3d = legacy
             .and_then(|m| m.get("cursorModel3d").or_else(|| m.get("cursor3d")))
@@ -3823,9 +4197,7 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::SetCursorMotionBlur(_)
         | InspectorControlAction::ResetCursorMotionBlur => Some("Update cursor"),
         InspectorControlAction::ToggleCaptions
-        | InspectorControlAction::CycleCaptionStyle
         | InspectorControlAction::SelectCaptionStyle(_)
-        | InspectorControlAction::CycleCaptionLanguage
         | InspectorControlAction::SetCaptionFont(_)
         | InspectorControlAction::ToggleCaptionBold
         | InspectorControlAction::SetCaptionFontSize(_)
@@ -4084,11 +4456,25 @@ impl EditorPilotState {
             }
             InspectorControlAction::SetCamShape(shape) => {
                 if self.cam_mask_shape != shape {
-                    self.cam_mask_shape = shape;
-                    self.cam_roundness_pct = match shape {
-                        CamMaskShape::Square => 100.0,
-                        CamMaskShape::Rectangle => 15.0,
+                    // Preserve user-customized roundness when switching Square <-> Rectangle (`E-10`):
+                    // only swap to the new shape's factory default if roundness was still untouched.
+                    let old_default = match self.cam_mask_shape {
+                        CamMaskShape::Square => 100.0_f32,
+                        CamMaskShape::Rectangle => 15.0_f32,
                     };
+                    let old_v250_default = match self.cam_mask_shape {
+                        CamMaskShape::Square => 70.0_f32,
+                        CamMaskShape::Rectangle => 40.0_f32,
+                    };
+                    let was_default = (self.cam_roundness_pct - old_default).abs() < 0.5
+                        || (self.cam_roundness_pct - old_v250_default).abs() < 0.5;
+                    self.cam_mask_shape = shape;
+                    if was_default {
+                        self.cam_roundness_pct = match shape {
+                            CamMaskShape::Square => 70.0,
+                            CamMaskShape::Rectangle => 40.0,
+                        };
+                    }
                     self.sync_camera_to_doc();
                 }
             }
@@ -4139,21 +4525,19 @@ impl EditorPilotState {
             InspectorControlAction::SetOutputGain(v) => {
                 self.output_gain_pct = v.clamp(0.0, 200.0);
                 let db = ((self.output_gain_pct - 100.0) / 100.0) * 12.0;
-                set_legacy_editor_field(&mut self.doc, "outputGainDb", serde_json::json!(db));
+                set_legacy_editor_field(&mut self.doc, "audioGainDb", serde_json::json!(db));
                 self.dirty = true;
                 self.scene_dirty = true;
             }
             InspectorControlAction::ToggleVoiceEnhance => {
                 self.voice_enhance_enabled = !self.voice_enhance_enabled;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "voiceEnhance",
+                    serde_json::json!(self.voice_enhance_enabled),
+                );
                 self.dirty = true;
                 self.scene_dirty = true;
-            }
-            InspectorControlAction::CycleTtsProvider => {
-                let next = (self.tts_provider_idx + 1) % crate::settings_store::TTS_PROVIDER_SPECS.len();
-                self.tts_provider_idx = next;
-                let (id, _, default_voice, _) = crate::settings_store::TTS_PROVIDER_SPECS[next];
-                self.tts_voice = default_voice.to_string();
-                set_legacy_editor_field(&mut self.doc, "ttsProvider", serde_json::json!(id));
             }
             InspectorControlAction::SelectTtsProvider(idx) => {
                 let next = idx % crate::settings_store::TTS_PROVIDER_SPECS.len();
@@ -4163,44 +4547,15 @@ impl EditorPilotState {
                 set_legacy_editor_field(&mut self.doc, "ttsProvider", serde_json::json!(id));
             }
             InspectorControlAction::GenerateVoiceover => {
-                let provider = TTS_PROVIDERS[self.tts_provider_idx];
-                let idx = self.doc.audio_tracks.len() + 1;
-                let total_dur = edited_timeline_duration_sec(&self.doc).max(3.5);
-                let start_sec = self.timeline_sec.clamp(0.0, (total_dur - 1.0).max(0.0));
-                let end_sec = (start_sec + 3.0).min(total_dur).max(start_sec + 0.8);
-                let track_id = format!("voiceover_{idx}");
-                self.doc.audio_tracks.push(AxcutAudioTrack {
-                    id: track_id.clone(),
-                    track_id: Some("voiceover".into()),
-                    start_ms: start_sec * 1000.0,
-                    end_ms: end_sec * 1000.0,
-                    clip_id: None,
-                    source_start_sec: Some(0.0),
-                    source_end_sec: Some(end_sec - start_sec),
-                    asset_id: format!("tts_asset_{idx}"),
-                    kind: AudioTrackKind::Voiceover,
-                    duration_sec: end_sec - start_sec,
-                    offset_ms: 0,
-                    gain_db: 0.0,
-                    loop_enabled: false,
-                    fade_in_ms: 40,
-                    fade_out_ms: 60,
-                    end_overflow_ms: None,
-                    muted: false,
-                    label: format!("{provider} voiceover"),
-                    origin: RegionOrigin::Agent,
-                });
-                self.selected_id = Some(track_id);
-                self.dirty = true;
-                self.scene_dirty = true;
-                self.status_banner = Some(format!("Generated {provider} voiceover"));
+                // Solely handled by async real TTS synthesis in `win_shell.rs` (`D-8`).
             }
             InspectorControlAction::ResetAudio => {
                 self.output_gain_pct = 100.0;
                 self.mute_recording = false;
                 self.voice_enhance_enabled = false;
                 set_legacy_editor_field(&mut self.doc, "recordingMuted", serde_json::json!(false));
-                set_legacy_editor_field(&mut self.doc, "outputGainDb", serde_json::json!(0.0));
+                set_legacy_editor_field(&mut self.doc, "audioGainDb", serde_json::json!(0.0));
+                set_legacy_editor_field(&mut self.doc, "voiceEnhance", serde_json::json!(false));
                 self.dirty = true;
                 self.scene_dirty = true;
                 self.status_banner = Some("Audio reset to 0.0 dB".into());
@@ -4228,7 +4583,7 @@ impl EditorPilotState {
                 self.scene_dirty = true;
             }
             InspectorControlAction::SetCursorSize(v) => {
-                self.cursor_size_pct = v.clamp(60.0, 180.0);
+                self.cursor_size_pct = v.clamp(75.0, 300.0);
                 set_legacy_editor_field(
                     &mut self.doc,
                     "cursorSize",
@@ -4238,8 +4593,8 @@ impl EditorPilotState {
                 self.scene_dirty = true;
             }
             InspectorControlAction::ResetCursorSize => {
-                self.cursor_size_pct = 100.0;
-                set_legacy_editor_field(&mut self.doc, "cursorSize", serde_json::json!(2.0));
+                self.cursor_size_pct = 180.0;
+                set_legacy_editor_field(&mut self.doc, "cursorSize", serde_json::json!(3.6));
                 self.dirty = true;
                 self.scene_dirty = true;
             }
@@ -4258,7 +4613,7 @@ impl EditorPilotState {
                 set_legacy_editor_field(
                     &mut self.doc,
                     "cursorClickBounce",
-                    serde_json::json!(if self.cursor_click_bounce { 0.35 } else { 0.0 }),
+                    serde_json::json!(if self.cursor_click_bounce { 1.0 } else { 0.0 }),
                 );
                 self.dirty = true;
                 self.scene_dirty = true;
@@ -4307,30 +4662,10 @@ impl EditorPilotState {
                 self.caption_settings.enabled = !self.caption_settings.enabled;
                 self.sync_caption_settings_to_doc();
             }
-            InspectorControlAction::CycleCaptionStyle => {
-                self.caption_style_idx = (self.caption_style_idx + 1) % CAPTION_STYLES.len();
-                let name = openscreen_core::captions::CAPTION_STYLE_NAMES[self.caption_style_idx];
-                openscreen_core::captions::apply_named_caption_style(&mut self.caption_settings, name);
-                self.sync_caption_settings_to_doc();
-            }
             InspectorControlAction::SelectCaptionStyle(idx) => {
                 self.caption_style_idx = idx % CAPTION_STYLES.len();
                 let name = openscreen_core::captions::CAPTION_STYLE_NAMES[self.caption_style_idx];
                 openscreen_core::captions::apply_named_caption_style(&mut self.caption_settings, name);
-                self.sync_caption_settings_to_doc();
-            }
-            InspectorControlAction::CycleCaptionLanguage => {
-                let translations = openscreen_core::captions::read_caption_translations(&self.doc);
-                let mut langs: Vec<Option<String>> = vec![None];
-                for code in translations.keys() {
-                    langs.push(Some(code.clone()));
-                }
-                let cur = self.caption_settings.language.as_deref();
-                let pos = langs
-                    .iter()
-                    .position(|l| l.as_deref() == cur)
-                    .unwrap_or(0);
-                self.caption_settings.language = langs[(pos + 1) % langs.len()].clone();
                 self.sync_caption_settings_to_doc();
             }
             InspectorControlAction::SetCaptionFont(font) => {
@@ -4404,13 +4739,8 @@ impl EditorPilotState {
                 self.caption_settings.language = lang;
                 self.sync_caption_settings_to_doc();
             }
-            InspectorControlAction::CycleCaptionTargetLang => {
-                const TARGETS: &[&str] = &["fr", "en", "es", "de", "it", "pt", "ja", "ko", "zh"];
-                let pos = TARGETS
-                    .iter()
-                    .position(|c| *c == self.caption_target_lang)
-                    .unwrap_or(0);
-                self.caption_target_lang = TARGETS[(pos + 1) % TARGETS.len()].to_string();
+            InspectorControlAction::SelectCaptionTargetLang(code) => {
+                self.caption_target_lang = code;
             }
             InspectorControlAction::DeleteCaptionTranslation => {
                 if let Some(code) = self.caption_settings.language.clone() {
@@ -4483,10 +4813,7 @@ impl EditorPilotState {
             InspectorControlAction::ToggleTrimSilence(s0, s1) => {
                 if s1 > s0 + 0.05 {
                     let asset_id = self
-                        .doc
-                        .timeline
-                        .clips
-                        .first()
+                        .active_clip_for_edit()
                         .map(|c| c.asset_id.clone())
                         .unwrap_or_else(|| "asset_screen_1".into());
                     let prev = self.doc.clone();
@@ -4556,10 +4883,7 @@ impl EditorPilotState {
             }
             InspectorControlAction::InsertSynthWord => {
                 let asset_id = self
-                    .doc
-                    .timeline
-                    .clips
-                    .first()
+                    .active_clip_for_edit()
                     .map(|c| c.asset_id.clone())
                     .or_else(|| self.doc.transcripts.first().map(|t| t.asset_id.clone()))
                     .or_else(|| self.doc.transcript.as_ref().map(|t| t.asset_id.clone()));
@@ -4663,8 +4987,11 @@ impl EditorPilotState {
             InspectorControlAction::SetSpeedMultiplier(mult) => {
                 if let Some(sel) = self.selected_id.clone() {
                     if let Some(idx) = sel.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
-                        if let Some(sp) = self.doc.timeline.speed_ranges.get_mut(idx) {
-                            sp.reason = format!("{mult:.2}×");
+                        if idx < self.doc.timeline.speed_ranges.len() {
+                            let prev = self.doc.clone();
+                            self.doc.timeline.speed_ranges[idx].reason = format!("{mult:.2}×");
+                            self.sync_legacy_speed_regions();
+                            self.history.push_snapshot("Change speed", prev);
                             self.dirty = true;
                             self.scene_dirty = true;
                         }
@@ -4681,18 +5008,53 @@ impl EditorPilotState {
                 }
             }
             InspectorControlAction::DeleteSelectedRegion => {
-                if let Some(sel) = self.selected_id.take() {
-                    self.doc.zoom_ranges.retain(|z| z.id != sel);
-                    self.doc.annotations.retain(|a| a.id != sel);
-                    if let Some(idx) = sel.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
-                        if idx < self.doc.timeline.speed_ranges.len() {
-                            self.doc.timeline.speed_ranges.remove(idx);
+                if let Some(sel) = self.selected_id.clone() {
+                    if self.doc.timeline.clips.iter().any(|c| c.id == sel) {
+                        if self
+                            .apply_command(DocumentCommand::DeleteClip { clip_id: sel })
+                            .is_ok()
+                        {
+                            self.selected_id = None;
+                            let max_t = edited_timeline_duration_sec(&self.doc).max(0.0);
+                            self.timeline_sec = self.timeline_sec.clamp(0.0, max_t);
+                            self.sync_legacy_speed_regions();
+                        }
+                    } else {
+                        let prev = self.doc.clone();
+                        let mut removed = false;
+                        let z_before = self.doc.zoom_ranges.len();
+                        self.doc.zoom_ranges.retain(|z| z.id != sel);
+                        removed |= self.doc.zoom_ranges.len() != z_before;
+
+                        let a_before = self.doc.annotations.len();
+                        self.doc.annotations.retain(|a| a.id != sel);
+                        removed |= self.doc.annotations.len() != a_before;
+
+                        if let Some(idx) =
+                            sel.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok())
+                        {
+                            if idx < self.doc.timeline.speed_ranges.len() {
+                                self.doc.timeline.speed_ranges.remove(idx);
+                                self.sync_legacy_speed_regions();
+                                removed = true;
+                            }
+                        }
+
+                        let t_before = self.doc.timeline.trim_ranges.len();
+                        self.doc.timeline.trim_ranges.retain(|t| t.id != sel);
+                        removed |= self.doc.timeline.trim_ranges.len() != t_before;
+
+                        let au_before = self.doc.audio_tracks.len();
+                        self.doc.audio_tracks.retain(|a| a.id != sel);
+                        removed |= self.doc.audio_tracks.len() != au_before;
+
+                        self.selected_id = None;
+                        if removed {
+                            self.history.push_snapshot("Delete region", prev);
+                            self.dirty = true;
+                            self.scene_dirty = true;
                         }
                     }
-                    self.doc.timeline.trim_ranges.retain(|t| t.id != sel);
-                    self.doc.audio_tracks.retain(|a| a.id != sel);
-                    self.dirty = true;
-                    self.scene_dirty = true;
                 }
             }
             InspectorControlAction::ClearSelection => {
@@ -4793,23 +5155,45 @@ impl EditorPilotState {
                 self.shadow_level = preset.shadow;
                 self.frame_style = preset.frame;
                 self.aspect_ratio = preset.ratio.to_string();
+                let frame_str = match preset.frame {
+                    FrameStyleKind::None => "none",
+                    FrameStyleKind::Window => "window",
+                    FrameStyleKind::Browser => "monitor",
+                    FrameStyleKind::Laptop => "laptop",
+                    FrameStyleKind::Phone => "phone",
+                };
+                let shadow_val = match preset.shadow {
+                    ShadowLevelKind::None => 0.0_f64,
+                    ShadowLevelKind::Light => 0.35,
+                    ShadowLevelKind::Medium => 0.6,
+                    ShadowLevelKind::Strong => 0.9,
+                };
                 set_legacy_editor_field(&mut self.doc, "wallpaper", serde_json::json!(preset.wallpaper));
                 set_legacy_editor_field(&mut self.doc, "padding", serde_json::json!(preset.padding_pct as f64));
                 set_legacy_editor_field(&mut self.doc, "borderRadius", serde_json::json!(preset.roundness_px as f64));
                 set_legacy_editor_field(&mut self.doc, "aspectRatio", serde_json::json!(preset.ratio));
+                set_legacy_editor_field(&mut self.doc, "frame", serde_json::json!(frame_str));
+                set_legacy_editor_field(&mut self.doc, "shadowIntensity", serde_json::json!(shadow_val));
                 self.presets_menu_open = false;
                 self.dirty = true;
                 self.scene_dirty = true;
                 self.status_banner = Some(format!("Preset applied: {}", preset.label));
             }
-            InspectorControlAction::CycleLlmProvider => {
-                self.apply_llm_provider_selection(self.llm_provider_idx + 1);
-            }
             InspectorControlAction::SelectLlmProvider(idx) => {
                 self.apply_llm_provider_selection(idx);
             }
-            InspectorControlAction::CycleWhisperModel => {
-                self.whisper_model_idx = (self.whisper_model_idx + 1) % WHISPER_MODELS.len();
+            InspectorControlAction::SelectWhisperModel(idx) => {
+                self.whisper_model_idx = idx % WHISPER_MODELS.len();
+            }
+            InspectorControlAction::SelectReasoningEffort(eff) => {
+                self.reasoning_effort = eff;
+            }
+            InspectorControlAction::SelectMediaTranscriptLang(lang) => {
+                self.media_transcript_lang = lang.clone();
+                self.stt_language = lang;
+            }
+            InspectorControlAction::OpenDropdown(_) => {
+                // Anchored dropdown opening handled in `win_shell.rs` with control rect.
             }
             InspectorControlAction::ToggleAutoTranscribe => {
                 self.auto_transcribe_import = !self.auto_transcribe_import;
@@ -4911,38 +5295,24 @@ impl EditorPilotState {
                 }
                 self.dialog = ActiveDialog::None;
             }
-            InspectorControlAction::CycleRecMicDevice => {
+            InspectorControlAction::SelectRecMicDevice(idx) => {
                 if !self.rec_mic_devices.is_empty() {
-                    self.rec_mic_device_idx =
-                        (self.rec_mic_device_idx + 1) % self.rec_mic_devices.len();
+                    self.rec_mic_device_idx = idx.min(self.rec_mic_devices.len() - 1);
+                    self.rec_preferred_mic_id = self
+                        .rec_mic_device_ids
+                        .get(self.rec_mic_device_idx)
+                        .filter(|s| !s.is_empty())
+                        .cloned();
                 }
             }
-            InspectorControlAction::CycleRecCamDevice => {
+            InspectorControlAction::SelectRecCamDevice(idx) => {
                 if !self.rec_cam_devices.is_empty() {
-                    self.rec_cam_device_idx =
-                        (self.rec_cam_device_idx + 1) % self.rec_cam_devices.len();
-                }
-            }
-            InspectorControlAction::RecCycleSource => {
-                let matching: Vec<usize> = self
-                    .rec_sources
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.source_type == self.rec_source_filter)
-                    .map(|(i, _)| i)
-                    .collect();
-                let pool = if matching.is_empty() {
-                    (0..self.rec_sources.len()).collect::<Vec<_>>()
-                } else {
-                    matching
-                };
-                if !pool.is_empty() {
-                    let pos = pool
-                        .iter()
-                        .position(|&i| i == self.rec_source_idx)
-                        .map(|p| (p + 1) % pool.len())
-                        .unwrap_or(0);
-                    self.rec_source_idx = pool[pos];
+                    self.rec_cam_device_idx = idx.min(self.rec_cam_devices.len() - 1);
+                    self.rec_preferred_cam_id = self
+                        .rec_cam_device_ids
+                        .get(self.rec_cam_device_idx)
+                        .filter(|s| !s.is_empty())
+                        .cloned();
                 }
             }
             InspectorControlAction::RecToggleCountdown => {
@@ -5352,13 +5722,543 @@ impl EditorPilotState {
         self.status_banner = Some("New project created".into());
     }
 
-    /// Duplicate the currently selected zoom, annotation, speed, or trim region (`Ctrl+D`).
+    /// Resolve the active clip for multi-clip operations (`D-5`):
+    /// 1. Explicitly selected clip (`selected_id`) if it names a clip,
+    /// 2. Clip containing the current playhead (`timeline_sec`),
+    /// 3. Fallback to first clip on timeline.
+    pub fn active_clip_for_edit(&self) -> Option<&AxcutClip> {
+        if let Some(sel) = self.selected_id.as_deref() {
+            if let Some(c) = self.doc.timeline.clips.iter().find(|c| c.id == sel) {
+                return Some(c);
+            }
+        }
+        let visible = openscreen_core::timeline::resolve_playback_segments(
+            &self.doc.timeline.clips,
+            &self.doc.timeline.trim_ranges,
+        );
+        if let Some(pos) = openscreen_core::timeline::resolve_native_position(
+            self.timeline_sec,
+            &visible,
+            &self.doc.timeline.clips,
+        ) {
+            if let Some(c) = self
+                .doc
+                .timeline
+                .clips
+                .iter()
+                .find(|c| c.id == pos.clip.id)
+            {
+                return Some(c);
+            }
+        }
+        self.doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| {
+                self.timeline_sec >= c.timeline_start_sec - 0.01
+                    && self.timeline_sec <= c.timeline_end_sec + 0.01
+            })
+            .or_else(|| self.doc.timeline.clips.first())
+    }
+
+    /// Build a reusable floating dropdown state for any selector kind (`B-1..B-9`).
+    pub fn build_dropdown_for_kind(
+        &self,
+        kind: DropdownKind,
+        anchor: RectF,
+    ) -> Option<OpenDropdownState> {
+        let mut items: Vec<DropdownOption> = Vec::new();
+        let min_width: f32;
+
+        match kind {
+            DropdownKind::RecMicDevice => {
+                min_width = anchor.width.max(240.0);
+                if self.rec_mic_devices.is_empty() {
+                    items.push(DropdownOption {
+                        id: "dd.mic.0".into(),
+                        label: "Default microphone".into(),
+                        badge: None,
+                        checked: true,
+                        danger: false,
+                        action: DropdownOptionAction::SelectRecMicDevice(0),
+                    });
+                } else {
+                    for (idx, name) in self.rec_mic_devices.iter().enumerate() {
+                        items.push(DropdownOption {
+                            id: format!("dd.mic.{idx}"),
+                            label: name.clone(),
+                            badge: (idx == 0).then(|| "System".into()),
+                            checked: idx == self.rec_mic_device_idx,
+                            danger: false,
+                            action: DropdownOptionAction::SelectRecMicDevice(idx),
+                        });
+                    }
+                }
+            }
+            DropdownKind::RecCamDevice => {
+                min_width = anchor.width.max(240.0);
+                if self.rec_cam_devices.is_empty() {
+                    items.push(DropdownOption {
+                        id: "dd.cam.0".into(),
+                        label: "No camera found".into(),
+                        badge: None,
+                        checked: true,
+                        danger: false,
+                        action: DropdownOptionAction::SelectRecCamDevice(0),
+                    });
+                } else {
+                    for (idx, name) in self.rec_cam_devices.iter().enumerate() {
+                        items.push(DropdownOption {
+                            id: format!("dd.cam.{idx}"),
+                            label: name.clone(),
+                            badge: None,
+                            checked: idx == self.rec_cam_device_idx,
+                            danger: false,
+                            action: DropdownOptionAction::SelectRecCamDevice(idx),
+                        });
+                    }
+                }
+            }
+            DropdownKind::TtsProvider => {
+                min_width = anchor.width.max(230.0);
+                let vault = crate::vault::open_native_vault();
+                for (idx, &(id, label, _, is_local)) in
+                    crate::settings_store::TTS_PROVIDER_SPECS.iter().enumerate()
+                {
+                    let badge = if is_local {
+                        if crate::settings_store::probe_local_tts_runtime(id).0 {
+                            Some("Ready".into())
+                        } else {
+                            Some("Local".into())
+                        }
+                    } else if crate::settings_store::resolve_tts_api_key(vault.as_ref(), id)
+                        .ok()
+                        .and_then(|(s, _)| s)
+                        .is_some()
+                    {
+                        Some("Ready".into())
+                    } else {
+                        Some("API key".into())
+                    };
+                    items.push(DropdownOption {
+                        id: format!("dd.tts.{id}"),
+                        label: label.to_string(),
+                        badge,
+                        checked: idx == self.tts_provider_idx,
+                        danger: false,
+                        action: DropdownOptionAction::SelectTtsProvider(idx),
+                    });
+                }
+            }
+            DropdownKind::CaptionTargetLang => {
+                min_width = anchor.width.max(210.0);
+                for &(code, label) in crate::settings_store::TRANSLATION_LANGUAGES {
+                    items.push(DropdownOption {
+                        id: format!("dd.capTarget.{code}"),
+                        label: label.to_string(),
+                        badge: Some(code.to_ascii_uppercase()),
+                        checked: self.caption_target_lang.eq_ignore_ascii_case(code),
+                        danger: false,
+                        action: DropdownOptionAction::SelectCaptionTargetLang(code.to_string()),
+                    });
+                }
+            }
+            DropdownKind::CaptionDisplayLang => {
+                min_width = anchor.width.max(210.0);
+                items.push(DropdownOption {
+                    id: "dd.capDisp.orig".into(),
+                    label: "Original".into(),
+                    badge: None,
+                    checked: self.caption_settings.language.is_none(),
+                    danger: false,
+                    action: DropdownOptionAction::SelectCaptionDisplayLang(None),
+                });
+                let translations = openscreen_core::captions::read_caption_translations(&self.doc);
+                let mut codes: Vec<String> = translations.keys().cloned().collect();
+                codes.sort();
+                for code in codes {
+                    let lbl = crate::settings_store::TRANSLATION_LANGUAGES
+                        .iter()
+                        .find(|(c, _)| c.eq_ignore_ascii_case(&code))
+                        .map(|(_, l)| (*l).to_string())
+                        .unwrap_or_else(|| code.clone());
+                    let is_cur = self
+                        .caption_settings
+                        .language
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(&code));
+                    items.push(DropdownOption {
+                        id: format!("dd.capDisp.{code}"),
+                        label: lbl,
+                        badge: Some(code.to_ascii_uppercase()),
+                        checked: is_cur,
+                        danger: false,
+                        action: DropdownOptionAction::SelectCaptionDisplayLang(Some(code)),
+                    });
+                }
+            }
+            DropdownKind::WhisperModel => {
+                min_width = anchor.width.max(280.0);
+                let ggml_dir = self.settings_dir.join("models").join("whisper-ggml");
+                let existing_files: Vec<String> = std::fs::read_dir(&ggml_dir)
+                    .ok()
+                    .map(|rd| {
+                        rd.filter_map(|e| e.ok())
+                            .filter_map(|e| e.file_name().into_string().ok())
+                            .map(|s| s.to_ascii_lowercase())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (idx, &(name, hint, size_lbl)) in
+                    crate::settings_store::WHISPER_MODEL_SPECS.iter().enumerate()
+                {
+                    let installed = existing_files.iter().any(|f| f.starts_with(hint));
+                    let badge = if installed {
+                        format!("{size_lbl} · Installed")
+                    } else {
+                        size_lbl.to_string()
+                    };
+                    items.push(DropdownOption {
+                        id: format!("dd.whisper.{idx}"),
+                        label: name.to_string(),
+                        badge: Some(badge),
+                        checked: idx == self.whisper_model_idx,
+                        danger: false,
+                        action: DropdownOptionAction::SelectWhisperModel(idx),
+                    });
+                }
+            }
+            DropdownKind::Locale => {
+                min_width = 220.0;
+                for &code in crate::theme::SUPPORTED_LOCALES {
+                    items.push(DropdownOption {
+                        id: format!("dd.locale.{code}"),
+                        label: locale_display_name(code).to_string(),
+                        badge: Some(code.to_ascii_uppercase()),
+                        checked: self.locale == code,
+                        danger: false,
+                        action: DropdownOptionAction::SelectLocale(code.to_string()),
+                    });
+                }
+            }
+            DropdownKind::LlmModel => {
+                min_width = anchor.width.max(280.0);
+                let list = if self.available_llm_models.is_empty() {
+                    crate::chat_store::curated_models_for_provider(&self.provider_id)
+                } else {
+                    self.available_llm_models.clone()
+                };
+                for (idx, model) in list.into_iter().enumerate() {
+                    let checked = self.model_id == model;
+                    items.push(DropdownOption {
+                        id: format!("dd.llmModel.{idx}"),
+                        label: model.clone(),
+                        badge: None,
+                        checked,
+                        danger: false,
+                        action: DropdownOptionAction::SelectLlmModel(model),
+                    });
+                }
+            }
+            DropdownKind::ReasoningEffort => {
+                min_width = anchor.width.max(200.0);
+                for &(wire, label) in crate::settings_store::REASONING_EFFORTS {
+                    items.push(DropdownOption {
+                        id: format!("dd.effort.{wire}"),
+                        label: label.to_string(),
+                        badge: None,
+                        checked: self.reasoning_effort.eq_ignore_ascii_case(wire),
+                        danger: false,
+                        action: DropdownOptionAction::SelectReasoningEffort(wire.to_string()),
+                    });
+                }
+            }
+            DropdownKind::MediaTranscriptLang => {
+                min_width = 200.0;
+                items.push(DropdownOption {
+                    id: "dd.mediaLang.auto".into(),
+                    label: "Auto-detect".into(),
+                    badge: Some("AUTO".into()),
+                    checked: self.media_transcript_lang.eq_ignore_ascii_case("auto"),
+                    danger: false,
+                    action: DropdownOptionAction::SelectMediaTranscriptLang("auto".into()),
+                });
+                for &(code, label) in crate::settings_store::TRANSLATION_LANGUAGES {
+                    items.push(DropdownOption {
+                        id: format!("dd.mediaLang.{code}"),
+                        label: label.to_string(),
+                        badge: Some(code.to_ascii_uppercase()),
+                        checked: self.media_transcript_lang.eq_ignore_ascii_case(code),
+                        danger: false,
+                        action: DropdownOptionAction::SelectMediaTranscriptLang(code.to_string()),
+                    });
+                }
+            }
+            DropdownKind::TimelineContext | DropdownKind::MediaCardContext => return None,
+        }
+
+        if items.is_empty() {
+            return None;
+        }
+        let checked_idx = items.iter().position(|it| it.checked);
+        let mut dd = OpenDropdownState {
+            kind,
+            anchor,
+            items,
+            scroll_y: 0.0,
+            hovered_idx: checked_idx,
+            min_width,
+        };
+        if let Some(ci) = checked_idx {
+            let row_bot = ((ci + 1) as f32) * OpenDropdownState::ROW_H;
+            let view_h = (dd.visible_rows() as f32) * OpenDropdownState::ROW_H;
+            if row_bot > view_h {
+                dd.scroll_y = (row_bot - view_h).clamp(0.0, dd.max_scroll());
+            }
+        }
+        Some(dd)
+    }
+
+    pub fn toggle_dropdown_for_kind(&mut self, kind: DropdownKind, anchor: RectF) {
+        if self.open_dropdown.as_ref().is_some_and(|d| d.kind == kind) {
+            self.open_dropdown = None;
+        } else {
+            self.open_dropdown = self.build_dropdown_for_kind(kind, anchor);
+        }
+    }
+
+    /// Open a native right-click context menu on a timeline pill (`D-12`).
+    pub fn open_timeline_context_menu(&mut self, id: String, kind: TimelinePillKind, px: f32, py: f32) {
+        self.selected_id = Some(id.clone());
+        let mut items = Vec::new();
+        if kind == TimelinePillKind::Clip {
+            items.push(DropdownOption {
+                id: "ctx.editClip".into(),
+                label: self.tr("editor.editClip", "Edit clip").to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextEditClip(id.clone()),
+            });
+            items.push(DropdownOption {
+                id: "ctx.splitClip".into(),
+                label: self.tr("timeline.splitAtPlayhead", "Split at playhead").to_string(),
+                badge: Some("S".into()),
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextSplitClipAtPlayhead(id.clone()),
+            });
+        }
+        items.push(DropdownOption {
+            id: "ctx.duplicate".into(),
+            label: self.tr("common.actions.duplicate", "Duplicate").to_string(),
+            badge: Some("Ctrl+D".into()),
+            checked: false,
+            danger: false,
+            action: DropdownOptionAction::ContextDuplicateItem(id.clone()),
+        });
+        items.push(DropdownOption {
+            id: "ctx.delete".into(),
+            label: self.tr("common.actions.delete", "Delete").to_string(),
+            badge: Some("Del".into()),
+            checked: false,
+            danger: true,
+            action: DropdownOptionAction::ContextDeleteItem(id),
+        });
+        self.open_dropdown = Some(OpenDropdownState {
+            kind: DropdownKind::TimelineContext,
+            anchor: RectF { x: px, y: py, width: 1.0, height: 1.0 },
+            items,
+            scroll_y: 0.0,
+            hovered_idx: Some(0),
+            min_width: 204.0,
+        });
+    }
+
+    /// Open a native right-click context menu on a Media Stage card (`D-12`).
+    pub fn open_media_card_context_menu(&mut self, asset_id: String, px: f32, py: f32) {
+        self.media_selected_asset_id = Some(asset_id.clone());
+        let items = vec![
+            DropdownOption {
+                id: "ctx.media.add".into(),
+                label: self.tr("media.addToTimeline", "Add to timeline").to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextAddMediaToTimeline(asset_id.clone()),
+            },
+            DropdownOption {
+                id: "ctx.media.reveal".into(),
+                label: self.tr("common.actions.revealInExplorer", "Reveal in Explorer").to_string(),
+                badge: None,
+                checked: false,
+                danger: false,
+                action: DropdownOptionAction::ContextRevealInExplorer(asset_id),
+            },
+        ];
+        self.open_dropdown = Some(OpenDropdownState {
+            kind: DropdownKind::MediaCardContext,
+            anchor: RectF { x: px, y: py, width: 1.0, height: 1.0 },
+            items,
+            scroll_y: 0.0,
+            hovered_idx: Some(0),
+            min_width: 210.0,
+        });
+    }
+
+    /// Mirror canonical `doc.timeline.speed_ranges` into `legacyEditor.speedRegions` so legacy
+    /// Electron readers and any fallback code see identical speed regions.
+    pub fn sync_legacy_speed_regions(&mut self) {
+        if self.doc.timeline.speed_ranges.is_empty() {
+            remove_legacy_editor_field(&mut self.doc, "speedRegions");
+            return;
+        }
+        let arr: Vec<serde_json::Value> = self
+            .doc
+            .timeline
+            .speed_ranges
+            .iter()
+            .enumerate()
+            .map(|(idx, sp)| {
+                let speed = openscreen_core::audio_live::parse_speed_multiplier(&sp.reason);
+                serde_json::json!({
+                    "id": format!("speed_{idx}"),
+                    "startMs": sp.start_sec * 1000.0,
+                    "endMs": sp.end_sec * 1000.0,
+                    "speed": speed,
+                })
+            })
+            .collect();
+        set_legacy_editor_field(&mut self.doc, "speedRegions", serde_json::Value::Array(arr));
+    }
+
+    /// Copy the currently selected timeline item (clip, zoom, annotation, speed, trim, or audio track).
+    pub fn copy_selected_region(&mut self) -> bool {
+        let Some(sel_id) = self.selected_id.clone() else {
+            return false;
+        };
+        let copied = if let Some(clip) = self.doc.timeline.clips.iter().find(|c| c.id == sel_id).cloned() {
+            Some(CopiedRegion::Clip(clip))
+        } else if let Some(z) = self.doc.zoom_ranges.iter().find(|z| z.id == sel_id).cloned() {
+            Some(CopiedRegion::Zoom(z))
+        } else if let Some(a) = self.doc.annotations.iter().find(|a| a.id == sel_id).cloned() {
+            Some(CopiedRegion::Annotation(Box::new(a)))
+        } else if let Some(idx) = sel_id.strip_prefix("speed_").and_then(|s| s.parse::<usize>().ok()) {
+            self.doc.timeline.speed_ranges.get(idx).cloned().map(CopiedRegion::Speed)
+        } else if let Some(tr) = self.doc.timeline.trim_ranges.iter().find(|t| t.id == sel_id).cloned() {
+            Some(CopiedRegion::Trim(tr))
+        } else {
+            self.doc
+                .audio_tracks
+                .iter()
+                .find(|t| t.id == sel_id)
+                .cloned()
+                .map(CopiedRegion::AudioTrack)
+        };
+        if let Some(item) = copied {
+            self.clipboard_region = Some(item);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Paste the previously copied timeline item at the current playhead (or end of clips for clips).
+    pub fn paste_copied_region(&mut self) -> bool {
+        let Some(item) = self.clipboard_region.clone() else {
+            return false;
+        };
+        let prev = self.doc.clone();
+        let at_sec = self.timeline_sec.max(0.0);
+        match item {
+            CopiedRegion::Clip(mut clip) => {
+                let dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.1);
+                let new_id = openscreen_core::store::next_unique_id("clip");
+                clip.id = new_id.clone();
+                let end = self
+                    .doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .map(|c| c.timeline_end_sec)
+                    .fold(0.0_f64, f64::max);
+                clip.timeline_start_sec = end;
+                clip.timeline_end_sec = end + dur;
+                self.doc.timeline.clips.push(clip);
+                self.doc.timeline.clips =
+                    openscreen_core::timeline::resequence_clips(&self.doc.timeline.clips);
+                self.selected_id = Some(new_id);
+            }
+            CopiedRegion::Zoom(mut z) => {
+                let dur_ms = (z.end_ms - z.start_ms).max(200.0);
+                let new_id = openscreen_core::store::next_unique_id("zoom");
+                z.id = new_id.clone();
+                z.start_ms = at_sec * 1000.0;
+                z.end_ms = z.start_ms + dur_ms;
+                z.source_start_sec = Some(at_sec);
+                z.source_end_sec = Some(at_sec + dur_ms / 1000.0);
+                self.doc.zoom_ranges.push(z);
+                self.selected_id = Some(new_id);
+            }
+            CopiedRegion::Annotation(mut a) => {
+                let dur_ms = (a.end_ms - a.start_ms).max(200.0);
+                let new_id = openscreen_core::store::next_unique_id("ann");
+                a.id = new_id.clone();
+                a.start_ms = at_sec * 1000.0;
+                a.end_ms = a.start_ms + dur_ms;
+                a.source_start_sec = Some(at_sec);
+                a.source_end_sec = Some(at_sec + dur_ms / 1000.0);
+                self.doc.annotations.push(*a);
+                self.selected_id = Some(new_id);
+            }
+            CopiedRegion::Speed(mut sp) => {
+                let dur = (sp.end_sec - sp.start_sec).max(0.2);
+                sp.start_sec = at_sec;
+                sp.end_sec = at_sec + dur;
+                let new_idx = self.doc.timeline.speed_ranges.len();
+                self.doc.timeline.speed_ranges.push(sp);
+                self.sync_legacy_speed_regions();
+                self.selected_id = Some(format!("speed_{new_idx}"));
+            }
+            CopiedRegion::Trim(mut tr) => {
+                let dur = (tr.end_sec - tr.start_sec).max(0.2);
+                let new_id = openscreen_core::store::next_unique_id("trim");
+                tr.id = new_id.clone();
+                tr.start_sec = at_sec;
+                tr.end_sec = at_sec + dur;
+                self.doc.timeline.trim_ranges.push(tr);
+                self.selected_id = Some(new_id);
+            }
+            CopiedRegion::AudioTrack(mut au) => {
+                let new_id = openscreen_core::store::next_unique_id("audio");
+                au.id = new_id.clone();
+                au.start_ms = at_sec * 1000.0;
+                self.doc.audio_tracks.push(au);
+                self.selected_id = Some(new_id);
+            }
+        }
+        self.history.push_snapshot("Paste region", prev);
+        self.dirty = true;
+        self.scene_dirty = true;
+        true
+    }
+
+    /// Duplicate the currently selected clip, zoom, annotation, speed, trim, or audio track (`Ctrl+D`).
     pub fn duplicate_selected_region(&mut self) -> bool {
         let Some(sel_id) = self.selected_id.clone() else {
             return false;
         };
         let prev = self.doc.clone();
-        if let Some(z) = self.doc.zoom_ranges.iter().find(|z| z.id == sel_id).cloned() {
+        if let Some(pos) = self.doc.timeline.clips.iter().position(|c| c.id == sel_id) {
+            let mut copy = self.doc.timeline.clips[pos].clone();
+            let new_id = openscreen_core::store::next_unique_id("clip");
+            copy.id = new_id.clone();
+            self.doc.timeline.clips.insert(pos + 1, copy);
+            self.doc.timeline.clips =
+                openscreen_core::timeline::resequence_clips(&self.doc.timeline.clips);
+            self.selected_id = Some(new_id);
+        } else if let Some(z) = self.doc.zoom_ranges.iter().find(|z| z.id == sel_id).cloned() {
             let mut copy = z;
             let new_id = openscreen_core::store::next_unique_id("zoom");
             copy.id = new_id.clone();
@@ -5385,6 +6285,7 @@ impl EditorPilotState {
                 copy.end_sec += 0.5;
                 let new_idx = self.doc.timeline.speed_ranges.len();
                 self.doc.timeline.speed_ranges.push(copy);
+                self.sync_legacy_speed_regions();
                 self.selected_id = Some(format!("speed_{new_idx}"));
             } else {
                 return false;
@@ -5396,6 +6297,13 @@ impl EditorPilotState {
             copy.start_sec += 0.5;
             copy.end_sec += 0.5;
             self.doc.timeline.trim_ranges.push(copy);
+            self.selected_id = Some(new_id);
+        } else if let Some(au) = self.doc.audio_tracks.iter().find(|a| a.id == sel_id).cloned() {
+            let mut copy = au;
+            let new_id = openscreen_core::store::next_unique_id("audio");
+            copy.id = new_id.clone();
+            copy.start_ms += 500.0;
+            self.doc.audio_tracks.push(copy);
             self.selected_id = Some(new_id);
         } else {
             return false;
@@ -5436,11 +6344,10 @@ pub enum UiControlHit {
     SetMode(EditorWorkspaceMode),
     Undo,
     Redo,
-    CyclePresets,
     TogglePresetsMenu,
     ApplyPreset(usize),
     ToggleTheme,
-    CycleLocale,
+    OpenLocaleDropdown,
     OpenDialog(ActiveDialog),
     WindowCaption(WindowCaptionAction),
     SelectFacet(InspectorFacet),
@@ -5451,17 +6358,20 @@ pub enum UiControlHit {
     PanelControl(InspectorControlAction),
     MediaImport,
     MediaSelectAsset(String),
-    RecCycleSource,
+    MediaTranscriptLangDropdown,
+    MediaRegenerateTranscript,
     RecAddToCurrentProject,
     RecNewRecording,
     RecCancel,
     TimelineTool(TimelineToolKind),
     PlayPause,
-    MuteToggle,
     ScrubToSec(f64),
     TimelinePill { id: String, kind: TimelinePillKind },
     OpenEditClip(Option<String>),
+    DeleteClip(String),
     Overlay(String),
+    DropdownOption(usize),
+    DismissDropdown,
 }
 
 pub fn create_demo_project_document() -> AxcutDocument {
@@ -6272,14 +7182,41 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         }
     }
 
-    // ── Media Stage Controls (exact v2.5.0 MediaStage.tsx 900px centered layout) ─
+    // ── Media Stage Controls (exact v2.5.0 MediaStage.tsx 900px centered layout + B-9 STT Lang/Regen) ─
     let media_panel_w = (stage.width - 80.0).clamp(320.0, 900.0);
     let media_panel_x = stage.x + (stage.width - media_panel_w) * 0.5;
+    let media_regen_w = 132.0_f32;
+    let media_lang_w = 104.0_f32;
+    let media_tools_reserve = if media_panel_w >= 540.0 {
+        media_regen_w + media_lang_w + 16.0
+    } else {
+        0.0
+    };
     let media_search_rect = RectF {
         x: media_panel_x + 28.0,
         y: stage.y + 34.0,
-        width: (media_panel_w - 28.0).max(160.0),
+        width: (media_panel_w - 28.0 - media_tools_reserve).max(160.0),
         height: 40.0,
+    };
+    let media_stt_lang_btn = if media_tools_reserve > 0.0 {
+        RectF {
+            x: media_search_rect.x + media_search_rect.width + 8.0,
+            y: stage.y + 37.0,
+            width: media_lang_w,
+            height: 34.0,
+        }
+    } else {
+        hidden_rect
+    };
+    let media_regen_btn = if media_tools_reserve > 0.0 {
+        RectF {
+            x: media_stt_lang_btn.x + media_stt_lang_btn.width + 8.0,
+            y: stage.y + 37.0,
+            width: media_regen_w,
+            height: 34.0,
+        }
+    } else {
+        hidden_rect
     };
     let mut media_cards = Vec::new();
     let card_gap = 18.0_f32;
@@ -6441,12 +7378,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         y: timeline_dock.y + 10.0,
         width: 132.0,
         height: 28.0,
-    };
-    let transport_mute_btn = RectF {
-        x: 0.0,
-        y: 0.0,
-        width: 0.0,
-        height: 0.0,
     };
 
     let track_x = if state.mode == EditorWorkspaceMode::Media {
@@ -6802,12 +7733,15 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     // ── AppMenu Popover (exact v2.5.0 EditorTopBar.tsx + inline scrollable locale list) ─
     let (app_menu_panel, app_menu_items) = if state.app_menu_open {
         let mw = 230.0_f32;
-        let mx = if rtl {
-            brand_menu_btn.x + brand_menu_btn.width - mw
-        } else {
-            80.0_f32
-        }
-        .clamp(8.0, w - mw - 8.0);
+        let mx = safe_clamp_pos(
+            if rtl {
+                brand_menu_btn.x + brand_menu_btn.width - mw
+            } else {
+                80.0_f32
+            },
+            8.0,
+            w - mw - 8.0,
+        );
         let my = tokens.topbar_h - 6.0;
         let lang_name = match state.locale.split('-').next().unwrap_or("en") {
             "ar" => "عربي",
@@ -6975,7 +7909,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     // ── Style Presets Popover (exact v2.5.0 `04_presets_menu.png`, 216px wide) ─
     let (presets_menu_panel, presets_menu_items, presets_controls) = if state.presets_menu_open {
         let pmw = 216.0_f32;
-        let pmx = (presets_btn.x + presets_btn.width - pmw).clamp(8.0, w - pmw - 8.0);
+        let pmx = safe_clamp_pos(presets_btn.x + presets_btn.width - pmw, 8.0, w - pmw - 8.0);
         let pmy = tokens.topbar_h - 6.0;
         let mut pcy = pmy + 36.0;
         let mut pitems = Vec::new();
@@ -7291,13 +8225,21 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             state.doc.zoom_ranges.iter().find(|z| z.id == sel_id).map(|z| {
                 let scale = openscreen_core::scene::effective_zoom_scale(z.depth, z.custom_scale)
                     .max(1.1) as f32;
-                let bw = (viewport.width / scale).clamp(48.0, viewport.width * 0.92);
-                let bh = (viewport.height / scale).clamp(32.0, viewport.height * 0.92);
+                let bw = safe_clamp_size(viewport.width / scale, 48.0, viewport.width * 0.92);
+                let bh = safe_clamp_size(viewport.height / scale, 32.0, viewport.height * 0.92);
                 let fx = viewport.x + (z.focus.cx as f32).clamp(0.05, 0.95) * viewport.width;
                 let fy = viewport.y + (z.focus.cy as f32).clamp(0.05, 0.95) * viewport.height;
                 RectF {
-                    x: (fx - bw * 0.5).clamp(viewport.x + 2.0, viewport.x + viewport.width - bw - 2.0),
-                    y: (fy - bh * 0.5).clamp(viewport.y + 2.0, viewport.y + viewport.height - bh - 2.0),
+                    x: safe_clamp_pos(
+                        fx - bw * 0.5,
+                        viewport.x + 2.0,
+                        viewport.x + viewport.width - bw - 2.0,
+                    ),
+                    y: safe_clamp_pos(
+                        fy - bh * 0.5,
+                        viewport.y + 2.0,
+                        viewport.y + viewport.height - bh - 2.0,
+                    ),
                     width: bw,
                     height: bh,
                 }
@@ -7347,6 +8289,8 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         inspector_facet_btns,
         inspector_controls: all_controls,
         media_search_rect,
+        media_stt_lang_btn,
+        media_regen_btn,
         media_import_btn,
         media_cards,
         rec_preview_rect,
@@ -7360,7 +8304,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         timeline_tools,
         transport_play_btn,
         transport_timecode_rect,
-        transport_mute_btn,
         scrub_track,
         lane_clip_rect,
         lane_zoom_rect,
@@ -7412,7 +8355,7 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
             Some(InspectorControlAction::SetCamBlurIntensity(frac * 100.0))
         }
         InspectorControlAction::SetOutputGain(_) => Some(InspectorControlAction::SetOutputGain(frac * 200.0)),
-        InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(60.0 + frac * 120.0)),
+        InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(75.0 + frac * 225.0)),
         InspectorControlAction::SetCursorMotionBlur(_) => {
             Some(InspectorControlAction::SetCursorMotionBlur(frac * 100.0))
         }
@@ -7498,6 +8441,20 @@ pub fn hit_test_editor_ui(
     px: f32,
     py: f32,
 ) -> Option<UiControlHit> {
+    // 0. Open native dropdown / right-click context menu has highest priority above panels & dialogs (`B-1..B-12`, `D-12`).
+    if let Some(ref dd) = state.open_dropdown {
+        if let Some(idx) = dd.hit_test(layout.width, layout.height, px, py) {
+            return Some(UiControlHit::DropdownOption(idx));
+        }
+        if dd
+            .panel_rect(layout.width, layout.height)
+            .contains(px, py)
+        {
+            return None;
+        }
+        return Some(UiControlHit::DismissDropdown);
+    }
+
     // 1. Modals block background hits when open
     if let Some(dialog_rect) = layout.dialog_panel {
         for ctrl in &layout.dialog_controls {
@@ -7595,6 +8552,9 @@ pub fn hit_test_editor_ui(
     }
     if layout.presets_btn.contains(px, py) {
         return Some(UiControlHit::TogglePresetsMenu);
+    }
+    if layout.locale_btn.width > 0.0 && layout.locale_btn.contains(px, py) {
+        return Some(UiControlHit::OpenLocaleDropdown);
     }
     if layout.win_min_btn.contains(px, py) {
         return Some(UiControlHit::WindowCaption(WindowCaptionAction::Minimize));
@@ -7702,6 +8662,12 @@ pub fn hit_test_editor_ui(
 
     // 6. Media & Rec stage hits
     if state.mode == EditorWorkspaceMode::Media {
+        if layout.media_stt_lang_btn.width > 0.0 && layout.media_stt_lang_btn.contains(px, py) {
+            return Some(UiControlHit::MediaTranscriptLangDropdown);
+        }
+        if layout.media_regen_btn.width > 0.0 && layout.media_regen_btn.contains(px, py) {
+            return Some(UiControlHit::MediaRegenerateTranscript);
+        }
         if layout.media_search_rect.contains(px, py) {
             return Some(UiControlHit::FocusInput(InputFocusTarget::MediaSearch));
         }
@@ -7743,10 +8709,15 @@ pub fn hit_test_editor_ui(
         return Some(UiControlHit::ScrubToSec(scrub_sec_from_x(state, layout, px)));
     }
     for pill in layout.pills.iter().rev() {
-        if pill.kind == TimelinePillKind::Clip
-            && clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(px, py))
-        {
-            return Some(UiControlHit::OpenEditClip(Some(pill.id.clone())));
+        if pill.kind == TimelinePillKind::Clip {
+            if clip_delete_badge_rect(pill.rect, pill.selected)
+                .is_some_and(|b| b.contains(px, py))
+            {
+                return Some(UiControlHit::DeleteClip(pill.id.clone()));
+            }
+            if clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(px, py)) {
+                return Some(UiControlHit::OpenEditClip(Some(pill.id.clone())));
+            }
         }
         if pill_expanded_hit(pill.rect, pill.kind, px, py) {
             return Some(UiControlHit::TimelinePill {
@@ -7788,6 +8759,7 @@ pub fn resolve_editor_cursor(
             | ActiveDrag::DialogSlider { .. }
             | ActiveDrag::ChatResize => NativeCursorKind::ResizeEw,
             ActiveDrag::TimelinePillMove { .. }
+            | ActiveDrag::ClipReorder { .. }
             | ActiveDrag::ZoomFocus { .. }
             | ActiveDrag::MediaCardDrag { .. } => NativeCursorKind::GrabMove,
             ActiveDrag::TranscriptProseSelect { .. } => NativeCursorKind::TextIbeam,
@@ -7798,6 +8770,16 @@ pub fn resolve_editor_cursor(
                 EditClipTrimHandle::Playhead => NativeCursorKind::Hand,
             },
         };
+    }
+
+    if let Some(ref dd) = state.open_dropdown {
+        if dd
+            .hit_test(layout.width, layout.height, px, py)
+            .is_some()
+        {
+            return NativeCursorKind::Hand;
+        }
+        return NativeCursorKind::Arrow;
     }
 
     if let Some(dialog_rect) = layout.dialog_panel {
@@ -8335,6 +9317,34 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             value: None,
             children: Vec::new(),
         });
+        if layout.media_stt_lang_btn.width > 0.0 {
+            stage_children.push(UiAutomationNode {
+                automation_id: "media.sttLang".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr("editor.mediaStage.transcriptLanguage", "Transcript language")
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.media_stt_lang_btn,
+                value: Some(state.media_transcript_lang.clone()),
+                children: Vec::new(),
+            });
+        }
+        if layout.media_regen_btn.width > 0.0 {
+            stage_children.push(UiAutomationNode {
+                automation_id: "media.regenTranscript".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr("editor.mediaStage.regenerateTranscript", "Regenerate transcript")
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.media_regen_btn,
+                value: None,
+                children: Vec::new(),
+            });
+        }
     }
 
     let mut root_children = vec![
@@ -8587,6 +9597,43 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             bounds: dialog_bounds,
             value: state.export_status_text.clone(),
             children: dlg_children,
+        });
+    }
+
+    if let Some(ref dd) = state.open_dropdown {
+        let panel = dd.panel_rect(layout.width, layout.height);
+        let body_top = panel.y + OpenDropdownState::PAD_Y;
+        let body_bot = panel.y + panel.height - OpenDropdownState::PAD_Y;
+        let mut dd_children = Vec::new();
+        for (i, item) in dd.items.iter().enumerate() {
+            let r = dd.row_rect(panel, i);
+            if r.y + r.height < body_top || r.y > body_bot {
+                continue;
+            }
+            dd_children.push(UiAutomationNode {
+                automation_id: format!("dropdown.{i}"),
+                role: UiaRole::Button,
+                name: item.label.clone(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: r,
+                value: if item.checked {
+                    Some("checked".into())
+                } else {
+                    item.badge.clone()
+                },
+                children: Vec::new(),
+            });
+        }
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.dropdown".into(),
+            role: UiaRole::Pane,
+            name: "Dropdown".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: panel,
+            value: None,
+            children: dd_children,
         });
     }
 

@@ -797,9 +797,11 @@ mod tests {
     #[test]
     fn caption_cues_respect_trims_and_translations_and_scene_annotations() {
         let mut doc = sample_doc_with_transcript();
-        let mut settings = CaptionSettings::default();
-        settings.enabled = true;
-        settings.max_words_per_line = 3;
+        let mut settings = CaptionSettings {
+            enabled: true,
+            max_words_per_line: 3,
+            ..Default::default()
+        };
         write_caption_settings(&mut doc, &settings);
 
         let cues = derive_caption_cues(&doc, &settings);

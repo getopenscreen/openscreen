@@ -294,9 +294,39 @@ pub fn edited_timeline_duration_sec(doc: &AxcutDocument) -> f64 {
         .fold(0.0_f64, f64::max)
 }
 
-/// Resolve active speed multiplier at `timeline_sec` from `doc.timeline.speed_ranges` or
-/// `legacyEditor.speedRegions`.
+/// Parse a speed multiplier from an `AxcutRange::reason` string such as `"1.50×"`, `"2x"`, or `"0.5×"`.
+pub fn parse_speed_multiplier(reason: &str) -> f64 {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() {
+        return 1.5;
+    }
+    if let Ok(v) = trimmed.trim_end_matches(['×', 'x', 'X']).trim().parse::<f64>() {
+        if v.is_finite() && v > 0.0 {
+            return v.clamp(0.25, 8.0);
+        }
+    }
+    for tok in trimmed.split_whitespace() {
+        let cleaned = tok.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
+        if let Ok(v) = cleaned.parse::<f64>() {
+            if v.is_finite() && v > 0.0 {
+                return v.clamp(0.25, 8.0);
+            }
+        }
+    }
+    1.5
+}
+
+/// Resolve active speed multiplier at `timeline_sec` from `doc.timeline.speed_ranges` (canonical)
+/// or `legacyEditor.speedRegions` (fallback when `speed_ranges` is empty).
 pub fn effective_speed_at(doc: &AxcutDocument, timeline_sec: f64) -> f64 {
+    if !doc.timeline.speed_ranges.is_empty() {
+        for sp in &doc.timeline.speed_ranges {
+            if timeline_sec >= sp.start_sec && timeline_sec < sp.end_sec {
+                return parse_speed_multiplier(&sp.reason);
+            }
+        }
+        return 1.0;
+    }
     if let Some(editor) = &doc.legacy_editor {
         if let Some(regions) = editor.get("speedRegions").and_then(|v| v.as_array()) {
             let t_ms = timeline_sec * 1000.0;
@@ -305,7 +335,7 @@ pub fn effective_speed_at(doc: &AxcutDocument, timeline_sec: f64) -> f64 {
                 let e = r.get("endMs").and_then(|v| v.as_f64()).unwrap_or(-1.0);
                 let spd = r.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.0);
                 if t_ms >= s && t_ms < e && spd.is_finite() && spd > 0.0 {
-                    return spd;
+                    return spd.clamp(0.25, 8.0);
                 }
             }
         }

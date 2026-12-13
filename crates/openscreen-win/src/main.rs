@@ -236,40 +236,18 @@ fn run_windows_app() -> anyhow::Result<()> {
     }
 
     let audio_state = Arc::new(Mutex::new(SharedAudioMixerState::new(doc.clone(), 48_000)));
-    #[cfg(feature = "compositor-bridge")]
-    if let Some(first_clip) = doc.timeline.clips.first() {
-        if let Some(asset) = doc.assets.iter().find(|a| a.id == first_clip.asset_id) {
-            let resolved =
-                openscreen_win::compositor_bridge::resolve_scene_asset_path(&asset.original_path);
-            if std::path::Path::new(&resolved).is_file() {
-                let dur = asset.duration_sec.unwrap_or(600.0).max(1.0);
-                let audio_clone = Arc::clone(&audio_state);
-                std::thread::spawn(move || {
-                    if let Ok(Some(pcm)) =
-                        openscreen_compositor::audio::decode_clip_audio(&resolved, 0.0, dur)
-                    {
-                        if pcm.len() >= 2 {
-                            let peaks = openscreen_win::audio_wasapi::compute_waveform_peaks(
-                                &pcm[0], 120,
-                            );
-                            if let Ok(mut guard) = audio_clone.lock() {
-                                guard.waveform_peaks = Some(peaks);
-                                guard.decoded_pcm = Some((pcm[0].clone(), pcm[1].clone()));
-                            }
-                        } else if let Some(mono) = pcm.first() {
-                            let peaks =
-                                openscreen_win::audio_wasapi::compute_waveform_peaks(mono, 120);
-                            if let Ok(mut guard) = audio_clone.lock() {
-                                guard.waveform_peaks = Some(peaks);
-                                guard.decoded_pcm = Some((mono.clone(), mono.clone()));
-                            }
-                        }
-                    }
-                });
-            }
-        }
+    if let Ok(mut guard) = audio_state.lock() {
+        guard.clock.mute_recording = state.mute_recording;
+        guard.output_gain_linear = state.output_gain_linear();
     }
-    let _wasapi = WasapiOutputEngine::start(Arc::clone(&audio_state)).ok();
+    openscreen_win::audio_wasapi::spawn_decode_audio_for_doc(&doc, &audio_state, true);
+    let _wasapi = match WasapiOutputEngine::start(Arc::clone(&audio_state)) {
+        Ok(eng) => Some(eng),
+        Err(err) => {
+            eprintln!("[audio] WasapiOutputEngine::start failed (falling back to wall clock): {err:#}");
+            None
+        }
+    };
     let mut session = Win32PilotSession::create(
         state,
         audio_state,

@@ -40,6 +40,131 @@ pub const TTS_PROVIDER_SPECS: &[(&str, &str, &str, bool)] = &[
 
 pub const STT_LANGUAGE_CODES: &[&str] = &["auto", "en", "fr", "es", "de", "ja", "ar"];
 
+/// Full scrollable list of caption translation target languages `(code, native_label)`.
+pub const TRANSLATION_LANGUAGES: &[(&str, &str)] = &[
+    ("en", "English"),
+    ("fr", "Français"),
+    ("es", "Español"),
+    ("de", "Deutsch"),
+    ("it", "Italiano"),
+    ("pt", "Português"),
+    ("nl", "Nederlands"),
+    ("pl", "Polski"),
+    ("ru", "Русский"),
+    ("ar", "العربية"),
+    ("hi", "हिन्दी"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+    ("zh", "中文"),
+    ("tr", "Türkçe"),
+    ("sv", "Svenska"),
+    ("id", "Bahasa Indonesia"),
+    ("vi", "Tiếng Việt"),
+];
+
+/// Whisper model metadata `(display_name, ggml_filename_hint, size_label)`.
+pub const WHISPER_MODEL_SPECS: &[(&str, &str, &str)] = &[
+    ("Tiny", "ggml-tiny", "75 MB"),
+    ("Base", "ggml-base", "142 MB"),
+    ("Small", "ggml-small", "264 MB"),
+    ("Medium", "ggml-medium", "769 MB"),
+];
+
+/// Reasoning effort choices `(wire_id, display_label)` for reasoning-capable LLM providers.
+pub const REASONING_EFFORTS: &[(&str, &str)] = &[
+    ("low", "Low"),
+    ("medium", "Medium"),
+    ("high", "High"),
+];
+
+pub fn provider_supports_reasoning(provider_id: &str) -> bool {
+    matches!(provider_id, "openai" | "anthropic" | "google" | "openrouter")
+}
+
+/// Compare two semver strings such as `"2.5.0"` and `"v2.6.1"`.
+pub fn compare_semver(current: &str, latest: &str) -> std::cmp::Ordering {
+    fn parse_parts(s: &str) -> (u64, u64, u64) {
+        let core = s.trim().trim_start_matches(['v', 'V']);
+        let main = core.split(['-', '+']).next().unwrap_or(core);
+        let mut it = main.split('.');
+        let maj = it.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let min = it.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let pat = it.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        (maj, min, pat)
+    }
+    parse_parts(current).cmp(&parse_parts(latest))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_url: String,
+}
+
+/// Parse a GitHub Releases API JSON payload into an `UpdateCheckResult`.
+pub fn parse_github_release_payload(
+    current_version: &str,
+    body: &[u8],
+) -> anyhow::Result<UpdateCheckResult> {
+    let val: serde_json::Value = serde_json::from_slice(body)?;
+    let tag = val
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Release feed missing tag_name"))?;
+    let url = val
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/siddharthvaddem/openscreen/releases/latest")
+        .to_string();
+    let update_available = compare_semver(current_version, tag) == std::cmp::Ordering::Less;
+    Ok(UpdateCheckResult {
+        current_version: current_version.trim_start_matches(['v', 'V']).to_string(),
+        latest_version: tag.trim_start_matches(['v', 'V']).to_string(),
+        update_available,
+        release_url: url,
+    })
+}
+
+/// Perform a real HTTPS check against the configured OpenScreen GitHub Releases API endpoint.
+pub fn check_latest_github_release(
+    current_version: &str,
+    url_override: Option<&str>,
+) -> anyhow::Result<UpdateCheckResult> {
+    let env_url = std::env::var("OPENSCREEN_UPDATE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let endpoint = url_override
+        .or(env_url.as_deref())
+        .unwrap_or("https://api.github.com/repos/siddharthvaddem/openscreen/releases/latest");
+    #[cfg(windows)]
+    {
+        let headers = [
+            ("Accept", "application/vnd.github+json"),
+            ("User-Agent", "OpenScreen-Native/2.5.0"),
+        ];
+        let (status, body) = winhttp_request_bytes(
+            "GET",
+            endpoint,
+            &headers,
+            None,
+            std::time::Duration::from_secs(10),
+        )?;
+        if !(200..=299).contains(&status) {
+            anyhow::bail!("Update server returned HTTP {status}");
+        }
+        parse_github_release_payload(current_version, &body)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (current_version, endpoint);
+        anyhow::bail!("Native HTTPS update check not implemented on this target")
+    }
+}
+
 /// Platform native binary staging directory under `electron/native/bin/<platform_bin_dir>/`.
 pub const fn platform_bin_dir() -> &'static str {
     if cfg!(windows) {
@@ -81,6 +206,60 @@ impl Default for NativeTtsAudioConfig {
     }
 }
 
+/// Unified persisted recording preferences shared between the floating HUD and Record Stage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingPrefs {
+    #[serde(default)]
+    pub system_audio: bool,
+    #[serde(default)]
+    pub mic_enabled: bool,
+    #[serde(default)]
+    pub camera_enabled: bool,
+    #[serde(default)]
+    pub mic_device_id: Option<String>,
+    #[serde(default)]
+    pub cam_device_id: Option<String>,
+    #[serde(default = "default_camera_quality")]
+    pub camera_quality: String,
+    #[serde(default = "default_true")]
+    pub editable_cursor: bool,
+    #[serde(default = "default_true")]
+    pub auto_zoom: bool,
+    #[serde(default)]
+    pub hide_desktop_icons: bool,
+    #[serde(default)]
+    pub countdown_sec: u8,
+    #[serde(default)]
+    pub recordings_dir: Option<String>,
+}
+
+fn default_camera_quality() -> String {
+    "1080p".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for RecordingPrefs {
+    fn default() -> Self {
+        Self {
+            system_audio: false,
+            mic_enabled: false,
+            camera_enabled: false,
+            mic_device_id: None,
+            cam_device_id: None,
+            camera_quality: default_camera_quality(),
+            editable_cursor: true,
+            auto_zoom: true,
+            hide_desktop_icons: false,
+            countdown_sec: 0,
+            recordings_dir: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedNativeSettings {
@@ -92,6 +271,8 @@ pub struct PersistedNativeSettings {
     pub recordings_dir: Option<String>,
     #[serde(default)]
     pub rec_countdown_sec: u8,
+    #[serde(default)]
+    pub recording_prefs: RecordingPrefs,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -101,6 +282,24 @@ struct PersistedRecordingSettings {
     recordings_dir: Option<String>,
     #[serde(default)]
     rec_countdown_sec: u8,
+    #[serde(default)]
+    system_audio: bool,
+    #[serde(default)]
+    mic_enabled: bool,
+    #[serde(default)]
+    camera_enabled: bool,
+    #[serde(default)]
+    mic_device_id: Option<String>,
+    #[serde(default)]
+    cam_device_id: Option<String>,
+    #[serde(default)]
+    camera_quality: Option<String>,
+    #[serde(default)]
+    editable_cursor: Option<bool>,
+    #[serde(default)]
+    auto_zoom: Option<bool>,
+    #[serde(default)]
+    hide_desktop_icons: bool,
 }
 
 const RECORDING_CONFIG_FILE: &str = "recording-settings.json";
@@ -127,6 +326,7 @@ impl Default for PersistedNativeSettings {
             tts_audio_config: NativeTtsAudioConfig::default(),
             recordings_dir: None,
             rec_countdown_sec: 0,
+            recording_prefs: RecordingPrefs::default(),
         }
     }
 }
@@ -294,8 +494,24 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
     }
     if let Ok(raw) = fs::read_to_string(config_dir.join(RECORDING_CONFIG_FILE)) {
         if let Ok(parsed) = serde_json::from_str::<PersistedRecordingSettings>(&raw) {
-            out.recordings_dir = parsed.recordings_dir;
+            out.recordings_dir = parsed.recordings_dir.clone();
             out.rec_countdown_sec = parsed.rec_countdown_sec;
+            out.recording_prefs = RecordingPrefs {
+                system_audio: parsed.system_audio,
+                mic_enabled: parsed.mic_enabled,
+                camera_enabled: parsed.camera_enabled,
+                mic_device_id: parsed.mic_device_id,
+                cam_device_id: parsed.cam_device_id,
+                camera_quality: parsed
+                    .camera_quality
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(default_camera_quality),
+                editable_cursor: parsed.editable_cursor.unwrap_or(true),
+                auto_zoom: parsed.auto_zoom.unwrap_or(true),
+                hide_desktop_icons: parsed.hide_desktop_icons,
+                countdown_sec: parsed.rec_countdown_sec,
+                recordings_dir: parsed.recordings_dir,
+            };
         }
     }
     out
@@ -323,11 +539,29 @@ pub fn save_persisted_settings(
         config_dir.join(TTS_CONFIG_FILE),
         serde_json::to_string_pretty(&settings.tts_audio_config)?,
     )?;
+    let rec_dir = settings
+        .recordings_dir
+        .clone()
+        .or_else(|| settings.recording_prefs.recordings_dir.clone());
+    let countdown = if settings.rec_countdown_sec > 0 {
+        settings.rec_countdown_sec
+    } else {
+        settings.recording_prefs.countdown_sec
+    };
     fs::write(
         config_dir.join(RECORDING_CONFIG_FILE),
         serde_json::to_string_pretty(&PersistedRecordingSettings {
-            recordings_dir: settings.recordings_dir.clone(),
-            rec_countdown_sec: settings.rec_countdown_sec,
+            recordings_dir: rec_dir,
+            rec_countdown_sec: countdown,
+            system_audio: settings.recording_prefs.system_audio,
+            mic_enabled: settings.recording_prefs.mic_enabled,
+            camera_enabled: settings.recording_prefs.camera_enabled,
+            mic_device_id: settings.recording_prefs.mic_device_id.clone(),
+            cam_device_id: settings.recording_prefs.cam_device_id.clone(),
+            camera_quality: Some(settings.recording_prefs.camera_quality.clone()),
+            editable_cursor: Some(settings.recording_prefs.editable_cursor),
+            auto_zoom: Some(settings.recording_prefs.auto_zoom),
+            hide_desktop_icons: settings.recording_prefs.hide_desktop_icons,
         })?,
     )?;
     Ok(())
@@ -1347,4 +1581,83 @@ pub fn decode_video_frame_png(
         return None;
     }
     Some(output.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_prefs_persist_and_load_with_backward_compat() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_rec_prefs_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Backward compat: legacy settings JSON without `recordingPrefs` loads sensible defaults.
+        std::fs::write(
+            dir.join("recording-settings.json"),
+            r#"{"llmProviderId":"openai","llmModelId":"gpt-4o"}"#,
+        )
+        .unwrap();
+        let legacy = load_persisted_settings(&dir);
+        assert!(legacy.recording_prefs.editable_cursor);
+        assert!(legacy.recording_prefs.auto_zoom);
+        assert_eq!(legacy.recording_prefs.camera_quality, "1080p");
+        assert!(!legacy.recording_prefs.mic_enabled);
+
+        // Full RecordingPrefs roundtrip (A1-3).
+        let settings = PersistedNativeSettings {
+            recording_prefs: RecordingPrefs {
+                system_audio: true,
+                mic_enabled: true,
+                camera_enabled: true,
+                mic_device_id: Some("{0.0.1.00000000}.{mic-usb}".into()),
+                cam_device_id: Some("@device:pnp:\\\\?\\usb#vid_046d".into()),
+                camera_quality: "1440p".into(),
+                editable_cursor: false,
+                auto_zoom: false,
+                hide_desktop_icons: true,
+                countdown_sec: 3,
+                recordings_dir: Some("D:\\Captures".into()),
+            },
+            ..Default::default()
+        };
+        save_persisted_settings(&dir, &settings).unwrap();
+        let loaded = load_persisted_settings(&dir);
+        assert_eq!(loaded.recording_prefs, settings.recording_prefs);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn semver_comparison_and_github_release_parser_detect_updates() {
+        assert_eq!(compare_semver("2.5.0", "2.5.0"), std::cmp::Ordering::Equal);
+        assert_eq!(compare_semver("2.5.0", "2.6.0"), std::cmp::Ordering::Less);
+        assert_eq!(compare_semver("v2.10.0", "2.9.9"), std::cmp::Ordering::Greater);
+        assert_eq!(compare_semver("2.5.1-rc.1", "2.5.0"), std::cmp::Ordering::Greater);
+
+        let newer = parse_github_release_payload(
+            "2.5.0",
+            br#"{"tag_name":"v2.6.0","html_url":"https://github.com/getopenscreen/openscreen/releases/tag/v2.6.0","name":"v2.6.0"}"#,
+        )
+        .unwrap();
+        assert!(newer.update_available);
+        assert_eq!(newer.latest_version, "2.6.0");
+        assert!(newer.release_url.contains("/releases/tag/v2.6.0"));
+
+        let same = parse_github_release_payload(
+            "2.5.0",
+            br#"{"tag_name":"v2.5.0","html_url":"https://github.com/getopenscreen/openscreen/releases/tag/v2.5.0"}"#,
+        )
+        .unwrap();
+        assert!(!same.update_available);
+
+        assert!(provider_supports_reasoning("openai"));
+        assert!(provider_supports_reasoning("anthropic"));
+        assert!(provider_supports_reasoning("google"));
+        assert!(!provider_supports_reasoning("ollama"));
+    }
 }

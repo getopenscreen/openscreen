@@ -346,9 +346,37 @@ mod tests {
         assert_eq!(state.padding_pct, 48.0);
         assert!(!state.presets_menu_open);
 
+        // D-8: GenerateVoiceover in ui_model must NOT fabricate a placeholder fake audio track;
+        // real voiceover synthesis runs asynchronously via win_shell::spawn_tts_synthesis.
         assert_eq!(state.doc.audio_tracks.len(), 0);
         state.apply_panel_action(InspectorControlAction::GenerateVoiceover);
-        assert_eq!(state.doc.audio_tracks.len(), 1);
+        assert_eq!(
+            state.doc.audio_tracks.len(),
+            0,
+            "D-8: ui_model must not inject fake placeholder audio tracks"
+        );
+        // Adding a genuine synthesized AxcutAudioTrack renders on Lane 5 as TimelinePillKind::Audio.
+        state.doc.audio_tracks.push(openscreen_core::document::AxcutAudioTrack {
+            id: "vo_real_1".into(),
+            track_id: Some("voiceover".into()),
+            start_ms: 500.0,
+            end_ms: 2500.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(2.0),
+            asset_id: "tts_real".into(),
+            kind: openscreen_core::document::AudioTrackKind::Voiceover,
+            duration_sec: 2.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 40,
+            fade_out_ms: 60,
+            end_overflow_ms: None,
+            muted: false,
+            label: "Voiceover".into(),
+            origin: openscreen_core::document::RegionOrigin::Agent,
+        });
         let lay_after = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_after
             .pills
@@ -1998,5 +2026,473 @@ mod tests {
             .expect("hud.pop.countdown chip");
         assert_eq!(hcd.action, HudPopoverAction::ToggleCountdown);
         assert!(hcd.active && hcd.label == "Countdown: 3s");
+    }
+
+    #[test]
+    fn round12a_waves_1_2_3_audio_format_fill_clip_crud_copy_paste_duplicate_and_undo() {
+        use crate::ui_model::{
+            clip_delete_badge_rect, hit_test_editor_ui, ActiveDialog, CamLayoutPreset,
+            FrameStyleKind, InspectorControlAction, TimelinePillKind, UiControlHit,
+        };
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+
+        // 1. Wave 1 (`A2-4`, `A2-5`): canonical `audioGainDb` + `recordingMuted` + linear gain math.
+        // `SetOutputGain(150.0)` maps `150%` -> `+6.0 dB`.
+        state.apply_panel_action(InspectorControlAction::SetOutputGain(150.0));
+        assert!((state.output_gain_pct - 150.0).abs() < 1e-4);
+        assert!((state.output_gain_linear() - 10.0_f32.powf(6.0 / 20.0)).abs() < 1e-3);
+        assert_eq!(
+            state
+                .doc
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("audioGainDb"))
+                .and_then(|v| v.as_f64()),
+            Some(6.0)
+        );
+        state.apply_panel_action(InspectorControlAction::ToggleMuteRecording);
+        assert!(state.mute_recording);
+        assert_eq!(
+            state
+                .doc
+                .legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("recordingMuted"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        state.apply_panel_action(InspectorControlAction::ResetAudio);
+        assert!(!state.mute_recording);
+        assert!((state.output_gain_pct - 100.0).abs() < 1e-4);
+
+        // 2. Wave 2 (`E-3`): `format_fill_available()` requires `FrameStyleKind::None` and non-block layout.
+        state.apply_panel_action(InspectorControlAction::SetAspectRatio("9:16".into()));
+        state.frame_style = FrameStyleKind::None;
+        state.cam_layout_preset = CamLayoutPreset::PictureInPicture;
+        assert!(state.format_fill_available(), "9:16 without frame or block layout allows format fill");
+        state.frame_style = FrameStyleKind::Laptop;
+        assert!(!state.format_fill_available(), "Laptop frame disables format fill");
+        state.frame_style = FrameStyleKind::None;
+        state.cam_layout_preset = CamLayoutPreset::DualFrame;
+        assert!(!state.format_fill_available(), "DualFrame disables format fill");
+        state.cam_layout_preset = CamLayoutPreset::VerticalStack;
+        assert!(!state.format_fill_available(), "VerticalStack disables format fill");
+        state.cam_layout_preset = CamLayoutPreset::PictureInPicture;
+
+        // 3. Wave 3 (`D-1`): Export dialog quality cards reflect shared `compute_export_dimensions` for 9:16.
+        state.dialog = ActiveDialog::Export;
+        let exp_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let card_1080 = exp_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.q.1080p")
+            .expect("dlg.q.1080p card");
+        assert_eq!(card_1080.value_label, "1080 × 1920");
+        state.dialog = ActiveDialog::None;
+
+        // 4. Wave 3 (`C-1`, `C-2`, `C-5`): Clip delete badge hit-test + DeleteSelectedRegion + Undo.
+        let clip_id = state.doc.timeline.clips[0].id.clone();
+        state.selected_id = Some(clip_id.clone());
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let clip_pill = lay
+            .pills
+            .iter()
+            .find(|p| p.kind == TimelinePillKind::Clip && p.id == clip_id)
+            .expect("selected clip pill");
+        assert!(clip_pill.selected);
+        let del_badge = clip_delete_badge_rect(clip_pill.rect, true).expect("delete badge rect");
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &lay,
+                del_badge.x + del_badge.width * 0.5,
+                del_badge.y + del_badge.height * 0.5
+            ),
+            Some(UiControlHit::DeleteClip(clip_id.clone()))
+        );
+
+        let hist_before_noop = state.history.undo_labels().len();
+        state.selected_id = Some("nonexistent_id".into());
+        state.apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
+        assert_eq!(
+            state.history.undo_labels().len(),
+            hist_before_noop,
+            "deleting a nonexistent selection must not push an empty undo snapshot"
+        );
+
+        state.selected_id = Some(clip_id.clone());
+        state.apply_panel_action(InspectorControlAction::DeleteSelectedRegion);
+        assert!(state.doc.timeline.clips.is_empty());
+        assert!(!state.doc.assets.is_empty(), "deleting clip preserves source assets");
+        assert!(state.undo().is_some(), "Undo restores deleted clip");
+        assert_eq!(state.doc.timeline.clips.len(), 1);
+
+        // 5. Wave 3 (`C-3`): Duplicate & Copy/Paste work for clips and regions (never delete!).
+        state.selected_id = Some(clip_id.clone());
+        assert!(state.duplicate_selected_region());
+        assert_eq!(state.doc.timeline.clips.len(), 2, "Duplicate appends a second clip");
+        assert!(state.copy_selected_region());
+        assert!(state.paste_copied_region());
+        assert_eq!(state.doc.timeline.clips.len(), 3, "Paste appends a third clip");
+    }
+
+    #[test]
+    fn round12b_dropdowns_inspector_coupling_and_functional_gaps() {
+        use crate::ui_model::{
+            compute_editor_layout, hit_test_editor_ui, ActiveDialog, CamMaskShape, DropdownKind,
+            DropdownOptionAction, EditorPilotState, EditorWorkspaceMode, HudPilotState,
+            HudPopoverKind, InspectorControlAction, InspectorFacet, OpenDropdownState, RectF,
+            TimelinePillKind, TranscriptSubtab, UiControlHit,
+        };
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+
+        // 1. Priority B (B-1..B-9): Reusable floating OpenDropdownState (open, scroll >8 rows, keyboard nav, hit-test priority #0).
+        let mut lay = compute_editor_layout(&state, 1440.0, 900.0);
+        // When TopBar locale button is visible, clicking it emits OpenLocaleDropdown (not CycleLocale) (B-7).
+        lay.locale_btn = RectF { x: 920.0, y: 10.0, width: 44.0, height: 32.0 };
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &lay,
+                lay.locale_btn.x + lay.locale_btn.width * 0.5,
+                lay.locale_btn.y + lay.locale_btn.height * 0.5
+            ),
+            Some(UiControlHit::OpenLocaleDropdown)
+        );
+        state.toggle_dropdown_for_kind(DropdownKind::Locale, lay.locale_btn);
+        {
+            let dd = state.open_dropdown.as_mut().expect("Locale dropdown open");
+            assert_eq!(dd.items.len(), 18, "all 18 locales listed in dropdown");
+            assert!(dd.max_scroll() > 0.0, "18 rows > 8 visible rows must scroll");
+            dd.scroll_by(120.0);
+            assert!(dd.scroll_y > 0.0 && dd.scroll_y <= dd.max_scroll());
+            dd.scroll_by(-9999.0);
+            assert_eq!(dd.scroll_y, 0.0);
+            dd.hovered_idx = Some(0);
+            dd.move_selection(1);
+            assert_eq!(dd.hovered_idx, Some(1));
+            dd.move_selection(-1);
+            assert_eq!(dd.hovered_idx, Some(0));
+            assert!(matches!(
+                dd.active_action(),
+                Some(DropdownOptionAction::SelectLocale(_))
+            ));
+        }
+        // Hit-test Priority #0: clicking row 0 returns DropdownOption(0), clicking outside returns DismissDropdown.
+        let panel = state
+            .open_dropdown
+            .as_ref()
+            .unwrap()
+            .panel_rect(lay.width, lay.height);
+        let row0 = state.open_dropdown.as_ref().unwrap().row_rect(panel, 0);
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &lay,
+                row0.x + row0.width * 0.5,
+                row0.y + row0.height * 0.5
+            ),
+            Some(UiControlHit::DropdownOption(0))
+        );
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay, 5.0, lay.height - 5.0),
+            Some(UiControlHit::DismissDropdown)
+        );
+        state.open_dropdown = None;
+
+        // Verify all formerly cycling selectors emit OpenDropdown(...) instead of Cycle* (B-1..B-6, B-8).
+        state.rec_mic = true;
+        state.rec_camera = true;
+        state.rec_mic_devices = vec!["Mic A".into(), "Mic B".into()];
+        state.rec_cam_devices = vec!["Cam A".into(), "Cam B".into()];
+        state.mode = EditorWorkspaceMode::Rec;
+        state.recordings_dir_override = Some(std::path::PathBuf::from("D:\\Recs"));
+        let rec_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(rec_lay
+            .inspector_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::RecMicDevice)));
+        assert!(rec_lay
+            .inspector_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::RecCamDevice)));
+        // B-10: sibling Reset folder button is present when recordings_dir_override is set.
+        assert!(rec_lay
+            .inspector_controls
+            .iter()
+            .any(|c| c.id == "rec.folder.reset" && c.action == InspectorControlAction::RecResetFolder));
+
+        // B-9: Media Stage Transcript Language dropdown & Regenerate button exist while preserving 141px cards.
+        state.mode = EditorWorkspaceMode::Media;
+        let media_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(media_lay.media_stt_lang_btn.width > 40.0);
+        assert!(media_lay.media_regen_btn.width > 60.0);
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &media_lay,
+                media_lay.media_stt_lang_btn.x + 10.0,
+                media_lay.media_stt_lang_btn.y + 10.0
+            ),
+            Some(UiControlHit::MediaTranscriptLangDropdown)
+        );
+        assert_eq!(
+            hit_test_editor_ui(
+                &state,
+                &media_lay,
+                media_lay.media_regen_btn.x + 10.0,
+                media_lay.media_regen_btn.y + 10.0
+            ),
+            Some(UiControlHit::MediaRegenerateTranscript)
+        );
+        state.mode = EditorWorkspaceMode::Edit;
+
+        // B-3, B-4: Audio TTS provider & Captions target language emit OpenDropdown.
+        state.facet = InspectorFacet::Audio;
+        state.audio_tts_expanded = true;
+        let aud_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(aud_lay
+            .inspector_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::TtsProvider)));
+        state.facet = InspectorFacet::Transcript;
+        state.transcript_subtab = TranscriptSubtab::Captions;
+        state.captions_enabled = true;
+        let cap_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(cap_lay
+            .inspector_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::CaptionTargetLang)));
+
+        // B-6, B-8: Settings Whisper Model + LLM Model List + Reasoning Effort (for OpenAI) emit OpenDropdown.
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::AudioStt;
+        let stt_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(stt_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::WhisperModel)));
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
+        state.provider_id = "openai".into();
+        state.settings_provider_detail_open = true;
+        let llm_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(llm_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::LlmModel)));
+        assert!(llm_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::ReasoningEffort)));
+        state.dialog = ActiveDialog::None;
+
+        // 2. B-11: HUD DeviceSettings renders 6 mics and 5 cams without `.take(4)` cap and scrolls.
+        let mut hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
+        hud.open_popover = HudPopoverKind::DeviceSettings;
+        let six_mics: Vec<String> = (1..=6).map(|i| format!("Microphone {i}")).collect();
+        let five_cams: Vec<String> = (1..=5).map(|i| format!("Webcam {i}")).collect();
+        hud.sync_popover_layout(&[], 0, &six_mics, 0, &five_cams, 0);
+        let mic_count_top = hud
+            .popover_items
+            .iter()
+            .filter(|it| it.id.starts_with("hud.pop.mic."))
+            .count();
+        assert_eq!(mic_count_top, 6, "all 6 microphones must be rendered (no .take(4) cap)");
+        hud.popover_scroll_y = 220.0;
+        hud.sync_popover_layout(&[], 0, &six_mics, 0, &five_cams, 4);
+        assert!(
+            hud.popover_items.iter().any(|it| it.id == "hud.pop.cam.4"),
+            "scrolling HUD DeviceSettings exposes the 5th camera (`hud.pop.cam.4`)"
+        );
+
+        // 3. Priority E (E-5..E-10): Inspector-to-Scene coupling parity.
+        // E-5: ApplyStudioPreset writes "frame" and "shadowIntensity".
+        state.apply_panel_action(InspectorControlAction::ApplyStudioPreset(1));
+        let leg = state.doc.legacy_editor.as_ref().unwrap();
+        assert!(leg.get("frame").is_some(), "E-5: ApplyStudioPreset must write legacyEditor.frame");
+        assert!(
+            leg.get("shadowIntensity").is_some(),
+            "E-5: ApplyStudioPreset must write legacyEditor.shadowIntensity"
+        );
+
+        // E-6: Cursor size defaults to 180.0 (3.60x) and ResetCursorSize writes 3.6.
+        let fresh = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        assert!((fresh.cursor_size_pct - 180.0).abs() < 1e-4, "E-6 default cursor_size_pct=180.0");
+        state.apply_panel_action(InspectorControlAction::SetCursorSize(250.0));
+        state.apply_panel_action(InspectorControlAction::ResetCursorSize);
+        assert!((state.cursor_size_pct - 180.0).abs() < 1e-4);
+        assert!(
+            (state.doc.legacy_editor.as_ref().unwrap()["cursorSize"].as_f64().unwrap() - 3.6).abs()
+                < 1e-4
+        );
+
+        // E-7: ToggleClickBounce writes 1.0 when enabled (matching v2.5.0).
+        state.cursor_click_bounce = false;
+        state.apply_panel_action(InspectorControlAction::ToggleClickBounce);
+        assert!(state.cursor_click_bounce);
+        assert!(
+            (state.doc.legacy_editor.as_ref().unwrap()["cursorClickBounce"]
+                .as_f64()
+                .unwrap()
+                - 1.0)
+                .abs()
+                < 1e-6
+        );
+
+        // E-8: sync_cached_fields_from_doc defaults cursorAutoHide to false when absent.
+        state.cursor_auto_hide = true;
+        if let Some(obj) = state
+            .doc
+            .legacy_editor
+            .as_mut()
+            .and_then(|v| v.as_object_mut())
+        {
+            obj.remove("cursorAutoHide");
+        }
+        state.sync_cached_fields_from_doc();
+        assert!(!state.cursor_auto_hide, "E-8: cursorAutoHide fallback must be false");
+
+        // E-9: ToggleVoiceEnhance persists "voiceEnhance" and syncs into SceneAudio.
+        assert!(!state.voice_enhance_enabled);
+        state.apply_panel_action(InspectorControlAction::ToggleVoiceEnhance);
+        assert!(state.voice_enhance_enabled);
+        assert_eq!(
+            state.doc.legacy_editor.as_ref().unwrap()["voiceEnhance"].as_bool(),
+            Some(true)
+        );
+        let sc = openscreen_core::scene::build_scene_description(
+            &state.doc,
+            openscreen_core::scene::SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert!(sc.audio.voice_enhance);
+
+        // E-10: SetCamShape preserves user-customized roundness.
+        state.apply_panel_action(InspectorControlAction::SetCamRoundness(42.0));
+        state.apply_panel_action(InspectorControlAction::SetCamShape(CamMaskShape::Square));
+        assert!(
+            (state.cam_roundness_pct - 42.0).abs() < 1e-4,
+            "E-10: SetCamShape must preserve user-customized roundness"
+        );
+
+        // 4. D-5: active_clip_for_edit resolves Clip #2 when playhead is inside Clip #2.
+        state.selected_id = Some(state.doc.timeline.clips[0].id.clone());
+        assert!(state.duplicate_selected_region());
+        assert_eq!(state.doc.timeline.clips.len(), 2);
+        let c2_id = state.doc.timeline.clips[1].id.clone();
+        let c2_mid = (state.doc.timeline.clips[1].timeline_start_sec
+            + state.doc.timeline.clips[1].timeline_end_sec)
+            * 0.5;
+        state.selected_id = None;
+        state.timeline_sec = c2_mid;
+        assert_eq!(
+            state.active_clip_for_edit().map(|c| c.id.as_str()),
+            Some(c2_id.as_str()),
+            "D-5: active_clip_for_edit must resolve clip at playhead"
+        );
+
+        // 5. D-12: Context menus open cleanly for timeline pills and Media cards.
+        state.open_timeline_context_menu(c2_id.clone(), TimelinePillKind::Clip, 240.0, 620.0);
+        let ctx_dd = state.open_dropdown.as_ref().expect("timeline context menu");
+        assert_eq!(ctx_dd.kind, DropdownKind::TimelineContext);
+        assert!(ctx_dd
+            .items
+            .iter()
+            .any(|it| it.action == DropdownOptionAction::ContextDeleteItem(c2_id.clone())));
+        assert!(ctx_dd
+            .items
+            .iter()
+            .any(|it| it.action == DropdownOptionAction::ContextSplitClipAtPlayhead(c2_id.clone())));
+
+        let a_id = state.doc.assets[0].id.clone();
+        state.open_media_card_context_menu(a_id.clone(), 180.0, 220.0);
+        let m_dd = state.open_dropdown.as_ref().expect("media card context menu");
+        assert_eq!(m_dd.kind, DropdownKind::MediaCardContext);
+        assert!(m_dd
+            .items
+            .iter()
+            .any(|it| it.action == DropdownOptionAction::ContextAddMediaToTimeline(a_id.clone())));
+        assert!(m_dd
+            .items
+            .iter()
+            .any(|it| it.action == DropdownOptionAction::ContextRevealInExplorer(a_id.clone())));
+
+        // 6. Verify OpenDropdownState clamps cleanly to viewport edges.
+        let edge_dd = OpenDropdownState {
+            kind: DropdownKind::Locale,
+            anchor: RectF { x: 1400.0, y: 880.0, width: 60.0, height: 28.0 },
+            items: m_dd.items.clone(),
+            scroll_y: 0.0,
+            hovered_idx: Some(0),
+            min_width: 210.0,
+        };
+        let clamped = edge_dd.panel_rect(1440.0, 900.0);
+        assert!(clamped.x + clamped.width <= 1440.0 - 11.0);
+        assert!(clamped.y >= 12.0 && clamped.y + clamped.height <= 900.0 - 11.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn round12_5_portrait_9_16_and_small_window_never_panic_on_render_or_layout() {
+        use crate::ui_model::{
+            safe_clamp_pos, safe_clamp_size, ActiveDialog, DropdownKind, EditorPilotState,
+            FrameStyleKind, InspectorControlAction, InspectorFacet, RectF,
+        };
+
+        // Unit sanity for panic-free clamp helpers (inverted bounds & NaN)
+        assert_eq!(safe_clamp_size(28.0, 56.0, 55.14), 55.14);
+        assert_eq!(safe_clamp_size(28.0, 120.0, -4.0), 1.0);
+        assert_eq!(safe_clamp_size(f32::NAN, 56.0, 55.14), 55.14);
+        assert_eq!(safe_clamp_pos(100.0, 8.0, -20.0), 8.0);
+        assert_eq!(safe_clamp_pos(f32::NAN, 8.0, 400.0), 8.0);
+
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite init failed");
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.apply_panel_action(InspectorControlAction::SetAspectRatio("9:16".into()));
+        state.apply_panel_action(InspectorControlAction::SetPadding(50.0));
+        state.cam_pip_enabled = true;
+        state.captions_enabled = true;
+        state.caption_settings.enabled = true;
+        state.timeline_sec = 2.0;
+        state.selected_id = state.doc.zoom_ranges.first().map(|z| z.id.clone());
+
+        // Render 9:16 portrait fallback card (win_rect.width ~114px!) + annotations + captions + webcam PiP
+        // across normal (1440x900), compact (640x480), and extreme tiny (320x240) windows without panicking.
+        for &(w, h) in &[(1440u32, 900u32), (640, 480), (320, 240)] {
+            let (px, lay) = pipeline
+                .render_to_bgra_pixels(w, h, 96.0, &state)
+                .expect("9:16 portrait render must not panic or fail");
+            assert_eq!(px.len(), (w * h * 4) as usize);
+            assert!(lay.viewport.width > 0.0 && lay.viewport.height > 0.0);
+        }
+
+        // Also stress-render 9:16 with Laptop/Phone frame, open dropdown, AppMenu, Presets, Transcript & EditClip!
+        state.apply_panel_action(InspectorControlAction::SetFrameStyle(FrameStyleKind::Phone));
+        state.facet = InspectorFacet::Transcript;
+        state.toggle_dropdown_for_kind(
+            DropdownKind::Locale,
+            RectF { x: 10.0, y: 10.0, width: 40.0, height: 28.0 },
+        );
+        let _ = pipeline
+            .render_to_bgra_pixels(640, 480, 96.0, &state)
+            .expect("9:16 Phone + dropdown render");
+        state.open_dropdown = None;
+        state.app_menu_open = true;
+        state.presets_menu_open = true;
+        let _ = pipeline
+            .render_to_bgra_pixels(320, 240, 96.0, &state)
+            .expect("320x240 menus render");
+        state.app_menu_open = false;
+        state.presets_menu_open = false;
+        state.open_edit_clip(None);
+        assert_eq!(state.dialog, ActiveDialog::EditClip);
+        let _ = pipeline
+            .render_to_bgra_pixels(640, 480, 96.0, &state)
+            .expect("640x480 EditClip dialog render");
     }
 }

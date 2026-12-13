@@ -41,6 +41,8 @@ pub enum DocumentCommand {
     #[serde(rename_all = "camelCase")]
     DeleteClip { clip_id: String },
     #[serde(rename_all = "camelCase")]
+    ReorderClip { clip_id: String, to_index: usize },
+    #[serde(rename_all = "camelCase")]
     AddZoomRegion {
         start_ms: f64,
         end_ms: f64,
@@ -333,13 +335,99 @@ pub fn apply_command_raw(
         }
 
         DocumentCommand::DeleteClip { clip_id } => {
-            let before = doc.timeline.clips.len();
-            doc.timeline.clips.retain(|c| c.id != clip_id);
-            if doc.timeline.clips.len() == before {
+            let Some(removed_idx) = doc.timeline.clips.iter().position(|c| c.id == clip_id) else {
                 bail!("clip `{clip_id}` not found");
-            }
+            };
+            let removed = doc.timeline.clips.remove(removed_idx);
+            let rem_start = removed.timeline_start_sec;
+            let rem_end = removed.timeline_end_sec;
+            let rem_dur = (rem_end - rem_start).max(0.0);
+            let rem_start_ms = rem_start * 1000.0;
+            let rem_end_ms = rem_end * 1000.0;
+            let rem_dur_ms = rem_dur * 1000.0;
+
+            // Prune clip-scoped trims, zooms, and annotations anchored to the removed clip.
+            // Keep source assets in `doc.assets` intact even if the last clip is removed.
+            doc.timeline
+                .trim_ranges
+                .retain(|t| t.clip_id.as_deref() != Some(clip_id.as_str()));
+
+            doc.zoom_ranges.retain_mut(|z| {
+                if z.clip_id.as_deref() == Some(clip_id.as_str()) {
+                    return false;
+                }
+                if doc.timeline.clips.is_empty() {
+                    return false;
+                }
+                if z.start_ms >= rem_start_ms - 1e-3 && z.end_ms <= rem_end_ms + 1e-3 {
+                    return false;
+                }
+                if z.start_ms >= rem_end_ms - 1e-3 {
+                    z.start_ms = (z.start_ms - rem_dur_ms).max(0.0);
+                    z.end_ms = (z.end_ms - rem_dur_ms).max(z.start_ms + 50.0);
+                } else if z.end_ms > rem_start_ms {
+                    z.end_ms = (z.end_ms - rem_dur_ms).max(z.start_ms + 50.0);
+                }
+                true
+            });
+
+            doc.annotations.retain_mut(|a| {
+                if a.clip_id.as_deref() == Some(clip_id.as_str()) {
+                    return false;
+                }
+                if doc.timeline.clips.is_empty() {
+                    return false;
+                }
+                if a.start_ms >= rem_start_ms - 1e-3 && a.end_ms <= rem_end_ms + 1e-3 {
+                    return false;
+                }
+                if a.start_ms >= rem_end_ms - 1e-3 {
+                    a.start_ms = (a.start_ms - rem_dur_ms).max(0.0);
+                    a.end_ms = (a.end_ms - rem_dur_ms).max(a.start_ms + 50.0);
+                } else if a.end_ms > rem_start_ms {
+                    a.end_ms = (a.end_ms - rem_dur_ms).max(a.start_ms + 50.0);
+                }
+                true
+            });
+
+            let ripple_ranges = |ranges: &mut Vec<crate::document::AxcutRange>, empty_clips: bool| {
+                ranges.retain_mut(|r| {
+                    if empty_clips {
+                        return false;
+                    }
+                    if r.start_sec >= rem_start - 1e-4 && r.end_sec <= rem_end + 1e-4 {
+                        return false;
+                    }
+                    if r.start_sec >= rem_end - 1e-4 {
+                        r.start_sec = (r.start_sec - rem_dur).max(0.0);
+                        r.end_sec = (r.end_sec - rem_dur).max(r.start_sec + 0.05);
+                    } else if r.end_sec > rem_start {
+                        r.end_sec = (r.end_sec - rem_dur).max(r.start_sec + 0.05);
+                    }
+                    r.end_sec > r.start_sec + 1e-3
+                });
+            };
+            let empty_clips = doc.timeline.clips.is_empty();
+            ripple_ranges(&mut doc.timeline.speed_ranges, empty_clips);
+            ripple_ranges(&mut doc.timeline.mute_ranges, empty_clips);
+
+            // Ripple-pack surviving clips contiguously on the timeline.
             doc.timeline.clips = resequence_clips(&doc.timeline.clips);
             Ok(("Delete clip".to_string(), None))
+        }
+
+        DocumentCommand::ReorderClip { clip_id, to_index } => {
+            let Some(from_idx) = doc.timeline.clips.iter().position(|c| c.id == clip_id) else {
+                bail!("clip `{clip_id}` not found");
+            };
+            let target = to_index.min(doc.timeline.clips.len().saturating_sub(1));
+            if from_idx == target {
+                return Ok(("Reorder clip".to_string(), Some(clip_id)));
+            }
+            let clip = doc.timeline.clips.remove(from_idx);
+            doc.timeline.clips.insert(target, clip);
+            doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+            Ok(("Reorder clip".to_string(), Some(clip_id)))
         }
 
         DocumentCommand::AddZoomRegion {
@@ -845,5 +933,184 @@ mod tests {
         )
         .unwrap();
         assert_eq!(doc.transcript.as_ref().unwrap().segments[0].text, "hello dear world");
+    }
+
+    #[test]
+    fn delete_clip_prunes_scoped_regions_ripples_and_preserves_assets() {
+        let mut doc = create_empty_document("del_clip", "Delete Clip", "2026-12-13T00:00:00Z");
+        for i in 1..=2 {
+            doc.assets.push(AxcutAsset {
+                id: format!("a{i}"),
+                kind: AssetKind::Video,
+                label: format!("take{i}.mp4"),
+                original_path: format!("take{i}.mp4"),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(5.0),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+            doc.timeline.clips.push(AxcutClip {
+                id: format!("c{i}"),
+                asset_id: format!("a{i}"),
+                source_start_sec: 0.0,
+                source_end_sec: Some(5.0),
+                timeline_start_sec: ((i - 1) * 5) as f64,
+                timeline_end_sec: (i * 5) as f64,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: format!("clip {i}"),
+                crop_region: None,
+                rotation: None,
+            });
+        }
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "tr1".into(),
+            asset_id: "a1".into(),
+            clip_id: Some("c1".into()),
+            start_sec: 1.0,
+            end_sec: 2.0,
+            reason: "trim".into(),
+            origin: RegionOrigin::User,
+        });
+        doc.zoom_ranges.push(AxcutZoomRegion {
+            id: "z1".into(),
+            start_ms: 1000.0,
+            end_ms: 2000.0,
+            depth: 2,
+            custom_scale: None,
+            focus: ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: None,
+            rotation_preset: None,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(1.0),
+            source_end_sec: Some(2.0),
+            hide_cursor: None,
+            source: Some(ZoomSource::Manual),
+        });
+        doc.zoom_ranges.push(AxcutZoomRegion {
+            id: "z2".into(),
+            start_ms: 6000.0,
+            end_ms: 7500.0,
+            depth: 2,
+            custom_scale: None,
+            focus: ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: None,
+            rotation_preset: None,
+            clip_id: Some("c2".into()),
+            source_start_sec: Some(1.0),
+            source_end_sec: Some(2.5),
+            hide_cursor: None,
+            source: Some(ZoomSource::Manual),
+        });
+        doc.timeline.speed_ranges.push(crate::document::AxcutRange {
+            start_sec: 1.0,
+            end_sec: 2.0,
+            reason: "2.00×".into(),
+        });
+        doc.timeline.speed_ranges.push(crate::document::AxcutRange {
+            start_sec: 6.0,
+            end_sec: 8.0,
+            reason: "1.50×".into(),
+        });
+
+        let mut hist = CommandHistory::default();
+        hist.apply(&mut doc, DocumentCommand::DeleteClip { clip_id: "c1".into() })
+            .unwrap();
+        // Remaining clip rippled to 0..5, c1-scoped regions pruned, c2-scoped regions shifted left by 5s, assets preserved.
+        assert_eq!(doc.timeline.clips.len(), 1);
+        assert_eq!(doc.timeline.clips[0].id, "c2");
+        assert!((doc.timeline.clips[0].timeline_start_sec - 0.0).abs() < 1e-6);
+        assert!((doc.timeline.clips[0].timeline_end_sec - 5.0).abs() < 1e-6);
+        assert!(doc.timeline.trim_ranges.is_empty());
+        assert_eq!(doc.zoom_ranges.len(), 1);
+        assert_eq!(doc.zoom_ranges[0].id, "z2");
+        assert!((doc.zoom_ranges[0].start_ms - 1000.0).abs() < 1e-3);
+        assert_eq!(doc.timeline.speed_ranges.len(), 1);
+        assert!((doc.timeline.speed_ranges[0].start_sec - 1.0).abs() < 1e-6);
+        assert_eq!(doc.assets.len(), 2, "source assets stay in Media Library");
+
+        // Deleting the LAST clip leaves timeline empty while preserving assets, and Undo restores it cleanly.
+        hist.apply(&mut doc, DocumentCommand::DeleteClip { clip_id: "c2".into() })
+            .unwrap();
+        assert!(doc.timeline.clips.is_empty());
+        assert!(doc.zoom_ranges.is_empty());
+        assert!(doc.timeline.speed_ranges.is_empty());
+        assert_eq!(doc.assets.len(), 2);
+
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc.timeline.clips.len(), 1);
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc.timeline.clips.len(), 2);
+    }
+
+    #[test]
+    fn reorder_clip_resequences_timeline_and_roundtrips_undo_redo() {
+        let mut doc = create_empty_document("reorder", "Reorder", "2026-12-13T00:00:00Z");
+        for (i, dur) in [(1usize, 3.0_f64), (2, 5.0), (3, 2.0)] {
+            doc.assets.push(AxcutAsset {
+                id: format!("a{i}"),
+                kind: AssetKind::Video,
+                label: format!("clip{i}.mp4"),
+                original_path: format!("clip{i}.mp4"),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(dur),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+            let start = doc
+                .timeline
+                .clips
+                .last()
+                .map(|c| c.timeline_end_sec)
+                .unwrap_or(0.0);
+            doc.timeline.clips.push(AxcutClip {
+                id: format!("c{i}"),
+                asset_id: format!("a{i}"),
+                source_start_sec: 0.0,
+                source_end_sec: Some(dur),
+                timeline_start_sec: start,
+                timeline_end_sec: start + dur,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: format!("clip {i}"),
+                crop_region: None,
+                rotation: None,
+            });
+        }
+
+        let mut hist = CommandHistory::default();
+        // Move c3 (2s) to index 0 -> [c3 (0..2), c1 (2..5), c2 (5..10)]
+        hist.apply(
+            &mut doc,
+            DocumentCommand::ReorderClip {
+                clip_id: "c3".into(),
+                to_index: 0,
+            },
+        )
+        .unwrap();
+        let ids: Vec<&str> = doc.timeline.clips.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["c3", "c1", "c2"]);
+        assert!((doc.timeline.clips[0].timeline_start_sec - 0.0).abs() < 1e-6);
+        assert!((doc.timeline.clips[0].timeline_end_sec - 2.0).abs() < 1e-6);
+        assert!((doc.timeline.clips[1].timeline_start_sec - 2.0).abs() < 1e-6);
+        assert!((doc.timeline.clips[1].timeline_end_sec - 5.0).abs() < 1e-6);
+        assert!((doc.timeline.clips[2].timeline_start_sec - 5.0).abs() < 1e-6);
+        assert!((doc.timeline.clips[2].timeline_end_sec - 10.0).abs() < 1e-6);
+
+        // Undo restores [c1, c2, c3] and Redo reapplies [c3, c1, c2]
+        assert!(hist.undo(&mut doc).is_some());
+        let ids_undo: Vec<&str> = doc.timeline.clips.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids_undo, vec!["c1", "c2", "c3"]);
+        assert!(hist.redo(&mut doc).is_some());
+        let ids_redo: Vec<&str> = doc.timeline.clips.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids_redo, vec!["c3", "c1", "c2"]);
     }
 }

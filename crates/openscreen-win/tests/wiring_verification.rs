@@ -300,7 +300,7 @@ fn document_mutating_panel_actions_always_set_scene_dirty() {
         InspectorControlAction::ToggleVoiceEnhance,
         InspectorControlAction::ToggleCaptions,
         InspectorControlAction::SelectCaptionStyle(1),
-        InspectorControlAction::CycleCaptionLanguage,
+        InspectorControlAction::SelectCaptionDisplayLang(Some("fr".into())),
         InspectorControlAction::SelectWallpaperNum(3),
         InspectorControlAction::ToggleCursor3d,
         InspectorControlAction::SetZoomDepth(3),

@@ -1484,13 +1484,19 @@ pub(crate) fn build_inspector_controls(
                     id: "aud.tts.prov".into(),
                     rect: RectF { x: ix, y, width: iw, height: 30.0 },
                     kind: PanelControlKind::PillButton,
-                    label: TTS_PROVIDERS[state.tts_provider_idx].to_string(),
+                    label: crate::settings_store::TTS_PROVIDER_SPECS
+                        .get(state.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len())
+                        .map(|(_, lbl, _, _)| (*lbl).to_string())
+                        .unwrap_or_else(|| "Gemini TTS".into()),
                     value_label: "▾".into(),
-                    active: false,
+                    active: state
+                        .open_dropdown
+                        .as_ref()
+                        .is_some_and(|d| d.kind == DropdownKind::TtsProvider),
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::CycleTtsProvider,
+                    action: InspectorControlAction::OpenDropdown(DropdownKind::TtsProvider),
                 });
                 y += 38.0;
                 controls.push(PanelControl {
@@ -1625,7 +1631,7 @@ pub(crate) fn build_inspector_controls(
                 label: state.tr("settings.cursor.size", "Size").to_string(),
                 value_label: format!("{:.2}×", state.cursor_size_pct / 50.0),
                 active: false,
-                slider_frac: ((state.cursor_size_pct - 60.0) / 120.0).clamp(0.0, 1.0),
+                slider_frac: ((state.cursor_size_pct - 75.0) / 225.0).clamp(0.0, 1.0),
                 swatch_colors: None,
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::SetCursorSize(state.cursor_size_pct),
@@ -1956,9 +1962,9 @@ pub(crate) fn build_inspector_controls(
                                 };
                                 let char_n = shown_text.chars().count().max(1) as f32;
                                 let ww = if is_editing {
-                                    (char_n * 8.0 + 16.0).clamp(34.0, iw)
+                                    crate::ui_model::safe_clamp_size(char_n * 8.0 + 16.0, 34.0, iw)
                                 } else {
-                                    (char_n * 7.4 + 6.0).clamp(16.0, iw)
+                                    crate::ui_model::safe_clamp_size(char_n * 7.4 + 6.0, 16.0, iw)
                                 };
                                 if cx > ix + 1.0 && cx + ww > ix + iw {
                                     cx = ix;
@@ -2191,18 +2197,11 @@ pub(crate) fn build_inspector_controls(
                         action: InspectorControlAction::None,
                     });
                     y += 24.0;
-                    let lang_label = match state.caption_target_lang.as_str() {
-                        "fr" => "Français",
-                        "es" => "Español",
-                        "de" => "Deutsch",
-                        "it" => "Italiano",
-                        "pt" => "Português",
-                        "ja" => "日本語",
-                        "ko" => "한국어",
-                        "zh" => "中文",
-                        "en" => "English",
-                        other => other,
-                    };
+                    let lang_label = crate::settings_store::TRANSLATION_LANGUAGES
+                        .iter()
+                        .find(|(code, _)| code.eq_ignore_ascii_case(&state.caption_target_lang))
+                        .map(|(_, lbl)| *lbl)
+                        .unwrap_or(state.caption_target_lang.as_str());
                     let sel_w = (iw - 8.0) * 0.57;
                     let tr_w = (iw - 8.0) - sel_w;
                     controls.push(PanelControl {
@@ -2211,11 +2210,14 @@ pub(crate) fn build_inspector_controls(
                         kind: PanelControlKind::PillButton,
                         label: lang_label.into(),
                         value_label: "▾".into(),
-                        active: false,
+                        active: state
+                            .open_dropdown
+                            .as_ref()
+                            .is_some_and(|d| d.kind == DropdownKind::CaptionTargetLang),
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::CycleCaptionTargetLang,
+                        action: InspectorControlAction::OpenDropdown(DropdownKind::CaptionTargetLang),
                     });
                     controls.push(PanelControl {
                         id: "cap.translate".into(),
@@ -2252,7 +2254,20 @@ pub(crate) fn build_inspector_controls(
                     });
                     y += 40.0;
 
-                    if cap.language.is_some() {
+                    let available_translations =
+                        openscreen_core::captions::read_caption_translations(&state.doc);
+                    if !available_translations.is_empty() || cap.language.is_some() {
+                        let disp_lbl = cap
+                            .language
+                            .as_deref()
+                            .map(|code| {
+                                crate::settings_store::TRANSLATION_LANGUAGES
+                                    .iter()
+                                    .find(|(c, _)| c.eq_ignore_ascii_case(code))
+                                    .map(|(_, l)| *l)
+                                    .unwrap_or(code)
+                            })
+                            .unwrap_or("Original");
                         controls.push(PanelControl {
                             id: "cap.lang".into(),
                             rect: RectF { x: ix, y, width: iw, height: 28.0 },
@@ -2260,30 +2275,34 @@ pub(crate) fn build_inspector_controls(
                             label: state
                                 .tr("settings.captions.displayLanguage", "Display language")
                                 .to_string(),
-                            value_label: format!(
-                                "{} ▾",
-                                cap.language.as_deref().unwrap_or("Original")
-                            ),
-                            active: true,
+                            value_label: format!("{disp_lbl} ▾"),
+                            active: state
+                                .open_dropdown
+                                .as_ref()
+                                .is_some_and(|d| d.kind == DropdownKind::CaptionDisplayLang),
                             slider_frac: 0.0,
                             swatch_colors: None,
                             visual: ControlVisual::Default,
-                            action: InspectorControlAction::CycleCaptionLanguage,
+                            action: InspectorControlAction::OpenDropdown(
+                                DropdownKind::CaptionDisplayLang,
+                            ),
                         });
                         y += 34.0;
-                        controls.push(PanelControl {
-                            id: "cap.delTrans".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 26.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: "Delete selected translation".into(),
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::DeleteCaptionTranslation,
-                        });
-                        y += 32.0;
+                        if cap.language.is_some() {
+                            controls.push(PanelControl {
+                                id: "cap.delTrans".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 26.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: "Delete selected translation".into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::DeleteCaptionTranslation,
+                            });
+                            y += 32.0;
+                        }
                     }
 
                     // Collapsible `▸ Customize` row matching S03/step_08.png
@@ -2658,11 +2677,14 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             kind: PanelControlKind::PillButton,
             label: mic_name,
             value_label: "▾".into(),
-            active: false,
+            active: state
+                .open_dropdown
+                .as_ref()
+                .is_some_and(|d| d.kind == DropdownKind::RecMicDevice),
             slider_frac: 0.0,
             swatch_colors: None,
             visual: ControlVisual::Default,
-            action: InspectorControlAction::CycleRecMicDevice,
+            action: InspectorControlAction::OpenDropdown(DropdownKind::RecMicDevice),
         });
         y += 38.0;
     }
@@ -2711,11 +2733,14 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             kind: PanelControlKind::PillButton,
             label: cam_name,
             value_label: "▾".into(),
-            active: false,
+            active: state
+                .open_dropdown
+                .as_ref()
+                .is_some_and(|d| d.kind == DropdownKind::RecCamDevice),
             slider_frac: 0.0,
             swatch_colors: None,
             visual: ControlVisual::Default,
-            action: InspectorControlAction::CycleRecCamDevice,
+            action: InspectorControlAction::OpenDropdown(DropdownKind::RecCamDevice),
         });
         y += 38.0;
     }
@@ -2802,15 +2827,22 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
                 .unwrap_or("recordings")
                 .to_string()
         };
+        let has_custom_dir = state.recordings_dir_override.is_some();
+        let reset_w = if has_custom_dir { 64.0 } else { 0.0 };
+        let picker_w = if has_custom_dir {
+            (iw - reset_w - 8.0).max(140.0)
+        } else {
+            iw
+        };
         out.push(PanelControl {
             id: "rec.folder.row".into(),
-            rect: RectF { x: ix, y, width: iw, height: row_h },
+            rect: RectF { x: ix, y, width: picker_w, height: row_h },
             kind: PanelControlKind::PillButton,
             label: state
                 .tr("editor.rec.recordingsFolder", "Recordings folder")
                 .to_string(),
             value_label: basename,
-            active: state.recordings_dir_override.is_some(),
+            active: has_custom_dir,
             slider_frac: 0.0,
             swatch_colors: None,
             visual: ControlVisual::RecRowPicker {
@@ -2818,15 +2850,17 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             },
             action: InspectorControlAction::RecChangeFolder,
         });
-        y += row_h;
-        if state.recordings_dir_override.is_some() && y + 28.0 <= max_y {
+        if has_custom_dir {
             out.push(PanelControl {
                 id: "rec.folder.reset".into(),
-                rect: RectF { x: ix + iw - 122.0, y: y - 6.0, width: 122.0, height: 24.0 },
+                rect: RectF {
+                    x: ix + picker_w + 8.0,
+                    y: y + (row_h - 28.0) * 0.5,
+                    width: reset_w,
+                    height: 28.0,
+                },
                 kind: PanelControlKind::PillButton,
-                label: state
-                    .tr("editor.rec.resetFolder", "Reset to default")
-                    .to_string(),
+                label: state.tr("common.actions.reset", "Reset").to_string(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,

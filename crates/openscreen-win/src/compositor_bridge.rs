@@ -69,6 +69,12 @@ pub struct CompositorLiveSession {
     screen_decoder: Option<Decoder>,
     webcam_path: Option<String>,
     webcam_decoder: Option<Decoder>,
+    raw_cursor: Option<CursorTrack>,
+    loaded_cursor_screen: Option<String>,
+    loaded_cursor_show: bool,
+    loaded_cursor_smoothing: f32,
+    scene_cursor_show: bool,
+    scene_cursor_smoothing: f32,
     scene_synced: bool,
     has_composed_frame: bool,
     anim_time_override_sec: Option<f64>,
@@ -102,6 +108,12 @@ impl CompositorLiveSession {
             screen_decoder: None,
             webcam_path: None,
             webcam_decoder: None,
+            raw_cursor: None,
+            loaded_cursor_screen: None,
+            loaded_cursor_show: true,
+            loaded_cursor_smoothing: f32::NAN,
+            scene_cursor_show: true,
+            scene_cursor_smoothing: 0.0,
             scene_synced: false,
             has_composed_frame: false,
             anim_time_override_sec: None,
@@ -174,6 +186,8 @@ impl CompositorLiveSession {
         let mut lp = live_params_from_scene(&scene);
         lp.has_webcam = self.webcam_decoder.is_some();
         self.cfg.cursor = scene.cursor.show;
+        self.scene_cursor_show = scene.cursor.show;
+        self.scene_cursor_smoothing = scene.cursor.smoothing;
         self.cfg.bg_blur = scene.effects.blur;
         self.cfg.mblur_n = if scene.effects.motion_blur > 0.01 {
             8
@@ -259,13 +273,38 @@ impl CompositorLiveSession {
         {
             self.screen_decoder = Some(unsafe { Decoder::open(&screen_file, &self.gpu)? });
             self.screen_path = Some(screen_file.clone());
-            if let Some(comp) = self.compositor.as_ref() {
+        }
+        if let Some(comp) = self.compositor.as_ref() {
+            let screen_changed = self.loaded_cursor_screen.as_deref() != Some(screen_file.as_str());
+            if screen_changed {
                 let cursor_path = format!("{screen_file}.cursor.json");
-                if Path::new(&cursor_path).is_file() {
-                    if let Ok(track) = CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0) {
-                        comp.set_cursor(track);
-                    }
+                self.raw_cursor = if Path::new(&cursor_path).is_file() {
+                    CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0).ok()
+                } else {
+                    None
+                };
+                self.loaded_cursor_screen = Some(screen_file.clone());
+                self.loaded_cursor_smoothing = f32::NAN;
+            }
+            let show_changed = self.loaded_cursor_show != self.scene_cursor_show;
+            let smooth_changed =
+                (self.loaded_cursor_smoothing - self.scene_cursor_smoothing).abs() > 1e-4
+                    || self.loaded_cursor_smoothing.is_nan();
+            if screen_changed || show_changed || smooth_changed {
+                if !self.scene_cursor_show {
+                    comp.clear_cursor();
+                } else if let Some(ref raw) = self.raw_cursor {
+                    let track = if self.scene_cursor_smoothing > 0.001 {
+                        raw.smoothed(self.scene_cursor_smoothing)
+                    } else {
+                        raw.clone()
+                    };
+                    comp.set_cursor(track);
+                } else {
+                    comp.clear_cursor();
                 }
+                self.loaded_cursor_show = self.scene_cursor_show;
+                self.loaded_cursor_smoothing = self.scene_cursor_smoothing;
             }
         }
 
@@ -867,6 +906,11 @@ impl AsyncVideoWorker {
         let mut screen_pool = DecoderPool::new(3);
         let mut webcam_pool = DecoderPool::new(3);
         let mut loaded_cursor_screen: Option<String> = None;
+        let mut raw_cursor: Option<CursorTrack> = None;
+        let mut loaded_cursor_show: bool = true;
+        let mut loaded_cursor_smoothing: f32 = f32::NAN;
+        let mut scene_cursor_show: bool = true;
+        let mut scene_cursor_smoothing: f32 = 0.0;
         let mut gop_cache = GopGpuCache::new();
         let mut current_doc: Option<Arc<AxcutDocument>> = None;
         let mut synced_scene_gen: u64 = u64::MAX;
@@ -949,6 +993,8 @@ impl AsyncVideoWorker {
                     Ok(scene) => {
                         let lp = live_params_from_scene(&scene);
                         cfg.cursor = scene.cursor.show;
+                        scene_cursor_show = scene.cursor.show;
+                        scene_cursor_smoothing = scene.cursor.smoothing;
                         cfg.bg_blur = scene.effects.blur;
                         full_mblur_n = if scene.effects.motion_blur > 0.01 { 8 } else { 1 };
                         comp.set_live_params(lp);
@@ -1048,14 +1094,37 @@ impl AsyncVideoWorker {
                 }
             }
 
-            if loaded_cursor_screen.as_deref() != Some(screen_file.as_str()) {
+            let cursor_screen_changed =
+                loaded_cursor_screen.as_deref() != Some(screen_file.as_str());
+            if cursor_screen_changed {
                 let cursor_path = format!("{screen_file}.cursor.json");
-                if Path::new(&cursor_path).is_file() {
-                    if let Ok(track) = CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0) {
-                        comp.set_cursor(track);
-                    }
-                }
+                raw_cursor = if Path::new(&cursor_path).is_file() {
+                    CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0).ok()
+                } else {
+                    None
+                };
                 loaded_cursor_screen = Some(screen_file.clone());
+                loaded_cursor_smoothing = f32::NAN;
+            }
+            if cursor_screen_changed
+                || loaded_cursor_show != scene_cursor_show
+                || (loaded_cursor_smoothing - scene_cursor_smoothing).abs() > 1e-4
+                || loaded_cursor_smoothing.is_nan()
+            {
+                if !scene_cursor_show {
+                    comp.clear_cursor();
+                } else if let Some(ref raw) = raw_cursor {
+                    let track = if scene_cursor_smoothing > 0.001 {
+                        raw.smoothed(scene_cursor_smoothing)
+                    } else {
+                        raw.clone()
+                    };
+                    comp.set_cursor(track);
+                } else {
+                    comp.clear_cursor();
+                }
+                loaded_cursor_show = scene_cursor_show;
+                loaded_cursor_smoothing = scene_cursor_smoothing;
             }
 
             let fast_keyframe = req.scrubbing

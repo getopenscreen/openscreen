@@ -4144,11 +4144,28 @@ pub fn cursor_alpha(
 /// texture), en fraction 0..1 par axe ; `None` hors coupe. Le test « pointeur dans la coupe »
 /// de `plan_cursor`, repris tel quel par l'impact du clic.
 pub fn cursor_plane_point(cut: [f32; 4], uv_max: [f32; 2], p: (f32, f32)) -> Option<[f32; 2]> {
+    cursor_plane_point_with_margin(cut, uv_max, p, 0.0)
+}
+
+/// Variant of `cursor_plane_point` allowing a small normalized edge margin `margin >= 0`
+/// (e.g., `0.06` when `clip_to_bounds == false` and not in a block layout slot) so an
+/// editable cursor near or slightly past a cropped screen edge remains visible and can
+/// overhang cleanly into the wallpaper padding instead of vanishing at `fx < 0` or `fx > 1`.
+pub fn cursor_plane_point_with_margin(
+    cut: [f32; 4],
+    uv_max: [f32; 2],
+    p: (f32, f32),
+    margin: f32,
+) -> Option<[f32; 2]> {
     let [su0, sv0, su1, sv1] = cut;
     let (hu, hv) = ((su1 - su0) * 0.5, (sv1 - sv0) * 0.5);
+    if hu.abs() <= 1e-6 || hv.abs() <= 1e-6 {
+        return None;
+    }
     let fx = (p.0 * uv_max[0] - su0) / (2.0 * hu);
     let fy = (p.1 * uv_max[1] - sv0) / (2.0 * hv);
-    ((0.0..=1.0).contains(&fx) && (0.0..=1.0).contains(&fy)).then_some([fx, fy])
+    let m = margin.max(0.0);
+    ((-m..=(1.0 + m)).contains(&fx) && (-m..=(1.0 + m)).contains(&fy)).then_some([fx, fy])
 }
 
 /// L'impact des clics (la bascule `regions::click_impact`, le recul `regions::click_press`) avec
@@ -4209,10 +4226,12 @@ struct CursorPlacer<'a> {
     /// Centre du plan en px de sortie.
     quad_center_px: [f32; 2],
     model3d: bool,
+    /// Normalized edge overhang tolerance (`0.0` for strict cut / block slots, `0.06` when free overhang is allowed).
+    edge_margin: f32,
 }
 
 impl<'a> CursorPlacer<'a> {
-    fn new(g: &'a FrameGeometry, input: &CursorPlanInput<'a>, model3d: bool) -> Self {
+    fn new(g: &'a FrameGeometry, input: &CursorPlanInput<'a>, model3d: bool, edge_margin: f32) -> Self {
         let [rw, rh] = input.render_px;
         let s_px = [g.s_dst[2] * rw, g.s_dst[3] * rh];
         CursorPlacer {
@@ -4224,6 +4243,7 @@ impl<'a> CursorPlacer<'a> {
             tilt: g.screen_tilt(s_px),
             quad_center_px: [(g.s_dst[0] + g.s_dst[2] * 0.5) * rw, (g.s_dst[1] + g.s_dst[3] * 0.5) * rh],
             model3d,
+            edge_margin,
         }
     }
 
@@ -4237,7 +4257,7 @@ impl<'a> CursorPlacer<'a> {
     /// `None` hors de la coupe courante (zoom serré, hors écran).
     fn place(&self, cxy: Option<(f32, f32)>, dst: [f32; 4]) -> Option<CursorPlacement> {
         let [rw, rh] = self.render_px;
-        let [fx, fy] = cursor_plane_point(self.g.cut, self.uv_max, cxy?)?;
+        let [fx, fy] = cursor_plane_point_with_margin(self.g.cut, self.uv_max, cxy?, self.edge_margin)?;
         Some(match self.tilt.as_ref() {
             Some(&quad) => CursorPlacement::Tilted {
                 plane_pt: [fx, fy],
@@ -4289,7 +4309,7 @@ pub struct EffectPointer {
 pub fn effect_pointer(g: &FrameGeometry, input: &CursorPlanInput) -> EffectPointer {
     let model3d = input.live.cursor_model3d
         && modelled_sprite(input.scene, input.track.type_at(input.t)).is_some();
-    let placer = CursorPlacer::new(g, input, model3d);
+    let placer = CursorPlacer::new(g, input, model3d, 0.0);
     let cursor = input
         .track
         .visible_at(input.t)
@@ -4331,7 +4351,12 @@ pub fn plan_cursor(g: &FrameGeometry, input: &CursorPlanInput) -> Option<CursorP
     let sprite = modelled_sprite(input.scene, cursor_type);
     let model_sprite = sprite.filter(|_| input.live.cursor_model3d);
     let model3d = model_sprite.is_some();
-    let placer = CursorPlacer::new(g, input, model3d);
+    let clip_to_bounds = input.scene.is_some_and(|s| s.cursor.clip_to_bounds);
+    let is_block_slot = input.scene.is_some_and(|s| {
+        matches!(s.layout.preset.as_str(), "dual-frame" | "vertical-stack")
+    });
+    let edge_margin = if !clip_to_bounds && !is_block_slot { 0.06 } else { 0.0 };
+    let placer = CursorPlacer::new(g, input, model3d, edge_margin);
     let (s_px, tilt, quad_center_px) = (placer.s_px, placer.tilt, placer.quad_center_px);
     let place = |cxy: Option<(f32, f32)>, dst: [f32; 4]| placer.place(cxy, dst);
     let placement = place(placer.at(input.t), g.s_dst)?;
@@ -4418,14 +4443,18 @@ pub fn plan_cursor(g: &FrameGeometry, input: &CursorPlanInput) -> Option<CursorP
             ]
         }
     };
-    let clip = match input.scene {
-        Some(s) if s.cursor.clip_to_bounds => cursor_bounds,
-        _ => [-1.0, -1.0, 3.0, 3.0],
+    let clip = if clip_to_bounds {
+        cursor_bounds
+    } else {
+        [-1.0, -1.0, 3.0, 3.0]
     };
-    // Le curseur est sur le métrage : sous le masque d'un layout en bloc, le slot le rogne aussi.
+    // Clip the cursor to `screen_mask` only for block layout slots (dual-frame / vertical-stack)
+    // or when `clip_to_bounds` is explicitly requested. In `format_fill` (`screen_cover`) with
+    // wallpaper padding, the editable cursor and its drop shadow must overhang outside the screen
+    // rect freely into the surrounding canvas padding.
     let clip = match g.screen_mask {
-        Some(m) => intersect_rect(clip, m.rect),
-        None => clip,
+        Some(m) if clip_to_bounds || is_block_slot => intersect_rect(clip, m.rect),
+        _ => clip,
     };
 
     // L'impact : un anneau par clic récent, centré sur son point BRUT, là où la pointe se pose.
@@ -4438,9 +4467,11 @@ pub fn plan_cursor(g: &FrameGeometry, input: &CursorPlanInput) -> Option<CursorP
             .filter_map(|(tc, p)| {
                 let impact = impact_at(input.t - tc, strength)?;
                 let mut cb = cursor_impact_cb(place(Some(p), g.s_dst)?, half_px, impact, alpha)?;
-                if let Some(m) = g.screen_mask {
-                    let dst = m.clip(cb.dst)?;
-                    reframe_warped(&mut cb, dst, [rw, rh]);
+                if clip_to_bounds || is_block_slot {
+                    if let Some(m) = g.screen_mask {
+                        let dst = m.clip(cb.dst)?;
+                        reframe_warped(&mut cb, dst, [rw, rh]);
+                    }
                 }
                 Some(cb)
             })
@@ -7731,6 +7762,55 @@ mod tests {
                 assert!((plan.clip[k] - want[k]).abs() < 1e-6, "slot {cover} : clip {:?} au lieu de {want:?}", plan.clip);
             }
         }
+    }
+
+    /// Wave 2 (`F-1` & `F-2`): in `format_fill` (`screen_cover: true`, non-block preset) with
+    /// wallpaper padding and `clip_to_bounds: false`, the editable cursor must NOT be clipped to
+    /// `screen_mask` (allowing cursor + drop shadow overhang outside the capture rect), and a
+    /// pointer slightly past the cropped edge still survives via `edge_margin`.
+    #[test]
+    fn cursor_overhang_is_unclipped_in_format_fill_and_survives_edge_margin() {
+        let cfg = crate::config::all().pop().expect("au moins une config");
+        let mut scene = slot_scene("null", 1.0, true);
+        scene.layout.preset = "no-webcam".to_string();
+        scene.cursor.clip_to_bounds = false;
+        let g = slot_plan(&scene, Some((0.5, 0.5)));
+        assert!(g.screen_mask.is_some(), "format_fill sets screen_mask for the footage");
+
+        let plan = plan_cursor(
+            &g,
+            &CursorPlanInput {
+                render_px: RENDER,
+                u_max: 1.0,
+                v_max: 1080.0 / 1088.0,
+                cfg: &cfg,
+                live: live_params_from_scene(&scene),
+                scene: Some(&scene),
+                track: parked_track(0.5, 0.5),
+                t: 1.5,
+            },
+        )
+        .expect("cursor visible in format_fill");
+        let unclipped = [-1.0_f32, -1.0, 3.0, 3.0];
+        for k in 0..4 {
+            assert!(
+                (plan.clip[k] - unclipped[k]).abs() < 1e-6,
+                "format_fill cursor clip must stay unclipped: got {:?}",
+                plan.clip
+            );
+        }
+
+        // Edge margin (`F-2`): cursor slightly outside normalized cut (`fx = -0.04`, `1.04`)
+        // survives with `margin = 0.06` while strict `cursor_plane_point` returns `None`.
+        let cut = [0.25_f32, 0.0, 0.75, 1.0];
+        let uv_max = [1.0_f32, 1.0];
+        let slightly_left = (0.23_f32, 0.5); // fx = (0.23 - 0.25) / 0.5 = -0.04
+        assert!(cursor_plane_point(cut, uv_max, slightly_left).is_none());
+        let pt = cursor_plane_point_with_margin(cut, uv_max, slightly_left, 0.06)
+            .expect("edge margin preserves slightly-overhanging cursor");
+        assert!((pt[0] - (-0.04)).abs() < 1e-5);
+        // Far outside still culls cleanly.
+        assert!(cursor_plane_point_with_margin(cut, uv_max, (0.10, 0.5), 0.06).is_none());
     }
 
     /// La parallaxe (`regions::dynamic_tilt`) passe par `plan_frame` une seule fois, et le

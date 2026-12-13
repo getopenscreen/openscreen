@@ -259,6 +259,7 @@ pub fn list_provider_models(
     base_url_override: Option<&str>,
     api_key: Option<&str>,
 ) -> Vec<String> {
+    #[allow(unused_mut)]
     let mut models = curated_models_for_provider(provider_id);
     #[cfg(windows)]
     if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {

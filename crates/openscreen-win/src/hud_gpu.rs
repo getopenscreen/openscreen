@@ -719,9 +719,25 @@ impl ZeroCopyGpuPipeline {
                     fg_hi,
                     &hud.active_locale,
                 )?;
+                // Clip scrollable DeviceSettings body between sticky header and footer (`B-11`)
+                self.d2d_context.PushAxisAlignedClip(
+                    &d2d_rect(RectF {
+                        x: pr.x + 2.0,
+                        y: pr.y + 38.0,
+                        width: (pr.width - 4.0).max(2.0),
+                        height: (pr.height - 72.0).max(2.0),
+                    }),
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+                let scroll = hud.popover_scroll_y;
                 self.draw_text(
                     "Microphone",
-                    RectF { x: pr.x + 14.0, y: pr.y + 40.0, width: pr.width - 28.0, height: 18.0 },
+                    RectF {
+                        x: pr.x + 14.0,
+                        y: pr.y + 40.0 - scroll,
+                        width: pr.width - 28.0,
+                        height: 18.0,
+                    },
                     11.5,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     FontFamilyKind::Ui,
@@ -732,7 +748,12 @@ impl ZeroCopyGpuPipeline {
                 if hud.popover_mic_empty {
                     self.draw_text(
                         "No microphone found",
-                        RectF { x: pr.x + 14.0, y: pr.y + 62.0, width: pr.width - 28.0, height: 22.0 },
+                        RectF {
+                            x: pr.x + 14.0,
+                            y: pr.y + 62.0 - scroll,
+                            width: pr.width - 28.0,
+                            height: 22.0,
+                        },
                         12.0,
                         DWRITE_FONT_WEIGHT_NORMAL,
                         FontFamilyKind::Ui,
@@ -857,6 +878,7 @@ impl ZeroCopyGpuPipeline {
                         )?;
                     }
                 }
+                self.d2d_context.PopAxisAlignedClip();
                 // About footer (`OpenScreen Native v2.5.0`) leaving right slot for Countdown chip
                 self.draw_text(
                     "OpenScreen Native · v2.5.0",

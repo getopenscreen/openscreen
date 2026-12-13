@@ -184,8 +184,11 @@ impl ZeroCopyGpuPipeline {
 
                 if layout.dialog_content_height > body_r.height + 2.0 {
                     let max_s = (layout.dialog_content_height - body_r.height).max(1.0);
-                    let thumb_h =
-                        ((body_r.height / layout.dialog_content_height) * body_r.height).clamp(28.0, body_r.height);
+                    let thumb_h = crate::ui_model::safe_clamp_size(
+                        (body_r.height / layout.dialog_content_height.max(1.0)) * body_r.height,
+                        28.0,
+                        body_r.height,
+                    );
                     let frac = (state.dialog_scroll_y / max_s).clamp(0.0, 1.0);
                     let thumb_y = body_r.y + frac * (body_r.height - thumb_h);
                     let thumb_b = self.make_brush(tokens.border_hi.with_alpha(0.65))?;
@@ -468,7 +471,7 @@ impl ZeroCopyGpuPipeline {
             ] {
                 let is_hi = active_trim == Some(kind);
                 let grip_r = RectF {
-                    x: gx.clamp(tr.x + 2.0, tr.x + tr.width - 8.0),
+                    x: crate::ui_model::safe_clamp_pos(gx, tr.x + 2.0, tr.x + tr.width - 8.0),
                     y: tr.y + 6.0,
                     width: if is_hi { 5.0 } else { 4.0 },
                     height: tr.height - 12.0,

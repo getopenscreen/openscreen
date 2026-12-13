@@ -1799,9 +1799,7 @@ impl ZeroCopyGpuPipeline {
                                 VectorIcon::Moon
                             }
                         }
-                        AppMenuAction::CycleLocale | AppMenuAction::ToggleLanguageSubmenu => {
-                            VectorIcon::Languages
-                        }
+                        AppMenuAction::ToggleLanguageSubmenu => VectorIcon::Languages,
                         AppMenuAction::CheckForUpdates => VectorIcon::RefreshCw,
                         AppMenuAction::ShowAbout => VectorIcon::Info,
                         AppMenuAction::SaveDiagnostics => VectorIcon::LifeBuoy,
@@ -1948,8 +1946,162 @@ impl ZeroCopyGpuPipeline {
         }
 
         self.draw_dialog_overlay(state, layout, &surface_b, &border_hi_b)?;
+        self.draw_open_dropdown(state, layout)?;
 
         let _ = (&muted_b, &fg_b, &fg_emp_b, &accent_on_b, &playhead_b, &zoom_b, &ann_b, &speed_b, &danger_b);
+        Ok(())
+    }
+
+    unsafe fn draw_open_dropdown(
+        &self,
+        state: &EditorPilotState,
+        layout: &EditorLayout,
+    ) -> Result<()> {
+        let Some(ref dd) = state.open_dropdown else {
+            return Ok(());
+        };
+        let tokens = state.tokens();
+        let panel = dd.panel_rect(layout.width, layout.height);
+        let shadow_outer = self.make_brush(RgbaColor::from_hex(0x000000, 0.28))?;
+        let shadow_inner = self.make_brush(RgbaColor::from_hex(0x000000, 0.18))?;
+        self.fill_round(
+            RectF {
+                x: panel.x - 2.0,
+                y: panel.y + 4.0,
+                width: panel.width + 4.0,
+                height: panel.height + 4.0,
+            },
+            12.0,
+            &shadow_outer,
+        );
+        self.fill_round(
+            RectF {
+                x: panel.x - 1.0,
+                y: panel.y + 2.0,
+                width: panel.width + 2.0,
+                height: panel.height + 2.0,
+            },
+            11.0,
+            &shadow_inner,
+        );
+
+        let bg_b = self.make_brush(tokens.surface_2)?;
+        let brd_b = self.make_brush(tokens.border_hi)?;
+        let hov_b = self.make_brush(tokens.surface_3)?;
+        let danger_hov_b = self.make_brush(RgbaColor::from_hex(0xEF4444, 0.20))?;
+        let badge_bg_b = self.make_brush(tokens.surface_1)?;
+        self.fill_round(panel, 10.0, &bg_b);
+        self.stroke_round(panel, 10.0, &brd_b, 1.0);
+
+        let clip_r = RectF {
+            x: panel.x + 1.0,
+            y: panel.y + 4.0,
+            width: (panel.width - 2.0).max(10.0),
+            height: (panel.height - 8.0).max(10.0),
+        };
+        self.d2d_context
+            .PushAxisAlignedClip(&d2d_rect(clip_r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+        let body_top = clip_r.y;
+        let body_bot = clip_r.y + clip_r.height;
+        let hover_idx = state
+            .hover_point
+            .and_then(|(hx, hy)| dd.hit_test(layout.width, layout.height, hx, hy))
+            .or(dd.hovered_idx);
+        let has_any_check = dd.items.iter().any(|it| it.checked);
+
+        for (idx, opt) in dd.items.iter().enumerate() {
+            let row = dd.row_rect(panel, idx);
+            if row.y + row.height < body_top || row.y > body_bot {
+                continue;
+            }
+            let is_hot = hover_idx == Some(idx);
+            if is_hot {
+                self.fill_round(row, 6.0, if opt.danger { &danger_hov_b } else { &hov_b });
+            }
+            let left_pad = if has_any_check { 26.0 } else { 10.0 };
+            if opt.checked {
+                self.draw_vec_icon(
+                    VectorIcon::Check,
+                    row.x + 13.0,
+                    row.y + row.height * 0.5,
+                    13.0,
+                    tokens.brand,
+                );
+            }
+            let badge_w = if let Some(ref badge) = opt.badge {
+                let est = ((badge.chars().count() as f32) * 6.5 + 14.0).clamp(32.0, 120.0);
+                let br = RectF {
+                    x: row.x + row.width - est - 6.0,
+                    y: row.y + 4.0,
+                    width: est,
+                    height: (row.height - 8.0).max(16.0),
+                };
+                self.fill_round(br, 5.0, &badge_bg_b);
+                self.draw_text(
+                    badge,
+                    br,
+                    10.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
+                    tokens.fg_2,
+                    &state.locale,
+                )?;
+                est + 12.0
+            } else {
+                8.0
+            };
+            let text_col = if opt.danger {
+                RgbaColor::from_hex(0xF87171, 1.0)
+            } else if opt.checked || is_hot {
+                tokens.fg
+            } else {
+                tokens.fg_2
+            };
+            self.draw_text(
+                &opt.label,
+                RectF {
+                    x: row.x + left_pad,
+                    y: row.y,
+                    width: (row.width - left_pad - badge_w).max(24.0),
+                    height: row.height,
+                },
+                12.5,
+                if opt.checked {
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD
+                } else {
+                    DWRITE_FONT_WEIGHT_NORMAL
+                },
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                text_col,
+                &state.locale,
+            )?;
+        }
+
+        let max_s = dd.max_scroll();
+        if max_s > 0.5 {
+            let track_h = clip_r.height;
+            let content_h = (dd.items.len() as f32) * crate::ui_model::OpenDropdownState::ROW_H;
+            let thumb_h =
+                crate::ui_model::safe_clamp_size((track_h / content_h.max(1.0)) * track_h, 20.0, track_h);
+            let frac = (dd.scroll_y / max_s).clamp(0.0, 1.0);
+            let thumb_y = clip_r.y + frac * (track_h - thumb_h);
+            let thumb_b = self.make_brush(tokens.border_hi.with_alpha(0.85))?;
+            self.fill_round(
+                RectF {
+                    x: panel.x + panel.width - 5.0,
+                    y: thumb_y,
+                    width: 3.0,
+                    height: thumb_h,
+                },
+                1.5,
+                &thumb_b,
+            );
+        }
+
+        self.d2d_context.PopAxisAlignedClip();
         Ok(())
     }
 
@@ -2309,7 +2461,7 @@ impl ZeroCopyGpuPipeline {
             let cy = active_zoom.map_or(0.56, |z| z.focus.cy as f32);
             let cur_x = win_rect.x + cx * win_rect.width;
             let cur_y = win_rect.y + cy * win_rect.height;
-            let cur_sz = 18.0 * (state.cursor_size_pct / 100.0);
+            let cur_sz = 18.0 * (state.cursor_size_pct / 180.0);
             self.draw_vec_icon(VectorIcon::MousePointer2,
                 cur_x,
                 cur_y,
@@ -2343,7 +2495,11 @@ impl ZeroCopyGpuPipeline {
                     } else {
                         1.0
                     };
-                    let mut pip_w = (win_rect.width * frac * reactive).clamp(56.0, win_rect.width * 0.48);
+                    let mut pip_w = crate::ui_model::safe_clamp_size(
+                        win_rect.width * frac * reactive,
+                        56.0,
+                        win_rect.width * 0.48,
+                    );
                     let mut pip_h = if state.cam_mask_shape == CamMaskShape::Square {
                         pip_w
                     } else {
@@ -2497,8 +2653,16 @@ impl ZeroCopyGpuPipeline {
                 let box_r = RectF {
                     x: win_rect.x + (cbox.x / 100.0) * win_rect.width,
                     y: win_rect.y + (cbox.y / 100.0) * win_rect.height,
-                    width: ((cbox.width / 100.0) * win_rect.width).clamp(120.0, win_rect.width - 16.0),
-                    height: ((cbox.height / 100.0) * win_rect.height).clamp(24.0, win_rect.height * 0.45),
+                    width: crate::ui_model::safe_clamp_size(
+                        (cbox.width / 100.0) * win_rect.width,
+                        120.0,
+                        win_rect.width - 16.0,
+                    ),
+                    height: crate::ui_model::safe_clamp_size(
+                        (cbox.height / 100.0) * win_rect.height,
+                        24.0,
+                        win_rect.height * 0.45,
+                    ),
                 };
                 if cap_cfg.background_enabled {
                     let bg_rgba = parse_hex_color_token(&cap_cfg.background_color)
@@ -3136,7 +3300,11 @@ impl ZeroCopyGpuPipeline {
             if layout.inspector_content_height > layout.inspector_body_rect.height {
                 let body_h = layout.inspector_body_rect.height.max(1.0);
                 let max_s = (layout.inspector_content_height - body_h).max(1.0);
-                let thumb_h = ((body_h / layout.inspector_content_height) * body_h).clamp(24.0, body_h);
+                let thumb_h = crate::ui_model::safe_clamp_size(
+                    (body_h / layout.inspector_content_height.max(1.0)) * body_h,
+                    24.0,
+                    body_h,
+                );
                 let frac = (state.inspector_scroll_y / max_s).clamp(0.0, 1.0);
                 let thumb_y = layout.inspector_body_rect.y + frac * (body_h - thumb_h);
                 let thumb_b = self.make_brush(tokens.border_hi.with_alpha(0.75))?;
@@ -3163,11 +3331,30 @@ impl ZeroCopyGpuPipeline {
                 let brd_b = self.make_brush(tokens.border_hi)?;
                 self.fill_round(help_r, 9.0, &pop_b);
                 self.stroke_round(help_r, 9.0, &brd_b, 1.0);
-                self.draw_text_wrapped_center(
-                    state.tr(
+                let help_text = match state.facet {
+                    InspectorFacet::Effects => state.tr(
                         "settings.effects.help",
                         "Customize wallpaper, aspect ratio, frame style, shadow, and motion blur.",
                     ),
+                    InspectorFacet::Layout => state.tr(
+                        "settings.camera.help",
+                        "Choose camera layout, corner anchor, roundness, framing crop, and background blur.",
+                    ),
+                    InspectorFacet::Audio => state.tr(
+                        "settings.audio.help",
+                        "Adjust output gain, mute recording audio, enable voice enhance, or generate voiceovers.",
+                    ),
+                    InspectorFacet::Cursor => state.tr(
+                        "settings.cursor.help",
+                        "Configure cursor visibility, theme, size, smoothing, 3D tilt, and click effects.",
+                    ),
+                    InspectorFacet::Transcript => state.tr(
+                        "settings.captions.help",
+                        "Edit transcript words, trim silences, toggle captions, and translate caption tracks.",
+                    ),
+                };
+                self.draw_text_wrapped_center(
+                    help_text,
                     RectF {
                         x: help_r.x + 10.0,
                         y: help_r.y + 6.0,
@@ -4674,7 +4861,11 @@ impl ZeroCopyGpuPipeline {
                     self.d2d_context.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F {
-                                x: (track.x + fill_w).clamp(track.x + 7.5, track.x + track.width - 7.5),
+                                x: crate::ui_model::safe_clamp_pos(
+                                    track.x + fill_w,
+                                    track.x + 7.5,
+                                    track.x + track.width - 7.5,
+                                ),
                                 y: ty + 3.0,
                             },
                             radiusX: 7.5,
@@ -5795,7 +5986,11 @@ impl ZeroCopyGpuPipeline {
         }
 
         if let Some(badge) = badge_text {
-            let bw = (badge.len() as f32 * 6.5 + 16.0).clamp(72.0, crop.width - 12.0);
+            let bw = crate::ui_model::safe_clamp_size(
+                badge.len() as f32 * 6.5 + 16.0,
+                72.0,
+                crop.width - 12.0,
+            );
             if bw >= 52.0 && crop.height >= 28.0 {
                 let br = RectF {
                     x: crop.x + 8.0,
@@ -5883,6 +6078,67 @@ impl ZeroCopyGpuPipeline {
             search_col,
             &state.locale,
         )?;
+
+        // Media Stage Transcript Language dropdown + Regenerate button (`B-9`)
+        let s2_b = self.make_brush(tokens.surface_2)?;
+        if layout.media_stt_lang_btn.width > 0.0 {
+            let lang_r = layout.media_stt_lang_btn;
+            let lang_hov = is_hov(lang_r);
+            let lang_open = state
+                .open_dropdown
+                .as_ref()
+                .is_some_and(|d| d.kind == crate::ui_model::DropdownKind::MediaTranscriptLang);
+            self.fill_round(lang_r, 9.0, if lang_hov || lang_open { &s2_b } else { &s1_b });
+            self.stroke_round(
+                lang_r,
+                9.0,
+                if lang_open { &brand_b } else { &border_hi_b },
+                1.0,
+            );
+            let lang_txt = if state.media_transcript_lang.eq_ignore_ascii_case("auto") {
+                "Auto ▾".to_string()
+            } else {
+                format!("{} ▾", state.media_transcript_lang.to_ascii_uppercase())
+            };
+            self.draw_text(
+                &lang_txt,
+                lang_r,
+                12.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Center,
+                tokens.fg,
+                &state.locale,
+            )?;
+        }
+        if layout.media_regen_btn.width > 0.0 {
+            let reg_r = layout.media_regen_btn;
+            let reg_hov = is_hov(reg_r);
+            self.fill_round(reg_r, 9.0, if reg_hov { &s2_b } else { &s1_b });
+            self.stroke_round(reg_r, 9.0, &border_hi_b, 1.0);
+            self.draw_vec_icon(
+                VectorIcon::RefreshCw,
+                reg_r.x + 16.0,
+                reg_r.y + reg_r.height * 0.5,
+                13.0,
+                tokens.fg_2,
+            );
+            self.draw_text(
+                state.tr("media.regenerateTranscript", "Transcribe"),
+                RectF {
+                    x: reg_r.x + 28.0,
+                    y: reg_r.y,
+                    width: (reg_r.width - 34.0).max(20.0),
+                    height: reg_r.height,
+                },
+                12.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                tokens.fg,
+                &state.locale,
+            )?;
+        }
 
         // Asset cards (`288×164`, 108px coral-to-orange 135° thumb + 56px meta + green dot)
         if layout.media_cards.is_empty() && !state.media_search_query.trim().is_empty() {

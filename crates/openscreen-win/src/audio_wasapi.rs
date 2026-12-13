@@ -2,6 +2,8 @@
 //!
 //! Feeds stereo f32 PCM blocks from `MasterAvClock` + `resolve_audio_mix` + `mix_pcm_buffers`.
 
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -12,6 +14,314 @@ use openscreen_core::audio_live::{
     mix_pcm_buffers, resolve_audio_mix, AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::AxcutDocument;
+
+/// Decoded planar stereo f32 PCM buffer for one project asset (`asset_id`).
+#[derive(Debug, Clone)]
+pub struct DecodedAssetPcm {
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    pub sample_rate: u32,
+}
+
+impl DecodedAssetPcm {
+    pub fn from_stereo(left: Vec<f32>, right: Vec<f32>, sample_rate: u32) -> Self {
+        Self {
+            left,
+            right,
+            sample_rate: sample_rate.max(8_000),
+        }
+    }
+
+    pub fn from_mono(mono: Vec<f32>, sample_rate: u32) -> Self {
+        Self {
+            right: mono.clone(),
+            left: mono,
+            sample_rate: sample_rate.max(8_000),
+        }
+    }
+
+    #[inline]
+    pub fn sample_linear(&self, time_sec: f64) -> (f32, f32) {
+        if self.left.is_empty() || !time_sec.is_finite() || time_sec < 0.0 {
+            return (0.0, 0.0);
+        }
+        let pos = time_sec * (self.sample_rate as f64);
+        let idx0 = pos.floor() as usize;
+        if idx0 >= self.left.len() {
+            return (0.0, 0.0);
+        }
+        let frac = (pos - idx0 as f64) as f32;
+        let idx1 = (idx0 + 1).min(self.left.len() - 1);
+        let l0 = self.left[idx0];
+        let l1 = self.left[idx1];
+        let r0 = self.right.get(idx0).copied().unwrap_or(l0);
+        let r1 = self.right.get(idx1).copied().unwrap_or(l1);
+        (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
+    }
+}
+
+/// Pure-Rust PCM16 / PCM32F RIFF WAVE decoder so voiceover/TTS `.wav` tracks always play
+/// cleanly even without FFmpeg decode overhead.
+pub fn decode_wav_file_pcm(path: &Path) -> Option<DecodedAssetPcm> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    let mut audio_format = 0u16;
+    let mut channels = 0u16;
+    let mut sample_rate = 48_000u32;
+    let mut bits_per_sample = 0u16;
+    let mut data_slice: Option<&[u8]> = None;
+
+    while pos + 8 <= bytes.len() {
+        let tag = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+        pos += 8;
+        let end = pos.saturating_add(size).min(bytes.len());
+        if tag == b"fmt " && end - pos >= 16 {
+            audio_format = u16::from_le_bytes(bytes[pos..pos + 2].try_into().ok()?);
+            channels = u16::from_le_bytes(bytes[pos + 2..pos + 4].try_into().ok()?);
+            sample_rate = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?);
+            bits_per_sample = u16::from_le_bytes(bytes[pos + 14..pos + 16].try_into().ok()?);
+        } else if tag == b"data" {
+            data_slice = Some(&bytes[pos..end]);
+        }
+        pos = end + (size & 1);
+    }
+
+    let data = data_slice?;
+    let ch = channels.max(1) as usize;
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    if audio_format == 1 && bits_per_sample == 16 {
+        let frame_bytes = ch * 2;
+        let frames = data.len() / frame_bytes;
+        left.reserve(frames);
+        right.reserve(frames);
+        for f in 0..frames {
+            let base = f * frame_bytes;
+            let s0 = i16::from_le_bytes([data[base], data[base + 1]]) as f32 / 32768.0;
+            let s1 = if ch >= 2 {
+                i16::from_le_bytes([data[base + 2], data[base + 3]]) as f32 / 32768.0
+            } else {
+                s0
+            };
+            left.push(s0);
+            right.push(s1);
+        }
+        Some(DecodedAssetPcm::from_stereo(left, right, sample_rate))
+    } else if audio_format == 3 && bits_per_sample == 32 {
+        let frame_bytes = ch * 4;
+        let frames = data.len() / frame_bytes;
+        left.reserve(frames);
+        right.reserve(frames);
+        for f in 0..frames {
+            let base = f * frame_bytes;
+            let s0 = f32::from_le_bytes(data[base..base + 4].try_into().ok()?);
+            let s1 = if ch >= 2 {
+                f32::from_le_bytes(data[base + 4..base + 8].try_into().ok()?)
+            } else {
+                s0
+            };
+            left.push(s0);
+            right.push(s1);
+        }
+        Some(DecodedAssetPcm::from_stereo(left, right, sample_rate))
+    } else {
+        None
+    }
+}
+
+/// Incrementally decode audio PCM for EVERY unique clip asset AND auxiliary audio track asset
+/// in `doc` that is not yet cached in `audio.asset_pcm`.
+pub fn spawn_decode_audio_for_doc(
+    doc: &AxcutDocument,
+    audio: &Arc<Mutex<SharedAudioMixerState>>,
+    reset_clock: bool,
+) {
+    let mut needed_ids: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for clip in &doc.timeline.clips {
+        if seen.insert(clip.asset_id.clone()) {
+            needed_ids.push(clip.asset_id.clone());
+        }
+    }
+    for track in &doc.audio_tracks {
+        if seen.insert(track.asset_id.clone()) {
+            needed_ids.push(track.asset_id.clone());
+        }
+    }
+    let primary_asset_id = doc.timeline.clips.first().map(|c| c.asset_id.clone());
+
+    let mut missing_jobs: Vec<(String, String, f64)> = Vec::new();
+    if let Ok(mut g) = audio.lock() {
+        g.doc = doc.clone();
+        // Retain only assets still referenced by this document so old projects don't leak RAM.
+        let valid_ids: HashSet<&str> = doc.assets.iter().map(|a| a.id.as_str()).collect();
+        g.asset_pcm.retain(|id, _| valid_ids.contains(id.as_str()));
+        if reset_clock {
+            g.decoded_pcm = None;
+            g.waveform_peaks = None;
+            g.clock.seek(0.0, doc);
+            g.atomic_clock.set_playing(false, 0.0);
+            g.atomic_clock.request_seek(0.0);
+        } else {
+            // Recompute primary peaks immediately if already cached for the new first clip.
+            if let Some(ref pid) = primary_asset_id {
+                if let Some(pcm) = g.asset_pcm.get(pid) {
+                    g.waveform_peaks = Some(compute_waveform_peaks(&pcm.left, 120));
+                } else {
+                    g.waveform_peaks = None;
+                }
+            } else {
+                g.waveform_peaks = None;
+            }
+        }
+        for aid in &needed_ids {
+            if g.asset_pcm.contains_key(aid) {
+                continue;
+            }
+            if let Some(asset) = doc.assets.iter().find(|a| &a.id == aid) {
+                let resolved = crate::settings_store::resolve_bundled_asset_path(&asset.original_path);
+                if Path::new(&resolved).is_file() {
+                    let dur = asset.duration_sec.unwrap_or(600.0).max(1.0);
+                    missing_jobs.push((aid.clone(), resolved, dur));
+                }
+            }
+        }
+    }
+
+    if missing_jobs.is_empty() {
+        return;
+    }
+
+    let audio_clone = Arc::clone(audio);
+    std::thread::spawn(move || {
+        for (asset_id, resolved, dur) in missing_jobs {
+            let decoded_opt: Option<DecodedAssetPcm> = if resolved
+                .to_ascii_lowercase()
+                .ends_with(".wav")
+            {
+                match decode_wav_file_pcm(Path::new(&resolved)) {
+                    Some(w) => Some(w),
+                    None => decode_via_compositor_if_enabled(&resolved, dur),
+                }
+            } else {
+                decode_via_compositor_if_enabled(&resolved, dur)
+            };
+
+            if let Some(pcm) = decoded_opt {
+                let is_primary = primary_asset_id.as_deref() == Some(asset_id.as_str());
+                let peaks = is_primary.then(|| compute_waveform_peaks(&pcm.left, 120));
+                if let Ok(mut guard) = audio_clone.lock() {
+                    if let Some(p) = peaks {
+                        guard.waveform_peaks = Some(p);
+                    }
+                    guard.asset_pcm.insert(asset_id, Arc::new(pcm));
+                }
+            }
+        }
+    });
+}
+
+/// Extract and downsample any local media/audio file to a 16 kHz mono 16-bit PCM WAV file
+/// suitable for `whisper-server` (`D-4`), avoiding loading raw multi-hundred-MB `.mp4` videos into RAM.
+pub fn extract_media_to_16khz_mono_wav(
+    source_path: &Path,
+    out_wav: &Path,
+    dur_hint_sec: f64,
+) -> anyhow::Result<()> {
+    let resolved_str = source_path.to_string_lossy().into_owned();
+    let decoded_opt = if resolved_str.to_ascii_lowercase().ends_with(".wav") {
+        decode_wav_file_pcm(source_path)
+            .or_else(|| decode_via_compositor_if_enabled(&resolved_str, dur_hint_sec.max(1.0)))
+    } else {
+        decode_via_compositor_if_enabled(&resolved_str, dur_hint_sec.max(1.0))
+    };
+
+    if let Some(pcm) = decoded_opt {
+        let src_sr = pcm.sample_rate.max(1) as f64;
+        let src_len = pcm.left.len();
+        if src_len == 0 {
+            anyhow::bail!("Decoded audio stream is empty");
+        }
+        let duration_sec = src_len as f64 / src_sr;
+        const TARGET_SR: u32 = 16_000;
+        let out_frames = ((duration_sec * TARGET_SR as f64).ceil() as usize).max(1);
+        let mut mono = Vec::with_capacity(out_frames);
+        for i in 0..out_frames {
+            let t = i as f64 / TARGET_SR as f64;
+            let (l, r) = pcm.sample_linear(t);
+            mono.push(((l + r) * 0.5).clamp(-1.0, 1.0));
+        }
+        write_wav_pcm16(out_wav, TARGET_SR, 1, &mono)?;
+        return Ok(());
+    }
+
+    // Fallback when `compositor-bridge` feature is off or decoder returned None: use bundled FFmpeg CLI.
+    let ffmpeg = crate::settings_store::resolve_ffmpeg_executable()
+        .ok_or_else(|| anyhow::anyhow!("No audio decoder available to extract 16 kHz WAV"))?;
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.args([
+        "-hide_banner",
+        "-v",
+        "error",
+        "-y",
+        "-i",
+        &resolved_str,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "pcm_s16le",
+    ])
+    .arg(out_wav);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output()?;
+    if !output.status.success() || !out_wav.is_file() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("FFmpeg 16 kHz WAV extraction failed: {}", stderr.trim());
+    }
+    Ok(())
+}
+
+fn decode_via_compositor_if_enabled(resolved: &str, dur: f64) -> Option<DecodedAssetPcm> {
+    #[cfg(feature = "compositor-bridge")]
+    {
+        match openscreen_compositor::audio::decode_clip_audio(resolved, 0.0, dur) {
+            Ok(Some(pcm)) => {
+                let sr = openscreen_compositor::audio::AUDIO_OUTPUT_SAMPLE_RATE as u32;
+                if pcm.len() >= 2 {
+                    return Some(DecodedAssetPcm::from_stereo(
+                        pcm[0].clone(),
+                        pcm[1].clone(),
+                        sr,
+                    ));
+                } else if let Some(mono) = pcm.first() {
+                    return Some(DecodedAssetPcm::from_mono(mono.clone(), sr));
+                }
+                None
+            }
+            Ok(None) => None,
+            Err(err) => {
+                eprintln!("[audio] decode_clip_audio failed for {resolved}: {err:#}");
+                None
+            }
+        }
+    }
+    #[cfg(not(feature = "compositor-bridge"))]
+    {
+        let _ = (resolved, dur);
+        None
+    }
+}
 
 fn drain_atomic_commands(atomic_clock: &AtomicPlaybackClock, state: &mut SharedAudioMixerState) {
     if atomic_clock.drain_commands(&mut state.clock, &state.doc) {
@@ -36,6 +346,13 @@ pub struct SharedAudioMixerState {
     pub channels: u16,
     pub phase: f64,
     pub output_gain_linear: f32,
+    /// Lightweight voice-enhance DSP (85 Hz high-pass rumble filter + speech presence boost + soft limiter).
+    pub voice_enhance_enabled: bool,
+    hp_prev_in: [f32; 2],
+    hp_prev_out: [f32; 2],
+    /// Per-asset decoded PCM keyed by `asset_id` (supports multi-clip + voiceover/TTS/music tracks).
+    pub asset_pcm: HashMap<String, Arc<DecodedAssetPcm>>,
+    /// Legacy single-clip fallback (used only by unit tests when `asset_pcm` is empty).
     pub decoded_pcm: Option<(Vec<f32>, Vec<f32>)>,
     pub waveform_peaks: Option<Vec<f32>>,
     pub synthesize_test_tone: bool,
@@ -81,6 +398,10 @@ impl SharedAudioMixerState {
             channels: 2,
             phase: 0.0,
             output_gain_linear: 1.0,
+            voice_enhance_enabled: false,
+            hp_prev_in: [0.0; 2],
+            hp_prev_out: [0.0; 2],
+            asset_pcm: HashMap::new(),
             decoded_pcm: None,
             waveform_peaks: None,
             synthesize_test_tone: false,
@@ -154,25 +475,96 @@ impl SharedAudioMixerState {
         self.last_effective_rate = rate;
         self.last_write_instant = Instant::now();
 
-        if let Some((left, right)) = &self.decoded_pcm {
-            let start_sec = start_plan.source_time_sec.unwrap_or(start_timeline_sec);
-            let gain = if start_plan.primary_muted {
-                0.0
-            } else {
-                start_plan.primary_gain * self.output_gain_linear.clamp(0.0, 4.0)
-            };
-            let sr = self.sample_rate as f64;
-            for i in 0..frames {
-                let sample_idx = ((start_sec + (i as f64 / sr) * rate) * 48_000.0).round() as isize;
-                if sample_idx >= 0 {
-                    let idx = sample_idx as usize;
-                    let l = left.get(idx).copied().unwrap_or(0.0) * gain;
-                    let r = right.get(idx).copied().unwrap_or(l) * gain;
-                    out_pcm[i * ch] = l;
-                    if ch > 1 {
-                        out_pcm[i * ch + 1] = r;
+        let sr = self.sample_rate.max(8_000) as f64;
+        let master_gain = self.output_gain_linear.clamp(0.0, 4.0);
+
+        let active_primary_asset = start_plan
+            .clip_index
+            .and_then(|idx| self.doc.timeline.clips.get(idx))
+            .map(|c| c.asset_id.as_str())
+            .and_then(|aid| self.asset_pcm.get(aid));
+        let has_any_real_pcm =
+            active_primary_asset.is_some()
+                || self.decoded_pcm.is_some()
+                || start_plan
+                    .tracks
+                    .iter()
+                    .any(|t| !t.muted && t.gain > 0.0 && self.asset_pcm.contains_key(&t.asset_id));
+
+        if has_any_real_pcm {
+            // 1. Primary clip PCM (via `start_plan.clip_index` -> `asset_id`, linear resampled)
+            if !start_plan.primary_muted && start_plan.primary_gain > 0.0 {
+                let start_sec = start_plan.source_time_sec.unwrap_or(start_timeline_sec);
+                let p_gain = start_plan.primary_gain * master_gain;
+                if let Some(pcm) = active_primary_asset {
+                    for i in 0..frames {
+                        let t = start_sec + (i as f64 / sr) * rate;
+                        let (l, r) = pcm.sample_linear(t);
+                        out_pcm[i * ch] += l * p_gain;
+                        if ch > 1 {
+                            out_pcm[i * ch + 1] += r * p_gain;
+                        }
+                    }
+                } else if self.asset_pcm.is_empty() {
+                    if let Some((left, right)) = &self.decoded_pcm {
+                        let legacy = DecodedAssetPcm {
+                            left: left.clone(),
+                            right: right.clone(),
+                            sample_rate: 48_000,
+                        };
+                        for i in 0..frames {
+                            let t = start_sec + (i as f64 / sr) * rate;
+                            let (l, r) = legacy.sample_linear(t);
+                            out_pcm[i * ch] += l * p_gain;
+                            if ch > 1 {
+                                out_pcm[i * ch + 1] += r * p_gain;
+                            }
+                        }
                     }
                 }
+            }
+
+            // 2. Auxiliary `doc.audio_tracks` (voiceover WAVs, TTS takes, music/SFX) with fade & gain
+            for track in &start_plan.tracks {
+                if track.muted || track.gain <= 0.0 {
+                    continue;
+                }
+                let Some(pcm) = self.asset_pcm.get(&track.asset_id) else {
+                    continue;
+                };
+                let t_gain = track.gain * master_gain;
+                let t_rate = track.playback_rate.max(0.1);
+                for i in 0..frames {
+                    let t = track.source_time_sec + (i as f64 / sr) * t_rate;
+                    let (l, r) = pcm.sample_linear(t);
+                    out_pcm[i * ch] += l * t_gain;
+                    if ch > 1 {
+                        out_pcm[i * ch + 1] += r * t_gain;
+                    }
+                }
+            }
+
+            // Optional Voice Enhance DSP (`E-9`): 85 Hz 1st-order high-pass rumble removal
+            // + gentle speech loudness/presence lift (+3.5 dB) + smooth tanh soft-limiter.
+            if self.voice_enhance_enabled {
+                let dt = 1.0_f32 / self.sample_rate.max(8_000) as f32;
+                let rc = 1.0_f32 / (std::f32::consts::TAU * 85.0);
+                let alpha = rc / (rc + dt);
+                const BOOST: f32 = 1.496; // +3.5 dB
+                for i in 0..frames {
+                    for c in 0..ch.min(2) {
+                        let x = out_pcm[i * ch + c];
+                        let y = alpha * (self.hp_prev_out[c] + x - self.hp_prev_in[c]);
+                        self.hp_prev_in[c] = x;
+                        self.hp_prev_out[c] = y;
+                        out_pcm[i * ch + c] = (y * BOOST).tanh();
+                    }
+                }
+            }
+
+            // Soft-clip / clamp output safely to [-1.0, 1.0].
+            for s in out_pcm.iter_mut() {
+                *s = s.clamp(-1.0, 1.0);
             }
             let _ = self.clock.advance(dt_sec, &self.doc);
             let peak_level = out_pcm.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
@@ -308,6 +700,18 @@ pub mod wasapi {
     use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 
     const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
+    const AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM: u32 = 0x8000_0000;
+    const AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY: u32 = 0x0800_0000;
+    const WASAPI_AUTOCONVERT_FLAGS: u32 =
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+
+    unsafe fn default_render_endpoint_id(enumerator: &IMMDeviceEnumerator) -> Option<String> {
+        let dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let pw = dev.GetId().ok()?;
+        let s = pw.to_string().ok();
+        CoTaskMemFree(Some(pw.0.cast()));
+        s
+    }
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct WasapiEndpointInfo {
@@ -337,7 +741,7 @@ pub mod wasapi {
             };
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                0,
+                WASAPI_AUTOCONVERT_FLAGS,
                 500_000, // 50 ms shared-mode buffer
                 0,
                 &req_fmt,
@@ -361,6 +765,8 @@ pub mod wasapi {
 
     impl WasapiOutputEngine {
         /// Start a dedicated background WASAPI shared-mode render thread fed by `state`.
+        /// Automatically detects default output endpoint hot-swaps (`IMMDeviceEnumerator`) and
+        /// `AUDCLNT_E_DEVICE_INVALIDATED` errors, seamlessly reconnecting without stalling playback.
         pub fn start(state: Arc<Mutex<SharedAudioMixerState>>) -> Result<Self> {
             let stop = Arc::new(AtomicBool::new(false));
             let stop_flag = Arc::clone(&stop);
@@ -374,69 +780,132 @@ pub mod wasapi {
             } else {
                 Arc::new(AtomicPlaybackClock::new())
             };
-            let atomic_for_drop = Arc::clone(&atomic_clock);
 
             let join = std::thread::Builder::new()
                 .name("openscreen-wasapi".to_string())
                 .spawn(move || unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                    let run_res: Result<()> = (|| {
-                        let enumerator: IMMDeviceEnumerator =
-                            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
-                        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-                        let req_fmt = WAVEFORMATEX {
-                            wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
-                            nChannels: 2,
-                            nSamplesPerSec: endpoint.sample_rate,
-                            nAvgBytesPerSec: endpoint.sample_rate * 8,
-                            nBlockAlign: 8,
-                            wBitsPerSample: 32,
-                            cbSize: 0,
-                        };
-                        client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 500_000, 0, &req_fmt, None)?;
-                        let buffer_frames = client.GetBufferSize()?;
-                        let render_client: IAudioRenderClient = client.GetService()?;
-                        client.Start()?;
-
-                        let mut scratch = Vec::new();
-                        while !stop_flag.load(Ordering::Relaxed) {
-                            let padding = client.GetCurrentPadding().unwrap_or(buffer_frames);
-                            let avail = buffer_frames.saturating_sub(padding) as usize;
+                    let mut scratch = Vec::new();
+                    while !stop_flag.load(Ordering::Relaxed) {
+                        let session_res: Result<()> = (|| {
+                            let enumerator: IMMDeviceEnumerator =
+                                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                            let active_ep_id = device
+                                .GetId()
+                                .ok()
+                                .and_then(|pw| {
+                                    let s = pw.to_string().ok();
+                                    CoTaskMemFree(Some(pw.0.cast()));
+                                    s
+                                })
+                                .unwrap_or_default();
+                            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+                            let mix_fmt_ptr = client.GetMixFormat()?;
+                            let mix_sr = (*mix_fmt_ptr).nSamplesPerSec.max(44_100);
+                            CoTaskMemFree(Some(mix_fmt_ptr.cast()));
+                            let req_fmt = WAVEFORMATEX {
+                                wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
+                                nChannels: 2,
+                                nSamplesPerSec: mix_sr,
+                                nAvgBytesPerSec: mix_sr * 8,
+                                nBlockAlign: 8,
+                                wBitsPerSample: 32,
+                                cbSize: 0,
+                            };
+                            client.Initialize(
+                                AUDCLNT_SHAREMODE_SHARED,
+                                WASAPI_AUTOCONVERT_FLAGS,
+                                500_000,
+                                0,
+                                &req_fmt,
+                                None,
+                            )?;
+                            let buffer_frames = client.GetBufferSize()?;
+                            let render_client: IAudioRenderClient = client.GetService()?;
                             if let Ok(mut guard) = state.lock() {
-                                drain_atomic_commands(&atomic_clock, &mut guard);
-                                if avail > 0 {
-                                    scratch.resize(avail * 2, 0.0);
-                                    guard.render_block(&mut scratch);
+                                guard.sample_rate = mix_sr;
+                            }
+                            atomic_clock.set_wasapi_active(true);
+                            client.Start()?;
+
+                            let mut ticks_since_ep_check = 0u32;
+                            while !stop_flag.load(Ordering::Relaxed) {
+                                ticks_since_ep_check = ticks_since_ep_check.wrapping_add(1);
+                                if ticks_since_ep_check >= 32 {
+                                    ticks_since_ep_check = 0;
+                                    if let Some(cur_id) = default_render_endpoint_id(&enumerator) {
+                                        if !active_ep_id.is_empty() && cur_id != active_ep_id {
+                                            eprintln!(
+                                                "[wasapi] default render endpoint changed — reconnecting seamlessly"
+                                            );
+                                            break;
+                                        }
+                                    }
                                 }
-                                let queued_after = if avail > 0 {
-                                    padding.saturating_add(avail as u32)
-                                } else {
-                                    padding
+                                let padding = match client.GetCurrentPadding() {
+                                    Ok(p) => p,
+                                    Err(err) => {
+                                        eprintln!(
+                                            "[wasapi] GetCurrentPadding error (reconnecting): {err:#}"
+                                        );
+                                        break;
+                                    }
                                 };
-                                guard.update_hardware_padding_frames(queued_after);
-                            }
-                            if avail > 0 {
-                                if let Ok(ptr) = render_client.GetBuffer(avail as u32) {
-                                    std::ptr::copy_nonoverlapping(
-                                        scratch.as_ptr(),
-                                        ptr as *mut f32,
-                                        avail * 2,
-                                    );
-                                    let _ = render_client.ReleaseBuffer(avail as u32, 0);
+                                let avail = buffer_frames.saturating_sub(padding) as usize;
+                                if let Ok(mut guard) = state.lock() {
+                                    drain_atomic_commands(&atomic_clock, &mut guard);
+                                    if avail > 0 {
+                                        scratch.resize(avail * 2, 0.0);
+                                        guard.render_block(&mut scratch);
+                                    }
+                                    let queued_after = if avail > 0 {
+                                        padding.saturating_add(avail as u32)
+                                    } else {
+                                        padding
+                                    };
+                                    guard.update_hardware_padding_frames(queued_after);
                                 }
+                                if avail > 0 {
+                                    match render_client.GetBuffer(avail as u32) {
+                                        Ok(ptr) => {
+                                            std::ptr::copy_nonoverlapping(
+                                                scratch.as_ptr(),
+                                                ptr as *mut f32,
+                                                avail * 2,
+                                            );
+                                            if let Err(err) =
+                                                render_client.ReleaseBuffer(avail as u32, 0)
+                                            {
+                                                eprintln!(
+                                                    "[wasapi] ReleaseBuffer error (reconnecting): {err:#}"
+                                                );
+                                                break;
+                                            }
+                                        }
+                                        Err(err) => {
+                                            eprintln!(
+                                                "[wasapi] GetBuffer error (reconnecting): {err:#}"
+                                            );
+                                            break;
+                                        }
+                                    }
+                                }
+                                std::thread::sleep(Duration::from_millis(8));
                             }
-                            std::thread::sleep(Duration::from_millis(8));
+                            let _ = client.Stop();
+                            Ok(())
+                        })();
+                        if let Err(err) = session_res {
+                            eprintln!("[wasapi] render endpoint error (retrying in 250ms): {err:#}");
+                            atomic_clock.set_wasapi_active(false);
+                            std::thread::sleep(Duration::from_millis(250));
                         }
-                        let _ = client.Stop();
-                        Ok(())
-                    })();
-                    let _ = run_res;
+                    }
                     atomic_clock.set_wasapi_active(false);
                     CoUninitialize();
                 })?;
 
-            let _ = atomic_for_drop;
             Ok(Self {
                 stop,
                 join: Some(join),
@@ -685,11 +1154,15 @@ pub mod wasapi {
     }
 
     impl VoiceoverRecorder {
-        pub fn start() -> Result<Self> {
+        pub fn start(endpoint_id: Option<&str>) -> Result<Self> {
             let stop = Arc::new(AtomicBool::new(false));
             let stop_flag = Arc::clone(&stop);
             let samples = Arc::new(Mutex::new((Vec::<f32>::new(), 48_000u32, 1u16)));
             let samples_clone = Arc::clone(&samples);
+            let selected_ep = endpoint_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
 
             let join = std::thread::Builder::new()
                 .name("openscreen-voiceover-cap".to_string())
@@ -698,7 +1171,15 @@ pub mod wasapi {
                     let run_res: Result<()> = (|| {
                         let enumerator: IMMDeviceEnumerator =
                             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                        let device = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?;
+                        let device = if let Some(ref ep_id) = selected_ep {
+                            let wide: Vec<u16> =
+                                ep_id.encode_utf16().chain(std::iter::once(0)).collect();
+                            enumerator
+                                .GetDevice(PCWSTR(wide.as_ptr()))
+                                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))?
+                        } else {
+                            enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?
+                        };
                         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
                         let mix_ptr = client.GetMixFormat()?;
                         let fmt = *mix_ptr;
@@ -713,11 +1194,33 @@ pub mod wasapi {
                             wBitsPerSample: 32,
                             cbSize: 0,
                         };
-                        client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 500_000, 0, &req_fmt, None)?;
+                        let init_res = client.Initialize(
+                            AUDCLNT_SHAREMODE_SHARED,
+                            WASAPI_AUTOCONVERT_FLAGS,
+                            500_000,
+                            0,
+                            &req_fmt,
+                            None,
+                        );
+                        let (actual_ch, actual_bits_f32) = if init_res.is_ok() {
+                            (ch, true)
+                        } else {
+                            // Fallback to device's native mix format (usually WAVE_FORMAT_EXTENSIBLE f32)
+                            client.Initialize(
+                                AUDCLNT_SHAREMODE_SHARED,
+                                0,
+                                500_000,
+                                0,
+                                mix_ptr,
+                                None,
+                            )?;
+                            (fmt.nChannels.max(1), fmt.wBitsPerSample == 32)
+                        };
                         CoTaskMemFree(Some(mix_ptr.cast()));
+                        let out_ch = actual_ch.clamp(1, 2);
                         if let Ok(mut g) = samples_clone.lock() {
                             g.1 = sr;
-                            g.2 = ch;
+                            g.2 = out_ch;
                         }
                         let cap_client: IAudioCaptureClient = client.GetService()?;
                         client.Start()?;
@@ -730,17 +1233,54 @@ pub mod wasapi {
                                     .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
                                     .is_ok()
                                 {
-                                    let count = (frames as usize) * (ch as usize);
+                                    let out_count = (frames as usize) * (out_ch as usize);
                                     if let Ok(mut g) = samples_clone.lock() {
                                         if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0
                                             || data.is_null()
                                         {
-                                            let new_len = g.0.len() + count;
+                                            let new_len = g.0.len() + out_count;
                                             g.0.resize(new_len, 0.0);
+                                        } else if actual_bits_f32 {
+                                            let in_ch = actual_ch as usize;
+                                            let slice = std::slice::from_raw_parts(
+                                                data as *const f32,
+                                                (frames as usize) * in_ch,
+                                            );
+                                            if in_ch == out_ch as usize {
+                                                g.0.extend_from_slice(slice);
+                                            } else {
+                                                for f in 0..(frames as usize) {
+                                                    let base = f * in_ch;
+                                                    g.0.push(slice[base]);
+                                                    if out_ch >= 2 {
+                                                        g.0.push(
+                                                            slice
+                                                                .get(base + 1)
+                                                                .copied()
+                                                                .unwrap_or(slice[base]),
+                                                        );
+                                                    }
+                                                }
+                                            }
                                         } else {
-                                            let slice =
-                                                std::slice::from_raw_parts(data as *const f32, count);
-                                            g.0.extend_from_slice(slice);
+                                            let in_ch = actual_ch as usize;
+                                            let slice = std::slice::from_raw_parts(
+                                                data as *const i16,
+                                                (frames as usize) * in_ch,
+                                            );
+                                            for f in 0..(frames as usize) {
+                                                let base = f * in_ch;
+                                                let s0 = slice[base] as f32 / 32768.0;
+                                                g.0.push(s0);
+                                                if out_ch >= 2 {
+                                                    let s1 = slice
+                                                        .get(base + 1)
+                                                        .copied()
+                                                        .map(|v| v as f32 / 32768.0)
+                                                        .unwrap_or(s0);
+                                                    g.0.push(s1);
+                                                }
+                                            }
                                         }
                                     }
                                     let _ = cap_client.ReleaseBuffer(frames);
@@ -957,5 +1497,239 @@ mod tests {
         assert!((heard_seek - 4.5).abs() < 0.001);
         drain_atomic_commands(&ac, &mut mixer);
         assert!((mixer.clock.timeline_sec - 4.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn multiclip_and_auxiliary_audio_tracks_mix_per_asset_with_linear_resampling() {
+        use openscreen_core::document::{AudioTrackKind, AxcutAudioTrack};
+
+        let mut doc = create_empty_document("mc_aud", "MultiClip Audio", "2026-12-13T00:00:00Z");
+        for (aid, path) in [("a1", "c1.mp4"), ("a2", "c2.mp4"), ("a_vo", "vo.wav")] {
+            doc.assets.push(AxcutAsset {
+                id: aid.into(),
+                kind: if aid == "a_vo" {
+                    AssetKind::Audio
+                } else {
+                    AssetKind::Video
+                },
+                label: aid.into(),
+                original_path: path.into(),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(4.0),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+        }
+        doc.timeline.clips.push(AxcutClip {
+            id: "clip1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(2.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 2.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "take1".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "clip2".into(),
+            asset_id: "a2".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(2.0),
+            timeline_start_sec: 2.0,
+            timeline_end_sec: 4.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "take2".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        doc.audio_tracks.push(AxcutAudioTrack {
+            id: "vo1".into(),
+            track_id: Some("voiceover".into()),
+            asset_id: "a_vo".into(),
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(2.0),
+            start_ms: 2000.0,
+            end_ms: 4000.0,
+            kind: AudioTrackKind::Voiceover,
+            duration_sec: 2.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            end_overflow_ms: None,
+            muted: false,
+            label: "Voiceover".into(),
+            origin: RegionOrigin::User,
+        });
+
+        // Mix into a 44.1 kHz output device (like Logitech PRO X) from 48 kHz asset buffers!
+        let mut mixer = SharedAudioMixerState::new(doc, 44_100);
+        // Clip 1 is silent (0.0); Clip 2 has +0.30; Voiceover track has +0.25.
+        mixer.asset_pcm.insert(
+            "a1".into(),
+            Arc::new(DecodedAssetPcm::from_mono(vec![0.0_f32; 48_000 * 3], 48_000)),
+        );
+        mixer.asset_pcm.insert(
+            "a2".into(),
+            Arc::new(DecodedAssetPcm::from_mono(vec![0.30_f32; 48_000 * 3], 48_000)),
+        );
+        mixer.asset_pcm.insert(
+            "a_vo".into(),
+            Arc::new(DecodedAssetPcm::from_mono(vec![0.25_f32; 48_000 * 3], 48_000)),
+        );
+        mixer.clock.playing = true;
+
+        // At t = 0.5s (Clip 1): silent!
+        mixer.clock.timeline_sec = 0.5;
+        let mut buf1 = vec![0.0_f32; 441 * 2];
+        let s1 = mixer.render_block(&mut buf1);
+        assert_eq!(s1.plan.clip_index, Some(0));
+        assert!(s1.peak_level < 1e-5, "Clip 1 should be silent, got {}", s1.peak_level);
+
+        // At t = 2.5s (Clip 2 + Voiceover): 0.30 + 0.25 == 0.55!
+        mixer.clock.timeline_sec = 2.5;
+        let mut buf2 = vec![0.0_f32; 441 * 2];
+        let s2 = mixer.render_block(&mut buf2);
+        assert_eq!(s2.plan.clip_index, Some(1));
+        assert!(
+            (buf2[0] - 0.55).abs() < 0.01,
+            "Clip 2 (0.30) + Voiceover (0.25) should sum to 0.55, got {}",
+            buf2[0]
+        );
+
+        // Muting primary recording keeps voiceover audible (0.25)!
+        mixer.clock.mute_recording = true;
+        mixer.clock.timeline_sec = 2.5;
+        let mut buf3 = vec![0.0_f32; 441 * 2];
+        let _ = mixer.render_block(&mut buf3);
+        assert!(
+            (buf3[0] - 0.25).abs() < 0.01,
+            "Muted primary + active voiceover should output 0.25, got {}",
+            buf3[0]
+        );
+
+        // WAV PCM16 decode round-trip
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_wav_rt_{}",
+            openscreen_core::store::next_unique_id("w")
+        ));
+        let path = dir.join("rt.wav");
+        write_wav_pcm16(&path, 48_000, 1, &vec![0.5_f32; 1024]).unwrap();
+        let decoded = decode_wav_file_pcm(&path).expect("decoded wav");
+        assert_eq!(decoded.sample_rate, 48_000);
+        assert!((decoded.left[10] - 0.5).abs() < 0.002);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_enhance_dsp_attenuates_dc_rumble_boosts_speech_and_extract_16khz_mono_wav_works() {
+        // 1. E-9: Voice enhance high-pass attenuates DC / low-frequency rumble while boosting 1 kHz speech without clipping.
+        let mut doc = create_empty_document("ve_test", "Voice Enhance", "2026-12-13T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "speech.mp4".into(),
+            original_path: "speech.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(2.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(2.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 2.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "speech".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        // 1 kHz sine tone at 0.25 amplitude
+        let sr = 48_000usize;
+        let speech_tone: Vec<f32> = (0..sr)
+            .map(|i| 0.25 * (2.0 * std::f32::consts::PI * 1000.0 * (i as f32) / (sr as f32)).sin())
+            .collect();
+        let mut mixer_dry = SharedAudioMixerState::new(doc.clone(), sr as u32);
+        mixer_dry
+            .asset_pcm
+            .insert("a1".into(), Arc::new(DecodedAssetPcm::from_mono(speech_tone.clone(), sr as u32)));
+        mixer_dry.clock.playing = true;
+        let mut buf_dry = vec![0.0_f32; 2048 * 2];
+        let snap_dry = mixer_dry.render_block(&mut buf_dry);
+
+        let mut mixer_ve = SharedAudioMixerState::new(doc.clone(), sr as u32);
+        mixer_ve
+            .asset_pcm
+            .insert("a1".into(), Arc::new(DecodedAssetPcm::from_mono(speech_tone, sr as u32)));
+        mixer_ve.voice_enhance_enabled = true;
+        mixer_ve.clock.playing = true;
+        let mut buf_ve = vec![0.0_f32; 2048 * 2];
+        let snap_ve = mixer_ve.render_block(&mut buf_ve);
+        assert!(
+            snap_ve.peak_level > snap_dry.peak_level * 1.25 && snap_ve.peak_level <= 1.0,
+            "voice enhance should boost speech cleanly without clipping: dry={} ve={}",
+            snap_dry.peak_level,
+            snap_ve.peak_level
+        );
+
+        // DC rumble test: constant +0.4 offset should decay well below 0.05 after settling through 85 Hz HPF.
+        let mut mixer_dc = SharedAudioMixerState::new(doc, sr as u32);
+        mixer_dc.asset_pcm.insert(
+            "a1".into(),
+            Arc::new(DecodedAssetPcm::from_mono(vec![0.4_f32; sr], sr as u32)),
+        );
+        mixer_dc.voice_enhance_enabled = true;
+        mixer_dc.clock.playing = true;
+        let mut buf_dc = vec![0.0_f32; 4096 * 2];
+        let _ = mixer_dc.render_block(&mut buf_dc);
+        let tail_abs = buf_dc[buf_dc.len() - 2].abs();
+        assert!(tail_abs < 0.05, "85 Hz HPF must reject DC rumble, got tail={tail_abs}");
+
+        // 2. D-4: extract_media_to_16khz_mono_wav resamples a 48 kHz stereo WAV to 16 kHz mono PCM16 WAV.
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_stt_16k_{}",
+            openscreen_core::store::next_unique_id("w")
+        ));
+        let src_wav = dir.join("in_48k_stereo.wav");
+        let out_wav = dir.join("out_16k_mono.wav");
+        let mut stereo_in = Vec::with_capacity(48_000 * 2);
+        for i in 0..24_000 {
+            let s = 0.35 * (2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48_000.0).sin();
+            stereo_in.push(s);
+            stereo_in.push(s);
+        }
+        write_wav_pcm16(&src_wav, 48_000, 2, &stereo_in).unwrap();
+        extract_media_to_16khz_mono_wav(&src_wav, &out_wav, 0.5).unwrap();
+        let bytes = std::fs::read(&out_wav).unwrap();
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        let channels = u16::from_le_bytes([bytes[22], bytes[23]]);
+        let out_sr = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+        let bps = u16::from_le_bytes([bytes[34], bytes[35]]);
+        assert_eq!(channels, 1, "Whisper WAV must be mono");
+        assert_eq!(out_sr, 16_000, "Whisper WAV must be 16 kHz");
+        assert_eq!(bps, 16, "Whisper WAV must be 16-bit PCM");
+        let decoded = decode_wav_file_pcm(&out_wav).unwrap();
+        assert_eq!(decoded.sample_rate, 16_000);
+        assert!((decoded.left.len() as isize - 8_000).abs() <= 4);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

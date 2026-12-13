@@ -24,7 +24,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use crate::lucide_data::VectorIcon;
 use crate::theme::{RgbaColor, ThemeMode};
 use crate::ui_model::{
-    clip_edit_badge_rect, format_timecode, pill_resize_edge_hit, raw_timeline_duration_sec,
+    clip_delete_badge_rect, clip_edit_badge_rect, format_timecode, pill_resize_edge_hit,
+    raw_timeline_duration_sec,
     ActiveDrag, EditorLayout, EditorPilotState, EditorWorkspaceMode, PillEdge, RectF,
     TimelinePillKind, TimelineToolKind, ZoomTrailKind,
 };
@@ -826,7 +827,8 @@ impl ZeroCopyGpuPipeline {
                         .unwrap_or((0.0, 1.0));
                     let n_all = state.waveform_peaks.len();
                     let i0 = ((clip_slice.0 * n_all as f64).floor() as usize).min(n_all.saturating_sub(1));
-                    let i1 = ((clip_slice.1 * n_all as f64).ceil() as usize).clamp(i0 + 1, n_all);
+                    let i1 = ((clip_slice.1 * n_all as f64).ceil() as usize)
+                        .clamp((i0 + 1).min(n_all), n_all);
                     let slice = &state.waveform_peaks[i0..i1];
                     if slice.len() >= 2 {
                         let wave_h = pill.rect.height * 0.58;
@@ -894,12 +896,17 @@ impl ZeroCopyGpuPipeline {
                         },
                     );
                     if pill.rect.width >= 88.0 {
+                        let del_reserve = if clip_delete_badge_rect(pill.rect, pill.selected).is_some() {
+                            42.0
+                        } else {
+                            0.0
+                        };
                         self.draw_text(
                             &pill.label,
                             RectF {
                                 x: badge_rect.x + badge_rect.width + 8.0,
                                 y: badge_rect.y,
-                                width: (pill.rect.width - 54.0).max(16.0),
+                                width: (pill.rect.width - 54.0 - del_reserve).max(16.0),
                                 height: badge_rect.height,
                             },
                             12.0,
@@ -910,6 +917,43 @@ impl ZeroCopyGpuPipeline {
                             &state.locale,
                         )?;
                     }
+                }
+                // 30x30 circular raised Trash2 badge on selected clip card (top-right, C-2)
+                if let Some(del_rect) = clip_delete_badge_rect(pill.rect, pill.selected) {
+                    let del_cx = del_rect.x + del_rect.width * 0.5;
+                    let del_cy = del_rect.y + del_rect.height * 0.5;
+                    let del_r = del_rect.width * 0.5;
+                    let del_hov = is_hov(del_rect);
+                    let del_hov_b = self.make_brush(RgbaColor::from_hex(0xEF4444, 0.24))?;
+                    self.d2d_context.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: del_cx, y: del_cy },
+                            radiusX: del_r,
+                            radiusY: del_r,
+                        },
+                        if del_hov { &del_hov_b } else { &clip_badge_b },
+                    );
+                    self.d2d_context.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: del_cx, y: del_cy },
+                            radiusX: del_r - 0.5,
+                            radiusY: del_r - 0.5,
+                        },
+                        &border_b,
+                        1.0,
+                        None,
+                    );
+                    self.draw_vec_icon(
+                        VectorIcon::Trash2,
+                        del_cx,
+                        del_cy,
+                        13.0,
+                        if del_hov {
+                            RgbaColor::from_hex(0xF87171, 1.0)
+                        } else {
+                            tokens.fg
+                        },
+                    );
                 }
             } else if pill.rect.width >= 34.0 {
                 // Every effect/audio pill gets its Lucide 12px icon + dark ink `#0b1220` label!
@@ -1032,6 +1076,58 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
+        // ── Clip Reorder Drop Insertion Bar (`D-6`) ─────────────────────────────
+        if let Some(ActiveDrag::ClipReorder { target_index, .. }) = &state.active_drag {
+            let clip_pills: Vec<&crate::ui_model::TimelinePillRect> = layout
+                .pills
+                .iter()
+                .filter(|p| p.kind == TimelinePillKind::Clip)
+                .collect();
+            if !clip_pills.is_empty() {
+                let ins_x = if *target_index == 0 {
+                    clip_pills[0].rect.x
+                } else if *target_index >= clip_pills.len() {
+                    let last = clip_pills[clip_pills.len() - 1];
+                    last.rect.x + last.rect.width
+                } else {
+                    clip_pills[*target_index].rect.x
+                };
+                let bar_b = self.make_brush(tokens.brand)?;
+                self.fill_round(
+                    RectF {
+                        x: ins_x - 1.5,
+                        y: layout.lane_clip_rect.y - 3.0,
+                        width: 3.0,
+                        height: layout.lane_clip_rect.height + 6.0,
+                    },
+                    1.5,
+                    &bar_b,
+                );
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: ins_x,
+                            y: layout.lane_clip_rect.y - 3.0,
+                        },
+                        radiusX: 4.5,
+                        radiusY: 4.5,
+                    },
+                    &bar_b,
+                );
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: ins_x,
+                            y: layout.lane_clip_rect.y + layout.lane_clip_rect.height + 3.0,
+                        },
+                        radiusX: 4.5,
+                        radiusY: 4.5,
+                    },
+                    &bar_b,
+                );
+            }
+        }
+
         // ── Violet Playhead (`#6c55ff`) + 16×18 Map-Pin Head Overshooting Toolbar ─
         if state.mode == EditorWorkspaceMode::Edit {
             // Always derive playhead X directly from live `state.timeline_sec` in O(1) so
@@ -1140,7 +1236,11 @@ impl ZeroCopyGpuPipeline {
                 &groove_b,
             );
             let is_full = state.timeline_zoom <= 1.01;
-            let thumb_w = (nav_rect.width / state.timeline_zoom.max(1.0)).clamp(36.0, nav_rect.width);
+            let thumb_w = crate::ui_model::safe_clamp_size(
+                nav_rect.width / state.timeline_zoom.max(1.0),
+                36.0,
+                nav_rect.width,
+            );
             let thumb_x = if max_scroll_s > 0.0 {
                 nav_rect.x + ((scroll_s / max_scroll_s) as f32) * (nav_rect.width - thumb_w)
             } else {

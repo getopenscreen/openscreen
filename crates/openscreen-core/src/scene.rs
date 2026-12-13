@@ -478,6 +478,8 @@ pub struct SceneCursor {
 pub struct SceneAudio {
     #[serde(default)]
     pub gain_db: f32,
+    #[serde(default)]
+    pub voice_enhance: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -893,15 +895,11 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     } else {
         None
     };
-    let frame = match legacy.and_then(|m| m.get("frame")).and_then(Value::as_str) {
-        Some("window") | Some("browser") => SceneFrame::Window,
-        Some("laptop") => SceneFrame::Laptop,
-        Some("phone") => SceneFrame::Phone,
-        Some("monitor") | Some("screen") => SceneFrame::Monitor,
-        Some("window-light") => SceneFrame::WindowLight,
-        Some("window-dark") => SceneFrame::WindowDark,
-        _ => SceneFrame::None,
-    };
+    let frame = legacy
+        .and_then(|m| m.get("frame"))
+        .and_then(Value::as_str)
+        .map(parse_scene_frame)
+        .unwrap_or(SceneFrame::None);
     let frame_theme = match legacy.and_then(|m| m.get("frameTheme")).and_then(Value::as_str) {
         Some("dark") => SceneFrameTheme::Dark,
         _ => SceneFrameTheme::Light,
@@ -1037,48 +1035,86 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         annotations.extend(caption_cues_to_scene_annotations(&cues, &cap_settings, aspect));
     }
 
-    let speed_regions: Vec<SceneSpeedRegion> = legacy
-        .and_then(|m| m.get("speedRegions"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let start_ms = item.get("startMs")?.as_f64()?;
-                    let end_ms = item.get("endMs")?.as_f64()?;
-                    let speed = item.get("speed")?.as_f64()?.clamp(0.25, 8.0);
-                    if end_ms <= start_ms {
-                        return None;
+    let speed_regions: Vec<SceneSpeedRegion> = if !doc.timeline.speed_ranges.is_empty() {
+        let mut out = Vec::new();
+        for sp in &doc.timeline.speed_ranges {
+            if !sp.start_sec.is_finite() || !sp.end_sec.is_finite() || sp.end_sec <= sp.start_sec {
+                continue;
+            }
+            let speed = crate::audio_live::parse_speed_multiplier(&sp.reason);
+            if visible.is_empty() {
+                out.push(SceneSpeedRegion {
+                    clip_index: None,
+                    start_sec: sp.start_sec.max(0.0),
+                    end_sec: sp.end_sec.max(0.0),
+                    speed,
+                });
+            } else {
+                for (clip_idx, clip) in visible.iter().enumerate() {
+                    let ov_s = sp.start_sec.max(clip.timeline_start_sec);
+                    let ov_e = sp.end_sec.min(clip.timeline_end_sec);
+                    if ov_e > ov_s + 1e-6 {
+                        let src_s = clip.source_start_sec + (ov_s - clip.timeline_start_sec);
+                        let src_e = clip.source_start_sec + (ov_e - clip.timeline_start_sec);
+                        out.push(SceneSpeedRegion {
+                            clip_index: Some(clip_idx),
+                            start_sec: src_s,
+                            end_sec: src_e,
+                            speed,
+                        });
                     }
-                    let clip_index = item
-                        .get("clipId")
-                        .and_then(Value::as_str)
-                        .and_then(|cid| visible.iter().position(|c| c.id == cid));
-                    Some(SceneSpeedRegion {
-                        clip_index,
-                        start_sec: item
-                            .get("sourceStartSec")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(start_ms / 1000.0),
-                        end_sec: item
-                            .get("sourceEndSec")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(end_ms / 1000.0),
-                        speed,
+                }
+            }
+        }
+        out
+    } else {
+        legacy
+            .and_then(|m| m.get("speedRegions"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let start_ms = item.get("startMs")?.as_f64()?;
+                        let end_ms = item.get("endMs")?.as_f64()?;
+                        let speed = item.get("speed")?.as_f64()?.clamp(0.25, 8.0);
+                        if end_ms <= start_ms {
+                            return None;
+                        }
+                        let clip_index = item
+                            .get("clipId")
+                            .and_then(Value::as_str)
+                            .and_then(|cid| visible.iter().position(|c| c.id == cid));
+                        Some(SceneSpeedRegion {
+                            clip_index,
+                            start_sec: item
+                                .get("sourceStartSec")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(start_ms / 1000.0),
+                            end_sec: item
+                                .get("sourceEndSec")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(end_ms / 1000.0),
+                            speed,
+                        })
                     })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
 
     let mute_recording = legacy
-        .and_then(|m| m.get("muteRecording"))
+        .and_then(|m| m.get("recordingMuted").or_else(|| m.get("muteRecording")))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let voice_enhance = legacy
+        .and_then(|m| m.get("voiceEnhance"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let output_gain_db = if mute_recording {
         -96.0
     } else {
         legacy
-            .and_then(|m| m.get("outputGainDb"))
+            .and_then(|m| m.get("audioGainDb").or_else(|| m.get("outputGainDb")))
             .and_then(Value::as_f64)
             .unwrap_or(0.0) as f32
     };
@@ -1277,6 +1313,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         },
         audio: SceneAudio {
             gain_db: output_gain_db,
+            voice_enhance,
         },
         audio_tracks,
         click_sound: SceneClickSound::default(),
@@ -1509,49 +1546,361 @@ pub fn auto_frame_aspect(composition_aspect: f32, padding_pct: f32) -> f32 {
     }
 }
 
+fn parse_scene_frame(s: &str) -> SceneFrame {
+    match s {
+        "window" | "browser" => SceneFrame::Window,
+        "laptop" => SceneFrame::Laptop,
+        "phone" => SceneFrame::Phone,
+        "monitor" | "screen" => SceneFrame::Monitor,
+        "window-light" => SceneFrame::WindowLight,
+        "window-dark" => SceneFrame::WindowDark,
+        _ => SceneFrame::None,
+    }
+}
+
 fn frame_unit(screen: (f32, f32), canvas: (f32, f32)) -> f32 {
-    (screen.0 / canvas.0.max(1.0))
-        .max(screen.1 / canvas.1.max(1.0))
+    (screen.0 / canvas.0.max(1e-6))
+        .max(screen.1 / canvas.1.max(1e-6))
         * canvas.0.min(canvas.1)
 }
 
-/// Approximate rest-state footprint `[left, top, right, bottom]` of a device/window frame
-/// matching `frameFootprint.ts#frameFootprint`.
+// Mirror of `frameFootprint.ts` / `frame_geometry.rs` rest-state 3D projection constants.
+const WINDOW_FRAME_BAR: f32 = 0.04;
+const WINDOW_FRAME_LINE: f32 = 0.0012;
+const DEV_RIM: f32 = 0.0053;
+const DEV_EYE_MIN: f32 = 9.6;
+const PERSPECTIVE_FACTOR: f32 = 1.6;
+const DEV_DECK_LEN: f32 = 1.3;
+const DEV_DECK_GAP: f32 = 0.0093;
+const DEV_DECK_THICK: f32 = 0.0446;
+const DEV_DECK_EYE_CLEARANCE: f32 = 0.0178;
+const DEV_HINGE_MIN_RAD: f32 = std::f32::consts::FRAC_PI_3;
+const DEV_HINGE_MAX_RAD: f32 = 3.0 * std::f32::consts::FRAC_PI_4;
+const DEV_NECK_W: f32 = 0.255;
+const DEV_NECK_LEN: f32 = 0.177;
+const DEV_FOOT_W: f32 = 0.456;
+const DEV_FOOT_H: f32 = 0.0456;
+const DEV_STAND_Z: f32 = 0.0219;
+const DEV_FOOT_Z: f32 = 0.195;
+
+fn device_deck_angle(half: [f32; 2], chin: f32, thick: f32) -> f32 {
+    let eye = (2.0 * half[0].min(half[1]) * PERSPECTIVE_FACTOR).max(DEV_EYE_MIN);
+    let h = half[1] + chin;
+    let opening = ((eye + thick * 0.5) / (h - DEV_DECK_EYE_CLEARANCE).max(1e-3)).atan();
+    std::f32::consts::PI - opening.clamp(DEV_HINGE_MIN_RAD, DEV_HINGE_MAX_RAD)
+}
+
+fn box_corners(lo: [f32; 3], hi: [f32; 3]) -> [[f32; 3]; 8] {
+    let mut out = [[0.0_f32; 3]; 8];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = [
+            if (i & 1) != 0 { hi[0] } else { lo[0] },
+            if (i & 2) != 0 { hi[1] } else { lo[1] },
+            if (i & 4) != 0 { hi[2] } else { lo[2] },
+        ];
+    }
+    out
+}
+
+/// Exact rest-state 3D-projected footprint `[left, top, right, bottom]` of a device/window frame
+/// matching `src/lib/frameFootprint.ts#frameFootprint` and `frame_geometry.rs`.
 fn frame_footprint_insets(frame: SceneFrame, screen: (f32, f32), unit: f32) -> ([f32; 4], [f32; 4]) {
     let zero = [0.0_f32; 4];
-    if frame == SceneFrame::None || unit <= 0.0 {
+    if frame == SceneFrame::None || !unit.is_finite() || unit <= 0.0 {
         return (zero, zero);
     }
-    match frame {
-        SceneFrame::Window | SceneFrame::WindowLight | SceneFrame::WindowDark => {
-            let line = 0.0012 * unit;
-            let bar = 0.04 * unit;
-            let b = [line, bar, line, line];
-            (b, b)
-        }
-        SceneFrame::Laptop => {
-            let s = (0.0356 + 0.0053) * unit;
-            let bot = (0.0409 + 0.0053) * unit;
-            let body = [s, s, s, bot];
-            // Laptop deck extends slightly below bottom chin at rest
-            let outer = [s * 1.15, s, s * 1.15, bot + 0.065 * unit];
-            let _ = screen;
-            (body, outer)
-        }
-        SceneFrame::Phone => {
-            let s = (0.014 + 0.0053) * unit;
-            let body = [s, s, s, s];
-            (body, body)
-        }
-        SceneFrame::Monitor => {
-            let s = (0.0178 + 0.0053) * unit;
-            let body = [s, s, s, s];
-            // Monitor neck + foot below chin
-            let outer = [s, s, s, s + 0.22 * unit];
-            (body, outer)
-        }
-        SceneFrame::None => (zero, zero),
+    if matches!(
+        frame,
+        SceneFrame::Window | SceneFrame::WindowLight | SceneFrame::WindowDark
+    ) {
+        let line = WINDOW_FRAME_LINE * unit;
+        let bar = WINDOW_FRAME_BAR * unit;
+        let b = [line, bar, line, line];
+        return (b, b);
     }
+    let (side, bottom, thick) = match frame {
+        SceneFrame::Laptop => (0.0356_f32, 0.0409_f32, 0.0284_f32),
+        SceneFrame::Phone => (0.014_f32, 0.014_f32, 0.05_f32),
+        SceneFrame::Monitor => (0.0178_f32, 0.0178_f32, 0.0284_f32),
+        _ => return (zero, zero),
+    };
+    let margins = [
+        side + DEV_RIM,
+        side + DEV_RIM,
+        side + DEV_RIM,
+        bottom + DEV_RIM,
+    ];
+    let half = [screen.0 / (2.0 * unit), screen.1 / (2.0 * unit)];
+    let lo = [-half[0] - margins[0], -half[1] - margins[1]];
+    let hi = [half[0] + margins[2], half[1] + margins[3]];
+
+    let mut extra: Vec<[f32; 3]> = Vec::new();
+    if frame == SceneFrame::Laptop {
+        let angle = device_deck_angle(half, margins[3], thick);
+        let (ca, sa) = (angle.cos(), angle.sin());
+        let hinge = [hi[1], -thick * 0.5];
+        for [x, y, z] in box_corners(
+            [lo[0], DEV_DECK_GAP, -DEV_DECK_THICK],
+            [hi[0], DEV_DECK_GAP + DEV_DECK_LEN, 0.0],
+        ) {
+            extra.push([x, hinge[0] + y * ca - z * sa, hinge[1] + y * sa + z * ca]);
+        }
+    } else if frame == SceneFrame::Monitor {
+        let y0 = hi[1];
+        let z0 = -thick * 0.5;
+        extra.extend_from_slice(&box_corners(
+            [-DEV_NECK_W, y0 - 0.01, z0 - DEV_STAND_Z],
+            [DEV_NECK_W, y0 + DEV_NECK_LEN, z0],
+        ));
+        extra.extend_from_slice(&box_corners(
+            [-DEV_FOOT_W, y0 + DEV_NECK_LEN - 0.01, z0 - DEV_FOOT_Z],
+            [DEV_FOOT_W, y0 + DEV_NECK_LEN + DEV_FOOT_H, z0],
+        ));
+    }
+
+    let mut outer = [lo[0], lo[1], hi[0], hi[1]];
+    for [x, y, z] in extra {
+        let k = DEV_EYE_MIN / (DEV_EYE_MIN - z).max(1e-3);
+        outer[0] = outer[0].min(x * k);
+        outer[1] = outer[1].min(y * k);
+        outer[2] = outer[2].max(x * k);
+        outer[3] = outer[3].max(y * k);
+    }
+
+    let body = [
+        margins[0] * unit,
+        margins[1] * unit,
+        margins[2] * unit,
+        margins[3] * unit,
+    ];
+    let outer_insets = [
+        (-outer[0] - half[0]) * unit,
+        (-outer[1] - half[1]) * unit,
+        (outer[2] - half[0]) * unit,
+        (outer[3] - half[1]) * unit,
+    ];
+    (body, outer_insets)
+}
+
+/// Mirror of `compositeLayout.ts#restingCompositionAspect`.
+fn resting_composition_aspect(
+    screen_size: (f32, f32),
+    preset: &str,
+    frame: SceneFrame,
+    canvas: (f32, f32),
+) -> f32 {
+    let screen_ar = screen_size.0 / screen_size.1.max(1e-6);
+    let unit_screen = (1.0_f32, 1.0 / screen_ar);
+    let u = frame_unit(unit_screen, canvas);
+    let (body, outer) = frame_footprint_insets(frame, unit_screen, u);
+    let el_w = outer[0] + unit_screen.0 + outer[2];
+    let el_h = outer[1] + unit_screen.1 + outer[3];
+    let gap = 0.02_f32;
+    match preset {
+        "dual-frame" => {
+            let cam_cross = body[1] + unit_screen.1 + body[3];
+            (el_w + gap + cam_cross) / el_h.max(1e-6)
+        }
+        "vertical-stack" => {
+            let cam_cross = body[0] + unit_screen.0 + body[2];
+            el_w / (el_h + gap + cam_cross).max(1e-6)
+        }
+        _ => el_w / el_h.max(1e-6),
+    }
+}
+
+/// Mirror of `compositeLayout.ts#autoFormatAspect` (8-pass fixed-point convergence when a device
+/// or window frame is active; exact `auto_frame_aspect` when `frame == SceneFrame::None`).
+pub fn auto_format_aspect(
+    screen_size: (f32, f32),
+    preset: &str,
+    frame: SceneFrame,
+    padding_pct: f32,
+) -> f32 {
+    let mut aspect = auto_frame_aspect(
+        resting_composition_aspect(screen_size, preset, SceneFrame::None, screen_size),
+        padding_pct,
+    );
+    if frame == SceneFrame::None {
+        return aspect;
+    }
+    for _ in 0..8 {
+        aspect = auto_frame_aspect(
+            resting_composition_aspect(screen_size, preset, frame, (aspect, 1.0)),
+            padding_pct,
+        );
+    }
+    aspect
+}
+
+/// Parse a ratio token such as `"16:9"`, `"9:16"`, `"4:5"`, `"1:1"`, or `"16:10"`.
+pub fn parse_aspect_ratio_token(token: &str) -> Option<f32> {
+    match token {
+        "9:16" => Some(9.0 / 16.0),
+        "1:1" => Some(1.0),
+        "4:3" => Some(4.0 / 3.0),
+        "4:5" => Some(4.0 / 5.0),
+        "16:10" => Some(16.0 / 10.0),
+        "10:16" => Some(10.0 / 16.0),
+        "16:9" => Some(16.0 / 9.0),
+        other => other.split_once(':').and_then(|(a, b)| {
+            let aw: f32 = a.trim().parse().ok()?;
+            let ah: f32 = b.trim().parse().ok()?;
+            (aw.is_finite() && ah.is_finite() && aw > 0.0 && ah > 0.0).then_some(aw / ah)
+        }),
+    }
+}
+
+fn reference_cropped_video_dims(doc: &AxcutDocument) -> ((u32, u32), bool) {
+    let assets_by_id: HashMap<&str, &AxcutAsset> =
+        doc.assets.iter().map(|a| (a.id.as_str(), a)).collect();
+    for clip in &doc.timeline.clips {
+        if let Some(asset) = assets_by_id.get(clip.asset_id.as_str()) {
+            let has_cam = asset
+                .camera_track
+                .as_ref()
+                .is_some_and(|ct| ct.visible && !ct.source_path.trim().is_empty());
+            if let Some(v) = &asset.video {
+                if v.width > 0 && v.height > 0 {
+                    let cw = clip.crop_region.map_or(1.0, |c| c.width as f32).clamp(0.05, 1.0);
+                    let ch = clip.crop_region.map_or(1.0, |c| c.height as f32).clamp(0.05, 1.0);
+                    let w = ((v.width as f32 * cw).round() as u32).max(2);
+                    let h = ((v.height as f32 * ch).round() as u32).max(2);
+                    return ((w, h), has_cam);
+                }
+            }
+        }
+    }
+    ((1920, 1080), false)
+}
+
+/// Shared Auto aspect ratio calculation for a project document, accounting for cropped screen
+/// dimensions, active device/window frame outer footprint, webcam block layout, and padding.
+pub fn compute_auto_aspect_ratio(doc: &AxcutDocument) -> f32 {
+    let ((rw, rh), has_cam) = reference_cropped_video_dims(doc);
+    let legacy = doc.legacy_editor.as_ref().and_then(Value::as_object);
+    let padding_pct = legacy
+        .and_then(|m| m.get("padding"))
+        .and_then(Value::as_f64)
+        .map(|p| {
+            let pf = p as f32;
+            if pf <= 1.0 { pf * 100.0 } else { pf }
+        })
+        .unwrap_or(50.0)
+        .clamp(0.0, 100.0);
+    let frame = legacy
+        .and_then(|m| m.get("frame"))
+        .and_then(Value::as_str)
+        .map(parse_scene_frame)
+        .unwrap_or(SceneFrame::None);
+    let raw_preset = legacy
+        .and_then(|m| m.get("webcamLayoutPreset"))
+        .and_then(Value::as_str)
+        .unwrap_or("picture-in-picture");
+    let show_webcam = legacy
+        .and_then(|m| m.get("showWebcam"))
+        .and_then(Value::as_bool)
+        .unwrap_or(has_cam);
+    let eff_preset = if has_cam && show_webcam {
+        raw_preset
+    } else {
+        "no-webcam"
+    };
+    auto_format_aspect((rw as f32, rh as f32), eff_preset, frame, padding_pct)
+}
+
+/// Resolve the active canvas aspect ratio for `doc` (using `aspect_ratio_override` or `legacyEditor.aspectRatio`).
+pub fn resolve_document_aspect_ratio(
+    doc: &AxcutDocument,
+    aspect_ratio_override: Option<&str>,
+) -> f32 {
+    let legacy = doc.legacy_editor.as_ref().and_then(Value::as_object);
+    let token = aspect_ratio_override
+        .or_else(|| legacy.and_then(|m| m.get("aspectRatio")).and_then(Value::as_str))
+        .unwrap_or("auto");
+    if token.eq_ignore_ascii_case("auto") {
+        compute_auto_aspect_ratio(doc)
+    } else if token.eq_ignore_ascii_case("native") {
+        let ((rw, rh), _) = reference_cropped_video_dims(doc);
+        (rw as f32) / (rh.max(1) as f32)
+    } else {
+        parse_aspect_ratio_token(token).unwrap_or(16.0 / 9.0)
+    }
+}
+
+/// Shared export `(width, height)` dimension calculator (exact parity with
+/// `src/lib/exporter/mp4ExportSettings.ts`), ensuring the Export dialog UI and the native
+/// compositor encoder always agree on even pixel dimensions for every aspect ratio & quality tier.
+pub fn compute_export_dimensions(
+    doc: &AxcutDocument,
+    quality: &str,
+    aspect_ratio_override: Option<&str>,
+) -> (u32, u32) {
+    let even_floor = |v: f32| -> u32 { (((v / 2.0).floor() as i32).max(1) * 2) as u32 };
+    let ar = resolve_document_aspect_ratio(doc, aspect_ratio_override).clamp(0.1, 10.0);
+    let short_side_dims = |short_side: u32| -> (u32, u32) {
+        if ar >= 1.0 {
+            let h = even_floor(short_side as f32);
+            let w = even_floor((h as f32) * ar);
+            (w.max(16), h.max(16))
+        } else {
+            let w = even_floor(short_side as f32);
+            let h = even_floor((w as f32) / ar);
+            (w.max(16), h.max(16))
+        }
+    };
+
+    if quality.eq_ignore_ascii_case("480p") {
+        return short_side_dims(480);
+    }
+    if quality.eq_ignore_ascii_case("720p") || quality.eq_ignore_ascii_case("medium") {
+        return short_side_dims(720);
+    }
+    if quality.eq_ignore_ascii_case("1080p") || quality.eq_ignore_ascii_case("good") {
+        return short_side_dims(1080);
+    }
+    if quality.eq_ignore_ascii_case("1440p") {
+        return short_side_dims(1440);
+    }
+    if quality.eq_ignore_ascii_case("2160p") || quality.eq_ignore_ascii_case("4k") {
+        return short_side_dims(2160);
+    }
+
+    // "Source" / "source" / fallback: preserve source long-edge resolution at the target aspect ratio.
+    let ((src_w, src_h), _) = reference_cropped_video_dims(doc);
+    let long_dim = src_w.max(src_h) as f32;
+    if (ar - 1.0).abs() < 1e-4 {
+        let base = even_floor(src_w.min(src_h) as f32).max(16);
+        return (base, base);
+    }
+    if ar > 1.0 {
+        let base_w = even_floor(long_dim).max(16);
+        let mut w = base_w;
+        while w >= 100 {
+            let h = ((w as f32) / ar).round() as u32;
+            if h >= 2 && h.is_multiple_of(2) && (((w as f32) / (h as f32)) - ar).abs() < 0.0001 {
+                return (w, h);
+            }
+            if w <= 100 {
+                break;
+            }
+            w -= 2;
+        }
+        return (base_w, even_floor((base_w as f32) / ar).max(16));
+    }
+    let base_h = even_floor(long_dim).max(16);
+    let mut h = base_h;
+    while h >= 100 {
+        let w = ((h as f32) * ar).round() as u32;
+        if w >= 2 && w.is_multiple_of(2) && (((w as f32) / (h as f32)) - ar).abs() < 0.0001 {
+            return (w, h);
+        }
+        if h <= 100 {
+            break;
+        }
+        h -= 2;
+    }
+    (even_floor((base_h as f32) * ar).max(16), base_h)
 }
 
 fn snap_rect(x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32, f32) {
@@ -1992,11 +2341,14 @@ mod tests {
         });
         doc.legacy_editor = Some(serde_json::json!({
             "outputGainDb": -2.5,
+            "voiceEnhance": true,
             "webcamCropPan": { "x": 0.2, "y": -0.1, "zoom": 2.0 },
             "speedRegions": [{ "id": "sp1", "startMs": 4000, "endMs": 6000, "speed": 1.5, "clipId": "c1" }]
         }));
-        let mut cap = CaptionSettings::default();
-        cap.enabled = true;
+        let cap = CaptionSettings {
+            enabled: true,
+            ..Default::default()
+        };
         write_caption_settings(&mut doc, &cap);
 
         let scene = build_scene_description(&doc, SceneOutput { width: 1920, height: 1080, fps: Some(60.0) });
@@ -2007,6 +2359,7 @@ mod tests {
         assert_eq!(scene.speed_regions.len(), 1);
         assert!((scene.speed_regions[0].speed - 1.5).abs() < 1e-6);
         assert!((scene.audio.gain_db - (-2.5)).abs() < 1e-5);
+        assert!(scene.audio.voice_enhance, "voiceEnhance must serialize into SceneAudio");
         assert_eq!(scene.audio_tracks.len(), 1);
         assert_eq!(scene.audio_tracks[0].kind, SceneAudioTrackKind::Voiceover);
         let crop = scene.layout.webcam_crop.expect("webcamCropPan fallback");
@@ -2110,5 +2463,144 @@ mod tests {
         let p_scene = build_scene_description(&doc, SceneOutput { width: 1080, height: 1920, fps: Some(60.0) });
         assert_eq!(p_scene.layout.screen_cover, Some(true));
         assert_eq!(p_scene.layout.screen_follow, Some(true));
+    }
+
+    #[test]
+    fn portrait_frame_unit_exact_3d_footprint_and_fixed_ratio_invariance() {
+        use crate::document::{AssetKind, AxcutAssetVideo, RegionOrigin};
+        // `E-2`: Portrait canvas `(0.5625, 1.0)` with 16:9 screen `(1.0, 0.5625)`:
+        // exact formula `(1.0 / 0.5625).max(0.5625 / 1.0) * 0.5625 == 1.0` (old `.max(1.0)` gave 0.5625!).
+        let u_9_16 = frame_unit((1.0, 9.0 / 16.0), (9.0 / 16.0, 1.0));
+        assert!((u_9_16 - 1.0).abs() < 1e-5, "portrait 9:16 frame_unit should be 1.0, got {u_9_16}");
+
+        let u_4_5 = frame_unit((1.0, 9.0 / 16.0), (4.0 / 5.0, 1.0));
+        assert!((u_4_5 - 1.0).abs() < 1e-5, "portrait 4:5 frame_unit should be 1.0, got {u_4_5}");
+
+        let u_1_1 = frame_unit((1.0, 9.0 / 16.0), (1.0, 1.0));
+        assert!((u_1_1 - 1.0).abs() < 1e-5);
+
+        // `E-1`: Exact 3D-projected footprint for Laptop & Monitor extends strictly beyond body chin.
+        let (lap_body, lap_outer) = frame_footprint_insets(SceneFrame::Laptop, (1.0, 9.0 / 16.0), 1.0);
+        assert!(lap_outer[3] > lap_body[3], "laptop deck must extend below body chin");
+        assert!(lap_outer[0] >= lap_body[0] && lap_outer[2] >= lap_body[2]);
+
+        let (mon_body, mon_outer) = frame_footprint_insets(SceneFrame::Monitor, (1.0, 9.0 / 16.0), 1.0);
+        assert!(mon_outer[3] > mon_body[3] + 0.15, "monitor stand must extend below chin");
+
+        let (ph_body, ph_outer) = frame_footprint_insets(SceneFrame::Phone, (1.0, 16.0 / 9.0), 1.0);
+        for i in 0..4 {
+            assert!((ph_body[i] - ph_outer[i]).abs() < 1e-6);
+        }
+
+        // Auto format adapts smoothly when switching Device Frame; fixed ratios stay invariant.
+        let ar_none = auto_format_aspect((1920.0, 1080.0), "no-webcam", SceneFrame::None, 50.0);
+        let ar_mon = auto_format_aspect((1920.0, 1080.0), "no-webcam", SceneFrame::Monitor, 50.0);
+        assert!(ar_mon < ar_none, "monitor stand makes auto aspect slightly taller: {ar_mon} vs {ar_none}");
+
+        let mut doc = create_empty_document("fix_ar", "Fixed Ratio", "2026-12-13T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "s.mp4".into(),
+            original_path: "s.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(5.0),
+            size_bytes: None,
+            video: Some(AxcutAssetVideo { codec: "h264".into(), width: 1920, height: 1080, fps: 60.0 }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(5.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 5.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "clip".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        for frame_name in ["none", "window", "laptop", "monitor", "phone"] {
+            doc.legacy_editor = Some(serde_json::json!({
+                "aspectRatio": "9:16",
+                "frame": frame_name,
+                "padding": 50,
+            }));
+            assert_eq!(
+                compute_export_dimensions(&doc, "1080p", None),
+                (1080, 1920),
+                "fixed 9:16 export dims must stay invariant under frame={frame_name}"
+            );
+            let sc = build_scene_description(&doc, SceneOutput { width: 1080, height: 1920, fps: Some(60.0) });
+            assert_eq!((sc.output.width, sc.output.height), (1080, 1920));
+            if frame_name != "none" {
+                assert!(sc.layout.screen_cover.is_none(), "format_fill disabled under frame={frame_name}");
+            }
+        }
+    }
+
+    #[test]
+    fn speed_ranges_canonical_in_scene_and_audio_live_and_export_dimensions() {
+        use crate::document::{AssetKind, AxcutAssetVideo, RegionOrigin};
+        let mut doc = create_empty_document("spd", "Speed + Export", "2026-12-13T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "s.mp4".into(),
+            original_path: "s.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: Some(AxcutAssetVideo { codec: "h264".into(), width: 3840, height: 2160, fps: 60.0 }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "clip".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        doc.timeline.speed_ranges.push(crate::document::AxcutRange {
+            start_sec: 2.0,
+            end_sec: 4.5,
+            reason: "2.00×".into(),
+        });
+
+        // Canonical `doc.timeline.speed_ranges` drives both scene and live audio clock (`C-4`).
+        let scene = build_scene_description(&doc, SceneOutput { width: 1920, height: 1080, fps: Some(60.0) });
+        assert_eq!(scene.speed_regions.len(), 1);
+        assert!((scene.speed_regions[0].speed - 2.0).abs() < 1e-6);
+        assert!((scene.speed_regions[0].start_sec - 2.0).abs() < 1e-6);
+        assert!((scene.speed_regions[0].end_sec - 4.5).abs() < 1e-6);
+        assert!((crate::audio_live::effective_speed_at(&doc, 3.0) - 2.0).abs() < 1e-6);
+        assert!((crate::audio_live::effective_speed_at(&doc, 1.0) - 1.0).abs() < 1e-6);
+
+        // Shared export dimension calculator (`D-1`) across ratios and tiers (including 4K Source).
+        assert_eq!(compute_export_dimensions(&doc, "720p", Some("16:9")), (1280, 720));
+        assert_eq!(compute_export_dimensions(&doc, "1080p", Some("16:9")), (1920, 1080));
+        assert_eq!(compute_export_dimensions(&doc, "Source", Some("16:9")), (3840, 2160));
+        assert_eq!(compute_export_dimensions(&doc, "720p", Some("9:16")), (720, 1280));
+        assert_eq!(compute_export_dimensions(&doc, "1080p", Some("9:16")), (1080, 1920));
+        assert_eq!(compute_export_dimensions(&doc, "1080p", Some("1:1")), (1080, 1080));
+        assert_eq!(compute_export_dimensions(&doc, "1080p", Some("4:5")), (1080, 1350));
+        let (aw, ah) = compute_export_dimensions(&doc, "1080p", Some("auto"));
+        assert_eq!(aw % 2, 0);
+        assert_eq!(ah % 2, 0);
+        assert!(aw > 0 && ah > 0);
     }
 }

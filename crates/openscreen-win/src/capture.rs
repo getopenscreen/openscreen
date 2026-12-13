@@ -1279,10 +1279,26 @@ pub fn enumerate_native_devices() -> (Vec<MediaDeviceOption>, Vec<MediaDeviceOpt
             }
         }
 
-        // 3. WASAPI Active Audio Capture Endpoints (exact endpoint IDs + friendly names)
+        // 3. WASAPI Active Audio Capture Endpoints (exact endpoint IDs + friendly names).
+        // Query `GetDefaultAudioEndpoint(eCapture, eConsole)` first so index 0 is ALWAYS
+        // `"Default (<friendly_name>)"` with empty `id` (`""` -> `wgc-capture` & WASAPI open
+        // Windows' active default mic rather than raw driver index 0).
         if let Ok(enumerator) =
             CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
         {
+            use windows::Win32::Media::Audio::eConsole;
+            let default_mic_name = enumerator
+                .GetDefaultAudioEndpoint(eCapture, eConsole)
+                .ok()
+                .and_then(|dev| {
+                    dev.OpenPropertyStore(STGM_READ)
+                        .ok()
+                        .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName).ok())
+                        .map(|pv: PROPVARIANT| pv.to_string().trim().to_string())
+                })
+                .filter(|n| !n.is_empty());
+
+            let mut active_mics: Vec<MediaDeviceOption> = Vec::new();
             if let Ok(coll) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) {
                 let count = coll.GetCount().unwrap_or(0);
                 for idx in 0..count {
@@ -1305,7 +1321,7 @@ pub fn enumerate_native_devices() -> (Vec<MediaDeviceOption>, Vec<MediaDeviceOpt
                             .trim()
                             .to_string();
                         if !id.is_empty() && !name.is_empty() {
-                            mics.push(MediaDeviceOption {
+                            active_mics.push(MediaDeviceOption {
                                 id,
                                 name,
                                 clsid: String::new(),
@@ -1314,6 +1330,20 @@ pub fn enumerate_native_devices() -> (Vec<MediaDeviceOption>, Vec<MediaDeviceOpt
                     }
                 }
             }
+            active_mics.sort_by(|a, b| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            if let Some(def_name) = default_mic_name {
+                mics.push(MediaDeviceOption {
+                    id: String::new(),
+                    name: format!("Default ({def_name})"),
+                    clsid: String::new(),
+                });
+            }
+            mics.extend(active_mics);
         }
 
         CoUninitialize();
@@ -1557,11 +1587,12 @@ pub fn import_capture_into_store(
 
 /// Append a newly captured screen (+ optional webcam) take into an open project using real probed
 /// MP4 dimensions, fps, duration, and audio presence (never hardcoded placeholders!).
+/// Returns `(asset_id, clip_id)` so callers can select the newly created clip on the timeline.
 pub fn append_capture_to_document(
     doc: &mut AxcutDocument,
     capture: &WgcStopResult,
     duration_sec: Option<f64>,
-) -> String {
+) -> (String, String) {
     let probed = probe_media_metadata(&capture.screen_path);
     let dur = probed
         .as_ref()
@@ -1570,6 +1601,7 @@ pub fn append_capture_to_document(
         .unwrap_or(1.0)
         .max(0.2);
     let asset_id = next_unique_id("asset_rec");
+    let clip_id = next_unique_id("clip");
     let label = capture
         .screen_path
         .file_name()
@@ -1617,7 +1649,7 @@ pub fn append_capture_to_document(
     });
     let start_sec = edited_timeline_duration_sec(doc).max(0.0);
     doc.timeline.clips.push(AxcutClip {
-        id: next_unique_id("clip"),
+        id: clip_id.clone(),
         asset_id: asset_id.clone(),
         source_start_sec: 0.0,
         source_end_sec: Some(dur),
@@ -1629,7 +1661,7 @@ pub fn append_capture_to_document(
         crop_region: None,
         rotation: None,
     });
-    asset_id
+    (asset_id, clip_id)
 }
 
 // ── Sibling Native Helper Resolution (Works from ANY Working Directory!) ────
@@ -2179,7 +2211,7 @@ mod tests {
         let mut doc = crate::ui_model::create_demo_project_document();
         let initial_clips = doc.timeline.clips.len();
         let initial_end = edited_timeline_duration_sec(&doc);
-        let asset_id = append_capture_to_document(
+        let (asset_id, clip_id) = append_capture_to_document(
             &mut doc,
             &WgcStopResult {
                 screen_path: PathBuf::from("C:/tmp/take2.mp4"),
@@ -2193,6 +2225,7 @@ mod tests {
         assert!(doc.assets.iter().any(|a| a.id == asset_id));
         assert_eq!(doc.timeline.clips.len(), initial_clips + 1);
         let new_clip = doc.timeline.clips.last().unwrap();
+        assert_eq!(new_clip.id, clip_id);
         assert!((new_clip.timeline_start_sec - initial_end).abs() < 0.05);
         assert!((new_clip.timeline_end_sec - (initial_end + 4.5)).abs() < 0.05);
     }

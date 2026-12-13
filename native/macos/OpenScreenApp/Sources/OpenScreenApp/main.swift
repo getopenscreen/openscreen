@@ -13,6 +13,7 @@ private struct LaunchArguments {
     var chatOpenOverride: Bool?
     var facetOverride: InspectorFacet?
     var modalOverride: EditorModalKind = .none
+    var benchmarkM2: Bool = false
 
     static func parse(_ args: [String]) -> LaunchArguments {
         var parsed = LaunchArguments()
@@ -26,6 +27,9 @@ private struct LaunchArguments {
                 parsed.forceEditor = true
             case "--demo":
                 parsed.useDemo = true
+                parsed.forceEditor = true
+            case "--benchmark-m2":
+                parsed.benchmarkM2 = true
                 parsed.forceEditor = true
             case "--project":
                 if idx + 1 < args.count {
@@ -279,6 +283,43 @@ final class OpenScreenAppDelegate: NSObject, NSApplicationDelegate {
             editor.show(initialModal: launchArgs.modalOverride)
         } else {
             hud.show(capture: capture, webcam: webcam, services: services)
+        }
+
+        if launchArgs.benchmarkM2 {
+            Task { @MainActor in
+                await runM2PlaybackAndScrubBenchmark(controller: editor.controller)
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private func runM2PlaybackAndScrubBenchmark(controller: AppDocumentController) async {
+        // Warm up window & display link
+        try? await Task.sleep(nanoseconds: 350_000_000)
+
+        // Phase 1: 2.5s continuous real 1.00x playback driven solely by `os_clock_*`
+        controller.seek(to: 0.0)
+        controller.togglePlay()
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        controller.stopPlayback()
+
+        // Phase 2: 2.0s high-frequency scrub (100+ Hz drag sweeps across [0..11.5s])
+        controller.isScrubbing = true
+        let scrubSteps = 200
+        let duration = max(1.0, controller.totalDurationSec - 0.2)
+        for i in 0..<scrubSteps {
+            let frac = Double(i % 50) / 50.0
+            let target = (i / 50) % 2 == 0 ? frac * duration : (1.0 - frac) * duration
+            controller.seek(to: target)
+            try? await Task.sleep(nanoseconds: 10_000_000) // 100 Hz mouse input
+        }
+        controller.isScrubbing = false
+        controller.seek(to: duration)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+
+        controller.perfTelemetry.flush()
+        if let json = try? controller.perfTelemetry.reportJSON() {
+            print("M2_PERF_REPORT=\(json)")
         }
     }
 

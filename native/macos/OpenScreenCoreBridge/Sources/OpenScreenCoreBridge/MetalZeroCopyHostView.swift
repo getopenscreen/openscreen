@@ -689,6 +689,7 @@ public final class MetalZeroCopyHostView: NSView {
         if #available(macOS 14.0, *) {
             guard caDisplayLinkObj == nil else { return }
             let link = self.displayLink(target: self, selector: #selector(handleCADisplayLink(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             link.add(to: .main, forMode: .common)
             caDisplayLinkObj = link
         } else {

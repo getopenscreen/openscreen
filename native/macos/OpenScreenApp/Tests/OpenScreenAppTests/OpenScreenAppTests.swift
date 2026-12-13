@@ -439,4 +439,82 @@ final class OpenScreenAppTests: XCTestCase {
             XCTAssertFalse(words.isEmpty)
         }
     }
+
+    @MainActor
+    func testM2SingleMasterClockAsyncDecodeAndPerfTelemetry() async throws {
+        let perfLogURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openscreen_m2_unit_perf_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: perfLogURL) }
+
+        let perf = OpenScreenPerfTelemetry.withLogPath(perfLogURL)
+        let controller = AppDocumentController(
+            document: AppDocumentController.makeSampleDemoDocument(),
+            perfTelemetry: perf
+        )
+
+        let fixtureURL = URL(fileURLWithPath: "/Users/m1/openscreen-oracle/fixture/evidence-project.openscreen")
+        let hasRealFixture = FileManager.default.fileExists(atPath: fixtureURL.path)
+        if hasRealFixture {
+            XCTAssertTrue(controller.loadProjectFile(url: fixtureURL))
+        }
+
+        let decoder = ZeroCopyPreviewPlayer(perfTelemetry: perf)
+        if let videoPath = controller.document.assets.first(where: { $0.kind == .video })?.originalPath {
+            decoder.loadIfNeeded(path: videoPath)
+            if hasRealFixture {
+                let firstFrame = decoder.decodeSynchronouslyForBenchmark(atSourceSec: 0.5, keyframeFast: false)
+                XCTAssertNotNil(firstFrame, "VideoToolbox decode should produce Metal-compatible CVPixelBuffer")
+            }
+        }
+
+        // Verify 1.00x single master clock (never 2x double-advance) over 1.0s
+        controller.seek(to: 0.0)
+        controller.togglePlay()
+        let wallStart = CACurrentMediaTime()
+        for _ in 0..<60 {
+            let f0 = CACurrentMediaTime()
+            controller.syncFromMasterClock()
+            let srcSec = controller.resolveNativePosition(rawSec: controller.timelineSec)?.sourceSec ?? controller.timelineSec
+            _ = decoder.copyPixelBuffer(atSourceSec: srcSec, playing: true, scrubbing: false)
+            let frameMs = (CACurrentMediaTime() - f0) * 1000.0
+            perf.recordUIFrame(frameMs: frameMs, playing: true, scrubbing: false, timelineSec: controller.timelineSec)
+            try await Task.sleep(nanoseconds: 16_000_000)
+        }
+        let wallElapsed = CACurrentMediaTime() - wallStart
+        let measuredTimeline = controller.timelineSec
+        controller.stopPlayback()
+
+        let rate = measuredTimeline / max(0.1, wallElapsed)
+        XCTAssertGreaterThanOrEqual(rate, 0.90, "Master playback rate too slow: \(rate)")
+        XCTAssertLessThanOrEqual(rate, 1.10, "Master playback rate drifted (possible 2x bug): \(rate)")
+
+        // Verify non-blocking coalesced scrub + zero a11y syncs during scrub + EOF frame hold
+        controller.isScrubbing = true
+        let dur = max(1.0, controller.totalDurationSec)
+        for i in 0..<80 {
+            let s0 = CACurrentMediaTime()
+            let target = (Double(i) / 80.0) * dur
+            controller.seek(to: target)
+            _ = decoder.copyPixelBuffer(atSourceSec: target, playing: false, scrubbing: true)
+            let scrubMs = (CACurrentMediaTime() - s0) * 1000.0
+            perf.recordUIFrame(frameMs: scrubMs, playing: false, scrubbing: true, timelineSec: controller.timelineSec, mouseToPresentMs: scrubMs)
+        }
+        controller.isScrubbing = false
+
+        if hasRealFixture {
+            // EOF frame hold check: requesting past EOF must still return valid held pixel buffer
+            let eofFrame = decoder.copyPixelBuffer(atSourceSec: dur + 1.0, playing: false, scrubbing: false)
+            XCTAssertNotNil(eofFrame, "EOF frame hold must retain last valid frame")
+        }
+
+        perf.flush()
+        let report = try perf.report()
+        XCTAssertEqual(report.a11ySyncsDuringScrub, 0, "a11y_syncs_during_scrub must be strictly 0")
+        XCTAssertLessThan(report.uiFrameMs.p95Ms, 16.6, "UI frame p95 exceeded 16.6ms: \(report.uiFrameMs.p95Ms)")
+        XCTAssertLessThan(report.scrubUiFrameMs.p95Ms, 16.6, "Scrub UI frame p95 exceeded 16.6ms: \(report.scrubUiFrameMs.p95Ms)")
+        if let measured = report.playbackRateMeasured {
+            XCTAssertGreaterThanOrEqual(measured, 0.95)
+            XCTAssertLessThanOrEqual(measured, 1.05)
+        }
+    }
 }

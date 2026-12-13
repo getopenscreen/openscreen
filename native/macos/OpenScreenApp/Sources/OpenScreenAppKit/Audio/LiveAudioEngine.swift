@@ -2,6 +2,7 @@ import AVFAudio
 import CoreAudio
 import Foundation
 import OpenScreenCoreBridge
+import QuartzCore
 
 public struct CoreAudioOutputDevice: Identifiable, Equatable, Sendable {
     public let id: AudioDeviceID
@@ -17,8 +18,139 @@ public struct AudioTrackRuntimeState: Equatable, Sendable {
     public let playbackRate: Double
 }
 
-/// Live multi-track audio engine using `AVAudioEngine` + `CoreAudio` synchronized
-/// strictly to `openscreen-core`'s `os_audio_resolve_mix_json` (`AudioMixerPlanDTO`).
+private final class MasterClockPublisherState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var clock: OpenScreenPlaybackClock = OpenScreenPlaybackClock()
+    private var playing: Bool = false
+    private var anchorTimelineSec: Double = 0.0
+    private var anchorHostSec: Double = 0.0
+    private var rate: Double = 1.0
+    private var durationSec: Double = 0.0
+    private var loopEnabled: Bool = false
+
+    func attach(_ newClock: OpenScreenPlaybackClock) {
+        lock.lock()
+        clock = newClock
+        lock.unlock()
+        newClock.isAudioActive = true
+    }
+
+    func start(atTimelineSec startSec: Double, durationSec dur: Double, rate r: Double, loopEnabled loop: Bool, clock newClock: OpenScreenPlaybackClock) {
+        let now = CACurrentMediaTime()
+        let clampedStart = max(0, dur > 0 ? min(startSec, dur) : startSec)
+        let safeRate = max(0.1, min(8.0, r))
+        lock.lock()
+        clock = newClock
+        playing = true
+        anchorTimelineSec = clampedStart
+        anchorHostSec = now
+        rate = safeRate
+        durationSec = max(0, dur)
+        loopEnabled = loop
+        lock.unlock()
+
+        newClock.isAudioActive = true
+        newClock.publishAudioState(heardSec: clampedStart, writtenSec: clampedStart + 0.04, effectiveRate: safeRate, playing: true)
+    }
+
+    func update(rate r: Double, durationSec dur: Double, loopEnabled loop: Bool) {
+        let now = CACurrentMediaTime()
+        let safeRate = max(0.1, min(8.0, r))
+        lock.lock()
+        if playing {
+            let current = anchorTimelineSec + (now - anchorHostSec) * rate
+            anchorTimelineSec = max(0, current)
+            anchorHostSec = now
+        }
+        rate = safeRate
+        durationSec = max(0, dur)
+        loopEnabled = loop
+        lock.unlock()
+    }
+
+    func seek(to sec: Double, clock newClock: OpenScreenPlaybackClock) -> (wasPlaying: Bool, rate: Double) {
+        let now = CACurrentMediaTime()
+        let clamped = max(0, sec)
+        lock.lock()
+        clock = newClock
+        let wasPlaying = playing
+        let currentRate = rate
+        anchorTimelineSec = clamped
+        anchorHostSec = now
+        lock.unlock()
+
+        newClock.isAudioActive = true
+        newClock.publishAudioState(
+            heardSec: clamped,
+            writtenSec: clamped + (wasPlaying ? 0.04 : 0.0),
+            effectiveRate: currentRate,
+            playing: wasPlaying
+        )
+        return (wasPlaying, currentRate)
+    }
+
+    func pause(at sec: Double, clock newClock: OpenScreenPlaybackClock) {
+        let clamped = max(0, sec)
+        lock.lock()
+        clock = newClock
+        playing = false
+        anchorTimelineSec = clamped
+        anchorHostSec = CACurrentMediaTime()
+        let currentRate = rate
+        lock.unlock()
+
+        newClock.publishAudioState(heardSec: clamped, writtenSec: clamped, effectiveRate: currentRate, playing: false)
+    }
+
+    func readHeardState() -> (heardSec: Double, playing: Bool) {
+        lock.lock()
+        let clk = clock
+        lock.unlock()
+        return (try? clk.readHeardState()) ?? (0.0, false)
+    }
+
+    func publishTick() {
+        let now = CACurrentMediaTime()
+        lock.lock()
+        guard playing else {
+            lock.unlock()
+            return
+        }
+        let clk = clock
+        let elapsed = max(0.0, now - anchorHostSec)
+        var heard = anchorTimelineSec + elapsed * rate
+        let dur = durationSec
+        let currentRate = rate
+        let loop = loopEnabled
+        var stillPlaying = true
+
+        if dur > 0, heard >= dur {
+            if loop {
+                heard = heard.truncatingRemainder(dividingBy: dur)
+                anchorTimelineSec = heard
+                anchorHostSec = now
+            } else {
+                heard = dur
+                anchorTimelineSec = dur
+                anchorHostSec = now
+                playing = false
+                stillPlaying = false
+            }
+        }
+        lock.unlock()
+
+        clk.publishAudioState(
+            heardSec: heard,
+            writtenSec: stillPlaying ? (heard + 0.04) : heard,
+            effectiveRate: currentRate,
+            playing: stillPlaying
+        )
+    }
+}
+
+/// Live multi-track audio engine using `AVAudioEngine` + `CoreAudio` synchronized strictly to
+/// `openscreen-core`'s `os_audio_resolve_mix_json` (`AudioMixerPlanDTO`) and lock-free
+/// `AtomicPlaybackClock` (`os_clock_*`) as the **sole** author of 1.00x playback advancement.
 @MainActor
 public final class LiveAudioEngine: ObservableObject {
     public static let shared = LiveAudioEngine()
@@ -35,6 +167,12 @@ public final class LiveAudioEngine: ObservableObject {
     private let primaryTimePitch = AVAudioUnitTimePitch()
     private var auxiliaryNodes: [String: (player: AVAudioPlayerNode, pitch: AVAudioUnitTimePitch)] = [:]
     private var loadedAssetURLs: [String: URL] = [:]
+
+    private nonisolated let masterState = MasterClockPublisherState()
+    private var clockTimer: DispatchSourceTimer?
+    private let clockQueue = DispatchQueue(label: "com.getopenscreen.audio.masterclock", qos: .userInteractive)
+    private var primaryAudioFile: AVAudioFile?
+    private var primaryAudioURL: URL?
 
     public init() {
         engine.attach(primaryPlayer)
@@ -91,6 +229,7 @@ public final class LiveAudioEngine: ObservableObject {
     }
 
     public func stopEngine() {
+        stopClockPublisher()
         primaryPlayer.stop()
         for pair in auxiliaryNodes.values {
             pair.player.stop()
@@ -99,6 +238,90 @@ public final class LiveAudioEngine: ObservableObject {
             engine.stop()
         }
         isEngineRunning = false
+    }
+
+    public func loadPrimaryAudioIfNeeded(url: URL?) {
+        guard url != primaryAudioURL else { return }
+        primaryAudioURL = url
+        primaryAudioFile = nil
+        primaryPlayer.stop()
+        guard let url, FileManager.default.fileExists(atPath: url.path) else { return }
+        if let file = try? AVAudioFile(forReading: url) {
+            primaryAudioFile = file
+        }
+    }
+
+    // MARK: - Single Master Clock (`os_clock_*`) Coordination
+
+    public func attachMasterClock(_ newClock: OpenScreenPlaybackClock) {
+        masterState.attach(newClock)
+    }
+
+    public func startMasterPlayback(
+        atTimelineSec startSec: Double,
+        durationSec: Double,
+        rate: Double = 1.0,
+        loopEnabled: Bool = false,
+        clock: OpenScreenPlaybackClock
+    ) {
+        masterState.start(atTimelineSec: startSec, durationSec: durationSec, rate: rate, loopEnabled: loopEnabled, clock: clock)
+        schedulePrimaryAudio(atSourceSec: startSec, rate: rate)
+        ensureClockPublisherRunning()
+    }
+
+    public func updateMasterRateAndLoop(rate: Double, durationSec: Double, loopEnabled: Bool) {
+        masterState.update(rate: rate, durationSec: durationSec, loopEnabled: loopEnabled)
+        primaryTimePitch.rate = Float(max(0.25, min(4.0, rate)))
+    }
+
+    public func seekMasterClock(to sec: Double, clock: OpenScreenPlaybackClock) {
+        let info = masterState.seek(to: sec, clock: clock)
+        if info.wasPlaying {
+            schedulePrimaryAudio(atSourceSec: sec, rate: info.rate)
+        } else {
+            primaryPlayer.stop()
+        }
+    }
+
+    public func pauseMasterPlayback(at sec: Double, clock: OpenScreenPlaybackClock) {
+        stopClockPublisher()
+        primaryPlayer.stop()
+        masterState.pause(at: sec, clock: clock)
+    }
+
+    public nonisolated func readMasterClockState() -> (heardSec: Double, playing: Bool) {
+        masterState.readHeardState()
+    }
+
+    private func schedulePrimaryAudio(atSourceSec sourceSec: Double, rate: Double) {
+        guard let file = primaryAudioFile else { return }
+        startEngineIfNeeded()
+        guard engine.isRunning else { return }
+        primaryPlayer.stop()
+        let sr = file.processingFormat.sampleRate
+        let startFrame = AVAudioFramePosition(max(0, sourceSec * sr))
+        guard startFrame < file.length else { return }
+        let remaining = AVAudioFrameCount(max(1, file.length - startFrame))
+        primaryTimePitch.rate = Float(max(0.25, min(4.0, rate)))
+        primaryPlayer.scheduleSegment(file, startingFrame: startFrame, frameCount: remaining, at: nil, completionHandler: nil)
+        primaryPlayer.play()
+    }
+
+    private func ensureClockPublisherRunning() {
+        guard clockTimer == nil else { return }
+        let state = masterState
+        let timer = DispatchSource.makeTimerSource(queue: clockQueue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(8), leeway: .milliseconds(1))
+        timer.setEventHandler {
+            state.publishTick()
+        }
+        clockTimer = timer
+        timer.resume()
+    }
+
+    private func stopClockPublisher() {
+        clockTimer?.cancel()
+        clockTimer = nil
     }
 
     public func registerTrackAsset(trackId: String, fileURL: URL) {
@@ -116,10 +339,10 @@ public final class LiveAudioEngine: ObservableObject {
 
     /// Applies the exact gains, mute gates, fade envelopes, and playback rates returned
     /// by `os_audio_resolve_mix_json` (`AudioMixerPlanDTO`).
-    public func applyMixerPlan(_ plan: AudioMixerPlanDTO) {
+    public func applyMixerPlan(_ plan: AudioMixerPlanDTO, masterGain: Float = 1.0) {
         currentPlan = plan
         primaryMutedApplied = plan.primaryMuted
-        primaryGainApplied = plan.primaryMuted ? 0.0 : plan.primaryGain
+        primaryGainApplied = plan.primaryMuted ? 0.0 : (plan.primaryGain * masterGain)
         primaryPlayer.volume = primaryGainApplied
         primaryTimePitch.rate = Float(max(0.25, min(4.0, plan.playbackRate)))
 

@@ -584,16 +584,60 @@ public final class AppDocumentController: ObservableObject {
         }
     }
 
-    // MARK: - Playback & Audio Sync
+    // MARK: - Playback & Single Master Clock (`os_clock_*`) Sync
+
+    public var lastScrubInputHostTime: CFTimeInterval?
+    public var onScrubFrameRequested: (() -> Void)?
 
     public func seek(to seconds: Double) {
         let clamped = max(0, min(seconds, max(0.01, totalDurationSec)))
+        let backward = clamped < timelineSec - 0.001
         timelineSec = clamped
+        if isScrubbing {
+            lastScrubInputHostTime = CACurrentMediaTime()
+            if backward {
+                resetPlaybackClock()
+            }
+            LiveAudioEngine.shared.seekMasterClock(to: clamped, clock: playbackClock)
+            onScrubFrameRequested?()
+            return
+        }
+        perfTelemetry.recordA11ySync(duringScrub: false)
+        if backward {
+            resetPlaybackClock()
+        }
+        LiveAudioEngine.shared.seekMasterClock(to: clamped, clock: playbackClock)
         refreshAudioMix()
+    }
+
+    /// Reads authoritative 1.00x playback time exclusively from `os_clock_read_heard_state`
+    /// published by `LiveAudioEngine` (never double-advancing on display-link ticks).
+    public func syncFromMasterClock() {
+        guard playing, !isScrubbing else { return }
+        let state = LiveAudioEngine.shared.readMasterClockState()
+        let total = totalDurationSec
+        let clamped = total > 0 ? min(state.heardSec, total) : max(0, state.heardSec)
+        timelineSec = clamped
+        if !state.playing {
+            playing = false
+            perfTelemetry.recordA11ySync(duringScrub: false)
+        }
+        refreshAudioMix()
+        let regionRate = latestAudioPlan?.playbackRate ?? 1.0
+        LiveAudioEngine.shared.updateMasterRateAndLoop(
+            rate: regionRate * playbackRate,
+            durationSec: total,
+            loopEnabled: loopEnabled
+        )
     }
 
     public func advancePlayback(deltaSec: Double) {
         guard playing, deltaSec > 0 else { return }
+        // Kept for deterministic unit-test stepping when master audio clock is not active.
+        if playbackClock.isAudioActive {
+            syncFromMasterClock()
+            return
+        }
         let total = totalDurationSec
         let rate = latestAudioPlan?.playbackRate ?? 1.0
         let next = timelineSec + deltaSec * rate * playbackRate
@@ -611,11 +655,37 @@ public final class AppDocumentController: ObservableObject {
     }
 
     public func togglePlay() {
-        if !playing, totalDurationSec > 0, timelineSec >= totalDurationSec {
+        if !playing, totalDurationSec > 0, timelineSec >= totalDurationSec - 0.01 {
             timelineSec = 0
         }
         playing.toggle()
+        if let primaryPath = document.assets.first(where: { $0.kind == .video })?.originalPath {
+            LiveAudioEngine.shared.loadPrimaryAudioIfNeeded(url: URL(fileURLWithPath: primaryPath))
+        }
         refreshAudioMix()
+        let effectiveRate = (latestAudioPlan?.playbackRate ?? 1.0) * playbackRate
+        if playing {
+            resetPlaybackClock()
+            LiveAudioEngine.shared.startMasterPlayback(
+                atTimelineSec: timelineSec,
+                durationSec: totalDurationSec,
+                rate: effectiveRate,
+                loopEnabled: loopEnabled,
+                clock: playbackClock
+            )
+        } else {
+            LiveAudioEngine.shared.pauseMasterPlayback(at: timelineSec, clock: playbackClock)
+        }
+        if !isScrubbing {
+            perfTelemetry.recordA11ySync(duringScrub: false)
+        }
+    }
+
+    public func stopPlayback() {
+        if playing {
+            playing = false
+            LiveAudioEngine.shared.pauseMasterPlayback(at: timelineSec, clock: playbackClock)
+        }
     }
 
     public func refreshAudioMix() {

@@ -88,6 +88,27 @@ impl ZeroCopyGpuPipeline {
         };
 
         // ── 1. Painted Pill Bar (`666×54` idle at `(120, 620)` matching `01_hud.png`) ──
+        if hud.update_btn.width > 0.0 {
+            let ub = local(hud.update_btn);
+            let blue_fill = self.make_brush(RgbaColor::from_hex(0x2563eb, 0.96))?;
+            let blue_brd = self.make_brush(RgbaColor::from_hex(0x60a5fa, 0.7))?;
+            self.fill_round(ub, 12.0, &blue_fill);
+            self.stroke_round_crisp(ub, 12.0, &blue_brd);
+            let lbl = format!(
+                "Update to v{}",
+                hud.available_update_version.as_deref().unwrap_or("")
+            );
+            self.draw_text(
+                &lbl,
+                ub,
+                11.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Center,
+                RgbaColor::from_hex(0xffffff, 1.0),
+                &hud.active_locale,
+            )?;
+        }
         let bar = local(hud.bar_rect);
         // Subtle drop shadow strictly matching LaunchWindow.module.css `0 2px 6px -2px rgba(0,0,0,0.35)`
         self.fill_round(

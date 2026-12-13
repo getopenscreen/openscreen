@@ -606,8 +606,18 @@ pub fn derive_caption_cues(doc: &AxcutDocument, settings: &CaptionSettings) -> V
     }
 
     if tokens.is_empty() {
-        let mut clips = doc.timeline.clips.clone();
-        clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+        let mut clips = crate::scene::resolve_visible_clips(doc);
+        if clips.is_empty() {
+            clips = crate::timeline::resolve_playback_segments(
+                &doc.timeline.clips,
+                &doc.timeline.trim_ranges,
+            );
+            clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+        }
+        if clips.is_empty() {
+            clips = doc.timeline.clips.clone();
+            clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+        }
         for (idx, clip) in clips.iter().enumerate() {
             if let Some(tr) = transcripts.get(clip.asset_id.as_str()) {
                 let s0 = clip.source_start_sec;
@@ -733,6 +743,77 @@ pub fn active_caption_cue_at(cues: &[CaptionCue], doc_sec: f64) -> Option<&Capti
         .find(|c| doc_sec >= c.start_sec && doc_sec <= c.end_sec)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubtitleFormat {
+    Srt,
+    Vtt,
+}
+
+/// Format seconds as an SRT (`HH:MM:SS,mmm`) or WebVTT (`HH:MM:SS.mmm`) timestamp.
+pub fn format_subtitle_timestamp(sec: f64, fmt: SubtitleFormat) -> String {
+    let clamped_ms = if sec.is_finite() && sec > 0.0 {
+        (sec * 1000.0).round() as u64
+    } else {
+        0
+    };
+    let hours = clamped_ms / 3_600_000;
+    let mins = (clamped_ms / 60_000) % 60;
+    let secs = (clamped_ms / 1_000) % 60;
+    let millis = clamped_ms % 1_000;
+    let sep = match fmt {
+        SubtitleFormat::Srt => ',',
+        SubtitleFormat::Vtt => '.',
+    };
+    format!("{hours:02}:{mins:02}:{secs:02}{sep}{millis:03}")
+}
+
+/// Serialize the document's active captions into a valid SRT or WebVTT file.
+///
+/// Honors `lang` override (or `read_caption_settings(doc).language`), skips trimmed words,
+/// and projects multi-clip cues onto contiguous timeline seconds.
+pub fn format_subtitle_file(doc: &AxcutDocument, lang: Option<&str>, fmt: SubtitleFormat) -> String {
+    let mut settings = read_caption_settings(doc);
+    if let Some(code) = lang {
+        let trimmed = code.trim();
+        settings.language = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+    }
+    let cues = derive_caption_cues(doc, &settings);
+
+    let mut clips = doc.timeline.clips.clone();
+    clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+
+    let mut out = String::new();
+    if fmt == SubtitleFormat::Vtt {
+        out.push_str("WEBVTT\n\n");
+    }
+
+    for (idx, cue) in cues.iter().enumerate() {
+        let (start_sec, end_sec) = if let Some(clip) = cue.clip_index.and_then(|ci| clips.get(ci)) {
+            let offset = clip.timeline_start_sec - clip.source_start_sec;
+            (
+                (cue.start_sec + offset).max(0.0),
+                (cue.end_sec + offset).max((cue.start_sec + offset).max(0.0) + 0.05),
+            )
+        } else {
+            (cue.start_sec.max(0.0), cue.end_sec.max(cue.start_sec.max(0.0) + 0.05))
+        };
+        if fmt == SubtitleFormat::Srt {
+            out.push_str(&format!("{}\n", idx + 1));
+        }
+        out.push_str(&format!(
+            "{} --> {}\n{}\n\n",
+            format_subtitle_timestamp(start_sec, fmt),
+            format_subtitle_timestamp(end_sec, fmt),
+            cue.text.trim()
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,5 +906,30 @@ mod tests {
         assert_eq!(anns[0].space.as_deref(), Some("frame"));
         assert_eq!(anns[0].kind, "text");
         assert_eq!(anns[0].text.as_ref().unwrap().content, "Bonjour monde entier");
+    }
+
+    #[test]
+    fn format_subtitle_file_exports_valid_srt_and_vtt_with_language() {
+        let mut doc = sample_doc_with_transcript();
+        let settings = CaptionSettings {
+            enabled: true,
+            max_words_per_line: 3,
+            ..Default::default()
+        };
+        write_caption_settings(&mut doc, &settings);
+
+        let srt = format_subtitle_file(&doc, None, SubtitleFormat::Srt);
+        assert!(srt.starts_with("1\n00:00:00,500 --> 00:00:01,700\nHello world from\n\n"));
+        assert!(srt.contains("2\n00:00:01,750 --> 00:00:02,900\nnative captions\n\n"));
+
+        let vtt = format_subtitle_file(&doc, None, SubtitleFormat::Vtt);
+        assert!(vtt.starts_with("WEBVTT\n\n00:00:00.500 --> 00:00:01.700\nHello world from\n\n"));
+        assert!(vtt.contains("00:00:01.750 --> 00:00:02.900\nnative captions\n\n"));
+
+        let mut segs = BTreeMap::new();
+        segs.insert("seg1".to_owned(), "Hola mundo".to_owned());
+        write_caption_translation(&mut doc, "es", "Español", "a1", segs, None);
+        let es_srt = format_subtitle_file(&doc, Some("es"), SubtitleFormat::Srt);
+        assert!(es_srt.contains("Hola mundo"));
     }
 }

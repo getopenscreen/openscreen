@@ -60,7 +60,7 @@ impl ShortcutActionId {
             Self::AddAnnotation => "Add Annotation",
             Self::AddAudio => "Add Audio",
             Self::RecordVoiceover => "Record Voiceover",
-            Self::Duplicate => "Delete Selected",
+            Self::Duplicate => "Duplicate Selected",
             Self::PlayPause => "Play / Pause",
             Self::Copy => "Copy Selected",
             Self::Paste => "Paste",
@@ -192,6 +192,39 @@ impl ShortcutBinding {
 
     pub fn format_keycap(&self) -> String {
         self.format_keycap_for_os(cfg!(target_os = "macos"))
+    }
+}
+
+/// Read-only fixed editor shortcuts shown in the Shortcuts dialog (`F7-3`).
+pub const FIXED_SHORTCUTS: &[(&str, &str)] = &[
+    ("Undo", "Ctrl + Z"),
+    ("Redo", "Ctrl + Shift + Z / Ctrl + Y"),
+    ("Save Project", "Ctrl + S"),
+    ("Save Project As", "Ctrl + Shift + S"),
+    ("Open Project", "Ctrl + O"),
+    ("Delete Selected", "Delete / Backspace"),
+    ("Cancel / Deselect", "Esc"),
+    ("Step Frame", "Left / Right"),
+    ("Pan Timeline", "Shift + Scroll"),
+    ("Zoom Timeline", "Ctrl + Scroll"),
+];
+
+/// Returns the fixed shortcut name if `binding` collides with a non-rebindable built-in shortcut (`F7-2`).
+pub fn fixed_shortcut_conflict_label(binding: ShortcutBinding) -> Option<&'static str> {
+    match (binding.ctrl, binding.shift, binding.alt, binding.vk) {
+        (true, false, false, 0x5A) => Some("Undo (Ctrl + Z)"),
+        (true, true, false, 0x5A) | (true, false, false, 0x59) => Some("Redo"),
+        (true, false, false, 0x53) => Some("Save Project (Ctrl + S)"),
+        (true, true, false, 0x53) => Some("Save Project As (Ctrl + Shift + S)"),
+        (true, false, false, 0x4F) => Some("Open Project (Ctrl + O)"),
+        (false, false, false, 0x2E) | (false, false, false, 0x08) => {
+            Some("Delete Selected (Delete / Backspace)")
+        }
+        (false, false, false, 0x1B) => Some("Cancel / Deselect (Esc)"),
+        (false, false, false, 0x25) | (false, false, false, 0x27) => {
+            Some("Step Frame (Left / Right)")
+        }
+        _ => None,
     }
 }
 
@@ -386,6 +419,32 @@ impl ShortcutMap {
         self.bindings.insert(action, binding);
     }
 
+    /// Find another configurable action currently using `binding` (`F7-2`).
+    pub fn find_conflict(
+        &self,
+        action: ShortcutActionId,
+        binding: ShortcutBinding,
+    ) -> Option<ShortcutActionId> {
+        self.bindings
+            .iter()
+            .find(|&(k, v)| *k != action && *v == binding)
+            .map(|(k, _)| *k)
+    }
+
+    /// Whether `action` differs from its canonical default binding (`F7-3`).
+    pub fn is_modified(&self, action: ShortcutActionId) -> bool {
+        let def = Self::default_bindings();
+        self.binding_for(action) != def.binding_for(action)
+    }
+
+    /// Reset a single action back to its canonical default binding (`F7-3`).
+    pub fn reset_action(&mut self, action: ShortcutActionId) {
+        let def = Self::default_bindings();
+        if let Some(b) = def.bindings.get(&action).copied() {
+            self.bindings.insert(action, b);
+        }
+    }
+
     pub fn reset_defaults(&mut self) {
         *self = Self::default_bindings();
     }
@@ -516,5 +575,31 @@ mod tests {
         let parsed: ShortcutMap = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.binding_for(ShortcutActionId::SplitClip), plain(b'C'));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_label_conflicts_fixed_list_and_single_reset() {
+        assert_eq!(ShortcutActionId::Duplicate.label(), "Duplicate Selected");
+        assert!(FIXED_SHORTCUTS.len() >= 8);
+        let ctrl_z = ShortcutBinding {
+            vk: b'Z' as u16,
+            ctrl: true,
+            shift: false,
+            alt: false,
+        };
+        assert!(fixed_shortcut_conflict_label(ctrl_z).is_some());
+
+        let mut map = ShortcutMap::default_bindings();
+        let t_key = map.binding_for(ShortcutActionId::AddTrim);
+        assert_eq!(
+            map.find_conflict(ShortcutActionId::AddZoom, t_key),
+            Some(ShortcutActionId::AddTrim)
+        );
+        assert!(!map.is_modified(ShortcutActionId::AddZoom));
+        map.rebind(ShortcutActionId::AddZoom, t_key);
+        assert!(map.is_modified(ShortcutActionId::AddZoom));
+        assert!(map.is_modified(ShortcutActionId::AddTrim));
+        map.reset_action(ShortcutActionId::AddZoom);
+        assert!(!map.is_modified(ShortcutActionId::AddZoom));
     }
 }

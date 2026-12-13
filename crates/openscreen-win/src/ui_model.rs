@@ -2,6 +2,7 @@
 //! aligned with OpenScreen v4 (`EditorTopBar`, `ChatStripPanel`, `FloatingInspector`, `V4Timeline`,
 //! `MediaStage`, `RecStage`, `ExportDialog`, and `SettingsDialog`).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -452,6 +453,29 @@ pub fn raw_timeline_duration_sec(doc: &AxcutDocument) -> f64 {
         .max(edited_timeline_duration_sec(doc))
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportPhase {
+    #[default]
+    Idle,
+    Configuring,
+    Rendering,
+    Writing,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SttPhase {
+    #[default]
+    Idle,
+    Downloading,
+    Starting,
+    Transcribing,
+    Error,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelinePillRect {
@@ -534,6 +558,48 @@ pub enum ActiveDialog {
     About,
     RecordSourcePicker,
     ChatHistory,
+    UnsavedChanges,
+    OpenProject,
+    NewProject,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingUnsavedAction {
+    Close,
+    New,
+    Open(Option<PathBuf>),
+    Record,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditClipCropField {
+    X,
+    Y,
+    W,
+    H,
+}
+
+/// Rotate normalized crop rect `[x, y, w, h]` when clip rotation changes (`F6-2`).
+pub fn turn_crop_region(
+    mut x: f32,
+    mut y: f32,
+    mut w: f32,
+    mut h: f32,
+    from_deg: u16,
+    to_deg: u16,
+) -> [f32; 4] {
+    let steps = ((to_deg % 360) + 360 - (from_deg % 360)) % 360 / 90;
+    for _ in 0..steps {
+        let nx = (1.0 - (y + h)).clamp(0.0, 0.9);
+        let ny = x.clamp(0.0, 0.9);
+        let nw = h.clamp(0.05, 1.0 - nx);
+        let nh = w.clamp(0.05, 1.0 - ny);
+        x = nx;
+        y = ny;
+        w = nw;
+        h = nh;
+    }
+    [x, y, w, h]
 }
 
 pub use openscreen_app::style_types::{
@@ -561,12 +627,14 @@ pub enum AppMenuAction {
     OpenProject,
     ManageRecordings,
     SaveProject,
+    SaveProjectAs,
     OpenShortcuts,
     OpenSettings,
     ToggleNotes,
     ToggleTheme,
     ToggleLanguageSubmenu,
     SelectLocale(&'static str),
+    UpdateAvailable,
     CheckForUpdates,
     ShowAbout,
     SaveDiagnostics,
@@ -974,6 +1042,29 @@ pub enum InspectorControlAction {
     PresetRevealFolder,
     CancelExport,
     RevealExportFile,
+    OpenExportFile,
+    SetExportGifSize(openscreen_core::export::GifSizePreset),
+    ToggleExportGifLoop,
+    ExportStarOnGithub,
+    DismissExportStarPrompt,
+    CloseExportModal,
+    CancelSttTranscription,
+    DownloadSttModels,
+    DeleteSttModels,
+    VoiceoverBarStart,
+    VoiceoverBarPauseResume,
+    VoiceoverBarStop,
+    VoiceoverBarCancel,
+    VoiceoverBarImportFile,
+    VoiceoverBarClose,
+    ImportAudioTrack,
+    CancelTtsSynthesis,
+    SetAudioTrackGainDb(f32),
+    SetAudioTrackFadeInMs(u32),
+    SetAudioTrackFadeOutMs(u32),
+    ToggleAudioTrackMute,
+    ToggleAudioTrackLoop,
+    ResetSelectedAudioTrack,
     OpenEditClip(Option<String>),
     EditClipSelectClip(String),
     EditClipSetStart(f64),
@@ -1013,6 +1104,51 @@ pub enum InspectorControlAction {
     PresetRequestDelete(String),
     PresetCancelDelete,
     OpenChatHistory,
+    // Wave 2 — Unsaved Guard, Open/New Project, EditClip, Shortcuts Draft, ManageRecordings
+    UnsavedCancel,
+    UnsavedDiscard,
+    UnsavedSaveContinue,
+    OpenProjectSelect(usize),
+    OpenProjectConfirm(PathBuf),
+    OpenProjectBrowse,
+    OpenProjectRequestDelete(PathBuf),
+    OpenProjectToggleDeleteRecs,
+    OpenProjectConfirmDelete(PathBuf),
+    OpenProjectCancelDelete,
+    NewProjectCreateMedia,
+    NewProjectCreateRecord,
+    EditClipTogglePlay,
+    ShortcutsSaveDraft,
+    ShortcutsCancelDraft,
+    ShortcutsSwapConflict,
+    ShortcutsCancelConflict,
+    ShortcutsResetSingle(crate::shortcuts_store::ShortcutActionId),
+    ManageRecToggleSelect(PathBuf),
+    ManageRecSelectUnused,
+    ManageRecSelectAll,
+    ManageRecRequestDeleteSelected,
+    ManageRecCancelDelete,
+    ManageRecConfirmDelete,
+    // Wave 3 — Chat, Media Detail, Captions Export, Settings Whisper, About, Cursor SFX, Auto-Enhance
+    ChatRevertCheckpoint(usize),
+    ChatConfirmRevert,
+    ChatCancelRevert,
+    ChatCopyMessage(usize),
+    MediaAddToTimeline(String),
+    MediaRevealAsset(String),
+    MediaDeleteAsset(String),
+    MediaCloseDetail,
+    ExportCaptionsSrt,
+    ExportCaptionsVtt,
+    DownloadWhisperModel(usize),
+    DeleteWhisperModel(usize),
+    AboutCopyInfo,
+    AboutOpenUrl(&'static str),
+    ToggleCursorClickSound,
+    SetCursorClickVolumeDb(f32),
+    ToggleCursorType(String),
+    AutoEnhanceZooms,
+    AutoEnhanceSmartCuts,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1080,6 +1216,7 @@ pub struct EditorLayout {
     pub media_search_rect: RectF,
     pub media_stt_lang_btn: RectF,
     pub media_regen_btn: RectF,
+    pub media_vocab_rect: RectF,
     pub media_import_btn: RectF,
     pub media_cards: Vec<(String, String, RectF)>,
     pub rec_preview_rect: RectF,
@@ -1128,6 +1265,17 @@ pub struct EditorLayout {
     pub chat_history_btn: RectF,
     pub chat_new_btn: RectF,
     pub chat_onboarding_btn: RectF,
+    pub audio_popover_panel: Option<RectF>,
+    pub audio_popover_controls: Vec<PanelControl>,
+    pub voiceover_bar_rect: Option<RectF>,
+    pub voiceover_bar_controls: Vec<PanelControl>,
+    pub topbar_update_btn: RectF,
+    pub chat_model_pill_rect: RectF,
+    pub chat_content_height: f32,
+    pub auto_enhance_popover_panel: Option<RectF>,
+    pub auto_enhance_popover_controls: Vec<PanelControl>,
+    pub media_detail_panel: Option<RectF>,
+    pub media_detail_controls: Vec<PanelControl>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1201,6 +1349,7 @@ pub enum HudHitAction {
     ToggleLanguageMenu,
     HideHud,
     CloseHud,
+    UpdateAvailable,
     PopoverItem(HudPopoverAction),
 }
 
@@ -1267,6 +1416,8 @@ pub struct HudPilotState {
     pub locale_btn: RectF,
     pub hide_btn: RectF,
     pub close_btn: RectF,
+    pub available_update_version: Option<String>,
+    pub update_btn: RectF,
 }
 
 impl HudPilotState {
@@ -1307,7 +1458,7 @@ impl HudPilotState {
             locale_label: "EN".into(),
             active_locale: "en".into(),
             mic_level: 0.0,
-            camera_quality: "1080p".into(),
+            camera_quality: "2160p".into(),
             countdown_sec: 0,
             status_notice: None,
             open_popover: HudPopoverKind::None,
@@ -1345,6 +1496,8 @@ impl HudPilotState {
             locale_btn: zero,
             hide_btn: zero,
             close_btn: zero,
+            available_update_version: None,
+            update_btn: zero,
         };
         hud.recompute_layout();
         hud
@@ -1398,6 +1551,7 @@ impl HudPilotState {
             &mut self.locale_btn,
             &mut self.hide_btn,
             &mut self.close_btn,
+            &mut self.update_btn,
         ] {
             r.x += dx;
             r.y += dy;
@@ -1567,6 +1721,20 @@ impl HudPilotState {
             // Tight-fit bar_rect height to exact vertical stack
             let exact_h = (cy - by).min(self.bounds.height - 24.0);
             self.bar_rect.height = exact_h;
+        }
+        // Floating blue Update pill above bar when update available & idle (`F11-1`)
+        if self.available_update_version.is_some()
+            && !active_take
+            && self.open_popover == HudPopoverKind::None
+        {
+            let uw = 176.0_f32;
+            let uh = 28.0_f32;
+            let ux = (self.bar_rect.x + (self.bar_rect.width - uw) * 0.5)
+                .clamp(self.bounds.x + 8.0, (self.bounds.x + self.bounds.width - uw - 8.0).max(self.bounds.x + 8.0));
+            let uy = (self.bar_rect.y - uh - 8.0).max(self.bounds.y + 8.0);
+            self.update_btn = RectF { x: ux.round(), y: uy.round(), width: uw, height: uh };
+        } else {
+            self.update_btn = zero;
         }
     }
 
@@ -1794,7 +1962,7 @@ impl HudPilotState {
                     }
                     let qw = (pr.width - 36.0) / 3.0;
                     if y + 30.0 >= vis_top && y <= vis_bot {
-                        for (qi, &(qid, qlbl)) in [("720p", "720p"), ("1080p", "1080p"), ("max", "Max")]
+                        for (qi, &(qid, qlbl)) in [("1080p", "1080p"), ("1440p", "1440p"), ("2160p", "4K")]
                             .iter()
                             .enumerate()
                         {
@@ -1904,6 +2072,9 @@ impl HudPilotState {
                 }
                 return None;
             }
+        }
+        if self.update_btn.width > 0.0 && self.update_btn.contains(gx, gy) {
+            return Some((HudHitAction::UpdateAvailable, self.update_btn));
         }
         if !self.bar_rect.contains(gx, gy) {
             return None;
@@ -2067,6 +2238,10 @@ impl HudPilotState {
             }
             HudHitAction::HideHud => "Hide recording bar (click tray icon to restore)".into(),
             HudHitAction::CloseHud => "Quit OpenScreen".into(),
+            HudHitAction::UpdateAvailable => format!(
+                "Update to v{}",
+                self.available_update_version.as_deref().unwrap_or("")
+            ),
             HudHitAction::PopoverItem(_) => return None,
         };
         Some(s)
@@ -2079,6 +2254,9 @@ impl HudPilotState {
             return false;
         }
         if self.bar_rect.contains(px, py) {
+            return true;
+        }
+        if self.update_btn.width > 0.0 && self.update_btn.contains(px, py) {
             return true;
         }
         if let Some(pr) = self.popover_rect {
@@ -2183,6 +2361,12 @@ pub enum ActiveDrag {
     },
     TranscriptProseSelect {
         anchor_word_id: String,
+    },
+    TimelineAudioSlip {
+        id: String,
+        anchor_x: f32,
+        orig_offset_ms: i64,
+        duration_sec: f64,
     },
     ChatResize,
 }
@@ -2300,6 +2484,11 @@ pub enum InputFocusTarget {
     McpPortInput,
     PresetNameInput,
     TranscriptWordEdit,
+    SttVocabulary,
+    TtsScriptInput,
+    EditClipCropField(EditClipCropField),
+    OpenProjectSearch,
+    NewProjectTitle,
 }
 
 pub struct EditorPilotState {
@@ -2495,6 +2684,84 @@ pub struct EditorPilotState {
     pub media_transcript_lang: String,
     /// Latest release download URL populated by real HTTPS `CheckForUpdates` (`D-7`).
     pub available_update_url: Option<String>,
+    // Wave 0 — STT Lifecycle (`STT-1..STT-8`)
+    pub stt_phase: SttPhase,
+    pub stt_progress_pct: f32,
+    pub stt_progress_label: String,
+    pub stt_backend_label: String,
+    pub stt_models_disk_bytes: u64,
+    pub stt_vocabulary: String,
+    // Wave 1 — Export Modal Lifecycle (`EXP-1..EXP-12`)
+    pub export_phase: ExportPhase,
+    pub export_current_frame: u64,
+    pub export_total_frames: u64,
+    pub export_elapsed_sec: f64,
+    pub export_video_duration_s: f64,
+    pub export_output_bytes: u64,
+    pub export_error_message: Option<String>,
+    pub export_cancel_pending: bool,
+    pub export_gif_size: openscreen_core::export::GifSizePreset,
+    pub export_gif_loop: bool,
+    pub export_used_cpu_compositor: bool,
+    pub successful_exports: u32,
+    pub star_prompt_dismissed: bool,
+    pub export_star_prompt_visible: bool,
+    // Wave 1B — Mic Voiceover vs AI TTS & Per-Asset Waveforms (`AUD-1..AUD-7`)
+    pub audio_popover_open: bool,
+    pub voiceover_bar_open: bool,
+    pub voiceover_paused: bool,
+    pub voiceover_elapsed_sec: f64,
+    pub voiceover_start_timeline_sec: f64,
+    pub voiceover_mute_recording_during_take: bool,
+    pub tts_script_draft: String,
+    pub tts_running: bool,
+    pub asset_waveform_peaks: HashMap<String, Vec<f32>>,
+    // Wave 2 — Data-Safety Guards, Autosave, Open/New Project, EditClip, Shortcuts Draft, ManageRecordings
+    pub pending_unsaved_action: Option<PendingUnsavedAction>,
+    pub last_edit_instant: Option<std::time::Instant>,
+    pub recent_project_paths: Vec<PathBuf>,
+    pub open_project_entries: Vec<crate::recordings_store::OpenProjectEntry>,
+    pub open_project_search: String,
+    pub open_project_selected_idx: usize,
+    pub open_project_confirm_delete_path: Option<PathBuf>,
+    pub open_project_delete_recordings: bool,
+    pub new_project_title_draft: String,
+    pub edit_clip_crop_x_draft: String,
+    pub edit_clip_crop_y_draft: String,
+    pub edit_clip_crop_w_draft: String,
+    pub edit_clip_crop_h_draft: String,
+    pub edit_clip_playing: bool,
+    pub shortcuts_draft: Option<crate::shortcuts_store::ShortcutMap>,
+    pub shortcut_conflict_error: Option<String>,
+    pub shortcut_pending_swap: Option<(
+        crate::shortcuts_store::ShortcutActionId,
+        crate::shortcuts_store::ShortcutActionId,
+        crate::shortcuts_store::ShortcutBinding,
+    )>,
+    pub managed_recordings: Vec<crate::recordings_store::ManagedRecordingBundle>,
+    pub managed_recordings_corrupt: Vec<String>,
+    pub managed_recordings_error: Option<String>,
+    pub managed_recordings_selected: std::collections::HashSet<PathBuf>,
+    pub managed_recordings_confirm_delete: bool,
+    // Wave 3 — Chat Streaming/Checkpoints, Captions, Presets, Settings Busy, Updates/About, Cursor SFX, Auto-Enhance
+    pub chat_running: bool,
+    pub chat_stream_partial: String,
+    pub chat_active_steps: Vec<String>,
+    pub chat_checkpoints: Vec<(usize, AxcutDocument)>,
+    pub chat_confirm_revert_idx: Option<usize>,
+    pub caption_translating: bool,
+    pub caption_translate_error: Option<String>,
+    pub preset_form_error: Option<String>,
+    pub settings_testing_llm: bool,
+    pub settings_loading_models: bool,
+    pub settings_testing_tts: bool,
+    pub available_update_version: Option<String>,
+    pub gpu_backend_label: String,
+    pub cursor_click_sound: bool,
+    pub cursor_click_volume_db: f32,
+    pub cursor_as_arrow: Vec<String>,
+    pub recorded_cursor_types: Vec<String>,
+    pub auto_enhance_popover_open: bool,
 }
 
 /// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
@@ -2649,6 +2916,26 @@ impl EditorPilotState {
             .and_then(|m| m.get("cursorClickImpact"))
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let cursor_click_sound = legacy
+            .and_then(|m| m.get("cursorClickSound"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let cursor_click_volume_db = legacy
+            .and_then(|m| m.get("cursorClickSoundGainDb"))
+            .and_then(|v| v.as_f64())
+            .map(|v| (v as f32).clamp(-24.0, 0.0))
+            .unwrap_or(0.0);
+        let cursor_as_arrow: Vec<String> = legacy
+            .and_then(|m| m.get("cursorAsArrow"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let recorded_cursor_types = openscreen_app::scene_assets::collect_recorded_cursor_types(&doc);
         let cursor_motion_blur_pct = legacy
             .and_then(|m| m.get("cursorMotionBlur"))
             .and_then(|v| v.as_f64())
@@ -2772,6 +3059,11 @@ impl EditorPilotState {
             .and_then(|v| v.as_f64())
             .map(|c| ((c as f32) * 50.0).clamp(75.0, 300.0))
             .unwrap_or(180.0);
+        let legacy_stt_vocab = legacy
+            .and_then(|m| m.get("sttVocabulary"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
 
         Self {
             doc,
@@ -2906,7 +3198,7 @@ impl EditorPilotState {
             rec_cam_device_clsids: Vec::new(),
             rec_cam_device_idx: 0,
             rec_preferred_cam_id: None,
-            rec_camera_quality: "1080p".into(),
+            rec_camera_quality: "2160p".into(),
             rec_camera_preview_png: None,
             rec_countdown_sec: 0,
             rec_countdown_remaining: None,
@@ -2962,7 +3254,197 @@ impl EditorPilotState {
             reasoning_effort: "medium".into(),
             media_transcript_lang: "auto".into(),
             available_update_url: None,
+            stt_phase: SttPhase::Idle,
+            stt_progress_pct: 0.0,
+            stt_progress_label: String::new(),
+            stt_backend_label: String::new(),
+            stt_models_disk_bytes: 0,
+            stt_vocabulary: legacy_stt_vocab,
+            export_phase: ExportPhase::Idle,
+            export_current_frame: 0,
+            export_total_frames: 0,
+            export_elapsed_sec: 0.0,
+            export_video_duration_s: 0.0,
+            export_output_bytes: 0,
+            export_error_message: None,
+            export_cancel_pending: false,
+            export_gif_size: openscreen_core::export::GifSizePreset::Medium,
+            export_gif_loop: true,
+            export_used_cpu_compositor: false,
+            successful_exports: 0,
+            star_prompt_dismissed: false,
+            export_star_prompt_visible: false,
+            audio_popover_open: false,
+            voiceover_bar_open: false,
+            voiceover_paused: false,
+            voiceover_elapsed_sec: 0.0,
+            voiceover_start_timeline_sec: 0.0,
+            voiceover_mute_recording_during_take: true,
+            tts_script_draft: String::new(),
+            tts_running: false,
+            asset_waveform_peaks: HashMap::new(),
+            pending_unsaved_action: None,
+            last_edit_instant: None,
+            recent_project_paths: Vec::new(),
+            open_project_entries: Vec::new(),
+            open_project_search: String::new(),
+            open_project_selected_idx: 0,
+            open_project_confirm_delete_path: None,
+            open_project_delete_recordings: false,
+            new_project_title_draft: String::new(),
+            edit_clip_crop_x_draft: "0".into(),
+            edit_clip_crop_y_draft: "0".into(),
+            edit_clip_crop_w_draft: "1920".into(),
+            edit_clip_crop_h_draft: "1080".into(),
+            edit_clip_playing: false,
+            shortcuts_draft: None,
+            shortcut_conflict_error: None,
+            shortcut_pending_swap: None,
+            managed_recordings: Vec::new(),
+            managed_recordings_corrupt: Vec::new(),
+            managed_recordings_error: None,
+            managed_recordings_selected: std::collections::HashSet::new(),
+            managed_recordings_confirm_delete: false,
+            chat_running: false,
+            chat_stream_partial: String::new(),
+            chat_active_steps: Vec::new(),
+            chat_checkpoints: Vec::new(),
+            chat_confirm_revert_idx: None,
+            caption_translating: false,
+            caption_translate_error: None,
+            preset_form_error: None,
+            settings_testing_llm: false,
+            settings_loading_models: false,
+            settings_testing_tts: false,
+            available_update_version: None,
+            gpu_backend_label: "Direct3D 11 Hardware".into(),
+            cursor_click_sound,
+            cursor_click_volume_db,
+            cursor_as_arrow,
+            recorded_cursor_types,
+            auto_enhance_popover_open: false,
         }
+    }
+
+    pub fn has_clearable_timeline_regions(&self) -> bool {
+        !self.doc.zoom_ranges.is_empty()
+            || !self.doc.timeline.trim_ranges.is_empty()
+            || !self.doc.timeline.speed_ranges.is_empty()
+            || !self.doc.annotations.is_empty()
+            || self
+                .doc
+                .layout_regions
+                .as_ref()
+                .is_some_and(|v| !v.is_empty())
+    }
+
+    pub fn sync_edit_clip_crop_px_drafts(&mut self) {
+        let vw = self.edit_clip_video_w.max(1) as f32;
+        let vh = self.edit_clip_video_h.max(1) as f32;
+        self.edit_clip_crop_x_draft = format!("{}", (self.edit_clip_crop_x * vw).round() as i32);
+        self.edit_clip_crop_y_draft = format!("{}", (self.edit_clip_crop_y * vh).round() as i32);
+        self.edit_clip_crop_w_draft = format!("{}", (self.edit_clip_crop_w * vw).round() as i32);
+        self.edit_clip_crop_h_draft = format!("{}", (self.edit_clip_crop_h * vh).round() as i32);
+    }
+
+    pub fn commit_edit_clip_crop_px_field(&mut self, field: EditClipCropField) {
+        let vw = self.edit_clip_video_w.max(1) as f32;
+        let vh = self.edit_clip_video_h.max(1) as f32;
+        let raw = match field {
+            EditClipCropField::X => self.edit_clip_crop_x_draft.trim(),
+            EditClipCropField::Y => self.edit_clip_crop_y_draft.trim(),
+            EditClipCropField::W => self.edit_clip_crop_w_draft.trim(),
+            EditClipCropField::H => self.edit_clip_crop_h_draft.trim(),
+        };
+        if let Ok(px) = raw.parse::<f32>() {
+            if px.is_finite() {
+                match field {
+                    EditClipCropField::X => {
+                        let nx = (px / vw).clamp(0.0, (1.0 - self.edit_clip_crop_w).max(0.0));
+                        self.edit_clip_crop_x = nx;
+                    }
+                    EditClipCropField::Y => {
+                        let ny = (px / vh).clamp(0.0, (1.0 - self.edit_clip_crop_h).max(0.0));
+                        self.edit_clip_crop_y = ny;
+                    }
+                    EditClipCropField::W => {
+                        let nw = (px / vw).clamp(0.05, (1.0 - self.edit_clip_crop_x).max(0.05));
+                        self.edit_clip_crop_w = nw;
+                        if let Some(ratio) = self.edit_clip_crop_ratio {
+                            let target_h = (nw * vw / ratio.max(0.1)) / vh;
+                            self.edit_clip_crop_h = target_h.clamp(0.05, (1.0 - self.edit_clip_crop_y).max(0.05));
+                        }
+                    }
+                    EditClipCropField::H => {
+                        let nh = (px / vh).clamp(0.05, (1.0 - self.edit_clip_crop_y).max(0.05));
+                        self.edit_clip_crop_h = nh;
+                        if let Some(ratio) = self.edit_clip_crop_ratio {
+                            let target_w = (nh * vh * ratio.max(0.1)) / vw;
+                            self.edit_clip_crop_w = target_w.clamp(0.05, (1.0 - self.edit_clip_crop_x).max(0.05));
+                        }
+                    }
+                }
+            }
+        }
+        self.sync_edit_clip_crop_px_drafts();
+    }
+
+    pub fn nudge_edit_clip_crop_px(&mut self, dx_px: f32, dy_px: f32) {
+        let vw = self.edit_clip_video_w.max(1) as f32;
+        let vh = self.edit_clip_video_h.max(1) as f32;
+        self.edit_clip_crop_x = (self.edit_clip_crop_x + dx_px / vw).clamp(0.0, (1.0 - self.edit_clip_crop_w).max(0.0));
+        self.edit_clip_crop_y = (self.edit_clip_crop_y + dy_px / vh).clamp(0.0, (1.0 - self.edit_clip_crop_h).max(0.0));
+        self.sync_edit_clip_crop_px_drafts();
+    }
+
+    pub fn sync_cursor_click_sound_to_doc(&mut self) {
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cursorClickSound",
+            serde_json::json!(self.cursor_click_sound),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cursorClickSoundGainDb",
+            serde_json::json!(self.cursor_click_volume_db.clamp(-24.0, 0.0)),
+        );
+        set_legacy_editor_field(
+            &mut self.doc,
+            "cursorAsArrow",
+            serde_json::json!(self.cursor_as_arrow),
+        );
+        self.dirty = true;
+        self.scene_dirty = true;
+    }
+
+    pub fn export_is_busy(&self) -> bool {
+        matches!(
+            self.export_phase,
+            ExportPhase::Configuring | ExportPhase::Rendering | ExportPhase::Writing
+        )
+    }
+
+    pub fn reset_export_modal_state(&mut self) {
+        self.export_phase = ExportPhase::Idle;
+        self.export_running = false;
+        self.export_current_frame = 0;
+        self.export_total_frames = 0;
+        self.export_elapsed_sec = 0.0;
+        self.export_video_duration_s = 0.0;
+        self.export_output_bytes = 0;
+        self.export_error_message = None;
+        self.export_cancel_pending = false;
+        self.export_star_prompt_visible = false;
+    }
+
+    pub fn sync_stt_vocabulary_to_doc(&mut self) {
+        let trimmed = self.stt_vocabulary.trim();
+        if trimmed.is_empty() {
+            remove_legacy_editor_field(&mut self.doc, "sttVocabulary");
+        } else {
+            set_legacy_editor_field(&mut self.doc, "sttVocabulary", serde_json::json!(trimmed));
+        }
+        self.dirty = true;
     }
 
     pub fn open_edit_clip(&mut self, clip_id: Option<&str>) {
@@ -3044,6 +3526,8 @@ impl EditorPilotState {
             .max(0.0)
             .min(self.edit_clip_source_end_sec);
         self.edit_clip_crop_ratio = None;
+        self.edit_clip_playing = false;
+        self.sync_edit_clip_crop_px_drafts();
         self.dialog = ActiveDialog::EditClip;
         self.dialog_scroll_y = 0.0;
         self.clip_picker_open = false;
@@ -3215,6 +3699,8 @@ impl EditorPilotState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
+        self.successful_exports = loaded.successful_exports;
+        self.star_prompt_dismissed = loaded.star_prompt_dismissed;
         self.refresh_credential_statuses(vault);
     }
 
@@ -3332,6 +3818,8 @@ impl EditorPilotState {
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned()),
             },
+            successful_exports: self.successful_exports,
+            star_prompt_dismissed: self.star_prompt_dismissed,
         }
     }
 
@@ -3586,6 +4074,20 @@ impl EditorPilotState {
                     format_timecode(sp.end_sec)
                 );
             }
+        }
+        if let Some(a) = self.doc.audio_tracks.iter().find(|a| a.id == sel_id) {
+            let kind_lbl = if a.id.starts_with("tts_track") || a.origin == RegionOrigin::Agent {
+                "AI Speech"
+            } else if a.kind == openscreen_core::document::AudioTrackKind::Voiceover {
+                "Voiceover"
+            } else {
+                "Audio"
+            };
+            return format!(
+                "{kind_lbl} · {} – {}",
+                format_timecode(a.start_ms / 1000.0),
+                format_timecode(a.end_ms / 1000.0)
+            );
         }
         sel_id.to_string()
     }
@@ -3899,6 +4401,9 @@ impl EditorPilotState {
             .clone()
             .unwrap_or_else(|| "Original".into());
         self.caption_settings = caption_settings;
+        if let Some(vocab) = legacy.and_then(|m| m.get("sttVocabulary")).and_then(|v| v.as_str()) {
+            self.stt_vocabulary = vocab.to_string();
+        }
     }
 
     pub fn undo(&mut self) -> Option<String> {
@@ -5079,6 +5584,9 @@ impl EditorPilotState {
                 self.rec_hide_icons = !self.rec_hide_icons;
             }
             InspectorControlAction::DialogSelectFormat(fmt) => {
+                if self.export_is_busy() {
+                    return;
+                }
                 self.export_format = fmt.to_string();
                 if fmt == "gif" {
                     if ![10_u32, 15, 20, 30].contains(&self.export_fps) {
@@ -5097,30 +5605,171 @@ impl EditorPilotState {
                 }
             }
             InspectorControlAction::DialogSelectFps(fps) => {
-                self.export_fps = fps;
+                if !self.export_is_busy() {
+                    self.export_fps = fps;
+                }
             }
             InspectorControlAction::DialogSelectQuality(q) => {
-                self.export_quality = q.to_string();
+                if !self.export_is_busy() {
+                    self.export_quality = q.to_string();
+                }
+            }
+            InspectorControlAction::SetExportGifSize(sz) => {
+                if !self.export_is_busy() {
+                    self.export_gif_size = sz;
+                }
+            }
+            InspectorControlAction::ToggleExportGifLoop => {
+                if !self.export_is_busy() {
+                    self.export_gif_loop = !self.export_gif_loop;
+                }
+            }
+            InspectorControlAction::ExportStarOnGithub
+            | InspectorControlAction::DismissExportStarPrompt => {
+                self.star_prompt_dismissed = true;
+                self.export_star_prompt_visible = false;
+            }
+            InspectorControlAction::CloseExportModal => {
+                if !self.export_is_busy() {
+                    self.reset_export_modal_state();
+                    self.dialog = ActiveDialog::None;
+                    self.dialog_scroll_y = 0.0;
+                    self.focused_input = None;
+                }
             }
             InspectorControlAction::DialogConfirmExport => {
-                let out_path = PathBuf::from(format!("openscreen-export.{}", self.export_format));
-                let _ = self.build_current_export_plan(out_path);
-                self.status_banner = Some(format!(
-                    "Export plan ready: {} · {} · {} fps",
-                    self.export_format.to_ascii_uppercase(),
-                    self.export_quality,
-                    self.export_fps
-                ));
-                self.dialog = ActiveDialog::None;
-                self.dialog_scroll_y = 0.0;
+                if !self.export_is_busy() {
+                    let out_path = PathBuf::from(openscreen_core::export::sanitize_export_filename(
+                        &self.doc.project.title,
+                        &self.export_format,
+                    ));
+                    let _ = self.build_current_export_plan(out_path.clone());
+                    self.export_phase = ExportPhase::Done;
+                    self.export_running = false;
+                    self.export_last_output_path = Some(out_path);
+                    self.export_elapsed_sec = 0.1;
+                    self.export_video_duration_s =
+                        openscreen_core::export::speed_adjusted_output_duration_sec(&self.doc);
+                    self.successful_exports = self.successful_exports.saturating_add(1);
+                    self.export_star_prompt_visible = crate::settings_store::offers_star_prompt(
+                        self.successful_exports,
+                        self.star_prompt_dismissed,
+                        false,
+                    );
+                    self.status_banner = Some(format!(
+                        "Export plan ready: {} · {} · {} fps",
+                        self.export_format.to_ascii_uppercase(),
+                        self.export_quality,
+                        self.export_fps
+                    ));
+                }
             }
             InspectorControlAction::DialogCancel => {
+                if self.dialog == ActiveDialog::Export && self.export_is_busy() {
+                    return;
+                }
+                if self.dialog == ActiveDialog::Export {
+                    self.reset_export_modal_state();
+                }
                 self.dialog = ActiveDialog::None;
                 self.dialog_scroll_y = 0.0;
                 self.settings_provider_detail_open = false;
                 self.capturing_shortcut = None;
                 self.focused_input = None;
             }
+            InspectorControlAction::SetAudioTrackGainDb(db) => {
+                let snapped = ((db.clamp(-36.0, 12.0) * 2.0).round() / 2.0) as f64;
+                if let Some(sel_id) = self.selected_id.clone() {
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.gain_db = snapped;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAudioTrackFadeInMs(ms) => {
+                let snapped = (((ms.min(5000) + 25) / 50) * 50) as u64;
+                if let Some(sel_id) = self.selected_id.clone() {
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.fade_in_ms = snapped;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::SetAudioTrackFadeOutMs(ms) => {
+                let snapped = (((ms.min(5000) + 25) / 50) * 50) as u64;
+                if let Some(sel_id) = self.selected_id.clone() {
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.fade_out_ms = snapped;
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::ToggleAudioTrackMute => {
+                if let Some(sel_id) = self.selected_id.clone() {
+                    let prev = self.doc.clone();
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.muted = !track.muted;
+                        self.history.push_snapshot("Toggle audio track mute", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::ToggleAudioTrackLoop => {
+                if let Some(sel_id) = self.selected_id.clone() {
+                    let prev = self.doc.clone();
+                    let prog_end_ms = raw_timeline_duration_sec(&self.doc) * 1000.0;
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        track.loop_enabled = !track.loop_enabled;
+                        if track.loop_enabled && prog_end_ms > track.end_ms {
+                            track.end_ms = prog_end_ms;
+                        }
+                        self.history.push_snapshot("Toggle audio track loop", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::ResetSelectedAudioTrack => {
+                if let Some(sel_id) = self.selected_id.clone() {
+                    let prev = self.doc.clone();
+                    if let Some(track) = self.doc.audio_tracks.iter_mut().find(|t| t.id == sel_id) {
+                        if track.kind == openscreen_core::document::AudioTrackKind::Music {
+                            track.gain_db = -18.0;
+                            track.fade_in_ms = 1000;
+                            track.fade_out_ms = 1000;
+                        } else {
+                            track.gain_db = 0.0;
+                            track.fade_in_ms = 0;
+                            track.fade_out_ms = 0;
+                        }
+                        track.muted = false;
+                        track.loop_enabled = false;
+                        self.history.push_snapshot("Reset audio track", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                }
+            }
+            InspectorControlAction::VoiceoverBarClose => {
+                if !self.voiceover_recording {
+                    self.voiceover_bar_open = false;
+                }
+            }
+            InspectorControlAction::OpenExportFile
+            | InspectorControlAction::CancelSttTranscription
+            | InspectorControlAction::DownloadSttModels
+            | InspectorControlAction::DeleteSttModels
+            | InspectorControlAction::VoiceoverBarStart
+            | InspectorControlAction::VoiceoverBarPauseResume
+            | InspectorControlAction::VoiceoverBarStop
+            | InspectorControlAction::VoiceoverBarCancel
+            | InspectorControlAction::VoiceoverBarImportFile
+            | InspectorControlAction::ImportAudioTrack
+            | InspectorControlAction::CancelTtsSynthesis => {}
             InspectorControlAction::DialogSettingsTab(tab) => {
                 self.settings_tab = tab;
             }
@@ -5236,14 +5885,22 @@ impl EditorPilotState {
             | InspectorControlAction::CopyMcpClaudeCmd
             | InspectorControlAction::CopyMcpCodexCmd => {}
             InspectorControlAction::ShortcutsResetDefaults => {
-                self.shortcuts.reset_defaults();
-                if let Err(err) = self.shortcuts.save(&self.settings_dir) {
-                    eprintln!("[ui_model] shortcuts save failed: {err:#}");
+                if let Some(ref mut draft) = self.shortcuts_draft {
+                    draft.reset_defaults();
+                    self.shortcut_conflict_error = None;
+                    self.shortcut_pending_swap = None;
+                } else {
+                    self.shortcuts.reset_defaults();
+                    if let Err(err) = self.shortcuts.save(&self.settings_dir) {
+                        eprintln!("[ui_model] shortcuts save failed: {err:#}");
+                    }
                 }
                 self.capturing_shortcut = None;
                 self.status_banner = Some("Shortcuts reset to defaults".into());
             }
             InspectorControlAction::ShortcutBeginCapture(act) => {
+                self.shortcut_conflict_error = None;
+                self.shortcut_pending_swap = None;
                 self.capturing_shortcut = if self.capturing_shortcut == Some(act) {
                     None
                 } else {
@@ -5433,11 +6090,13 @@ impl EditorPilotState {
             InspectorControlAction::PresetStartCreate => {
                 self.preset_inline_mode = crate::presets_store::PresetInlineMode::Create;
                 self.preset_name_draft.clear();
+                self.preset_form_error = None;
                 self.focused_input = Some(InputFocusTarget::PresetNameInput);
             }
             InspectorControlAction::PresetCancelInline => {
                 self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
                 self.preset_name_draft.clear();
+                self.preset_form_error = None;
                 if self.focused_input == Some(InputFocusTarget::PresetNameInput) {
                     self.focused_input = None;
                 }
@@ -5457,17 +6116,21 @@ impl EditorPilotState {
                         self.style_presets = store.list();
                         self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
                         self.preset_name_draft.clear();
+                        self.preset_form_error = None;
                         self.focused_input = None;
                         self.status_banner = Some(format!("Preset saved: {}", created.name));
                     }
                     Err(err) => {
-                        self.status_banner = Some(format!("{err}"));
+                        let msg = format!("{err}");
+                        self.preset_form_error = Some(msg.clone());
+                        self.status_banner = Some(msg);
                     }
                 }
             }
             InspectorControlAction::PresetStartRename(id) => {
                 if let Some(entry) = self.style_presets.iter().find(|p| p.id == id) {
                     self.preset_name_draft = entry.name.clone();
+                    self.preset_form_error = None;
                     self.preset_inline_mode = crate::presets_store::PresetInlineMode::Rename(id);
                     self.focused_input = Some(InputFocusTarget::PresetNameInput);
                 }
@@ -5482,10 +6145,15 @@ impl EditorPilotState {
                             self.style_presets = store.list();
                             self.preset_inline_mode = crate::presets_store::PresetInlineMode::Idle;
                             self.preset_name_draft.clear();
+                            self.preset_form_error = None;
                             self.focused_input = None;
                             self.status_banner = Some(format!("Renamed preset: {}", renamed.name));
                         }
-                        Err(err) => self.status_banner = Some(format!("{err}")),
+                        Err(err) => {
+                            let msg = format!("{err}");
+                            self.preset_form_error = Some(msg.clone());
+                            self.status_banner = Some(msg);
+                        }
                     }
                 }
             }
@@ -5559,10 +6227,16 @@ impl EditorPilotState {
             InspectorControlAction::EditClipSetStart(sec) => {
                 let max_start = (self.edit_clip_source_end_sec - 0.2).max(0.0);
                 self.edit_clip_source_start_sec = sec.clamp(0.0, max_start);
+                self.edit_clip_playhead_sec = self
+                    .edit_clip_playhead_sec
+                    .clamp(self.edit_clip_source_start_sec, self.edit_clip_source_end_sec);
             }
             InspectorControlAction::EditClipSetEnd(sec) => {
                 let min_end = (self.edit_clip_source_start_sec + 0.2).min(self.edit_clip_orig_dur_sec);
                 self.edit_clip_source_end_sec = sec.clamp(min_end, self.edit_clip_orig_dur_sec.max(min_end));
+                self.edit_clip_playhead_sec = self
+                    .edit_clip_playhead_sec
+                    .clamp(self.edit_clip_source_start_sec, self.edit_clip_source_end_sec);
             }
             InspectorControlAction::EditClipSetCropX(v) => {
                 let x = v.clamp(0.0, 0.9);
@@ -5570,6 +6244,7 @@ impl EditorPilotState {
                 if self.edit_clip_crop_x + self.edit_clip_crop_w > 1.0 {
                     self.edit_clip_crop_w = (1.0 - self.edit_clip_crop_x).max(0.1);
                 }
+                self.sync_edit_clip_crop_px_drafts();
             }
             InspectorControlAction::EditClipSetCropY(v) => {
                 let y = v.clamp(0.0, 0.9);
@@ -5577,12 +6252,15 @@ impl EditorPilotState {
                 if self.edit_clip_crop_y + self.edit_clip_crop_h > 1.0 {
                     self.edit_clip_crop_h = (1.0 - self.edit_clip_crop_y).max(0.1);
                 }
+                self.sync_edit_clip_crop_px_drafts();
             }
             InspectorControlAction::EditClipSetCropW(v) => {
                 self.edit_clip_crop_w = v.clamp(0.1, (1.0 - self.edit_clip_crop_x).max(0.1));
+                self.sync_edit_clip_crop_px_drafts();
             }
             InspectorControlAction::EditClipSetCropH(v) => {
                 self.edit_clip_crop_h = v.clamp(0.1, (1.0 - self.edit_clip_crop_y).max(0.1));
+                self.sync_edit_clip_crop_px_drafts();
             }
             InspectorControlAction::EditClipSetCropRatio(ratio) => {
                 self.edit_clip_crop_ratio = ratio;
@@ -5594,28 +6272,45 @@ impl EditorPilotState {
                     self.edit_clip_crop_w = w;
                     self.edit_clip_crop_h = h;
                 }
+                self.sync_edit_clip_crop_px_drafts();
             }
             InspectorControlAction::EditClipSetRotation(deg) => {
-                self.edit_clip_rotation_deg = match deg % 360 {
+                let prev_deg = self.edit_clip_rotation_deg;
+                let next_deg = match deg % 360 {
                     90 => 90,
                     180 => 180,
                     270 => 270,
                     _ => 0,
                 };
+                if next_deg != prev_deg {
+                    let [nx, ny, nw, nh] = turn_crop_region(
+                        self.edit_clip_crop_x,
+                        self.edit_clip_crop_y,
+                        self.edit_clip_crop_w,
+                        self.edit_clip_crop_h,
+                        prev_deg,
+                        next_deg,
+                    );
+                    self.edit_clip_crop_x = nx;
+                    self.edit_clip_crop_y = ny;
+                    self.edit_clip_crop_w = nw;
+                    self.edit_clip_crop_h = nh;
+                    self.edit_clip_rotation_deg = next_deg;
+                    self.sync_edit_clip_crop_px_drafts();
+                }
             }
             InspectorControlAction::EditClipSetPlayhead(sec) => {
-                self.edit_clip_playhead_sec = sec.clamp(0.0, self.edit_clip_orig_dur_sec.max(0.5));
+                let lo = self.edit_clip_source_start_sec.max(0.0);
+                let hi = self.edit_clip_source_end_sec.max(lo);
+                self.edit_clip_playhead_sec = sec.clamp(lo, hi);
+            }
+            InspectorControlAction::EditClipTogglePlay => {
+                self.edit_clip_playing = !self.edit_clip_playing;
             }
             InspectorControlAction::EditClipReset => {
-                self.edit_clip_source_start_sec = 0.0;
-                self.edit_clip_source_end_sec = self.edit_clip_orig_dur_sec.max(0.5);
-                self.edit_clip_playhead_sec = 0.0;
-                self.edit_clip_crop_x = 0.0;
-                self.edit_clip_crop_y = 0.0;
-                self.edit_clip_crop_w = 1.0;
-                self.edit_clip_crop_h = 1.0;
-                self.edit_clip_crop_ratio = None;
-                self.edit_clip_rotation_deg = 0;
+                // F6-2: Restore pre-modal clip state cleanly (not raw 0..orig)
+                let cid = self.editing_clip_id.clone();
+                self.open_edit_clip(cid.as_deref());
             }
             InspectorControlAction::EditClipSplitAtPlayhead => {
                 if let Some(clip_id) = self.editing_clip_id.clone() {
@@ -5646,9 +6341,13 @@ impl EditorPilotState {
             InspectorControlAction::EditClipApply => {
                 if let Some(clip_id) = self.editing_clip_id.clone() {
                     let prev_doc = self.doc.clone();
+                    let mut applied_start = 0.0_f64;
+                    let mut applied_end = 0.2_f64;
                     if let Some(clip) = self.doc.timeline.clips.iter_mut().find(|c| c.id == clip_id) {
                         let start = self.edit_clip_source_start_sec.max(0.0);
                         let end = self.edit_clip_source_end_sec.max(start + 0.2);
+                        applied_start = start;
+                        applied_end = end;
                         clip.source_start_sec = start;
                         clip.source_end_sec = Some(end);
                         clip.timeline_end_sec = clip.timeline_start_sec + (end - start);
@@ -5669,7 +6368,69 @@ impl EditorPilotState {
                         clip.rotation = (self.edit_clip_rotation_deg != 0)
                             .then_some(self.edit_clip_rotation_deg);
                     }
+                    // F6-1: Ripple-recompute subsequent clips' timeline bounds & clamp/re-derive anchored regions!
                     self.doc.timeline.clips = resequence_clips(&self.doc.timeline.clips);
+                    let clip_map: HashMap<String, (f64, f64, f64)> = self
+                        .doc
+                        .timeline
+                        .clips
+                        .iter()
+                        .map(|c| {
+                            let se = c
+                                .source_end_sec
+                                .unwrap_or(c.source_start_sec + (c.timeline_end_sec - c.timeline_start_sec));
+                            (c.id.clone(), (c.timeline_start_sec, c.source_start_sec, se))
+                        })
+                        .collect();
+                    self.doc.zoom_ranges.retain_mut(|z| {
+                        let Some(cid) = z.clip_id.as_deref() else {
+                            return true;
+                        };
+                        let Some(&(t0, s0, s1)) = clip_map.get(cid) else {
+                            return false;
+                        };
+                        let z_s0 = z.source_start_sec.unwrap_or(s0).clamp(s0, s1);
+                        let z_s1 = z.source_end_sec.unwrap_or(s1).clamp(s0, s1);
+                        if z_s1 - z_s0 < 0.05 {
+                            return false;
+                        }
+                        if cid == clip_id {
+                            let cs0 = z_s0.clamp(applied_start, applied_end);
+                            let cs1 = z_s1.clamp(applied_start, applied_end);
+                            if cs1 - cs0 < 0.05 {
+                                return false;
+                            }
+                            z.source_start_sec = Some(cs0);
+                            z.source_end_sec = Some(cs1);
+                            z.start_ms = (t0 + (cs0 - s0)) * 1000.0;
+                            z.end_ms = (t0 + (cs1 - s0)) * 1000.0;
+                        } else {
+                            z.start_ms = (t0 + (z_s0 - s0)) * 1000.0;
+                            z.end_ms = (t0 + (z_s1 - s0)) * 1000.0;
+                        }
+                        true
+                    });
+                    self.doc.annotations.retain_mut(|a| {
+                        let Some(cid) = a.clip_id.as_deref() else {
+                            return true;
+                        };
+                        let Some(&(t0, s0, s1)) = clip_map.get(cid) else {
+                            return false;
+                        };
+                        let a_s0 = a.source_start_sec.unwrap_or(s0).clamp(s0, s1);
+                        let a_s1 = a.source_end_sec.unwrap_or(s1).clamp(s0, s1);
+                        if a_s1 - a_s0 < 0.05 {
+                            return false;
+                        }
+                        a.source_start_sec = Some(a_s0);
+                        a.source_end_sec = Some(a_s1);
+                        a.start_ms = (t0 + (a_s0 - s0)) * 1000.0;
+                        a.end_ms = (t0 + (a_s1 - s0)) * 1000.0;
+                        true
+                    });
+                    let total_dur = raw_timeline_duration_sec(&self.doc);
+                    self.timeline_sec = self.timeline_sec.clamp(0.0, total_dur);
+                    self.edit_clip_playing = false;
                     self.history.push_snapshot("Edit clip", prev_doc);
                     self.dirty = true;
                     self.scene_dirty = true;
@@ -5680,6 +6441,184 @@ impl EditorPilotState {
                     );
                 }
             }
+            InspectorControlAction::UnsavedCancel => {
+                self.pending_unsaved_action = None;
+                self.dialog = ActiveDialog::None;
+            }
+            InspectorControlAction::OpenProjectSelect(idx) => {
+                self.open_project_selected_idx = idx;
+                self.open_project_confirm_delete_path = None;
+            }
+            InspectorControlAction::OpenProjectRequestDelete(path) => {
+                self.open_project_confirm_delete_path = Some(path);
+                self.open_project_delete_recordings = false;
+            }
+            InspectorControlAction::OpenProjectToggleDeleteRecs => {
+                self.open_project_delete_recordings = !self.open_project_delete_recordings;
+            }
+            InspectorControlAction::OpenProjectCancelDelete => {
+                self.open_project_confirm_delete_path = None;
+                self.open_project_delete_recordings = false;
+            }
+            InspectorControlAction::ShortcutsSaveDraft => {
+                if let Some(draft) = self.shortcuts_draft.take() {
+                    self.shortcuts = draft;
+                    let _ = self.shortcuts.save(&self.settings_dir);
+                    self.status_banner = Some("Keyboard shortcuts saved".into());
+                }
+                self.capturing_shortcut = None;
+                self.shortcut_conflict_error = None;
+                self.shortcut_pending_swap = None;
+                self.dialog = ActiveDialog::None;
+            }
+            InspectorControlAction::ShortcutsCancelDraft => {
+                self.shortcuts_draft = None;
+                self.capturing_shortcut = None;
+                self.shortcut_conflict_error = None;
+                self.shortcut_pending_swap = None;
+                self.dialog = ActiveDialog::None;
+            }
+            InspectorControlAction::ShortcutsSwapConflict => {
+                if let Some((act, _other, binding)) = self.shortcut_pending_swap.take() {
+                    let draft = self
+                        .shortcuts_draft
+                        .get_or_insert_with(|| self.shortcuts.clone());
+                    draft.rebind(act, binding);
+                    self.shortcut_conflict_error = None;
+                    self.capturing_shortcut = None;
+                }
+            }
+            InspectorControlAction::ShortcutsCancelConflict => {
+                self.shortcut_pending_swap = None;
+                self.shortcut_conflict_error = None;
+                self.capturing_shortcut = None;
+            }
+            InspectorControlAction::ShortcutsResetSingle(act) => {
+                let draft = self
+                    .shortcuts_draft
+                    .get_or_insert_with(|| self.shortcuts.clone());
+                draft.reset_action(act);
+                self.shortcut_conflict_error = None;
+                self.shortcut_pending_swap = None;
+            }
+            InspectorControlAction::ManageRecToggleSelect(path) => {
+                let is_locked = self
+                    .managed_recordings
+                    .iter()
+                    .any(|b| b.primary_path == path && b.in_open_project);
+                if !is_locked {
+                    if !self.managed_recordings_selected.remove(&path) {
+                        self.managed_recordings_selected.insert(path);
+                    }
+                    self.managed_recordings_confirm_delete = false;
+                }
+            }
+            InspectorControlAction::ManageRecSelectUnused => {
+                self.managed_recordings_selected.clear();
+                for b in &self.managed_recordings {
+                    if !b.in_open_project && b.used_by.is_empty() {
+                        self.managed_recordings_selected.insert(b.primary_path.clone());
+                    }
+                }
+                self.managed_recordings_confirm_delete = false;
+            }
+            InspectorControlAction::ManageRecSelectAll => {
+                self.managed_recordings_selected.clear();
+                for b in &self.managed_recordings {
+                    if !b.in_open_project {
+                        self.managed_recordings_selected.insert(b.primary_path.clone());
+                    }
+                }
+                self.managed_recordings_confirm_delete = false;
+            }
+            InspectorControlAction::ManageRecRequestDeleteSelected => {
+                if !self.managed_recordings_selected.is_empty() {
+                    self.managed_recordings_confirm_delete = true;
+                }
+            }
+            InspectorControlAction::ManageRecCancelDelete => {
+                self.managed_recordings_confirm_delete = false;
+            }
+            InspectorControlAction::ChatRevertCheckpoint(msg_idx) => {
+                self.chat_confirm_revert_idx = Some(msg_idx);
+            }
+            InspectorControlAction::ChatCancelRevert => {
+                self.chat_confirm_revert_idx = None;
+            }
+            InspectorControlAction::ChatConfirmRevert => {
+                if let Some(target_idx) = self.chat_confirm_revert_idx.take() {
+                    if let Some((_, snap_doc)) = self
+                        .chat_checkpoints
+                        .iter()
+                        .find(|(idx, _)| *idx == target_idx)
+                        .cloned()
+                    {
+                        let current = self.doc.clone();
+                        self.doc = snap_doc;
+                        self.history.push_snapshot("Revert chat turn", current);
+                        self.chat_history.truncate(target_idx);
+                        self.chat_checkpoints.retain(|(idx, _)| *idx < target_idx);
+                        self.chat_messages = self
+                            .chat_history
+                            .iter()
+                            .map(|m| {
+                                let p = match m.role {
+                                    openscreen_core::ai::ChatRole::User => "User: ",
+                                    openscreen_core::ai::ChatRole::Assistant => "Assistant: ",
+                                    openscreen_core::ai::ChatRole::Tool => "Tool: ",
+                                    openscreen_core::ai::ChatRole::System => "System: ",
+                                };
+                                format!("{p}{}", m.content)
+                            })
+                            .collect();
+                        self.chat_sessions.active_session_mut().messages = self.chat_history.clone();
+                        let _ = self.chat_sessions.save(&self.settings_dir);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                        self.status_banner = Some("Reverted project to selected chat checkpoint".into());
+                    }
+                }
+            }
+            InspectorControlAction::MediaCloseDetail => {
+                self.media_selected_asset_id = None;
+            }
+            InspectorControlAction::ToggleCursorClickSound => {
+                self.cursor_click_sound = !self.cursor_click_sound;
+                self.sync_cursor_click_sound_to_doc();
+            }
+            InspectorControlAction::SetCursorClickVolumeDb(db) => {
+                self.cursor_click_volume_db = db.clamp(-24.0, 0.0);
+                self.sync_cursor_click_sound_to_doc();
+            }
+            InspectorControlAction::ToggleCursorType(shape) => {
+                let key = shape.trim().to_ascii_lowercase();
+                if let Some(pos) = self.cursor_as_arrow.iter().position(|s| s == &key) {
+                    self.cursor_as_arrow.remove(pos);
+                } else if !key.is_empty() {
+                    self.cursor_as_arrow.push(key);
+                }
+                self.sync_cursor_click_sound_to_doc();
+            }
+            InspectorControlAction::UnsavedDiscard
+            | InspectorControlAction::UnsavedSaveContinue
+            | InspectorControlAction::OpenProjectConfirm(_)
+            | InspectorControlAction::OpenProjectBrowse
+            | InspectorControlAction::OpenProjectConfirmDelete(_)
+            | InspectorControlAction::NewProjectCreateMedia
+            | InspectorControlAction::NewProjectCreateRecord
+            | InspectorControlAction::ManageRecConfirmDelete
+            | InspectorControlAction::ChatCopyMessage(_)
+            | InspectorControlAction::MediaAddToTimeline(_)
+            | InspectorControlAction::MediaRevealAsset(_)
+            | InspectorControlAction::MediaDeleteAsset(_)
+            | InspectorControlAction::ExportCaptionsSrt
+            | InspectorControlAction::ExportCaptionsVtt
+            | InspectorControlAction::DownloadWhisperModel(_)
+            | InspectorControlAction::DeleteWhisperModel(_)
+            | InspectorControlAction::AboutCopyInfo
+            | InspectorControlAction::AboutOpenUrl(_)
+            | InspectorControlAction::AutoEnhanceZooms
+            | InspectorControlAction::AutoEnhanceSmartCuts => {}
         }
         if let Some((lbl, prev_doc)) = undo_snapshot {
             if self.doc != prev_doc {
@@ -5975,16 +6914,8 @@ impl EditorPilotState {
                 }
             }
             DropdownKind::MediaTranscriptLang => {
-                min_width = 200.0;
-                items.push(DropdownOption {
-                    id: "dd.mediaLang.auto".into(),
-                    label: "Auto-detect".into(),
-                    badge: Some("AUTO".into()),
-                    checked: self.media_transcript_lang.eq_ignore_ascii_case("auto"),
-                    danger: false,
-                    action: DropdownOptionAction::SelectMediaTranscriptLang("auto".into()),
-                });
-                for &(code, label) in crate::settings_store::TRANSLATION_LANGUAGES {
+                min_width = 216.0;
+                for &(code, label) in openscreen_core::stt::WHISPER_LANGUAGES {
                     items.push(DropdownOption {
                         id: format!("dd.mediaLang.{code}"),
                         label: label.to_string(),
@@ -6372,6 +7303,10 @@ pub enum UiControlHit {
     Overlay(String),
     DropdownOption(usize),
     DismissDropdown,
+    DismissAudioPopover,
+    DismissAutoEnhancePopover,
+    ChatModelPill,
+    UpdateAvailableClick,
 }
 
 pub fn create_demo_project_document() -> AxcutDocument {
@@ -6852,16 +7787,37 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             )
         };
 
+    let topbar_update_btn = if state.available_update_url.is_some() {
+        let uw = 134.0_f32;
+        if rtl {
+            RectF { x: undo_btn.x + undo_btn.width + 10.0, y: top_btn_y, width: uw, height: 32.0 }
+        } else {
+            RectF { x: undo_btn.x - 10.0 - uw, y: top_btn_y, width: uw, height: 32.0 }
+        }
+    } else {
+        hidden_rect
+    };
+
     // Centered equal-width 3-tab segmented switch (Media | Edit | Record) matching CSS `margin: 0 auto`
     let left_edge = if rtl {
-        undo_btn.x + undo_btn.width + 14.0
+        let right_of_undo = if topbar_update_btn.width > 0.0 {
+            topbar_update_btn.x + topbar_update_btn.width
+        } else {
+            undo_btn.x + undo_btn.width
+        };
+        right_of_undo + 14.0
     } else {
         project_badge_rect.x + project_badge_rect.width + 14.0
     };
     let right_edge = if rtl {
         project_badge_rect.x - 14.0
     } else {
-        undo_btn.x - 14.0
+        let left_of_undo = if topbar_update_btn.width > 0.0 {
+            topbar_update_btn.x
+        } else {
+            undo_btn.x
+        };
+        left_of_undo - 14.0
     };
     let avail_mid = (right_edge - left_edge).max(180.0);
     let tab_w = ((avail_mid - 16.0) / 3.0).clamp(62.0, 77.0);
@@ -6983,24 +7939,138 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         height: (chat_panel_rect.height - 178.0).max(0.0),
     };
     let mut chat_controls = Vec::new();
-    if state.chat_open && chat_panel_rect.width > 120.0 && state.chat_undo_batch_doc.is_some() {
-        chat_controls.push(PanelControl {
-            id: "chat.undoAi".into(),
-            rect: RectF {
-                x: chat_panel_rect.x + 16.0,
-                y: chat_panel_rect.y + (chat_panel_rect.height - 144.0).max(56.0),
-                width: 96.0,
-                height: 24.0,
-            },
-            kind: PanelControlKind::PillButton,
-            label: "Undo AI".into(),
-            value_label: String::new(),
-            active: false,
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::Default,
-            action: InspectorControlAction::ChatUndoBatch,
-        });
+    let mut chat_content_height = 0.0_f32;
+    if state.chat_open && chat_panel_rect.width > 120.0 {
+        let msg_w = (chat_messages_rect.width - 14.0).max(120.0);
+        let chars_per_line = ((msg_w - 28.0) / 6.7).floor().max(18.0) as usize;
+        let mut cy = 4.0_f32;
+        for (idx, msg) in state.chat_messages.iter().enumerate() {
+            let body = msg
+                .strip_prefix("User: ")
+                .or_else(|| msg.strip_prefix("Assistant: "))
+                .or_else(|| msg.strip_prefix("Tool: "))
+                .or_else(|| msg.strip_prefix("System: "))
+                .unwrap_or(msg.as_str());
+            let is_user = msg.starts_with("User: ");
+            let is_asst = msg.starts_with("Assistant: ");
+            let lines = body
+                .split('\n')
+                .map(|ln| ln.chars().count().max(1).div_ceil(chars_per_line))
+                .sum::<usize>()
+                .clamp(1, 16);
+            let has_checkpoint = is_user
+                && state
+                    .chat_checkpoints
+                    .iter()
+                    .any(|(ci, _)| *ci == idx);
+            let footer_h = if is_asst || has_checkpoint { 22.0 } else { 0.0 };
+            let bh = 16.0 + (lines as f32) * 16.5 + footer_h;
+            let screen_y = chat_messages_rect.y + cy - state.chat_scroll_y;
+            if screen_y + bh >= chat_messages_rect.y - 2.0
+                && screen_y <= chat_messages_rect.y + chat_messages_rect.height + 2.0
+            {
+                if is_asst {
+                    chat_controls.push(PanelControl {
+                        id: format!("chat.copy.{idx}"),
+                        rect: RectF {
+                            x: chat_messages_rect.x + 6.0,
+                            y: screen_y + bh - 20.0,
+                            width: 48.0,
+                            height: 18.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: "Copy".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ChatCopyMessage(idx),
+                    });
+                }
+                if has_checkpoint {
+                    chat_controls.push(PanelControl {
+                        id: format!("chat.revert.{idx}"),
+                        rect: RectF {
+                            x: chat_messages_rect.x + msg_w - 72.0,
+                            y: screen_y + bh - 20.0,
+                            width: 66.0,
+                            height: 18.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: "↩ Revert".into(),
+                        value_label: String::new(),
+                        active: state.chat_confirm_revert_idx == Some(idx),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ChatRevertCheckpoint(idx),
+                    });
+                }
+            }
+            cy += bh + 8.0;
+        }
+        if state.chat_running {
+            let stream_lines = if state.chat_stream_partial.trim().is_empty() {
+                1usize
+            } else {
+                state
+                    .chat_stream_partial
+                    .chars()
+                    .count()
+                    .div_ceil(chars_per_line)
+                    .clamp(1, 10)
+            };
+            let steps_h = (state.chat_active_steps.len().min(4) as f32) * 20.0;
+            cy += 28.0 + (stream_lines as f32) * 16.5 + steps_h + 10.0;
+        }
+        chat_content_height = cy;
+
+        if state.chat_confirm_revert_idx.is_some() {
+            let by = chat_panel_rect.y + (chat_panel_rect.height - 146.0).max(56.0);
+            chat_controls.push(PanelControl {
+                id: "chat.revertConfirm".into(),
+                rect: RectF { x: chat_panel_rect.x + 16.0, y: by, width: 112.0, height: 24.0 },
+                kind: PanelControlKind::ActionButton,
+                label: "Confirm revert".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::DangerOutline,
+                action: InspectorControlAction::ChatConfirmRevert,
+            });
+            chat_controls.push(PanelControl {
+                id: "chat.revertCancel".into(),
+                rect: RectF { x: chat_panel_rect.x + 134.0, y: by, width: 64.0, height: 24.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Cancel".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ChatCancelRevert,
+            });
+        } else if state.chat_undo_batch_doc.is_some() {
+            chat_controls.push(PanelControl {
+                id: "chat.undoAi".into(),
+                rect: RectF {
+                    x: chat_panel_rect.x + 16.0,
+                    y: chat_panel_rect.y + (chat_panel_rect.height - 144.0).max(56.0),
+                    width: 96.0,
+                    height: 24.0,
+                },
+                kind: PanelControlKind::PillButton,
+                label: "Undo AI".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ChatUndoBatch,
+            });
+        }
     }
     let ob_card_w = (chat_messages_rect.width - 8.0).clamp(220.0, 326.0);
     let ob_card_x = chat_messages_rect.x + (chat_messages_rect.width - ob_card_w) * 0.5;
@@ -7022,6 +8092,16 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         y: chat_input_rect.y + chat_input_rect.height - 40.0,
         width: 32.0,
         height: 32.0,
+    };
+    let chat_model_pill_rect = if state.chat_open && chat_input_rect.width > 120.0 {
+        RectF {
+            x: chat_input_rect.x + 8.0,
+            y: chat_input_rect.y + chat_input_rect.height - 34.0,
+            width: (chat_input_rect.width - 62.0).clamp(80.0, 196.0),
+            height: 24.0,
+        }
+    } else {
+        hidden_rect
     };
     let rail = shell.rail;
     let mut inspector = shell.inspector;
@@ -7182,9 +8262,23 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         }
     }
 
-    // ── Media Stage Controls (exact v2.5.0 MediaStage.tsx 900px centered layout + B-9 STT Lang/Regen) ─
-    let media_panel_w = (stage.width - 80.0).clamp(320.0, 900.0);
-    let media_panel_x = stage.x + (stage.width - media_panel_w) * 0.5;
+    // ── Media Stage Controls (exact v2.5.0 MediaStage.tsx 900px centered layout + F10-1 Detail Drawer) ─
+    let media_selected_asset = if state.mode == EditorWorkspaceMode::Media {
+        state
+            .media_selected_asset_id
+            .as_deref()
+            .and_then(|id| state.doc.assets.iter().find(|a| a.id == id))
+    } else {
+        None
+    };
+    let detail_reserve_w = if media_selected_asset.is_some() && stage.width >= 760.0 {
+        312.0_f32
+    } else {
+        0.0
+    };
+    let media_stage_avail_w = (stage.width - detail_reserve_w).max(360.0);
+    let media_panel_w = (media_stage_avail_w - 80.0).clamp(320.0, 900.0);
+    let media_panel_x = stage.x + (media_stage_avail_w - media_panel_w) * 0.5;
     let media_regen_w = 132.0_f32;
     let media_lang_w = 104.0_f32;
     let media_tools_reserve = if media_panel_w >= 540.0 {
@@ -7267,6 +8361,123 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         width: media_panel_w,
         height: 44.0,
     };
+    let media_vocab_rect =
+        if detail_reserve_w == 0.0 && (state.media_selected_asset_id.is_some() || !state.stt_vocabulary.is_empty()) {
+            RectF {
+                x: media_panel_x,
+                y: media_import_btn.y + media_import_btn.height + 12.0,
+                width: media_panel_w,
+                height: 34.0,
+            }
+        } else {
+            hidden_rect
+        };
+    let (media_detail_panel, media_detail_controls) = if let Some(asset) = media_selected_asset {
+        let dp_w = 296.0_f32.min((stage.width - 40.0).max(240.0));
+        let dp_x = stage.x + stage.width - dp_w - 16.0;
+        let dp_y = stage.y + 20.0;
+        let dp_h = (stage.height - 40.0).max(260.0);
+        let dp = RectF { x: dp_x, y: dp_y, width: dp_w, height: dp_h };
+        let in_timeline = state.doc.timeline.clips.iter().any(|c| c.asset_id == asset.id);
+        let mut dctrls = Vec::new();
+        dctrls.push(PanelControl {
+            id: "media.detail.close".into(),
+            rect: RectF { x: dp.x + dp.width - 36.0, y: dp.y + 12.0, width: 26.0, height: 26.0 },
+            kind: PanelControlKind::PillButton,
+            label: "×".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::MediaCloseDetail,
+        });
+        let btn_w = dp.width - 28.0;
+        let mut dy = dp.y + 168.0;
+        dctrls.push(PanelControl {
+            id: "media.detail.add".into(),
+            rect: RectF { x: dp.x + 14.0, y: dy, width: btn_w, height: 32.0 },
+            kind: PanelControlKind::ActionButton,
+            label: "+ Add to timeline".into(),
+            value_label: String::new(),
+            active: true,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::MediaAddToTimeline(asset.id.clone()),
+        });
+        dy += 38.0;
+        let hw = (btn_w - 8.0) * 0.5;
+        dctrls.push(PanelControl {
+            id: "media.detail.reveal".into(),
+            rect: RectF { x: dp.x + 14.0, y: dy, width: hw, height: 28.0 },
+            kind: PanelControlKind::PillButton,
+            label: "Reveal".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::MediaRevealAsset(asset.id.clone()),
+        });
+        dctrls.push(PanelControl {
+            id: "media.detail.delete".into(),
+            rect: RectF { x: dp.x + 22.0 + hw, y: dy, width: hw, height: 28.0 },
+            kind: PanelControlKind::PillButton,
+            label: if in_timeline { "In timeline" } else { "Delete asset" }.into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: if in_timeline {
+                ControlVisual::Default
+            } else {
+                ControlVisual::DangerOutline
+            },
+            action: if in_timeline {
+                InspectorControlAction::None
+            } else {
+                InspectorControlAction::MediaDeleteAsset(asset.id.clone())
+            },
+        });
+        dy += 44.0;
+        dctrls.push(PanelControl {
+            id: "media.detail.vocab".into(),
+            rect: RectF { x: dp.x + 14.0, y: dy, width: btn_w, height: 30.0 },
+            kind: PanelControlKind::TextInput,
+            label: "Names and terms".into(),
+            value_label: if state.stt_vocabulary.is_empty() {
+                "Names, products, acronyms…".into()
+            } else {
+                state.stt_vocabulary.clone()
+            },
+            active: state.focused_input == Some(InputFocusTarget::SttVocabulary),
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SttVocabulary),
+        });
+        dy += 38.0;
+        dctrls.push(PanelControl {
+            id: "media.detail.regen".into(),
+            rect: RectF { x: dp.x + 14.0, y: dy, width: btn_w, height: 30.0 },
+            kind: PanelControlKind::PillButton,
+            label: if state.stt_phase == SttPhase::Transcribing {
+                "Transcribing…".into()
+            } else {
+                "Regenerate transcript".into()
+            },
+            value_label: state.media_transcript_lang.to_ascii_uppercase(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::TranscribeActiveClip,
+        });
+        (Some(dp), dctrls)
+    } else {
+        (None, Vec::new())
+    };
 
     // ── Rec Stage Controls (exact v2.5.0 RecStage.tsx 08_mode_record.png + T-001) ─
     let rec_card_w = 360.0_f32.min(stage.width * 0.38);
@@ -7331,10 +8542,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         height: if bottom_h > 0.0 { 48.0 } else { 0.0 },
     };
 
-    // Left timeline tool strip (exact 9 Lucide icons + 2 dividers matching V4Timeline.tsx)
+    // Left timeline tool strip (exact 9 Lucide icons + 2 dividers; ClearTimeline hidden when 0 regions `CHK-6`)
     let mut timeline_tools = Vec::new();
     if state.mode == EditorWorkspaceMode::Edit {
-        let tools = [
+        let mut tools = vec![
             TimelineToolKind::AutoEnhance,
             TimelineToolKind::AddTrim,
             TimelineToolKind::AddAnnotation,
@@ -7343,8 +8554,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             TimelineToolKind::AddZoom,
             TimelineToolKind::AutoFocusAll,
             TimelineToolKind::SplitClip,
-            TimelineToolKind::ClearTimeline,
         ];
+        if state.has_clearable_timeline_regions() {
+            tools.push(TimelineToolKind::ClearTimeline);
+        }
         for (i, kind) in tools.iter().enumerate() {
             let offset_x = if i == 0 {
                 16.0
@@ -7432,11 +8645,66 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     let audio_h = if compact_lanes { 22.0 } else { 32.0 };
     let effect_h = if compact_lanes { 20.0 } else { 24.0 };
     let lane_gap = if compact_lanes { 3.0 } else { 5.0 };
+
+    // Multi-row greedy interval packing for overlapping audio tracks (`AUD-4`).
+    // Preserves the exact single-row `audio_h` when 0 or 1 row is needed (zero visual regression).
+    let mut audio_track_rows: Vec<(usize, usize)> = Vec::with_capacity(state.doc.audio_tracks.len());
+    let mut audio_row_ends: Vec<f64> = Vec::new();
+    {
+        let mut order: Vec<usize> = (0..state.doc.audio_tracks.len()).collect();
+        order.sort_by(|&a, &b| {
+            state.doc.audio_tracks[a]
+                .start_ms
+                .total_cmp(&state.doc.audio_tracks[b].start_ms)
+        });
+        for idx in order {
+            let tr = &state.doc.audio_tracks[idx];
+            let mut assigned = None;
+            for (r, end_ms) in audio_row_ends.iter_mut().enumerate() {
+                if *end_ms <= tr.start_ms + 1.0 {
+                    *end_ms = tr.end_ms;
+                    assigned = Some(r);
+                    break;
+                }
+            }
+            let row = match assigned {
+                Some(r) => r,
+                None => {
+                    if audio_row_ends.len() < 4 {
+                        let r = audio_row_ends.len();
+                        audio_row_ends.push(tr.end_ms);
+                        r
+                    } else {
+                        let r = audio_row_ends.len() - 1;
+                        audio_row_ends[r] = audio_row_ends[r].max(tr.end_ms);
+                        r
+                    }
+                }
+            };
+            audio_track_rows.push((idx, row));
+        }
+    }
+    let audio_row_count = audio_row_ends.len().max(1);
+    let audio_row_gap = 3.0_f32;
+    let (audio_row_h, lane_audio_h) = if audio_row_count <= 1 {
+        (audio_h, audio_h)
+    } else {
+        let rh = if compact_lanes { 18.0 } else { 24.0 };
+        let total_h = (audio_row_count as f32) * rh + ((audio_row_count - 1) as f32) * audio_row_gap;
+        let max_avail = (lane_clip_rect.y - (scrub_track.y + scrub_track.height) - 4.0 * (effect_h + lane_gap) - 10.0).max(audio_h);
+        if total_h <= max_avail {
+            (rh, total_h)
+        } else {
+            let shrunk = ((max_avail - ((audio_row_count - 1) as f32) * audio_row_gap) / (audio_row_count as f32)).max(14.0);
+            (shrunk, max_avail)
+        }
+    };
+
     let lane_audio_rect = RectF {
         x: track_x,
-        y: lane_clip_rect.y - 6.0 - audio_h,
+        y: lane_clip_rect.y - 6.0 - lane_audio_h,
         width: track_w,
-        height: audio_h,
+        height: lane_audio_h,
     };
     let lane_zoom_rect = RectF {
         x: track_x,
@@ -7708,8 +8976,15 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 },
             });
         }
-        for aud in &state.doc.audio_tracks {
+        for (idx, aud) in state.doc.audio_tracks.iter().enumerate() {
             let (px, pw) = pill_x_for(aud.start_ms / 1000.0, aud.end_ms / 1000.0);
+            let row = audio_track_rows
+                .iter()
+                .find(|(ti, _)| *ti == idx)
+                .map(|(_, r)| *r)
+                .unwrap_or(0);
+            let pill_y = lane_audio_rect.y + (row as f32) * (audio_row_h + audio_row_gap) + 1.0;
+            let pill_h = (audio_row_h - 2.0).max(14.0);
             let lbl = if aud.label.trim().is_empty() {
                 "Audio".to_string()
             } else {
@@ -7722,9 +8997,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 selected: state.selected_id.as_deref() == Some(aud.id.as_str()),
                 rect: RectF {
                     x: px,
-                    y: lane_audio_rect.y + 1.0,
+                    y: pill_y,
                     width: pw,
-                    height: lane_audio_rect.height - 2.0,
+                    height: pill_h,
                 },
             });
         }
@@ -7782,6 +9057,11 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             (
                 AppMenuAction::SaveProject,
                 state.tr("editor.topbar.saveProject", "Save project").to_string(),
+                false,
+            ),
+            (
+                AppMenuAction::SaveProjectAs,
+                state.tr("editor.topbar.saveProjectAs", "Save project as…").to_string(),
                 true,
             ),
             (
@@ -7846,6 +9126,13 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 ));
             }
         }
+        if let Some(ref ver) = state.available_update_version {
+            entries.push((
+                AppMenuAction::UpdateAvailable,
+                format!("Update to v{ver}"),
+                false,
+            ));
+        }
         entries.extend([
             (
                 AppMenuAction::CheckForUpdates,
@@ -7855,8 +9142,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             (
                 AppMenuAction::ShowAbout,
                 format!(
-                    "{}\t2.5.0",
-                    state.tr("common.actions.about", "About OpenScreen")
+                    "{}\t{}",
+                    state.tr("common.actions.about", "About OpenScreen"),
+                    crate::settings_store::APP_VERSION
                 ),
                 false,
             ),
@@ -8018,6 +9306,32 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                             action: act,
                         });
                     }
+                    pcy += 28.0;
+                    let hw2 = (pmw - 24.0) * 0.5;
+                    pctrls.push(PanelControl {
+                        id: format!("preset.def.{}", entry.id),
+                        rect: RectF { x: pmx + 10.0, y: pcy, width: hw2, height: 24.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: if entry.default_for_new { "Stop for new" } else { "Set for new" }.into(),
+                        value_label: String::new(),
+                        active: entry.default_for_new,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::PresetSetDefault(entry.id.clone()),
+                    });
+                    pctrls.push(PanelControl {
+                        id: format!("preset.dir.{}", entry.id),
+                        rect: RectF { x: pmx + 14.0 + hw2, y: pcy, width: hw2, height: 24.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Show folder".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::PresetRevealFolder,
+                    });
                     pcy += 30.0;
                 }
             }
@@ -8054,6 +9368,21 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 action: InspectorControlAction::FocusSettingsField(InputFocusTarget::PresetNameInput),
             });
             pcy += 36.0;
+            if let Some(ref err_msg) = state.preset_form_error {
+                pctrls.push(PanelControl {
+                    id: "preset.formError".into(),
+                    rect: RectF { x: pmx + 8.0, y: pcy, width: pmw - 16.0, height: 20.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: err_msg.clone(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::None,
+                });
+                pcy += 24.0;
+            }
             let hw = (pmw - 22.0) * 0.5;
             pctrls.push(PanelControl {
                 id: "preset.inlineCancel".into(),
@@ -8173,6 +9502,267 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             (None, Vec::new())
         };
 
+    // ── Timeline Audio Add Popover (`AUD-3`: Add voiceover V / Add audio track M) ─
+    let (audio_popover_panel, audio_popover_controls) = if state.audio_popover_open
+        && state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+    {
+        let anchor_r = timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AddAudio)
+            .map(|(_, r)| *r)
+            .unwrap_or(RectF {
+                x: 144.0,
+                y: timeline_dock.y + 8.0,
+                width: 32.0,
+                height: 32.0,
+            });
+        let apw = 236.0_f32;
+        let aph = 78.0_f32;
+        let apx = safe_clamp_pos(anchor_r.x, 8.0, w - apw - 8.0);
+        let apy = (anchor_r.y - aph - 8.0).max(tokens.topbar_h + 8.0);
+        let actrls = vec![
+            PanelControl {
+                id: "audioPop.voiceover".into(),
+                rect: RectF {
+                    x: apx + 6.0,
+                    y: apy + 6.0,
+                    width: apw - 12.0,
+                    height: 30.0,
+                },
+                kind: PanelControlKind::PillButton,
+                label: state
+                    .tr_bi("timeline.audio.addVoiceover", "Add voiceover", "Ajouter une voix off")
+                    .to_string(),
+                value_label: "V".into(),
+                active: state.voiceover_bar_open || state.voiceover_recording,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::RecordVoiceoverToggle,
+            },
+            PanelControl {
+                id: "audioPop.importTrack".into(),
+                rect: RectF {
+                    x: apx + 6.0,
+                    y: apy + 42.0,
+                    width: apw - 12.0,
+                    height: 30.0,
+                },
+                kind: PanelControlKind::PillButton,
+                label: state
+                    .tr_bi("timeline.audio.addTrack", "Add audio track", "Ajouter une piste audio")
+                    .to_string(),
+                value_label: "M".into(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::ImportAudioTrack,
+            },
+        ];
+        (
+            Some(RectF {
+                x: apx,
+                y: apy,
+                width: apw,
+                height: aph,
+            }),
+            actrls,
+        )
+    } else {
+        (None, Vec::new())
+    };
+
+    // ── Auto-Enhance Toolbar Popover (`CHK-6`: Automatic zooms + Smart cuts) ─
+    let (auto_enhance_popover_panel, auto_enhance_popover_controls) = if state.auto_enhance_popover_open
+        && state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+    {
+        let anchor_r = timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AutoEnhance)
+            .map(|(_, r)| *r)
+            .unwrap_or(RectF { x: 16.0, y: timeline_dock.y + 8.0, width: 32.0, height: 32.0 });
+        let apw = 236.0_f32;
+        let aph = 82.0_f32;
+        let apx = safe_clamp_pos(anchor_r.x, 8.0, w - apw - 8.0);
+        let apy = (anchor_r.y - aph - 8.0).max(tokens.topbar_h + 8.0);
+        let has_transcript = !state.doc.transcripts.is_empty()
+            || state.doc.transcript.is_some();
+        let has_ai = state.settings_api_key_status != "Not set";
+        let smart_badge = if !has_transcript {
+            "No transcript"
+        } else if !has_ai {
+            "AI needed"
+        } else {
+            "AI"
+        };
+        let aectrls = vec![
+            PanelControl {
+                id: "autoEnhance.zooms".into(),
+                rect: RectF { x: apx + 6.0, y: apy + 6.0, width: apw - 12.0, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Automatic zooms".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::AutoEnhanceZooms,
+            },
+            PanelControl {
+                id: "autoEnhance.smartCuts".into(),
+                rect: RectF { x: apx + 6.0, y: apy + 42.0, width: apw - 12.0, height: 30.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Smart cuts".into(),
+                value_label: smart_badge.into(),
+                active: has_transcript && has_ai,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::PresetMenuRow {
+                    is_builtin: false,
+                    is_default: false,
+                },
+                action: InspectorControlAction::AutoEnhanceSmartCuts,
+            },
+        ];
+        (
+            Some(RectF { x: apx, y: apy, width: apw, height: aph }),
+            aectrls,
+        )
+    } else {
+        (None, Vec::new())
+    };
+
+    // ── Non-Modal Floating Voiceover Recorder Bar (`AUD-3`, centered above timeline dock) ─
+    let (voiceover_bar_rect, voiceover_bar_controls) = if state.voiceover_bar_open
+        && state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+    {
+        let vw = 492.0_f32.min((w - 32.0).max(320.0));
+        let vh = 48.0_f32;
+        let vx = ((w - vw) * 0.5).round();
+        let vy = (timeline_dock.y - vh - 12.0).max(tokens.topbar_h + 12.0);
+        let btn_y = vy + 9.0;
+        let btn_h = 30.0_f32;
+        let vctrls = if state.voiceover_recording {
+            let cancel_w = 72.0_f32;
+            let stop_w = 72.0_f32;
+            let pause_w = 78.0_f32;
+            let cx = vx + vw - 10.0 - cancel_w;
+            let sx = cx - 8.0 - stop_w;
+            let px = sx - 8.0 - pause_w;
+            vec![
+                PanelControl {
+                    id: "vo.pauseResume".into(),
+                    rect: RectF { x: px, y: btn_y, width: pause_w, height: btn_h },
+                    kind: PanelControlKind::PillButton,
+                    label: if state.voiceover_paused {
+                        state.tr_bi("common.actions.resume", "Resume", "Reprendre").to_string()
+                    } else {
+                        state.tr_bi("common.actions.pause", "Pause", "Pause").to_string()
+                    },
+                    value_label: String::new(),
+                    active: state.voiceover_paused,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarPauseResume,
+                },
+                PanelControl {
+                    id: "vo.stop".into(),
+                    rect: RectF { x: sx, y: btn_y, width: stop_w, height: btn_h },
+                    kind: PanelControlKind::ActionButton,
+                    label: state.tr_bi("common.actions.stop", "Stop", "Arrêter").to_string(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::VoiceoverBarStop,
+                },
+                PanelControl {
+                    id: "vo.cancel".into(),
+                    rect: RectF { x: cx, y: btn_y, width: cancel_w, height: btn_h },
+                    kind: PanelControlKind::PillButton,
+                    label: state.tr_bi("common.actions.cancel", "Cancel", "Annuler").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarCancel,
+                },
+            ]
+        } else {
+            let close_w = 30.0_f32;
+            let imp_w = 96.0_f32;
+            let rec_w = 88.0_f32;
+            let clx = vx + vw - 10.0 - close_w;
+            let ix = clx - 8.0 - imp_w;
+            let rx = ix - 8.0 - rec_w;
+            vec![
+                PanelControl {
+                    id: "vo.start".into(),
+                    rect: RectF { x: rx, y: btn_y, width: rec_w, height: btn_h },
+                    kind: PanelControlKind::ActionButton,
+                    label: state.tr_bi("editor.rec.record", "Record", "Enregistrer").to_string(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarStart,
+                },
+                PanelControl {
+                    id: "vo.import".into(),
+                    rect: RectF { x: ix, y: btn_y, width: imp_w, height: btn_h },
+                    kind: PanelControlKind::PillButton,
+                    label: state.tr_bi("timeline.audio.importFile", "Import file", "Importer").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarImportFile,
+                },
+                PanelControl {
+                    id: "vo.close".into(),
+                    rect: RectF { x: clx, y: btn_y, width: close_w, height: btn_h },
+                    kind: PanelControlKind::PillButton,
+                    label: "×".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::VoiceoverBarClose,
+                },
+            ]
+        };
+        (
+            Some(RectF {
+                x: vx,
+                y: vy,
+                width: vw,
+                height: vh,
+            }),
+            vctrls,
+        )
+    } else {
+        (None, Vec::new())
+    };
+
     // ── Export, Settings, EditClip, Shortcuts, ChatHistory & About Modals ────
     let crate::dialogs_layout::DialogLayoutResult {
         panel: dialog_panel,
@@ -8291,6 +9881,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         media_search_rect,
         media_stt_lang_btn,
         media_regen_btn,
+        media_vocab_rect,
         media_import_btn,
         media_cards,
         rec_preview_rect,
@@ -8339,6 +9930,17 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         chat_history_btn,
         chat_new_btn,
         chat_onboarding_btn,
+        audio_popover_panel,
+        audio_popover_controls,
+        voiceover_bar_rect,
+        voiceover_bar_controls,
+        topbar_update_btn,
+        chat_model_pill_rect,
+        chat_content_height,
+        auto_enhance_popover_panel,
+        auto_enhance_popover_controls,
+        media_detail_panel,
+        media_detail_controls,
     }
 }
 
@@ -8355,9 +9957,21 @@ pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction
             Some(InspectorControlAction::SetCamBlurIntensity(frac * 100.0))
         }
         InspectorControlAction::SetOutputGain(_) => Some(InspectorControlAction::SetOutputGain(frac * 200.0)),
+        InspectorControlAction::SetAudioTrackGainDb(_) => {
+            Some(InspectorControlAction::SetAudioTrackGainDb(-36.0 + frac * 48.0))
+        }
+        InspectorControlAction::SetAudioTrackFadeInMs(_) => {
+            Some(InspectorControlAction::SetAudioTrackFadeInMs((frac * 5000.0).round() as u32))
+        }
+        InspectorControlAction::SetAudioTrackFadeOutMs(_) => {
+            Some(InspectorControlAction::SetAudioTrackFadeOutMs((frac * 5000.0).round() as u32))
+        }
         InspectorControlAction::SetCursorSize(_) => Some(InspectorControlAction::SetCursorSize(75.0 + frac * 225.0)),
         InspectorControlAction::SetCursorMotionBlur(_) => {
             Some(InspectorControlAction::SetCursorMotionBlur(frac * 100.0))
+        }
+        InspectorControlAction::SetCursorClickVolumeDb(_) => {
+            Some(InspectorControlAction::SetCursorClickVolumeDb(-24.0 + frac * 24.0))
         }
         InspectorControlAction::SetCaptionFontSize(_) => {
             let min = openscreen_core::captions::CAPTION_FONT_SIZE_MIN;
@@ -8461,10 +10075,19 @@ pub fn hit_test_editor_ui(
             if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
                 let is_fixed = ctrl.id == "dlg.closeX"
                     || ctrl.id == "dlg.set.back"
-                    || ctrl.id.starts_with("dlg.sc.reset")
-                    || ctrl.id.starts_with("dlg.sc.cancel")
-                    || ctrl.id.starts_with("dlg.sc.save")
+                    || ctrl.id.starts_with("dlg.sc.")
                     || ctrl.id.starts_with("dlg.ch.")
+                    || ctrl.id.starts_with("dlg.unsaved.")
+                    || ctrl.id.starts_with("dlg.op.search")
+                    || ctrl.id.starts_with("dlg.op.browse")
+                    || ctrl.id.starts_with("dlg.op.cancel")
+                    || ctrl.id.starts_with("dlg.np.")
+                    || ctrl.id.starts_with("dlg.mr.sel")
+                    || ctrl.id.starts_with("dlg.mr.del")
+                    || ctrl.id.starts_with("dlg.mr.confirm")
+                    || ctrl.id.starts_with("dlg.mr.cancel")
+                    || ctrl.id.starts_with("dlg.mr.refresh")
+                    || ctrl.id.starts_with("dlg.about.")
                     || ctrl.id.starts_with("src.tab.")
                     || ctrl.id == "src.cancel"
                     || ctrl.id == "src.refresh";
@@ -8484,9 +10107,73 @@ pub fn hit_test_editor_ui(
             }
         }
         if !dialog_rect.contains(px, py) {
+            if (state.dialog == ActiveDialog::Export && state.export_is_busy())
+                || (state.dialog == ActiveDialog::EditClip && state.edit_clip_is_dirty())
+                || state.dialog == ActiveDialog::UnsavedChanges
+            {
+                return None;
+            }
+            if state.dialog == ActiveDialog::Shortcuts {
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::ShortcutsCancelDraft,
+                ));
+            }
             return Some(UiControlHit::OpenDialog(ActiveDialog::None));
         }
         return None;
+    }
+
+    // 1a-0. Timeline Auto-Enhance Popover (`CHK-6`)
+    if let Some(ae_rect) = layout.auto_enhance_popover_panel {
+        for ctrl in &layout.auto_enhance_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        let on_ae_tool = layout
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AutoEnhance)
+            .is_some_and(|(_, r)| r.contains(px, py));
+        if !ae_rect.contains(px, py) && !on_ae_tool {
+            return Some(UiControlHit::DismissAutoEnhancePopover);
+        }
+        if ae_rect.contains(px, py) {
+            return None;
+        }
+    }
+
+    // 1a. Timeline Audio Add Popover (`AUD-3`)
+    if let Some(ap_rect) = layout.audio_popover_panel {
+        for ctrl in &layout.audio_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        let on_add_audio_tool = layout
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AddAudio)
+            .is_some_and(|(_, r)| r.contains(px, py));
+        if !ap_rect.contains(px, py) && !on_add_audio_tool {
+            return Some(UiControlHit::DismissAudioPopover);
+        }
+        if ap_rect.contains(px, py) {
+            return None;
+        }
+    }
+
+    // 1aa. Non-modal floating Voiceover Recorder Bar (`AUD-3`): hits inside the bar act on it,
+    // clicks outside fall through so timeline/stage stay interactive.
+    if let Some(vo_rect) = layout.voiceover_bar_rect {
+        if vo_rect.contains(px, py) {
+            for ctrl in &layout.voiceover_bar_controls {
+                if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                    return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+                }
+            }
+            return None;
+        }
     }
 
     // 1b. Portalled "Choose a clip to edit" popover blocks background hits when open
@@ -8543,6 +10230,9 @@ pub fn hit_test_editor_ui(
     }
     if layout.mode_rec_btn.contains(px, py) {
         return Some(UiControlHit::SetMode(EditorWorkspaceMode::Rec));
+    }
+    if layout.topbar_update_btn.width > 0.0 && layout.topbar_update_btn.contains(px, py) {
+        return Some(UiControlHit::UpdateAvailableClick);
     }
     if layout.undo_btn.contains(px, py) {
         return Some(UiControlHit::Undo);
@@ -8608,6 +10298,9 @@ pub fn hit_test_editor_ui(
         if layout.chat_send_btn.contains(px, py) {
             return Some(UiControlHit::SendChat);
         }
+        if layout.chat_model_pill_rect.width > 0.0 && layout.chat_model_pill_rect.contains(px, py) {
+            return Some(UiControlHit::ChatModelPill);
+        }
         if layout.chat_input_rect.contains(px, py) {
             return Some(UiControlHit::FocusInput(InputFocusTarget::ChatInput));
         }
@@ -8662,6 +10355,16 @@ pub fn hit_test_editor_ui(
 
     // 6. Media & Rec stage hits
     if state.mode == EditorWorkspaceMode::Media {
+        if let Some(dp) = layout.media_detail_panel {
+            if dp.contains(px, py) {
+                for ctrl in &layout.media_detail_controls {
+                    if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                        return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+                    }
+                }
+                return None;
+            }
+        }
         if layout.media_stt_lang_btn.width > 0.0 && layout.media_stt_lang_btn.contains(px, py) {
             return Some(UiControlHit::MediaTranscriptLangDropdown);
         }
@@ -8670,6 +10373,9 @@ pub fn hit_test_editor_ui(
         }
         if layout.media_search_rect.contains(px, py) {
             return Some(UiControlHit::FocusInput(InputFocusTarget::MediaSearch));
+        }
+        if layout.media_vocab_rect.width > 0.0 && layout.media_vocab_rect.contains(px, py) {
+            return Some(UiControlHit::FocusInput(InputFocusTarget::SttVocabulary));
         }
         if layout.media_import_btn.contains(px, py) {
             return Some(UiControlHit::MediaImport);
@@ -8754,6 +10460,7 @@ pub fn resolve_editor_cursor(
         return match drag {
             ActiveDrag::TimelinePillResizeLeft { .. }
             | ActiveDrag::TimelinePillResizeRight { .. }
+            | ActiveDrag::TimelineAudioSlip { .. }
             | ActiveDrag::TimelineScrub
             | ActiveDrag::Slider { .. }
             | ActiveDrag::DialogSlider { .. }
@@ -8853,6 +10560,39 @@ pub fn resolve_editor_cursor(
         return NativeCursorKind::ResizeEw;
     }
 
+    if let Some(ae_rect) = layout.auto_enhance_popover_panel {
+        for ctrl in &layout.auto_enhance_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if ae_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if let Some(ap_rect) = layout.audio_popover_panel {
+        for ctrl in &layout.audio_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if ap_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
+    if let Some(vo_rect) = layout.voiceover_bar_rect {
+        if vo_rect.contains(px, py) {
+            for ctrl in &layout.voiceover_bar_controls {
+                if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                    return NativeCursorKind::Hand;
+                }
+            }
+            return NativeCursorKind::Arrow;
+        }
+    }
+
     if let Some(cp_rect) = layout.clip_picker_panel {
         for ctrl in &layout.clip_picker_controls {
             if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
@@ -8864,9 +10604,37 @@ pub fn resolve_editor_cursor(
         }
     }
 
+    if (layout.topbar_update_btn.width > 0.0 && layout.topbar_update_btn.contains(px, py))
+        || (layout.chat_panel.is_some()
+            && layout.chat_model_pill_rect.width > 0.0
+            && layout.chat_model_pill_rect.contains(px, py))
+    {
+        return NativeCursorKind::Hand;
+    }
+
+    if state.mode == EditorWorkspaceMode::Media {
+        if let Some(dp) = layout.media_detail_panel {
+            if dp.contains(px, py) {
+                for ctrl in &layout.media_detail_controls {
+                    if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                        return if ctrl.kind == PanelControlKind::TextInput {
+                            NativeCursorKind::TextIbeam
+                        } else {
+                            NativeCursorKind::Hand
+                        };
+                    }
+                }
+                return NativeCursorKind::Arrow;
+            }
+        }
+    }
+
     if layout.project_badge_rect.contains(px, py)
         || (layout.chat_panel.is_some() && layout.chat_input_rect.contains(px, py))
-        || (state.mode == EditorWorkspaceMode::Media && layout.media_search_rect.contains(px, py))
+        || (state.mode == EditorWorkspaceMode::Media
+            && (layout.media_search_rect.contains(px, py)
+                || (layout.media_vocab_rect.width > 0.0
+                    && layout.media_vocab_rect.contains(px, py))))
     {
         return NativeCursorKind::TextIbeam;
     }
@@ -9186,6 +10954,32 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         });
     }
 
+    let uia_node_from_ctrl = |ctrl: &PanelControl| {
+        let role = match ctrl.kind {
+            PanelControlKind::Slider => UiaRole::Slider,
+            PanelControlKind::SectionHeader => UiaRole::Text,
+            PanelControlKind::SegmentedTab => UiaRole::Tab,
+            PanelControlKind::TextInput => UiaRole::TextInput,
+            _ => UiaRole::Button,
+        };
+        UiAutomationNode {
+            automation_id: format!("ctrl.{}", ctrl.id),
+            role,
+            name: ctrl.label.clone(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: ctrl.rect,
+            value: if ctrl.kind == PanelControlKind::ToggleRow {
+                Some(ctrl.active.to_string())
+            } else if !ctrl.value_label.is_empty() {
+                Some(ctrl.value_label.clone())
+            } else {
+                None
+            },
+            children: Vec::new(),
+        }
+    };
+
     let mut timeline_children = vec![
         UiAutomationNode {
             automation_id: "transport.playPause".into(),
@@ -9217,6 +11011,30 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             children: Vec::new(),
         },
     ];
+
+    for &(kind, rect) in &layout.timeline_tools {
+        let (tid, tname) = match kind {
+            TimelineToolKind::AutoEnhance => ("autoEnhance", "Auto-enhance"),
+            TimelineToolKind::AddZoom => ("addZoom", "Add zoom"),
+            TimelineToolKind::AddTrim => ("addTrim", "Add trim"),
+            TimelineToolKind::AddAnnotation => ("addAnnotation", "Add annotation"),
+            TimelineToolKind::AddSpeed => ("addSpeed", "Add speed"),
+            TimelineToolKind::AddAudio => ("addAudio", "Add audio"),
+            TimelineToolKind::AutoFocusAll => ("autoFocusAll", "Auto-focus zooms"),
+            TimelineToolKind::SplitClip => ("splitClip", "Split clip"),
+            TimelineToolKind::ClearTimeline => ("clearTimeline", "Clear timeline"),
+        };
+        timeline_children.push(UiAutomationNode {
+            automation_id: format!("timeline.tool.{tid}"),
+            role: UiaRole::Button,
+            name: tname.into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: rect,
+            value: None,
+            children: Vec::new(),
+        });
+    }
 
     for pill in &layout.pills {
         timeline_children.push(UiAutomationNode {
@@ -9331,6 +11149,20 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 children: Vec::new(),
             });
         }
+        if layout.media_vocab_rect.width > 0.0 {
+            stage_children.push(UiAutomationNode {
+                automation_id: "media.sttVocabulary".into(),
+                role: UiaRole::TextInput,
+                name: state
+                    .tr("editor.mediaStage.namesAndTerms", "Names and terms")
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: layout.media_vocab_rect,
+                value: Some(state.stt_vocabulary.clone()),
+                children: Vec::new(),
+            });
+        }
         if layout.media_regen_btn.width > 0.0 {
             stage_children.push(UiAutomationNode {
                 automation_id: "media.regenTranscript".into(),
@@ -9343,6 +11175,36 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 bounds: layout.media_regen_btn,
                 value: None,
                 children: Vec::new(),
+            });
+        }
+        for (idx, (aid, label, rect)) in layout.media_cards.iter().enumerate() {
+            let selected = state.media_selected_asset_id.as_deref() == Some(aid.as_str());
+            stage_children.push(UiAutomationNode {
+                automation_id: format!("media.card.{idx}"),
+                role: UiaRole::Button,
+                name: label.clone(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: *rect,
+                value: Some(if selected { "selected".into() } else { aid.clone() }),
+                children: Vec::new(),
+            });
+        }
+        if let Some(dp) = layout.media_detail_panel {
+            let detail_children: Vec<UiAutomationNode> = layout
+                .media_detail_controls
+                .iter()
+                .map(&uia_node_from_ctrl)
+                .collect();
+            stage_children.push(UiAutomationNode {
+                automation_id: "openscreen.mediaDetail".into(),
+                role: UiaRole::Pane,
+                name: "Media Details".into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: dp,
+                value: state.media_selected_asset_id.clone(),
+                children: detail_children,
             });
         }
     }
@@ -9420,32 +11282,6 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
         });
     }
 
-    let uia_node_from_ctrl = |ctrl: &PanelControl| {
-        let role = match ctrl.kind {
-            PanelControlKind::Slider => UiaRole::Slider,
-            PanelControlKind::SectionHeader => UiaRole::Text,
-            PanelControlKind::SegmentedTab => UiaRole::Tab,
-            PanelControlKind::TextInput => UiaRole::TextInput,
-            _ => UiaRole::Button,
-        };
-        UiAutomationNode {
-            automation_id: format!("ctrl.{}", ctrl.id),
-            role,
-            name: ctrl.label.clone(),
-            locale: state.locale.clone(),
-            rtl: layout.rtl,
-            bounds: ctrl.rect,
-            value: if ctrl.kind == PanelControlKind::ToggleRow {
-                Some(ctrl.active.to_string())
-            } else if !ctrl.value_label.is_empty() {
-                Some(ctrl.value_label.clone())
-            } else {
-                None
-            },
-            children: Vec::new(),
-        }
-    };
-
     if let Some(pm_bounds) = layout.presets_menu_panel {
         let mut pm_children: Vec<UiAutomationNode> = layout
             .presets_menu_items
@@ -9473,6 +11309,64 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             bounds: pm_bounds,
             value: None,
             children: pm_children,
+        });
+    }
+
+    if let Some(ae_bounds) = layout.auto_enhance_popover_panel {
+        let ae_children: Vec<UiAutomationNode> = layout
+            .auto_enhance_popover_controls
+            .iter()
+            .map(&uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.autoEnhancePopover".into(),
+            role: UiaRole::Pane,
+            name: "Auto-enhance".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: ae_bounds,
+            value: None,
+            children: ae_children,
+        });
+    }
+
+    if let Some(ap_bounds) = layout.audio_popover_panel {
+        let ap_children: Vec<UiAutomationNode> = layout
+            .audio_popover_controls
+            .iter()
+            .map(uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.audioPopover".into(),
+            role: UiaRole::Pane,
+            name: "Add audio".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: ap_bounds,
+            value: None,
+            children: ap_children,
+        });
+    }
+
+    if let Some(vo_bounds) = layout.voiceover_bar_rect {
+        let vo_children: Vec<UiAutomationNode> = layout
+            .voiceover_bar_controls
+            .iter()
+            .map(uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.voiceoverBar".into(),
+            role: UiaRole::Pane,
+            name: "Voiceover recorder".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: vo_bounds,
+            value: Some(if state.voiceover_recording {
+                format!("Recording {:.1}s", state.voiceover_elapsed_sec)
+            } else {
+                "Ready".into()
+            }),
+            children: vo_children,
         });
     }
 
@@ -9590,6 +11484,9 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                     state.tr("editor.rec.selectSource", "Choose what to record").into()
                 }
                 ActiveDialog::ChatHistory => "Chat history".into(),
+                ActiveDialog::UnsavedChanges => "Unsaved changes".into(),
+                ActiveDialog::OpenProject => "Open project".into(),
+                ActiveDialog::NewProject => "New project".into(),
                 ActiveDialog::None => "Dialog".into(),
             },
             locale: state.locale.clone(),

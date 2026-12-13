@@ -11,9 +11,214 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::audio_live::{edited_timeline_duration_sec, resolve_audio_mix, AudioMixerPlan};
+use crate::audio_live::{edited_timeline_duration_sec, parse_speed_multiplier, resolve_audio_mix, AudioMixerPlan};
 use crate::document::AxcutDocument;
 use crate::scene::{build_scene_description, SceneDescription, SceneOutput};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GifSizePreset {
+    Original,
+    Large,
+    #[default]
+    Medium,
+    Small,
+}
+
+impl GifSizePreset {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Large => "large",
+            Self::Medium => "medium",
+            Self::Small => "small",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::Large => "Large",
+            Self::Medium => "Medium",
+            Self::Small => "Small",
+        }
+    }
+
+    pub fn max_long_edge(self) -> Option<u32> {
+        match self {
+            Self::Original => None,
+            Self::Large => Some(960),
+            Self::Medium => Some(640),
+            Self::Small => Some(480),
+        }
+    }
+}
+
+/// Non-upscaling 2×2 GIF size choices matching v2.5.0 `ExportDialog.tsx` `gifSizeChoices` (`EXP-6`).
+pub fn compute_gif_size_choices(base_w: u32, base_h: u32) -> Vec<(GifSizePreset, u32, u32)> {
+    let bw = base_w.max(2);
+    let bh = base_h.max(2);
+    let long_edge = bw.max(bh);
+    let mut out = Vec::new();
+    for preset in [
+        GifSizePreset::Original,
+        GifSizePreset::Large,
+        GifSizePreset::Medium,
+        GifSizePreset::Small,
+    ] {
+        let (w, h) = match preset.max_long_edge() {
+            None => ((bw / 2).max(1) * 2, (bh / 2).max(1) * 2),
+            Some(cap) => {
+                if long_edge <= cap {
+                    // Never upscale a GIF beyond its base dimensions; skip duplicate non-Original presets.
+                    continue;
+                }
+                let scale = (cap as f64) / (long_edge as f64);
+                let nw = (((bw as f64 * scale).round() as u32) / 2).max(1) * 2;
+                let nh = (((bh as f64 * scale).round() as u32) / 2).max(1) * 2;
+                (nw, nh)
+            }
+        };
+        out.push((preset, w, h));
+    }
+    out
+}
+
+/// Speed- and trim-adjusted output duration matching v2.5.0 `ExportDialog.tsx` (`EXP-2`).
+pub fn speed_adjusted_output_duration_sec(doc: &AxcutDocument) -> f64 {
+    let base_dur = edited_timeline_duration_sec(doc);
+    if base_dur <= 0.0 {
+        return 0.0;
+    }
+    if doc.timeline.speed_ranges.is_empty() {
+        return base_dur;
+    }
+    // Integrate 1 / speed(t) over the trimmed timeline intervals (piecewise constant).
+    let mut breaks = vec![0.0_f64, base_dur];
+    for sp in &doc.timeline.speed_ranges {
+        let s = sp.start_sec.clamp(0.0, base_dur);
+        let e = sp.end_sec.clamp(0.0, base_dur);
+        if e > s + 1e-4 {
+            breaks.push(s);
+            breaks.push(e);
+        }
+    }
+    breaks.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    breaks.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+    let mut total_out = 0.0_f64;
+    for win in breaks.windows(2) {
+        let (a, b) = (win[0], win[1]);
+        if b <= a {
+            continue;
+        }
+        let mid = (a + b) * 0.5;
+        let speed = doc
+            .timeline
+            .speed_ranges
+            .iter()
+            .find(|sp| mid >= sp.start_sec && mid < sp.end_sec)
+            .map(|sp| parse_speed_multiplier(&sp.reason).clamp(0.25, 8.0))
+            .unwrap_or(1.0);
+        total_out += (b - a) / speed;
+    }
+    total_out.max(0.0)
+}
+
+/// Exact output frame count `ceil((P - 0.001) * fps)` matching v2.5.0 `outputFrameCount` (`EXP-2`).
+pub fn speed_adjusted_output_frame_count(doc: &AxcutDocument, fps: f64) -> u64 {
+    let dur = speed_adjusted_output_duration_sec(doc);
+    if dur <= 0.0 || !fps.is_finite() || fps <= 0.0 {
+        return 0;
+    }
+    (((dur - 0.001).max(0.0) * fps).ceil() as u64).max(1)
+}
+
+/// Sanitize a project title into a safe OS export filename (`EXP-9`, `ExportDialog.tsx:337-341`).
+pub fn sanitize_export_filename(title: &str, ext: &str) -> String {
+    let clean: String = title
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '-',
+            c if c.is_control() => ' ',
+            other => other,
+        })
+        .collect::<String>()
+        .trim()
+        .trim_matches('.')
+        .to_string();
+    let stem = if clean.is_empty() {
+        "openscreen-export".to_string()
+    } else {
+        clean.chars().take(80).collect()
+    };
+    let clean_ext = ext.trim_start_matches('.');
+    format!("{stem}.{clean_ext}")
+}
+
+/// Quality-tier target MP4 bitrate (bps) matching v2.5.0 `calculateMp4ExportSettings` (`EXP-9`).
+pub fn target_mp4_bitrate_bps(width: u32, height: u32, fps: f64, quality_tier: &str) -> u64 {
+    let pixels = (width as f64) * (height as f64);
+    let fps_scale = (fps.clamp(15.0, 120.0) / 30.0).powf(0.65);
+    let bpp_base = match quality_tier {
+        "480p" | "draft" => 3_500_000.0,
+        "720p" | "balanced" => 7_500_000.0,
+        "source" | "master" => 24_000_000.0,
+        _ => 14_000_000.0, // 1080p / high
+    };
+    let area_scale = (pixels / (1920.0 * 1080.0)).clamp(0.25, 4.0);
+    ((bpp_base * area_scale * fps_scale).round() as u64).clamp(2_000_000, 60_000_000)
+}
+
+/// True when the exported MP4 has no audible tracks (recording muted AND all aux tracks muted/absent, `EXP-9`).
+pub fn export_is_silent(doc: &AxcutDocument, mute_recording: bool) -> bool {
+    let aux_audible = doc.audio_tracks.iter().any(|t| !t.muted);
+    mute_recording && !aux_audible
+}
+
+/// True when `target_w × target_h` exceeds the smallest effective clip dimensions (`EXP-10`, `wouldUpscale`).
+pub fn would_upscale_export(target_w: u32, target_h: u32, doc: &AxcutDocument) -> bool {
+    let mut min_w = u32::MAX;
+    let mut min_h = u32::MAX;
+    for clip in &doc.timeline.clips {
+        if let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) {
+            if let Some(v) = &asset.video {
+                if v.width > 0 && v.height > 0 {
+                    let cw = clip.crop_region.map_or(1.0, |c| c.width.clamp(0.05, 1.0));
+                    let ch = clip.crop_region.map_or(1.0, |c| c.height.clamp(0.05, 1.0));
+                    let ew = ((v.width as f64) * cw).round() as u32;
+                    let eh = ((v.height as f64) * ch).round() as u32;
+                    min_w = min_w.min(ew);
+                    min_h = min_h.min(eh);
+                }
+            }
+        }
+    }
+    if min_w == u32::MAX || min_h == u32::MAX {
+        return false;
+    }
+    target_w > min_w + 2 || target_h > min_h + 2
+}
+
+/// Format seconds as `HH:MM:SS` matching v2.5.0 export completion toast (`EXP-3`, `EXP-11`).
+pub fn format_hms(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// Format elapsed seconds concisely (`3.2s` or `1m 14s`) for Done cards and progress ETA (`EXP-2`, `EXP-3`).
+pub fn format_elapsed_short(secs: f64) -> String {
+    let s = secs.max(0.0);
+    if s < 60.0 {
+        format!("{s:.1}s")
+    } else {
+        let total = s.round() as u64;
+        format!("{}m {}s", total / 60, total % 60)
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -328,5 +533,78 @@ mod tests {
         let res = run_export_with_cancel(&mp4, &cancel, |p| last = Some(p.clone())).unwrap();
         assert!(res.cancelled);
         assert_eq!(last.unwrap().stage, "cancelled");
+    }
+
+    #[test]
+    fn round13a_export_gif_sizes_speed_frames_sanitize_silence_and_upscale() {
+        // 1. Non-upscaling 2x2 GIF size presets (`EXP-6`)
+        let choices_hd = compute_gif_size_choices(1920, 1080);
+        assert_eq!(choices_hd.len(), 4);
+        assert_eq!(choices_hd[0], (GifSizePreset::Original, 1920, 1080));
+        assert_eq!(choices_hd[1], (GifSizePreset::Large, 960, 540));
+        assert_eq!(choices_hd[2], (GifSizePreset::Medium, 640, 360));
+        assert_eq!(choices_hd[3], (GifSizePreset::Small, 480, 270));
+        // Small source must NEVER be upscaled!
+        let choices_small = compute_gif_size_choices(400, 300);
+        for (_, w, h) in &choices_small {
+            assert!(*w <= 400 && *h <= 300, "GIF preset upscaled source: {w}x{h}");
+        }
+
+        // 2. Speed-adjusted output duration & frame count (`EXP-2`)
+        let mut doc = create_empty_document("exp13", "My: Demo / Video*", "2026-12-13T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "demo.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: Some(crate::document::AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1280,
+                height: 720,
+                fps: 60.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        // 4 seconds at 2x speed -> 2s output + 6s at 1x -> 8.0s total!
+        doc.timeline.speed_ranges.push(crate::document::AxcutRange {
+            start_sec: 2.0,
+            end_sec: 6.0,
+            reason: "2.0x".into(),
+        });
+        let adj_dur = speed_adjusted_output_duration_sec(&doc);
+        assert!((adj_dur - 8.0).abs() < 0.01, "expected 8.0s got {adj_dur}");
+        assert_eq!(speed_adjusted_output_frame_count(&doc, 30.0), 240);
+
+        // 3. Filename sanitization, silence detection, bitrate tiers, upscale detection (`EXP-9`, `EXP-10`, `EXP-11`)
+        let fname = sanitize_export_filename("My: Demo / Video*", "mp4");
+        assert!(fname.ends_with(".mp4"));
+        assert!(!fname.contains(':') && !fname.contains('/') && !fname.contains('*'));
+        assert!(export_is_silent(&doc, true));
+        assert!(would_upscale_export(1920, 1080, &doc));
+        assert!(!would_upscale_export(1280, 720, &doc));
+        assert!(
+            target_mp4_bitrate_bps(1920, 1080, 60.0, "Source")
+                > target_mp4_bitrate_bps(1280, 720, 30.0, "720p")
+        );
+        assert_eq!(format_elapsed_short(4.26), "4.3s");
     }
 }

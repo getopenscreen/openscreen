@@ -1145,7 +1145,7 @@ impl Scene {
     /// cf. `SceneZoomRegion`). L'app en émet une par modificateur entièrement coupé, adressée au
     /// segment que la coupe interrompt, pour que la tête de lecture posée sur le trim montre ce
     /// qu'il y a dessous. Exiger le chevauchement l'aurait filtrée ici même.
-    pub(crate) fn for_clip_window(
+    pub fn for_clip_window(
         &self,
         clip_index: usize,
         source_start_sec: f64,

@@ -7,12 +7,14 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+
+use crate::document::AxcutTranscript;
 
 pub const MIN_WORD_SEC: f64 = 0.02;
 pub const MAX_ANCHOR_SEC: f64 = 1.0;
@@ -617,10 +619,210 @@ impl WhisperServerConfig {
             args.push(threads.to_string());
         }
         if self.no_gpu {
-            args.push("--no-gpu".to_string());
+            args.push("--cpu".to_string());
         }
         args
     }
+}
+
+/// Complete 101-entry Whisper language catalog (`auto` + 100 ISO 639 codes supported by Whisper ggml),
+/// matching `electron/stt` + `src/lib/ai-edition/languageLabels.ts`.
+pub const WHISPER_LANGUAGES: &[(&str, &str)] = &[
+    ("auto", "Auto-detect"),
+    ("af", "Afrikaans"),
+    ("sq", "Albanian"),
+    ("am", "Amharic"),
+    ("ar", "Arabic"),
+    ("hy", "Armenian"),
+    ("as", "Assamese"),
+    ("az", "Azerbaijani"),
+    ("ba", "Bashkir"),
+    ("eu", "Basque"),
+    ("be", "Belarusian"),
+    ("bn", "Bengali"),
+    ("bs", "Bosnian"),
+    ("br", "Breton"),
+    ("bg", "Bulgarian"),
+    ("yue", "Cantonese"),
+    ("ca", "Catalan"),
+    ("zh", "Chinese"),
+    ("hr", "Croatian"),
+    ("cs", "Czech"),
+    ("da", "Danish"),
+    ("nl", "Dutch"),
+    ("en", "English"),
+    ("et", "Estonian"),
+    ("fo", "Faroese"),
+    ("fi", "Finnish"),
+    ("fr", "French"),
+    ("gl", "Galician"),
+    ("ka", "Georgian"),
+    ("de", "German"),
+    ("el", "Greek"),
+    ("gu", "Gujarati"),
+    ("ht", "Haitian Creole"),
+    ("ha", "Hausa"),
+    ("haw", "Hawaiian"),
+    ("he", "Hebrew"),
+    ("hi", "Hindi"),
+    ("hu", "Hungarian"),
+    ("is", "Icelandic"),
+    ("id", "Indonesian"),
+    ("it", "Italian"),
+    ("ja", "Japanese"),
+    ("jw", "Javanese"),
+    ("kn", "Kannada"),
+    ("kk", "Kazakh"),
+    ("km", "Khmer"),
+    ("ko", "Korean"),
+    ("lo", "Lao"),
+    ("la", "Latin"),
+    ("lv", "Latvian"),
+    ("ln", "Lingala"),
+    ("lt", "Lithuanian"),
+    ("lb", "Luxembourgish"),
+    ("mk", "Macedonian"),
+    ("mg", "Malagasy"),
+    ("ms", "Malay"),
+    ("ml", "Malayalam"),
+    ("mt", "Maltese"),
+    ("mi", "Maori"),
+    ("mr", "Marathi"),
+    ("mn", "Mongolian"),
+    ("my", "Myanmar"),
+    ("ne", "Nepali"),
+    ("no", "Norwegian"),
+    ("nn", "Nynorsk"),
+    ("oc", "Occitan"),
+    ("ps", "Pashto"),
+    ("fa", "Persian"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("pa", "Punjabi"),
+    ("ro", "Romanian"),
+    ("ru", "Russian"),
+    ("sa", "Sanskrit"),
+    ("gd", "Scottish Gaelic"),
+    ("sr", "Serbian"),
+    ("sn", "Shona"),
+    ("sd", "Sindhi"),
+    ("si", "Sinhala"),
+    ("sk", "Slovak"),
+    ("sl", "Slovenian"),
+    ("so", "Somali"),
+    ("es", "Spanish"),
+    ("su", "Sundanese"),
+    ("sw", "Swahili"),
+    ("sv", "Swedish"),
+    ("tl", "Tagalog"),
+    ("tg", "Tajik"),
+    ("ta", "Tamil"),
+    ("tt", "Tatar"),
+    ("te", "Telugu"),
+    ("th", "Thai"),
+    ("bo", "Tibetan"),
+    ("tr", "Turkish"),
+    ("tk", "Turkmen"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("uz", "Uzbek"),
+    ("vi", "Vietnamese"),
+    ("cy", "Welsh"),
+    ("yi", "Yiddish"),
+    ("yo", "Yoruba"),
+];
+
+/// Time span for chunked local Whisper transcription (`STT-7`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioChunkSpan {
+    pub start_sec: f64,
+    pub end_sec: f64,
+}
+
+/// Partition an audio timeline of `duration_sec` into sequential chunks up to `max_chunk_sec`
+/// (default 90s) so long clips stream incremental progress and can be cancelled cleanly between chunks.
+pub fn plan_audio_chunks(duration_sec: f64, max_chunk_sec: f64) -> Vec<AudioChunkSpan> {
+    if !duration_sec.is_finite() || duration_sec <= 0.0 {
+        return Vec::new();
+    }
+    let chunk_len = if max_chunk_sec.is_finite() && max_chunk_sec >= 5.0 {
+        max_chunk_sec
+    } else {
+        90.0
+    };
+    if duration_sec <= chunk_len * 1.15 {
+        return vec![AudioChunkSpan {
+            start_sec: 0.0,
+            end_sec: duration_sec,
+        }];
+    }
+    let mut out = Vec::new();
+    let mut t = 0.0_f64;
+    while t < duration_sec - 0.05 {
+        let end = (t + chunk_len).min(duration_sec);
+        out.push(AudioChunkSpan {
+            start_sec: t,
+            end_sec: end,
+        });
+        t = end;
+    }
+    out
+}
+
+/// Preserve user-edited words (`original_text.is_some()`) across re-transcription by matching
+/// overlapping word timestamps (`STT-7`, `manual-e2e-checklist.md:502`).
+pub fn merge_preserved_word_edits(old_tr: &AxcutTranscript, new_tr: &mut AxcutTranscript) -> usize {
+    let edited: Vec<_> = old_tr
+        .words
+        .iter()
+        .filter(|w| w.original_text.is_some() && !w.text.trim().is_empty())
+        .collect();
+    if edited.is_empty() || new_tr.words.is_empty() {
+        return 0;
+    }
+    let mut preserved = 0usize;
+    for old_w in edited {
+        let old_mid = (old_w.start_sec + old_w.end_sec) * 0.5;
+        let best_idx = new_tr
+            .words
+            .iter()
+            .enumerate()
+            .filter_map(|(i, nw)| {
+                let overlap = (nw.end_sec.min(old_w.end_sec) - nw.start_sec.max(old_w.start_sec)).max(0.0);
+                let dist = ((nw.start_sec + nw.end_sec) * 0.5 - old_mid).abs();
+                if overlap > 0.02 || dist <= 0.25 {
+                    Some((i, dist))
+                } else {
+                    None
+                }
+            })
+            .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| i);
+        if let Some(idx) = best_idx {
+            let nw = &mut new_tr.words[idx];
+            if nw.text != old_w.text {
+                if nw.original_text.is_none() {
+                    nw.original_text = Some(nw.text.clone());
+                }
+                nw.text = old_w.text.clone();
+                preserved += 1;
+            }
+        }
+    }
+    if preserved > 0 {
+        for seg in &mut new_tr.segments {
+            let mut texts = Vec::with_capacity(seg.word_ids.len());
+            for wid in &seg.word_ids {
+                if let Some(w) = new_tr.words.iter().find(|w| &w.id == wid) {
+                    texts.push(w.text.as_str());
+                }
+            }
+            if !texts.is_empty() {
+                seg.text = texts.join(" ");
+            }
+        }
+    }
+    preserved
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -748,7 +950,12 @@ impl TcpWhisperTransport {
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
         let addr = format!("{}:{}", self.host, self.port);
-        let mut stream = TcpStream::connect(&addr)
+        let sock_addr = addr
+            .to_socket_addrs()
+            .with_context(|| format!("failed to resolve whisper-stt-server address {addr}"))?
+            .next()
+            .with_context(|| format!("no socket address for {addr}"))?;
+        let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(2))
             .with_context(|| format!("failed to connect to whisper-stt-server at {addr}"))?;
         stream.set_read_timeout(Some(self.timeout))?;
         stream.set_write_timeout(Some(self.timeout))?;
@@ -763,10 +970,11 @@ impl TcpWhisperTransport {
 
         let mut raw_resp = Vec::new();
         stream.read_to_end(&mut raw_resp)?;
-        let resp_text = String::from_utf8_lossy(&raw_resp);
-        let Some((head, resp_body)) = resp_text.split_once("\r\n\r\n") else {
+        let Some(hdr_end) = raw_resp.windows(4).position(|w| w == b"\r\n\r\n") else {
             bail!("malformed HTTP response from whisper-stt-server");
         };
+        let head = String::from_utf8_lossy(&raw_resp[..hdr_end]);
+        let body_bytes = &raw_resp[hdr_end + 4..];
         let status_line = head.lines().next().unwrap_or("");
         let status_code: u16 = status_line
             .split_whitespace()
@@ -774,14 +982,17 @@ impl TcpWhisperTransport {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         if !(200..300).contains(&status_code) {
-            bail!("whisper-stt-server {path} HTTP {status_code}: {resp_body}");
+            let err_txt = String::from_utf8_lossy(body_bytes);
+            bail!("whisper-stt-server {path} HTTP {status_code}: {err_txt}");
         }
-        let decoded = decode_http_body(head, resp_body)?;
-        Ok(decoded)
+        decode_http_body_bytes(&head, body_bytes)
     }
 }
 
-fn decode_http_body(head: &str, body: &str) -> Result<String> {
+/// Decode raw HTTP response body bytes, handling `Transfer-Encoding: chunked` strictly at byte
+/// boundaries BEFORE UTF-8 decoding so multi-byte characters (e.g. French `éàçôœ`) split across
+/// HTTP chunks NEVER panic (`STT-1`).
+pub fn decode_http_body_bytes(head: &str, body: &[u8]) -> Result<String> {
     let is_chunked = head.lines().any(|line| {
         let mut parts = line.splitn(2, ':');
         matches!(
@@ -792,27 +1003,30 @@ fn decode_http_body(head: &str, body: &str) -> Result<String> {
         )
     });
     if !is_chunked {
-        return Ok(body.to_string());
+        return Ok(String::from_utf8_lossy(body).into_owned());
     }
-    let mut out = String::new();
+    let mut out: Vec<u8> = Vec::with_capacity(body.len());
     let mut rest = body;
     while !rest.is_empty() {
-        let Some((size_line, after)) = rest.split_once("\r\n") else {
+        let Some(crlf_pos) = rest.windows(2).position(|w| w == b"\r\n") else {
             break;
         };
+        let size_line = String::from_utf8_lossy(&rest[..crlf_pos]);
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(size_hex, 16)
             .with_context(|| format!("invalid chunked hex size `{size_hex}`"))?;
+        let after = &rest[crlf_pos + 2..];
         if size == 0 {
             break;
         }
         if after.len() < size {
             bail!("truncated chunked HTTP response");
         }
-        out.push_str(&after[..size]);
-        rest = after[size..].strip_prefix("\r\n").unwrap_or(&after[size..]);
+        out.extend_from_slice(&after[..size]);
+        let tail = &after[size..];
+        rest = tail.strip_prefix(b"\r\n").unwrap_or(tail);
     }
-    Ok(out)
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 impl SttTransport for TcpWhisperTransport {
@@ -1087,5 +1301,61 @@ mod tests {
         assert_eq!(parsed.language.as_deref(), Some("en"));
         assert_eq!(parsed.text, "Hello OpenScreen");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn chunked_utf8_french_accents_and_whisper_cli_flags_and_101_languages() {
+        // STT-1: multi-byte French UTF-8 split across HTTP chunk boundary must NEVER panic!
+        let french_json = r#"{"text":"Écoutez ça : où est l'œuvre d'été ?","language":"fr","segments":[]}"#;
+        let bytes = french_json.as_bytes();
+        // Split right inside the 2-byte UTF-8 sequence of 'É' (0xC3 0x89) at index 10!
+        let split_at = bytes.iter().position(|&b| b == 0xC3).expect("utf8 lead byte") + 1;
+        let c1 = &bytes[..split_at];
+        let c2 = &bytes[split_at..];
+        let mut wire = Vec::new();
+        wire.extend_from_slice(format!("{:x}\r\n", c1.len()).as_bytes());
+        wire.extend_from_slice(c1);
+        wire.extend_from_slice(b"\r\n");
+        wire.extend_from_slice(format!("{:x}\r\n", c2.len()).as_bytes());
+        wire.extend_from_slice(c2);
+        wire.extend_from_slice(b"\r\n0\r\n\r\n");
+
+        let decoded = decode_http_body_bytes(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked",
+            &wire,
+        )
+        .expect("chunked UTF-8 decode must succeed");
+        assert_eq!(decoded, french_json);
+
+        // STT-4: WhisperServerConfig emits --model and --cpu (never -m or --no-gpu)
+        let cfg = WhisperServerConfig {
+            binary_path: PathBuf::from("whisper-stt-server.exe"),
+            model_path: PathBuf::from("ggml-small-q8_0.bin"),
+            vad_model_path: Some(PathBuf::from("ggml-silero-v6.2.0.bin")),
+            host: "127.0.0.1".into(),
+            port: 19999,
+            threads: Some(4),
+            no_gpu: true,
+        };
+        let args = cfg.build_spawn_args();
+        assert!(args.contains(&"--model".to_string()));
+        assert!(!args.contains(&"-m".to_string()));
+        assert!(args.contains(&"--vad-model".to_string()));
+        assert!(args.contains(&"--cpu".to_string()));
+        assert!(!args.contains(&"--no-gpu".to_string()));
+
+        // STT-8: 101 Whisper languages (`auto` + 100 ISO languages)
+        assert_eq!(WHISPER_LANGUAGES.len(), 102);
+        assert_eq!(WHISPER_LANGUAGES[0].0, "auto");
+        let unique_codes: std::collections::HashSet<&str> =
+            WHISPER_LANGUAGES.iter().map(|(c, _)| *c).collect();
+        assert_eq!(unique_codes.len(), WHISPER_LANGUAGES.len());
+        assert!(WHISPER_LANGUAGES.iter().any(|(c, _)| *c == "fr"));
+        assert!(WHISPER_LANGUAGES.iter().any(|(c, _)| *c == "yue"));
+
+        // STT-7: chunk planning
+        let chunks = plan_audio_chunks(215.0, 90.0);
+        assert_eq!(chunks.len(), 3);
+        assert!((chunks[2].end_sec - 215.0).abs() < 1e-6);
     }
 }

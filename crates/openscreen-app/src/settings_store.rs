@@ -12,9 +12,14 @@ use openscreen_core::secrets::{
     resolve_provider_api_key, AudioConfig, CredentialSource, LlmConfig, McpSettings, SecretStore,
     SecretString, AUDIO_CONFIG_FILE, LLM_CONFIG_FILE, MCP_SETTINGS_FILE,
 };
-use openscreen_core::stt::resolve_model_paths;
+use openscreen_core::stt::{
+    resolve_model_paths, verify_sha256_file, SttModelSpec, SILERO_VAD_MODEL, STT_MODELS,
+    WHISPER_MODEL,
+};
 
+pub const APP_VERSION: &str = "2.5.0";
 pub const TTS_CONFIG_FILE: &str = "tts-config.json";
+pub const RECORDINGS_LOCATION_FILE: &str = "recordings-location.json";
 
 /// Canonical LLM provider specs matching `openscreen_core::ai::PROVIDER_DEFINITIONS`.
 /// Index 0 remains `"google"` for persisted-settings compatibility; UI displays all 8 in v2.5.0 order.
@@ -142,9 +147,10 @@ pub fn check_latest_github_release(
         .unwrap_or("https://api.github.com/repos/siddharthvaddem/openscreen/releases/latest");
     #[cfg(windows)]
     {
+        let ua = format!("OpenScreen-Native/{APP_VERSION}");
         let headers = [
             ("Accept", "application/vnd.github+json"),
-            ("User-Agent", "OpenScreen-Native/2.5.0"),
+            ("User-Agent", ua.as_str()),
         ];
         let (status, body) = winhttp_request_bytes(
             "GET",
@@ -234,8 +240,74 @@ pub struct RecordingPrefs {
     pub recordings_dir: Option<String>,
 }
 
+pub const EDITOR_WINDOW_FILE: &str = "editor-window.json";
+
+/// Persisted Win32 editor window normal bounds & maximized flag (`CHK-4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
+}
+
+/// Sanitize a persisted or user-supplied camera quality setting (`CHK-2`).
+/// Only `1080p`, `1440p`, and `2160p` are valid; anything else falls back to `2160p` (4K).
+pub fn sanitize_camera_quality(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1080p" => "1080p".to_string(),
+        "1440p" => "1440p".to_string(),
+        "2160p" | "4k" => "2160p".to_string(),
+        _ => "2160p".to_string(),
+    }
+}
+
 fn default_camera_quality() -> String {
-    "1080p".to_string()
+    "2160p".to_string()
+}
+
+/// Load persisted editor window bounds with strict validation (`CHK-4`).
+/// Rejects malformed JSON, non-boolean `maximized`, non-positive dimensions, or absurd coordinates.
+pub fn load_editor_window_bounds(config_dir: &Path) -> Option<EditorWindowBounds> {
+    let raw = fs::read_to_string(config_dir.join(EDITOR_WINDOW_FILE)).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let obj = val.as_object()?;
+    let x = obj.get("x")?.as_i64()?;
+    let y = obj.get("y")?.as_i64()?;
+    let width = obj.get("width")?.as_i64()?;
+    let height = obj.get("height")?.as_i64()?;
+    let maximized = obj.get("maximized")?.as_bool()?;
+    if !(640..=16_384).contains(&width)
+        || !(480..=16_384).contains(&height)
+        || !(-32_768..=32_768).contains(&x)
+        || !(-32_768..=32_768).contains(&y)
+    {
+        return None;
+    }
+    Some(EditorWindowBounds {
+        x: x as i32,
+        y: y as i32,
+        width: width as i32,
+        height: height as i32,
+        maximized,
+    })
+}
+
+/// Atomically persist editor window bounds to `<config_dir>/editor-window.json` (`CHK-4`).
+pub fn save_editor_window_bounds(config_dir: &Path, bounds: &EditorWindowBounds) -> Result<()> {
+    if bounds.width <= 0 || bounds.height <= 0 {
+        anyhow::bail!("Refusing to persist non-positive editor window dimensions");
+    }
+    fs::create_dir_all(config_dir)
+        .with_context(|| format!("failed to create settings dir {}", config_dir.display()))?;
+    let json = serde_json::to_string_pretty(bounds)?;
+    openscreen_core::store::write_file_atomic(
+        &config_dir.join(EDITOR_WINDOW_FILE),
+        json.as_bytes(),
+    )?;
+    Ok(())
 }
 
 fn default_true() -> bool {
@@ -273,6 +345,22 @@ pub struct PersistedNativeSettings {
     pub rec_countdown_sec: u8,
     #[serde(default)]
     pub recording_prefs: RecordingPrefs,
+    /// Successful export counter driving v2.5.0 First-Export GitHub Star callout (`EXP-4`).
+    #[serde(default)]
+    pub successful_exports: u32,
+    /// User clicked Star or No thanks on the First-Export GitHub Star callout (`EXP-4`).
+    #[serde(default)]
+    pub star_prompt_dismissed: bool,
+}
+
+/// Pure v2.5.0 First-Export GitHub Star trigger (`electron/star-prompt.ts:11-55`, `EXP-4`):
+/// offers the callout ONLY once when `successful_exports == 1`, not dismissed, and not recording.
+pub const fn offers_star_prompt(
+    successful_exports: u32,
+    dismissed: bool,
+    recording: bool,
+) -> bool {
+    !dismissed && !recording && successful_exports == 1
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -300,6 +388,10 @@ struct PersistedRecordingSettings {
     auto_zoom: Option<bool>,
     #[serde(default)]
     hide_desktop_icons: bool,
+    #[serde(default)]
+    successful_exports: u32,
+    #[serde(default)]
+    star_prompt_dismissed: bool,
 }
 
 const RECORDING_CONFIG_FILE: &str = "recording-settings.json";
@@ -327,6 +419,8 @@ impl Default for PersistedNativeSettings {
             recordings_dir: None,
             rec_countdown_sec: 0,
             recording_prefs: RecordingPrefs::default(),
+            successful_exports: 0,
+            star_prompt_dismissed: false,
         }
     }
 }
@@ -339,6 +433,12 @@ pub struct SttProbeStatus {
     pub vad_model_present: bool,
     pub ready: bool,
     pub summary: String,
+    #[serde(default)]
+    pub whisper_model_path: Option<PathBuf>,
+    #[serde(default)]
+    pub vad_model_path: Option<PathBuf>,
+    #[serde(default)]
+    pub models_disk_bytes: u64,
 }
 
 pub fn normalize_llm_provider_id(raw: &str) -> &'static str {
@@ -504,7 +604,8 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
                 cam_device_id: parsed.cam_device_id,
                 camera_quality: parsed
                     .camera_quality
-                    .filter(|s| !s.trim().is_empty())
+                    .as_deref()
+                    .map(sanitize_camera_quality)
                     .unwrap_or_else(default_camera_quality),
                 editable_cursor: parsed.editable_cursor.unwrap_or(true),
                 auto_zoom: parsed.auto_zoom.unwrap_or(true),
@@ -512,6 +613,26 @@ pub fn load_persisted_settings(config_dir: &Path) -> PersistedNativeSettings {
                 countdown_sec: parsed.rec_countdown_sec,
                 recordings_dir: parsed.recordings_dir,
             };
+            out.successful_exports = parsed.successful_exports;
+            out.star_prompt_dismissed = parsed.star_prompt_dismissed;
+        }
+    }
+    if out.recordings_dir.is_none() {
+        if let Ok(raw) = fs::read_to_string(config_dir.join(RECORDINGS_LOCATION_FILE)) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let loc = val
+                    .get("recordingsDir")
+                    .or_else(|| val.get("recordings_dir"))
+                    .or_else(|| val.get("path"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                if let Some(dir) = loc {
+                    out.recordings_dir = Some(dir.clone());
+                    out.recording_prefs.recordings_dir = Some(dir);
+                }
+            }
         }
     }
     out
@@ -551,23 +672,47 @@ pub fn save_persisted_settings(
     fs::write(
         config_dir.join(RECORDING_CONFIG_FILE),
         serde_json::to_string_pretty(&PersistedRecordingSettings {
-            recordings_dir: rec_dir,
+            recordings_dir: rec_dir.clone(),
             rec_countdown_sec: countdown,
             system_audio: settings.recording_prefs.system_audio,
             mic_enabled: settings.recording_prefs.mic_enabled,
             camera_enabled: settings.recording_prefs.camera_enabled,
             mic_device_id: settings.recording_prefs.mic_device_id.clone(),
             cam_device_id: settings.recording_prefs.cam_device_id.clone(),
-            camera_quality: Some(settings.recording_prefs.camera_quality.clone()),
+            camera_quality: Some(sanitize_camera_quality(&settings.recording_prefs.camera_quality)),
             editable_cursor: Some(settings.recording_prefs.editable_cursor),
             auto_zoom: Some(settings.recording_prefs.auto_zoom),
             hide_desktop_icons: settings.recording_prefs.hide_desktop_icons,
+            successful_exports: settings.successful_exports,
+            star_prompt_dismissed: settings.star_prompt_dismissed,
         })?,
     )?;
+    let loc_path = config_dir.join(RECORDINGS_LOCATION_FILE);
+    if let Some(ref custom_dir) = rec_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        fs::write(
+            &loc_path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "recordingsDir": custom_dir
+            }))?,
+        )?;
+    } else if loc_path.is_file() {
+        let _ = fs::remove_file(&loc_path);
+    }
     Ok(())
 }
 
 pub fn find_binary_candidate(names: &[&str]) -> Option<PathBuf> {
+    let wants_whisper = names
+        .iter()
+        .any(|n| n.starts_with("whisper-stt-server"));
+    if wants_whisper {
+        if let Ok(env_p) = std::env::var("OPENSCREEN_WHISPER_SERVER_EXE") {
+            let p = PathBuf::from(env_p.trim());
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
     let mut dirs = Vec::new();
     let plat_dir = platform_bin_dir();
     if let Ok(exe) = std::env::current_exe() {
@@ -576,12 +721,46 @@ pub fn find_binary_candidate(names: &[&str]) -> Option<PathBuf> {
             dirs.push(dir.join("native"));
             dirs.push(dir.join("../Resources"));
             dirs.push(dir.join("../Resources/native"));
+            let mut anc = Some(dir);
+            for _ in 0..5 {
+                if let Some(a) = anc {
+                    dirs.push(a.join("electron/native/bin").join(plat_dir));
+                    anc = a.parent();
+                } else {
+                    break;
+                }
+            }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.clone());
-        dirs.push(cwd.join("electron/native/bin").join(plat_dir));
-        dirs.push(cwd.join("../electron/native/bin").join(plat_dir));
+        let mut anc = Some(cwd.as_path());
+        for _ in 0..4 {
+            if let Some(a) = anc {
+                dirs.push(a.to_path_buf());
+                dirs.push(a.join("electron/native/bin").join(plat_dir));
+                anc = a.parent();
+            } else {
+                break;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            let trimmed = local_app.trim();
+            if !trimmed.is_empty() {
+                dirs.push(
+                    PathBuf::from(trimmed)
+                        .join("Programs")
+                        .join("Openscreen")
+                        .join("resources")
+                        .join("electron")
+                        .join("native")
+                        .join("bin")
+                        .join(plat_dir),
+                );
+            }
+        }
     }
     if let Ok(path_var) = std::env::var("PATH") {
         dirs.extend(std::env::split_paths(&path_var));
@@ -597,15 +776,112 @@ pub fn find_binary_candidate(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
-pub fn probe_stt_runtime(models_dir: &Path) -> SttProbeStatus {
+/// Canonical v2.5.0 STT models root directory (`%APPDATA%\OpenScreen\stt-models`, `STT-3`).
+pub fn default_stt_models_dir(config_dir: &Path) -> PathBuf {
+    // Allow callers passing either `config_dir` (`%APPDATA%\OpenScreen`) or already `.../stt-models`.
+    if config_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("stt-models"))
+    {
+        config_dir.to_path_buf()
+    } else {
+        config_dir.join("stt-models")
+    }
+}
+
+/// Find an installed Whisper `.bin` model across canonical `stt-models/whisper-ggml/` and legacy `models/` (`STT-3`).
+pub fn resolve_installed_whisper_model(
+    config_or_models_dir: &Path,
+    preferred_filename_hint: Option<&str>,
+) -> Option<PathBuf> {
+    let stt_root = default_stt_models_dir(config_or_models_dir);
+    let canonical = resolve_model_paths(&stt_root);
+    let mut search_dirs = vec![
+        stt_root.join(WHISPER_MODEL.cache_dir),
+        stt_root.clone(),
+        config_or_models_dir.join("models"),
+        config_or_models_dir.to_path_buf(),
+    ];
+    if let Some(parent) = config_or_models_dir.parent() {
+        search_dirs.push(parent.join("stt-models").join(WHISPER_MODEL.cache_dir));
+    }
+    if let Some(hint) = preferred_filename_hint.filter(|h| !h.trim().is_empty()) {
+        for dir in &search_dirs {
+            let cand = dir.join(hint);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if canonical.whisper_path.is_file() {
+        return Some(canonical.whisper_path);
+    }
+    for dir in &search_dirs {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.starts_with("ggml-")
+                            && n.ends_with(".bin")
+                            && !n.contains("silero")
+                    })
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Find installed Silero VAD `.bin` model across canonical `stt-models/whisper-ggml/` and legacy `models/` (`STT-3`).
+pub fn resolve_installed_vad_model(config_or_models_dir: &Path) -> Option<PathBuf> {
+    let stt_root = default_stt_models_dir(config_or_models_dir);
+    let canonical = resolve_model_paths(&stt_root);
+    if canonical.vad_path.is_file() {
+        return Some(canonical.vad_path);
+    }
+    for dir in [
+        stt_root.join(SILERO_VAD_MODEL.cache_dir),
+        stt_root.join("whisper-ggml"),
+        stt_root.join("silero-vad"),
+        config_or_models_dir.join("models"),
+        config_or_models_dir.to_path_buf(),
+    ] {
+        let cand = dir.join(SILERO_VAD_MODEL.file);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub fn probe_stt_runtime(config_or_models_dir: &Path) -> SttProbeStatus {
     let server_bin = find_binary_candidate(&["whisper-stt-server.exe", "whisper-stt-server"]);
-    let model_paths = resolve_model_paths(models_dir);
-    let whisper_model_present = model_paths.whisper_path.is_file();
-    let vad_model_present = model_paths.vad_path.is_file();
+    let stt_root = default_stt_models_dir(config_or_models_dir);
+    let canonical = resolve_model_paths(&stt_root);
+    let whisper_model_path = resolve_installed_whisper_model(config_or_models_dir, None);
+    let vad_model_path = resolve_installed_vad_model(config_or_models_dir);
+    let whisper_model_present = whisper_model_path.is_some();
+    let vad_model_present = vad_model_path.is_some();
+    let mut models_disk_bytes = 0u64;
+    if let Some(p) = &whisper_model_path {
+        models_disk_bytes += fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    }
+    if let Some(p) = &vad_model_path {
+        models_disk_bytes += fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    }
     let ready = server_bin.is_some() && whisper_model_present;
     let summary = if ready {
+        let model_name = whisper_model_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("ggml");
         format!(
-            "Ready ({}, Whisper model OK)",
+            "Ready ({}, {model_name})",
             server_bin
                 .as_ref()
                 .and_then(|p| p.file_name())
@@ -615,7 +891,10 @@ pub fn probe_stt_runtime(models_dir: &Path) -> SttProbeStatus {
     } else if server_bin.is_none() {
         "Missing whisper-stt-server executable".to_string()
     } else {
-        format!("Missing model: {}", model_paths.whisper_path.display())
+        format!(
+            "Model not downloaded ({})",
+            canonical.whisper_path.file_name().and_then(|n| n.to_str()).unwrap_or("ggml-small-q8_0.bin")
+        )
     };
     SttProbeStatus {
         server_bin,
@@ -623,6 +902,447 @@ pub fn probe_stt_runtime(models_dir: &Path) -> SttProbeStatus {
         vad_model_present,
         ready,
         summary,
+        whisper_model_path,
+        vad_model_path,
+        models_disk_bytes,
+    }
+}
+
+/// Delete downloaded Whisper & Silero VAD models cleanly (`STT-5`).
+pub fn delete_stt_models(config_dir: &Path) -> Result<u64> {
+    let stt_root = default_stt_models_dir(config_dir);
+    let mut freed = 0u64;
+    for spec in STT_MODELS {
+        let p = stt_root.join(spec.cache_dir).join(spec.file);
+        if p.is_file() {
+            freed += fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let _ = fs::remove_file(&p);
+        }
+        let part = p.with_extension("bin.partial");
+        if part.is_file() {
+            let _ = fs::remove_file(&part);
+        }
+    }
+    Ok(freed)
+}
+
+/// Ensure the canonical Whisper & Silero VAD models exist on disk, streaming from HuggingFace
+/// with live byte/percent progress, cancellation, SHA-256 verification, and atomic rename (`STT-5`).
+pub fn ensure_stt_models_with_progress(
+    config_dir: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(&str, u64, u64),
+) -> Result<(PathBuf, Option<PathBuf>)> {
+    let stt_root = default_stt_models_dir(config_dir);
+    if let Some(existing_whisper) = resolve_installed_whisper_model(config_dir, None) {
+        let existing_vad = resolve_installed_vad_model(config_dir);
+        if existing_vad.is_some() {
+            return Ok((existing_whisper, existing_vad));
+        }
+        // Only Silero VAD is missing (885 KB) — fetch it if not cancelled.
+        let vad_dest = stt_root
+            .join(SILERO_VAD_MODEL.cache_dir)
+            .join(SILERO_VAD_MODEL.file);
+        if download_stt_model_spec(&SILERO_VAD_MODEL, &vad_dest, cancel, &mut on_progress).is_ok() {
+            return Ok((existing_whisper, Some(vad_dest)));
+        }
+        return Ok((existing_whisper, None));
+    }
+
+    let whisper_dest = stt_root
+        .join(WHISPER_MODEL.cache_dir)
+        .join(WHISPER_MODEL.file);
+    download_stt_model_spec(&WHISPER_MODEL, &whisper_dest, cancel, &mut on_progress)?;
+
+    let vad_dest = stt_root
+        .join(SILERO_VAD_MODEL.cache_dir)
+        .join(SILERO_VAD_MODEL.file);
+    let vad_opt = if vad_dest.is_file()
+        || download_stt_model_spec(&SILERO_VAD_MODEL, &vad_dest, cancel, &mut on_progress).is_ok()
+    {
+        Some(vad_dest)
+    } else {
+        None
+    };
+    Ok((whisper_dest, vad_opt))
+}
+
+/// Download a specific Whisper model from `WHISPER_MODEL_SPECS` by catalog index (`F9-3`).
+pub fn download_whisper_model_by_index(
+    config_dir: &Path,
+    idx: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(&str, u64, u64),
+) -> Result<PathBuf> {
+    let spec = match idx % WHISPER_MODEL_SPECS.len() {
+        0 => SttModelSpec {
+            id: "whisper-tiny",
+            cache_dir: "whisper-ggml",
+            file: "ggml-tiny.bin",
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+            expected_sha256: "",
+            approximate_bytes: 77_700_000,
+        },
+        1 => SttModelSpec {
+            id: "whisper-base",
+            cache_dir: "whisper-ggml",
+            file: "ggml-base.bin",
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+            expected_sha256: "",
+            approximate_bytes: 147_900_000,
+        },
+        2 => WHISPER_MODEL,
+        _ => SttModelSpec {
+            id: "whisper-medium",
+            cache_dir: "whisper-ggml",
+            file: "ggml-medium.bin",
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
+            expected_sha256: "",
+            approximate_bytes: 769_000_000,
+        },
+    };
+    let stt_root = default_stt_models_dir(config_dir);
+    let dest = stt_root.join(spec.cache_dir).join(spec.file);
+    download_stt_model_spec(&spec, &dest, cancel, &mut on_progress)?;
+    let vad_dest = stt_root
+        .join(SILERO_VAD_MODEL.cache_dir)
+        .join(SILERO_VAD_MODEL.file);
+    if !vad_dest.is_file() {
+        let _ = download_stt_model_spec(&SILERO_VAD_MODEL, &vad_dest, cancel, &mut on_progress);
+    }
+    Ok(dest)
+}
+
+/// Delete a specific installed Whisper model matching `WHISPER_MODEL_SPECS[idx]` (`F9-3`).
+pub fn delete_whisper_model_by_index(config_dir: &Path, idx: usize) -> Result<u64> {
+    let (_, hint, _) = WHISPER_MODEL_SPECS[idx % WHISPER_MODEL_SPECS.len()];
+    let stt_root = default_stt_models_dir(config_dir);
+    let mut freed = 0u64;
+    let dirs = [
+        stt_root.join(WHISPER_MODEL.cache_dir),
+        stt_root.clone(),
+        config_dir.join("models"),
+    ];
+    for dir in dirs {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let low = name.to_ascii_lowercase();
+            if low.starts_with(hint) && (low.ends_with(".bin") || low.ends_with(".bin.partial")) {
+                if let Ok(meta) = fs::metadata(&path) {
+                    freed = freed.saturating_add(meta.len());
+                }
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    Ok(freed)
+}
+
+fn download_stt_model_spec(
+    spec: &SttModelSpec,
+    dest: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(&str, u64, u64),
+) -> Result<()> {
+    if dest.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let part = dest.with_extension("bin.partial");
+    let _ = fs::remove_file(&part);
+    let res = download_url_to_file_streaming(
+        spec.url,
+        &part,
+        spec.approximate_bytes,
+        cancel,
+        |done, total| on_progress(spec.id, done, total),
+    );
+    if let Err(err) = res {
+        let _ = fs::remove_file(&part);
+        return Err(err);
+    }
+    if !spec.expected_sha256.is_empty() && !verify_sha256_file(&part, spec.expected_sha256)? {
+        let _ = fs::remove_file(&part);
+        anyhow::bail!("SHA-256 verification failed for {}", spec.file);
+    }
+    fs::rename(&part, dest).with_context(|| {
+        format!(
+            "failed to finalize downloaded model {} -> {}",
+            part.display(),
+            dest.display()
+        )
+    })?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn download_url_to_file_streaming(
+    url_str: &str,
+    dest_file: &Path,
+    expected_bytes: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<()> {
+    use anyhow::bail;
+    use openscreen_core::ai_http::parse_http_url;
+    use std::ffi::c_void;
+    use std::io::Write;
+    use std::ptr;
+    use std::sync::atomic::Ordering;
+
+    let url = parse_http_url(url_str)?;
+    type HInternet = *mut c_void;
+    const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
+    const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+    const WINHTTP_QUERY_CONTENT_LENGTH: u32 = 5;
+    const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+    const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+
+    #[link(name = "winhttp")]
+    extern "system" {
+        fn WinHttpOpen(
+            psz_agent_w: *const u16,
+            dw_access_type: u32,
+            psz_proxy_w: *const u16,
+            psz_proxy_bypass_w: *const u16,
+            dw_flags: u32,
+        ) -> HInternet;
+        fn WinHttpSetTimeouts(
+            h_internet: HInternet,
+            n_resolve_timeout: i32,
+            n_connect_timeout: i32,
+            n_send_timeout: i32,
+            n_receive_timeout: i32,
+        ) -> i32;
+        fn WinHttpConnect(
+            h_session: HInternet,
+            pswz_server_name: *const u16,
+            n_server_port: u16,
+            dw_reserved: u32,
+        ) -> HInternet;
+        fn WinHttpOpenRequest(
+            h_connect: HInternet,
+            pwsz_verb: *const u16,
+            pwsz_object_name: *const u16,
+            pwsz_version: *const u16,
+            pwsz_referrer: *const u16,
+            ppwsz_accept_types: *const *const u16,
+            dw_flags: u32,
+        ) -> HInternet;
+        fn WinHttpSendRequest(
+            h_request: HInternet,
+            lpsz_headers: *const u16,
+            dw_headers_length: u32,
+            lp_optional: *const c_void,
+            dw_optional_length: u32,
+            dw_total_length: u32,
+            dw_context: usize,
+        ) -> i32;
+        fn WinHttpReceiveResponse(h_request: HInternet, lp_reserved: *mut c_void) -> i32;
+        fn WinHttpQueryHeaders(
+            h_request: HInternet,
+            dw_info_level: u32,
+            pwsz_name: *const u16,
+            lp_buffer: *mut c_void,
+            lpdw_buffer_length: *mut u32,
+            lpdw_index: *mut u32,
+        ) -> i32;
+        fn WinHttpReadData(
+            h_request: HInternet,
+            lp_buffer: *mut c_void,
+            dw_number_of_bytes_to_read: u32,
+            lpdw_number_of_bytes_read: *mut u32,
+        ) -> i32;
+        fn WinHttpCloseHandle(h_internet: HInternet) -> i32;
+    }
+
+    struct HandleGuard(HInternet);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    WinHttpCloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    let ua = to_wide(&format!("OpenScreen-Native/{APP_VERSION}"));
+    let session = HandleGuard(unsafe {
+        WinHttpOpen(
+            ua.as_ptr(),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            ptr::null(),
+            ptr::null(),
+            0,
+        )
+    });
+    if session.0.is_null() {
+        bail!("WinHttpOpen failed: {}", std::io::Error::last_os_error());
+    }
+    // 30s stall timeout matching v2.5.0 `modelManager.ts`
+    unsafe {
+        WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 30_000);
+    }
+    let host_w = to_wide(&url.host);
+    let conn = HandleGuard(unsafe { WinHttpConnect(session.0, host_w.as_ptr(), url.port, 0) });
+    if conn.0.is_null() {
+        bail!("WinHttpConnect failed: {}", std::io::Error::last_os_error());
+    }
+    let verb_w = to_wide("GET");
+    let path_w = to_wide(&url.path);
+    let flags = if url.tls { WINHTTP_FLAG_SECURE } else { 0 };
+    let req = HandleGuard(unsafe {
+        WinHttpOpenRequest(
+            conn.0,
+            verb_w.as_ptr(),
+            path_w.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            flags,
+        )
+    });
+    if req.0.is_null() {
+        bail!(
+            "WinHttpOpenRequest failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    unsafe {
+        if WinHttpSendRequest(req.0, ptr::null(), 0, ptr::null(), 0, 0, 0) == 0 {
+            bail!(
+                "WinHttpSendRequest failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        if WinHttpReceiveResponse(req.0, ptr::null_mut()) == 0 {
+            bail!(
+                "WinHttpReceiveResponse failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+    let mut status_code: u32 = 0;
+    let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            ptr::null(),
+            (&mut status_code as *mut u32).cast(),
+            &mut status_len,
+            ptr::null_mut(),
+        );
+    }
+    if !(200..=299).contains(&status_code) {
+        bail!("Model download HTTP {status_code} from {url_str}");
+    }
+    let mut content_len_buf = [0u16; 32];
+    let mut content_len_bytes = (content_len_buf.len() * 2) as u32;
+    let total_bytes = if unsafe {
+        WinHttpQueryHeaders(
+            req.0,
+            WINHTTP_QUERY_CONTENT_LENGTH,
+            ptr::null(),
+            content_len_buf.as_mut_ptr().cast(),
+            &mut content_len_bytes,
+            ptr::null_mut(),
+        )
+    } != 0
+    {
+        let chars = (content_len_bytes as usize / 2).min(content_len_buf.len());
+        String::from_utf16_lossy(&content_len_buf[..chars])
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(expected_bytes)
+    } else {
+        expected_bytes
+    }
+    .max(1);
+
+    let mut file = std::fs::File::create(dest_file)?;
+    let mut buf = vec![0u8; 65_536];
+    let mut downloaded: u64 = 0;
+    on_progress(0, total_bytes);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("Model download cancelled");
+        }
+        let mut read_len: u32 = 0;
+        let ok = unsafe {
+            WinHttpReadData(
+                req.0,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut read_len,
+            )
+        };
+        if ok == 0 {
+            bail!(
+                "WinHttpReadData failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        if read_len == 0 {
+            break;
+        }
+        file.write_all(&buf[..read_len as usize])?;
+        downloaded += read_len as u64;
+        on_progress(downloaded, total_bytes.max(downloaded));
+    }
+    file.flush()?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn download_url_to_file_streaming(
+    url_str: &str,
+    dest_file: &Path,
+    expected_bytes: u64,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<()> {
+    use anyhow::bail;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
+    on_progress(0, expected_bytes.max(1));
+    let mut child = Command::new("curl")
+        .args(["-fSL", "--connect-timeout", "15", "-o"])
+        .arg(dest_file)
+        .arg(url_str)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("failed to launch curl for model download")?;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Model download cancelled");
+        }
+        if let Ok(meta) = fs::metadata(dest_file) {
+            on_progress(meta.len(), expected_bytes.max(meta.len()).max(1));
+        }
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                bail!("curl model download failed with {status}");
+            }
+            let sz = fs::metadata(dest_file).map(|m| m.len()).unwrap_or(expected_bytes);
+            on_progress(sz, sz.max(1));
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
     }
 }
 
@@ -1605,8 +2325,21 @@ mod tests {
         let legacy = load_persisted_settings(&dir);
         assert!(legacy.recording_prefs.editable_cursor);
         assert!(legacy.recording_prefs.auto_zoom);
-        assert_eq!(legacy.recording_prefs.camera_quality, "1080p");
+        assert_eq!(legacy.recording_prefs.camera_quality, "2160p");
         assert!(!legacy.recording_prefs.mic_enabled);
+
+        // CHK-2: Invalid persisted camera quality values (e.g. "720p") fall back cleanly to 4K ("2160p").
+        std::fs::write(
+            dir.join("recording-settings.json"),
+            r#"{"cameraQuality":"720p"}"#,
+        )
+        .unwrap();
+        assert_eq!(load_persisted_settings(&dir).recording_prefs.camera_quality, "2160p");
+        assert_eq!(sanitize_camera_quality("1080p"), "1080p");
+        assert_eq!(sanitize_camera_quality("1440p"), "1440p");
+        assert_eq!(sanitize_camera_quality("2160p"), "2160p");
+        assert_eq!(sanitize_camera_quality("720p"), "2160p");
+        assert_eq!(sanitize_camera_quality(""), "2160p");
 
         // Full RecordingPrefs roundtrip (A1-3).
         let settings = PersistedNativeSettings {
@@ -1659,5 +2392,130 @@ mod tests {
         assert!(provider_supports_reasoning("anthropic"));
         assert!(provider_supports_reasoning("google"));
         assert!(!provider_supports_reasoning("ollama"));
+    }
+
+    #[test]
+    fn round13a_star_prompt_predicate_and_whisper_ggml_model_discovery() {
+        // 1. Exact first-export GitHub Star predicate (`EXP-8`)
+        assert!(!offers_star_prompt(0, false, false));
+        assert!(offers_star_prompt(1, false, false));
+        assert!(!offers_star_prompt(2, false, false));
+        assert!(!offers_star_prompt(1, true, false));
+        assert!(!offers_star_prompt(1, false, true));
+
+        // 2. Persist & reload `successful_exports` + `star_prompt_dismissed`
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_r13a_settings_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = PersistedNativeSettings {
+            successful_exports: 1,
+            star_prompt_dismissed: true,
+            ..Default::default()
+        };
+        save_persisted_settings(&dir, &s).unwrap();
+        let loaded = load_persisted_settings(&dir);
+        assert_eq!(loaded.successful_exports, 1);
+        assert!(loaded.star_prompt_dismissed);
+
+        // 3. Recursive Whisper + Silero VAD discovery inside `stt-models/whisper-ggml/` (`STT-2`, `STT-5`)
+        let ggml_dir = dir.join("stt-models").join("whisper-ggml");
+        std::fs::create_dir_all(&ggml_dir).unwrap();
+        let w_path = ggml_dir.join("ggml-small-q8_0.bin");
+        let v_path = ggml_dir.join("ggml-silero-v6.2.0.bin");
+        std::fs::write(&w_path, vec![0u8; 4096]).unwrap();
+        std::fs::write(&v_path, vec![0u8; 1024]).unwrap();
+
+        let found_w = resolve_installed_whisper_model(&dir, None).expect("must find whisper model");
+        assert!(found_w.ends_with("ggml-small-q8_0.bin"));
+        let found_v = resolve_installed_vad_model(&dir).expect("must find silero vad model");
+        assert!(found_v.ends_with("ggml-silero-v6.2.0.bin"));
+
+        let freed = delete_stt_models(&dir).unwrap();
+        assert!(freed >= 5120);
+        assert!(resolve_installed_whisper_model(&dir, None).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editor_window_bounds_persist_and_reject_corrupt_values() {
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_win_bounds_test_{}",
+            openscreen_core::store::next_unique_id("wb")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let valid = EditorWindowBounds {
+            x: 120,
+            y: 80,
+            width: 1600,
+            height: 920,
+            maximized: true,
+        };
+        save_editor_window_bounds(&dir, &valid).unwrap();
+        assert_eq!(load_editor_window_bounds(&dir), Some(valid));
+
+        // Corrupt JSON, negative size, non-boolean maximized all must return None (`CHK-4`)
+        std::fs::write(dir.join(EDITOR_WINDOW_FILE), b"{bad json").unwrap();
+        assert_eq!(load_editor_window_bounds(&dir), None);
+        std::fs::write(
+            dir.join(EDITOR_WINDOW_FILE),
+            r#"{"x":0,"y":0,"width":-100,"height":800,"maximized":false}"#,
+        )
+        .unwrap();
+        assert_eq!(load_editor_window_bounds(&dir), None);
+        std::fs::write(
+            dir.join(EDITOR_WINDOW_FILE),
+            r#"{"x":0,"y":0,"width":1440,"height":900,"maximized":"yes"}"#,
+        )
+        .unwrap();
+        assert_eq!(load_editor_window_bounds(&dir), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round13c_app_version_and_recordings_location_json_sync() {
+        assert_eq!(APP_VERSION, "2.5.0");
+        let dir = std::env::temp_dir().join(format!(
+            "openscreen_r13c_recloc_{}",
+            openscreen_core::store::next_unique_id("rl")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Legacy/Electron fallback: recordings-location.json alone sets recordings_dir (`DEF-7b`)
+        let custom_a = dir.join("CustomCapturesA");
+        std::fs::write(
+            dir.join(RECORDINGS_LOCATION_FILE),
+            serde_json::json!({ "recordingsDir": custom_a.to_string_lossy() }).to_string(),
+        )
+        .unwrap();
+        let loaded_a = load_persisted_settings(&dir);
+        assert_eq!(
+            loaded_a.recordings_dir.as_deref(),
+            Some(custom_a.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            loaded_a.recording_prefs.recordings_dir.as_deref(),
+            Some(custom_a.to_string_lossy().as_ref())
+        );
+
+        // 2. Saving custom recordings_dir writes BOTH recording-settings.json AND recordings-location.json
+        let custom_b = dir.join("CustomCapturesB");
+        let mut s = PersistedNativeSettings::default();
+        s.recordings_dir = Some(custom_b.to_string_lossy().into_owned());
+        save_persisted_settings(&dir, &s).unwrap();
+        let loc_raw = std::fs::read_to_string(dir.join(RECORDINGS_LOCATION_FILE)).unwrap();
+        assert!(loc_raw.contains("CustomCapturesB"));
+
+        // 3. Resetting to default removes recordings-location.json cleanly
+        s.recordings_dir = None;
+        s.recording_prefs.recordings_dir = None;
+        save_persisted_settings(&dir, &s).unwrap();
+        assert!(!dir.join(RECORDINGS_LOCATION_FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

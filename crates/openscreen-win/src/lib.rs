@@ -1231,7 +1231,7 @@ mod tests {
         assert!((lay_med.media_cards[0].2.height - 141.0).abs() <= 0.5);
         assert!((lay_med.media_import_btn.height - 44.0).abs() <= 0.5);
 
-        // Wordmark popover exact geometry (80, 51, 230×404)
+        // Wordmark popover exact geometry (80, 51, 230×435 with `F5-1` Save project as…)
         state.mode = EditorWorkspaceMode::Edit;
         state.app_menu_open = true;
         let lay_pop = compute_editor_layout(&state, 1440.0, 900.0);
@@ -1239,7 +1239,7 @@ mod tests {
         assert!((pop.x - 80.0).abs() <= 0.5, "pop.x={}", pop.x);
         assert!((pop.y - 51.0).abs() <= 0.5, "pop.y={}", pop.y);
         assert!((pop.width - 230.0).abs() <= 0.5, "pop.w={}", pop.width);
-        assert!((pop.height - 404.0).abs() <= 6.0, "pop.h={}", pop.height);
+        assert!((pop.height - 435.0).abs() <= 6.0, "pop.h={}", pop.height);
         state.app_menu_open = false;
 
         // 2. Wave C: Record mode exact 8 rows, defaults, T-001 button & SourceModal flow
@@ -1439,7 +1439,7 @@ mod tests {
         assert_eq!(sc_map.binding_for(ShortcutActionId::SplitClip).format_keycap(), "C");
         assert_eq!(sc_map.binding_for(ShortcutActionId::AddAnnotation).format_keycap(), "A");
         assert_eq!(sc_map.binding_for(ShortcutActionId::AddAudio).format_keycap(), "M");
-        assert_eq!(ShortcutActionId::Duplicate.label(), "Delete Selected");
+        assert_eq!(ShortcutActionId::Duplicate.label(), "Duplicate Selected");
         state.dialog = ActiveDialog::Shortcuts;
         let sc_lay = compute_editor_layout(&state, 1440.0, 900.0);
         let scp = sc_lay.dialog_panel.expect("shortcuts panel");
@@ -1447,7 +1447,7 @@ mod tests {
         assert!(sc_lay
             .dialog_controls
             .iter()
-            .any(|c| c.id == "dlg.sc.fix.1" && c.value_label == "Ctrl + Shift + Z"));
+            .any(|c| c.id == "dlg.sc.fix.1" && c.value_label.starts_with("Ctrl + Shift + Z")));
 
         // 5. Edit Clip modal: 720×805 + portalled clip picker
         state.dialog = ActiveDialog::None;
@@ -2494,5 +2494,725 @@ mod tests {
         let _ = pipeline
             .render_to_bgra_pixels(640, 480, 96.0, &state)
             .expect("640x480 EditClip dialog render");
+    }
+
+    #[test]
+    fn round13a_stt_export_lifecycle_voiceover_tts_separation_and_audio_track_pane() {
+        use crate::ui_model::{
+            compute_editor_layout, hit_test_editor_ui, ActiveDialog, DropdownKind,
+            EditorPilotState, ExportPhase, InspectorControlAction, InspectorFacet, RectF,
+            TimelinePillKind, UiControlHit,
+        };
+        use openscreen_core::document::{AudioTrackKind, AxcutAudioTrack, RegionOrigin};
+        use openscreen_core::export::GifSizePreset;
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+
+        // 1. Wave 0: all 101 Whisper languages exposed in MediaTranscriptLang dropdown (`STT-8`)
+        state.toggle_dropdown_for_kind(
+            DropdownKind::MediaTranscriptLang,
+            RectF { x: 100.0, y: 100.0, width: 140.0, height: 32.0 },
+        );
+        assert_eq!(
+            state.open_dropdown.as_ref().unwrap().items.len(),
+            openscreen_core::stt::WHISPER_LANGUAGES.len(),
+            "MediaTranscriptLang dropdown must include Auto + all Whisper languages"
+        );
+        state.open_dropdown = None;
+
+        // 2. Wave 1: Export Dialog stays open across Idle -> Rendering (blocks backdrop/format) -> Done + Star Callout (`EXP-1..EXP-8`)
+        state.dialog = ActiveDialog::Export;
+        state.export_phase = ExportPhase::Rendering;
+        state.export_current_frame = 120;
+        state.export_total_frames = 360;
+        state.export_elapsed_sec = 2.5;
+        let lay_busy = compute_editor_layout(&state, 1440.0, 900.0);
+        // Backdrop click outside dialog must NOT close while busy!
+        assert_eq!(hit_test_editor_ui(&state, &lay_busy, 5.0, 5.0), None);
+        // Format switching must be locked while busy!
+        state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
+        assert_eq!(state.export_format, "mp4");
+        // Cancel dialog must be ignored while busy!
+        state.apply_panel_action(InspectorControlAction::DialogCancel);
+        assert_eq!(state.dialog, ActiveDialog::Export);
+
+        // Transition to Done on first export -> Star callout visible (`EXP-8`)
+        state.export_phase = ExportPhase::Idle;
+        state.apply_panel_action(InspectorControlAction::DialogConfirmExport);
+        assert_eq!(state.dialog, ActiveDialog::Export, "Export modal must stay open in Done state");
+        assert_eq!(state.export_phase, ExportPhase::Done);
+        assert_eq!(state.successful_exports, 1);
+        assert!(state.export_star_prompt_visible);
+        let lay_done = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_done.dialog_controls.iter().any(|c| c.id == "dlg.exportReveal"));
+        assert!(lay_done.dialog_controls.iter().any(|c| c.id == "dlg.exportOpen"));
+        assert!(lay_done.dialog_controls.iter().any(|c| c.id == "dlg.exportStar"));
+        state.apply_panel_action(InspectorControlAction::DismissExportStarPrompt);
+        assert!(!state.export_star_prompt_visible && state.star_prompt_dismissed);
+
+        // GIF mode 2x2 non-upscaling sizes & Loop toggle (`EXP-6`)
+        state.apply_panel_action(InspectorControlAction::DialogSelectFormat("gif"));
+        state.apply_panel_action(InspectorControlAction::SetExportGifSize(GifSizePreset::Large));
+        state.apply_panel_action(InspectorControlAction::ToggleExportGifLoop);
+        assert!(!state.export_gif_loop);
+        let lay_gif = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_gif.dialog_controls.iter().any(|c| c.id == "dlg.gifSize.original"));
+        assert!(lay_gif.dialog_controls.iter().any(|c| c.id == "dlg.gifSize.large"));
+        assert!(lay_gif.dialog_controls.iter().any(|c| c.id == "dlg.gifLoop"));
+
+        // Close Export modal resets cleanly
+        state.apply_panel_action(InspectorControlAction::CloseExportModal);
+        assert_eq!(state.dialog, ActiveDialog::None);
+        assert_eq!(state.export_phase, ExportPhase::Idle);
+
+        // 3. Wave 1B: AudioPane clean separation from Mic Voiceover (`AUD-1`, `AUD-7`)
+        state.selected_id = None;
+        state.facet = InspectorFacet::Audio;
+        state.audio_tts_expanded = true;
+        let lay_aud = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_aud.inspector_controls.iter().any(|c| c.id == "aud.tts.toggle" && c.label.contains("AI Speech")),
+            "AudioPane disclosure must be clearly labeled AI Speech (TTS)"
+        );
+        assert!(
+            lay_aud.inspector_controls.iter().any(|c| c.id == "aud.tts.gen" && c.label.contains("Generate AI Speech")),
+            "AI Speech CTA must say Generate AI Speech, never conflate with Mic Voiceover"
+        );
+        assert!(
+            !lay_aud.inspector_controls.iter().any(|c| c.id == "aud.vo.rec"),
+            "Mic Record voiceover button must NOT live inside AudioPane"
+        );
+
+        // 4. Wave 1B: AudioTrackPane & Multi-row audio pill stacking (`AUD-2`, `AUD-4`)
+        state.doc.audio_tracks.push(AxcutAudioTrack {
+            id: "aud_track_1".into(),
+            track_id: Some("aud_track_1".into()),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            asset_id: "a_music".into(),
+            kind: AudioTrackKind::Music,
+            duration_sec: 4.0,
+            offset_ms: 0,
+            gain_db: -18.0,
+            loop_enabled: false,
+            fade_in_ms: 1000,
+            fade_out_ms: 1000,
+            end_overflow_ms: None,
+            muted: false,
+            label: "BGM.mp3".into(),
+            origin: RegionOrigin::User,
+        });
+        state.doc.audio_tracks.push(AxcutAudioTrack {
+            id: "vo_track_1".into(),
+            track_id: Some("vo_track_1".into()),
+            start_ms: 500.0,
+            end_ms: 3500.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(3.0),
+            asset_id: "a_vo".into(),
+            kind: AudioTrackKind::Voiceover,
+            duration_sec: 3.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            end_overflow_ms: None,
+            muted: false,
+            label: "Mic voiceover".into(),
+            origin: RegionOrigin::User,
+        });
+        state.selected_id = Some("aud_track_1".into());
+        let lay_track = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.gain"));
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.fadeIn"));
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.fadeOut"));
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.mute"));
+        assert!(lay_track.inspector_controls.iter().any(|c| c.id == "sel.aud.loop"));
+        // Overlapping audio pills must stack on distinct vertical rows!
+        let aud_pills: Vec<_> = lay_track
+            .pills
+            .iter()
+            .filter(|p| p.kind == TimelinePillKind::Audio)
+            .collect();
+        assert_eq!(aud_pills.len(), 2);
+        assert!(
+            (aud_pills[0].rect.y - aud_pills[1].rect.y).abs() > 10.0,
+            "overlapping audio tracks must stack on distinct rows: {:?} vs {:?}",
+            aud_pills[0].rect,
+            aud_pills[1].rect
+        );
+        // AudioTrackPane actions: Gain, Fade, Mute, Loop (auto-extends to timeline end!), Reset
+        state.apply_panel_action(InspectorControlAction::SetAudioTrackGainDb(4.0));
+        state.apply_panel_action(InspectorControlAction::SetAudioTrackFadeInMs(2000));
+        state.apply_panel_action(InspectorControlAction::ToggleAudioTrackMute);
+        state.apply_panel_action(InspectorControlAction::ToggleAudioTrackLoop);
+        {
+            let tr = state.doc.audio_tracks.iter().find(|t| t.id == "aud_track_1").unwrap();
+            assert!((tr.gain_db - 4.0).abs() < 0.01);
+            assert_eq!(tr.fade_in_ms, 2000);
+            assert!(tr.muted);
+            assert!(tr.loop_enabled);
+            assert!(tr.end_ms > 4000.0, "Loop must auto-extend end_ms to program end");
+        }
+        state.apply_panel_action(InspectorControlAction::ResetSelectedAudioTrack);
+        {
+            let tr = state.doc.audio_tracks.iter().find(|t| t.id == "aud_track_1").unwrap();
+            assert!((tr.gain_db - (-18.0)).abs() < 0.01, "Music reset must restore -18 dB");
+            assert_eq!(tr.fade_in_ms, 1000);
+            assert_eq!(tr.fade_out_ms, 1000);
+            assert!(!tr.muted && !tr.loop_enabled);
+        }
+
+        // 5. Wave 1B: Audio Popover & non-modal floating Voiceover bar (`AUD-3`) + D2D GPU render check
+        state.audio_popover_open = true;
+        state.voiceover_bar_open = true;
+        state.voiceover_recording = true;
+        state.voiceover_elapsed_sec = 3.2;
+        state.rec_mic_level = 0.65;
+        let lay_vo = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_vo.audio_popover_panel.is_some());
+        assert_eq!(lay_vo.audio_popover_controls.len(), 2);
+        assert!(lay_vo.voiceover_bar_rect.is_some());
+        assert_eq!(lay_vo.voiceover_bar_controls.len(), 3);
+        // Click outside popover dismisses popover
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay_vo, 10.0, 10.0),
+            Some(UiControlHit::DismissAudioPopover)
+        );
+        // With popover closed, floating voiceover bar stays non-modal (clicks outside reach Play button!)
+        state.audio_popover_open = false;
+        let lay_vo2 = compute_editor_layout(&state, 1440.0, 900.0);
+        let play_cx = lay_vo2.transport_play_btn.x + lay_vo2.transport_play_btn.width * 0.5;
+        let play_cy = lay_vo2.transport_play_btn.y + lay_vo2.transport_play_btn.height * 0.5;
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay_vo2, play_cx, play_cy),
+            Some(UiControlHit::PlayPause)
+        );
+
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite init failed");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Voiceover bar + multi-row audio + AudioTrackPane render");
+        state.dialog = ActiveDialog::Export;
+        state.export_phase = ExportPhase::Done;
+        state.export_star_prompt_visible = true;
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Export Done + First-Export Star Callout render");
+    }
+
+    #[test]
+    fn round13b_wave2_and_wave3_edit_clip_ripple_cursor_sfx_gating_and_dialogs() {
+        use crate::audio_wasapi::SharedAudioMixerState;
+        use crate::ui_model::{
+            turn_crop_region, ActiveDialog, EditorWorkspaceMode, HudPilotState, HudPopoverAction,
+            HudPopoverKind, InspectorControlAction, InspectorFacet, PendingUnsavedAction,
+            TimelineToolKind,
+        };
+        use openscreen_core::commands::DocumentCommand;
+        use openscreen_core::document::{AnnotationType, AxcutClip, RegionOrigin};
+
+        // 1. `F6-1` & `F6-2`: EditClip ripple recomputes subsequent clip timeline bounds,
+        // clamps clip-anchored zooms, and `turn_crop_region` transforms crop coords on rotation.
+        let rotated = turn_crop_region(0.1, 0.2, 0.4, 0.3, 0, 90);
+        assert!((rotated[0] - 0.5).abs() < 1e-4, "expected x=0.5, got {}", rotated[0]);
+        assert!((rotated[1] - 0.1).abs() < 1e-4, "expected y=0.1, got {}", rotated[1]);
+        assert!((rotated[2] - 0.3).abs() < 1e-4, "expected w=0.3, got {}", rotated[2]);
+        assert!((rotated[3] - 0.4).abs() < 1e-4, "expected h=0.4, got {}", rotated[3]);
+
+        let mut doc = pilot_sample_doc();
+        doc.timeline.clips[0].source_start_sec = 0.0;
+        doc.timeline.clips[0].source_end_sec = Some(10.0);
+        doc.timeline.clips[0].timeline_start_sec = 0.0;
+        doc.timeline.clips[0].timeline_end_sec = 10.0;
+        doc.timeline.clips.push(AxcutClip {
+            id: "clip_2".into(),
+            asset_id: "asset_1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(6.0),
+            timeline_start_sec: 10.0,
+            timeline_end_sec: 16.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Clip 2".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        doc.zoom_ranges.clear();
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state
+            .apply_command(DocumentCommand::AddZoomRegion {
+                start_ms: 5000.0,
+                end_ms: 9500.0,
+                depth: 2,
+                cx: 0.5,
+                cy: 0.5,
+                clip_id: Some("clip_1".into()),
+            })
+            .unwrap();
+        state.open_edit_clip(Some("clip_1"));
+        state.apply_panel_action(InspectorControlAction::EditClipSetEnd(7.0));
+        state.apply_panel_action(InspectorControlAction::EditClipApply);
+        assert!((state.doc.timeline.clips[0].timeline_end_sec - 7.0).abs() < 1e-4);
+        assert!((state.doc.timeline.clips[1].timeline_start_sec - 7.0).abs() < 1e-4);
+        assert!((state.doc.timeline.clips[1].timeline_end_sec - 13.0).abs() < 1e-4);
+        assert!(
+            state.doc.zoom_ranges[0].end_ms <= 7000.5,
+            "clip-1 anchored zoom must clamp to new clip end 7000ms, got {}",
+            state.doc.zoom_ranges[0].end_ms
+        );
+
+        // 2. `CHK-6`: ClearTimeline is hidden when 0 regions exist and shown when regions exist;
+        // Auto-Enhance popover exposes Zooms + Smart Cuts.
+        state.doc.zoom_ranges.clear();
+        state.doc.timeline.trim_ranges.clear();
+        state.doc.timeline.speed_ranges.clear();
+        state.doc.annotations.clear();
+        state.doc.layout_regions = None;
+        let lay_empty = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !lay_empty
+                .timeline_tools
+                .iter()
+                .any(|(k, _)| *k == TimelineToolKind::ClearTimeline),
+            "ClearTimeline must be hidden when no clearable regions exist"
+        );
+        state
+            .apply_command(DocumentCommand::AddAnnotation {
+                kind: AnnotationType::Text,
+                start_ms: 1000.0,
+                end_ms: 2500.0,
+                content: "Hi".into(),
+                x: 10.0,
+                y: 10.0,
+                width: 20.0,
+                height: 10.0,
+            })
+            .unwrap();
+        state.auto_enhance_popover_open = true;
+        let lay_nonempty = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_nonempty
+            .timeline_tools
+            .iter()
+            .any(|(k, _)| *k == TimelineToolKind::ClearTimeline));
+        assert!(lay_nonempty.auto_enhance_popover_panel.is_some());
+        assert!(lay_nonempty
+            .auto_enhance_popover_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::AutoEnhanceZooms));
+        assert!(lay_nonempty
+            .auto_enhance_popover_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::AutoEnhanceSmartCuts));
+        state.auto_enhance_popover_open = false;
+
+        // 3. `CHK-3`: Cursor Mouse clicks toggle + conditional volume slider + preview click SFX mixing
+        state.facet = InspectorFacet::Cursor;
+        state.selected_id = None;
+        state.cursor_visible = false;
+        let lay_cur_off = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!lay_cur_off.inspector_controls.iter().any(|c| c.id == "cur.clickSound"));
+        state.cursor_visible = true;
+        state.cursor_click_sound = false;
+        let lay_cur_on = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_cur_on.inspector_controls.iter().any(|c| c.id == "cur.clickSound"));
+        assert!(!lay_cur_on.inspector_controls.iter().any(|c| c.id == "cur.clickVol"));
+        state.apply_panel_action(InspectorControlAction::ToggleCursorClickSound);
+        state.apply_panel_action(InspectorControlAction::SetCursorClickVolumeDb(-9.0));
+        let lay_cur_sfx = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_cur_sfx.inspector_controls.iter().any(|c| c.id == "cur.clickVol"));
+        let legacy_obj = state.doc.legacy_editor.as_ref().and_then(|v| v.as_object()).unwrap();
+        assert_eq!(legacy_obj.get("cursorClickSound").and_then(|v| v.as_bool()), Some(true));
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "openscreen_click_sfx_{}",
+            openscreen_core::store::next_unique_id("t")
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let fake_vid = tmp_dir.join("take.mp4");
+        let _ = std::fs::write(&fake_vid, b"");
+        let cursor_json = format!("{}.cursor.json", fake_vid.display());
+        let _ = std::fs::write(
+            &cursor_json,
+            r#"{"samples":[{"timeMs":50,"x":100,"y":100,"interactionType":"click"},{"timeMs":120,"x":100,"y":100,"interactionType":"mouseup"}]}"#,
+        );
+        let mut sfx_doc = pilot_sample_doc();
+        sfx_doc.assets[0].original_path = fake_vid.to_string_lossy().into_owned();
+        let mut mixer = SharedAudioMixerState::new(sfx_doc, 48_000);
+        mixer.clock.playing = true;
+        mixer.clock.timeline_sec = 0.04;
+        mixer.sync_click_sound(true, -6.0);
+        let mut out_pcm = vec![0.0_f32; 4800 * 2]; // 100ms stereo at 48kHz
+        mixer.render_block(&mut out_pcm);
+        let peak = out_pcm.iter().fold(0.0_f32, |m, &s| m.max(s.abs()));
+        assert!(peak > 0.01, "click SFX must synthesize audible peak on silent video, got {peak}");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // 4. `CHK-5`: Layout Camera background section gated on `onnx_ready`
+        state.facet = InspectorFacet::Layout;
+        state.onnx_ready = false;
+        let lay_no_onnx = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !lay_no_onnx.inspector_controls.iter().any(|c| c.id.starts_with("lay.bg.")),
+            "Camera background segmentation modes must hide when ONNX is unavailable"
+        );
+        state.onnx_ready = true;
+        let lay_onnx = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_onnx.inspector_controls.iter().any(|c| c.id == "lay.bg.hdr"));
+        assert!(lay_onnx.inspector_controls.iter().any(|c| c.id == "lay.bg.1"));
+
+        // 5. `CHK-2`: HUD DeviceSettings hides camera quality when no cameras & uses 1080p/1440p/4K with default 2160p
+        let mut hud = HudPilotState::bottom_centered_in_work_area(0.0, 0.0, 1920.0, 1040.0, false);
+        assert_eq!(hud.camera_quality, "2160p");
+        hud.open_popover = HudPopoverKind::DeviceSettings;
+        hud.sync_popover_layout(&[], 0, &[], 0, &[], 0);
+        assert!(!hud
+            .popover_items
+            .iter()
+            .any(|i| matches!(i.action, HudPopoverAction::SelectCameraQuality(_))));
+        hud.sync_popover_layout(&[], 0, &[], 0, &["Integrated Webcam".into()], 0);
+        let q_labels: Vec<&str> = hud
+            .popover_items
+            .iter()
+            .filter(|i| matches!(i.action, HudPopoverAction::SelectCameraQuality(_)))
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(q_labels, vec!["1080p", "1440p", "4K"]);
+
+        // 6. D2D GPU render smoke pass across all Wave 2 & 3 dialogs + update pill + Media detail drawer
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite init failed");
+        state.available_update_version = Some("2.6.0".into());
+        state.pending_unsaved_action = Some(PendingUnsavedAction::Close);
+        for dlg in [
+            ActiveDialog::UnsavedChanges,
+            ActiveDialog::OpenProject,
+            ActiveDialog::NewProject,
+            ActiveDialog::ManageRecordings,
+            ActiveDialog::Shortcuts,
+            ActiveDialog::About,
+        ] {
+            state.dialog = dlg;
+            let _ = pipeline
+                .render_to_bgra_pixels(1440, 900, 96.0, &state)
+                .unwrap_or_else(|e| panic!("D2D render failed for dialog {dlg:?}: {e:#}"));
+        }
+        state.dialog = ActiveDialog::None;
+        state.mode = EditorWorkspaceMode::Media;
+        state.media_selected_asset_id = Some("asset_1".into());
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Media detail drawer D2D render failed");
+    }
+
+    #[test]
+    fn round13c_def1_through_def8_regressions() {
+        use crate::audio_wasapi::compute_waveform_peaks;
+        use crate::settings_store::APP_VERSION;
+        use crate::ui_model::{
+            build_uia_tree, compute_editor_layout, ActiveDialog, ControlVisual, EditorPilotState,
+            EditorWorkspaceMode, InputFocusTarget, InspectorControlAction, UiAutomationNode,
+        };
+        use openscreen_core::document::{
+            AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack, AxcutClip, AxcutTranscript,
+            AxcutWord, RegionOrigin,
+        };
+
+        fn find_uia<'a>(node: &'a UiAutomationNode, id: &str) -> Option<&'a UiAutomationNode> {
+            if node.automation_id == id {
+                return Some(node);
+            }
+            for ch in &node.children {
+                if let Some(found) = find_uia(ch, id) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+
+        // DEF-5: Version is 2.5.0 everywhere (About modal + AppMenu)
+        assert_eq!(APP_VERSION, "2.5.0");
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.dialog = ActiveDialog::About;
+        let lay_about = compute_editor_layout(&state, 1440.0, 900.0);
+        let about_ver = lay_about
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.about.version")
+            .expect("About version row");
+        assert_eq!(about_ver.value_label, "v2.5.0");
+        state.dialog = ActiveDialog::None;
+        state.app_menu_open = true;
+        let lay_menu = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_menu
+            .app_menu_items
+            .iter()
+            .any(|(_, lbl, _, _)| lbl.contains("2.5.0")));
+        state.app_menu_open = false;
+
+        // DEF-1: Media card UIA + detail drawer UIA (`media.card.0` + `openscreen.mediaDetail`)
+        state.mode = EditorWorkspaceMode::Media;
+        state.media_selected_asset_id = None;
+        let lay_m0 = compute_editor_layout(&state, 1440.0, 900.0);
+        let uia_m0 = build_uia_tree(&state, &lay_m0);
+        assert!(
+            find_uia(&uia_m0, "media.card.0").is_some(),
+            "media.card.0 must be exposed in UIA"
+        );
+        assert!(find_uia(&uia_m0, "openscreen.mediaDetail").is_none());
+        let first_aid = lay_m0.media_cards[0].0.clone();
+        state.media_selected_asset_id = Some(first_aid);
+        let lay_m1 = compute_editor_layout(&state, 1440.0, 900.0);
+        let uia_m1 = build_uia_tree(&state, &lay_m1);
+        assert!(find_uia(&uia_m1, "openscreen.mediaDetail").is_some());
+        assert!(find_uia(&uia_m1, "ctrl.media.detail.add").is_some());
+        assert!(find_uia(&uia_m1, "ctrl.media.detail.close").is_some());
+        state.mode = EditorWorkspaceMode::Edit;
+
+        // DEF-2: Multi-clip caption isolation (Clip 0 FR never leaks into Clip 1 EN)
+        {
+            let mut mdoc = openscreen_core::document::create_empty_document(
+                "multi_cap",
+                "Multi Clip",
+                "2026-12-13T00:00:00Z",
+            );
+            mdoc.assets.push(AxcutAsset {
+                id: "a_fr".into(),
+                kind: AssetKind::Video,
+                label: "FR Clip".into(),
+                original_path: "fr.mp4".into(),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(6.0),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+            mdoc.assets.push(AxcutAsset {
+                id: "a_en".into(),
+                kind: AssetKind::Video,
+                label: "EN Clip".into(),
+                original_path: "en.mp4".into(),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(6.0),
+                size_bytes: None,
+                video: None,
+                audio: None,
+                transcription_failure: None,
+                camera_track: None,
+            });
+            mdoc.timeline.clips.push(AxcutClip {
+                id: "c0".into(),
+                asset_id: "a_fr".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(6.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 6.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: String::new(),
+                crop_region: None,
+                rotation: None,
+            });
+            mdoc.timeline.clips.push(AxcutClip {
+                id: "c1".into(),
+                asset_id: "a_en".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(6.0),
+                timeline_start_sec: 6.0,
+                timeline_end_sec: 12.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: String::new(),
+                crop_region: None,
+                rotation: None,
+            });
+            mdoc.transcripts.push(AxcutTranscript {
+                asset_id: "a_fr".into(),
+                language: "fr".into(),
+                source_dsl_path: None,
+                source_json_path: None,
+                segments: Vec::new(),
+                words: vec![AxcutWord {
+                    id: "w_fr_1".into(),
+                    segment_id: "seg_fr_1".into(),
+                    start_sec: 1.0,
+                    end_sec: 2.0,
+                    text: "Bonjour".into(),
+                    original_text: None,
+                    source: None,
+                }],
+            });
+            mdoc.transcripts.push(AxcutTranscript {
+                asset_id: "a_en".into(),
+                language: "en".into(),
+                source_dsl_path: None,
+                source_json_path: None,
+                segments: Vec::new(),
+                words: vec![AxcutWord {
+                    id: "w_en_1".into(),
+                    segment_id: "seg_en_1".into(),
+                    start_sec: 1.0,
+                    end_sec: 2.0,
+                    text: "Hello".into(),
+                    original_text: None,
+                    source: None,
+                }],
+            });
+            mdoc.legacy_editor = Some(serde_json::json!({
+                "captionSettings": { "enabled": true }
+            }));
+            let cfg = openscreen_core::captions::read_caption_settings(&mdoc);
+            let cues = openscreen_core::captions::derive_caption_cues(&mdoc, &cfg);
+            assert!(cues.iter().any(|c| c.clip_index == Some(0) && c.text.contains("Bonjour")));
+            assert!(cues.iter().any(|c| c.clip_index == Some(1) && c.text.contains("Hello")));
+            #[cfg(feature = "compositor-bridge")]
+            {
+                let sd = openscreen_core::scene::build_scene_description(
+                    &mdoc,
+                    openscreen_core::scene::SceneOutput {
+                        width: 1920,
+                        height: 1080,
+                        fps: Some(60.0),
+                    },
+                );
+                let json = serde_json::to_string(&sd).unwrap();
+                let full = openscreen_compositor::scene::Scene::from_json(&json).unwrap();
+                let sc0 = full.for_clip_window(0, 0.0, 6.0);
+                assert!(sc0
+                    .annotations
+                    .iter()
+                    .any(|a| a.text.as_ref().is_some_and(|t| t.content.contains("Bonjour"))));
+                assert!(
+                    !sc0.annotations
+                        .iter()
+                        .any(|a| a.text.as_ref().is_some_and(|t| t.content.contains("Hello"))),
+                    "Clip 0 scene must NOT contain Clip 1 EN captions"
+                );
+                let sc1 = full.for_clip_window(1, 0.0, 6.0);
+                assert!(sc1
+                    .annotations
+                    .iter()
+                    .any(|a| a.text.as_ref().is_some_and(|t| t.content.contains("Hello"))));
+                assert!(
+                    !sc1.annotations
+                        .iter()
+                        .any(|a| a.text.as_ref().is_some_and(|t| t.content.contains("Bonjour"))),
+                    "Clip 1 scene must NOT contain Clip 0 FR captions"
+                );
+            }
+        }
+
+        // DEF-3: NewProject modal cards both use 2-line stacked ExportQualityCard visual
+        state.dialog = ActiveDialog::NewProject;
+        let lay_np = compute_editor_layout(&state, 1440.0, 900.0);
+        for id in ["dlg.np.media", "dlg.np.record"] {
+            let c = lay_np
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == id)
+                .expect("NewProject card missing");
+            assert!(
+                matches!(c.visual, ControlVisual::ExportQualityCard),
+                "{id} must use stacked ExportQualityCard visual to prevent horizontal text overlap"
+            );
+        }
+        state.dialog = ActiveDialog::None;
+
+        // DEF-4c & DEF-4d: AudioTrackPane fits at 1440x900 without clipping Remove + normalized peaks
+        state.doc.audio_tracks.push(AxcutAudioTrack {
+            id: "aud_fit_1".into(),
+            track_id: Some("aud_fit_1".into()),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            asset_id: "a_music".into(),
+            kind: AudioTrackKind::Music,
+            duration_sec: 4.0,
+            offset_ms: 0,
+            gain_db: -18.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            muted: false,
+            end_overflow_ms: None,
+            origin: RegionOrigin::User,
+            label: "BGM".into(),
+        });
+        state.selected_id = Some("aud_fit_1".into());
+        let lay_aud = compute_editor_layout(&state, 1440.0, 900.0);
+        let del_ctrl = lay_aud
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "sel.delete")
+            .expect("sel.delete missing in AudioTrackPane");
+        assert!(
+            del_ctrl.rect.y + del_ctrl.rect.height
+                <= lay_aud.inspector_body_rect.y + lay_aud.inspector_body_rect.height + 0.5,
+            "AudioTrackPane Remove button must not clip at 1440x900 (bottom={} > body_bottom={})",
+            del_ctrl.rect.y + del_ctrl.rect.height,
+            lay_aud.inspector_body_rect.y + lay_aud.inspector_body_rect.height
+        );
+        let quiet_pcm: Vec<f32> = (0..400).map(|i| if i % 40 < 20 { 0.03 } else { 0.005 }).collect();
+        let norm_peaks = compute_waveform_peaks(&quiet_pcm, 20);
+        assert!(
+            norm_peaks.iter().copied().fold(0.0_f32, f32::max) > 0.99,
+            "compute_waveform_peaks must normalize quiet tracks to crest 1.0"
+        );
+        state.selected_id = None;
+
+        // DEF-6: Windows single-instance mutex locks duplicate launch and releases on Drop
+        #[cfg(windows)]
+        {
+            let lock_dir = std::env::temp_dir().join(format!(
+                "openscreen_r13c_lock_{}",
+                openscreen_core::store::next_unique_id("lk")
+            ));
+            let g1 = crate::win_shell::acquire_single_instance(&lock_dir)
+                .expect("primary single-instance lock must succeed");
+            assert!(
+                crate::win_shell::acquire_single_instance(&lock_dir).is_none(),
+                "second launch for same settings_dir must be rejected"
+            );
+            drop(g1);
+            assert!(
+                crate::win_shell::acquire_single_instance(&lock_dir).is_some(),
+                "lock must release cleanly on drop"
+            );
+        }
+
+        // DEF-7a: Picking a record source closes RecordSourcePicker modal cleanly
+        state.dialog = ActiveDialog::RecordSourcePicker;
+        state.apply_panel_action(InspectorControlAction::SelectRecordSourceById(
+            state
+                .rec_sources
+                .first()
+                .map(|s| s.id.clone())
+                .unwrap_or_else(|| "screen:0".into()),
+        ));
+        assert_eq!(state.dialog, ActiveDialog::None);
+
+        // DEF-8c: UIA exposes timeline.tool.* + openscreen.autoEnhancePopover + ctrl.preset.nameInput
+        state.auto_enhance_popover_open = true;
+        state.presets_menu_open = true;
+        state.apply_panel_action(InspectorControlAction::PresetStartCreate);
+        assert_eq!(state.focused_input, Some(InputFocusTarget::PresetNameInput));
+        let lay_uia = compute_editor_layout(&state, 1440.0, 900.0);
+        let uia_all = build_uia_tree(&state, &lay_uia);
+        assert!(find_uia(&uia_all, "timeline.tool.autoEnhance").is_some());
+        assert!(find_uia(&uia_all, "timeline.tool.addAudio").is_some());
+        assert!(find_uia(&uia_all, "openscreen.autoEnhancePopover").is_some());
+        assert!(find_uia(&uia_all, "ctrl.preset.nameInput").is_some());
     }
 }

@@ -2,9 +2,11 @@
 //! cutting, Whisper server auto-start, and LLM caption translation.
 
 use std::collections::{BTreeMap, HashSet};
-use std::net::TcpStream;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -18,8 +20,11 @@ use openscreen_core::document::{
 };
 use openscreen_core::secrets::SecretString;
 use openscreen_core::store::next_unique_id;
+use openscreen_core::stt::WhisperServerConfig;
 
-use crate::settings_store::probe_stt_runtime;
+use crate::settings_store::{
+    probe_stt_runtime, resolve_installed_vad_model, resolve_installed_whisper_model,
+};
 
 const FILLER_TOKENS: &[&str] = &[
     "um", "uh", "erm", "er", "ah", "hmm", "euh", "heu", "ben", "bah", "quoi",
@@ -568,67 +573,204 @@ pub fn cut_fillers(doc: &mut AxcutDocument) -> usize {
     added
 }
 
+/// Fast non-blocking loopback HTTP `GET /` readiness check (250ms connect + 400ms read timeout, `STT-1`).
 pub fn whisper_server_is_up(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).is_ok()
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    if stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        return false;
+    }
+    let head = String::from_utf8_lossy(&buf[..n]);
+    head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
 }
 
-/// Ensure a local Whisper HTTP inference server is reachable on `127.0.0.1:8788`,
-/// starting `whisper-stt-server` invisibly if bundled on disk.
-pub fn ensure_whisper_server_running(
-    models_dir: &Path,
-    managed_child: &mut Option<Child>,
-) -> Result<()> {
-    const WHISPER_PORT: u16 = 8788;
-    if whisper_server_is_up(WHISPER_PORT) {
-        return Ok(());
+/// Running local `whisper-stt-server` handle with dynamic loopback port & GPU/CPU backend tag (`STT-4`).
+pub struct ManagedWhisperServer {
+    pub child: Child,
+    pub port: u16,
+    pub cpu_fallback: bool,
+}
+
+impl Drop for ManagedWhisperServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
-    let probe = probe_stt_runtime(models_dir);
+}
+
+/// Spawn `whisper-stt-server` on an ephemeral free loopback port using the exact `--model` /
+/// `--vad-model` / `--host` / `--port` / `--threads` contract (`electron/native/whisper-stt/src/main.cpp:339`),
+/// with automatic `--cpu` retry if Vulkan/GPU init fails and instant cancel support (`STT-1`, `STT-4`).
+pub fn spawn_managed_whisper_server(
+    config_or_models_dir: &Path,
+    preferred_model_hint: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<ManagedWhisperServer> {
+    let probe = probe_stt_runtime(config_or_models_dir);
     let Some(bin) = probe.server_bin else {
         bail!("whisper-stt-server not found on PATH or runtime dir");
     };
-    let model_path = std::fs::read_dir(models_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("ggml-") && n.ends_with(".bin"))
-        })
-        .context("No ggml-*.bin Whisper model downloaded in models dir")?;
+    let model_path = resolve_installed_whisper_model(config_or_models_dir, preferred_model_hint)
+        .context("No ggml-*.bin Whisper model downloaded in stt-models dir")?;
+    let vad_path = resolve_installed_vad_model(config_or_models_dir);
+    let threads = std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).max(1) as u32)
+        .unwrap_or(4);
 
-    let mut cmd = Command::new(&bin);
-    cmd.args([
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "8788",
-        "-m",
-        &model_path.to_string_lossy(),
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let child = cmd
-        .spawn()
-        .with_context(|| format!("failed to launch {}", bin.display()))?;
-    *managed_child = Some(child);
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if whisper_server_is_up(WHISPER_PORT) {
-            return Ok(());
+    let mut last_err: Option<anyhow::Error> = None;
+    for cpu_fallback in [false, true] {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("Transcription cancelled");
         }
-        std::thread::sleep(Duration::from_millis(120));
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .context("failed to bind ephemeral loopback port for whisper-stt-server")?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+
+        let cfg = WhisperServerConfig {
+            binary_path: bin.clone(),
+            model_path: model_path.clone(),
+            vad_model_path: vad_path.clone(),
+            host: "127.0.0.1".to_string(),
+            port,
+            threads: Some(threads),
+            no_gpu: cpu_fallback,
+        };
+        let args = cfg.build_spawn_args();
+        let mut cmd = Command::new(&bin);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("failed to launch {}", bin.display()))?;
+
+        // Drain stderr on a tiny helper thread so child never deadlocks on a full pipe and errors are captured.
+        let stderr_tail = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        if let Some(mut se) = child.stderr.take() {
+            let tail_ref = std::sync::Arc::clone(&stderr_tail);
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = se.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    if let Ok(mut g) = tail_ref.lock() {
+                        g.push_str(&chunk);
+                        if g.len() > 2048 {
+                            let trim_at = g.len() - 2048;
+                            let safe_start = g
+                                .char_indices()
+                                .find(|(i, _)| *i >= trim_at)
+                                .map(|(i, _)| i)
+                                .unwrap_or(0);
+                            g.drain(..safe_start);
+                        }
+                    }
+                }
+            });
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut started_ok = false;
+        let mut early_exit_err: Option<anyhow::Error> = None;
+        while Instant::now() < deadline {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("Transcription cancelled");
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                let tail = stderr_tail
+                    .lock()
+                    .map(|g| g.trim().to_string())
+                    .unwrap_or_default();
+                early_exit_err = Some(anyhow::anyhow!(
+                    "whisper-stt-server exited early ({status}){}",
+                    if tail.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {tail}")
+                    }
+                ));
+                break;
+            }
+            if whisper_server_is_up(port) {
+                started_ok = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(180));
+        }
+
+        if started_ok {
+            return Ok(ManagedWhisperServer {
+                child,
+                port,
+                cpu_fallback,
+            });
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let err = early_exit_err.unwrap_or_else(|| {
+            let tail = stderr_tail
+                .lock()
+                .map(|g| g.trim().to_string())
+                .unwrap_or_default();
+            anyhow::anyhow!(
+                "whisper-stt-server did not listen on 127.0.0.1:{port} within 30s{}",
+                if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {tail}")
+                }
+            )
+        });
+        last_err = Some(err);
+        if cpu_fallback {
+            break;
+        }
     }
-    bail!("whisper-stt-server did not listen on 127.0.0.1:{WHISPER_PORT} within 5s")
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("failed to start whisper-stt-server")))
+}
+
+/// Legacy wrapper kept for callers passing a persistent `Option<Child>` slot; delegates to
+/// `spawn_managed_whisper_server` (`STT-4`).
+pub fn ensure_whisper_server_running(
+    config_or_models_dir: &Path,
+    managed_child: &mut Option<Child>,
+) -> Result<u16> {
+    let cancel = AtomicBool::new(false);
+    let mut srv = spawn_managed_whisper_server(config_or_models_dir, None, &cancel)?;
+    let port = srv.port;
+    // Transfer child ownership out of ManagedWhisperServer so Drop doesn't kill it immediately.
+    let dummy = Command::new(if cfg!(windows) { "cmd" } else { "true" })
+        .args(if cfg!(windows) { &["/C", "exit", "0"][..] } else { &[][..] })
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let real_child = std::mem::replace(&mut srv.child, dummy);
+    *managed_child = Some(real_child);
+    Ok(port)
 }
 
 /// Translate transcript segments into `target_lang_label` via the configured LLM provider.

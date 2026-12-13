@@ -15,7 +15,7 @@ use crate::lucide_data::VectorIcon;
 use crate::theme::RgbaColor;
 use crate::ui_model::{
     format_timecode, hit_test_crop_handles, hit_test_edit_clip_trim, ActiveDialog, ActiveDrag,
-    EditClipTrimHandle, EditorLayout, EditorPilotState, RectF,
+    EditClipTrimHandle, EditorLayout, EditorPilotState, ExportPhase, RectF,
 };
 use crate::win_gpu::{d2d_rect, FontFamilyKind, TextAlignKind, ZeroCopyGpuPipeline};
 
@@ -99,10 +99,19 @@ impl ZeroCopyGpuPipeline {
                         None,
                     ),
                     ActiveDialog::ChatHistory => ("Chat history", None, Some(VectorIcon::Clock)),
+                    ActiveDialog::UnsavedChanges => ("Unsaved changes", None, None),
+                    ActiveDialog::OpenProject => ("Open project", None, Some(VectorIcon::FolderOpen)),
+                    ActiveDialog::NewProject => ("New project", None, None),
                     ActiveDialog::None => ("", None, None),
                 };
 
-            let is_compact_title = matches!(state.dialog, ActiveDialog::Shortcuts | ActiveDialog::ChatHistory);
+            let is_compact_title = matches!(
+                state.dialog,
+                ActiveDialog::Shortcuts
+                    | ActiveDialog::ChatHistory
+                    | ActiveDialog::UnsavedChanges
+                    | ActiveDialog::NewProject
+            );
             let title_sz = if is_compact_title { 14.5 } else { 18.0 };
             let title_y = if is_compact_title { dialog_rect.y + 22.0 } else { dialog_rect.y + 24.0 };
             let tx = if let Some(icon) = title_icon {
@@ -152,6 +161,8 @@ impl ZeroCopyGpuPipeline {
 
             if state.dialog == ActiveDialog::EditClip {
                 self.draw_edit_clip_canvas(state, layout)?;
+            } else if state.dialog == ActiveDialog::Export {
+                self.draw_export_dialog_extras(state, dialog_rect)?;
             }
 
             if let Some(body_r) = layout.dialog_body_rect {
@@ -160,10 +171,24 @@ impl ZeroCopyGpuPipeline {
                 let mut body_ctrls = Vec::new();
                 for ctrl in &layout.dialog_controls {
                     let is_fixed = ctrl.id == "dlg.closeX"
+                        || ctrl.id == "dlg.set.back"
                         || ctrl.id.starts_with("dlg.sc.reset")
                         || ctrl.id.starts_with("dlg.sc.cancel")
                         || ctrl.id.starts_with("dlg.sc.save")
                         || ctrl.id.starts_with("dlg.ch.")
+                        || ctrl.id.starts_with("dlg.op.search")
+                        || ctrl.id.starts_with("dlg.op.browse")
+                        || ctrl.id.starts_with("dlg.op.cancel")
+                        || ctrl.id.starts_with("dlg.mr.dir")
+                        || ctrl.id.starts_with("dlg.mr.chg")
+                        || ctrl.id.starts_with("dlg.mr.opn")
+                        || ctrl.id.starts_with("dlg.mr.ref")
+                        || ctrl.id.starts_with("dlg.mr.sel")
+                        || ctrl.id.starts_with("dlg.mr.delSel")
+                        || ctrl.id.starts_with("dlg.mr.confirm")
+                        || ctrl.id.starts_with("dlg.mr.cancel")
+                        || ctrl.id.starts_with("dlg.mr.reset")
+                        || ctrl.id.starts_with("dlg.mr.close")
                         || ctrl.id.starts_with("src.tab.")
                         || ctrl.id == "src.cancel"
                         || ctrl.id == "src.refresh";
@@ -208,6 +233,261 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
+        Ok(())
+    }
+
+    pub(crate) unsafe fn draw_export_dialog_extras(
+        &self,
+        state: &EditorPilotState,
+        panel: RectF,
+    ) -> Result<()> {
+        let tokens = state.tokens();
+        let ix = panel.x + 28.0;
+        let iw = panel.width - 56.0;
+        let is_gif = state.export_format == "gif";
+        // Match exact vertical cursor in `dialogs_layout.rs`:
+        // MP4: 91 + 64 + 23 + 67 + 23 + 45 = 313
+        // GIF: 91 + 64 + 23 + 116 + 23 + 45 + 42 = 404
+        let mut y = panel.y + if is_gif { 404.0 } else { 313.0 };
+
+        if state.export_used_cpu_compositor && state.export_phase != ExportPhase::Done {
+            let banner_r = RectF { x: ix, y, width: iw, height: 30.0 };
+            let bg = self.make_brush(RgbaColor::from_hex(0xf59e0b, 0.14))?;
+            let brd = self.make_brush(RgbaColor::from_hex(0xf59e0b, 0.50))?;
+            self.fill_round(banner_r, 8.0, &bg);
+            self.stroke_round(banner_r, 8.0, &brd, 1.0);
+            self.draw_text(
+                "Using CPU software compositor (WARP fallback) — export may take longer.",
+                RectF { x: banner_r.x + 12.0, y: banner_r.y + 6.0, width: banner_r.width - 24.0, height: 18.0 },
+                11.5,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                RgbaColor::from_hex(0xfbbf24, 0.96),
+                &state.locale,
+            )?;
+            y += 38.0;
+        }
+
+        let card_y = y + 6.0;
+        match state.export_phase {
+            ExportPhase::Idle => {}
+            ExportPhase::Configuring | ExportPhase::Rendering | ExportPhase::Writing => {
+                let card = RectF { x: ix, y: card_y, width: iw, height: 68.0 };
+                let bg = self.make_brush(tokens.surface_2)?;
+                let brd = self.make_brush(tokens.border_hi)?;
+                self.fill_round(card, 10.0, &bg);
+                self.stroke_round(card, 10.0, &brd, 1.0);
+
+                let total = state.export_total_frames.max(1);
+                let cur = state.export_current_frame.min(total);
+                let pct = match state.export_phase {
+                    ExportPhase::Configuring => 0.0_f32,
+                    ExportPhase::Writing => 99.0_f32,
+                    ExportPhase::Rendering => {
+                        ((cur as f64 / total as f64) * 100.0).clamp(0.0, 99.0) as f32
+                    }
+                    _ => 0.0,
+                };
+                let phase_lbl = if state.export_cancel_pending {
+                    "Cancelling export…"
+                } else {
+                    match state.export_phase {
+                        ExportPhase::Configuring => "Getting ready…",
+                        ExportPhase::Rendering => {
+                            if is_gif {
+                                "Rendering GIF…"
+                            } else {
+                                "Rendering video…"
+                            }
+                        }
+                        ExportPhase::Writing => "Finalizing file…",
+                        _ => "",
+                    }
+                };
+                self.draw_text(
+                    phase_lbl,
+                    RectF { x: card.x + 14.0, y: card.y + 10.0, width: card.width - 90.0, height: 18.0 },
+                    12.5,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    tokens.fg_emphasis,
+                    &state.locale,
+                )?;
+                self.draw_text(
+                    &format!("{pct:.0}%"),
+                    RectF { x: card.x + card.width - 74.0, y: card.y + 10.0, width: 60.0, height: 18.0 },
+                    12.5,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::UiTabular,
+                    TextAlignKind::Trailing,
+                    tokens.brand,
+                    &state.locale,
+                )?;
+
+                // 8px progress track + brand fill
+                let track = RectF {
+                    x: card.x + 14.0,
+                    y: card.y + 33.0,
+                    width: (card.width - 28.0).max(20.0),
+                    height: 8.0,
+                };
+                let track_bg = self.make_brush(tokens.border)?;
+                let fill_b = self.make_brush(tokens.brand)?;
+                self.fill_round(track, 4.0, &track_bg);
+                let fill_w = (track.width * (pct / 100.0).clamp(0.0, 1.0)).max(if pct > 0.5 { 6.0 } else { 0.0 });
+                if fill_w > 0.5 {
+                    self.fill_round(
+                        RectF { x: track.x, y: track.y, width: fill_w, height: track.height },
+                        4.0,
+                        &fill_b,
+                    );
+                }
+
+                // Detail + ETA row
+                let detail = if state.export_phase == ExportPhase::Configuring {
+                    "Preparing timeline and encoder…".to_string()
+                } else if state.export_phase == ExportPhase::Writing {
+                    format!(
+                        "Frame {total} of {total} · Elapsed {}",
+                        openscreen_core::export::format_elapsed_short(state.export_elapsed_sec)
+                    )
+                } else if cur > 0 && state.export_elapsed_sec >= 0.4 {
+                    let fps_rate = (cur as f64) / state.export_elapsed_sec.max(0.05);
+                    let rem_frames = total.saturating_sub(cur) as f64;
+                    let eta_s = if fps_rate > 0.01 { rem_frames / fps_rate } else { 0.0 };
+                    let eta_str = if eta_s < 1.5 {
+                        "almost done".to_string()
+                    } else if eta_s < 60.0 {
+                        format!("about {}s left", eta_s.round() as u64)
+                    } else {
+                        let mins = (eta_s / 60.0).floor() as u64;
+                        let secs = (eta_s as u64) % 60;
+                        format!("about {mins}m {secs}s left")
+                    };
+                    format!("Frame {cur} of {total} · {eta_str}")
+                } else {
+                    format!("Frame {cur} of {total} · Getting ready…")
+                };
+                self.draw_text(
+                    &detail,
+                    RectF { x: card.x + 14.0, y: card.y + 46.0, width: card.width - 28.0, height: 16.0 },
+                    11.0,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    FontFamilyKind::UiTabular,
+                    TextAlignKind::Natural,
+                    tokens.muted,
+                    &state.locale,
+                )?;
+            }
+            ExportPhase::Done => {
+                let card = RectF { x: ix, y: card_y, width: iw, height: 92.0 };
+                let bg = self.make_brush(RgbaColor::from_hex(0x10b981, 0.11))?;
+                let brd = self.make_brush(tokens.brand.with_alpha(0.55))?;
+                self.fill_round(card, 10.0, &bg);
+                self.stroke_round(card, 10.0, &brd, 1.0);
+
+                let path_str = state
+                    .export_last_output_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "export.mp4".into());
+                let size_str = if state.export_output_bytes >= 1024 * 1024 {
+                    format!("{:.1} MB", (state.export_output_bytes as f64) / (1024.0 * 1024.0))
+                } else if state.export_output_bytes > 0 {
+                    format!("{:.0} KB", (state.export_output_bytes as f64) / 1024.0)
+                } else {
+                    String::new()
+                };
+                let elapsed_str = openscreen_core::export::format_elapsed_short(state.export_elapsed_sec);
+                let meta_str = if size_str.is_empty() {
+                    format!("Exported in {elapsed_str}")
+                } else {
+                    format!("{size_str} · Exported in {elapsed_str}")
+                };
+
+                self.draw_text(
+                    "Export complete",
+                    RectF { x: card.x + 16.0, y: card.y + 10.0, width: card.width * 0.5, height: 18.0 },
+                    13.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    tokens.brand,
+                    &state.locale,
+                )?;
+                self.draw_text(
+                    &meta_str,
+                    RectF { x: card.x + card.width * 0.45, y: card.y + 11.0, width: card.width * 0.55 - 16.0, height: 16.0 },
+                    11.5,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    FontFamilyKind::UiTabular,
+                    TextAlignKind::Trailing,
+                    tokens.muted,
+                    &state.locale,
+                )?;
+                self.draw_text(
+                    &format!("Saved to {path_str}"),
+                    RectF { x: card.x + 16.0, y: card.y + 30.0, width: card.width - 32.0, height: 16.0 },
+                    11.5,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    tokens.fg,
+                    &state.locale,
+                )?;
+
+                if state.export_star_prompt_visible {
+                    let star_card = RectF { x: ix, y: card_y + 102.0, width: iw, height: 70.0 };
+                    let sbg = self.make_brush(tokens.surface_2)?;
+                    let sbrd = self.make_brush(tokens.border_hi)?;
+                    self.fill_round(star_card, 10.0, &sbg);
+                    self.stroke_round(star_card, 10.0, &sbrd, 1.0);
+                    self.draw_text(
+                        "OpenScreen is free and MIT licensed. A star on GitHub helps other people find it.",
+                        RectF { x: star_card.x + 16.0, y: star_card.y + 10.0, width: star_card.width - 32.0, height: 18.0 },
+                        12.0,
+                        DWRITE_FONT_WEIGHT_MEDIUM,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.fg_emphasis,
+                        &state.locale,
+                    )?;
+                }
+            }
+            ExportPhase::Error => {
+                let card = RectF { x: ix, y: card_y, width: iw, height: 52.0 };
+                let bg = self.make_brush(RgbaColor::from_hex(0xef4444, 0.12))?;
+                let brd = self.make_brush(RgbaColor::from_hex(0xef4444, 0.55))?;
+                self.fill_round(card, 10.0, &bg);
+                self.stroke_round(card, 10.0, &brd, 1.0);
+                self.draw_text(
+                    "Export failed",
+                    RectF { x: card.x + 14.0, y: card.y + 8.0, width: card.width - 28.0, height: 18.0 },
+                    12.5,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    RgbaColor::from_hex(0xf87171, 1.0),
+                    &state.locale,
+                )?;
+                let msg = state
+                    .export_error_message
+                    .as_deref()
+                    .unwrap_or("An error occurred during export.");
+                self.draw_text(
+                    msg,
+                    RectF { x: card.x + 14.0, y: card.y + 28.0, width: card.width - 28.0, height: 18.0 },
+                    11.5,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    tokens.fg,
+                    &state.locale,
+                )?;
+            }
+        }
         Ok(())
     }
 

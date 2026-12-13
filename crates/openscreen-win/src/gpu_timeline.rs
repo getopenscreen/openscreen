@@ -169,7 +169,7 @@ impl ZeroCopyGpuPipeline {
         if state.mode == EditorWorkspaceMode::Edit {
             // Left Timeline Tool Icons matching V4Timeline.tsx (with 2 subtle vertical separators)
             for (idx, &(kind, rect)) in layout.timeline_tools.iter().enumerate() {
-                if idx == 1 || idx == 8 {
+                if idx == 1 || kind == TimelineToolKind::ClearTimeline {
                     let sx = if layout.rtl {
                         rect.x + rect.width + 10.0
                     } else {
@@ -955,8 +955,166 @@ impl ZeroCopyGpuPipeline {
                         },
                     );
                 }
+            } else if pill.kind == TimelinePillKind::Audio {
+                let track_opt = state.doc.audio_tracks.iter().find(|a| a.id == pill.id);
+                if let Some(track) = track_opt {
+                    // Per-track Catmull-Rom waveform scaled perceptually by track gain & mute state (`AUD-4`, `DEF-4d`)
+                    if let Some(peaks) = state.asset_waveform_peaks.get(&track.asset_id) {
+                        if peaks.len() >= 2 && pill.rect.width > 24.0 {
+                            let tr_gain = if track.muted {
+                                0.22_f32
+                            } else {
+                                (10.0_f64.powf(track.gain_db / 20.0) as f32)
+                                    .sqrt()
+                                    .clamp(0.35, 1.45)
+                            };
+                            let wave_h = (pill.rect.height * 0.78).max(8.0);
+                            let wave_rect = RectF {
+                                x: pill.rect.x,
+                                y: pill.rect.y + pill.rect.height - wave_h,
+                                width: pill.rect.width,
+                                height: wave_h,
+                            };
+                            let aud_wave_area_b = self.make_brush(dark_ink.with_alpha(0.28))?;
+                            let aud_wave_line_b = self.make_brush(dark_ink.with_alpha(0.62))?;
+                            self.draw_catmull_rom_waveform(
+                                pill.rect,
+                                radius,
+                                wave_rect,
+                                peaks,
+                                tr_gain,
+                                &aud_wave_area_b,
+                                &aud_wave_line_b,
+                            );
+                        }
+                    }
+
+                    // Loop repeat tick marks (`audio-loop-mark`) when `loop_enabled` exceeds source duration
+                    if track.loop_enabled && track.duration_sec > 0.25 {
+                        let src_dur = track.duration_sec;
+                        let span_s = ((track.end_ms - track.start_ms) / 1000.0).max(0.05);
+                        let offset_s = (track.offset_ms as f64) / 1000.0;
+                        let mut rep_s = src_dur - (offset_s % src_dur);
+                        let tick_b = self.make_brush(dark_ink.with_alpha(0.55))?;
+                        while rep_s < span_s - 0.05 {
+                            let frac = (rep_s / span_s) as f32;
+                            let rx = pill.rect.x + frac * pill.rect.width;
+                            self.d2d_context.DrawLine(
+                                D2D_POINT_2F { x: rx, y: pill.rect.y + 3.0 },
+                                D2D_POINT_2F { x: rx, y: pill.rect.y + pill.rect.height - 3.0 },
+                                &tick_b,
+                                1.2,
+                                None,
+                            );
+                            rep_s += src_dur;
+                        }
+                    }
+
+                    // Dimmed ghost extent & `in -> out / length` readout during edge resize or Alt-slip (`AUD-4`)
+                    let dragging_this = matches!(
+                        &state.active_drag,
+                        Some(ActiveDrag::TimelinePillResizeLeft { id, kind: TimelinePillKind::Audio, .. })
+                        | Some(ActiveDrag::TimelinePillResizeRight { id, kind: TimelinePillKind::Audio, .. })
+                        | Some(ActiveDrag::TimelineAudioSlip { id, .. })
+                            if id == &pill.id
+                    );
+                    if dragging_this && track.duration_sec > 0.1 {
+                        let src_dur = track.duration_sec;
+                        let px_per_sec = (layout.scrub_track.width as f64 / vis_span.max(0.1)) as f32;
+                        let off_s = (track.offset_ms as f64) / 1000.0;
+                        let ghost_x = pill.rect.x - (off_s as f32) * px_per_sec;
+                        let ghost_w = ((src_dur as f32) * px_per_sec).max(pill.rect.width);
+                        let ghost_r = RectF {
+                            x: ghost_x.max(layout.scrub_track.x),
+                            y: pill.rect.y,
+                            width: ghost_w
+                                .min(
+                                    layout.scrub_track.x + layout.scrub_track.width
+                                        - ghost_x.max(layout.scrub_track.x),
+                                )
+                                .max(4.0),
+                            height: pill.rect.height,
+                        };
+                        let ghost_b = self.make_brush(base_col.with_alpha(0.18))?;
+                        self.fill_round(ghost_r, radius, &ghost_b);
+                        let in_s = off_s;
+                        let out_s = (off_s + (track.end_ms - track.start_ms) / 1000.0).min(src_dur);
+                        let readout = format!(
+                            "{} → {} / {}",
+                            format_timecode(in_s),
+                            format_timecode(out_s),
+                            format_timecode(src_dur)
+                        );
+                        let badge_r = RectF {
+                            x: pill.rect.x.clamp(
+                                layout.scrub_track.x,
+                                (layout.scrub_track.x + layout.scrub_track.width - 156.0)
+                                    .max(layout.scrub_track.x),
+                            ),
+                            y: (pill.rect.y - 20.0).max(layout.scrub_track.y),
+                            width: 156.0,
+                            height: 18.0,
+                        };
+                        let bg_pill = self.make_brush(tokens.surface_2.with_alpha(0.95))?;
+                        self.fill_round(badge_r, 5.0, &bg_pill);
+                        self.draw_text(
+                            &readout,
+                            badge_r,
+                            10.0,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::UiTabular,
+                            TextAlignKind::Center,
+                            tokens.fg_emphasis,
+                            &state.locale,
+                        )?;
+                    }
+                }
+                if pill.rect.width >= 34.0 {
+                    let is_tts = track_opt.is_some_and(|t| {
+                        t.id.starts_with("tts_track")
+                            || t.origin == openscreen_core::document::RegionOrigin::Agent
+                    });
+                    let is_vo = track_opt.is_some_and(|t| {
+                        t.kind == openscreen_core::document::AudioTrackKind::Voiceover
+                    });
+                    let icon = if is_tts {
+                        VectorIcon::Sparkles
+                    } else if is_vo {
+                        VectorIcon::Mic
+                    } else {
+                        VectorIcon::Music
+                    };
+                    self.draw_vec_icon(
+                        icon,
+                        pill.rect.x + 13.0,
+                        pill.rect.y + pill.rect.height * 0.5,
+                        12.0,
+                        dark_ink,
+                    );
+                    let muted_prefix = if track_opt.is_some_and(|t| t.muted) {
+                        "🔇 "
+                    } else {
+                        ""
+                    };
+                    let lbl = format!("{muted_prefix}{}", pill.label);
+                    self.draw_text(
+                        &lbl,
+                        RectF {
+                            x: pill.rect.x + 24.0,
+                            y: pill.rect.y,
+                            width: (pill.rect.width - 30.0).max(12.0),
+                            height: pill.rect.height,
+                        },
+                        11.5,
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        dark_ink,
+                        &state.locale,
+                    )?;
+                }
             } else if pill.rect.width >= 34.0 {
-                // Every effect/audio pill gets its Lucide 12px icon + dark ink `#0b1220` label!
+                // Every effect pill gets its Lucide 12px icon + dark ink `#0b1220` label!
                 let icon = match pill.kind {
                     TimelinePillKind::Annotation => VectorIcon::MessageSquare,
                     TimelinePillKind::Speed => VectorIcon::Clock,

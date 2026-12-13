@@ -1,15 +1,197 @@
 //! Portable scene asset path resolution (wallpapers, clips, cursor theme sprites,
 //! and MediaPipe selfie-segmentation ONNX model paths).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use openscreen_core::scene::{SceneBackground, SceneCursorSprite, SceneDescription};
+use openscreen_core::document::AxcutDocument;
+use openscreen_core::scene::{
+    SceneBackground, SceneClickHit, SceneClickSound, SceneCursorSprite, SceneDescription,
+};
+use serde::Deserialize;
 
 pub use crate::settings_store::{
     ensure_onnx_runtime_env, onnx_segmentation_ready,
     resolve_bundled_asset_path as resolve_scene_asset_path, resolve_cursor_sprite_entries,
     resolve_onnx_runtime_dll, resolve_selfie_segmentation_model,
 };
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCursorPoint {
+    time_ms: f64,
+    #[serde(default)]
+    interaction_type: Option<String>,
+    #[serde(default, alias = "cursor_type", alias = "shape")]
+    cursor_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawCursorEnvelope {
+    samples: Vec<RawCursorPoint>,
+}
+
+fn load_cursor_points_for_media(media_path: &str) -> Vec<RawCursorPoint> {
+    let resolved = resolve_scene_asset_path(media_path);
+    let p = Path::new(&resolved);
+    let mut candidates = vec![
+        Path::new(&format!("{resolved}.cursor.json")).to_path_buf(),
+        p.with_extension("cursor.json"),
+    ];
+    if let (Some(parent), Some(stem)) = (p.parent(), p.file_stem().and_then(|s| s.to_str())) {
+        candidates.push(parent.join(format!("{stem}.cursor.json")));
+    }
+    for cand in candidates {
+        if let Ok(raw) = std::fs::read_to_string(&cand) {
+            if let Ok(env) = serde_json::from_str::<RawCursorEnvelope>(&raw) {
+                return env.samples;
+            }
+            if let Ok(pts) = serde_json::from_str::<Vec<RawCursorPoint>>(&raw) {
+                return pts;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Extract distinct non-arrow cursor shape ids observed in the document's cursor sidecars (`CHK-3`).
+pub fn collect_recorded_cursor_types(doc: &AxcutDocument) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for asset in &doc.assets {
+        for pt in load_cursor_points_for_media(&asset.original_path) {
+            if let Some(ty) = pt.cursor_type.as_deref().map(str::trim) {
+                if !ty.is_empty() && !ty.eq_ignore_ascii_case("arrow") && !ty.eq_ignore_ascii_case("default") {
+                    found.insert(ty.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Build `SceneClickSound` (press + release hits on programme time) matching `src/lib/ai-edition/clickSound.ts` (`CHK-3`).
+pub fn build_click_sound_for_document(doc: &AxcutDocument, gain_db: f32) -> SceneClickSound {
+    const MAX_RELEASE_GAP_MS: f64 = 600.0;
+    const FALLBACK_RELEASE_MS: f64 = 110.0;
+    const DOUBLE_TAP_MS: f64 = 90.0;
+
+    let down_path = resolve_scene_asset_path("sounds/click-down.wav");
+    let up_path = resolve_scene_asset_path("sounds/click-up.wav");
+    let gain_scale = 10.0_f32.powf(gain_db.clamp(-24.0, 0.0) / 20.0);
+
+    let mut visible_clips = openscreen_core::scene::resolve_visible_clips(doc);
+    visible_clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+
+    let mut hits: Vec<SceneClickHit> = Vec::new();
+    let mut programme_cursor_sec = 0.0_f64;
+
+    for clip in &visible_clips {
+        let clip_dur = (clip.source_end_sec.unwrap_or(clip.source_start_sec + (clip.timeline_end_sec - clip.timeline_start_sec))
+            - clip.source_start_sec)
+            .max(0.0);
+        if let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) {
+            let mut pts = load_cursor_points_for_media(&asset.original_path);
+            pts.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+            let releases: Vec<f64> = pts
+                .iter()
+                .filter(|p| p.interaction_type.as_deref() == Some("mouseup") && p.time_ms.is_finite())
+                .map(|p| p.time_ms)
+                .collect();
+
+            let mut push_src = |src_ms: f64, base_gain: f32, release: bool| {
+                if !src_ms.is_finite() || src_ms < 0.0 {
+                    return;
+                }
+                let src_sec = src_ms / 1000.0;
+                let src_end = clip.source_start_sec + clip_dur;
+                if src_sec < clip.source_start_sec || src_sec > src_end {
+                    return;
+                }
+                let t = programme_cursor_sec + (src_sec - clip.source_start_sec);
+                hits.push(SceneClickHit {
+                    time_sec: t.max(0.0),
+                    gain: (base_gain * gain_scale).clamp(0.0, 2.0),
+                    release,
+                });
+            };
+
+            for pt in &pts {
+                let kind = pt.interaction_type.as_deref().unwrap_or("");
+                if !matches!(kind, "click" | "double-click" | "right-click" | "middle-click") {
+                    continue;
+                }
+                let base_gain = if matches!(kind, "right-click" | "middle-click") {
+                    0.85_f32
+                } else {
+                    1.0_f32
+                };
+                push_src(pt.time_ms, base_gain, false);
+                if kind == "double-click" {
+                    push_src(pt.time_ms + DOUBLE_TAP_MS, base_gain, false);
+                }
+                let rel_ms = releases
+                    .iter()
+                    .copied()
+                    .find(|&ms| ms > pt.time_ms && ms <= pt.time_ms + MAX_RELEASE_GAP_MS)
+                    .unwrap_or(pt.time_ms + FALLBACK_RELEASE_MS);
+                push_src(rel_ms, base_gain * 0.7, true);
+            }
+        }
+        programme_cursor_sec += clip_dur;
+    }
+
+    hits.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    SceneClickSound {
+        down_path: if Path::new(&down_path).is_file() {
+            down_path
+        } else {
+            String::new()
+        },
+        up_path: if Path::new(&up_path).is_file() {
+            up_path
+        } else {
+            String::new()
+        },
+        hits,
+    }
+}
+
+/// Populate `scene_desc.click_sound` and apply `cursorAsArrow` overrides from `doc.legacy_editor`
+/// after resolving bundled scene assets (`CHK-3`).
+pub fn resolve_scene_assets_for_document(doc: &AxcutDocument, scene_desc: &mut SceneDescription) {
+    resolve_scene_assets_in_place(scene_desc);
+
+    let legacy = doc.legacy_editor.as_ref().and_then(|v| v.as_object());
+    let click_sound_on = legacy
+        .and_then(|m| m.get("cursorClickSound"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if scene_desc.cursor.show && click_sound_on {
+        let gain_db = legacy
+            .and_then(|m| m.get("cursorClickSoundGainDb"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as f32;
+        scene_desc.click_sound = build_click_sound_for_document(doc, gain_db);
+    } else {
+        scene_desc.click_sound = SceneClickSound::default();
+    }
+
+    if let Some(arr) = legacy.and_then(|m| m.get("cursorAsArrow")).and_then(|v| v.as_array()) {
+        if let Some(arrow_sprite) = scene_desc.cursor.cursor_sprites.get("arrow").cloned() {
+            for item in arr {
+                if let Some(shape) = item.as_str() {
+                    let key = shape.trim().to_ascii_lowercase();
+                    if !key.is_empty() && key != "arrow" {
+                        scene_desc
+                            .cursor
+                            .cursor_sprites
+                            .insert(key, arrow_sprite.clone());
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Resolve wallpaper, clip paths, cursor sprites, and selfie-segmentation ONNX model paths
 /// in-place before passing a [`SceneDescription`] to a platform compositor backend.

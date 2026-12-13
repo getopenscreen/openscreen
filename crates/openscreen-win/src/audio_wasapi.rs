@@ -60,6 +60,21 @@ impl DecodedAssetPcm {
     }
 }
 
+/// Synthesize a crisp 18ms mouse-click transient when bundled WAV assets are unavailable.
+fn synthesize_fallback_click_pcm(release: bool) -> DecodedAssetPcm {
+    let sr = 48_000u32;
+    let len = (sr as f64 * 0.018) as usize;
+    let freq = if release { 1450.0_f64 } else { 2100.0_f64 };
+    let mut mono = Vec::with_capacity(len);
+    for i in 0..len {
+        let t = i as f64 / sr as f64;
+        let env = (-t * 280.0).exp() as f32;
+        let s = (t * freq * std::f64::consts::TAU).sin() as f32 * env * 0.65;
+        mono.push(s);
+    }
+    DecodedAssetPcm::from_mono(mono, sr)
+}
+
 /// Pure-Rust PCM16 / PCM32F RIFF WAVE decoder so voiceover/TTS `.wav` tracks always play
 /// cleanly even without FFmpeg decode overhead.
 pub fn decode_wav_file_pcm(path: &Path) -> Option<DecodedAssetPcm> {
@@ -80,7 +95,13 @@ pub fn decode_wav_file_pcm(path: &Path) -> Option<DecodedAssetPcm> {
         pos += 8;
         let end = pos.saturating_add(size).min(bytes.len());
         if tag == b"fmt " && end - pos >= 16 {
-            audio_format = u16::from_le_bytes(bytes[pos..pos + 2].try_into().ok()?);
+            let raw_fmt = u16::from_le_bytes(bytes[pos..pos + 2].try_into().ok()?);
+            audio_format = if raw_fmt == 0xFFFE && end - pos >= 40 {
+                // WAVE_FORMAT_EXTENSIBLE: SubFormat GUID starts at offset 24 (first 2 bytes = format tag 1/3)
+                u16::from_le_bytes(bytes[pos + 24..pos + 26].try_into().ok()?)
+            } else {
+                raw_fmt
+            };
             channels = u16::from_le_bytes(bytes[pos + 2..pos + 4].try_into().ok()?);
             sample_rate = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?);
             bits_per_sample = u16::from_le_bytes(bytes[pos + 14..pos + 16].try_into().ok()?);
@@ -104,6 +125,46 @@ pub fn decode_wav_file_pcm(path: &Path) -> Option<DecodedAssetPcm> {
             let s0 = i16::from_le_bytes([data[base], data[base + 1]]) as f32 / 32768.0;
             let s1 = if ch >= 2 {
                 i16::from_le_bytes([data[base + 2], data[base + 3]]) as f32 / 32768.0
+            } else {
+                s0
+            };
+            left.push(s0);
+            right.push(s1);
+        }
+        Some(DecodedAssetPcm::from_stereo(left, right, sample_rate))
+    } else if audio_format == 1 && bits_per_sample == 24 {
+        let frame_bytes = ch * 3;
+        let frames = data.len() / frame_bytes;
+        left.reserve(frames);
+        right.reserve(frames);
+        let decode24 = |b0: u8, b1: u8, b2: u8| -> f32 {
+            let v = (((b0 as i32) | ((b1 as i32) << 8) | ((b2 as i32) << 16)) << 8) >> 8;
+            (v as f32) / 8_388_608.0
+        };
+        for f in 0..frames {
+            let base = f * frame_bytes;
+            let s0 = decode24(data[base], data[base + 1], data[base + 2]);
+            let s1 = if ch >= 2 {
+                decode24(data[base + 3], data[base + 4], data[base + 5])
+            } else {
+                s0
+            };
+            left.push(s0);
+            right.push(s1);
+        }
+        Some(DecodedAssetPcm::from_stereo(left, right, sample_rate))
+    } else if audio_format == 1 && bits_per_sample == 32 {
+        let frame_bytes = ch * 4;
+        let frames = data.len() / frame_bytes;
+        left.reserve(frames);
+        right.reserve(frames);
+        for f in 0..frames {
+            let base = f * frame_bytes;
+            let s0 = i32::from_le_bytes(data[base..base + 4].try_into().ok()?) as f32
+                / 2_147_483_648.0;
+            let s1 = if ch >= 2 {
+                i32::from_le_bytes(data[base + 4..base + 8].try_into().ok()?) as f32
+                    / 2_147_483_648.0
             } else {
                 s0
             };
@@ -160,6 +221,8 @@ pub fn spawn_decode_audio_for_doc(
         // Retain only assets still referenced by this document so old projects don't leak RAM.
         let valid_ids: HashSet<&str> = doc.assets.iter().map(|a| a.id.as_str()).collect();
         g.asset_pcm.retain(|id, _| valid_ids.contains(id.as_str()));
+        g.asset_waveform_peaks
+            .retain(|id, _| valid_ids.contains(id.as_str()));
         if reset_clock {
             g.decoded_pcm = None;
             g.waveform_peaks = None;
@@ -185,7 +248,26 @@ pub fn spawn_decode_audio_for_doc(
             if let Some(asset) = doc.assets.iter().find(|a| &a.id == aid) {
                 let resolved = crate::settings_store::resolve_bundled_asset_path(&asset.original_path);
                 if Path::new(&resolved).is_file() {
-                    let dur = asset.duration_sec.unwrap_or(600.0).max(1.0);
+                    let clip_span = doc
+                        .timeline
+                        .clips
+                        .iter()
+                        .filter(|c| &c.asset_id == aid)
+                        .map(|c| c.source_end_sec.unwrap_or(c.timeline_end_sec - c.timeline_start_sec))
+                        .fold(0.0_f64, f64::max);
+                    let track_span = doc
+                        .audio_tracks
+                        .iter()
+                        .filter(|t| &t.asset_id == aid)
+                        .map(|t| t.duration_sec)
+                        .fold(0.0_f64, f64::max);
+                    // STT-1 Vector D: avoid blind 600s (230 MB) allocation when duration is unknown!
+                    let dur = asset
+                        .duration_sec
+                        .or_else(|| (clip_span > 0.2).then_some(clip_span))
+                        .or_else(|| (track_span > 0.2).then_some(track_span))
+                        .unwrap_or(120.0)
+                        .clamp(1.0, 300.0);
                     missing_jobs.push((aid.clone(), resolved, dur));
                 }
             }
@@ -213,10 +295,13 @@ pub fn spawn_decode_audio_for_doc(
 
             if let Some(pcm) = decoded_opt {
                 let is_primary = primary_asset_id.as_deref() == Some(asset_id.as_str());
-                let peaks = is_primary.then(|| compute_waveform_peaks(&pcm.left, 120));
+                let peaks = compute_waveform_peaks(&pcm.left, 120);
                 if let Ok(mut guard) = audio_clone.lock() {
-                    if let Some(p) = peaks {
-                        guard.waveform_peaks = Some(p);
+                    if is_primary {
+                        guard.waveform_peaks = Some(peaks.clone());
+                    }
+                    if !peaks.is_empty() {
+                        guard.asset_waveform_peaks.insert(asset_id.clone(), peaks);
                     }
                     guard.asset_pcm.insert(asset_id, Arc::new(pcm));
                 }
@@ -225,19 +310,24 @@ pub fn spawn_decode_audio_for_doc(
     });
 }
 
-/// Extract and downsample any local media/audio file to a 16 kHz mono 16-bit PCM WAV file
-/// suitable for `whisper-server` (`D-4`), avoiding loading raw multi-hundred-MB `.mp4` videos into RAM.
-pub fn extract_media_to_16khz_mono_wav(
+/// Extract and downsample any local media/audio file to 16 kHz mono float PCM (`STT-1`, `STT-7`).
+/// Uses WAV fast path or bounded compositor decode (`<= 180s`) and falls back cleanly to bundled
+/// FFmpeg CLI streaming so long or unknown-duration clips never trigger unbounded 230 MB allocations.
+pub fn extract_media_to_16khz_mono_pcm(
     source_path: &Path,
-    out_wav: &Path,
-    dur_hint_sec: f64,
-) -> anyhow::Result<()> {
+    dur_hint_sec: Option<f64>,
+) -> anyhow::Result<Vec<f32>> {
+    const TARGET_SR: u32 = 16_000;
     let resolved_str = source_path.to_string_lossy().into_owned();
-    let decoded_opt = if resolved_str.to_ascii_lowercase().ends_with(".wav") {
+    let lower = resolved_str.to_ascii_lowercase();
+    let bounded_hint = dur_hint_sec.filter(|d| d.is_finite() && *d > 0.05);
+
+    let decoded_opt = if lower.ends_with(".wav") {
         decode_wav_file_pcm(source_path)
-            .or_else(|| decode_via_compositor_if_enabled(&resolved_str, dur_hint_sec.max(1.0)))
+    } else if let Some(dur) = bounded_hint.filter(|&d| d <= 180.0) {
+        decode_via_compositor_if_enabled(&resolved_str, dur)
     } else {
-        decode_via_compositor_if_enabled(&resolved_str, dur_hint_sec.max(1.0))
+        None
     };
 
     if let Some(pcm) = decoded_opt {
@@ -247,7 +337,6 @@ pub fn extract_media_to_16khz_mono_wav(
             anyhow::bail!("Decoded audio stream is empty");
         }
         let duration_sec = src_len as f64 / src_sr;
-        const TARGET_SR: u32 = 16_000;
         let out_frames = ((duration_sec * TARGET_SR as f64).ceil() as usize).max(1);
         let mut mono = Vec::with_capacity(out_frames);
         for i in 0..out_frames {
@@ -255,40 +344,82 @@ pub fn extract_media_to_16khz_mono_wav(
             let (l, r) = pcm.sample_linear(t);
             mono.push(((l + r) * 0.5).clamp(-1.0, 1.0));
         }
-        write_wav_pcm16(out_wav, TARGET_SR, 1, &mono)?;
-        return Ok(());
+        return Ok(mono);
     }
 
-    // Fallback when `compositor-bridge` feature is off or decoder returned None: use bundled FFmpeg CLI.
-    let ffmpeg = crate::settings_store::resolve_ffmpeg_executable()
-        .ok_or_else(|| anyhow::anyhow!("No audio decoder available to extract 16 kHz WAV"))?;
-    let mut cmd = std::process::Command::new(ffmpeg);
-    cmd.args([
-        "-hide_banner",
-        "-v",
-        "error",
-        "-y",
-        "-i",
-        &resolved_str,
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-c:a",
-        "pcm_s16le",
-    ])
-    .arg(out_wav);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
+    // Fallback (or >180s / unknown duration): stream through bundled FFmpeg CLI directly to 16 kHz mono WAV.
+    let ffmpeg_opt = crate::settings_store::resolve_ffmpeg_executable();
+    if let Some(ffmpeg) = ffmpeg_opt {
+        let tmp_wav = std::env::temp_dir().join(format!(
+            "openscreen_pcm16k_{}_{}.wav",
+            std::process::id(),
+            openscreen_core::store::next_unique_id("w")
+        ));
+        let mut cmd = std::process::Command::new(ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            &resolved_str,
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&tmp_wav);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let output = cmd.output()?;
+        if output.status.success() && tmp_wav.is_file() {
+            let wav = decode_wav_file_pcm(&tmp_wav);
+            let _ = std::fs::remove_file(&tmp_wav);
+            if let Some(pcm) = wav {
+                if !pcm.left.is_empty() {
+                    return Ok(pcm.left);
+                }
+            }
+        } else {
+            let _ = std::fs::remove_file(&tmp_wav);
+        }
     }
-    let output = cmd.output()?;
-    if !output.status.success() || !out_wav.is_file() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("FFmpeg 16 kHz WAV extraction failed: {}", stderr.trim());
+
+    // Last resort: bounded compositor decode capped at 180s (never 600s blind allocation).
+    let capped = bounded_hint.unwrap_or(120.0).clamp(1.0, 180.0);
+    if let Some(pcm) = decode_via_compositor_if_enabled(&resolved_str, capped) {
+        let src_sr = pcm.sample_rate.max(1) as f64;
+        let duration_sec = pcm.left.len() as f64 / src_sr;
+        let out_frames = ((duration_sec * TARGET_SR as f64).ceil() as usize).max(1);
+        let mut mono = Vec::with_capacity(out_frames);
+        for i in 0..out_frames {
+            let t = i as f64 / TARGET_SR as f64;
+            let (l, r) = pcm.sample_linear(t);
+            mono.push(((l + r) * 0.5).clamp(-1.0, 1.0));
+        }
+        if !mono.is_empty() {
+            return Ok(mono);
+        }
     }
+    anyhow::bail!("No audio stream decoded from {}", source_path.display())
+}
+
+/// Extract and downsample any local media/audio file to a 16 kHz mono 16-bit PCM WAV file
+/// suitable for `whisper-server` (`D-4`), avoiding loading raw multi-hundred-MB `.mp4` videos into RAM.
+pub fn extract_media_to_16khz_mono_wav(
+    source_path: &Path,
+    out_wav: &Path,
+    dur_hint_sec: f64,
+) -> anyhow::Result<()> {
+    let hint = (dur_hint_sec.is_finite() && dur_hint_sec > 0.05).then_some(dur_hint_sec);
+    let mono = extract_media_to_16khz_mono_pcm(source_path, hint)?;
+    write_wav_pcm16(out_wav, 16_000, 1, &mono)?;
     Ok(())
 }
 
@@ -352,6 +483,8 @@ pub struct SharedAudioMixerState {
     hp_prev_out: [f32; 2],
     /// Per-asset decoded PCM keyed by `asset_id` (supports multi-clip + voiceover/TTS/music tracks).
     pub asset_pcm: HashMap<String, Arc<DecodedAssetPcm>>,
+    /// Per-asset normalized waveform peaks (`AUD-4`: enables waveforms on every audio/voiceover pill).
+    pub asset_waveform_peaks: HashMap<String, Vec<f32>>,
     /// Legacy single-clip fallback (used only by unit tests when `asset_pcm` is empty).
     pub decoded_pcm: Option<(Vec<f32>, Vec<f32>)>,
     pub waveform_peaks: Option<Vec<f32>>,
@@ -360,6 +493,10 @@ pub struct SharedAudioMixerState {
     pub last_write_instant: Instant,
     pub last_effective_rate: f64,
     pub atomic_clock: Arc<AtomicPlaybackClock>,
+    /// Preview mouse-click SFX buffers & projected hits (`CHK-3`).
+    pub click_down_pcm: Option<Arc<DecodedAssetPcm>>,
+    pub click_up_pcm: Option<Arc<DecodedAssetPcm>>,
+    pub click_hits: Vec<openscreen_core::scene::SceneClickHit>,
 }
 
 pub fn compute_waveform_peaks(pcm: &[f32], buckets: usize) -> Vec<f32> {
@@ -386,6 +523,12 @@ pub fn compute_waveform_peaks(pcm: &[f32], buckets: usize) -> Vec<f32> {
     if global_max <= 1e-4 {
         return Vec::new();
     }
+    // Normalize peaks to the track's own crest so quiet mic voiceovers and attenuated
+    // music beds always render a crisp, legible envelope inside timeline pills (`DEF-4d`).
+    let inv = 1.0 / global_max;
+    for p in &mut peaks {
+        *p = (*p * inv).clamp(0.0, 1.0);
+    }
     peaks
 }
 
@@ -402,6 +545,7 @@ impl SharedAudioMixerState {
             hp_prev_in: [0.0; 2],
             hp_prev_out: [0.0; 2],
             asset_pcm: HashMap::new(),
+            asset_waveform_peaks: HashMap::new(),
             decoded_pcm: None,
             waveform_peaks: None,
             synthesize_test_tone: false,
@@ -409,7 +553,41 @@ impl SharedAudioMixerState {
             last_write_instant: Instant::now(),
             last_effective_rate: 1.0,
             atomic_clock: Arc::new(AtomicPlaybackClock::new()),
+            click_down_pcm: None,
+            click_up_pcm: None,
+            click_hits: Vec::new(),
         }
+    }
+
+    /// Refresh mouse-click preview SFX buffers and projected hits from `self.doc` (`CHK-3`).
+    pub fn sync_click_sound(&mut self, enabled: bool, gain_db: f32) {
+        if !enabled {
+            self.click_hits.clear();
+            return;
+        }
+        let scene_clicks =
+            openscreen_app::scene_assets::build_click_sound_for_document(&self.doc, gain_db);
+        if self.click_down_pcm.is_none() {
+            let loaded = if !scene_clicks.down_path.is_empty() {
+                decode_wav_file_pcm(Path::new(&scene_clicks.down_path))
+            } else {
+                None
+            };
+            self.click_down_pcm = Some(Arc::new(
+                loaded.unwrap_or_else(|| synthesize_fallback_click_pcm(false)),
+            ));
+        }
+        if self.click_up_pcm.is_none() {
+            let loaded = if !scene_clicks.up_path.is_empty() {
+                decode_wav_file_pcm(Path::new(&scene_clicks.up_path))
+            } else {
+                None
+            };
+            self.click_up_pcm = Some(Arc::new(
+                loaded.unwrap_or_else(|| synthesize_fallback_click_pcm(true)),
+            ));
+        }
+        self.click_hits = scene_clicks.hits;
     }
 
     /// Hardware-heard timeline position compensated for WASAPI ring-buffer padding (`written - padding`),
@@ -486,6 +664,7 @@ impl SharedAudioMixerState {
         let has_any_real_pcm =
             active_primary_asset.is_some()
                 || self.decoded_pcm.is_some()
+                || !self.click_hits.is_empty()
                 || start_plan
                     .tracks
                     .iter()
@@ -524,7 +703,13 @@ impl SharedAudioMixerState {
                 }
             }
 
-            // 2. Auxiliary `doc.audio_tracks` (voiceover WAVs, TTS takes, music/SFX) with fade & gain
+            // 2. Auxiliary `doc.audio_tracks` (voiceover WAVs, TTS takes, music/SFX) with fade, gain & ~10 dB speech ducking (`AUD-5`)
+            let speech_active = (!start_plan.primary_muted && start_plan.primary_gain > 0.01)
+                || start_plan.tracks.iter().any(|t| {
+                    !t.muted
+                        && t.gain > 0.01
+                        && t.kind == openscreen_core::audio_live::AudioSourceKind::Voiceover
+                });
             for track in &start_plan.tracks {
                 if track.muted || track.gain <= 0.0 {
                     continue;
@@ -532,7 +717,14 @@ impl SharedAudioMixerState {
                 let Some(pcm) = self.asset_pcm.get(&track.asset_id) else {
                     continue;
                 };
-                let t_gain = track.gain * master_gain;
+                let duck = if speech_active
+                    && track.kind == openscreen_core::audio_live::AudioSourceKind::Music
+                {
+                    0.316_227_76_f32 // -10 dB music auto-ducking under speech
+                } else {
+                    1.0_f32
+                };
+                let t_gain = track.gain * duck * master_gain;
                 let t_rate = track.playback_rate.max(0.1);
                 for i in 0..frames {
                     let t = track.source_time_sec + (i as f64 / sr) * t_rate;
@@ -540,6 +732,37 @@ impl SharedAudioMixerState {
                     out_pcm[i * ch] += l * t_gain;
                     if ch > 1 {
                         out_pcm[i * ch + 1] += r * t_gain;
+                    }
+                }
+            }
+
+            // 3. Mouse-click SFX preview hits (`CHK-3`, mixed in programme seconds)
+            if !self.click_hits.is_empty() {
+                let win_start = start_timeline_sec - 0.16;
+                let win_end = start_timeline_sec + dt_sec * rate + 0.02;
+                for hit in &self.click_hits {
+                    if hit.time_sec < win_start || hit.time_sec > win_end {
+                        continue;
+                    }
+                    let pcm_opt = if hit.release {
+                        self.click_up_pcm.as_ref()
+                    } else {
+                        self.click_down_pcm.as_ref()
+                    };
+                    let Some(pcm) = pcm_opt else {
+                        continue;
+                    };
+                    let h_gain = hit.gain * master_gain;
+                    for i in 0..frames {
+                        let t = start_timeline_sec + (i as f64 / sr) * rate;
+                        let dt = t - hit.time_sec;
+                        if (0.0..0.15).contains(&dt) {
+                            let (l, r) = pcm.sample_linear(dt);
+                            out_pcm[i * ch] += l * h_gain;
+                            if ch > 1 {
+                                out_pcm[i * ch + 1] += r * h_gain;
+                            }
+                        }
                     }
                 }
             }
@@ -1149,6 +1372,8 @@ pub mod wasapi {
 
     pub struct VoiceoverRecorder {
         stop: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+        peak_bits: Arc<std::sync::atomic::AtomicU32>,
         join: Option<JoinHandle<()>>,
         samples: Arc<Mutex<(Vec<f32>, u32, u16)>>,
     }
@@ -1157,6 +1382,10 @@ pub mod wasapi {
         pub fn start(endpoint_id: Option<&str>) -> Result<Self> {
             let stop = Arc::new(AtomicBool::new(false));
             let stop_flag = Arc::clone(&stop);
+            let paused = Arc::new(AtomicBool::new(false));
+            let paused_flag = Arc::clone(&paused);
+            let peak_bits = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let peak_bits_clone = Arc::clone(&peak_bits);
             let samples = Arc::new(Mutex::new((Vec::<f32>::new(), 48_000u32, 1u16)));
             let samples_clone = Arc::clone(&samples);
             let selected_ep = endpoint_id
@@ -1234,55 +1463,66 @@ pub mod wasapi {
                                     .is_ok()
                                 {
                                     let out_count = (frames as usize) * (out_ch as usize);
-                                    if let Ok(mut g) = samples_clone.lock() {
-                                        if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0
-                                            || data.is_null()
-                                        {
-                                            let new_len = g.0.len() + out_count;
-                                            g.0.resize(new_len, 0.0);
-                                        } else if actual_bits_f32 {
-                                            let in_ch = actual_ch as usize;
-                                            let slice = std::slice::from_raw_parts(
-                                                data as *const f32,
-                                                (frames as usize) * in_ch,
-                                            );
-                                            if in_ch == out_ch as usize {
-                                                g.0.extend_from_slice(slice);
-                                            } else {
-                                                for f in 0..(frames as usize) {
-                                                    let base = f * in_ch;
-                                                    g.0.push(slice[base]);
-                                                    if out_ch >= 2 {
-                                                        g.0.push(
-                                                            slice
-                                                                .get(base + 1)
-                                                                .copied()
-                                                                .unwrap_or(slice[base]),
-                                                        );
+                                    let is_paused = paused_flag.load(Ordering::Relaxed);
+                                    let mut pkt_peak = 0.0_f32;
+                                    if !is_paused {
+                                        if let Ok(mut g) = samples_clone.lock() {
+                                            if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0
+                                                || data.is_null()
+                                            {
+                                                let new_len = g.0.len() + out_count;
+                                                g.0.resize(new_len, 0.0);
+                                            } else if actual_bits_f32 {
+                                                let in_ch = actual_ch as usize;
+                                                let slice = std::slice::from_raw_parts(
+                                                    data as *const f32,
+                                                    (frames as usize) * in_ch,
+                                                );
+                                                for &v in slice {
+                                                    pkt_peak = pkt_peak.max(v.abs());
+                                                }
+                                                if in_ch == out_ch as usize {
+                                                    g.0.extend_from_slice(slice);
+                                                } else {
+                                                    for f in 0..(frames as usize) {
+                                                        let base = f * in_ch;
+                                                        g.0.push(slice[base]);
+                                                        if out_ch >= 2 {
+                                                            g.0.push(
+                                                                slice
+                                                                    .get(base + 1)
+                                                                    .copied()
+                                                                    .unwrap_or(slice[base]),
+                                                            );
+                                                        }
                                                     }
                                                 }
-                                            }
-                                        } else {
-                                            let in_ch = actual_ch as usize;
-                                            let slice = std::slice::from_raw_parts(
-                                                data as *const i16,
-                                                (frames as usize) * in_ch,
-                                            );
-                                            for f in 0..(frames as usize) {
-                                                let base = f * in_ch;
-                                                let s0 = slice[base] as f32 / 32768.0;
-                                                g.0.push(s0);
-                                                if out_ch >= 2 {
-                                                    let s1 = slice
-                                                        .get(base + 1)
-                                                        .copied()
-                                                        .map(|v| v as f32 / 32768.0)
-                                                        .unwrap_or(s0);
-                                                    g.0.push(s1);
+                                            } else {
+                                                let in_ch = actual_ch as usize;
+                                                let slice = std::slice::from_raw_parts(
+                                                    data as *const i16,
+                                                    (frames as usize) * in_ch,
+                                                );
+                                                for f in 0..(frames as usize) {
+                                                    let base = f * in_ch;
+                                                    let s0 = slice[base] as f32 / 32768.0;
+                                                    pkt_peak = pkt_peak.max(s0.abs());
+                                                    g.0.push(s0);
+                                                    if out_ch >= 2 {
+                                                        let s1 = slice
+                                                            .get(base + 1)
+                                                            .copied()
+                                                            .map(|v| v as f32 / 32768.0)
+                                                            .unwrap_or(s0);
+                                                        pkt_peak = pkt_peak.max(s1.abs());
+                                                        g.0.push(s1);
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+                                    let norm_lvl = (pkt_peak * 2.2).clamp(0.0, 1.0);
+                                    peak_bits_clone.store(norm_lvl.to_bits(), Ordering::Relaxed);
                                     let _ = cap_client.ReleaseBuffer(frames);
                                 } else {
                                     break;
@@ -1300,9 +1540,29 @@ pub mod wasapi {
                 })?;
             Ok(Self {
                 stop,
+                paused,
+                peak_bits,
                 join: Some(join),
                 samples,
             })
+        }
+
+        pub fn set_paused(&self, p: bool) {
+            self.paused.store(p, Ordering::Relaxed);
+            if p {
+                self.peak_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
+            }
+        }
+
+        pub fn level(&self) -> f32 {
+            f32::from_bits(self.peak_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+        }
+
+        pub fn cancel(mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(j) = self.join.take() {
+                let _ = j.join();
+            }
         }
 
         pub fn stop_to_wav(mut self, out_path: &std::path::Path) -> Result<f64> {
@@ -1731,5 +1991,115 @@ mod tests {
         assert_eq!(decoded.sample_rate, 16_000);
         assert!((decoded.left.len() as isize - 8_000).abs() <= 4);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round13a_music_track_auto_ducks_under_speech_by_10db() {
+        let sr = 48_000usize;
+        let mut doc = create_empty_document("duck_test", "Duck", "2026-12-13T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "vid".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(4.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "vid".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(4.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 4.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+        });
+        doc.audio_tracks.push(openscreen_core::document::AxcutAudioTrack {
+            id: "aud_music".into(),
+            track_id: Some("aud_music".into()),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            asset_id: "music_a".into(),
+            kind: openscreen_core::document::AudioTrackKind::Music,
+            duration_sec: 4.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            end_overflow_ms: None,
+            muted: false,
+            label: "BGM".into(),
+            origin: RegionOrigin::User,
+        });
+
+        let tone = vec![0.5_f32; sr * 4];
+        // Case A: Music alone (no speech track) -> peak ~0.5
+        let mut mixer_solo = SharedAudioMixerState::new(doc.clone(), sr as u32);
+        mixer_solo.clock.mute_recording = true;
+        mixer_solo
+            .asset_pcm
+            .insert("music_a".into(), Arc::new(DecodedAssetPcm::from_mono(tone.clone(), sr as u32)));
+        mixer_solo.clock.playing = true;
+        let mut buf_solo = vec![0.0_f32; 256 * 2];
+        let snap_solo = mixer_solo.render_block(&mut buf_solo);
+        assert!(
+            (snap_solo.peak_level - 0.5).abs() < 0.02,
+            "unducked music should stay near 0.5, got {}",
+            snap_solo.peak_level
+        );
+
+        // Case B: Music under a silent Voiceover speech track -> ducked by -10 dB (~0.3162 * 0.5 = 0.158)
+        doc.audio_tracks.push(openscreen_core::document::AxcutAudioTrack {
+            id: "vo_1".into(),
+            track_id: Some("vo_1".into()),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            asset_id: "vo_a".into(),
+            kind: openscreen_core::document::AudioTrackKind::Voiceover,
+            duration_sec: 4.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            end_overflow_ms: None,
+            muted: false,
+            label: "VO".into(),
+            origin: RegionOrigin::User,
+        });
+        let mut mixer_duck = SharedAudioMixerState::new(doc, sr as u32);
+        mixer_duck.clock.mute_recording = true;
+        mixer_duck
+            .asset_pcm
+            .insert("music_a".into(), Arc::new(DecodedAssetPcm::from_mono(tone, sr as u32)));
+        mixer_duck
+            .asset_pcm
+            .insert("vo_a".into(), Arc::new(DecodedAssetPcm::from_mono(vec![0.0; sr * 4], sr as u32)));
+        mixer_duck.clock.playing = true;
+        let mut buf_duck = vec![0.0_f32; 256 * 2];
+        let snap_duck = mixer_duck.render_block(&mut buf_duck);
+        let expected = 0.5 * 0.3162_f32;
+        assert!(
+            (snap_duck.peak_level - expected).abs() < 0.02,
+            "music under speech must duck by ~10 dB (~{expected}), got {}",
+            snap_duck.peak_level
+        );
     }
 }

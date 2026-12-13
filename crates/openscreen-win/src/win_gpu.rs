@@ -86,7 +86,7 @@ use crate::ui_model::{
     AppMenuAction, CamBackgroundMode, CamLayoutPreset, CamMaskShape, ControlVisual,
     CropHandleKind, EditorLayout, EditorPilotState, EditorWorkspaceMode,
     FrameStyleKind, HudPilotState, InputFocusTarget, InspectorControlAction, InspectorFacet,
-    PanelControlKind, RectF, ShadowLevelKind, TranscriptSubtab, BG_PRESETS,
+    PanelControl, PanelControlKind, RectF, ShadowLevelKind, TranscriptSubtab, BG_PRESETS,
 };
 
 /// Zero-copy HLSL canvas & Studio gradient backdrop shader compiled at runtime via `D3DCompile`.
@@ -1520,7 +1520,30 @@ impl ZeroCopyGpuPipeline {
             )?;
         }
 
-        // Right cluster matching Electron EditorTopBar.tsx: Undo, Redo, SwatchBook Presets, Export
+        // Right cluster matching Electron EditorTopBar.tsx: [Update pill if available], Undo, Redo, SwatchBook Presets, Export
+        if layout.topbar_update_btn.width > 0.0 {
+            let ub = layout.topbar_update_btn;
+            let blue_fill = self.make_brush(if is_hov(ub) {
+                RgbaColor::from_hex(0x1d4ed8, 1.0)
+            } else {
+                RgbaColor::from_hex(0x2563eb, 0.96)
+            })?;
+            self.fill_round(ub, 8.0, &blue_fill);
+            let ulbl = format!(
+                "Update to v{}",
+                state.available_update_version.as_deref().unwrap_or("")
+            );
+            self.draw_text(
+                &ulbl,
+                ub,
+                11.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Center,
+                RgbaColor::from_hex(0xffffff, 1.0),
+                &state.locale,
+            )?;
+        }
         let can_undo = state.history.can_undo();
         let can_redo = state.history.can_redo();
         for (btn, icon, enabled) in [
@@ -1788,7 +1811,7 @@ impl ZeroCopyGpuPipeline {
                         AppMenuAction::NewProject => VectorIcon::FolderPlus,
                         AppMenuAction::OpenProject => VectorIcon::FolderOpen,
                         AppMenuAction::ManageRecordings => VectorIcon::HardDrive,
-                        AppMenuAction::SaveProject => VectorIcon::Save,
+                        AppMenuAction::SaveProject | AppMenuAction::SaveProjectAs => VectorIcon::Save,
                         AppMenuAction::OpenShortcuts => VectorIcon::Keyboard,
                         AppMenuAction::OpenSettings => VectorIcon::Sparkles,
                         AppMenuAction::ToggleNotes => VectorIcon::FileText,
@@ -1800,6 +1823,7 @@ impl ZeroCopyGpuPipeline {
                             }
                         }
                         AppMenuAction::ToggleLanguageSubmenu => VectorIcon::Languages,
+                        AppMenuAction::UpdateAvailable => VectorIcon::Download,
                         AppMenuAction::CheckForUpdates => VectorIcon::RefreshCw,
                         AppMenuAction::ShowAbout => VectorIcon::Info,
                         AppMenuAction::SaveDiagnostics => VectorIcon::LifeBuoy,
@@ -1943,6 +1967,149 @@ impl ZeroCopyGpuPipeline {
                 &state.locale,
             )?;
             self.draw_panel_controls(state, &layout.clip_picker_controls)?;
+        }
+
+        if let Some(ae_rect) = layout.auto_enhance_popover_panel {
+            self.fill_round(ae_rect, 10.0, &surface_b);
+            self.stroke_round(ae_rect, 10.0, &border_hi_b, 1.0);
+            self.draw_panel_controls(state, &layout.auto_enhance_popover_controls)?;
+            for (idx, ctrl) in layout.auto_enhance_popover_controls.iter().enumerate() {
+                let icon = if idx == 0 {
+                    VectorIcon::Wand2
+                } else {
+                    VectorIcon::Scissors
+                };
+                self.draw_vec_icon(
+                    icon,
+                    ctrl.rect.x + 15.0,
+                    ctrl.rect.y + ctrl.rect.height * 0.5,
+                    13.5,
+                    if ctrl.active { tokens.brand } else { tokens.muted },
+                );
+            }
+        }
+
+        if let Some(ap_rect) = layout.audio_popover_panel {
+            self.fill_round(ap_rect, 10.0, &surface_b);
+            self.stroke_round(ap_rect, 10.0, &border_hi_b, 1.0);
+            self.draw_panel_controls(state, &layout.audio_popover_controls)?;
+            // Draw Mic & Music icons on left of each popover row
+            for (idx, ctrl) in layout.audio_popover_controls.iter().enumerate() {
+                let icon = if idx == 0 { VectorIcon::Mic } else { VectorIcon::Music };
+                self.draw_vec_icon(
+                    icon,
+                    ctrl.rect.x + 15.0,
+                    ctrl.rect.y + ctrl.rect.height * 0.5,
+                    13.5,
+                    if ctrl.active { tokens.brand } else { tokens.muted },
+                );
+            }
+        }
+
+        if let Some(vo_rect) = layout.voiceover_bar_rect {
+            // Non-modal floating Voiceover Recorder Bar (`AUD-3`)
+            let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.30))?;
+            self.fill_round(
+                RectF {
+                    x: vo_rect.x - 1.0,
+                    y: vo_rect.y + 3.0,
+                    width: vo_rect.width + 2.0,
+                    height: vo_rect.height + 2.0,
+                },
+                13.0,
+                &shadow_b,
+            );
+            self.fill_round(vo_rect, 12.0, &surface_b);
+            self.stroke_round(
+                vo_rect,
+                12.0,
+                if state.voiceover_recording { &danger_b } else { &border_hi_b },
+                if state.voiceover_recording { 1.4 } else { 1.0 },
+            );
+
+            let dot_x = vo_rect.x + 20.0;
+            let dot_y = vo_rect.y + vo_rect.height * 0.5;
+            if state.voiceover_recording {
+                let rec_col = if state.voiceover_paused {
+                    RgbaColor::from_hex(0xf59e0b, 1.0)
+                } else {
+                    RgbaColor::from_hex(0xef4444, 1.0)
+                };
+                let dot_b = self.make_brush(rec_col)?;
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: dot_x, y: dot_y },
+                        radiusX: 5.0,
+                        radiusY: 5.0,
+                    },
+                    &dot_b,
+                );
+                let timer_txt = if state.voiceover_paused {
+                    format!("Paused · {:.1}s", state.voiceover_elapsed_sec)
+                } else {
+                    format!("Recording · {:.1}s", state.voiceover_elapsed_sec)
+                };
+                self.draw_text(
+                    &timer_txt,
+                    RectF { x: vo_rect.x + 32.0, y: vo_rect.y + 6.0, width: 130.0, height: 18.0 },
+                    12.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::UiTabular,
+                    TextAlignKind::Natural,
+                    tokens.fg_emphasis,
+                    &state.locale,
+                )?;
+            } else {
+                self.draw_vec_icon(VectorIcon::Mic, dot_x, dot_y, 14.5, tokens.brand);
+                self.draw_text(
+                    &format!("Voiceover · {}", format_timecode(state.timeline_sec)),
+                    RectF { x: vo_rect.x + 34.0, y: vo_rect.y + 6.0, width: 140.0, height: 18.0 },
+                    12.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::UiTabular,
+                    TextAlignKind::Natural,
+                    tokens.fg_emphasis,
+                    &state.locale,
+                )?;
+            }
+
+            // Live 12-segment green/amber/red VU meter driven by `state.rec_mic_level`
+            let vu_x = vo_rect.x + 34.0;
+            let vu_y = vo_rect.y + 28.0;
+            let segs = 12usize;
+            let seg_w = 7.0_f32;
+            let seg_gap = 3.0_f32;
+            let level = state.rec_mic_level.clamp(0.0, 1.0);
+            let lit = ((level * (segs as f32)).ceil() as usize).min(segs);
+            let off_b = self.make_brush(tokens.border_hi.with_alpha(0.5))?;
+            let green_b = self.make_brush(tokens.brand)?;
+            let amber_b = self.make_brush(RgbaColor::from_hex(0xf59e0b, 1.0))?;
+            let red_b = self.make_brush(RgbaColor::from_hex(0xef4444, 1.0))?;
+            for si in 0..segs {
+                let br = if si < lit {
+                    if si >= 10 {
+                        &red_b
+                    } else if si >= 8 {
+                        &amber_b
+                    } else {
+                        &green_b
+                    }
+                } else {
+                    &off_b
+                };
+                self.fill_round(
+                    RectF {
+                        x: vu_x + (si as f32) * (seg_w + seg_gap),
+                        y: vu_y,
+                        width: seg_w,
+                        height: 8.0,
+                    },
+                    2.0,
+                    br,
+                );
+            }
+
+            self.draw_panel_controls(state, &layout.voiceover_bar_controls)?;
         }
 
         self.draw_dialog_overlay(state, layout, &surface_b, &border_hi_b)?;
@@ -2640,13 +2807,36 @@ impl ZeroCopyGpuPipeline {
             );
         }
 
-        // Live Caption overlay derived via SSOT `openscreen_core::captions`
+        // Live Caption overlay derived via SSOT `openscreen_core::captions` (filtered to active clip, `DEF-2`)
         if state.caption_settings.enabled || state.captions_enabled {
             let mut cap_cfg = state.caption_settings.clone();
             cap_cfg.enabled = true;
             let cues = openscreen_core::captions::derive_caption_cues(&state.doc, &cap_cfg);
+            let visible = openscreen_core::scene::resolve_visible_clips(&state.doc);
+            let (active_clip_idx, active_source_sec) = visible
+                .iter()
+                .enumerate()
+                .find(|(_, seg)| {
+                    state.timeline_sec >= seg.timeline_start_sec - 1e-6
+                        && state.timeline_sec <= seg.timeline_end_sec + 1e-6
+                })
+                .map(|(idx, seg)| {
+                    (
+                        Some(idx),
+                        seg.source_start_sec
+                            + (state.timeline_sec - seg.timeline_start_sec).max(0.0),
+                    )
+                })
+                .unwrap_or((None, state.timeline_sec));
+            let filtered_cues: Vec<openscreen_core::captions::CaptionCue> = cues
+                .into_iter()
+                .filter(|c| match (c.clip_index, active_clip_idx) {
+                    (Some(ci), Some(aci)) => ci == aci,
+                    _ => true,
+                })
+                .collect();
             if let Some(cue) =
-                openscreen_core::captions::active_caption_cue_at(&cues, state.timeline_sec)
+                openscreen_core::captions::active_caption_cue_at(&filtered_cues, active_source_sec)
             {
                 let aspect = win_rect.width / win_rect.height.max(1.0);
                 let cbox = openscreen_core::captions::caption_box_rect(&cap_cfg, aspect);
@@ -2835,7 +3025,20 @@ impl ZeroCopyGpuPipeline {
                 tokens.muted,
             );
         }
-        self.draw_panel_controls(state, &layout.chat_controls)?;
+        // Draw footer chat controls (Undo AI / Confirm revert) outside the message scroll clip
+        let footer_chat_ctrls: Vec<PanelControl> = layout
+            .chat_controls
+            .iter()
+            .filter(|c| !c.id.starts_with("chat.copy.") && !c.id.starts_with("chat.revert."))
+            .cloned()
+            .collect();
+        let msg_chat_ctrls: Vec<PanelControl> = layout
+            .chat_controls
+            .iter()
+            .filter(|c| c.id.starts_with("chat.copy.") || c.id.starts_with("chat.revert."))
+            .cloned()
+            .collect();
+        self.draw_panel_controls(state, &footer_chat_ctrls)?;
 
         // ── Onboarding Welcome (`06_chat_panel.png`: Bring your own AI + 3 mint bullets + CTA) ──
         let unconfigured = state.settings_api_key_status == "Not set";
@@ -2921,43 +3124,161 @@ impl ZeroCopyGpuPipeline {
                 &state.locale,
             )?;
         } else {
-            let mut msg_y = layout.chat_messages_rect.y;
-            let max_msg_y = layout.chat_messages_rect.y + layout.chat_messages_rect.height;
-            for msg in state.chat_messages.iter().rev().take(6).rev() {
-                let text_w = (layout.chat_messages_rect.width - 20.0).max(40.0);
-                let measured = self.create_styled_text_layout(
-                    msg,
-                    &state.locale,
-                    12.0,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    FontFamilyKind::Ui,
-                    TextAlignKind::Natural,
-                    TextWrapMode::WrapTop,
-                    text_w,
-                    320.0,
-                )?;
-                let mut metrics = DWRITE_TEXT_METRICS::default();
-                measured.GetMetrics(&mut metrics)?;
-                let bubble_h = (metrics.height + 16.0).max(40.0);
-                if msg_y + bubble_h > max_msg_y {
-                    break;
+            // F4-1..F4-4: Full scrollable message feed (no `.take(6)` cap) with User/Assistant bubbles,
+            // live thinking/streaming + tool-call chips, Copy/Revert buttons, and scrollbar.
+            let feed_r = layout.chat_messages_rect;
+            self.d2d_context.PushAxisAlignedClip(
+                &d2d_rect(feed_r),
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            let msg_w = (feed_r.width - 14.0).max(120.0);
+            let chars_per_line = ((msg_w - 28.0) / 6.7).floor().max(18.0) as usize;
+            let user_fill = self.make_brush(tokens.accent_soft)?;
+            let user_brd = self.make_brush(tokens.brand.with_alpha(0.35))?;
+            let text_brush = self.make_brush(tokens.fg)?;
+            let muted_b = self.make_brush(tokens.muted)?;
+            let mut cy = 4.0_f32;
+
+            for (idx, msg) in state.chat_messages.iter().enumerate() {
+                let is_user = msg.starts_with("User: ");
+                let is_asst = msg.starts_with("Assistant: ");
+                let body = msg
+                    .strip_prefix("User: ")
+                    .or_else(|| msg.strip_prefix("Assistant: "))
+                    .or_else(|| msg.strip_prefix("Tool: "))
+                    .or_else(|| msg.strip_prefix("System: "))
+                    .unwrap_or(msg.as_str());
+                let lines = body
+                    .split('\n')
+                    .map(|ln| ln.chars().count().max(1).div_ceil(chars_per_line))
+                    .sum::<usize>()
+                    .clamp(1, 16);
+                let has_checkpoint = is_user
+                    && state.chat_checkpoints.iter().any(|(ci, _)| *ci == idx);
+                let footer_h = if is_asst || has_checkpoint { 22.0 } else { 0.0 };
+                let bh = 16.0 + (lines as f32) * 16.5 + footer_h;
+                let screen_y = feed_r.y + cy - state.chat_scroll_y;
+                if screen_y + bh >= feed_r.y - 4.0 && screen_y <= feed_r.y + feed_r.height + 4.0 {
+                    let bubble_x = if is_user { feed_r.x + 14.0 } else { feed_r.x };
+                    let bubble_w = if is_user { (msg_w - 14.0).max(100.0) } else { msg_w };
+                    let bubble = RectF {
+                        x: bubble_x,
+                        y: screen_y,
+                        width: bubble_w,
+                        height: bh,
+                    };
+                    if is_user {
+                        self.fill_round(bubble, 10.0, &user_fill);
+                        self.stroke_round(bubble, 10.0, &user_brd, 1.0);
+                    } else {
+                        self.fill_round(bubble, 10.0, &card_b);
+                        self.stroke_round(bubble, 10.0, &border_b, 1.0);
+                    }
+                    if let Ok(measured) = self.create_styled_text_layout(
+                        body,
+                        &state.locale,
+                        12.0,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        TextWrapMode::WrapTop,
+                        (bubble.width - 20.0).max(40.0),
+                        (bh - 12.0 - footer_h).max(16.0),
+                    ) {
+                        self.d2d_context.DrawTextLayout(
+                            D2D_POINT_2F { x: bubble.x + 10.0, y: bubble.y + 8.0 },
+                            &measured,
+                            &text_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                        );
+                    }
                 }
-                let bubble = RectF {
-                    x: layout.chat_messages_rect.x,
-                    y: msg_y,
-                    width: layout.chat_messages_rect.width,
-                    height: bubble_h,
+                cy += bh + 8.0;
+            }
+
+            // Live Thinking / Streaming + Active Tool-Call Chips (`F4-1`)
+            if state.chat_running {
+                let stream_text = if state.chat_stream_partial.trim().is_empty() {
+                    "Thinking…"
+                } else {
+                    state.chat_stream_partial.as_str()
                 };
-                self.fill_round(bubble, 10.0, &card_b);
-                self.stroke_round(bubble, 10.0, &border_b, 1.0);
-                let text_brush = self.make_brush(tokens.fg)?;
-                self.d2d_context.DrawTextLayout(
-                    D2D_POINT_2F { x: bubble.x + 10.0, y: bubble.y + 8.0 },
-                    &measured,
-                    &text_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                let stream_lines = stream_text
+                    .chars()
+                    .count()
+                    .div_ceil(chars_per_line)
+                    .clamp(1, 10);
+                let steps_h = (state.chat_active_steps.len().min(4) as f32) * 20.0;
+                let bh = 28.0 + (stream_lines as f32) * 16.5 + steps_h;
+                let screen_y = feed_r.y + cy - state.chat_scroll_y;
+                if screen_y + bh >= feed_r.y - 4.0 && screen_y <= feed_r.y + feed_r.height + 4.0 {
+                    let bubble = RectF { x: feed_r.x, y: screen_y, width: msg_w, height: bh };
+                    self.fill_round(bubble, 10.0, &card_b);
+                    self.stroke_round(bubble, 10.0, &user_brd, 1.0);
+                    let mut sy = bubble.y + 8.0;
+                    for step in state.chat_active_steps.iter().rev().take(4).rev() {
+                        let chip = RectF { x: bubble.x + 10.0, y: sy, width: (bubble.width - 20.0).max(60.0), height: 18.0 };
+                        self.fill_round(chip, 5.0, &s2_b);
+                        let _ = self.draw_text(
+                            step,
+                            RectF { x: chip.x + 6.0, y: chip.y, width: chip.width - 12.0, height: chip.height },
+                            10.5,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::UiTabular,
+                            TextAlignKind::Natural,
+                            tokens.brand,
+                            &state.locale,
+                        );
+                        sy += 20.0;
+                    }
+                    if let Ok(measured) = self.create_styled_text_layout(
+                        stream_text,
+                        &state.locale,
+                        12.0,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        TextWrapMode::WrapTop,
+                        (bubble.width - 20.0).max(40.0),
+                        (bh - (sy - bubble.y) - 6.0).max(16.0),
+                    ) {
+                        self.d2d_context.DrawTextLayout(
+                            D2D_POINT_2F { x: bubble.x + 10.0, y: sy + 2.0 },
+                            &measured,
+                            if state.chat_stream_partial.trim().is_empty() {
+                                &muted_b
+                            } else {
+                                &text_brush
+                            },
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                        );
+                    }
+                }
+            }
+
+            let _ = self.draw_panel_controls(state, &msg_chat_ctrls);
+            self.d2d_context.PopAxisAlignedClip();
+
+            if layout.chat_content_height > feed_r.height + 4.0 {
+                let max_s = (layout.chat_content_height - feed_r.height).max(1.0);
+                let thumb_h = crate::ui_model::safe_clamp_size(
+                    (feed_r.height / layout.chat_content_height.max(1.0)) * feed_r.height,
+                    28.0,
+                    feed_r.height,
                 );
-                msg_y += bubble_h + 8.0;
+                let frac = (state.chat_scroll_y / max_s).clamp(0.0, 1.0);
+                let thumb_y = feed_r.y + frac * (feed_r.height - thumb_h);
+                let sb_b = self.make_brush(tokens.border_hi.with_alpha(0.65))?;
+                self.fill_round(
+                    RectF {
+                        x: feed_r.x + feed_r.width - 5.0,
+                        y: thumb_y,
+                        width: 4.0,
+                        height: thumb_h,
+                    },
+                    2.0,
+                    &sb_b,
+                );
             }
         }
 
@@ -2995,19 +3316,28 @@ impl ZeroCopyGpuPipeline {
             input_col,
             &state.locale,
         )?;
-        // Bottom-left model badge pill (`Configure AI Model` or active model)
-        let model_pill = RectF {
-            x: layout.chat_input_rect.x + 10.0,
-            y: layout.chat_input_rect.y + layout.chat_input_rect.height - 38.0,
-            width: 158.0_f32.min((layout.chat_input_rect.width - 66.0).max(80.0)),
-            height: 28.0,
+        // Clickable bottom-left model badge pill (`F4-2`, opens model dropdown or AI Settings)
+        let model_pill = if layout.chat_model_pill_rect.width > 0.0 {
+            layout.chat_model_pill_rect
+        } else {
+            RectF {
+                x: layout.chat_input_rect.x + 10.0,
+                y: layout.chat_input_rect.y + layout.chat_input_rect.height - 38.0,
+                width: 158.0_f32.min((layout.chat_input_rect.width - 66.0).max(80.0)),
+                height: 28.0,
+            }
         };
         self.fill_round(model_pill, 8.0, &s2_b);
-        self.stroke_round(model_pill, 8.0, &border_b, 1.0);
+        self.stroke_round(
+            model_pill,
+            8.0,
+            if is_chat_hov(model_pill) { &border_hi_b } else { &border_b },
+            1.0,
+        );
         let model_txt = if unconfigured {
             "≡  Configure AI Model".to_string()
         } else {
-            format!("≡  {}", state.model_id)
+            format!("≡  {} ▾", state.model_id)
         };
         self.draw_text(
             &model_txt,
@@ -3024,24 +3354,41 @@ impl ZeroCopyGpuPipeline {
             tokens.fg_2,
             &state.locale,
         )?;
-        // Circular Send button bottom-right inside composer
+        // Circular Send / Stop button bottom-right inside composer (`F4-1`)
         let scx = layout.chat_send_btn.x + layout.chat_send_btn.width * 0.5;
         let scy = layout.chat_send_btn.y + layout.chat_send_btn.height * 0.5;
         let sr = layout.chat_send_btn.width * 0.5;
+        let stop_b = self.make_brush(RgbaColor::from_hex(0xef4444, 0.92))?;
         self.d2d_context.FillEllipse(
             &D2D1_ELLIPSE {
                 point: D2D_POINT_2F { x: scx, y: scy },
                 radiusX: sr,
                 radiusY: sr,
             },
-            if unconfigured { &s2_b } else { &brand_b },
+            if state.chat_running {
+                &stop_b
+            } else if unconfigured {
+                &s2_b
+            } else {
+                &brand_b
+            },
         );
         self.draw_vec_icon(
-            VectorIcon::Send,
+            if state.chat_running {
+                VectorIcon::Square
+            } else {
+                VectorIcon::Send
+            },
             scx,
             scy,
-            13.5,
-            if unconfigured { tokens.muted } else { tokens.accent_on },
+            if state.chat_running { 11.5 } else { 13.5 },
+            if state.chat_running {
+                RgbaColor::from_hex(0xffffff, 1.0)
+            } else if unconfigured {
+                tokens.muted
+            } else {
+                tokens.accent_on
+            },
         );
         Ok(())
     }
@@ -3109,11 +3456,18 @@ impl ZeroCopyGpuPipeline {
             self.stroke_round(layout.inspector, 16.0, &border_b, 1.0);
 
             let (hdr_icon, hdr_title) = if let Some(sel) = state.selected_id.as_deref() {
-                if state.doc.audio_tracks.iter().any(|a| a.id == sel) {
-                    (
-                        VectorIcon::AudioLines,
-                        state.tr_bi("timeline.audio.voiceover", "Voiceover", "Voix off"),
-                    )
+                if let Some(track) = state.doc.audio_tracks.iter().find(|a| a.id == sel) {
+                    if track.kind == openscreen_core::document::AudioTrackKind::Voiceover {
+                        (
+                            VectorIcon::Mic,
+                            state.tr_bi("timeline.audio.voiceover", "Voiceover", "Voix off"),
+                        )
+                    } else {
+                        (
+                            VectorIcon::AudioLines,
+                            state.tr_bi("settings.audioTrack.title", "Audio track", "Piste audio"),
+                        )
+                    }
                 } else if state.doc.zoom_ranges.iter().any(|z| z.id == sel) {
                     (
                         VectorIcon::ZoomIn,
@@ -3799,12 +4153,19 @@ impl ZeroCopyGpuPipeline {
                         } else {
                             ctrl.label.clone()
                         };
+                        let left_pad = if ctrl.id.starts_with("audioPop.")
+                            || ctrl.id.starts_with("autoEnhance.")
+                        {
+                            30.0
+                        } else {
+                            8.0
+                        };
                         self.draw_text(
                             &disp_lbl,
                             RectF {
-                                x: ctrl.rect.x + 8.0,
+                                x: ctrl.rect.x + left_pad,
                                 y: ctrl.rect.y,
-                                width: (ctrl.rect.width - 14.0 - right_w).max(32.0),
+                                width: (ctrl.rect.width - left_pad - 6.0 - right_w).max(32.0),
                                 height: ctrl.rect.height,
                             },
                             12.5,
@@ -3900,12 +4261,13 @@ impl ZeroCopyGpuPipeline {
                         } else {
                             self.stroke_round(ctrl.rect, 10.0, &border_b, 1.0);
                         }
+                        let title_top = ctrl.rect.y + ((ctrl.rect.height - 40.0) * 0.5).max(6.0);
                         self.draw_text(
                             &ctrl.label,
                             RectF {
-                                x: ctrl.rect.x + 6.0,
-                                y: ctrl.rect.y + 8.0,
-                                width: ctrl.rect.width - 12.0,
+                                x: ctrl.rect.x + 8.0,
+                                y: title_top,
+                                width: ctrl.rect.width - 16.0,
                                 height: 20.0,
                             },
                             13.0,
@@ -3918,9 +4280,9 @@ impl ZeroCopyGpuPipeline {
                         self.draw_text(
                             &ctrl.value_label,
                             RectF {
-                                x: ctrl.rect.x + 6.0,
-                                y: ctrl.rect.y + 28.0,
-                                width: ctrl.rect.width - 12.0,
+                                x: ctrl.rect.x + 8.0,
+                                y: title_top + 22.0,
+                                width: ctrl.rect.width - 16.0,
                                 height: 18.0,
                             },
                             11.0,
@@ -4628,8 +4990,13 @@ impl ZeroCopyGpuPipeline {
                         let dbrd = self.make_brush(tokens.danger)?;
                         self.fill_round(ctrl.rect, 9.0, &dsoft);
                         self.stroke_round(ctrl.rect, 9.0, &dbrd, 1.0);
+                        let danger_icon = match ctrl.action {
+                            InspectorControlAction::VoiceoverBarStop => VectorIcon::Square,
+                            _ if ctrl.id == "dlg.unsaved.discard" => VectorIcon::Close,
+                            _ => VectorIcon::Trash2,
+                        };
                         self.draw_vec_icon(
-                            VectorIcon::Trash2,
+                            danger_icon,
                             ctrl.rect.x + 18.0,
                             ctrl.rect.y + ctrl.rect.height * 0.5,
                             13.5,
@@ -5442,12 +5809,20 @@ impl ZeroCopyGpuPipeline {
                 PanelControlKind::KeycapRow => {
                     // Exact v2.5.0 `22_dialog_shortcuts.png`: label left, single unified right-aligned pill
                     let is_fixed = ctrl.action == InspectorControlAction::None;
+                    let measured_w = self.measure_text_width(
+                        &ctrl.value_label,
+                        11.5,
+                        DWRITE_FONT_WEIGHT_MEDIUM,
+                        FontFamilyKind::Mono,
+                        &state.locale,
+                    );
+                    let pill_w = (measured_w + 26.0).clamp(96.0, 228.0);
                     self.draw_text(
                         &ctrl.label,
                         RectF {
                             x: ctrl.rect.x + 2.0,
                             y: ctrl.rect.y,
-                            width: (ctrl.rect.width - 134.0).max(80.0),
+                            width: (ctrl.rect.width - pill_w - 10.0).max(80.0),
                             height: ctrl.rect.height,
                         },
                         13.0,
@@ -5457,14 +5832,6 @@ impl ZeroCopyGpuPipeline {
                         if is_fixed { tokens.muted } else { tokens.fg },
                         &state.locale,
                     )?;
-                    let measured_w = self.measure_text_width(
-                        &ctrl.value_label,
-                        11.5,
-                        DWRITE_FONT_WEIGHT_MEDIUM,
-                        FontFamilyKind::Mono,
-                        &state.locale,
-                    );
-                    let pill_w = (measured_w + 26.0).clamp(112.0, 168.0);
                     let kr = RectF {
                         x: ctrl.rect.x + ctrl.rect.width - pill_w,
                         y: ctrl.rect.y + 2.0,
@@ -6289,7 +6656,28 @@ impl ZeroCopyGpuPipeline {
                     &state.locale,
                 )?;
             }
-            // Mint status indicator dot (`8px` diameter at far right of meta row)
+            // F10-1: Real per-asset transcript status dot (`ready` green / `running` blue / `empty` amber / `failed` red / `idle` gray)
+            let asset_ref = state.doc.assets.iter().find(|a| a.id == *id);
+            let tr_opt = state
+                .doc
+                .transcripts
+                .iter()
+                .find(|t| t.asset_id == *id)
+                .or_else(|| state.doc.transcript.as_ref().filter(|t| t.asset_id == *id));
+            let dot_col = if state.stt_phase != crate::ui_model::SttPhase::Idle && selected {
+                RgbaColor::from_hex(0x3b82f6, 1.0)
+            } else if asset_ref.is_some_and(|a| a.transcription_failure.is_some()) {
+                RgbaColor::from_hex(0xef4444, 1.0)
+            } else if let Some(tr) = tr_opt {
+                if !tr.words.is_empty() || !tr.segments.is_empty() {
+                    tokens.brand
+                } else {
+                    RgbaColor::from_hex(0xf59e0b, 1.0)
+                }
+            } else {
+                tokens.muted.with_alpha(0.55)
+            };
+            let dot_b = self.make_brush(dot_col)?;
             self.d2d_context.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F {
@@ -6299,7 +6687,7 @@ impl ZeroCopyGpuPipeline {
                     radiusX: 4.0,
                     radiusY: 4.0,
                 },
-                &brand_b,
+                &dot_b,
             );
         }
 
@@ -6388,6 +6776,185 @@ impl ZeroCopyGpuPipeline {
             tokens.fg_2,
             &state.locale,
         )?;
+
+        // Names & terms STT glossary box (`STT-8`, visible when a media clip is selected or glossary is non-empty)
+        if layout.media_vocab_rect.width > 0.0 {
+            let v_focus = state.focused_input == Some(InputFocusTarget::SttVocabulary);
+            let v_bg = self.make_brush(tokens.surface_1)?;
+            let v_brd = self.make_brush(if v_focus { tokens.brand } else { tokens.border_hi })?;
+            self.fill_round(layout.media_vocab_rect, 8.0, &v_bg);
+            self.stroke_round(layout.media_vocab_rect, 8.0, &v_brd, if v_focus { 1.4 } else { 1.0 });
+            let v_lbl = "Names and terms";
+            self.draw_text(
+                v_lbl,
+                RectF {
+                    x: layout.media_vocab_rect.x + 12.0,
+                    y: layout.media_vocab_rect.y,
+                    width: 118.0,
+                    height: layout.media_vocab_rect.height,
+                },
+                11.5,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                tokens.muted,
+                &state.locale,
+            )?;
+            let v_val = if state.stt_vocabulary.is_empty() {
+                "Optional names, acronyms, product terms for transcription…"
+            } else {
+                &state.stt_vocabulary
+            };
+            self.draw_text(
+                v_val,
+                RectF {
+                    x: layout.media_vocab_rect.x + 132.0,
+                    y: layout.media_vocab_rect.y,
+                    width: (layout.media_vocab_rect.width - 144.0).max(40.0),
+                    height: layout.media_vocab_rect.height,
+                },
+                12.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                if state.stt_vocabulary.is_empty() {
+                    tokens.muted
+                } else {
+                    tokens.fg_emphasis
+                },
+                &state.locale,
+            )?;
+        }
+
+        // Non-blocking STT progress pill on Media Stage when transcribing (`STT-7`)
+        if state.stt_phase != crate::ui_model::SttPhase::Idle {
+            let stt_bar = RectF {
+                x: layout.media_import_btn.x,
+                y: layout.media_search_rect.y - 26.0,
+                width: layout.media_import_btn.width,
+                height: 22.0,
+            };
+            let p_bg = self.make_brush(tokens.surface_2)?;
+            let p_brd = self.make_brush(tokens.brand.with_alpha(0.5))?;
+            self.fill_round(stt_bar, 6.0, &p_bg);
+            self.stroke_round(stt_bar, 6.0, &p_brd, 1.0);
+            let txt = format!(
+                "{} · {:.0}%",
+                if state.stt_progress_label.is_empty() {
+                    "Transcribing…"
+                } else {
+                    &state.stt_progress_label
+                },
+                state.stt_progress_pct.clamp(0.0, 100.0)
+            );
+            self.draw_text(
+                &txt,
+                RectF { x: stt_bar.x + 10.0, y: stt_bar.y, width: stt_bar.width - 20.0, height: stt_bar.height },
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::UiTabular,
+                TextAlignKind::Natural,
+                tokens.brand,
+                &state.locale,
+            )?;
+        }
+
+        // F10-1: Right-side Media Detail drawer when an asset card is selected
+        if let Some(dp) = layout.media_detail_panel {
+            self.fill_round(dp, 12.0, &surface_b);
+            self.stroke_round(dp, 12.0, &border_hi_b, 1.0);
+            if let Some(asset) = state
+                .media_selected_asset_id
+                .as_deref()
+                .and_then(|aid| state.doc.assets.iter().find(|a| a.id == aid))
+            {
+                self.draw_text(
+                    &asset.label,
+                    RectF { x: dp.x + 14.0, y: dp.y + 14.0, width: dp.width - 56.0, height: 22.0 },
+                    13.5,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    tokens.fg_emphasis,
+                    &state.locale,
+                )?;
+                let dur_s = asset
+                    .duration_sec
+                    .map(format_timecode)
+                    .unwrap_or_else(|| "—".into());
+                let size_s = asset
+                    .size_bytes
+                    .map(crate::recordings_store::format_bytes_human)
+                    .unwrap_or_else(|| "—".into());
+                let res_s = asset
+                    .video
+                    .as_ref()
+                    .map(|v| format!("{}×{} · {:.0} fps", v.width, v.height, v.fps))
+                    .unwrap_or_else(|| format!("{:?}", asset.kind));
+                let tr_opt = state
+                    .doc
+                    .transcripts
+                    .iter()
+                    .find(|t| t.asset_id == asset.id)
+                    .or_else(|| state.doc.transcript.as_ref().filter(|t| t.asset_id == asset.id));
+                let tr_status = if let Some(ref fail) = asset.transcription_failure {
+                    format!("Failed: {}", fail.message)
+                } else if let Some(tr) = tr_opt {
+                    let lang = if tr.language.trim().is_empty() {
+                        "auto"
+                    } else {
+                        tr.language.as_str()
+                    };
+                    format!("Ready · {} words ({})", tr.words.len(), lang)
+                } else {
+                    "Not transcribed".into()
+                };
+                for (ri, (k, v)) in [
+                    ("Duration", dur_s),
+                    ("Size", size_s),
+                    ("Media", res_s),
+                    ("Transcript", tr_status),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let ry = dp.y + 50.0 + (ri as f32) * 24.0;
+                    self.draw_text(
+                        k,
+                        RectF { x: dp.x + 14.0, y: ry, width: 82.0, height: 18.0 },
+                        11.5,
+                        DWRITE_FONT_WEIGHT_MEDIUM,
+                        FontFamilyKind::Ui,
+                        TextAlignKind::Natural,
+                        tokens.muted,
+                        &state.locale,
+                    )?;
+                    self.draw_text(
+                        &v,
+                        RectF { x: dp.x + 98.0, y: ry, width: (dp.width - 112.0).max(40.0), height: 18.0 },
+                        11.5,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        FontFamilyKind::UiTabular,
+                        TextAlignKind::Trailing,
+                        tokens.fg,
+                        &state.locale,
+                    )?;
+                }
+                if state.stt_phase != crate::ui_model::SttPhase::Idle {
+                    let bar_r = RectF {
+                        x: dp.x + 14.0,
+                        y: dp.y + dp.height - 34.0,
+                        width: dp.width - 28.0,
+                        height: 18.0,
+                    };
+                    let track_b = self.make_brush(tokens.surface_2)?;
+                    self.fill_round(bar_r, 6.0, &track_b);
+                    let fill_w = (bar_r.width * (state.stt_progress_pct / 100.0).clamp(0.05, 1.0)).max(6.0);
+                    self.fill_round(RectF { width: fill_w, ..bar_r }, 6.0, &brand_b);
+                }
+            }
+            self.draw_panel_controls(state, &layout.media_detail_controls)?;
+        }
 
         // Live drag feedback when dragging a Media card onto the bottom Arrange clips dock
         if let Some(ActiveDrag::MediaCardDrag {

@@ -53,8 +53,8 @@ use crate::perf_telemetry::PerfTelemetry;
 
 pub use openscreen_app::scene_assets::{
     ensure_onnx_runtime_env, onnx_segmentation_ready, resolve_cursor_sprite_entries,
-    resolve_onnx_runtime_dll, resolve_scene_asset_path, resolve_scene_assets_in_place,
-    resolve_selfie_segmentation_model,
+    resolve_onnx_runtime_dll, resolve_scene_asset_path, resolve_scene_assets_for_document,
+    resolve_scene_assets_in_place, resolve_selfie_segmentation_model,
 };
 
 /// Live zero-copy playback session bound to a shared `ID3D11Device`.
@@ -75,9 +75,49 @@ pub struct CompositorLiveSession {
     loaded_cursor_smoothing: f32,
     scene_cursor_show: bool,
     scene_cursor_smoothing: f32,
+    full_scene: Option<Scene>,
+    synced_clip_idx: Option<usize>,
     scene_synced: bool,
     has_composed_frame: bool,
     anim_time_override_sec: Option<f64>,
+}
+
+/// Resolve the active `Scene` clip index and source window `(clip_index, source_start_sec, source_end_sec)`
+/// matching `build_scene_description`'s `resolve_visible_clips(doc)` ordering (`DEF-2`).
+fn resolve_scene_clip_window(
+    doc: &AxcutDocument,
+    timeline_sec: f64,
+    active_clip: &openscreen_core::document::AxcutClip,
+) -> (usize, f64, f64) {
+    let visible = openscreen_core::scene::resolve_visible_clips(doc);
+    if !visible.is_empty() {
+        if let Some((idx, seg)) = visible.iter().enumerate().find(|(_, seg)| {
+            timeline_sec >= seg.timeline_start_sec - 1e-6
+                && timeline_sec <= seg.timeline_end_sec + 1e-6
+        }) {
+            let s0 = seg.source_start_sec;
+            let s1 = seg
+                .source_end_sec
+                .unwrap_or(s0 + (seg.timeline_end_sec - seg.timeline_start_sec).max(0.1));
+            return (idx, s0, s1);
+        }
+        if let Some((idx, seg)) = visible
+            .iter()
+            .enumerate()
+            .find(|(_, seg)| seg.id == active_clip.id)
+        {
+            let s0 = seg.source_start_sec;
+            let s1 = seg
+                .source_end_sec
+                .unwrap_or(s0 + (seg.timeline_end_sec - seg.timeline_start_sec).max(0.1));
+            return (idx, s0, s1);
+        }
+    }
+    let s0 = active_clip.source_start_sec;
+    let s1 = active_clip
+        .source_end_sec
+        .unwrap_or(s0 + (active_clip.timeline_end_sec - active_clip.timeline_start_sec).max(0.1));
+    (0, s0, s1)
 }
 
 impl CompositorLiveSession {
@@ -114,6 +154,8 @@ impl CompositorLiveSession {
             loaded_cursor_smoothing: f32::NAN,
             scene_cursor_show: true,
             scene_cursor_smoothing: 0.0,
+            full_scene: None,
+            synced_clip_idx: None,
             scene_synced: false,
             has_composed_frame: false,
             anim_time_override_sec: None,
@@ -180,7 +222,7 @@ impl CompositorLiveSession {
                 fps: Some(fps.max(1.0)),
             },
         );
-        resolve_scene_assets_in_place(&mut scene_desc);
+        resolve_scene_assets_for_document(doc, &mut scene_desc);
         let json = serde_json::to_string(&scene_desc)?;
         let scene = Scene::from_json(&json)?;
         let mut lp = live_params_from_scene(&scene);
@@ -195,7 +237,8 @@ impl CompositorLiveSession {
             1
         };
         comp.set_live_params(lp);
-        comp.set_scene(Some(scene));
+        self.full_scene = Some(scene);
+        self.synced_clip_idx = None;
         self.scene_synced = true;
         Ok(())
     }
@@ -254,6 +297,14 @@ impl CompositorLiveSession {
                 }
             },
         };
+        let (clip_idx, win_s0, win_s1) =
+            resolve_scene_clip_window(doc, self.clock.timeline_sec, &clip);
+        if self.synced_clip_idx != Some(clip_idx) {
+            if let (Some(comp), Some(full)) = (self.compositor.as_ref(), self.full_scene.as_ref()) {
+                comp.set_scene(Some(full.for_clip_window(clip_idx, win_s0, win_s1)));
+                self.synced_clip_idx = Some(clip_idx);
+            }
+        }
         let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) else {
             self.has_composed_frame = false;
             return Ok(false);
@@ -383,7 +434,7 @@ impl CompositorLiveSession {
         let source_t = resolve_native_position(t, &visible, &doc.timeline.clips)
             .map(|p| p.source_time_sec as f32);
         let programme_t = self.anim_time_override_sec.unwrap_or(t);
-        comp.set_timeline_time(Some(t as f32));
+        comp.set_timeline_time(source_t.or(Some(t as f32)));
         comp.set_programme_time(Some(programme_t as f32));
         comp.set_cursor_time(source_t.or(Some(t as f32)));
     }
@@ -913,6 +964,8 @@ impl AsyncVideoWorker {
         let mut scene_cursor_smoothing: f32 = 0.0;
         let mut gop_cache = GopGpuCache::new();
         let mut current_doc: Option<Arc<AxcutDocument>> = None;
+        let mut full_scene: Option<Scene> = None;
+        let mut synced_clip_idx: Option<usize> = None;
         let mut synced_scene_gen: u64 = u64::MAX;
         let mut last_gen: u64 = 0;
         let mut last_decoded_source_sec: f64 = -10.0;
@@ -985,7 +1038,7 @@ impl AsyncVideoWorker {
                         fps: Some(60.0),
                     },
                 );
-                resolve_scene_assets_in_place(&mut scene_desc);
+                resolve_scene_assets_for_document(doc, &mut scene_desc);
                 match serde_json::to_string(&scene_desc)
                     .map_err(anyhow::Error::from)
                     .and_then(|json| Scene::from_json(&json))
@@ -998,7 +1051,8 @@ impl AsyncVideoWorker {
                         cfg.bg_blur = scene.effects.blur;
                         full_mblur_n = if scene.effects.motion_blur > 0.01 { 8 } else { 1 };
                         comp.set_live_params(lp);
-                        comp.set_scene(Some(scene));
+                        full_scene = Some(scene);
+                        synced_clip_idx = None;
                         synced_scene_gen = req.scene_gen;
                     }
                     Err(err) => {
@@ -1051,6 +1105,14 @@ impl AsyncVideoWorker {
                     None => continue,
                 },
             };
+            let (active_clip_idx, win_s0, win_s1) =
+                resolve_scene_clip_window(doc, req.timeline_sec, &clip);
+            if synced_clip_idx != Some(active_clip_idx) {
+                if let Some(ref full) = full_scene {
+                    comp.set_scene(Some(full.for_clip_window(active_clip_idx, win_s0, win_s1)));
+                    synced_clip_idx = Some(active_clip_idx);
+                }
+            }
             let Some(asset) = doc.assets.iter().find(|a| a.id == clip.asset_id) else {
                 continue;
             };
@@ -1060,7 +1122,8 @@ impl AsyncVideoWorker {
                 continue;
             }
 
-            let clip_hash = hash_str_u64(&screen_file);
+            let clip_hash = hash_str_u64(&screen_file)
+                ^ ((active_clip_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let approx_fps = asset
                 .video
                 .as_ref()
@@ -1185,7 +1248,7 @@ impl AsyncVideoWorker {
             };
 
             let programme_t = req.anim_override_sec.unwrap_or(req.timeline_sec);
-            comp.set_timeline_time(Some(req.timeline_sec as f32));
+            comp.set_timeline_time(Some(source_time_sec as f32));
             comp.set_programme_time(Some(programme_t as f32));
             comp.set_cursor_time(Some(source_time_sec as f32));
             comp.set_has_webcam(has_cam);
@@ -1281,6 +1344,37 @@ pub fn export_project_video(
     )
 }
 
+/// Structured outcome returned by `export_project_native_cancellable` (`EXP-3`, `EXP-5`).
+#[derive(Debug, Clone)]
+pub struct NativeExportOutcome {
+    pub frames: u64,
+    pub video_duration_s: f64,
+    pub wall_s: f64,
+    pub fps: f64,
+    pub output_path: std::path::PathBuf,
+    pub output_bytes: u64,
+    pub cancelled: bool,
+    pub used_cpu_fallback: bool,
+}
+
+/// Full native export options matching v2.5.0 MP4 & GIF contracts (`EXP-6`, `EXP-8`, `EXP-9`).
+pub struct NativeExportRequest<'a> {
+    pub doc: &'a AxcutDocument,
+    pub format: &'a str,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub quality_tier: &'a str,
+    pub gif_loop: bool,
+    pub mute_recording: bool,
+    pub out_path: &'a Path,
+}
+
+/// Construct a direct `ExportControl` token so UI `Cancel` aborts mid-audio/palette/mux immediately (`EXP-5`).
+pub fn new_export_control() -> ExportControl {
+    ExportControl::default()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn export_project_video_cancellable(
     doc: &AxcutDocument,
@@ -1290,25 +1384,62 @@ pub fn export_project_video_cancellable(
     fps: u32,
     out_path: &Path,
     cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    mut progress: impl FnMut(u64),
+    progress: impl FnMut(u64),
 ) -> Result<String> {
+    let ctrl = ExportControl::default();
+    let req = NativeExportRequest {
+        doc,
+        format,
+        width,
+        height,
+        fps,
+        quality_tier: "1080p",
+        gif_loop: true,
+        mute_recording: false,
+        out_path,
+    };
+    let out = export_project_native_cancellable(req, cancel_flag, ctrl, progress)?;
+    if out.cancelled {
+        bail!("Export cancelled");
+    }
+    Ok(format!(
+        "Exported {} frames ({:.1}s @ {:.1} fps) in {:.1}s -> {}",
+        out.frames,
+        out.video_duration_s,
+        out.fps,
+        out.wall_s,
+        out.output_path.display()
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn export_project_native_cancellable(
+    req: NativeExportRequest<'_>,
+    cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    export_ctrl: ExportControl,
+    mut progress: impl FnMut(u64),
+) -> Result<NativeExportOutcome> {
     use std::sync::atomic::Ordering;
+    let started = std::time::Instant::now();
     let _ = ensure_onnx_runtime_env();
-    let gpu = Gpu::create_backend(Backend::Hardware, false)
-        .or_else(|_| Gpu::create_backend(Backend::Cpu, false))?;
-    let (norm_w, norm_h) = Compositor::normalize_render_size(width.max(320), height.max(240));
+    let (gpu, used_cpu_fallback) = match Gpu::create_backend(Backend::Hardware, false) {
+        Ok(g) => (g, false),
+        Err(_) => (Gpu::create_backend(Backend::Cpu, false)?, true),
+    };
+    let (norm_w, norm_h) = Compositor::normalize_render_size(req.width.max(320), req.height.max(240));
     let comp = Compositor::new_sized(&gpu, norm_w, norm_h)?;
 
     let mut scene_desc = build_scene_description(
-        doc,
+        req.doc,
         SceneOutput {
             width: norm_w,
             height: norm_h,
-            fps: Some(fps.max(1) as f64),
+            fps: Some(req.fps.max(1) as f64),
         },
     );
-    resolve_scene_assets_in_place(&mut scene_desc);
+    resolve_scene_assets_for_document(req.doc, &mut scene_desc);
 
+    let silent = openscreen_core::export::export_is_silent(req.doc, req.mute_recording);
     let clips: Vec<ClipSource> = scene_desc
         .clips
         .iter()
@@ -1319,7 +1450,7 @@ pub fn export_project_video_cancellable(
             source_start_sec: c.source_start_sec,
             source_end_sec: c.source_end_sec,
             webcam_offset_sec: c.webcam_offset_sec,
-            has_audio: c.has_audio,
+            has_audio: if silent { false } else { c.has_audio },
         })
         .collect();
     if clips.is_empty() {
@@ -1328,6 +1459,7 @@ pub fn export_project_video_cancellable(
 
     let json = serde_json::to_string(&scene_desc)?;
     let scene = Scene::from_json(&json)?;
+    let cursor_smoothing = scene.cursor.smoothing;
     let has_webcam = clips
         .iter()
         .any(|c| webcam_is_real(&c.webcam, &c.screen) && Path::new(&c.webcam).is_file());
@@ -1344,66 +1476,139 @@ pub fn export_project_video_cancellable(
     comp.set_live_params(lp);
     comp.set_scene(Some(scene));
 
+    // Preload smoothed fallback cursor track for clip 0 (`EXP-8`); multi-clip timeline_walk loads per-clip tracks with smoothing too.
     let cursor_path = format!("{}.cursor.json", clips[0].screen);
     if Path::new(&cursor_path).is_file() {
         if let Ok(track) = CursorTrack::load(&cursor_path, 0.0, 24.0 * 3600.0) {
-            comp.set_cursor(track);
+            comp.set_cursor(track.smoothed(cursor_smoothing));
         }
     }
 
-    let export_ctrl = ExportControl::default();
+    // Write to an atomic `.partial` sibling so Cancel/Error NEVER corrupts an existing destination file (`EXP-5`).
+    let ext = if req.format.eq_ignore_ascii_case("gif") {
+        "gif"
+    } else {
+        "mp4"
+    };
+    let parent = req.out_path.parent().unwrap_or_else(|| Path::new("."));
+    let _ = std::fs::create_dir_all(parent);
+    let partial_name = format!(
+        ".openscreen-{}-{}.partial.{ext}",
+        std::process::id(),
+        openscreen_core::store::next_unique_id("exp")
+    );
+    let partial_path = parent.join(partial_name);
+    let partial_str = partial_path.to_string_lossy().into_owned();
+
+    let ctrl_for_cb = export_ctrl.clone();
     let mut progress_with_cancel = |frames: u64| {
         if cancel_flag.load(Ordering::Relaxed) {
-            let _ = export_ctrl.cancel();
+            let _ = ctrl_for_cb.cancel();
         }
         progress(frames);
     };
 
-    let out_str = out_path.to_string_lossy().into_owned();
-    if format.eq_ignore_ascii_case("gif") {
+    let run_res: Result<(u64, f64, f64)> = if req.format.eq_ignore_ascii_case("gif") {
         let params = GifExportParams {
             width: Some(norm_w),
             height: Some(norm_h),
-            fps: Some(fps.clamp(5, 30)),
-            loop_count: None,
+            fps: Some(req.fps.clamp(5, 30)),
+            loop_count: Some(if req.gif_loop { 0 } else { 1 }),
             dither: true,
         };
-        let stats = export_gif_cancellable(
+        export_gif_cancellable(
             &clips,
-            out_path,
+            &partial_path,
             &gpu,
             &comp,
             &cfg,
             &params,
             &mut progress_with_cancel,
             &export_ctrl,
-        )?;
-        Ok(format!(
-            "Exported {} GIF frames ({:.1}s) -> {}",
-            stats.frames, stats.video_duration_s, out_str
-        ))
+        )
+        .map(|s| (s.frames, s.video_duration_s, req.fps.clamp(5, 30) as f64))
     } else {
+        let bitrate = openscreen_core::export::target_mp4_bitrate_bps(
+            norm_w,
+            norm_h,
+            req.fps.clamp(1, 120) as f64,
+            req.quality_tier,
+        );
         let params = ExportParams {
             width: norm_w,
             height: norm_h,
-            fps: Some(fps.clamp(1, 120)),
+            fps: Some(req.fps.clamp(1, 120)),
             codec: ExportCodec::H264,
-            bit_rate: None,
+            bit_rate: Some(bitrate as i64),
         };
-        let stats = run_composited_multi_cancellable(
+        run_composited_multi_cancellable(
             &clips,
-            &out_str,
+            &partial_str,
             &gpu,
             &comp,
             &cfg,
             &params,
             &mut progress_with_cancel,
             &export_ctrl,
-        )?;
-        Ok(format!(
-            "Exported {} frames ({:.1}s @ {:.1} fps) -> {}",
-            stats.frames, stats.video_duration_s, stats.fps, out_str
-        ))
+        )
+        .map(|s| (s.frames, s.video_duration_s, s.fps))
+    };
+
+    match run_res {
+        Ok((frames, video_duration_s, out_fps)) => {
+            if cancel_flag.load(Ordering::Relaxed) || export_ctrl.check().is_err() {
+                let _ = std::fs::remove_file(&partial_path);
+                return Ok(NativeExportOutcome {
+                    frames,
+                    video_duration_s,
+                    wall_s: started.elapsed().as_secs_f64(),
+                    fps: out_fps,
+                    output_path: req.out_path.to_path_buf(),
+                    output_bytes: 0,
+                    cancelled: true,
+                    used_cpu_fallback,
+                });
+            }
+            if req.out_path.exists() {
+                let _ = std::fs::remove_file(req.out_path);
+            }
+            std::fs::rename(&partial_path, req.out_path).or_else(|_| {
+                std::fs::copy(&partial_path, req.out_path)?;
+                let _ = std::fs::remove_file(&partial_path);
+                Ok::<(), anyhow::Error>(())
+            })?;
+            let output_bytes = std::fs::metadata(req.out_path).map(|m| m.len()).unwrap_or(0);
+            Ok(NativeExportOutcome {
+                frames,
+                video_duration_s,
+                wall_s: started.elapsed().as_secs_f64(),
+                fps: out_fps,
+                output_path: req.out_path.to_path_buf(),
+                output_bytes,
+                cancelled: false,
+                used_cpu_fallback,
+            })
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&partial_path);
+            let is_cancelled = cancel_flag.load(Ordering::Relaxed)
+                || export_ctrl.check().is_err()
+                || err.to_string().to_ascii_lowercase().contains("cancel");
+            if is_cancelled {
+                Ok(NativeExportOutcome {
+                    frames: 0,
+                    video_duration_s: 0.0,
+                    wall_s: started.elapsed().as_secs_f64(),
+                    fps: req.fps as f64,
+                    output_path: req.out_path.to_path_buf(),
+                    output_bytes: 0,
+                    cancelled: true,
+                    used_cpu_fallback,
+                })
+            } else {
+                Err(err)
+            }
+        }
     }
 }
 

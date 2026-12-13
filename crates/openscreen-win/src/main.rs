@@ -202,6 +202,17 @@ fn run_windows_app() -> anyhow::Result<()> {
 
     let _ = openscreen_win::settings_store::ensure_onnx_runtime_env();
     let args = parse_args();
+    let _single_instance = if !args.smoke_offscreen {
+        match openscreen_win::win_shell::acquire_single_instance(&default_app_config_dir()) {
+            Some(guard) => Some(guard),
+            None => {
+                eprintln!("[single-instance] Existing OpenScreen instance focused; exiting.");
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
     let (doc, resolved_project_path) = load_initial_document(
         args.project_file.as_ref(),
         args.projects_dir.as_ref(),
@@ -279,7 +290,43 @@ fn run_windows_app() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let bt = std::backtrace::Backtrace::force_capture();
+        let entry = format!(
+            "[{}] PANIC at {loc}: {payload}\n{bt}\n---\n",
+            utc_iso_now()
+        );
+        eprintln!("{entry}");
+        let log_dir = default_app_config_dir().join("logs");
+        if std::fs::create_dir_all(&log_dir).is_ok() {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_dir.join("native-panic.log"))
+            {
+                let _ = f.write_all(entry.as_bytes());
+            }
+        }
+        prev(info);
+    }));
+}
+
 fn main() -> ExitCode {
+    install_panic_hook();
     match run_windows_app() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

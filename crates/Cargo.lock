@@ -1283,7 +1283,7 @@ dependencies = [
 
 [[package]]
 name = "openscreen-win"
-version = "0.0.0"
+version = "2.5.0"
 dependencies = [
  "accesskit",
  "accesskit_windows",

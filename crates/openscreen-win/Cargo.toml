@@ -1,6 +1,6 @@
 [package]
 name = "openscreen-win"
-version.workspace = true
+version = "2.5.0"
 edition.workspace = true
 license = "MIT"
 description = "Windows native application (Win32 + D3D11 + DirectComposition + Direct2D + DirectWrite + WASAPI + UIA)"
@@ -41,6 +41,7 @@ windows = { workspace = true, features = [
     "Win32_Media_DirectShow",
     "Win32_Media_MediaFoundation",
     "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",

@@ -49,7 +49,11 @@ fn format_export_dims(state: &EditorPilotState, quality: &str) -> String {
         quality,
         Some(&state.aspect_ratio),
     );
-    format!("{w} × {h}")
+    if openscreen_core::export::would_upscale_export(w, h, &state.doc) {
+        format!("{w} × {h} · Upscale")
+    } else {
+        format!("{w} × {h}")
+    }
 }
 
 pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> DialogLayoutResult {
@@ -57,9 +61,34 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
     match state.dialog {
         ActiveDialog::None => DialogLayoutResult::simple(None, ctrls),
         ActiveDialog::Export => {
-            // Exact v2.5.0 `20_dialog_export.png`: centered 960×392 card at y=54 (top border y=53, bottom y=444)
+            // Exact v2.5.0 `20_dialog_export.png` in idle MP4 state: 960×392 at y=54.
+            // Dynamically expands for GIF 2×2 sizes + Loop toggle, inline ProgressBlock,
+            // Done card (+ First-Export GitHub Star callout), Error card, or CPU-WARP notice.
+            let is_gif = state.export_format == "gif";
+            let is_busy = state.export_is_busy();
+            let gif_extra_h = if is_gif { 114.0_f32 } else { 0.0 };
+            let cpu_banner_h = if state.export_used_cpu_compositor
+                && state.export_phase != ExportPhase::Done
+            {
+                38.0_f32
+            } else {
+                0.0
+            };
+            let phase_extra_h = match state.export_phase {
+                ExportPhase::Idle => 0.0,
+                ExportPhase::Configuring | ExportPhase::Rendering | ExportPhase::Writing => 78.0,
+                ExportPhase::Done => {
+                    if state.export_star_prompt_visible {
+                        182.0
+                    } else {
+                        102.0
+                    }
+                }
+                ExportPhase::Error => 62.0,
+            };
+            let target_h = 392.0 + gif_extra_h + cpu_banner_h + phase_extra_h;
             let pw = 960.0_f32.min((w - 40.0).max(520.0));
-            let ph = 392.0_f32.min((h - 40.0).max(360.0));
+            let ph = target_h.min((h - 32.0).max(360.0));
             let panel = RectF {
                 x: ((w - pw) * 0.5).round(),
                 y: 54.0_f32.min((h - ph - 12.0).max(12.0)).round(),
@@ -68,23 +97,25 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             };
             let ix = panel.x + 28.0;
             let iw = panel.width - 56.0;
-            ctrls.push(PanelControl {
-                id: "dlg.closeX".into(),
-                rect: RectF {
-                    x: panel.x + panel.width - 44.0,
-                    y: panel.y + 18.0,
-                    width: 28.0,
-                    height: 28.0,
-                },
-                kind: PanelControlKind::PillButton,
-                label: "×".into(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::GhostButton,
-                action: InspectorControlAction::DialogCancel,
-            });
+            if !is_busy {
+                ctrls.push(PanelControl {
+                    id: "dlg.closeX".into(),
+                    rect: RectF {
+                        x: panel.x + panel.width - 44.0,
+                        y: panel.y + 18.0,
+                        width: 28.0,
+                        height: 28.0,
+                    },
+                    kind: PanelControlKind::PillButton,
+                    label: "×".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::GhostButton,
+                    action: InspectorControlAction::CloseExportModal,
+                });
+            }
 
             // Row 1: 2 equal Format cards (`MP4` | `GIF`) at exact Legacy y=143..187
             let mut y = panel.y + 91.0;
@@ -111,61 +142,111 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::ExportFormatCard(icon),
-                    action: InspectorControlAction::DialogSelectFormat(fmt),
+                    action: if is_busy {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::DialogSelectFormat(fmt)
+                    },
                 });
             }
             y += 64.0;
 
-            // Row 2: Quality (exact v2.5.0 label `"Quality"`, y=207, cards y=230..282)
-            ctrls.push(PanelControl {
-                id: "dlg.q.hdr".into(),
-                rect: RectF { x: ix, y, width: iw, height: 18.0 },
-                kind: PanelControlKind::SectionHeader,
-                label: state.tr("dialogs.export.quality", "Quality").to_string(),
-                value_label: String::new(),
-                active: false,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
-                action: InspectorControlAction::None,
-            });
-            y += 23.0;
-            let quality_opts: [(&str, String); 3] = if state.export_format == "gif" {
-                [
-                    ("480p", format_export_dims(state, "480p")),
-                    ("720p", format_export_dims(state, "720p")),
-                    ("1080p", format_export_dims(state, "1080p")),
-                ]
+            if is_gif {
+                // Row 2 (GIF): 2×2 non-upscaling Size preset grid (`Original`/`Large`/`Medium`/`Small`)
+                ctrls.push(PanelControl {
+                    id: "dlg.gifSize.hdr".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state.tr("dialogs.export.size", "Size").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 23.0;
+                let (base_w, base_h) = openscreen_core::scene::compute_export_dimensions(
+                    &state.doc,
+                    "Source",
+                    Some(&state.aspect_ratio),
+                );
+                let choices = openscreen_core::export::compute_gif_size_choices(base_w, base_h);
+                let gw = (iw - 10.0) * 0.5;
+                for (i, &(preset, cw, ch)) in choices.iter().enumerate() {
+                    let col = i % 2;
+                    let row = i / 2;
+                    ctrls.push(PanelControl {
+                        id: format!("dlg.gifSize.{}", preset.id()),
+                        rect: RectF {
+                            x: ix + (col as f32) * (gw + 10.0),
+                            y: y + (row as f32) * 56.0,
+                            width: gw,
+                            height: 48.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: preset.label().into(),
+                        value_label: format!("{cw} × {ch}"),
+                        active: state.export_gif_size == preset,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::ExportQualityCard,
+                        action: if is_busy {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::SetExportGifSize(preset)
+                        },
+                    });
+                }
+                y += 116.0;
             } else {
-                [
+                // Row 2 (MP4): Quality (exact v2.5.0 label `"Quality"`, y=207, cards y=230..282)
+                ctrls.push(PanelControl {
+                    id: "dlg.q.hdr".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state.tr("dialogs.export.quality", "Quality").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 23.0;
+                let quality_opts: [(&str, String); 3] = [
                     ("720p", format_export_dims(state, "720p")),
                     ("1080p", format_export_dims(state, "1080p")),
                     ("Source", format_export_dims(state, "Source")),
-                ]
-            };
-            let qw = (iw - 20.0) / 3.0;
-            for (i, (q, dims)) in quality_opts.iter().enumerate() {
-                ctrls.push(PanelControl {
-                    id: format!("dlg.q.{q}"),
-                    rect: RectF {
-                        x: ix + (i as f32) * (qw + 10.0),
-                        y,
-                        width: qw,
-                        height: 52.0,
-                    },
-                    kind: PanelControlKind::PillButton,
-                    label: (*q).into(),
-                    value_label: dims.clone(),
-                    active: state.export_quality == *q,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::ExportQualityCard,
-                    action: InspectorControlAction::DialogSelectQuality(q),
-                });
+                ];
+                let qw = (iw - 20.0) / 3.0;
+                for (i, (q, dims)) in quality_opts.iter().enumerate() {
+                    ctrls.push(PanelControl {
+                        id: format!("dlg.q.{q}"),
+                        rect: RectF {
+                            x: ix + (i as f32) * (qw + 10.0),
+                            y,
+                            width: qw,
+                            height: 52.0,
+                        },
+                        kind: PanelControlKind::PillButton,
+                        label: (*q).into(),
+                        value_label: dims.clone(),
+                        active: state.export_quality == *q,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::ExportQualityCard,
+                        action: if is_busy {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::DialogSelectQuality(q)
+                        },
+                    });
+                }
+                y += 67.0;
             }
-            y += 67.0;
 
-            // Row 3: Frame rate (`24 | 30 | 60` for MP4, `10 | 15 | 20 | 30` for GIF, y=297, pills y=320..355)
+            // Row 3: Frame rate (`24 | 30 | 60` for MP4, `10 | 15 | 20 | 30` for GIF)
             ctrls.push(PanelControl {
                 id: "dlg.fps.hdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 18.0 },
@@ -179,7 +260,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 action: InspectorControlAction::None,
             });
             y += 23.0;
-            let fps_opts: &[u32] = if state.export_format == "gif" {
+            let fps_opts: &[u32] = if is_gif {
                 &[10, 15, 20, 30]
             } else {
                 &[24, 30, 60]
@@ -202,61 +283,168 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::DialogSelectFps(fps),
+                    action: if is_busy {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::DialogSelectFps(fps)
+                    },
                 });
             }
+            y += 45.0;
 
-            // Footer bottom-right: `Cancel` + compact mint `[Download] Export MP4` at exact y=386..420
-            let fy = panel.y + 334.0;
-            let confirm_w = 118.0_f32;
-            let confirm_x = ix + iw - confirm_w;
-            let cancel_w = if state.export_running { 126.0 } else { 72.0 };
-            let cancel_x = confirm_x - 10.0 - cancel_w;
-            if state.export_running {
+            if is_gif {
+                // Loop GIF toggle + summary line (`15 FPS · Medium (W × H) · Loop on`)
+                let (base_w, base_h) = openscreen_core::scene::compute_export_dimensions(
+                    &state.doc,
+                    "Source",
+                    Some(&state.aspect_ratio),
+                );
+                let choices = openscreen_core::export::compute_gif_size_choices(base_w, base_h);
+                let &(picked_preset, picked_w, picked_h) = choices
+                    .iter()
+                    .find(|&&(p, _, _)| p == state.export_gif_size)
+                    .unwrap_or(&choices[2]);
+                let summary = format!(
+                    "{} FPS · {} ({picked_w} × {picked_h}) · {}",
+                    state.export_fps,
+                    picked_preset.label(),
+                    if state.export_gif_loop { "Loop on" } else { "Loop off" }
+                );
                 ctrls.push(PanelControl {
-                    id: "dlg.cancelExport".into(),
-                    rect: RectF { x: cancel_x, y: fy, width: cancel_w, height: 34.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "Cancel export".into(),
-                    value_label: String::new(),
-                    active: true,
+                    id: "dlg.gifLoop".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state.tr("dialogs.export.loopGif", "Loop GIF").to_string(),
+                    value_label: summary,
+                    active: state.export_gif_loop,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::CancelExport,
+                    action: if is_busy {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::ToggleExportGifLoop
+                    },
                 });
-            } else {
-                if state.export_last_output_path.is_some() {
-                    ctrls.push(PanelControl {
-                        id: "dlg.exportReveal".into(),
-                        rect: RectF { x: ix, y: fy, width: 118.0, height: 34.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Show file".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::RevealExportFile,
-                    });
-                }
+                y += 42.0;
+            }
+
+            // Inline Done / Star action buttons (cards themselves are drawn in `gpu_dialogs.rs`)
+            let status_top_y = y + cpu_banner_h + 6.0;
+            if state.export_phase == ExportPhase::Done {
+                let btn_y = status_top_y + 52.0;
                 ctrls.push(PanelControl {
-                    id: "dlg.cancel".into(),
-                    rect: RectF { x: cancel_x, y: fy, width: cancel_w, height: 34.0 },
+                    id: "dlg.exportReveal".into(),
+                    rect: RectF { x: ix + 16.0, y: btn_y, width: 132.0, height: 30.0 },
                     kind: PanelControlKind::PillButton,
-                    label: state.tr("common.actions.cancel", "Cancel").to_string(),
+                    label: state
+                        .tr("dialogs.export.showInFolder", "Show in folder")
+                        .to_string(),
                     value_label: String::new(),
                     active: false,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::DialogCancel,
+                    action: InspectorControlAction::RevealExportFile,
+                });
+                ctrls.push(PanelControl {
+                    id: "dlg.exportOpen".into(),
+                    rect: RectF { x: ix + 158.0, y: btn_y, width: 92.0, height: 30.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: state.tr("common.actions.open", "Open").to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::OpenExportFile,
+                });
+                if state.export_star_prompt_visible {
+                    let star_y = status_top_y + 102.0;
+                    ctrls.push(PanelControl {
+                        id: "dlg.exportStar".into(),
+                        rect: RectF { x: ix + 16.0, y: star_y + 34.0, width: 148.0, height: 28.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: "★ Star on GitHub".into(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ExportStarOnGithub,
+                    });
+                    ctrls.push(PanelControl {
+                        id: "dlg.exportStarDismiss".into(),
+                        rect: RectF { x: ix + 174.0, y: star_y + 34.0, width: 96.0, height: 28.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "No thanks".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::DismissExportStarPrompt,
+                    });
+                }
+            }
+
+            // Footer bottom-right: anchored to `panel.y + panel.height - 58.0`
+            // (exact `panel.y + 334.0` when `panel.height == 392.0` for `20_dialog_export.png`!)
+            let fy = panel.y + panel.height - 58.0;
+            let confirm_w = 122.0_f32;
+            let confirm_x = ix + iw - confirm_w;
+            let cancel_w = if is_busy && state.export_cancel_pending {
+                112.0
+            } else {
+                76.0
+            };
+            let cancel_x = confirm_x - 10.0 - cancel_w;
+            if is_busy {
+                ctrls.push(PanelControl {
+                    id: "dlg.cancelExport".into(),
+                    rect: RectF { x: cancel_x, y: fy, width: cancel_w, height: 34.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: if state.export_cancel_pending {
+                        "Cancelling…".into()
+                    } else {
+                        state.tr("common.actions.cancel", "Cancel").to_string()
+                    },
+                    value_label: String::new(),
+                    active: !state.export_cancel_pending,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: if state.export_cancel_pending {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::CancelExport
+                    },
+                });
+            } else {
+                let sec_lbl = if state.export_phase == ExportPhase::Done {
+                    state.tr("common.actions.close", "Close")
+                } else {
+                    state.tr("common.actions.cancel", "Cancel")
+                };
+                ctrls.push(PanelControl {
+                    id: "dlg.cancel".into(),
+                    rect: RectF { x: cancel_x, y: fy, width: cancel_w, height: 34.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: sec_lbl.to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::CloseExportModal,
                 });
             }
-            let export_lbl = if state.export_format == "gif" {
-                state.tr("settings.export.gifButton", "Export GIF")
-            } else {
-                "Export MP4"
+            let export_lbl = match state.export_phase {
+                ExportPhase::Configuring => "Starting…",
+                ExportPhase::Rendering => "Rendering…",
+                ExportPhase::Writing => "Saving…",
+                _ if is_gif => state.tr("settings.export.gifButton", "Export GIF"),
+                _ => "Export MP4",
             };
             ctrls.push(PanelControl {
                 id: "dlg.confirm".into(),
@@ -264,11 +452,15 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 kind: PanelControlKind::ActionButton,
                 label: export_lbl.to_string(),
                 value_label: String::new(),
-                active: true,
+                active: !is_busy,
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::PrimaryIconButton(crate::lucide_data::VectorIcon::Download),
-                action: InspectorControlAction::DialogConfirmExport,
+                action: if is_busy {
+                    InspectorControlAction::None
+                } else {
+                    InspectorControlAction::DialogConfirmExport
+                },
             });
             DialogLayoutResult::simple(Some(panel), ctrls)
         }
@@ -431,13 +623,21 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     id: "dlg.set.refreshModels".into(),
                     rect: RectF { x: ix + iw - refresh_w, y, width: refresh_w, height: 36.0 },
                     kind: PanelControlKind::PillButton,
-                    label: "Models ↻".into(),
+                    label: if state.settings_loading_models {
+                        "Loading…".into()
+                    } else {
+                        "Models ↻".into()
+                    },
                     value_label: String::new(),
-                    active: false,
+                    active: state.settings_loading_models,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::RefreshLlmModels,
+                    action: if state.settings_loading_models {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::RefreshLlmModels
+                    },
                 });
                 y += 44.0;
                 if crate::settings_store::provider_supports_reasoning(&state.provider_id) {
@@ -485,13 +685,21 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     id: "dlg.set.testLlm".into(),
                     rect: RectF { x: ix, y, width: bw, height: 34.0 },
                     kind: PanelControlKind::PillButton,
-                    label: "Test Connection".into(),
+                    label: if state.settings_testing_llm {
+                        "Testing…".into()
+                    } else {
+                        "Test Connection".into()
+                    },
                     value_label: String::new(),
-                    active: false,
+                    active: state.settings_testing_llm,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::TestLlmConnection,
+                    action: if state.settings_testing_llm {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::TestLlmConnection
+                    },
                 });
                 body_ctrls.push(PanelControl {
                     id: "dlg.set.clearKey".into(),
@@ -738,33 +946,37 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 });
                 y += 78.0;
 
-                // Expand MCP connection details right here when MCP is enabled (`S10/step_06..08`)
+                // Always keep Port & CLI setup snippets accessible below the fold (even when MCP is off, `F9-3`),
+                // while preserving exact above-the-fold `21_dialog_ai_settings.png` framing!
+                if !(st.enabled || st.running) {
+                    y = y.max(body_rect.y + body_rect.height + 16.0);
+                }
+                body_ctrls.push(PanelControl {
+                    id: "dlg.set.mcp.port".into(),
+                    rect: RectF { x: ix, y, width: iw - 94.0, height: 32.0 },
+                    kind: PanelControlKind::TextInput,
+                    label: "Port".into(),
+                    value_label: state.mcp_port_draft.clone(),
+                    active: state.focused_input == Some(InputFocusTarget::McpPortInput),
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::McpPortInput),
+                });
+                body_ctrls.push(PanelControl {
+                    id: "dlg.set.mcp.portApply".into(),
+                    rect: RectF { x: ix + iw - 88.0, y, width: 88.0, height: 32.0 },
+                    kind: PanelControlKind::ActionButton,
+                    label: "Apply".into(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ApplyMcpPort,
+                });
+                y += 40.0;
                 if st.enabled || st.running {
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.mcp.port".into(),
-                        rect: RectF { x: ix, y, width: iw - 94.0, height: 32.0 },
-                        kind: PanelControlKind::TextInput,
-                        label: "Port".into(),
-                        value_label: state.mcp_port_draft.clone(),
-                        active: state.focused_input == Some(InputFocusTarget::McpPortInput),
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::FocusSettingsField(InputFocusTarget::McpPortInput),
-                    });
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.mcp.portApply".into(),
-                        rect: RectF { x: ix + iw - 88.0, y, width: 88.0, height: 32.0 },
-                        kind: PanelControlKind::ActionButton,
-                        label: "Apply".into(),
-                        value_label: String::new(),
-                        active: true,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::ApplyMcpPort,
-                    });
-                    y += 40.0;
                     let tok_disp = if state.mcp_show_token && !st.token.is_empty() {
                         st.token.clone()
                     } else {
@@ -809,36 +1021,68 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         });
                     }
                     y += 38.0;
-                    let hw = (iw - 10.0) * 0.5;
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.mcp.copyClaude".into(),
-                        rect: RectF { x: ix, y, width: hw, height: 30.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Copy Claude Code cmd".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::CopyMcpClaudeCmd,
-                    });
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.mcp.copyCodex".into(),
-                        rect: RectF { x: ix + hw + 10.0, y, width: hw, height: 30.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Copy Codex CLI cmd".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::CopyMcpCodexCmd,
-                    });
-                    y += 44.0;
-                } else {
-                    // Push T-002 cleanly below the initial fold so `21_dialog_ai_settings.png` is 100% faithful above fold!
-                    y = y.max(body_rect.y + body_rect.height + 24.0);
                 }
+                let mcp_port = state
+                    .mcp_port_draft
+                    .trim()
+                    .parse::<u16>()
+                    .unwrap_or(st.port);
+                let claude_snippet = format!(
+                    "claude mcp add --transport http openscreen http://127.0.0.1:{mcp_port}/mcp"
+                );
+                let codex_snippet = format!(
+                    "codex mcp add openscreen --url http://127.0.0.1:{mcp_port}/mcp"
+                );
+                body_ctrls.push(PanelControl {
+                    id: "dlg.set.mcp.claudeSnippet".into(),
+                    rect: RectF { x: ix, y, width: iw - 134.0, height: 30.0 },
+                    kind: PanelControlKind::TextInput,
+                    label: "Claude Code".into(),
+                    value_label: claude_snippet,
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::CopyMcpClaudeCmd,
+                });
+                body_ctrls.push(PanelControl {
+                    id: "dlg.set.mcp.copyClaude".into(),
+                    rect: RectF { x: ix + iw - 128.0, y, width: 128.0, height: 30.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: "Copy Claude cmd".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::CopyMcpClaudeCmd,
+                });
+                y += 36.0;
+                body_ctrls.push(PanelControl {
+                    id: "dlg.set.mcp.codexSnippet".into(),
+                    rect: RectF { x: ix, y, width: iw - 134.0, height: 30.0 },
+                    kind: PanelControlKind::TextInput,
+                    label: "Codex CLI".into(),
+                    value_label: codex_snippet,
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::CopyMcpCodexCmd,
+                });
+                body_ctrls.push(PanelControl {
+                    id: "dlg.set.mcp.copyCodex".into(),
+                    rect: RectF { x: ix + iw - 128.0, y, width: 128.0, height: 30.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: "Copy Codex cmd".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::CopyMcpCodexCmd,
+                });
+                y += 42.0;
 
                 // ── BELOW THE FOLD: T-002 Voice & TTS (Coordinator #10) ─────────
                 body_ctrls.push(PanelControl {
@@ -956,17 +1200,25 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     id: "dlg.set.tts.test".into(),
                     rect: RectF { x: ix + (pw3 + 10.0) * 2.0, y, width: pw3, height: 32.0 },
                     kind: PanelControlKind::PillButton,
-                    label: "Test Voiceover".into(),
+                    label: if state.settings_testing_tts {
+                        "Testing…".into()
+                    } else {
+                        "Test Voiceover".into()
+                    },
                     value_label: String::new(),
-                    active: false,
+                    active: state.settings_testing_tts,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::Default,
-                    action: InspectorControlAction::TestTtsVoice,
+                    action: if state.settings_testing_tts {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::TestTtsVoice
+                    },
                 });
                 y += 46.0;
 
-                // Whisper & Vault Migration tools cleanly accessible below Voice & TTS (`B-6`)
+                // Whisper STT Models catalog with size + installed badge + Download/Delete (`STT-5`, `F9-3`)
                 let (w_name, _, w_size) = crate::settings_store::WHISPER_MODEL_SPECS
                     [state.whisper_model_idx % crate::settings_store::WHISPER_MODEL_SPECS.len()];
                 body_ctrls.push(PanelControl {
@@ -985,6 +1237,70 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     action: InspectorControlAction::OpenDropdown(DropdownKind::WhisperModel),
                 });
                 y += 38.0;
+                for (wi, &(mname, hint, msize)) in
+                    crate::settings_store::WHISPER_MODEL_SPECS.iter().enumerate()
+                {
+                    let installed = crate::settings_store::resolve_installed_whisper_model(
+                        &state.settings_dir,
+                        Some(&format!("{hint}.bin")),
+                    )
+                    .is_some_and(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.to_ascii_lowercase().contains(hint))
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.set.whisper.row.{wi}"),
+                        rect: RectF { x: ix, y, width: iw - 96.0, height: 28.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: format!("{mname} · {msize}"),
+                        value_label: if installed { "✓ Installed" } else { "Not installed" }.into(),
+                        active: state.whisper_model_idx == wi,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SelectWhisperModel(wi),
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.set.whisper.act.{wi}"),
+                        rect: RectF { x: ix + iw - 90.0, y, width: 90.0, height: 28.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: if installed { "Delete" } else { "Download" }.into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: if installed {
+                            ControlVisual::DangerOutline
+                        } else {
+                            ControlVisual::Default
+                        },
+                        action: if installed {
+                            InspectorControlAction::DeleteWhisperModel(wi)
+                        } else {
+                            InspectorControlAction::DownloadWhisperModel(wi)
+                        },
+                    });
+                    y += 32.0;
+                }
+                y += 4.0;
+                body_ctrls.push(PanelControl {
+                    id: "dlg.set.stt.vocab".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    kind: PanelControlKind::TextInput,
+                    label: "Names and terms".into(),
+                    value_label: if state.stt_vocabulary.is_empty() {
+                        "Comma-separated names, acronyms, product terms…".into()
+                    } else {
+                        state.stt_vocabulary.clone()
+                    },
+                    active: state.focused_input == Some(InputFocusTarget::SttVocabulary),
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SttVocabulary),
+                });
+                y += 40.0;
                 let lw = (iw - 30.0) / 7.0;
                 for (li, &lang) in crate::settings_store::STT_LANGUAGE_CODES.iter().enumerate() {
                     body_ctrls.push(PanelControl {
@@ -1005,13 +1321,81 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         action: InspectorControlAction::SelectSttLanguage(lang),
                     });
                 }
-                y += 36.0;
-                let hw = (iw - 10.0) * 0.5;
+                y += 34.0;
+                let disk_mb = (state.stt_models_disk_bytes as f64) / (1024.0 * 1024.0);
+                let stt_info = if state.stt_phase != SttPhase::Idle {
+                    format!(
+                        "{} ({:.0}%)",
+                        if state.stt_progress_label.is_empty() {
+                            "Transcribing…"
+                        } else {
+                            &state.stt_progress_label
+                        },
+                        state.stt_progress_pct.clamp(0.0, 100.0)
+                    )
+                } else if state.stt_models_disk_bytes > 0 {
+                    format!("{} · {:.0} MB on disk", state.stt_status, disk_mb)
+                } else {
+                    state.stt_status.clone()
+                };
+                body_ctrls.push(PanelControl {
+                    id: "dlg.set.stt.status".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: stt_info,
+                    value_label: state.stt_backend_label.clone(),
+                    active: state.stt_phase != SttPhase::Idle,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 26.0;
+                let bw3 = (iw - 16.0) / 3.0;
+                if state.stt_phase != SttPhase::Idle {
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.stt.cancel".into(),
+                        rect: RectF { x: ix, y, width: bw3, height: 32.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: "Cancel STT".into(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DangerOutline,
+                        action: InspectorControlAction::CancelSttTranscription,
+                    });
+                } else {
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.stt.download".into(),
+                        rect: RectF { x: ix, y, width: bw3, height: 32.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Download models".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::DownloadSttModels,
+                    });
+                }
+                body_ctrls.push(PanelControl {
+                    id: "dlg.set.stt.delete".into(),
+                    rect: RectF { x: ix + bw3 + 8.0, y, width: bw3, height: 32.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: "Delete models".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::DeleteSttModels,
+                });
                 body_ctrls.push(PanelControl {
                     id: "dlg.set.stt.probe".into(),
-                    rect: RectF { x: ix, y, width: hw, height: 32.0 },
+                    rect: RectF { x: ix + (bw3 + 8.0) * 2.0, y, width: bw3, height: 32.0 },
                     kind: PanelControlKind::PillButton,
-                    label: "Check Whisper Runtime".into(),
+                    label: "Check Runtime".into(),
                     value_label: String::new(),
                     active: false,
                     slider_frac: 0.0,
@@ -1019,9 +1403,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::ProbeSttRuntime,
                 });
+                y += 38.0;
                 body_ctrls.push(PanelControl {
                     id: "dlg.set.mig.apply".into(),
-                    rect: RectF { x: ix + hw + 10.0, y, width: hw, height: 32.0 },
+                    rect: RectF { x: ix, y, width: iw, height: 32.0 },
                     kind: PanelControlKind::PillButton,
                     label: "Migrate Electron Keys".into(),
                     value_label: String::new(),
@@ -1106,6 +1491,18 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
 
             // Interactive Visual Trim Track at exact Legacy y=602..638 (36px height; stats drawn left-aligned above)
             let trim_y = (panel.y + 550.0).max(preview_rect.y + preview_rect.height + 90.0);
+            ctrls.push(PanelControl {
+                id: "dlg.clip.play".into(),
+                rect: RectF { x: ix + iw - 84.0, y: trim_y - 32.0, width: 84.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: if state.edit_clip_playing { "Pause" } else { "Play" }.into(),
+                value_label: String::new(),
+                active: state.edit_clip_playing,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::EditClipTogglePlay,
+            });
             let trim_track_rect = RectF { x: ix, y: trim_y, width: iw, height: 36.0 };
             y = trim_y + 71.0;
 
@@ -1205,33 +1602,37 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             }
             y += 42.0;
 
-            // Live 4 inline-labeled numeric boxes (`X (px) [0]  Y (px) [0]  Width (px) [1920]  Height (px) [1080]`)
+            // Live 4 editable inline-labeled numeric boxes (`X (px) [0]  Y (px) [0]  Width (px) [1920]  Height (px) [1080]`, `F6-2`)
             let px_x = (state.edit_clip_crop_x * raw_vw).round() as i32;
             let px_y = (state.edit_clip_crop_y * raw_vh).round() as i32;
             let px_w = (state.edit_clip_crop_w * raw_vw).round().max(1.0) as i32;
             let px_h = (state.edit_clip_crop_h * raw_vh).round().max(1.0) as i32;
             let nw = (iw - 30.0) / 4.0;
-            for (ni, (cid, lbl, val)) in [
-                ("dlg.clip.x", "X (px)", format!("{px_x}")),
-                ("dlg.clip.y", "Y (px)", format!("{px_y}")),
-                ("dlg.clip.w", "Width (px)", format!("{px_w}")),
-                ("dlg.clip.h", "Height (px)", format!("{px_h}")),
-            ]
-            .iter()
-            .enumerate()
-            {
+            let crop_fields = [
+                ("dlg.clip.x", "X (px)", EditClipCropField::X, &state.edit_clip_crop_x_draft, px_x),
+                ("dlg.clip.y", "Y (px)", EditClipCropField::Y, &state.edit_clip_crop_y_draft, px_y),
+                ("dlg.clip.w", "Width (px)", EditClipCropField::W, &state.edit_clip_crop_w_draft, px_w),
+                ("dlg.clip.h", "Height (px)", EditClipCropField::H, &state.edit_clip_crop_h_draft, px_h),
+            ];
+            for (ni, (cid, lbl, field, draft, live_px)) in crop_fields.iter().enumerate() {
+                let target = InputFocusTarget::EditClipCropField(*field);
+                let is_focused = state.focused_input == Some(target);
                 let bx = ix + (ni as f32) * (nw + 10.0);
                 ctrls.push(PanelControl {
                     id: (*cid).into(),
                     rect: RectF { x: bx, y, width: nw, height: 30.0 },
                     kind: PanelControlKind::TextInput,
                     label: (*lbl).into(),
-                    value_label: val.clone(),
-                    active: false,
+                    value_label: if is_focused {
+                        (*draft).clone()
+                    } else {
+                        format!("{live_px}")
+                    },
+                    active: is_focused,
                     slider_frac: 0.0,
                     swatch_colors: None,
                     visual: ControlVisual::InlineLabeledInput,
-                    action: InspectorControlAction::None,
+                    action: InspectorControlAction::FocusSettingsField(target),
                 });
             }
 
@@ -1272,7 +1673,11 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::PrimaryIconButton(crate::lucide_data::VectorIcon::Pencil),
-                action: InspectorControlAction::EditClipApply,
+                action: if is_dirty {
+                    InspectorControlAction::EditClipApply
+                } else {
+                    InspectorControlAction::None
+                },
             });
             DialogLayoutResult {
                 panel: Some(panel),
@@ -1285,11 +1690,15 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             }
         }
         ActiveDialog::ManageRecordings => {
+            // F10-2 & F10-3: Full scrollable recordings manager with sidecars, project cross-refs,
+            // open-project lock, multi-select, and safe inline Recycle Bin confirmation.
+            let panel_w = 680.0_f32.min((w - 40.0).max(500.0));
+            let panel_h = 560.0_f32.min((h - 40.0).max(400.0));
             let panel = RectF {
-                x: (w - 640.0) * 0.5,
-                y: (h - 500.0) * 0.5,
-                width: 640.0,
-                height: 500.0,
+                x: ((w - panel_w) * 0.5).round(),
+                y: ((h - panel_h) * 0.5).round(),
+                width: panel_w,
+                height: panel_h,
             };
             let ix = panel.x + 22.0;
             let iw = panel.width - 44.0;
@@ -1302,10 +1711,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
-                visual: ControlVisual::Default,
+                visual: ControlVisual::GhostButton,
                 action: InspectorControlAction::DialogCancel,
             });
-            let mut y = panel.y + 46.0;
+
             let dir_str = state.effective_recordings_dir().display().to_string();
             let short_dir: String = dir_str
                 .chars()
@@ -1315,9 +1724,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 .chars()
                 .rev()
                 .collect();
+            let top_y = panel.y + 52.0;
             ctrls.push(PanelControl {
                 id: "dlg.mr.dir".into(),
-                rect: RectF { x: ix, y, width: iw - 230.0, height: 28.0 },
+                rect: RectF { x: ix, y: top_y, width: iw - 230.0, height: 28.0 },
                 kind: PanelControlKind::PillButton,
                 label: "Folder".into(),
                 value_label: short_dir,
@@ -1338,7 +1748,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             {
                 ctrls.push(PanelControl {
                     id: format!("dlg.mr.{bid}"),
-                    rect: RectF { x: bx0 + (bi as f32) * 76.0, y, width: 70.0, height: 28.0 },
+                    rect: RectF { x: bx0 + (bi as f32) * 76.0, y: top_y, width: 70.0, height: 28.0 },
                     kind: PanelControlKind::PillButton,
                     label: lbl.into(),
                     value_label: String::new(),
@@ -1349,16 +1759,119 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     action: act,
                 });
             }
-            y += 38.0;
-            if state.recordings_entries.is_empty() {
-                ctrls.push(PanelControl {
+
+            // Selection toolbar row (fixed above scrollable list)
+            let bar_y = top_y + 34.0;
+            let total_bytes: u64 = state.managed_recordings.iter().map(|b| b.total_size_bytes).sum();
+            let selected_bytes: u64 = state
+                .managed_recordings
+                .iter()
+                .filter(|b| state.managed_recordings_selected.contains(&b.primary_path))
+                .map(|b| b.total_size_bytes)
+                .sum();
+            ctrls.push(PanelControl {
+                id: "dlg.mr.selUnused".into(),
+                rect: RectF { x: ix, y: bar_y, width: 112.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Select unused".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ManageRecSelectUnused,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.mr.selAll".into(),
+                rect: RectF { x: ix + 118.0, y: bar_y, width: 88.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Select all".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ManageRecSelectAll,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.mr.selStats".into(),
+                rect: RectF { x: ix + 216.0, y: bar_y + 3.0, width: iw - 216.0, height: 20.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: format!(
+                    "{} recordings · {} total",
+                    state.managed_recordings.len(),
+                    crate::recordings_store::format_bytes_human(total_bytes)
+                ),
+                value_label: if state.managed_recordings_selected.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "{} selected ({})",
+                        state.managed_recordings_selected.len(),
+                        crate::recordings_store::format_bytes_human(selected_bytes)
+                    )
+                },
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+
+            let body_rect = RectF {
+                x: panel.x + 1.0,
+                y: bar_y + 34.0,
+                width: panel.width - 2.0,
+                height: (panel.height - (bar_y + 34.0 - panel.y) - 60.0).max(120.0),
+            };
+            let mut body_ctrls = Vec::new();
+            let start_y = body_rect.y + 4.0;
+            let mut y = start_y;
+
+            if let Some(ref err_msg) = state.managed_recordings_error {
+                body_ctrls.push(PanelControl {
+                    id: "dlg.mr.err".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: err_msg.clone(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::None,
+                });
+                y += 34.0;
+            }
+            if !state.managed_recordings_corrupt.is_empty() {
+                body_ctrls.push(PanelControl {
+                    id: "dlg.mr.corrupt".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 26.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: format!(
+                        "⚠ {} unreadable project file(s) skipped: {}",
+                        state.managed_recordings_corrupt.len(),
+                        state.managed_recordings_corrupt.join(", ")
+                    ),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::None,
+                });
+                y += 32.0;
+            }
+
+            if state.managed_recordings.is_empty() && state.managed_recordings_error.is_none() {
+                body_ctrls.push(PanelControl {
                     id: "dlg.mr.empty".into(),
-                    rect: RectF { x: ix, y: y + 18.0, width: iw, height: 34.0 },
+                    rect: RectF { x: ix, y: y + 12.0, width: iw, height: 34.0 },
                     kind: PanelControlKind::PillButton,
                     label: state
                         .tr_bi(
                             "editor.recordingsDialog.empty",
-                            "No recordings or projects found in folder",
+                            "No recordings found in folder",
                             "Aucun enregistrement trouvé dans le dossier",
                         )
                         .to_string(),
@@ -1369,25 +1882,70 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::ManageRecRefresh,
                 });
+                y += 52.0;
             } else {
-                for (ri, entry) in state.recordings_entries.iter().take(8).enumerate() {
-                    let size_lbl = crate::recordings_store::format_bytes_human(entry.size_bytes);
-                    let row_w = iw - 208.0;
-                    ctrls.push(PanelControl {
-                        id: format!("dlg.mr.item.{ri}"),
-                        rect: RectF { x: ix, y, width: row_w, height: 34.0 },
+                for (ri, bundle) in state.managed_recordings.iter().enumerate() {
+                    let checked = state
+                        .managed_recordings_selected
+                        .contains(&bundle.primary_path);
+                    let size_lbl = crate::recordings_store::format_bytes_human(bundle.total_size_bytes);
+                    let mut meta_parts = vec![size_lbl];
+                    if !bundle.sidecars.is_empty() {
+                        meta_parts.push(format!("+{} sidecar", bundle.sidecars.len()));
+                    }
+                    if bundle.in_open_project {
+                        meta_parts.push("In open project".into());
+                    } else if !bundle.used_by.is_empty() {
+                        meta_parts.push(format!("Used by {}", bundle.used_by.join(", ")));
+                    } else {
+                        meta_parts.push("Unused".into());
+                    }
+                    let check_w = 30.0;
+                    let open_w = 56.0;
+                    let rev_w = 60.0;
+                    let main_w = (iw - check_w - open_w - rev_w - 18.0).max(160.0);
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.mr.chk.{ri}"),
+                        rect: RectF { x: ix, y, width: check_w, height: 36.0 },
                         kind: PanelControlKind::PillButton,
-                        label: entry.name.clone(),
-                        value_label: size_lbl,
-                        active: entry.is_project,
+                        label: if bundle.in_open_project {
+                            "🔒"
+                        } else if checked {
+                            "☑"
+                        } else {
+                            "☐"
+                        }
+                        .into(),
+                        value_label: String::new(),
+                        active: checked,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::ManageRecOpen(entry.path.clone()),
+                        action: if bundle.in_open_project {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::ManageRecToggleSelect(bundle.primary_path.clone())
+                        },
                     });
-                    ctrls.push(PanelControl {
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.mr.item.{ri}"),
+                        rect: RectF { x: ix + check_w + 6.0, y, width: main_w, height: 36.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: bundle.name.clone(),
+                        value_label: meta_parts.join(" · "),
+                        active: checked,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: if bundle.in_open_project {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::ManageRecToggleSelect(bundle.primary_path.clone())
+                        },
+                    });
+                    body_ctrls.push(PanelControl {
                         id: format!("dlg.mr.open.{ri}"),
-                        rect: RectF { x: ix + row_w + 6.0, y, width: 62.0, height: 34.0 },
+                        rect: RectF { x: ix + check_w + main_w + 12.0, y, width: open_w, height: 36.0 },
                         kind: PanelControlKind::PillButton,
                         label: "Open".into(),
                         value_label: String::new(),
@@ -1395,11 +1953,16 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::ManageRecOpen(entry.path.clone()),
+                        action: InspectorControlAction::ManageRecOpen(bundle.primary_path.clone()),
                     });
-                    ctrls.push(PanelControl {
+                    body_ctrls.push(PanelControl {
                         id: format!("dlg.mr.rev.{ri}"),
-                        rect: RectF { x: ix + row_w + 74.0, y, width: 62.0, height: 34.0 },
+                        rect: RectF {
+                            x: ix + check_w + main_w + open_w + 18.0,
+                            y,
+                            width: rev_w,
+                            height: 36.0,
+                        },
                         kind: PanelControlKind::PillButton,
                         label: "Reveal".into(),
                         value_label: String::new(),
@@ -1407,52 +1970,102 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::ManageRecReveal(entry.path.clone()),
+                        action: InspectorControlAction::ManageRecReveal(bundle.primary_path.clone()),
                     });
-                    ctrls.push(PanelControl {
-                        id: format!("dlg.mr.del.{ri}"),
-                        rect: RectF { x: ix + row_w + 142.0, y, width: 64.0, height: 34.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Trash".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::ManageRecDelete(entry.path.clone()),
-                    });
-                    y += 40.0;
+                    y += 42.0;
                 }
             }
+
+            let content_h = (y - start_y + 10.0).max(0.0);
+            let max_scroll = (content_h - body_rect.height).max(0.0);
+            let scroll = state.dialog_scroll_y.clamp(0.0, max_scroll);
+            if scroll > 0.0 {
+                for c in &mut body_ctrls {
+                    c.rect.y -= scroll;
+                }
+            }
+            ctrls.extend(body_ctrls);
+
             let fy = panel.y + panel.height - 48.0;
+            if state.managed_recordings_confirm_delete && !state.managed_recordings_selected.is_empty() {
+                ctrls.push(PanelControl {
+                    id: "dlg.mr.cancelDel".into(),
+                    rect: RectF { x: ix, y: fy, width: 96.0, height: 32.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: "Cancel".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ManageRecCancelDelete,
+                });
+                ctrls.push(PanelControl {
+                    id: "dlg.mr.confirmDel".into(),
+                    rect: RectF { x: ix + 104.0, y: fy, width: 280.0, height: 32.0 },
+                    kind: PanelControlKind::ActionButton,
+                    label: format!(
+                        "Move {} to Recycle Bin ({})",
+                        state.managed_recordings_selected.len(),
+                        crate::recordings_store::format_bytes_human(selected_bytes)
+                    ),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::ManageRecConfirmDelete,
+                });
+            } else {
+                ctrls.push(PanelControl {
+                    id: "dlg.mr.reset".into(),
+                    rect: RectF { x: ix, y: fy, width: 124.0, height: 32.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: "Reset folder".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::RecResetFolder,
+                });
+                if !state.managed_recordings_selected.is_empty() {
+                    ctrls.push(PanelControl {
+                        id: "dlg.mr.delSel".into(),
+                        rect: RectF { x: ix + 132.0, y: fy, width: 224.0, height: 32.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: format!(
+                            "Delete {} ({})",
+                            state.managed_recordings_selected.len(),
+                            crate::recordings_store::format_bytes_human(selected_bytes)
+                        ),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DangerOutline,
+                        action: InspectorControlAction::ManageRecRequestDeleteSelected,
+                    });
+                }
+            }
             ctrls.push(PanelControl {
-                id: "dlg.mr.reset".into(),
-                rect: RectF { x: ix, y: fy, width: 156.0, height: 32.0 },
+                id: "dlg.mr.close".into(),
+                rect: RectF { x: ix + iw - 96.0, y: fy, width: 96.0, height: 32.0 },
                 kind: PanelControlKind::PillButton,
-                label: "Reset folder".into(),
+                label: state.tr("common.actions.close", "Close").to_string(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
-                action: InspectorControlAction::RecResetFolder,
-            });
-            ctrls.push(PanelControl {
-                id: "dlg.mr.close".into(),
-                rect: RectF { x: ix + iw - 108.0, y: fy, width: 108.0, height: 32.0 },
-                kind: PanelControlKind::ActionButton,
-                label: state.tr("common.actions.close", "Close").to_string(),
-                value_label: String::new(),
-                active: true,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::Default,
                 action: InspectorControlAction::DialogCancel,
             });
-            DialogLayoutResult::simple(Some(panel), ctrls)
+            DialogLayoutResult::scrollable(panel, body_rect, content_h, ctrls)
         }
         ActiveDialog::Shortcuts => {
             // Exact v2.5.0 `22_dialog_shortcuts.png`: 420×764 centered modal at y=66..830
+            // F7-1..F7-3: Draft state, fixed/configurable conflict banner + Swap, full FIXED_SHORTCUTS, per-row Reset.
+            let active_sc = state.shortcuts_draft.as_ref().unwrap_or(&state.shortcuts);
             let panel_w = 420.0_f32.min((w - 40.0).max(360.0));
             let panel_h = 764.0_f32.min((h - 32.0).max(520.0));
             let panel = RectF {
@@ -1484,12 +2097,68 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::GhostButton,
-                action: InspectorControlAction::DialogCancel,
+                action: InspectorControlAction::ShortcutsCancelDraft,
             });
 
             let mut body_ctrls = Vec::new();
             let start_y = body_rect.y + 4.0;
             let mut y = start_y;
+
+            if let Some(ref err_msg) = state.shortcut_conflict_error {
+                body_ctrls.push(PanelControl {
+                    id: "dlg.sc.err".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: err_msg.clone(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::None,
+                });
+                y += 34.0;
+            }
+            if let Some((_, other_act, _)) = state.shortcut_pending_swap {
+                body_ctrls.push(PanelControl {
+                    id: "dlg.sc.swapPrompt".into(),
+                    rect: RectF { x: ix, y, width: iw - 132.0, height: 28.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: format!("⚠ Already used by {}", other_act.label()),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::None,
+                });
+                body_ctrls.push(PanelControl {
+                    id: "dlg.sc.swapOk".into(),
+                    rect: RectF { x: ix + iw - 126.0, y, width: 58.0, height: 28.0 },
+                    kind: PanelControlKind::ActionButton,
+                    label: "Swap".into(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ShortcutsSwapConflict,
+                });
+                body_ctrls.push(PanelControl {
+                    id: "dlg.sc.swapNo".into(),
+                    rect: RectF { x: ix + iw - 62.0, y, width: 62.0, height: 28.0 },
+                    kind: PanelControlKind::PillButton,
+                    label: "Cancel".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ShortcutsCancelConflict,
+                });
+                y += 36.0;
+            }
+
             body_ctrls.push(PanelControl {
                 id: "dlg.sc.cfgHdr".into(),
                 rect: RectF { x: ix, y, width: iw, height: 18.0 },
@@ -1505,14 +2174,16 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             y += 28.0;
             for (i, &sc_act) in crate::shortcuts_store::ShortcutActionId::all().iter().enumerate() {
                 let capturing = state.capturing_shortcut == Some(sc_act);
+                let modified = active_sc.is_modified(sc_act);
                 let keycap = if capturing {
                     "Press key...".to_owned()
                 } else {
-                    state.shortcuts.binding_for(sc_act).format_keycap()
+                    active_sc.binding_for(sc_act).format_keycap()
                 };
+                let row_w = if modified { iw - 30.0 } else { iw };
                 body_ctrls.push(PanelControl {
                     id: format!("dlg.sc.{i}"),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    rect: RectF { x: ix, y, width: row_w, height: 34.0 },
                     kind: PanelControlKind::KeycapRow,
                     label: sc_act.label().into(),
                     value_label: keycap,
@@ -1522,6 +2193,20 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::ShortcutBeginCapture(sc_act),
                 });
+                if modified {
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.sc.oneReset.{i}"),
+                        rect: RectF { x: ix + iw - 26.0, y: y + 4.0, width: 26.0, height: 26.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "↺".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::ResetIconButton,
+                        action: InspectorControlAction::ShortcutsResetSingle(sc_act),
+                    });
+                }
                 y += 42.0;
             }
             y += 12.0;
@@ -1538,13 +2223,13 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 action: InspectorControlAction::None,
             });
             y += 26.0;
-            for (i, (desc, k)) in [("Undo", "Ctrl + Z"), ("Redo", "Ctrl + Shift + Z")].iter().enumerate() {
+            for (i, &(desc, k)) in crate::shortcuts_store::FIXED_SHORTCUTS.iter().enumerate() {
                 body_ctrls.push(PanelControl {
                     id: format!("dlg.sc.fix.{i}"),
                     rect: RectF { x: ix, y, width: iw, height: 32.0 },
                     kind: PanelControlKind::KeycapRow,
-                    label: (*desc).into(),
-                    value_label: (*k).into(),
+                    label: desc.into(),
+                    value_label: k.into(),
                     active: false,
                     slider_frac: 0.0,
                     swatch_colors: None,
@@ -1587,7 +2272,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::GhostButton,
-                action: InspectorControlAction::DialogCancel,
+                action: InspectorControlAction::ShortcutsCancelDraft,
             });
             ctrls.push(PanelControl {
                 id: "dlg.sc.save".into(),
@@ -1599,37 +2284,39 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
-                action: InspectorControlAction::DialogCancel,
+                action: InspectorControlAction::ShortcutsSaveDraft,
             });
             DialogLayoutResult::scrollable(panel, body_rect, content_h, ctrls)
         }
         ActiveDialog::About => {
+            // F11-2: Real About dialog with CARGO_PKG_VERSION, Windows/arch, GPU backend, MIT copyright,
+            // clickable website & GitHub links, and Copy button.
             let panel = RectF {
-                x: (w - 420.0) * 0.5,
-                y: (h - 240.0) * 0.5,
-                width: 420.0,
-                height: 240.0,
+                x: ((w - 460.0) * 0.5).round(),
+                y: ((h - 320.0) * 0.5).round(),
+                width: 460.0,
+                height: 320.0,
             };
-            let ix = panel.x + 22.0;
-            let iw = panel.width - 44.0;
+            let ix = panel.x + 24.0;
+            let iw = panel.width - 48.0;
             ctrls.push(PanelControl {
                 id: "dlg.closeX".into(),
-                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 12.0, width: 26.0, height: 26.0 },
+                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 14.0, width: 26.0, height: 26.0 },
                 kind: PanelControlKind::PillButton,
                 label: "×".into(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
-                visual: ControlVisual::Default,
+                visual: ControlVisual::GhostButton,
                 action: InspectorControlAction::DialogCancel,
             });
             ctrls.push(PanelControl {
-                id: "dlg.about.desc".into(),
-                rect: RectF { x: ix, y: panel.y + 64.0, width: iw, height: 34.0 },
+                id: "dlg.about.version".into(),
+                rect: RectF { x: ix, y: panel.y + 62.0, width: iw, height: 34.0 },
                 kind: PanelControlKind::PillButton,
-                label: "Win32 + D3D11 + DirectComposition + Rust".into(),
-                value_label: "2.5.0".into(),
+                label: format!("OpenScreen Native ({}/{})", std::env::consts::OS, std::env::consts::ARCH),
+                value_label: format!("v{}", crate::settings_store::APP_VERSION),
                 active: true,
                 slider_frac: 0.0,
                 swatch_colors: None,
@@ -1637,20 +2324,70 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 action: InspectorControlAction::None,
             });
             ctrls.push(PanelControl {
-                id: "dlg.about.mcp".into(),
-                rect: RectF { x: ix, y: panel.y + 108.0, width: iw, height: 34.0 },
+                id: "dlg.about.gpu".into(),
+                rect: RectF { x: ix, y: panel.y + 104.0, width: iw, height: 34.0 },
                 kind: PanelControlKind::PillButton,
-                label: "Zero-Copy GPU Preview & MCP Server Ready".into(),
-                value_label: "wgc-capture".into(),
+                label: "Renderer & Compositor".into(),
+                value_label: state.gpu_backend_label.clone(),
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
                 visual: ControlVisual::Default,
                 action: InspectorControlAction::None,
             });
+            let hw = (iw - 10.0) * 0.5;
+            ctrls.push(PanelControl {
+                id: "dlg.about.web".into(),
+                rect: RectF { x: ix, y: panel.y + 148.0, width: hw, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: "getopenscreen.com".into(),
+                value_label: "↗".into(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::AboutOpenUrl("https://getopenscreen.com"),
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.about.github".into(),
+                rect: RectF { x: ix + hw + 10.0, y: panel.y + 148.0, width: hw, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: "GitHub Repository".into(),
+                value_label: "↗".into(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::AboutOpenUrl("https://github.com/siddharthvaddem/openscreen"),
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.about.license".into(),
+                rect: RectF { x: ix, y: panel.y + 194.0, width: iw, height: 22.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: "© OpenScreen Contributors · Released under the MIT License".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            let fy = panel.y + panel.height - 50.0;
+            ctrls.push(PanelControl {
+                id: "dlg.about.copy".into(),
+                rect: RectF { x: ix, y: fy, width: 120.0, height: 34.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Copy info".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::AboutCopyInfo,
+            });
             ctrls.push(PanelControl {
                 id: "dlg.about.close".into(),
-                rect: RectF { x: ix + iw - 120.0, y: panel.y + panel.height - 52.0, width: 120.0, height: 34.0 },
+                rect: RectF { x: ix + iw - 108.0, y: fy, width: 108.0, height: 34.0 },
                 kind: PanelControlKind::ActionButton,
                 label: state.tr("common.actions.close", "Close").to_string(),
                 value_label: String::new(),
@@ -1934,6 +2671,386 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 rect: RectF { x: ix + iw - 92.0, y: fy, width: 92.0, height: 34.0 },
                 kind: PanelControlKind::PillButton,
                 label: state.tr("common.actions.close", "Close").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            DialogLayoutResult::simple(Some(panel), ctrls)
+        }
+        ActiveDialog::UnsavedChanges => {
+            // CHK-1 & F5-1: Unsaved/busy confirmation modal
+            let panel = RectF {
+                x: ((w - 460.0) * 0.5).round(),
+                y: ((h - 216.0) * 0.5).round(),
+                width: 460.0,
+                height: 216.0,
+            };
+            let ix = panel.x + 24.0;
+            let iw = panel.width - 48.0;
+            let body_msg = if state.export_is_busy() {
+                "An export is still running. Discarding now will cancel it and lose unsaved edits."
+            } else {
+                "You have unsaved changes in this project. Save before continuing?"
+            };
+            ctrls.push(PanelControl {
+                id: "dlg.unsaved.msg".into(),
+                rect: RectF { x: ix, y: panel.y + 66.0, width: iw, height: 48.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: body_msg.into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            let fy = panel.y + panel.height - 52.0;
+            ctrls.push(PanelControl {
+                id: "dlg.unsaved.cancel".into(),
+                rect: RectF { x: ix, y: fy, width: 88.0, height: 34.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("common.actions.cancel", "Cancel").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::UnsavedCancel,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.unsaved.discard".into(),
+                rect: RectF { x: ix + iw - 238.0, y: fy, width: 92.0, height: 34.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Discard".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::DangerOutline,
+                action: InspectorControlAction::UnsavedDiscard,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.unsaved.save".into(),
+                rect: RectF { x: ix + iw - 138.0, y: fy, width: 138.0, height: 34.0 },
+                kind: PanelControlKind::ActionButton,
+                label: "Save & continue".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::UnsavedSaveContinue,
+            });
+            DialogLayoutResult::simple(Some(panel), ctrls)
+        }
+        ActiveDialog::OpenProject => {
+            // F5-3: Open Project modal with search, ↑↓/Enter nav, inline delete + Recycle Bin toggle + Browse
+            let panel_w = 580.0_f32.min((w - 40.0).max(440.0));
+            let panel_h = 540.0_f32.min((h - 40.0).max(380.0));
+            let panel = RectF {
+                x: ((w - panel_w) * 0.5).round(),
+                y: ((h - panel_h) * 0.5).round(),
+                width: panel_w,
+                height: panel_h,
+            };
+            let ix = panel.x + 22.0;
+            let iw = panel.width - 44.0;
+            ctrls.push(PanelControl {
+                id: "dlg.closeX".into(),
+                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 14.0, width: 26.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::GhostButton,
+                action: InspectorControlAction::DialogCancel,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.op.search".into(),
+                rect: RectF { x: ix, y: panel.y + 54.0, width: iw, height: 32.0 },
+                kind: PanelControlKind::TextInput,
+                label: "Search".into(),
+                value_label: if state.open_project_search.is_empty() {
+                    "Filter projects by name…".into()
+                } else {
+                    state.open_project_search.clone()
+                },
+                active: state.focused_input == Some(InputFocusTarget::OpenProjectSearch),
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::FocusSettingsField(InputFocusTarget::OpenProjectSearch),
+            });
+
+            let body_rect = RectF {
+                x: panel.x + 1.0,
+                y: panel.y + 96.0,
+                width: panel.width - 2.0,
+                height: (panel.height - 156.0).max(120.0),
+            };
+            let q = state.open_project_search.trim().to_ascii_lowercase();
+            let filtered: Vec<&crate::recordings_store::OpenProjectEntry> = state
+                .open_project_entries
+                .iter()
+                .filter(|p| {
+                    q.is_empty()
+                        || p.title.to_ascii_lowercase().contains(&q)
+                        || p.path.to_string_lossy().to_ascii_lowercase().contains(&q)
+                })
+                .collect();
+
+            let mut body_ctrls = Vec::new();
+            let start_y = body_rect.y + 4.0;
+            let mut y = start_y;
+            if filtered.is_empty() {
+                body_ctrls.push(PanelControl {
+                    id: "dlg.op.empty".into(),
+                    rect: RectF { x: ix, y: y + 10.0, width: iw, height: 34.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: "No saved projects found. Use Browse files to open a .openscreen project.".into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 50.0;
+            } else {
+                for (fi, entry) in filtered.iter().enumerate() {
+                    let is_sel = fi == state.open_project_selected_idx.min(filtered.len().saturating_sub(1));
+                    let confirming = state.open_project_confirm_delete_path.as_ref() == Some(&entry.path);
+                    let meta = if entry.is_currently_open {
+                        format!("{} · Currently open", crate::recordings_store::format_bytes_human(entry.size_bytes))
+                    } else {
+                        crate::recordings_store::format_bytes_human(entry.size_bytes)
+                    };
+                    let open_w = 58.0;
+                    let del_w = 60.0;
+                    let main_w = (iw - open_w - del_w - 12.0).max(180.0);
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.op.row.{fi}"),
+                        rect: RectF { x: ix, y, width: main_w, height: 36.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: entry.title.clone(),
+                        value_label: meta,
+                        active: is_sel,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::OpenProjectSelect(fi),
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.op.open.{fi}"),
+                        rect: RectF { x: ix + main_w + 6.0, y, width: open_w, height: 36.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: "Open".into(),
+                        value_label: String::new(),
+                        active: is_sel,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::OpenProjectConfirm(entry.path.clone()),
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: format!("dlg.op.del.{fi}"),
+                        rect: RectF { x: ix + main_w + open_w + 12.0, y, width: del_w, height: 36.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: if entry.is_currently_open { "Open" } else { "Delete" }.into(),
+                        value_label: String::new(),
+                        active: confirming,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: if entry.is_currently_open {
+                            ControlVisual::Default
+                        } else {
+                            ControlVisual::DangerOutline
+                        },
+                        action: if entry.is_currently_open {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::OpenProjectRequestDelete(entry.path.clone())
+                        },
+                    });
+                    y += 42.0;
+
+                    if confirming && !entry.is_currently_open {
+                        if !entry.owned_recordings.is_empty() {
+                            let rec_lbl = format!(
+                                "Also move its recordings to the Recycle Bin ({})",
+                                crate::recordings_store::format_bytes_human(entry.owned_recordings_bytes)
+                            );
+                            body_ctrls.push(PanelControl {
+                                id: format!("dlg.op.delRecs.{fi}"),
+                                rect: RectF { x: ix + 8.0, y, width: iw - 16.0, height: 30.0 },
+                                kind: PanelControlKind::ToggleRow,
+                                label: rec_lbl,
+                                value_label: if state.open_project_delete_recordings { "On" } else { "Off" }.into(),
+                                active: state.open_project_delete_recordings,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::OpenProjectToggleDeleteRecs,
+                            });
+                            y += 34.0;
+                        }
+                        if entry.shared_recordings_count > 0 {
+                            body_ctrls.push(PanelControl {
+                                id: format!("dlg.op.shared.{fi}"),
+                                rect: RectF { x: ix + 8.0, y, width: iw - 16.0, height: 20.0 },
+                                kind: PanelControlKind::SectionHeader,
+                                label: format!(
+                                    "{} recording(s) shared with other projects will be kept.",
+                                    entry.shared_recordings_count
+                                ),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::None,
+                            });
+                            y += 24.0;
+                        }
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.op.delCancel.{fi}"),
+                            rect: RectF { x: ix + 8.0, y, width: 84.0, height: 28.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Cancel".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::OpenProjectCancelDelete,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.op.delOk.{fi}"),
+                            rect: RectF { x: ix + 98.0, y, width: 152.0, height: 28.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: "Delete project".into(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DangerOutline,
+                            action: InspectorControlAction::OpenProjectConfirmDelete(entry.path.clone()),
+                        });
+                        y += 36.0;
+                    }
+                }
+            }
+
+            let content_h = (y - start_y + 10.0).max(0.0);
+            let max_scroll = (content_h - body_rect.height).max(0.0);
+            let scroll = state.dialog_scroll_y.clamp(0.0, max_scroll);
+            if scroll > 0.0 {
+                for c in &mut body_ctrls {
+                    c.rect.y -= scroll;
+                }
+            }
+            ctrls.extend(body_ctrls);
+
+            let fy = panel.y + panel.height - 48.0;
+            ctrls.push(PanelControl {
+                id: "dlg.op.browse".into(),
+                rect: RectF { x: ix, y: fy, width: 132.0, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Browse files…".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::OpenProjectBrowse,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.op.cancel".into(),
+                rect: RectF { x: ix + iw - 92.0, y: fy, width: 92.0, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("common.actions.cancel", "Cancel").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            DialogLayoutResult::scrollable(panel, body_rect, content_h, ctrls)
+        }
+        ActiveDialog::NewProject => {
+            // F5-3: New Project modal with project title input + Import Media / Screen Recording starting points
+            let panel = RectF {
+                x: ((w - 460.0) * 0.5).round(),
+                y: ((h - 270.0) * 0.5).round(),
+                width: 460.0,
+                height: 270.0,
+            };
+            let ix = panel.x + 24.0;
+            let iw = panel.width - 48.0;
+            ctrls.push(PanelControl {
+                id: "dlg.closeX".into(),
+                rect: RectF { x: panel.x + panel.width - 38.0, y: panel.y + 14.0, width: 26.0, height: 26.0 },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::GhostButton,
+                action: InspectorControlAction::DialogCancel,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.np.title".into(),
+                rect: RectF { x: ix, y: panel.y + 62.0, width: iw, height: 34.0 },
+                kind: PanelControlKind::TextInput,
+                label: "Project title".into(),
+                value_label: if state.new_project_title_draft.is_empty() {
+                    "Untitled Project".into()
+                } else {
+                    state.new_project_title_draft.clone()
+                },
+                active: state.focused_input == Some(InputFocusTarget::NewProjectTitle),
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::FocusSettingsField(InputFocusTarget::NewProjectTitle),
+            });
+            let hw = (iw - 12.0) * 0.5;
+            ctrls.push(PanelControl {
+                id: "dlg.np.media".into(),
+                rect: RectF { x: ix, y: panel.y + 114.0, width: hw, height: 76.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Import media".into(),
+                value_label: "Start from video or images".into(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::ExportQualityCard,
+                action: InspectorControlAction::NewProjectCreateMedia,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.np.record".into(),
+                rect: RectF { x: ix + hw + 12.0, y: panel.y + 114.0, width: hw, height: 76.0 },
+                kind: PanelControlKind::PillButton,
+                label: "Screen recording".into(),
+                value_label: "Capture display or window".into(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::ExportQualityCard,
+                action: InspectorControlAction::NewProjectCreateRecord,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.np.cancel".into(),
+                rect: RectF { x: ix + iw - 92.0, y: panel.y + panel.height - 50.0, width: 92.0, height: 32.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("common.actions.cancel", "Cancel").to_string(),
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,

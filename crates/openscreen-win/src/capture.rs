@@ -536,20 +536,37 @@ impl WgcCaptureProcess {
         Ok(())
     }
 
-    /// Immediately kill `wgc-capture.exe` and remove partial output files (for Cancel & Restart).
-    pub fn cancel(mut self) {
+    fn shutdown_child_gracefully(&mut self, max_wait: Duration) {
+        let _ = self.send_command("stop");
         let _ = self.child.stdin.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let deadline = Instant::now() + max_wait;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
         if let Some(h) = self.stdout_thread.take() {
             let _ = h.join();
         }
         if let Some(h) = self.stderr_thread.take() {
             let _ = h.join();
         }
+    }
+
+    /// Gracefully stop/cancel `wgc-capture.exe` (waiting up to 2s so cover windows & handles clean up)
+    /// and remove partial/0-byte output files (`F3-1`, `F3-3`).
+    pub fn cancel(mut self) {
+        self.shutdown_child_gracefully(Duration::from_secs(2));
         let _ = std::fs::remove_file(&self.config.screen_path);
         let cursor_sidecar = format!("{}.cursor.json", self.config.screen_path.display());
         let _ = std::fs::remove_file(cursor_sidecar);
+        let session_sidecar = format!("{}.session.json", self.config.screen_path.display());
+        let _ = std::fs::remove_file(session_sidecar);
         if let Some(cam) = &self.config.webcam_path {
             let _ = std::fs::remove_file(cam);
         }
@@ -634,8 +651,8 @@ impl WgcCaptureProcess {
 
         if is_salvageable_output(&self.config.screen_path) {
             return Ok(WgcStopResult {
-                screen_path: self.config.screen_path,
-                webcam_path: self.config.webcam_path.filter(|p| p.is_file()),
+                screen_path: self.config.screen_path.clone(),
+                webcam_path: self.config.webcam_path.clone().filter(|p| p.is_file()),
                 cursor_path: None,
                 container_format: Some(NATIVE_WINDOWS_FRAGMENTED_CONTAINER.into()),
                 salvaged_on_timeout: true,
@@ -649,6 +666,14 @@ impl WgcCaptureProcess {
             .and_then(|v| v.last().cloned())
             .unwrap_or_default();
         bail!("wgc-capture stop produced no salvageable output ({err_tail})")
+    }
+}
+
+impl Drop for WgcCaptureProcess {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            self.shutdown_child_gracefully(Duration::from_secs(2));
+        }
     }
 }
 

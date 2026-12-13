@@ -22,9 +22,136 @@ pub(crate) fn build_inspector_controls(
         let is_zoom = state.doc.zoom_ranges.iter().any(|z| z.id == sel_id);
         let is_speed = sel_id.starts_with("speed_");
         let is_clip = state.doc.timeline.clips.iter().any(|c| c.id == sel_id);
-        y = body_rect.y + 21.0;
+        let sel_audio = state.doc.audio_tracks.iter().find(|a| a.id == sel_id);
+        y = if sel_audio.is_some() {
+            body_rect.y + 10.0
+        } else {
+            body_rect.y + 21.0
+        };
 
-        if is_zoom {
+        if let Some(track) = sel_audio {
+            // Full v2.5.0 `AudioTrackPane` (`AUD-2`, `DEF-4c`): Gain (-36..+12 dB), Fade in/out (0..5s),
+            // Mute, Loop, Reset, Remove — sized to fit cleanly inside 1440×900 inspector body without clipping.
+            let kind_badge = if track.id.starts_with("tts_track")
+                || track.origin == openscreen_core::document::RegionOrigin::Agent
+            {
+                "AI Speech (TTS)"
+            } else if track.kind == openscreen_core::document::AudioTrackKind::Voiceover {
+                "Mic Voiceover"
+            } else {
+                "Audio Track"
+            };
+            let track_title = if track.label.trim().is_empty() {
+                kind_badge.to_string()
+            } else {
+                track.label.clone()
+            };
+            controls.push(PanelControl {
+                id: "sel.aud.hdr".into(),
+                rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: track_title,
+                value_label: kind_badge.into(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::InlineSectionHeader,
+                action: InspectorControlAction::None,
+            });
+            y += 24.0;
+
+            let gain_db = track.gain_db.clamp(-36.0, 12.0) as f32;
+            let gain_lbl = if gain_db.abs() < 0.05 {
+                "0.0 dB".to_string()
+            } else {
+                format!("{gain_db:+.1} dB")
+            };
+            controls.push(PanelControl {
+                id: "sel.aud.gain".into(),
+                rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                kind: PanelControlKind::Slider,
+                label: state.tr("settings.audioTrack.gain", "Gain").to_string(),
+                value_label: gain_lbl,
+                active: false,
+                slider_frac: ((gain_db + 36.0) / 48.0).clamp(0.0, 1.0),
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::SetAudioTrackGainDb(gain_db),
+            });
+            y += 42.0;
+
+            let fi_ms = track.fade_in_ms.min(5000) as u32;
+            controls.push(PanelControl {
+                id: "sel.aud.fadeIn".into(),
+                rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                kind: PanelControlKind::Slider,
+                label: state.tr("settings.audioTrack.fadeIn", "Fade in").to_string(),
+                value_label: format!("{:.1}s", (fi_ms as f32) / 1000.0),
+                active: false,
+                slider_frac: (fi_ms as f32 / 5000.0).clamp(0.0, 1.0),
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::SetAudioTrackFadeInMs(fi_ms),
+            });
+            y += 42.0;
+
+            let fo_ms = track.fade_out_ms.min(5000) as u32;
+            controls.push(PanelControl {
+                id: "sel.aud.fadeOut".into(),
+                rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                kind: PanelControlKind::Slider,
+                label: state.tr("settings.audioTrack.fadeOut", "Fade out").to_string(),
+                value_label: format!("{:.1}s", (fo_ms as f32) / 1000.0),
+                active: false,
+                slider_frac: (fo_ms as f32 / 5000.0).clamp(0.0, 1.0),
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::SetAudioTrackFadeOutMs(fo_ms),
+            });
+            y += 42.0;
+
+            controls.push(PanelControl {
+                id: "sel.aud.mute".into(),
+                rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                kind: PanelControlKind::ToggleRow,
+                label: state.tr("settings.audioTrack.mute", "Mute").to_string(),
+                value_label: if track.muted { "On" } else { "Off" }.into(),
+                active: track.muted,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ToggleAudioTrackMute,
+            });
+            y += 33.0;
+
+            controls.push(PanelControl {
+                id: "sel.aud.loop".into(),
+                rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                kind: PanelControlKind::ToggleRow,
+                label: state.tr("settings.audioTrack.loop", "Loop").to_string(),
+                value_label: if track.loop_enabled { "On" } else { "Off" }.into(),
+                active: track.loop_enabled,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ToggleAudioTrackLoop,
+            });
+            y += 34.0;
+
+            controls.push(PanelControl {
+                id: "sel.aud.reset".into(),
+                rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("settings.audio.resetAudio", "Reset audio").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::ResetSelectedAudioTrack,
+            });
+            y += 34.0;
+        } else if is_zoom {
             let sel_zoom = state.doc.zoom_ranges.iter().find(|z| z.id == sel_id);
             let cur_depth = sel_zoom.map_or(2, |z| z.depth);
             let cur_custom_scale = sel_zoom.and_then(|z| z.custom_scale);
@@ -290,11 +417,17 @@ pub(crate) fn build_inspector_controls(
             y += 40.0;
         }
 
+        let del_lbl = if sel_audio.is_some() {
+            state.tr("common.actions.remove", "Remove")
+        } else {
+            state.tr("settings.inspector.deleteRegion", "Delete")
+        };
+        let del_h = if sel_audio.is_some() { 30.0 } else { 34.0 };
         controls.push(PanelControl {
             id: "sel.delete".into(),
-            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+            rect: RectF { x: ix, y, width: iw, height: del_h },
             kind: PanelControlKind::ActionButton,
-            label: state.tr("settings.inspector.deleteRegion", "Delete").to_string(),
+            label: del_lbl.to_string(),
             value_label: String::new(),
             active: true,
             slider_frac: 0.0,
@@ -302,7 +435,7 @@ pub(crate) fn build_inspector_controls(
             visual: ControlVisual::DangerOutline,
             action: InspectorControlAction::DeleteSelectedRegion,
         });
-        y += 42.0;
+        y += del_h + 8.0;
         let content_h = (y - start_y + 18.0).max(0.0);
         let max_scroll = (content_h - body_rect.height).max(0.0);
         let scroll = state.inspector_scroll_y.clamp(0.0, max_scroll);
@@ -1207,7 +1340,8 @@ pub(crate) fn build_inspector_controls(
                     y += cell_h * 3.0 + 20.0;
                 }
 
-                // 7. Camera background (AI ONNX Segmentation: Original | Cutout | Blur | Custom)
+                // 7. Camera background (AI ONNX Segmentation: gated on real `onnx_ready` probe `CHK-5`)
+                if state.onnx_ready {
                 controls.push(PanelControl {
                     id: "lay.bg.hdr".into(),
                     rect: RectF { x: ix, y, width: iw, height: 18.0 },
@@ -1313,6 +1447,7 @@ pub(crate) fn build_inspector_controls(
                         action: InspectorControlAction::UploadCustomCamBg,
                     });
                     y += 32.0;
+                }
                 }
 
                 // 8. Webcam crop preview (`12_inspector_camera_cutout_bottom.png`, hint below box)
@@ -1468,7 +1603,9 @@ pub(crate) fn build_inspector_controls(
                 id: "aud.tts.toggle".into(),
                 rect: RectF { x: ix, y, width: iw, height: 26.0 },
                 kind: PanelControlKind::PillButton,
-                label: "Voiceover & TTS".into(),
+                label: state
+                    .tr_bi("settings.audio.aiSpeechTitle", "AI Speech (TTS)", "Voix IA (TTS)")
+                    .to_string(),
                 value_label: String::new(),
                 active: state.audio_tts_expanded,
                 slider_frac: 0.0,
@@ -1480,6 +1617,23 @@ pub(crate) fn build_inspector_controls(
             });
             y += 32.0;
             if state.audio_tts_expanded {
+                controls.push(PanelControl {
+                    id: "aud.tts.script".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    kind: PanelControlKind::TextInput,
+                    label: state.tr_bi("settings.audio.aiSpeechScript", "Script", "Script").to_string(),
+                    value_label: if state.tts_script_draft.is_empty() {
+                        "Optional text (uses transcript if empty)…".into()
+                    } else {
+                        state.tts_script_draft.clone()
+                    },
+                    active: state.focused_input == Some(InputFocusTarget::TtsScriptInput),
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::TtsScriptInput),
+                });
+                y += 40.0;
                 controls.push(PanelControl {
                     id: "aud.tts.prov".into(),
                     rect: RectF { x: ix, y, width: iw, height: 30.0 },
@@ -1499,40 +1653,49 @@ pub(crate) fn build_inspector_controls(
                     action: InspectorControlAction::OpenDropdown(DropdownKind::TtsProvider),
                 });
                 y += 38.0;
-                controls.push(PanelControl {
-                    id: "aud.tts.gen".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::ActionButton,
-                    label: state.tr("timeline.audio.addVoiceover", "Generate Voiceover").to_string(),
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::GenerateVoiceover,
-                });
-                y += 40.0;
-                controls.push(PanelControl {
-                    id: "aud.vo.rec".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 32.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: if state.voiceover_recording {
-                        state
-                            .tr_bi("timeline.audio.stopVoiceover", "Stop mic recording ●", "Arrêter micro ●")
-                            .to_string()
-                    } else {
-                        state
-                            .tr_bi("timeline.audio.recordVoiceover", "Record voiceover (V)", "Enregistrer voix off (V)")
-                            .to_string()
-                    },
-                    value_label: if state.voiceover_recording { "REC" } else { "WAV" }.into(),
-                    active: state.voiceover_recording,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::RecordVoiceoverToggle,
-                });
-                y += 38.0;
+                if state.tts_running {
+                    let bw = (iw - 8.0) * 0.5;
+                    controls.push(PanelControl {
+                        id: "aud.tts.gen".into(),
+                        rect: RectF { x: ix, y, width: bw, height: 34.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: "Generating…".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    controls.push(PanelControl {
+                        id: "aud.tts.cancel".into(),
+                        rect: RectF { x: ix + bw + 8.0, y, width: bw, height: 34.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: state.tr("common.actions.cancel", "Cancel").to_string(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DangerOutline,
+                        action: InspectorControlAction::CancelTtsSynthesis,
+                    });
+                } else {
+                    controls.push(PanelControl {
+                        id: "aud.tts.gen".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: state
+                            .tr_bi("settings.audio.generateAiSpeech", "Generate AI Speech", "Générer voix IA")
+                            .to_string(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::GenerateVoiceover,
+                    });
+                }
+                y += 42.0;
             }
         }
         InspectorFacet::Cursor => {
@@ -1713,6 +1876,81 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::ResetCursorMotionBlur,
             });
             y += 42.0;
+            // CHK-3: Mouse clicks SFX toggle (hidden when !cursor_visible) + conditional Click volume (-24..0 dB) + Cursor types
+            if state.cursor_visible {
+                controls.push(PanelControl {
+                    id: "cur.clickSound".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                    kind: PanelControlKind::ToggleRow,
+                    label: state.tr("settings.cursor.clickSound", "Mouse clicks").to_string(),
+                    value_label: if state.cursor_click_sound { "On" } else { "Off" }.into(),
+                    active: state.cursor_click_sound,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::ToggleCursorClickSound,
+                });
+                y += 38.0;
+                if state.cursor_click_sound {
+                    let vol_frac = ((state.cursor_click_volume_db + 24.0) / 24.0).clamp(0.0, 1.0);
+                    controls.push(PanelControl {
+                        id: "cur.clickVol".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::Slider,
+                        label: state
+                            .tr("settings.cursor.clickSoundVolume", "Click volume")
+                            .to_string(),
+                        value_label: format!("{:.1} dB", state.cursor_click_volume_db),
+                        active: false,
+                        slider_frac: vol_frac,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SetCursorClickVolumeDb(state.cursor_click_volume_db),
+                    });
+                    y += 42.0;
+                }
+                if !state.recorded_cursor_types.is_empty() {
+                    controls.push(PanelControl {
+                        id: "cur.types.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 18.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "Cursor types".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 22.0;
+                    let cols = 3usize;
+                    let tw = (iw - 12.0) / (cols as f32);
+                    for (ti, shape) in state.recorded_cursor_types.iter().take(9).enumerate() {
+                        let col = ti % cols;
+                        let row = ti / cols;
+                        let kept = !state.cursor_as_arrow.iter().any(|s| s == shape);
+                        controls.push(PanelControl {
+                            id: format!("cur.type.{shape}"),
+                            rect: RectF {
+                                x: ix + (col as f32) * (tw + 6.0),
+                                y: y + (row as f32) * 30.0,
+                                width: tw,
+                                height: 26.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: shape.clone(),
+                            value_label: String::new(),
+                            active: kept,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ToggleCursorType(shape.clone()),
+                        });
+                    }
+                    let rows = state.recorded_cursor_types.len().min(9).div_ceil(cols);
+                    y += (rows as f32) * 30.0 + 6.0;
+                }
+            }
         }
         InspectorFacet::Transcript => {
             match state.transcript_subtab {
@@ -1746,6 +1984,58 @@ pub(crate) fn build_inspector_controls(
                         y += 36.0;
                     }
 
+                    // Live STT progress & Cancel bar (`STT-7`)
+                    if state.stt_phase != SttPhase::Idle {
+                        let stt_lbl = if state.stt_progress_label.is_empty() {
+                            match state.stt_phase {
+                                SttPhase::Downloading => "Downloading Whisper model…".to_string(),
+                                SttPhase::Starting => "Starting Whisper…".to_string(),
+                                SttPhase::Transcribing => "Transcribing…".to_string(),
+                                SttPhase::Error => state.stt_status.clone(),
+                                SttPhase::Idle => String::new(),
+                            }
+                        } else {
+                            state.stt_progress_label.clone()
+                        };
+                        let pct_lbl = if state.stt_phase == SttPhase::Error {
+                            String::new()
+                        } else if !state.stt_backend_label.is_empty() {
+                            format!("{:.0}% · {}", state.stt_progress_pct.clamp(0.0, 100.0), state.stt_backend_label)
+                        } else {
+                            format!("{:.0}%", state.stt_progress_pct.clamp(0.0, 100.0))
+                        };
+                        controls.push(PanelControl {
+                            id: "tr.stt.progress".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: stt_lbl,
+                            value_label: pct_lbl,
+                            active: state.stt_phase != SttPhase::Error,
+                            slider_frac: (state.stt_progress_pct / 100.0).clamp(0.0, 1.0),
+                            swatch_colors: None,
+                            visual: ControlVisual::InlineSectionHeader,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 24.0;
+                        if state.stt_phase != SttPhase::Error {
+                            controls.push(PanelControl {
+                                id: "tr.stt.cancel".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                                kind: PanelControlKind::ActionButton,
+                                label: state.tr("common.actions.cancel", "Cancel").to_string(),
+                                value_label: String::new(),
+                                active: true,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::DangerOutline,
+                                action: InspectorControlAction::CancelSttTranscription,
+                            });
+                            y += 36.0;
+                        } else {
+                            y += 6.0;
+                        }
+                    }
+
                     let words = crate::transcript_ops::build_transcript_words(
                         &state.doc,
                         &state.caption_settings.caption_lane,
@@ -1773,7 +2063,11 @@ pub(crate) fn build_inspector_controls(
                             action: InspectorControlAction::None,
                         });
                         y += 143.0;
-                        let cta_w = 124.0_f32.min(iw);
+                        let stt_busy = matches!(
+                            state.stt_phase,
+                            SttPhase::Downloading | SttPhase::Starting | SttPhase::Transcribing
+                        );
+                        let cta_w = 132.0_f32.min(iw);
                         controls.push(PanelControl {
                             id: "tr.transcribeNow".into(),
                             rect: RectF {
@@ -1783,15 +2077,23 @@ pub(crate) fn build_inspector_controls(
                                 height: 34.0,
                             },
                             kind: PanelControlKind::ActionButton,
-                            label: state
-                                .tr("settings.transcript.transcribeNow", "Transcribe now")
-                                .to_string(),
+                            label: if stt_busy {
+                                "Transcribing…".into()
+                            } else {
+                                state
+                                    .tr("settings.transcript.transcribeNow", "Transcribe now")
+                                    .to_string()
+                            },
                             value_label: String::new(),
-                            active: true,
+                            active: !stt_busy,
                             slider_frac: 0.0,
                             swatch_colors: None,
                             visual: ControlVisual::Default,
-                            action: InspectorControlAction::TranscribeActiveClip,
+                            action: if stt_busy {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::TranscribeActiveClip
+                            },
                         });
                         y += 54.0;
                     } else {
@@ -1984,7 +2286,7 @@ pub(crate) fn build_inspector_controls(
                                     height: 22.0,
                                 };
                                 controls.push(PanelControl {
-                                    id: format!("tr.word.{}", w.word_id),
+                                    id: format!("tr.word.{block_num}.{}", w.word_id),
                                     rect: word_rect,
                                     kind: PanelControlKind::WordChip,
                                     label: shown_text.to_string(),
@@ -2011,7 +2313,7 @@ pub(crate) fn build_inspector_controls(
                                     let bx = (word_rect.x + word_rect.width - 2.0)
                                         .min(ix + iw - 18.0);
                                     overlay_badges.push(PanelControl {
-                                        id: format!("tr.restore.{}", w.word_id),
+                                        id: format!("tr.restore.{block_num}.{}", w.word_id),
                                         rect: RectF {
                                             x: bx,
                                             y: word_rect.y + 2.0,
@@ -2035,7 +2337,7 @@ pub(crate) fn build_inspector_controls(
                                     let bx = (word_rect.x + word_rect.width + 1.0)
                                         .min(ix + iw - 18.0);
                                     overlay_badges.push(PanelControl {
-                                        id: format!("tr.revert.{}", w.word_id),
+                                        id: format!("tr.revert.{block_num}.{}", w.word_id),
                                         rect: RectF {
                                             x: bx,
                                             y: word_rect.y + 2.0,
@@ -2223,17 +2525,40 @@ pub(crate) fn build_inspector_controls(
                         id: "cap.translate".into(),
                         rect: RectF { x: ix + sel_w + 8.0, y, width: tr_w, height: 34.0 },
                         kind: PanelControlKind::PillButton,
-                        label: state.tr("settings.captions.translateShort", "Translate").to_string(),
+                        label: if state.caption_translating {
+                            "Translating…".into()
+                        } else {
+                            state.tr("settings.captions.translateShort", "Translate").to_string()
+                        },
                         value_label: String::new(),
-                        active: false,
+                        active: state.caption_translating,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::InlineActionBadge(
                             crate::lucide_data::VectorIcon::Languages,
                         ),
-                        action: InspectorControlAction::TranslateCaptions,
+                        action: if state.caption_translating {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::TranslateCaptions
+                        },
                     });
                     y += 42.0;
+                    if let Some(ref tr_err) = state.caption_translate_error {
+                        controls.push(PanelControl {
+                            id: "cap.translateErr".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 24.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: tr_err.clone(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DangerOutline,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 28.0;
+                    }
 
                     controls.push(PanelControl {
                         id: "cap.langFootnote".into(),
@@ -2550,6 +2875,36 @@ pub(crate) fn build_inspector_controls(
                             action: InspectorControlAction::SetCaptionMaxWords(cap.max_words_per_line),
                         });
                         y += 42.0;
+                    }
+                    // F1-4: Export SRT / VTT subtitle download buttons
+                    let has_any_transcript = !state.doc.transcripts.is_empty() || state.doc.transcript.is_some();
+                    if has_any_transcript {
+                        let hw = (iw - 8.0) * 0.5;
+                        controls.push(PanelControl {
+                            id: "cap.exportSrt".into(),
+                            rect: RectF { x: ix, y, width: hw, height: 30.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Export SRT".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ExportCaptionsSrt,
+                        });
+                        controls.push(PanelControl {
+                            id: "cap.exportVtt".into(),
+                            rect: RectF { x: ix + hw + 8.0, y, width: hw, height: 30.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Export VTT".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ExportCaptionsVtt,
+                        });
+                        y += 38.0;
                     }
                 }
             }

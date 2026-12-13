@@ -151,6 +151,14 @@ pub fn normalize_path_key(path: &Path) -> String {
     s.to_ascii_lowercase()
 }
 
+/// Extract the final filename component across both POSIX (`/`) and Windows (`\`) paths
+/// so Windows `.openscreen` projects opened on macOS/Linux (and vice versa) resolve
+/// sibling recordings cleanly.
+fn portable_file_name(path: &Path) -> Option<&str> {
+    let raw = path.to_str()?;
+    raw.rsplit(['/', '\\']).find(|seg| !seg.is_empty())
+}
+
 /// Discover sidecar files (`.cursor.json`, `.session.json`, `-webcam.*`) belonging to a media file (`F10-2`).
 pub fn collect_recording_sidecars(primary: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -596,8 +604,7 @@ pub fn scan_open_projects(
                 let resolved_media = if media.is_file() {
                     Some(media.clone())
                 } else {
-                    media
-                        .file_name()
+                    portable_file_name(media)
                         .map(|f| dir.join(f))
                         .filter(|cand| cand.is_file())
                 };

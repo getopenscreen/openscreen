@@ -6,9 +6,11 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::os::fd::RawFd;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{bail, Result};
 use gtk4::gdk;
+use gtk4::glib;
 use gtk4::prelude::*;
 use openscreen_core::document::AxcutDocument;
 use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
@@ -19,6 +21,7 @@ use openscreen_core::surface::{
 
 use crate::theme::{RgbaColorGtkExt, ThemeTokens};
 use crate::ui_state::{move_annotation_pct, move_zoom_focus};
+use crate::video_player::{sample_cursor_at, CursorPreviewSample, DecodedFrame};
 
 /// Common DRM fourcc constants (`drm_fourcc.h`).
 pub const DRM_FORMAT_ARGB8888: u32 = u32::from_le_bytes(*b"AR24");
@@ -299,6 +302,10 @@ pub struct InteractivePreviewStage {
     pub model: Rc<RefCell<InteractiveStageModel>>,
     pub doc: Rc<RefCell<AxcutDocument>>,
     pub tokens: Rc<RefCell<ThemeTokens>>,
+    pub latest_frame: Rc<RefCell<Option<DecodedFrame>>>,
+    pub latest_webcam: Rc<RefCell<Option<DecodedFrame>>>,
+    pub cursor_samples: Rc<RefCell<Arc<Vec<CursorPreviewSample>>>>,
+    last_uploaded_seq: RefCell<u64>,
 }
 
 impl InteractivePreviewStage {
@@ -341,11 +348,18 @@ impl InteractivePreviewStage {
         root.add_overlay(&overlay_canvas);
 
         let model = Rc::new(RefCell::new(InteractiveStageModel::default()));
+        let latest_frame: Rc<RefCell<Option<DecodedFrame>>> = Rc::new(RefCell::new(None));
+        let latest_webcam: Rc<RefCell<Option<DecodedFrame>>> = Rc::new(RefCell::new(None));
+        let cursor_samples: Rc<RefCell<Arc<Vec<CursorPreviewSample>>>> =
+            Rc::new(RefCell::new(Arc::new(Vec::new())));
 
         {
             let model_ref = Rc::clone(&model);
             let doc_ref = Rc::clone(&doc);
             let tokens_ref = Rc::clone(&tokens);
+            let frame_ref = Rc::clone(&latest_frame);
+            let cam_ref = Rc::clone(&latest_webcam);
+            let cur_ref = Rc::clone(&cursor_samples);
             overlay_canvas.set_draw_func(move |_area, cr, width, height| {
                 let mut m = model_ref.borrow_mut();
                 m.container_w = width as f32;
@@ -355,67 +369,202 @@ impl InteractivePreviewStage {
                 let doc_borrow = doc_ref.borrow();
                 let overlays = m.overlays(&doc_borrow);
 
-                // Stage letterbox frame
+                // Stage letterbox canvas (`#0a0d12` dark / `#eaeef3` light)
                 let (br, bg, bb, ba) = tok.bg.to_cairo_tuple();
-                cr.set_source_rgba(br, bg, bb, ba * 0.25);
+                cr.set_source_rgba(br, bg, bb, ba);
                 cr.rectangle(0.0, 0.0, width as f64, height as f64);
                 let _ = cr.fill();
 
-                // Preview frame border
-                let (sr, sg, sb, sa) = tok.surface_1.to_cairo_tuple();
-                cr.set_source_rgba(sr, sg, sb, sa * 0.45);
-                cr.rectangle(
-                    vp.x as f64,
-                    vp.y as f64,
-                    vp.width as f64,
-                    vp.height as f64,
-                );
+                let vx = vp.x as f64;
+                let vy = vp.y as f64;
+                let vw = vp.width as f64;
+                let vh = vp.height as f64;
+
+                // Composited Wallpaper Backdrop (rounded viewport matching v2.5.0 02_editor_dark.png)
+                let _ = cr.save();
+                rounded_rect(cr, vx, vy, vw, vh, 14.0);
+                cr.clip();
+                let grad = gtk4::cairo::LinearGradient::new(vx, vy, vx + vw, vy + vh);
+                grad.add_color_stop_rgb(0.0, 0.85, 0.42, 0.36);
+                grad.add_color_stop_rgb(0.48, 0.38, 0.46, 0.78);
+                grad.add_color_stop_rgb(1.0, 0.52, 0.72, 0.28);
+                let _ = cr.set_source(&grad);
+                cr.rectangle(vx, vy, vw, vh);
                 let _ = cr.fill();
 
-                let (ar, ag, ab, aa) = tok.border.to_cairo_tuple();
-                cr.set_source_rgba(ar, ag, ab, aa);
-                cr.set_line_width(1.5);
-                cr.rectangle(
-                    vp.x as f64,
-                    vp.y as f64,
-                    vp.width as f64,
-                    vp.height as f64,
-                );
-                let _ = cr.stroke();
+                // Video frame inside padded rounded frame (honoring legacy_editor padding/roundness)
+                let pad_pct = doc_borrow
+                    .legacy_editor
+                    .as_ref()
+                    .and_then(|v| v.get("padding"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(50.0)
+                    .clamp(0.0, 100.0);
+                let pad_frac = (pad_pct / 100.0) * 0.14;
+                let fx = vx + vw * pad_frac;
+                let fy = vy + vh * pad_frac;
+                let fw = vw * (1.0 - 2.0 * pad_frac);
+                let fh = vh * (1.0 - 2.0 * pad_frac);
+                let rad = doc_borrow
+                    .legacy_editor
+                    .as_ref()
+                    .and_then(|v| v.get("borderRadius"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(10.0)
+                    .clamp(0.0, 32.0);
 
-                // PiP webcam overlay rect
-                if let Some((px, py, pw, ph)) = m.pip_rect_norm {
-                    let rx = (vp.x + px * vp.width) as f64;
-                    let ry = (vp.y + py * vp.height) as f64;
-                    let rw = (pw * vp.width) as f64;
-                    let rh = (ph * vp.height) as f64;
-                    let (mr, mg, mb, ma) = tok.brand.to_cairo_tuple();
-                    cr.set_source_rgba(mr, mg, mb, ma * 0.22);
-                    cr.rectangle(rx, ry, rw, rh);
+                // Drop shadow under video frame
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.38);
+                rounded_rect(cr, fx + 2.0, fy + 6.0, fw, fh, rad);
+                let _ = cr.fill();
+
+                // Active zoom transform at current timeline_sec
+                let t_ms = m.timeline_sec * 1000.0;
+                let active_zoom = doc_borrow
+                    .zoom_ranges
+                    .iter()
+                    .find(|z| t_ms >= z.start_ms && t_ms <= z.end_ms);
+                let (zoom_scale, zcx, zcy) = if let Some(z) = active_zoom {
+                    let s = match z.depth {
+                        1 => 1.25,
+                        2 => 1.5,
+                        3 => 2.0,
+                        4 => 2.5,
+                        _ => 3.0,
+                    };
+                    (s, z.focus.cx.clamp(0.0, 1.0), z.focus.cy.clamp(0.0, 1.0))
+                } else {
+                    (1.0, 0.5, 0.5)
+                };
+
+                // Paint decoded real video frame (BGRA -> Cairo ImageSurface)
+                let _ = cr.save();
+                rounded_rect(cr, fx, fy, fw, fh, rad);
+                cr.clip();
+                if let Some(frame) = frame_ref.borrow().as_ref() {
+                    let fw_i = frame.width as i32;
+                    let fh_i = frame.height as i32;
+                    let stride = fw_i * 4;
+                    let bytes_copy = (*frame.bgra).clone();
+                    if let Ok(surf) = gtk4::cairo::ImageSurface::create_for_data(
+                        bytes_copy,
+                        gtk4::cairo::Format::ARgb32,
+                        fw_i,
+                        fh_i,
+                        stride,
+                    ) {
+                        let pivot_x = fx + zcx * fw;
+                        let pivot_y = fy + zcy * fh;
+                        cr.translate(pivot_x, pivot_y);
+                        cr.scale(zoom_scale, zoom_scale);
+                        cr.translate(-pivot_x, -pivot_y);
+                        cr.translate(fx, fy);
+                        cr.scale(fw / (fw_i.max(1) as f64), fh / (fh_i.max(1) as f64));
+                        let _ = cr.set_source_surface(&surf, 0.0, 0.0);
+                        let _ = cr.paint();
+                    }
+                } else {
+                    let (sr, sg, sb, sa) = tok.surface_1.to_cairo_tuple();
+                    cr.set_source_rgba(sr, sg, sb, sa);
+                    cr.rectangle(fx, fy, fw, fh);
                     let _ = cr.fill();
-                    cr.set_source_rgba(mr, mg, mb, ma);
-                    cr.set_line_width(2.0);
-                    cr.rectangle(rx, ry, rw, rh);
-                    let _ = cr.stroke();
                 }
 
-                // Annotations & Zoom focus badges
+                // Live cursor overlay from `.cursor.json`
+                if let Some((cx, cy, visible, clicked)) =
+                    sample_cursor_at(&cur_ref.borrow(), m.timeline_sec)
+                {
+                    if visible {
+                        let px = fx + cx * fw;
+                        let py = fy + cy * fh;
+                        if clicked {
+                            cr.set_source_rgba(0.06, 0.72, 0.50, 0.35);
+                            cr.arc(px, py, 14.0, 0.0, std::f64::consts::TAU);
+                            let _ = cr.fill();
+                        }
+                        cr.set_source_rgb(0.05, 0.06, 0.08);
+                        cr.move_to(px, py);
+                        cr.line_to(px, py + 16.0);
+                        cr.line_to(px + 4.5, py + 12.0);
+                        cr.line_to(px + 10.5, py + 11.0);
+                        cr.close_path();
+                        let _ = cr.fill_preserve();
+                        cr.set_source_rgb(1.0, 1.0, 1.0);
+                        cr.set_line_width(1.3);
+                        let _ = cr.stroke();
+                    }
+                }
+                let _ = cr.restore();
+
+                // Live circular/rounded Webcam PiP overlay (bottom-right matching 02_editor_dark.png)
+                if let Some((px, py, pw, ph)) = m.pip_rect_norm {
+                    let has_cam_track = doc_borrow
+                        .assets
+                        .iter()
+                        .any(|a| a.camera_track.as_ref().is_some_and(|c| c.visible));
+                    if has_cam_track || cam_ref.borrow().is_some() {
+                        let pip_d = (pw.min(ph) * vp.height).max(48.0) as f64;
+                        let rx = vx + (px as f64) * vw + ((pw as f64) * vw - pip_d).max(0.0);
+                        let ry = vy + (py as f64) * vh + ((ph as f64) * vh - pip_d).max(0.0);
+                        let cx = rx + pip_d * 0.5;
+                        let cy = ry + pip_d * 0.5;
+                        let _ = cr.save();
+                        cr.arc(cx, cy, pip_d * 0.5, 0.0, std::f64::consts::TAU);
+                        cr.clip();
+                        if let Some(cf) = cam_ref.borrow().as_ref() {
+                            let cw_i = cf.width as i32;
+                            let ch_i = cf.height as i32;
+                            let cbytes = (*cf.bgra).clone();
+                            if let Ok(csurf) = gtk4::cairo::ImageSurface::create_for_data(
+                                cbytes,
+                                gtk4::cairo::Format::ARgb32,
+                                cw_i,
+                                ch_i,
+                                cw_i * 4,
+                            ) {
+                                cr.translate(rx, ry);
+                                cr.scale(pip_d / (cw_i.max(1) as f64), pip_d / (ch_i.max(1) as f64));
+                                let _ = cr.set_source_surface(&csurf, 0.0, 0.0);
+                                let _ = cr.paint();
+                            }
+                        } else {
+                            cr.set_source_rgb(0.14, 0.22, 0.34);
+                            cr.rectangle(rx, ry, pip_d, pip_d);
+                            let _ = cr.fill();
+                        }
+                        let _ = cr.restore();
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.28);
+                        cr.set_line_width(2.0);
+                        cr.arc(cx, cy, pip_d * 0.5, 0.0, std::f64::consts::TAU);
+                        let _ = cr.stroke();
+                    }
+                }
+                let _ = cr.restore();
+
+                // Interactive Annotations & Zoom focus badges (only drawn when selected/active)
                 for ob in overlays {
                     let selected = m.selected_overlay_id.as_deref() == Some(ob.id.as_str());
+                    if matches!(ob.kind, OverlayKind::ZoomFocusBadge) && !selected {
+                        continue;
+                    }
                     let color = match ob.kind {
                         OverlayKind::ZoomFocusBadge => tok.zoom,
                         OverlayKind::BlurAnnotation => tok.danger,
                         _ => tok.annotation,
                     };
                     let (r, g, b, a) = color.to_cairo_tuple();
-                    cr.set_source_rgba(r, g, b, if selected { 0.35 } else { 0.18 });
-                    cr.rectangle(ob.x as f64, ob.y as f64, ob.width as f64, ob.height as f64);
-                    let _ = cr.fill();
-
+                    cr.set_source_rgba(r, g, b, if selected { 0.32 } else { 0.16 });
+                    rounded_rect(cr, ob.x as f64, ob.y as f64, ob.width as f64, ob.height as f64, 6.0);
+                    let _ = cr.fill_preserve();
                     cr.set_source_rgba(r, g, b, a);
-                    cr.set_line_width(if selected { 2.5 } else { 1.5 });
-                    cr.rectangle(ob.x as f64, ob.y as f64, ob.width as f64, ob.height as f64);
+                    cr.set_line_width(if selected { 2.2 } else { 1.2 });
                     let _ = cr.stroke();
+                    if let Some(txt) = &ob.text {
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+                        cr.set_font_size(13.0);
+                        cr.move_to(ob.x as f64 + 8.0, ob.y as f64 + ob.height as f64 * 0.62);
+                        let _ = cr.show_text(txt);
+                    }
                 }
             });
         }
@@ -505,7 +654,49 @@ impl InteractivePreviewStage {
             model,
             doc,
             tokens,
+            latest_frame,
+            latest_webcam,
+            cursor_samples,
+            last_uploaded_seq: RefCell::new(0),
         }
+    }
+
+    /// Update the stage with the latest asynchronously decoded video frame, webcam frame, and cursor
+    /// samples without blocking the GTK main thread. Also uploads a GPU `gdk4::MemoryTexture`
+    /// onto `dmabuf_picture` when the frame sequence advances.
+    pub fn update_decoded_frames(
+        &self,
+        frame: Option<DecodedFrame>,
+        webcam: Option<DecodedFrame>,
+        cursor: Arc<Vec<CursorPreviewSample>>,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(f) = frame {
+            if *self.last_uploaded_seq.borrow() != f.seq {
+                *self.last_uploaded_seq.borrow_mut() = f.seq;
+                let stride = (f.width * 4) as usize;
+                let bytes = glib::Bytes::from_owned((*f.bgra).clone());
+                let tex = gdk::MemoryTexture::new(
+                    f.width as i32,
+                    f.height as i32,
+                    gdk::MemoryFormat::B8g8r8a8,
+                    &bytes,
+                    stride,
+                );
+                self.dmabuf_picture.set_paintable(Some(&tex));
+                *self.latest_frame.borrow_mut() = Some(f);
+                changed = true;
+            }
+        }
+        if let Some(c) = webcam {
+            *self.latest_webcam.borrow_mut() = Some(c);
+            changed = true;
+        }
+        *self.cursor_samples.borrow_mut() = cursor;
+        if changed {
+            self.overlay_canvas.queue_draw();
+        }
+        changed
     }
 
     pub fn present_dmabuf_frame(&self, frame: &DmabufFrameDesc) -> Result<SurfaceRenderMode> {
@@ -535,6 +726,17 @@ impl InteractivePreviewStage {
         self.model.borrow_mut().timeline_sec = sec;
         self.overlay_canvas.queue_draw();
     }
+}
+
+fn rounded_rect(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let rad = r.min(w * 0.5).min(h * 0.5).max(0.0);
+    let deg = std::f64::consts::PI / 180.0;
+    cr.new_sub_path();
+    cr.arc(x + w - rad, y + rad, rad, -90.0 * deg, 0.0);
+    cr.arc(x + w - rad, y + h - rad, rad, 0.0, 90.0 * deg);
+    cr.arc(x + rad, y + h - rad, rad, 90.0 * deg, 180.0 * deg);
+    cr.arc(x + rad, y + rad, rad, 180.0 * deg, 270.0 * deg);
+    cr.close_path();
 }
 
 #[cfg(test)]

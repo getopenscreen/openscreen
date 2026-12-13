@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use adw::prelude::*;
 use gtk4::gdk;
@@ -25,9 +26,10 @@ use openscreen_app::settings_store::{
 use openscreen_app::shortcuts_store::{ShortcutActionId, ShortcutMap};
 use openscreen_core::commands::CommandHistory;
 use openscreen_core::document::{create_empty_document, parse_document_file, AxcutDocument};
+use openscreen_core::perf_telemetry::PerfTelemetry;
 use openscreen_core::store::{next_unique_id, now_iso8601, ProjectStore};
 
-use crate::audio::{open_best_audio_sink, LiveAudioEngine};
+use crate::audio::LiveAudioWorker;
 use crate::capture::{
     append_recording_to_document, discover_pipewire_helper, probe_video_metadata, FinishedRecording,
 };
@@ -37,10 +39,10 @@ use crate::secrets_linux::{LinuxPreferencesBundle, LinuxSecretServiceStore};
 use crate::theme::{apply_adwaita_theme, ThemeMode, ThemeTokens, ThemeTokensGtkExt};
 use crate::ui_state::{
     add_text_annotation_with_history, add_trim_with_history, add_zoom_with_history,
-    apply_style_preset_to_doc, extract_style_preset_from_doc, is_recording_muted,
-    split_clip_with_history, toggle_mute_recording_with_history, EditorMode, ExportDialogState,
-    TimelineSelection,
+    apply_style_preset_to_doc, extract_style_preset_from_doc, split_clip_with_history,
+    toggle_mute_recording_with_history, EditorMode, ExportDialogState, TimelineSelection,
 };
+use crate::video_player::{resolve_media_source_at, AsyncVideoDecodeWorker};
 use crate::widgets::chat_panel::ChatStripPanelWidget;
 use crate::widgets::dialogs::{
     build_ai_settings_dialog, build_export_dialog, build_recordings_manager_dialog,
@@ -67,8 +69,15 @@ pub struct OpenScreenAppWindow {
     pub shortcuts: Rc<RefCell<ShortcutMap>>,
     pub settings: Rc<RefCell<PersistedNativeSettings>>,
     pub mcp_runtime: Rc<RefCell<McpRuntimeController>>,
+    pub audio_worker: Rc<LiveAudioWorker>,
+    pub video_worker: Rc<AsyncVideoDecodeWorker>,
+    pub perf: PerfTelemetry,
+    pub scrubbing: Rc<RefCell<bool>>,
+    pub timeline_sec: Rc<RefCell<f64>>,
     pub css_provider: gtk4::CssProvider,
     pub on_doc_changed: Rc<dyn Fn()>,
+    pub on_seek: Rc<dyn Fn(f64)>,
+    pub on_toggle_play: Rc<dyn Fn()>,
 }
 
 impl OpenScreenAppWindow {
@@ -129,11 +138,16 @@ impl OpenScreenAppWindow {
         let export_state = Rc::new(RefCell::new(ExportDialogState::default()));
         let store = Rc::new(ProjectStore::new(projects_root.clone()));
         let timeline_sec = Rc::new(RefCell::new(0.0_f64));
+        let scrubbing = Rc::new(RefCell::new(false));
+        let last_scrub_input: Rc<RefCell<Option<Instant>>> = Rc::new(RefCell::new(None));
         let rtl_flag = Rc::new(RefCell::new(catalog.borrow().rtl));
         let dirty_flag = Rc::new(RefCell::new(false));
         let history = Rc::new(RefCell::new(CommandHistory::new(50)));
-        let audio_engine = Rc::new(RefCell::new(LiveAudioEngine::new(open_best_audio_sink())));
-        audio_engine.borrow_mut().clock.mute_recording = is_recording_muted(&doc.borrow());
+        let perf = PerfTelemetry::from_env();
+        let use_real_audio = !cfg!(test) && std::env::var("OPENSCREEN_HEADLESS_AUDIO").is_err();
+        let audio_worker = Rc::new(LiveAudioWorker::spawn(doc.borrow().clone(), use_real_audio));
+        let video_worker = Rc::new(AsyncVideoDecodeWorker::spawn(perf.clone()));
+        video_worker.sync_document(&doc.borrow(), 0.0);
 
         let timeline_slot: Rc<RefCell<Option<Rc<V4TimelineWidget>>>> = Rc::new(RefCell::new(None));
         let inspector_slot: Rc<RefCell<Option<Rc<FloatingInspectorWidget>>>> =
@@ -146,22 +160,33 @@ impl OpenScreenAppWindow {
 
         let on_seek: Rc<dyn Fn(f64)> = {
             let sec_ref = Rc::clone(&timeline_sec);
+            let scrub_ref = Rc::clone(&scrubbing);
             let stg_slot = Rc::clone(&stage_slot);
             let tl_slot = Rc::clone(&timeline_slot);
-            let insp_slot = Rc::clone(&inspector_slot);
-            let aud_ref = Rc::clone(&audio_engine);
+            let aud_ref = Rc::clone(&audio_worker);
+            let vid_ref = Rc::clone(&video_worker);
             let doc_ref = Rc::clone(&doc);
+            let perf_ref = perf.clone();
             Rc::new(move |sec: f64| {
+                let t0 = Instant::now();
+                let is_scrub = *scrub_ref.borrow();
                 *sec_ref.borrow_mut() = sec;
-                aud_ref.borrow_mut().clock.seek(sec, &doc_ref.borrow());
-                if let Some(s) = stg_slot.borrow().as_ref() {
-                    s.set_timeline_sec(sec);
+                // Lock-free atomic seek into single master clock (zero mutex stalls)
+                aud_ref.request_seek(sec);
+                if let Some((_src, src_sec)) = resolve_media_source_at(&doc_ref.borrow(), sec) {
+                    vid_ref.request_source_time(src_sec, is_scrub);
                 }
-                if let Some(i) = insp_slot.borrow().as_ref() {
-                    i.transcript_pane.set_playhead_sec(sec);
+                if let Some(s) = stg_slot.borrow().as_ref() {
+                    let (frame, cam, cur) = vid_ref.latest_snapshot();
+                    s.update_decoded_frames(frame, cam, cur);
+                    s.set_timeline_sec(sec);
                 }
                 if let Some(t) = tl_slot.borrow().as_ref() {
                     t.refresh_playhead_fast(sec);
+                }
+                if is_scrub {
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    perf_ref.record_ui_frame(ms, false, true, sec, Some(ms));
                 }
             })
         };
@@ -212,36 +237,46 @@ impl OpenScreenAppWindow {
             let insp_slot = Rc::clone(&inspector_slot);
             let hist_ref = Rc::clone(&history);
             let sec_ref = Rc::clone(&timeline_sec);
-            let aud_ref = Rc::clone(&audio_engine);
+            let aud_ref = Rc::clone(&audio_worker);
+            let vid_ref = Rc::clone(&video_worker);
             let doc_ref = Rc::clone(&doc);
             let seek_ref = Rc::clone(&on_seek);
             let media_rebuild = Rc::clone(&rebuild_media_grid);
+            let perf_ref = perf.clone();
+            let scrub_ref = Rc::clone(&scrubbing);
             Rc::new(move || {
                 *dirty_ref.borrow_mut() = true;
+                let doc_snap = doc_ref.borrow().clone();
+                let cur_sec = *sec_ref.borrow();
+                aud_ref.update_document(&doc_snap);
+                vid_ref.sync_document(&doc_snap, cur_sec);
                 if let Some(h) = hdr_slot.borrow().as_ref() {
-                    h.title_label.set_text(&doc_ref.borrow().project.title);
+                    h.title_label.set_text(&doc_snap.project.title);
                     h.apply_locale(&cat_ref.borrow(), true);
                     let hist = hist_ref.borrow();
                     h.set_undo_redo_state(hist.can_undo(), hist.can_redo());
                 }
                 if let Some(t) = tl_slot.borrow().as_ref() {
-                    t.refresh(*sec_ref.borrow(), aud_ref.borrow().clock.playing);
+                    let (_, playing) = aud_ref.read_heard_state();
+                    t.refresh(cur_sec, playing);
                 }
                 if let Some(s) = stg_slot.borrow().as_ref() {
                     s.overlay_canvas.queue_draw();
                 }
-                if let Some(i) = insp_slot.borrow().as_ref() {
-                    i.transcript_pane
-                        .refresh(&doc_ref, &cat_ref.borrow(), &seek_ref);
+                if !*scrub_ref.borrow() {
+                    perf_ref.record_a11y_sync(false);
+                    if let Some(i) = insp_slot.borrow().as_ref() {
+                        i.transcript_pane
+                            .refresh(&doc_ref, &cat_ref.borrow(), &seek_ref);
+                    }
+                    media_rebuild();
                 }
-                media_rebuild();
             })
         };
 
         let do_undo: Rc<dyn Fn()> = {
             let hist_ref = Rc::clone(&history);
             let doc_ref = Rc::clone(&doc);
-            let aud_ref = Rc::clone(&audio_engine);
             let changed_cb = Rc::clone(&on_doc_changed);
             Rc::new(move || {
                 let applied = hist_ref
@@ -249,7 +284,6 @@ impl OpenScreenAppWindow {
                     .undo(&mut doc_ref.borrow_mut())
                     .is_some();
                 if applied {
-                    aud_ref.borrow_mut().clock.mute_recording = is_recording_muted(&doc_ref.borrow());
                     changed_cb();
                 }
             })
@@ -258,7 +292,6 @@ impl OpenScreenAppWindow {
         let do_redo: Rc<dyn Fn()> = {
             let hist_ref = Rc::clone(&history);
             let doc_ref = Rc::clone(&doc);
-            let aud_ref = Rc::clone(&audio_engine);
             let changed_cb = Rc::clone(&on_doc_changed);
             Rc::new(move || {
                 let applied = hist_ref
@@ -266,37 +299,38 @@ impl OpenScreenAppWindow {
                     .redo(&mut doc_ref.borrow_mut())
                     .is_some();
                 if applied {
-                    aud_ref.borrow_mut().clock.mute_recording = is_recording_muted(&doc_ref.borrow());
                     changed_cb();
                 }
             })
         };
 
         let do_toggle_mute: Rc<dyn Fn()> = {
-            let aud_ref = Rc::clone(&audio_engine);
             let doc_ref = Rc::clone(&doc);
             let hist_ref = Rc::clone(&history);
             let changed_cb = Rc::clone(&on_doc_changed);
             Rc::new(move || {
-                if let Ok(muted) = toggle_mute_recording_with_history(
+                if toggle_mute_recording_with_history(
                     &mut hist_ref.borrow_mut(),
                     &mut doc_ref.borrow_mut(),
-                ) {
-                    aud_ref.borrow_mut().clock.mute_recording = muted;
+                )
+                .is_ok()
+                {
                     changed_cb();
                 }
             })
         };
 
         let do_toggle_play: Rc<dyn Fn()> = {
-            let aud_ref = Rc::clone(&audio_engine);
+            let aud_ref = Rc::clone(&audio_worker);
             let tl_slot = Rc::clone(&timeline_slot);
             let sec_ref = Rc::clone(&timeline_sec);
             Rc::new(move || {
-                let mut eng = aud_ref.borrow_mut();
-                eng.clock.playing = !eng.clock.playing;
+                let (cur_t, was_playing) = aud_ref.read_heard_state();
+                let next_play = !was_playing;
+                let base_t = if was_playing { cur_t } else { *sec_ref.borrow() };
+                aud_ref.set_playing(next_play, base_t);
                 if let Some(t) = tl_slot.borrow().as_ref() {
-                    t.refresh(*sec_ref.borrow(), eng.clock.playing);
+                    t.refresh(base_t, next_play);
                 }
             })
         };
@@ -456,7 +490,21 @@ impl OpenScreenAppWindow {
             Rc::clone(&tokens),
             TimelineCallbacks {
                 on_seek: Rc::clone(&on_seek),
-                on_scrub_state: Rc::new(|_scrubbing| {}),
+                on_scrub_state: {
+                    let sc_ref = Rc::clone(&scrubbing);
+                    let aud_ref = Rc::clone(&audio_worker);
+                    let sec_ref = Rc::clone(&timeline_sec);
+                    Rc::new(move |is_scrubbing| {
+                        *sc_ref.borrow_mut() = is_scrubbing;
+                        if is_scrubbing {
+                            // Pause audio clock smoothly while user drags playhead
+                            let (_, was_playing) = aud_ref.read_heard_state();
+                            if was_playing {
+                                aud_ref.set_playing(false, *sec_ref.borrow());
+                            }
+                        }
+                    })
+                },
                 on_select: {
                     let insp_slot = Rc::clone(&inspector_slot);
                     Rc::new(move |sel| {
@@ -961,6 +1009,80 @@ impl OpenScreenAppWindow {
         }
         window.add_controller(key_ctrl);
 
+        // High-refresh (~70 Hz) frame pump bridging `AtomicPlaybackClock` ->
+        // `AsyncVideoDecodeWorker` -> `InteractivePreviewStage` + `V4Timeline` + `PerfTelemetry`.
+        // ZERO a11y / inspector / transcript rebuilds during playback or scrubbing!
+        {
+            let aud_ref = Rc::clone(&audio_worker);
+            let vid_ref = Rc::clone(&video_worker);
+            let doc_ref = Rc::clone(&doc);
+            let stg_ref = Rc::clone(&stage);
+            let tl_ref = Rc::clone(&timeline);
+            let sec_ref = Rc::clone(&timeline_sec);
+            let scrub_ref = Rc::clone(&scrubbing);
+            let scrub_ts = Rc::clone(&last_scrub_input);
+            let perf_ref = perf.clone();
+            let last_playing = Rc::new(RefCell::new(false));
+            let win_weak = window.downgrade();
+
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(10), move || {
+                if win_weak.upgrade().is_none() {
+                    return gtk4::glib::ControlFlow::Break;
+                }
+                let tick_start = Instant::now();
+                let is_scrubbing = *scrub_ref.borrow();
+                let (heard_sec, playing) = aud_ref.read_heard_state();
+                let cur_sec = if playing && !is_scrubbing {
+                    *sec_ref.borrow_mut() = heard_sec;
+                    heard_sec
+                } else {
+                    *sec_ref.borrow()
+                };
+
+                // Detect playing -> stopped (e.g. clean EOF hold) and sync Play/Pause icon once
+                {
+                    let mut prev_p = last_playing.borrow_mut();
+                    if *prev_p != playing {
+                        *prev_p = playing;
+                        tl_ref.refresh(cur_sec, playing);
+                    }
+                }
+
+                if playing || is_scrubbing {
+                    if let Some((_src, src_sec)) =
+                        resolve_media_source_at(&doc_ref.borrow(), cur_sec)
+                    {
+                        vid_ref.request_source_time(src_sec, is_scrubbing);
+                    }
+                    stg_ref.set_timeline_sec(cur_sec);
+                    tl_ref.refresh_playhead_fast(cur_sec);
+                }
+
+                let (frame, cam, cur) = vid_ref.latest_snapshot();
+                let frame_updated = stg_ref.update_decoded_frames(frame, cam, cur);
+
+                if playing || frame_updated {
+                    let frame_ms = tick_start.elapsed().as_secs_f64() * 1000.0;
+                    let m2p = scrub_ts
+                        .borrow_mut()
+                        .take()
+                        .map(|t0| t0.elapsed().as_secs_f64() * 1000.0);
+                    perf_ref.record_ui_frame(frame_ms, playing, is_scrubbing, cur_sec, m2p);
+                }
+
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
+
+        // Flush `OPENSCREEN_PERF_LOG` cleanly when window closes
+        {
+            let perf_close = perf.clone();
+            window.connect_close_request(move |_| {
+                perf_close.flush_now();
+                gtk4::glib::Propagation::Proceed
+            });
+        }
+
         Rc::new(Self {
             window,
             doc,
@@ -975,8 +1097,15 @@ impl OpenScreenAppWindow {
             shortcuts,
             settings,
             mcp_runtime,
+            audio_worker,
+            video_worker,
+            perf,
+            scrubbing,
+            timeline_sec,
             css_provider,
             on_doc_changed,
+            on_seek,
+            on_toggle_play: do_toggle_play,
         })
     }
 
@@ -986,6 +1115,22 @@ impl OpenScreenAppWindow {
         (self.on_doc_changed)();
         self.header.mode_edit_btn.set_active(true);
         self.window.present();
+    }
+
+    pub fn set_scrubbing(&self, active: bool) {
+        *self.scrubbing.borrow_mut() = active;
+    }
+
+    pub fn seek_to(&self, sec: f64) {
+        (self.on_seek)(sec);
+    }
+
+    pub fn toggle_playback(&self) {
+        (self.on_toggle_play)();
+    }
+
+    pub fn flush_perf(&self) {
+        self.perf.flush_now();
     }
 }
 

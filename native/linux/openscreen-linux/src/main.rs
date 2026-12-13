@@ -40,6 +40,7 @@ struct LaunchArgs {
     force_hud: bool,
     force_editor: bool,
     demo_mode: bool,
+    perf_bench: bool,
     project_path: Option<PathBuf>,
 }
 
@@ -47,6 +48,7 @@ fn parse_launch_args(args: &[String]) -> LaunchArgs {
     let mut force_hud = false;
     let mut force_editor = false;
     let mut demo_mode = false;
+    let mut perf_bench = false;
     let mut project_path: Option<PathBuf> = None;
 
     let mut i = 1usize;
@@ -55,6 +57,7 @@ fn parse_launch_args(args: &[String]) -> LaunchArgs {
             "--hud" => force_hud = true,
             "--editor" => force_editor = true,
             "--demo" => demo_mode = true,
+            "--perf-bench" => perf_bench = true,
             "--project" => {
                 if let Some(p) = args.get(i + 1) {
                     project_path = Some(PathBuf::from(p));
@@ -73,6 +76,7 @@ fn parse_launch_args(args: &[String]) -> LaunchArgs {
         force_hud,
         force_editor,
         demo_mode,
+        perf_bench,
         project_path,
     }
 }
@@ -81,7 +85,8 @@ fn should_start_hud(parsed: &LaunchArgs) -> bool {
     if parsed.force_hud {
         return true;
     }
-    if parsed.force_editor || parsed.demo_mode || parsed.project_path.is_some() {
+    if parsed.force_editor || parsed.demo_mode || parsed.perf_bench || parsed.project_path.is_some()
+    {
         return false;
     }
     // Default no-arg startup opens the floating HUD recording bar.
@@ -336,6 +341,37 @@ fn main() -> glib::ExitCode {
             hud.window.present();
         } else {
             open_studio(initial_doc.clone());
+            if launch.perf_bench {
+                if let Some(ed) = editor_slot.borrow().clone() {
+                    let app_quit = app.clone();
+                    let step = Rc::new(RefCell::new(0u32));
+                    let started = std::time::Instant::now();
+                    glib::timeout_add_local(Duration::from_millis(12), move || {
+                        let elapsed = started.elapsed().as_secs_f64();
+                        let mut phase = step.borrow_mut();
+                        if *phase == 0 && elapsed >= 0.4 {
+                            // Phase 1: 2.5s real-time 1.00x playback
+                            ed.seek_to(0.0);
+                            ed.toggle_playback();
+                            *phase = 1;
+                        } else if *phase == 1 && elapsed >= 3.0 {
+                            // Phase 2: pause and perform 2.0s rapid 80Hz scrubbing across timeline
+                            ed.toggle_playback();
+                            ed.set_scrubbing(true);
+                            *phase = 2;
+                        } else if *phase == 2 && elapsed < 5.0 {
+                            let frac = ((elapsed - 3.0) / 2.0).clamp(0.0, 1.0);
+                            ed.seek_to(frac * 11.0);
+                        } else if *phase == 2 && elapsed >= 5.0 {
+                            ed.set_scrubbing(false);
+                            ed.flush_perf();
+                            app_quit.quit();
+                            return glib::ControlFlow::Break;
+                        }
+                        glib::ControlFlow::Continue
+                    });
+                }
+            }
         }
     });
 

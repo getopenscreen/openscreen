@@ -6,13 +6,19 @@
 //! extra C `-dev` headers beyond GTK4/Libadwaita.
 
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
+use openscreen_app::settings_store::resolve_ffmpeg_executable;
 use openscreen_core::audio_live::{
-    mix_pcm_buffers, resolve_audio_mix, AudioMixerPlan, MasterAvClock,
+    mix_pcm_buffers, resolve_audio_mix, AtomicPlaybackClock, AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::AxcutDocument;
 
@@ -343,6 +349,198 @@ impl LiveAudioEngine {
     }
 }
 
+/// Background audio render thread that owns `MasterAvClock` + `AudioSink` and publishes
+/// exact 1.00x hardware-heard playback timestamps into `Arc<AtomicPlaybackClock>`.
+///
+/// The UI thread NEVER locks this audio render loop during playback or scrubbing:
+/// play/pause/seek commands and heard-time reads are 100% lock-free atomics.
+type DecodedPcmSlot = Arc<Mutex<(Option<PathBuf>, Arc<Vec<f32>>)>>;
+
+pub struct LiveAudioWorker {
+    pub atomic_clock: Arc<AtomicPlaybackClock>,
+    doc_slot: Arc<Mutex<AxcutDocument>>,
+    pcm_slot: DecodedPcmSlot,
+    stop_flag: Arc<AtomicBool>,
+    _worker: Option<JoinHandle<()>>,
+}
+
+impl LiveAudioWorker {
+    pub fn spawn(initial_doc: AxcutDocument, use_real_sink: bool) -> Self {
+        let atomic_clock = Arc::new(AtomicPlaybackClock::new());
+        let doc_slot = Arc::new(Mutex::new(initial_doc.clone()));
+        let pcm_slot = Arc::new(Mutex::new((None, Arc::new(Vec::new()))));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+
+        // Kick off background PCM decode for primary media asset
+        spawn_pcm_decoder(&initial_doc, Arc::clone(&pcm_slot));
+
+        let clock_w = Arc::clone(&atomic_clock);
+        let doc_w = Arc::clone(&doc_slot);
+        let pcm_w = Arc::clone(&pcm_slot);
+        let stop_w = Arc::clone(&stop_flag);
+
+        let worker = std::thread::Builder::new()
+            .name("openscreen-audio-clock".to_string())
+            .spawn(move || {
+                let mut sink: Box<dyn AudioSink> = if use_real_sink {
+                    open_best_audio_sink()
+                } else {
+                    Box::new(CaptureRingSink::default())
+                };
+                let mut master = MasterAvClock::default();
+                clock_w.set_audio_active(true);
+
+                const QUANTUM_SEC: f64 = 0.010;
+                const QUANTUM_FRAMES: usize = (SAMPLE_RATE_HZ as usize) / 100; // 480 stereo frames
+                const QUANTUM_SAMPLES: usize = QUANTUM_FRAMES * (CHANNELS as usize);
+                let quantum_dur = Duration::from_micros(10_000);
+                let mut next_tick = Instant::now();
+
+                while !stop_w.load(Ordering::Relaxed) {
+                    let doc_snap = doc_w.lock().expect("audio doc mutex").clone();
+                    let _sought = clock_w.drain_commands(&mut master, &doc_snap);
+
+                    if master.playing {
+                        let start_t = master.timeline_sec;
+                        let plan = master.advance(QUANTUM_SEC, &doc_snap);
+                        let end_t = master.timeline_sec;
+
+                        // Slice primary decoded PCM at source_time_sec if available
+                        let mut primary_slice = vec![0.0_f32; QUANTUM_SAMPLES];
+                        if let Some(src_t) = plan.source_time_sec {
+                            let pcm = pcm_w.lock().expect("pcm mutex").1.clone();
+                            let start_idx =
+                                ((src_t.max(0.0) * SAMPLE_RATE_HZ as f64).round() as usize)
+                                    * (CHANNELS as usize);
+                            if start_idx < pcm.len() {
+                                let avail = (pcm.len() - start_idx).min(QUANTUM_SAMPLES);
+                                primary_slice[..avail]
+                                    .copy_from_slice(&pcm[start_idx..start_idx + avail]);
+                            }
+                        }
+
+                        let mut inputs: Vec<(&[f32], f32)> = Vec::new();
+                        if !plan.primary_muted && plan.primary_gain > 0.0 {
+                            inputs.push((primary_slice.as_slice(), plan.primary_gain));
+                        }
+                        let mixed = mix_pcm_buffers(&inputs, QUANTUM_SAMPLES);
+                        // Non-fatal audio write (headless/device disconnect degrades gracefully)
+                        let _ = sink.write_interleaved_f32(&mixed);
+
+                        clock_w.publish_audio_state(
+                            start_t,
+                            end_t,
+                            plan.playback_rate,
+                            master.playing,
+                        );
+
+                        // Wall-pace every 10ms quantum so playback stays locked at exact 1.00x
+                        next_tick += quantum_dur;
+                        let now = Instant::now();
+                        if next_tick > now {
+                            std::thread::sleep(next_tick - now);
+                        } else if now.saturating_duration_since(next_tick) > Duration::from_millis(80)
+                        {
+                            next_tick = now;
+                        }
+                    } else {
+                        next_tick = Instant::now();
+                        std::thread::sleep(Duration::from_millis(8));
+                    }
+                }
+                clock_w.set_audio_active(false);
+            })
+            .ok();
+
+        Self {
+            atomic_clock,
+            doc_slot,
+            pcm_slot,
+            stop_flag,
+            _worker: worker,
+        }
+    }
+
+    pub fn update_document(&self, doc: &AxcutDocument) {
+        *self.doc_slot.lock().expect("audio doc update mutex") = doc.clone();
+        spawn_pcm_decoder(doc, Arc::clone(&self.pcm_slot));
+    }
+
+    pub fn request_seek(&self, sec: f64) {
+        self.atomic_clock.request_seek(sec);
+    }
+
+    pub fn set_playing(&self, playing: bool, current_sec: f64) {
+        self.atomic_clock.set_playing(playing, current_sec);
+    }
+
+    pub fn read_heard_state(&self) -> (f64, bool) {
+        self.atomic_clock.read_heard_state()
+    }
+}
+
+impl Drop for LiveAudioWorker {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+    }
+}
+
+fn spawn_pcm_decoder(doc: &AxcutDocument, pcm_slot: DecodedPcmSlot) {
+    let Some(path) = doc
+        .assets
+        .first()
+        .map(|a| PathBuf::from(&a.original_path))
+        .filter(|p| p.is_file())
+    else {
+        return;
+    };
+    {
+        let guard = pcm_slot.lock().expect("pcm check mutex");
+        if guard.0.as_ref() == Some(&path) {
+            return;
+        }
+    }
+    std::thread::spawn(move || {
+        let ffmpeg = resolve_ffmpeg_executable().unwrap_or_else(|| PathBuf::from("ffmpeg"));
+        let Ok(mut child) = Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+            ])
+            .arg(&path)
+            .args([
+                "-vn",
+                "-f",
+                "f32le",
+                "-ac",
+                "2",
+                "-ar",
+                "48000",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        let mut raw = Vec::new();
+        if let Some(out) = child.stdout.take() {
+            // Cap decoded preview audio RAM (~15 min stereo f32 = ~320MB max; fixture is <5MB)
+            let _ = out.take(128 * 1024 * 1024).read_to_end(&mut raw);
+        }
+        let _ = child.wait();
+        let mut samples = Vec::with_capacity(raw.len() / 4);
+        for chunk in raw.chunks_exact(4) {
+            samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        *pcm_slot.lock().expect("pcm store mutex") = (Some(path), Arc::new(samples));
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +618,40 @@ mod tests {
         assert!(plan.primary_muted);
         assert_eq!(plan.tracks.len(), 1);
         assert!((plan.tracks[0].gain - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn live_audio_worker_drives_atomic_clock_at_exact_1x_rate() {
+        let mut doc = create_empty_document("clk_1x", "1x Clock", "2026-01-01T00:00:00Z");
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "Main".into(),
+            crop_region: None,
+            rotation: None,
+        });
+
+        let worker = LiveAudioWorker::spawn(doc, false);
+        assert!(worker.atomic_clock.is_audio_active() || {
+            std::thread::sleep(Duration::from_millis(30));
+            worker.atomic_clock.is_audio_active()
+        });
+        worker.set_playing(true, 0.0);
+        let t0 = Instant::now();
+        std::thread::sleep(Duration::from_millis(450));
+        let wall = t0.elapsed().as_secs_f64();
+        let (heard, playing) = worker.read_heard_state();
+        assert!(playing);
+        let rate = heard / wall;
+        assert!(
+            (0.85..=1.15).contains(&rate),
+            "expected ~1.00x playback rate, got {rate:.3}x (heard={heard:.3}s, wall={wall:.3}s)"
+        );
     }
 }

@@ -256,6 +256,41 @@ describe("useProjectStore", () => {
 		expect(merged.project.primaryAssetId).not.toBeUndefined();
 	});
 
+	it("imports the destination after an in-flight save finishes", async () => {
+		const destination = documentSchema.parse(sampleDoc);
+		const renamed = documentSchema.parse({
+			...destination,
+			project: { ...destination.project, title: "Saved before import" },
+		});
+		useProjectStore.setState({
+			projectId: destination.project.id,
+			document: destination,
+			status: "ready",
+		});
+		let finishSave: (result: unknown) => void = () => undefined;
+		bridgeMocks.save
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finishSave = resolve;
+					}),
+			)
+			.mockImplementation(async (document: unknown) => ({ success: true, document }));
+
+		const savePending = useProjectStore.getState().saveDocument(renamed, { history: true });
+		const importPending = useProjectStore.getState().importProject(simpleImportSource());
+		expect(bridgeMocks.save).toHaveBeenCalledOnce();
+		finishSave({ success: true, document: renamed });
+		expect(await savePending).toBe(true);
+
+		const merged = await importPending;
+		expect(merged.project.title).toBe("Saved before import + Source");
+		expect(merged.timeline.clips).toHaveLength(1);
+		expect(bridgeMocks.save).toHaveBeenCalledTimes(2);
+		expect(undo()).toBe(true);
+		expect(useProjectStore.getState().document?.timeline.clips).toHaveLength(0);
+	});
+
 	it("lets a later project load win over a pending import", async () => {
 		const destination = documentSchema.parse(sampleDoc);
 		const selected = documentSchema.parse({

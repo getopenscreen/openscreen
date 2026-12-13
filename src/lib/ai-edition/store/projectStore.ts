@@ -356,21 +356,22 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 	},
 
 	async importProject(source) {
-		const original = get().document;
 		const originalId = get().projectId;
 		const generation = navigationGeneration;
-		if (!original || !originalId || get().status !== "ready") {
+		if (!get().document || !originalId || get().status !== "ready") {
 			throw new Error("No ready project is open");
 		}
 		if ((await waitForDocumentSaves()) === "timeout") {
 			throw new Error("A project save is still running");
 		}
+		const original = get().document;
 		const saveGeneration = documentSaveGeneration;
 		if (
 			navigationGeneration !== generation ||
 			documentSavesInFlight !== 0 ||
 			get().projectId !== originalId ||
-			get().document !== original
+			!original ||
+			get().status !== "ready"
 		) {
 			throw new Error("The open project changed during import");
 		}

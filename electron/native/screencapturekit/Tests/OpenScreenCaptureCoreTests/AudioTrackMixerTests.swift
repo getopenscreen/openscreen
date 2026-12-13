@@ -627,6 +627,41 @@ final class AudioTrackMixerTests: XCTestCase {
 		}
 	}
 
+	func testOffRateMonoBuffersFillTheirTimestampSpans() {
+		let sink = RecordingSink()
+		let clock = TestClock(.zero)
+		let mixer = makeMixer(sink: sink, clock: clock, includesMicrophone: true, microphoneGain: 1)
+		mixer.beginTimeline(at: clock.now)
+
+		// 512 frames at 44.1 kHz span about 557.28 frames at 48 kHz. Rounding each
+		// length to 557 leaves a silent frame before the third contiguous buffer.
+		for start in [0, 512, 1024, 1537] {
+			mixer.ingest(
+				makeIntegerMonoBuffer(
+					alternating: 0.5, frames: 512, at: CMTime(value: Int64(start), timescale: 44_100),
+					bits: 16, bytes: 2, alignedHigh: false, inputSampleRate: 44_100
+				),
+				from: .microphone
+			)
+		}
+		clock.advance(seconds: 0.05)
+		mixer.finish(atSourceTime: clock.now)
+
+		let frames = mixedFrames(sink)
+		assertContiguous(sink)
+		// The first three buffers cover frames 0..<1672. The fourth starts at 1673,
+		// leaving one genuine timestamp gap that must survive the conversion.
+		XCTAssertGreaterThanOrEqual(frames.count, 1674 * channelCount)
+		guard frames.count >= 1674 * channelCount else { return }
+		XCTAssertEqual(
+			(0..<1672).filter { frames[$0 * channelCount] == 0 },
+			[],
+			"contiguous input should have no silent frames"
+		)
+		XCTAssertEqual(frames[1672 * channelCount], 0)
+		XCTAssertNotEqual(frames[1673 * channelCount], 0)
+	}
+
 	// MARK: - Fixtures
 
 	private func makeMixer(
@@ -769,10 +804,11 @@ final class AudioTrackMixerTests: XCTestCase {
 		bits: Int,
 		bytes: Int,
 		alignedHigh: Bool,
-		signed: Bool = true
+		signed: Bool = true,
+		inputSampleRate: Int = 48_000
 	) -> CMSampleBuffer {
 		var asbd = AudioStreamBasicDescription(
-			mSampleRate: Float64(sampleRate),
+			mSampleRate: Float64(inputSampleRate),
 			mFormatID: kAudioFormatLinearPCM,
 			mFormatFlags: (signed ? kAudioFormatFlagIsSignedInteger : 0)
 				| (bits == bytes * 8 ? kAudioFormatFlagIsPacked : 0)

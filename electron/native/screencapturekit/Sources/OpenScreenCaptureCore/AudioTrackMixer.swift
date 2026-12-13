@@ -174,7 +174,11 @@ public final class AudioTrackMixer {
 		guard presentationTime.isValid, presentationTime.isNumeric else {
 			return
 		}
-		guard let frames = decodeInterleavedStereo(sampleBuffer, gain: gain(for: source)),
+		let startFrame = frameIndex(of: presentationTime, from: anchor)
+		guard let frames = decodeInterleavedStereo(
+			sampleBuffer, gain: gain(for: source), presentationTime: presentationTime,
+			anchor: anchor, startFrame: startFrame
+		),
 			!frames.isEmpty
 		else {
 			// A source whose buffers never decode contributes silence for the whole recording
@@ -185,7 +189,6 @@ public final class AudioTrackMixer {
 
 		let now = clock()
 		discountQueueStall(until: now)
-		let startFrame = frameIndex(of: presentationTime, from: anchor)
 		noteDelivery(source, from: startFrame, frameCount: Int64(frames.count / MixFormat.channelCount))
 		sources[source.rawValue].ingest(frames, atFrame: startFrame)
 		// Where the clock stood when this source last said anything — not where its samples
@@ -515,9 +518,14 @@ public final class AudioTrackMixer {
 	/// — 48 kHz mono 24-bit integer on a MacBook Pro's built-in and USB microphones (#709). So
 	/// the format-adaptive paths (integers of any width up to 32 bits, interleaved or not,
 	/// off-rate sources) are not defensive extras; the format is the stream's to choose, not
-	/// ours. A resampled source's rounding drift is absorbed by timeline placement rather than
-	/// accumulating, unlike in a FIFO mixer.
-	private func decodeInterleavedStereo(_ sampleBuffer: CMSampleBuffer, gain: Float) -> [Float]? {
+	/// ours. Off-rate buffers fill the span between their start and end on the shared timeline.
+	private func decodeInterleavedStereo(
+		_ sampleBuffer: CMSampleBuffer,
+		gain: Float,
+		presentationTime: CMTime,
+		anchor: CMTime,
+		startFrame: Int64
+	) -> [Float]? {
 		guard let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer),
 			let streamDescription = CMAudioFormatDescriptionGetStreamBasicDescription(formatDescription)
 		else {
@@ -612,15 +620,25 @@ public final class AudioTrackMixer {
 				)
 			}
 
-			let targetFrames = asbd.mSampleRate == Double(MixFormat.sampleRate)
-				? sourceFrames
-				: max(
-					1,
-					Int(
-						(Double(sourceFrames) * Double(MixFormat.sampleRate) / asbd.mSampleRate)
-							.rounded()
+			let targetFrames: Int
+			if asbd.mSampleRate == Double(MixFormat.sampleRate) {
+				targetFrames = sourceFrames
+			} else {
+				let duration: CMTime
+				if let timescale = CMTimeScale(exactly: asbd.mSampleRate) {
+					duration = CMTime(value: Int64(sourceFrames), timescale: timescale)
+				} else {
+					duration = CMTime(
+						seconds: Double(sourceFrames) / asbd.mSampleRate,
+						preferredTimescale: 1_000_000_000
 					)
-				)
+				}
+				// Round both endpoints on the same timeline grid. Rounding the length
+				// independently can leave holes even when the source buffers touch.
+				let endTime = CMTimeAdd(presentationTime, duration)
+				let endFrame = frameIndex(of: endTime, from: anchor)
+				targetFrames = max(1, Int(endFrame - startFrame))
+			}
 			let ratio = Double(sourceFrames) / Double(targetFrames)
 
 			var output = [Float](repeating: 0, count: targetFrames * MixFormat.channelCount)

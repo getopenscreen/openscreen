@@ -1,16 +1,21 @@
 //! Native Windows desktop application (`openscreen-win.exe`).
 //!
 //! Usage:
-//! - `openscreen-win [project.openscreen]` — launches the Win32 + DirectComposition + Direct2D + DirectWrite + WASAPI editor
-//! - `openscreen-win --hud` — launches in click-through HUD recording bar mode (`Ctrl+Shift+O` / tray opens Editor)
+//! - `openscreen-win` (no args) — starts in the floating click-through HUD recording bar (matching v2.5.0)
+//! - `openscreen-win [--project] <project.openscreen>` — opens that project directly in the Studio Editor
+//! - `openscreen-win --editor` — opens the Studio Editor directly on the most recent real project or empty workspace
+//! - `openscreen-win --hud` — explicitly launches in floating HUD recording bar mode
 //! - `openscreen-win --smoke-offscreen [--theme dark|light] [--locale ar]` — runs the GPU/UIA/Audio
 //!   offscreen verification pass and prints JSON diagnostics without opening a GUI window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use openscreen_core::document::AxcutDocument;
-use openscreen_core::store::ProjectStore;
+use openscreen_core::document::{create_empty_document, AxcutDocument};
+use openscreen_core::store::{next_unique_id, ProjectStore};
+use openscreen_win::capture::utc_iso_now;
+use openscreen_win::recordings_store::default_recordings_dir;
+use openscreen_win::settings_store::default_app_config_dir;
 use openscreen_win::theme::{resolve_locale_bundle, ThemeMode};
 use openscreen_win::ui_model::{
     build_uia_tree, compute_editor_layout, create_demo_project_document,
@@ -20,6 +25,7 @@ use openscreen_win::ui_model::{
 struct CliArgs {
     smoke_offscreen: bool,
     start_hud_only: bool,
+    demo_mode: bool,
     disable_content_protection: bool,
     project_file: Option<PathBuf>,
     projects_dir: Option<PathBuf>,
@@ -31,7 +37,9 @@ struct CliArgs {
 
 fn parse_args() -> CliArgs {
     let mut smoke_offscreen = false;
-    let mut start_hud_only = false;
+    let mut explicit_hud = false;
+    let mut explicit_editor = false;
+    let mut demo_mode = false;
     let mut disable_content_protection = false;
     let mut project_file: Option<PathBuf> = None;
     let mut projects_dir: Option<PathBuf> = None;
@@ -44,8 +52,11 @@ fn parse_args() -> CliArgs {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--smoke-offscreen" => smoke_offscreen = true,
-            "--hud" => start_hud_only = true,
+            "--hud" => explicit_hud = true,
+            "--editor" => explicit_editor = true,
+            "--demo" => demo_mode = true,
             "--disable-content-protection" => disable_content_protection = true,
+            "--project" => project_file = it.next().map(PathBuf::from),
             "--projects-dir" => projects_dir = it.next().map(PathBuf::from),
             "--locales-dir" => locales_dir = it.next().map(PathBuf::from),
             "--export-out" => export_out = it.next().map(PathBuf::from),
@@ -69,9 +80,16 @@ fn parse_args() -> CliArgs {
             _ => {}
         }
     }
+
+    // Default v2.5.0 startup parity: launch directly in the floating HUD recording bar
+    // unless a project file, `--editor`, `--demo`, or `--smoke-offscreen` was requested.
+    let start_hud_only = explicit_hud
+        || !(explicit_editor || project_file.is_some() || demo_mode || smoke_offscreen);
+
     CliArgs {
         smoke_offscreen,
         start_hud_only,
+        demo_mode,
         disable_content_protection,
         project_file,
         projects_dir,
@@ -82,10 +100,57 @@ fn parse_args() -> CliArgs {
     }
 }
 
+/// Find the most recently modified real `.openscreen` project file in `dir` whose primary video exists.
+fn load_most_recent_real_project(dir: &Path) -> Option<(AxcutDocument, PathBuf)> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let is_proj = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("openscreen"));
+        if !is_proj {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        candidates.push((mtime, p));
+    }
+    candidates.sort_by_key(|b| std::cmp::Reverse(b.0));
+    for (_, path) in candidates {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let fallback_title = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Opened Project");
+        let Ok(doc) = load_document_any_version(&raw, fallback_title) else {
+            continue;
+        };
+        // Only auto-reopen real projects whose referenced media still exists on disk.
+        let has_real_asset = doc.assets.iter().any(|a| {
+            let trimmed = a.original_path.trim();
+            !trimmed.is_empty() && Path::new(trimmed).is_file()
+        });
+        if has_real_asset {
+            return Some((doc, path));
+        }
+    }
+    None
+}
+
 fn load_initial_document(
     project_file: Option<&PathBuf>,
     projects_dir: Option<&PathBuf>,
-) -> AxcutDocument {
+    demo_mode: bool,
+) -> (AxcutDocument, Option<PathBuf>) {
     if let Some(file) = project_file {
         if let Ok(raw) = std::fs::read_to_string(file) {
             let fallback_title = file
@@ -93,7 +158,7 @@ fn load_initial_document(
                 .and_then(|s| s.to_str())
                 .unwrap_or("Opened Project");
             match load_document_any_version(&raw, fallback_title) {
-                Ok(doc) => return doc,
+                Ok(doc) => return (doc, Some(file.clone())),
                 Err(err) => {
                     eprintln!("[openscreen-win] failed to load {}: {err:#}", file.display());
                 }
@@ -105,12 +170,27 @@ fn load_initial_document(
         if let Ok(list) = store.list_projects() {
             if let Some(first) = list.first() {
                 if let Ok(doc) = store.get_project(&first.id) {
-                    return doc;
+                    return (doc, None);
                 }
             }
         }
+        if let Some((doc, path)) = load_most_recent_real_project(dir) {
+            return (doc, Some(path));
+        }
     }
-    create_demo_project_document()
+    if demo_mode {
+        return (create_demo_project_document(), None);
+    }
+    // Check default recordings directory for the most recent real recording project;
+    // otherwise open a clean empty workspace (NEVER a fake hardcoded demo project).
+    let rec_dir = default_recordings_dir(&default_app_config_dir());
+    if let Some((doc, path)) = load_most_recent_real_project(&rec_dir) {
+        return (doc, Some(path));
+    }
+    (
+        create_empty_document(next_unique_id("proj"), "Untitled Project", utc_iso_now()),
+        None,
+    )
 }
 
 #[cfg(windows)]
@@ -122,12 +202,16 @@ fn run_windows_app() -> anyhow::Result<()> {
 
     let _ = openscreen_win::settings_store::ensure_onnx_runtime_env();
     let args = parse_args();
-    let doc = load_initial_document(args.project_file.as_ref(), args.projects_dir.as_ref());
+    let (doc, resolved_project_path) = load_initial_document(
+        args.project_file.as_ref(),
+        args.projects_dir.as_ref(),
+        args.demo_mode || args.smoke_offscreen,
+    );
     let bundle = resolve_locale_bundle(args.locales_dir.as_deref(), &args.locale);
     let loaded_strings = bundle.strings.len();
 
     let mut state = EditorPilotState::with_bundle(doc.clone(), args.theme, bundle);
-    state.project_path = args.project_file.clone();
+    state.project_path = resolved_project_path;
     state.default_export_out = args.export_out.clone();
 
     if args.smoke_offscreen {
@@ -201,7 +285,11 @@ fn run_windows_app() -> anyhow::Result<()> {
 fn run_windows_app() -> anyhow::Result<()> {
     let _ = openscreen_win::settings_store::ensure_onnx_runtime_env();
     let args = parse_args();
-    let doc = load_initial_document(args.project_file.as_ref(), args.projects_dir.as_ref());
+    let (doc, _) = load_initial_document(
+        args.project_file.as_ref(),
+        args.projects_dir.as_ref(),
+        args.demo_mode || args.smoke_offscreen,
+    );
     let bundle = resolve_locale_bundle(args.locales_dir.as_deref(), &args.locale);
     let state = EditorPilotState::with_bundle(doc, args.theme, bundle);
     let layout = compute_editor_layout(&state, 1440.0, 900.0);

@@ -90,6 +90,24 @@ mod win_impl {
             self.bitmaps.get(KEY)
         }
 
+        pub fn set_memory_png_bitmap(
+            &mut self,
+            d2d: &ID2D1DeviceContext,
+            key: &str,
+            bytes: &[u8],
+        ) -> Option<&ID2D1Bitmap1> {
+            if let Some(bmp) = decode_to_d2d_bitmap(d2d, bytes) {
+                self.failed_keys.remove(key);
+                self.bitmaps.insert(key.to_string(), bmp);
+                return self.bitmaps.get(key);
+            }
+            None
+        }
+
+        pub fn get_cached_bitmap(&self, key: &str) -> Option<&ID2D1Bitmap1> {
+            self.bitmaps.get(key)
+        }
+
         pub fn get_file_bitmap(
             &mut self,
             d2d: &ID2D1DeviceContext,

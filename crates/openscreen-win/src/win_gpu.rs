@@ -453,6 +453,14 @@ impl ZeroCopyGpuPipeline {
         })
     }
 
+    /// Release any cached live compositor decoders so a newly opened or recorded project starts clean.
+    pub fn reset_compositor_session(&self) {
+        #[cfg(feature = "compositor-bridge")]
+        {
+            *self.compositor_session.borrow_mut() = None;
+        }
+    }
+
     /// Render one editor frame directly into `presenter`'s DXGI swapchain and `Present(1, 0)`.
     pub fn render_to_presenter(
         &self,
@@ -1493,6 +1501,70 @@ impl ZeroCopyGpuPipeline {
                     .with_alpha((state.bg_blur_pct / 100.0 * 0.45).clamp(0.05, 0.5)),
             )?;
             self.fill_round(vp_r, 10.0, &wash);
+        }
+
+        // Clean empty Studio workspace when no recording/media is loaded (NEVER a fake demo window!).
+        // Drawn over the live wallpaper backdrop so wallpaper/style-preset changes remain immediately visible.
+        if state.doc.timeline.clips.is_empty() {
+            let cw = (vp_r.width - 64.0).clamp(240.0, 420.0);
+            let ch = 132.0_f32.min((vp_r.height - 32.0).max(88.0));
+            let card_r = RectF {
+                x: vp_r.x + (vp_r.width - cw) * 0.5,
+                y: vp_r.y + (vp_r.height - ch) * 0.5,
+                width: cw,
+                height: ch,
+            };
+            let card_bg = self.make_brush(if tokens.mode == ThemeMode::Dark {
+                RgbaColor::from_hex(0x0c1018, 0.78)
+            } else {
+                tokens.surface_1.with_alpha(0.88)
+            })?;
+            let card_brd = self.make_brush(RgbaColor::from_hex(0xffffff, 0.14))?;
+            self.fill_round(card_r, 14.0, &card_bg);
+            self.stroke_round_crisp(card_r, 14.0, &card_brd);
+            let cx = card_r.x + card_r.width * 0.5;
+            let cy = card_r.y + card_r.height * 0.5;
+            self.draw_vec_icon(
+                VectorIcon::Film,
+                cx,
+                cy - 28.0,
+                28.0,
+                tokens.muted.with_alpha(0.82),
+            );
+            self.draw_text(
+                state.tr("editor.empty.title", "No recording loaded"),
+                RectF {
+                    x: card_r.x + 16.0,
+                    y: cy - 2.0,
+                    width: (card_r.width - 32.0).max(80.0),
+                    height: 22.0,
+                },
+                14.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Center,
+                tokens.fg_emphasis,
+                &state.locale,
+            )?;
+            self.draw_text(
+                state.tr(
+                    "editor.empty.subtitle",
+                    "Start a new recording or import media to begin editing.",
+                ),
+                RectF {
+                    x: card_r.x + 16.0,
+                    y: cy + 22.0,
+                    width: (card_r.width - 32.0).max(80.0),
+                    height: 22.0,
+                },
+                12.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                FontFamilyKind::Ui,
+                TextAlignKind::Center,
+                tokens.muted,
+                &state.locale,
+            )?;
+            return Ok(());
         }
 
         let pad_frac = (state.padding_pct / 100.0).clamp(0.02, 0.24);
@@ -5661,51 +5733,63 @@ impl ZeroCopyGpuPipeline {
             &state.locale,
         )?;
 
-        // Center content: live camera preview when `rec_camera == true`, else exact placeholder stack
+        // Center content: real live camera preview PNG when `rec_camera == true`, else clean status/placeholder
         if state.rec_camera {
-            let cam_cx = pv.x + pv.width * 0.5;
-            let cam_cy = pv.y + pv.height * 0.48;
-            let glow_b = self.make_brush(tokens.brand.with_alpha(0.14))?;
-            self.d2d_context.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cam_cx, y: cam_cy },
-                    radiusX: 74.0,
-                    radiusY: 74.0,
-                },
-                &glow_b,
-            );
-            let ring_b = self.make_brush(tokens.brand.with_alpha(0.55))?;
-            self.d2d_context.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: cam_cx, y: cam_cy },
-                    radiusX: 58.0,
-                    radiusY: 58.0,
-                },
-                &ring_b,
-                1.5,
-                None,
-            );
-            self.draw_vec_icon(VectorIcon::Camera, cam_cx, cam_cy - 6.0, 28.0, tokens.brand);
-            let cam_lbl = state
-                .rec_cam_devices
-                .get(state.rec_cam_device_idx)
-                .map(String::as_str)
-                .unwrap_or("Camera preview active");
-            self.draw_text(
-                cam_lbl,
-                RectF {
-                    x: pv.x + 24.0,
-                    y: cam_cy + 70.0,
-                    width: pv.width - 48.0,
-                    height: 22.0,
-                },
-                13.0,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                FontFamilyKind::Ui,
-                TextAlignKind::Center,
-                tokens.fg_emphasis,
-                &state.locale,
-            )?;
+            let mut drew_live_cam = false;
+            if let Some(ref bytes) = state.rec_camera_preview_png {
+                let mut cache = self.bitmap_cache.borrow_mut();
+                if let Some(bmp) =
+                    cache.set_memory_png_bitmap(&self.d2d_context, "__rec_cam_preview__", bytes)
+                {
+                    draw_rounded_cover_bitmap(&self.d2d_context, bmp, pv, 14.0);
+                    drew_live_cam = true;
+                }
+            }
+            if !drew_live_cam {
+                let cam_cx = pv.x + pv.width * 0.5;
+                let cam_cy = pv.y + pv.height * 0.48;
+                let glow_b = self.make_brush(tokens.brand.with_alpha(0.14))?;
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cam_cx, y: cam_cy },
+                        radiusX: 74.0,
+                        radiusY: 74.0,
+                    },
+                    &glow_b,
+                );
+                let ring_b = self.make_brush(tokens.brand.with_alpha(0.55))?;
+                self.d2d_context.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cam_cx, y: cam_cy },
+                        radiusX: 58.0,
+                        radiusY: 58.0,
+                    },
+                    &ring_b,
+                    1.5,
+                    None,
+                );
+                self.draw_vec_icon(VectorIcon::Camera, cam_cx, cam_cy - 6.0, 28.0, tokens.brand);
+                let cam_lbl = state
+                    .rec_cam_devices
+                    .get(state.rec_cam_device_idx)
+                    .map(String::as_str)
+                    .unwrap_or("No camera found");
+                self.draw_text(
+                    cam_lbl,
+                    RectF {
+                        x: pv.x + 24.0,
+                        y: cam_cy + 70.0,
+                        width: pv.width - 48.0,
+                        height: 22.0,
+                    },
+                    13.0,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Center,
+                    tokens.fg_emphasis,
+                    &state.locale,
+                )?;
+            }
         } else {
             let mid_x = pv.x + pv.width * 0.5;
             let mid_y = pv.y + pv.height * 0.5;
@@ -6494,13 +6578,14 @@ impl ZeroCopyGpuPipeline {
         Ok((out, layout))
     }
 
-    /// Render the floating HUD directly into a `DirectCompositionPresenter` swapchain
-    /// with DWM rounded corners (0 CPU readback, crisp hardware D2D + DirectWrite + `openscreen-mark.png`).
+    /// Render the transparent floating HUD directly into a `DirectCompositionPresenter` swapchain
+    /// with per-pixel alpha transparency (`Clear(0,0,0,0)` outside painted surfaces).
     pub fn render_hud_to_presenter(
         &self,
         presenter: &DirectCompositionPresenter,
         hud: &HudPilotState,
         dpi: f32,
+        cam_preview_png: Option<&[u8]>,
     ) -> Result<()> {
         let backbuffer: ID3D11Texture2D = unsafe { presenter.swap_chain.GetBuffer(0) }?;
         let dxgi_surface: IDXGISurface = backbuffer.cast()?;
@@ -6523,15 +6608,16 @@ impl ZeroCopyGpuPipeline {
             self.d2d_context.BeginDraw();
             self.d2d_context.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
             self.d2d_context.Clear(Some(&D2D1_COLOR_F {
-                r: 20.0 / 255.0,
-                g: 23.0 / 255.0,
-                b: 28.0 / 255.0,
-                a: 1.0,
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
             }));
-            let draw_res = self.draw_hud_bar(
+            let draw_res = self.draw_hud_overlay(
                 hud,
                 presenter.width as f32 / scale,
                 presenter.height as f32 / scale,
+                cam_preview_png,
             );
             let end_res = self.d2d_context.EndDraw(None, None);
             self.d2d_context.SetTarget(None);
@@ -6543,8 +6629,7 @@ impl ZeroCopyGpuPipeline {
         Ok(())
     }
 
-    /// Render the floating click-through HUD pill onto a premultiplied BGRA byte buffer (`w × h × 4`)
-    /// suitable for Win32 `UpdateLayeredWindow` with per-pixel alpha transparency.
+    /// Render the floating click-through HUD onto a premultiplied BGRA byte buffer (`w × h × 4`).
     pub fn render_hud_bgra(&self, hud: &HudPilotState) -> Result<Vec<u8>> {
         let w = (hud.bounds.width.round() as u32).max(2);
         let h = (hud.bounds.height.round() as u32).max(2);
@@ -6605,7 +6690,7 @@ impl ZeroCopyGpuPipeline {
                 a: 0.0,
             }));
 
-            let draw_res = self.draw_hud_bar(hud, w as f32, h as f32);
+            let draw_res = self.draw_hud_overlay(hud, w as f32, h as f32, None);
             let end_res = self.d2d_context.EndDraw(None, None);
             self.d2d_context.SetTarget(None);
             draw_res?;
@@ -6629,308 +6714,6 @@ impl ZeroCopyGpuPipeline {
             self.d3d_context.Unmap(&stage_tex, 0);
             Ok(out)
         }
-    }
-
-    unsafe fn draw_hud_bar(&self, hud: &HudPilotState, w: f32, h: f32) -> Result<()> {
-        // Exact v2.5.0 floating HUD bar (`01_hud.png` `666×54` pill)
-        let local = |r: RectF| RectF {
-            x: r.x - hud.bounds.x,
-            y: r.y - hud.bounds.y,
-            width: r.width,
-            height: r.height,
-        };
-        let bg_b = self.make_brush(RgbaColor::from_hex(0x14171c, 1.0))?;
-        let s2_b = self.make_brush(RgbaColor::from_hex(0x232833, 1.0))?;
-        let border_b = self.make_brush(RgbaColor::from_hex(0x242932, 1.0))?;
-        let capsule_brd_b = self.make_brush(RgbaColor::from_hex(0x282d36, 1.0))?;
-        let div_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.08))?;
-        let brand_b = self.make_brush(RgbaColor::from_hex(0x10b981, 1.0))?;
-        let brand_soft_b = self.make_brush(RgbaColor::from_hex(0x10b981, 0.20))?;
-        let rec_sq_b = self.make_brush(RgbaColor::from_hex(0x302227, 1.0))?;
-        let rec_brd_b = self.make_brush(RgbaColor::from_hex(0x472d34, 1.0))?;
-        let rec_dot_b = self.make_brush(RgbaColor::from_hex(0xf87171, 1.0))?;
-        let fg = RgbaColor::from_hex(0xf1f5f9, 1.0);
-        let muted = RgbaColor::from_hex(0x8c95a6, 1.0);
-        let dark_ink = RgbaColor::from_hex(0x08090d, 1.0);
-        let brand_col = RgbaColor::from_hex(0x10b981, 1.0);
-
-        let pill = RectF {
-            x: 0.5,
-            y: 0.5,
-            width: (w - 1.0).max(2.0),
-            height: (h - 1.0).max(2.0),
-        };
-        self.fill_round(pill, 17.0, &bg_b);
-        self.stroke_round(pill, 17.0, &border_b, 1.0);
-
-        // 5 subtle 1×20px vertical dividers matching `01_hud.png`
-        let div_y0 = (h - 20.0) * 0.5;
-        let div_y1 = div_y0 + 20.0;
-        for dx in [46.5_f32, 186.5, 388.5, 510.5, 581.5] {
-            if dx < w - 20.0 {
-                self.d2d_context.DrawLine(
-                    D2D_POINT_2F { x: dx, y: div_y0 },
-                    D2D_POINT_2F { x: dx, y: div_y1 },
-                    &div_b,
-                    1.0,
-                    None,
-                );
-            }
-        }
-
-        // 1. 6-dot Drag Handle (`x=22..30`)
-        let dot_b = self.make_brush(muted.with_alpha(0.75))?;
-        let drag_r = local(hud.drag_btn);
-        let gx = drag_r.x + drag_r.width * 0.5;
-        let gy = drag_r.y + drag_r.height * 0.5;
-        for row in [-4.5_f32, 0.0, 4.5] {
-            for col in [-2.5_f32, 2.5] {
-                self.d2d_context.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: gx + col,
-                            y: gy + row,
-                        },
-                        radiusX: 1.25,
-                        radiusY: 1.25,
-                    },
-                    &dot_b,
-                );
-            }
-        }
-
-        // 2. Orientation Toggle (ghost icon)
-        let lay_r = local(hud.layout_toggle_btn);
-        self.draw_vec_icon(
-            VectorIcon::PanelsTopLeft,
-            lay_r.x + lay_r.width * 0.5,
-            lay_r.y + lay_r.height * 0.5,
-            15.0,
-            muted,
-        );
-
-        // 3. Source selector (`Monitor` + `"Screen"`, ghost button matching `01_hud.png` `x=126..167`, bright semibold!)
-        let src_r = local(hud.source_btn);
-        let hud_bright = RgbaColor::from_hex(0xf5f7fa, 1.0);
-        self.draw_vec_icon(
-            VectorIcon::Monitor,
-            src_r.x + 17.5,
-            src_r.y + src_r.height * 0.5,
-            16.5,
-            hud_bright,
-        );
-        self.draw_text(
-            &hud.source_label,
-            RectF {
-                x: src_r.x + 37.0,
-                y: src_r.y,
-                width: (src_r.width - 37.0).max(20.0),
-                height: src_r.height,
-            },
-            13.0,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            FontFamilyKind::Ui,
-            TextAlignKind::Natural,
-            hud_bright,
-            "en",
-        )?;
-
-        // 4. System audio (ghost icon when Off, soft mint when On)
-        let sys_r = local(hud.sys_audio_btn);
-        if hud.system_audio_enabled {
-            self.fill_round(sys_r, 9.0, &brand_soft_b);
-        }
-        self.draw_vec_icon(
-            if hud.system_audio_enabled {
-                VectorIcon::Volume2
-            } else {
-                VectorIcon::VolumeX
-            },
-            sys_r.x + sys_r.width * 0.5,
-            sys_r.y + sys_r.height * 0.5,
-            15.5,
-            if hud.system_audio_enabled { brand_col } else { muted },
-        );
-
-        // 5. Subtle bordered device capsule enclosing Mic | Camera | Device settings gear
-        let dg_r = local(hud.device_group_rect);
-        self.stroke_round(dg_r, 11.0, &capsule_brd_b, 1.0);
-
-        for (r_abs, icon, active) in [
-            (
-                hud.mic_btn,
-                if hud.mic_enabled {
-                    VectorIcon::Mic
-                } else {
-                    VectorIcon::MicOff
-                },
-                hud.mic_enabled,
-            ),
-            (
-                hud.camera_btn,
-                if hud.camera_enabled {
-                    VectorIcon::Camera
-                } else {
-                    VectorIcon::VideoOff
-                },
-                hud.camera_enabled,
-            ),
-            (hud.device_settings_btn, VectorIcon::Settings, false),
-        ] {
-            let r = local(r_abs);
-            if active {
-                self.fill_round(r, 8.0, &brand_soft_b);
-            }
-            self.draw_vec_icon(
-                icon,
-                r.x + r.width * 0.5,
-                r.y + r.height * 0.5,
-                15.0,
-                if active { brand_col } else { muted },
-            );
-        }
-
-        // 6. Editable Cursor pill (SOLID mint `#10b981` + solid dark ink cursor when On, matching `01_hud.png`!)
-        let cur_r = local(hud.cursor_btn);
-        if hud.editable_cursor {
-            self.fill_round(cur_r, 10.0, &brand_b);
-            self.draw_vec_icon_filled(
-                VectorIcon::MousePointer2,
-                cur_r.x + cur_r.width * 0.5,
-                cur_r.y + cur_r.height * 0.5,
-                15.5,
-                dark_ink,
-            );
-        } else {
-            self.draw_vec_icon(
-                VectorIcon::MousePointer2,
-                cur_r.x + cur_r.width * 0.5,
-                cur_r.y + cur_r.height * 0.5,
-                15.5,
-                muted,
-            );
-        }
-
-        // 7. Record / Stop button (`34×34` red-tinted circle `#302227` + `12px` `#f87171` dot)
-        let rec_r = local(hud.record_btn);
-        let rcx = rec_r.x + rec_r.width * 0.5;
-        let rcy = rec_r.y + rec_r.height * 0.5;
-        self.fill_round(rec_r, 17.0, &rec_sq_b);
-        self.stroke_round(rec_r, 17.0, &rec_brd_b, 1.0);
-        if hud.recording {
-            self.fill_round(
-                RectF {
-                    x: rcx - 5.5,
-                    y: rcy - 5.5,
-                    width: 11.0,
-                    height: 11.0,
-                },
-                2.5,
-                &rec_dot_b,
-            );
-        } else {
-            self.d2d_context.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: rcx, y: rcy },
-                    radiusX: 6.0,
-                    radiusY: 6.0,
-                },
-                &rec_dot_b,
-            );
-        }
-
-        // 8. Open Studio (`Clapperboard`), Notes (`NotepadText`), Language (`Languages` + `"EN"`)
-        let st_r = local(hud.studio_btn);
-        if hud.recording {
-            self.fill_round(st_r, 9.0, &s2_b);
-            self.stroke_round(st_r, 9.0, &border_b, 1.0);
-            let timer_lbl = format!(
-                "{} {}",
-                if hud.paused { "Resume" } else { "Pause" },
-                format_timecode(hud.elapsed_sec)
-            );
-            self.draw_text(
-                &timer_lbl,
-                st_r,
-                10.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                FontFamilyKind::Mono,
-                TextAlignKind::Center,
-                fg,
-                "en",
-            )?;
-            let can_r = local(hud.cancel_btn);
-            self.fill_round(can_r, 9.0, &s2_b);
-            self.draw_text(
-                "Cancel",
-                can_r,
-                11.0,
-                DWRITE_FONT_WEIGHT_MEDIUM,
-                FontFamilyKind::Ui,
-                TextAlignKind::Center,
-                muted,
-                "en",
-            )?;
-        } else {
-            self.draw_vec_icon(
-                VectorIcon::Clapperboard,
-                st_r.x + st_r.width * 0.5,
-                st_r.y + st_r.height * 0.5,
-                16.0,
-                muted,
-            );
-            let n_r = local(hud.notes_btn);
-            self.draw_vec_icon(
-                VectorIcon::NotepadText,
-                n_r.x + n_r.width * 0.5,
-                n_r.y + n_r.height * 0.5,
-                15.5,
-                muted,
-            );
-            let loc_r = local(hud.locale_btn);
-            self.draw_vec_icon(
-                VectorIcon::Languages,
-                loc_r.x + 17.0,
-                loc_r.y + loc_r.height * 0.5,
-                14.5,
-                muted,
-            );
-            self.draw_text(
-                &hud.locale_label,
-                RectF {
-                    x: loc_r.x + 30.0,
-                    y: loc_r.y,
-                    width: (loc_r.width - 32.0).max(20.0),
-                    height: loc_r.height,
-                },
-                12.0,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                FontFamilyKind::Ui,
-                TextAlignKind::Natural,
-                fg,
-                "en",
-            )?;
-        }
-
-        // 9. Hide (`Minus`) & Quit (`Close`)
-        let hide_r = local(hud.hide_btn);
-        self.draw_vec_icon(
-            VectorIcon::Minus,
-            hide_r.x + hide_r.width * 0.5,
-            hide_r.y + hide_r.height * 0.5,
-            14.5,
-            muted,
-        );
-
-        let close_r = local(hud.close_btn);
-        self.draw_vec_icon(
-            VectorIcon::Close,
-            close_r.x + close_r.width * 0.5,
-            close_r.y + close_r.height * 0.5,
-            14.5,
-            muted,
-        );
-        Ok(())
     }
 
     pub(crate) fn make_brush(&self, c: RgbaColor) -> Result<ID2D1SolidColorBrush> {

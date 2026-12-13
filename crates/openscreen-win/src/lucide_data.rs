@@ -92,6 +92,8 @@ pub enum VectorIcon {
     Image,
     CircleDotDashed,
     FoldVertical,
+    Eye,
+    EyeOff,
 }
 
 pub const ALL_VECTOR_ICONS: &[VectorIcon] = &[
@@ -173,6 +175,8 @@ pub const ALL_VECTOR_ICONS: &[VectorIcon] = &[
     VectorIcon::Image,
     VectorIcon::CircleDotDashed,
     VectorIcon::FoldVertical,
+    VectorIcon::Eye,
+    VectorIcon::EyeOff,
 ];
 
 pub fn icon_shapes(icon: VectorIcon) -> &'static [SvgShape] {
@@ -612,6 +616,16 @@ pub fn icon_shapes(icon: VectorIcon) -> &'static [SvgShape] {
             SvgShape::Path("M22 12h-2"),
             SvgShape::Path("m15 19-3-3-3 3"),
             SvgShape::Path("m15 5-3 3-3-3"),
+        ],
+        VectorIcon::Eye => &[
+            SvgShape::Path("M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"),
+            SvgShape::Circle { cx: 12.0, cy: 12.0, r: 3.0 },
+        ],
+        VectorIcon::EyeOff => &[
+            SvgShape::Path("M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"),
+            SvgShape::Path("M14.084 14.158a3 3 0 0 1-4.242-4.242"),
+            SvgShape::Path("M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"),
+            SvgShape::Path("m2 2 20 20"),
         ],
     }
 }

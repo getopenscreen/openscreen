@@ -32,6 +32,8 @@ pub mod gpu_dialogs;
 #[cfg(windows)]
 pub mod gpu_timeline;
 #[cfg(windows)]
+pub mod hud_gpu;
+#[cfg(windows)]
 pub mod win_gpu;
 #[cfg(windows)]
 pub mod win_shell;
@@ -497,14 +499,22 @@ mod tests {
             NativeCursorKind::ResizeEw
         );
 
-        // HUD cursor resolution
+        // HUD cursor resolution (bar lives at local y = 620..674 inside the 906×694 transparent reserve)
         let hud = HudPilotState::bottom_centered(1920.0, 1080.0, false);
         assert_eq!(
-            resolve_hud_cursor(&hud, hud.studio_btn.x - hud.bounds.x + 12.0, 24.0),
+            resolve_hud_cursor(
+                &hud,
+                hud.studio_btn.x - hud.bounds.x + 12.0,
+                hud.studio_btn.y - hud.bounds.y + 12.0
+            ),
             NativeCursorKind::Hand
         );
         assert_eq!(
-            resolve_hud_cursor(&hud, hud.drag_btn.x - hud.bounds.x + 6.0, 24.0),
+            resolve_hud_cursor(
+                &hud,
+                hud.drag_btn.x - hud.bounds.x + 6.0,
+                hud.drag_btn.y - hud.bounds.y + 12.0
+            ),
             NativeCursorKind::GrabMove
         );
 
@@ -1214,6 +1224,10 @@ mod tests {
                 label: "Display 1 · 1920×1080".into(),
                 width: 1920,
                 height: 1080,
+                x: 0,
+                y: 0,
+                display_id: 1,
+                is_primary: true,
             },
             DisplaySourceOption {
                 id: "9001".into(),
@@ -1221,6 +1235,10 @@ mod tests {
                 label: "Browser Window · 1280×720".into(),
                 width: 1280,
                 height: 720,
+                x: 0,
+                y: 0,
+                display_id: 0,
+                is_primary: false,
             },
         ];
         assert!(!state.rec_system_audio);
@@ -1291,10 +1309,14 @@ mod tests {
         assert!(state.rec_source_chosen);
         assert_eq!(state.rec_source_idx, 1);
 
-        // 3. Wave C: Floating HUD 666×54 pill defaults & full UIA child tree (14 buttons)
+        // 3. Wave C / Round 8: Transparent 906×694 HUD reserve with 666×54 idle pill & 14 UIA buttons
         let hud = HudPilotState::bottom_centered(1440.0, 900.0, false);
-        assert!((hud.bounds.width - 666.0).abs() <= 1.0);
-        assert!((hud.bounds.height - 54.0).abs() <= 1.0);
+        assert!((hud.bounds.width - 906.0).abs() <= 1.0);
+        assert!((hud.bounds.height - 694.0).abs() <= 1.0);
+        assert!((hud.bar_rect.width - 666.0).abs() <= 1.0);
+        assert!((hud.bar_rect.height - 54.0).abs() <= 1.0);
+        assert!((hud.bar_rect.x - hud.bounds.x - 120.0).abs() <= 1.0);
+        assert!((hud.bar_rect.y - hud.bounds.y - 620.0).abs() <= 1.0);
         assert_eq!(hud.source_label, "Screen");
         assert_eq!(hud.locale_label, "EN");
         assert!(!hud.system_audio_enabled);
@@ -1691,5 +1713,144 @@ mod tests {
         assert!((exp_lay.dialog_panel.expect("export panel").y - 54.0).abs() <= 0.5);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round8_hud_states_popovers_click_through_and_clean_defaults() {
+        use crate::ui_model::{
+            build_hud_uia_tree, DisplaySourceOption, HudHitAction, HudPilotState, HudPopoverKind,
+            HudSourceTab,
+        };
+
+        // 1. Fresh EditorPilotState starts with zero fake hardcoded mic/camera device strings
+        let state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        assert!(
+            state.rec_mic_devices.is_empty(),
+            "rec_mic_devices must start empty until real OS enumeration"
+        );
+        assert!(
+            state.rec_cam_devices.is_empty(),
+            "rec_cam_devices must start empty until real OS enumeration"
+        );
+
+        // 2. Transparent 906×694 HUD reserve + click-through hit test
+        let mut hud = HudPilotState::bottom_centered_in_work_area(0.0, 0.0, 1920.0, 1040.0, false);
+        assert!((hud.bounds.width - 906.0).abs() <= 0.5);
+        assert!((hud.bounds.height - 694.0).abs() <= 0.5);
+        assert!(!hud.hit_test_interactive_local(8.0, 8.0), "empty reserve must be click-through");
+        assert!(
+            hud.hit_test_interactive_local(453.0, 647.0),
+            "idle HUD bar center must accept clicks"
+        );
+
+        // 3. Active recording state expands Stop+Timer pill, exposes Pause/Restart/Cancel, locks pre-take toggles
+        hud.recording = true;
+        hud.elapsed_sec = 73.0;
+        hud.recompute_layout();
+        assert!(hud.record_btn.width >= 80.0, "active record Stop+Timer pill must expand to >= 80px");
+        assert!(hud.is_action_locked(&HudHitAction::ToggleSourcePicker));
+        assert!(hud.is_action_locked(&HudHitAction::ToggleMic));
+        assert!(!hud.is_action_locked(&HudHitAction::PauseResume));
+        assert!(!hud.is_action_locked(&HudHitAction::ToggleNotes));
+        let rec_uia = build_hud_uia_tree(&hud);
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.pause"));
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.restart"));
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.cancel"));
+        assert!(rec_uia.children.iter().any(|c| c.automation_id == "hud.notes"));
+        assert!(!rec_uia.children.iter().any(|c| c.automation_id == "hud.studio"));
+
+        // 4. Vertical layout + conditional Camera Preview toggle
+        hud.recording = false;
+        hud.camera_enabled = true;
+        hud.vertical_layout = true;
+        hud.recompute_layout();
+        assert!((hud.bar_rect.width - 54.0).abs() <= 1.0, "vertical idle bar must be 54px wide");
+        let vert_uia = build_hud_uia_tree(&hud);
+        assert!(
+            vert_uia
+                .children
+                .iter()
+                .any(|c| c.automation_id == "hud.cameraPreview"),
+            "Camera On must reveal conditional camera preview eye toggle"
+        );
+
+        // 5. Floating popovers fit inside the 906×694 reserve and expose hud.pop.* UIA controls
+        hud.vertical_layout = false;
+        hud.recompute_layout();
+        let sources = vec![
+            DisplaySourceOption {
+                id: "0".into(),
+                source_type: "display".into(),
+                label: "Display 1 · 1920×1080".into(),
+                width: 1920,
+                height: 1080,
+                x: 0,
+                y: 0,
+                display_id: 1,
+                is_primary: true,
+            },
+            DisplaySourceOption {
+                id: "42".into(),
+                source_type: "window".into(),
+                label: "Code Editor · 1280×800".into(),
+                width: 1280,
+                height: 800,
+                x: 0,
+                y: 0,
+                display_id: 0,
+                is_primary: false,
+            },
+        ];
+        let mics = vec!["Real Studio Mic".to_string()];
+        let cams = vec!["Real USB Webcam".to_string()];
+
+        for kind in [
+            HudPopoverKind::SourcePicker { tab: HudSourceTab::Screens, record_after_select: false },
+            HudPopoverKind::DeviceSettings,
+            HudPopoverKind::LanguageMenu,
+        ] {
+            hud.open_popover = kind;
+            hud.sync_popover_layout(&sources, 0, &mics, 0, &cams, 0);
+            let pop = hud.popover_rect.expect("popover rect");
+            assert!(pop.x >= hud.bounds.x - 0.5 && pop.y >= hud.bounds.y - 0.5);
+            assert!(pop.x + pop.width <= hud.bounds.x + hud.bounds.width + 0.5);
+            assert!(pop.y + pop.height <= hud.bounds.y + hud.bounds.height + 0.5);
+            assert!(hud.hit_test_interactive(pop.x + 12.0, pop.y + 12.0));
+            let pop_uia = build_hud_uia_tree(&hud);
+            assert!(
+                pop_uia.children.iter().any(|c| c.automation_id.starts_with("hud.pop.")),
+                "popover {kind:?} must expose hud.pop.* UIA controls"
+            );
+            if matches!(kind, HudPopoverKind::DeviceSettings) {
+                let mr = hud.popover_mic_meter_rect.expect("mic meter rect");
+                let cam0 = hud
+                    .popover_items
+                    .iter()
+                    .find(|it| it.id == "hud.pop.cam.0")
+                    .expect("first camera row");
+                assert!(
+                    cam0.rect.y >= mr.y + 64.0,
+                    "Camera heading (mr.y+45..63) must never overlap first camera row (y={})",
+                    cam0.rect.y
+                );
+            }
+        }
+
+        // 6. Selecting "Display 1" widens the HUD source pill cleanly while staying inside 906px reserve
+        let idle_src_w = hud.source_btn.width;
+        hud.source_chosen = true;
+        hud.source_label = "Display 1".into();
+        hud.recording = true;
+        hud.recompute_layout();
+        assert!(
+            hud.source_btn.width >= idle_src_w + 24.0,
+            "Display 1 source pill must widen to prevent clipping (was {idle_src_w}, now {})",
+            hud.source_btn.width
+        );
+        assert!(
+            hud.bar_rect.width <= hud.bounds.width,
+            "widened recording HUD bar must remain within 906px reserve (w={})",
+            hud.bar_rect.width
+        );
     }
 }

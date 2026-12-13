@@ -2645,7 +2645,7 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             .rec_mic_devices
             .get(state.rec_mic_device_idx)
             .cloned()
-            .unwrap_or_else(|| "Default Microphone".into());
+            .unwrap_or_else(|| "No microphone found".into());
         out.push(PanelControl {
             id: "rec.mic.device".into(),
             rect: RectF {
@@ -2698,7 +2698,7 @@ pub(crate) fn build_rec_controls(state: &EditorPilotState, card: RectF) -> Vec<P
             .rec_cam_devices
             .get(state.rec_cam_device_idx)
             .cloned()
-            .unwrap_or_else(|| "Integrated Webcam".into());
+            .unwrap_or_else(|| "No camera found".into());
         out.push(PanelControl {
             id: "rec.cam.device".into(),
             rect: RectF {

@@ -4215,4 +4215,57 @@ mod tests {
         assert_eq!(cam.status(), CameraStreamStatus::Idle);
         assert_eq!(mic.level(), 0.0);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn round14_6_official_app_and_tray_icons_build_valid_hicons_and_ico_parses() {
+        use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP};
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+
+        // 1. Both official PNG tray/app assets decode and produce valid 32bpp Win32 HICONs.
+        for (name, bytes, size) in [
+            ("openscreen.png (16px)", crate::win_shell::OFFICIAL_APP_ICON_PNG, 16u32),
+            ("openscreen.png (24px)", crate::win_shell::OFFICIAL_APP_ICON_PNG, 24u32),
+            ("openscreen.png (32px)", crate::win_shell::OFFICIAL_APP_ICON_PNG, 32u32),
+            ("rec-button.png (24px)", crate::win_shell::OFFICIAL_REC_TRAY_PNG, 24u32),
+        ] {
+            let hicon = crate::win_shell::create_hicon_from_png_bytes(bytes, size)
+                .unwrap_or_else(|e| panic!("create_hicon_from_png_bytes({name}) failed: {e:#}"));
+            assert!(!hicon.0.is_null(), "{name} produced null HICON");
+            let mut ii = ICONINFO::default();
+            unsafe {
+                GetIconInfo(hicon, &mut ii)
+                    .unwrap_or_else(|e| panic!("GetIconInfo({name}) failed: {e:?}"));
+                assert!(ii.fIcon.as_bool(), "{name} must be an icon (not cursor)");
+                assert!(!ii.hbmColor.0.is_null(), "{name} must have color bitmap");
+                assert!(!ii.hbmMask.0.is_null(), "{name} must have mask bitmap");
+                let mut bm = BITMAP::default();
+                let got = GetObjectW(
+                    ii.hbmColor,
+                    std::mem::size_of::<BITMAP>() as i32,
+                    Some((&mut bm as *mut BITMAP).cast()),
+                );
+                assert!(got > 0, "{name} GetObjectW failed");
+                assert_eq!(bm.bmWidth, size as i32, "{name} width mismatch");
+                assert_eq!(bm.bmHeight.abs(), size as i32, "{name} height mismatch");
+                assert_eq!(bm.bmBitsPixel, 32, "{name} must be 32bpp ARGB");
+                let _ = DeleteObject(ii.hbmColor);
+                let _ = DeleteObject(ii.hbmMask);
+                let _ = DestroyIcon(hicon);
+            }
+        }
+
+        // 2. Official multi-resolution Windows icon (`icons/icons/win/icon.ico`) is present & valid.
+        let ico_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../icons/icons/win/icon.ico");
+        let ico_bytes = std::fs::read(&ico_path)
+            .unwrap_or_else(|e| panic!("read {} failed: {e}", ico_path.display()));
+        assert!(ico_bytes.len() > 22, "icon.ico too small");
+        assert_eq!(&ico_bytes[0..4], &[0, 0, 1, 0], "valid ICO header signature");
+        let count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]);
+        assert!(
+            count >= 5,
+            "official icon.ico must contain multi-resolution entries (got {count})"
+        );
+    }
 }

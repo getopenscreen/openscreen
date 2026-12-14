@@ -16,17 +16,18 @@ use std::time::Instant;
 use anyhow::Result;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, BOOL, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT,
-    POINT, RECT, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, GetLastError, BOOL, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND,
+    LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateBitmap, CreateFontW, CreateSolidBrush, DeleteObject, ScreenToClient,
-    SetBkColor, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, OUT_DEFAULT_PRECIS,
+    ClientToScreen, CreateBitmap, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteObject,
+    ScreenToClient, SetBkColor, SetTextColor, BITMAPINFO, BITMAPV5HEADER, BI_BITFIELDS,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
+    FF_DONTCARE, FW_NORMAL, HBRUSH, HDC, OUT_DEFAULT_PRECIS,
 };
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -54,25 +55,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowExW, GetClientRect, GetCursorPos,
     GetSystemMetrics, GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW,
-    LoadIconW, MoveWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
+    LoadIconW, LoadImageW, MoveWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageW, SetCursor,
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
     SetWindowTextW, ShowWindow,
     SystemParametersInfoW, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW,
     GWLP_USERDATA, GWL_EXSTYLE, HICON, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
-    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, IDC_ARROW, IDC_HAND,
-    IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDI_APPLICATION,
-    MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE,
-    QS_ALLINPUT, SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CYSCREEN, SPI_GETWORKAREA,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOWPLACEMENT, WINDOW_STYLE, WM_APP,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_EXITSIZEMOVE, WM_GETOBJECT, WM_HOTKEY,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOVE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT, WM_QUIT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETFONT, WM_SIZE, WM_VSCROLL, WNDCLASSEXW, WS_CAPTION, WS_CHILD,
+    HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, ICONINFO, ICON_BIG, ICON_SMALL,
+    IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
+    IDC_SIZEWE, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MA_NOACTIVATE, MF_SEPARATOR,
+    MF_STRING, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, QS_ALLINPUT, SM_CXICON,
+    SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYICON, SM_CYSCREEN,
+    SM_CYSMICON, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+    SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WINDOWPLACEMENT, WINDOW_STYLE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_EXITSIZEMOVE,
+    WM_GETOBJECT, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOVE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_PAINT,
+    WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SIZE, WM_VSCROLL, WNDCLASSEXW,
+    WS_CAPTION, WS_CHILD,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
@@ -282,43 +285,78 @@ fn format_hud_source_label(raw: &str) -> String {
     }
 }
 
-/// Create a crisp 16×16 Win32 `HICON` (emerald mark idle, bright red dot while recording)
-/// so the system tray icon is always visibly rendered in the notification area.
-fn create_tray_icon(recording: bool) -> HICON {
-    let size = 16i32;
-    let mut bgra = vec![0u8; (size * size * 4) as usize];
-    let (r, g, b) = if recording {
-        (0xf8u8, 0x71u8, 0x71u8)
-    } else {
-        (0x10u8, 0xb9u8, 0x81u8)
+pub(crate) const OFFICIAL_APP_ICON_PNG: &[u8] = include_bytes!("../../../public/openscreen.png");
+pub(crate) const OFFICIAL_REC_TRAY_PNG: &[u8] = include_bytes!("../../../public/rec-button.png");
+
+/// Decode PNG bytes and build a crisp 32-bit ARGB Win32 `HICON` (`size × size`, Lanczos3)
+/// via a top-down `BITMAPV5HEADER` DIB section + 1-bit monochrome AND mask (`#248`).
+pub(crate) fn create_hicon_from_png_bytes(png_bytes: &[u8], size: u32) -> Result<HICON> {
+    let sz = size.clamp(16, 256);
+    let img = image::load_from_memory(png_bytes)
+        .map_err(|e| anyhow::anyhow!("decode icon png: {e}"))?
+        .resize_exact(sz, sz, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+
+    let mut header = BITMAPV5HEADER {
+        bV5Size: std::mem::size_of::<BITMAPV5HEADER>() as u32,
+        bV5Width: sz as i32,
+        bV5Height: -(sz as i32), // top-down DIB
+        bV5Planes: 1,
+        bV5BitCount: 32,
+        bV5Compression: BI_BITFIELDS,
+        bV5RedMask: 0x00FF_0000,
+        bV5GreenMask: 0x0000_FF00,
+        bV5BlueMask: 0x0000_00FF,
+        bV5AlphaMask: 0xFF00_0000,
+        ..Default::default()
     };
-    let cx = 7.5_f32;
-    let cy = 7.5_f32;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - cx;
-            let dy = y as f32 - cy;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let off = ((y * size + x) * 4) as usize;
-            if dist <= 6.8 {
-                let inner = !recording && dist <= 2.6;
-                let (pr, pg, pb) = if inner { (0x08, 0x09, 0x0d) } else { (r, g, b) };
-                let a = if dist > 6.0 {
-                    ((6.8 - dist) / 0.8 * 255.0).clamp(0.0, 255.0) as u8
-                } else {
-                    255u8
-                };
-                bgra[off] = pb;
-                bgra[off + 1] = pg;
-                bgra[off + 2] = pr;
-                bgra[off + 3] = a;
+
+    let mut bits_ptr: *mut c_void = std::ptr::null_mut();
+    let color_bmp = unsafe {
+        CreateDIBSection(
+            HDC::default(),
+            (&mut header as *mut BITMAPV5HEADER).cast::<BITMAPINFO>(),
+            DIB_RGB_COLORS,
+            &mut bits_ptr,
+            None,
+            0,
+        )?
+    };
+    if bits_ptr.is_null() {
+        unsafe {
+            let _ = DeleteObject(color_bmp);
+        }
+        anyhow::bail!("CreateDIBSection returned null pixel buffer");
+    }
+
+    let pixel_count = (sz as usize) * (sz as usize);
+    let dst = unsafe { std::slice::from_raw_parts_mut(bits_ptr.cast::<u8>(), pixel_count * 4) };
+    // 1-bit AND mask rows must be WORD-aligned (multiple of 2 bytes).
+    let mask_row_bytes = (sz as usize).div_ceil(16) * 2;
+    let mut mask_bits = vec![0u8; mask_row_bytes * (sz as usize)];
+
+    for y in 0..(sz as usize) {
+        for x in 0..(sz as usize) {
+            let px = img.get_pixel(x as u32, y as u32);
+            let [r, g, b, a] = px.0;
+            let off = (y * (sz as usize) + x) * 4;
+            if a == 0 {
+                dst[off] = 0;
+                dst[off + 1] = 0;
+                dst[off + 2] = 0;
+                dst[off + 3] = 0;
+                mask_bits[y * mask_row_bytes + (x / 8)] |= 1u8 << (7 - (x % 8));
+            } else {
+                dst[off] = b;
+                dst[off + 1] = g;
+                dst[off + 2] = r;
+                dst[off + 3] = a;
             }
         }
     }
-    let mask_bytes = vec![0u8; ((size * size) / 8) as usize];
+
     unsafe {
-        let color_bmp = CreateBitmap(size, size, 1, 32, Some(bgra.as_ptr().cast()));
-        let mask_bmp = CreateBitmap(size, size, 1, 1, Some(mask_bytes.as_ptr().cast()));
+        let mask_bmp = CreateBitmap(sz as i32, sz as i32, 1, 1, Some(mask_bits.as_ptr().cast()));
         let ii = ICONINFO {
             fIcon: BOOL::from(true),
             xHotspot: 0,
@@ -326,11 +364,74 @@ fn create_tray_icon(recording: bool) -> HICON {
             hbmMask: mask_bmp,
             hbmColor: color_bmp,
         };
-        let icon = CreateIconIndirect(&ii).unwrap_or_default();
+        let res = CreateIconIndirect(&ii);
         let _ = DeleteObject(color_bmp);
         let _ = DeleteObject(mask_bmp);
-        icon
+        let icon = res?;
+        if icon.0.is_null() {
+            anyhow::bail!("CreateIconIndirect returned null HICON");
+        }
+        Ok(icon)
     }
+}
+
+/// Load official OpenScreen `(ICON_BIG, ICON_SMALL)` from embedded PE resource ID `1`
+/// (`icons/icons/win/icon.ico`), falling back to embedded `public/openscreen.png` (`#248`).
+fn load_official_app_icons(hinstance: HINSTANCE) -> (HICON, HICON) {
+    let big_w = unsafe { GetSystemMetrics(SM_CXICON) }.clamp(32, 256);
+    let big_h = unsafe { GetSystemMetrics(SM_CYICON) }.clamp(32, 256);
+    let sm_w = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 128);
+    let sm_h = unsafe { GetSystemMetrics(SM_CYSMICON) }.clamp(16, 128);
+    // Equivalent to Win32 `MAKEINTRESOURCEW(1)` without synthesizing a dangling pointer cast.
+    let res_id = PCWSTR(std::ptr::without_provenance::<u16>(1));
+
+    let big = unsafe {
+        LoadImageW(hinstance, res_id, IMAGE_ICON, big_w, big_h, LR_DEFAULTCOLOR)
+            .ok()
+            .filter(|h| !h.0.is_null())
+            .map(|h| HICON(h.0))
+    }
+    .or_else(|| create_hicon_from_png_bytes(OFFICIAL_APP_ICON_PNG, big_w as u32).ok())
+    .unwrap_or_else(|| unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() });
+
+    let small = unsafe {
+        LoadImageW(hinstance, res_id, IMAGE_ICON, sm_w, sm_h, LR_DEFAULTCOLOR)
+            .ok()
+            .filter(|h| !h.0.is_null())
+            .map(|h| HICON(h.0))
+    }
+    .or_else(|| create_hicon_from_png_bytes(OFFICIAL_APP_ICON_PNG, sm_w as u32).ok())
+    .unwrap_or(big);
+
+    (big, small)
+}
+
+fn apply_window_app_icons(hwnd: HWND, big: HICON, small: HICON) {
+    unsafe {
+        if !big.0.is_null() {
+            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(big.0 as isize));
+        }
+        if !small.0.is_null() {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_SMALL as usize),
+                LPARAM(small.0 as isize),
+            );
+        }
+    }
+}
+
+/// Create the official v2.5.0 system tray `HICON` (`public/openscreen.png` idle,
+/// `public/rec-button.png` while recording) at DPI-exact `SM_CXSMICON` size (`#248`).
+fn create_tray_icon(recording: bool) -> HICON {
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as u32;
+    let bytes = if recording {
+        OFFICIAL_REC_TRAY_PNG
+    } else {
+        OFFICIAL_APP_ICON_PNG
+    };
+    create_hicon_from_png_bytes(bytes, size).unwrap_or_default()
 }
 
 fn register_tray_icon(hwnd: HWND, icon: HICON, tooltip: &str) {
@@ -545,6 +646,8 @@ struct EditorWindowCtx {
     countdown_hwnd: HWND,
     countdown_presenter: DirectCompositionPresenter,
     countdown_tick_started_at: Instant,
+    app_icon_big: HICON,
+    app_icon_small: HICON,
     tray_icon_idle: HICON,
     tray_icon_rec: HICON,
     audio: Arc<Mutex<SharedAudioMixerState>>,
@@ -1339,7 +1442,7 @@ impl Win32PilotSession {
         let hud_cls = w!("OpenScreenNativeHud");
         let cam_cls = w!("OpenScreenNativeCamPreview");
         let cd_cls = w!("OpenScreenNativeCountdown");
-        let default_icon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
+        let (app_icon_big, app_icon_small) = load_official_app_icons(hinstance.into());
         let arrow_cursor = unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() };
 
         unsafe {
@@ -1348,7 +1451,8 @@ impl Win32PilotSession {
                 style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
                 lpfnWndProc: Some(editor_wnd_proc),
                 hInstance: hinstance.into(),
-                hIcon: default_icon,
+                hIcon: app_icon_big,
+                hIconSm: app_icon_small,
                 hCursor: arrow_cursor,
                 lpszClassName: editor_cls,
                 ..Default::default()
@@ -1360,6 +1464,8 @@ impl Win32PilotSession {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(hud_wnd_proc),
                 hInstance: hinstance.into(),
+                hIcon: app_icon_big,
+                hIconSm: app_icon_small,
                 hCursor: arrow_cursor,
                 lpszClassName: hud_cls,
                 ..Default::default()
@@ -1371,6 +1477,8 @@ impl Win32PilotSession {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(cam_preview_wnd_proc),
                 hInstance: hinstance.into(),
+                hIcon: app_icon_big,
+                hIconSm: app_icon_small,
                 hCursor: arrow_cursor,
                 lpszClassName: cam_cls,
                 ..Default::default()
@@ -1382,6 +1490,8 @@ impl Win32PilotSession {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(countdown_wnd_proc),
                 hInstance: hinstance.into(),
+                hIcon: app_icon_big,
+                hIconSm: app_icon_small,
                 hCursor: arrow_cursor,
                 lpszClassName: cd_cls,
                 ..Default::default()
@@ -1572,6 +1682,11 @@ impl Win32PilotSession {
             );
         }
 
+        apply_window_app_icons(editor_hwnd, app_icon_big, app_icon_small);
+        apply_window_app_icons(hud_hwnd, app_icon_big, app_icon_small);
+        apply_window_app_icons(cam_preview_hwnd, app_icon_big, app_icon_small);
+        apply_window_app_icons(countdown_hwnd, app_icon_big, app_icon_small);
+
         let tray_icon_idle = create_tray_icon(false);
         let tray_icon_rec = create_tray_icon(true);
 
@@ -1633,6 +1748,8 @@ impl Win32PilotSession {
             countdown_hwnd,
             countdown_presenter,
             countdown_tick_started_at: Instant::now(),
+            app_icon_big,
+            app_icon_small,
             tray_icon_idle,
             tray_icon_rec,
             audio,
@@ -2854,6 +2971,14 @@ impl Drop for Win32PilotSession {
             }
             if !self.ctx.tray_icon_rec.0.is_null() {
                 let _ = DestroyIcon(self.ctx.tray_icon_rec);
+            }
+            if !self.ctx.app_icon_small.0.is_null()
+                && self.ctx.app_icon_small.0 != self.ctx.app_icon_big.0
+            {
+                let _ = DestroyIcon(self.ctx.app_icon_small);
+            }
+            if !self.ctx.app_icon_big.0.is_null() {
+                let _ = DestroyIcon(self.ctx.app_icon_big);
             }
         }
     }
@@ -11080,6 +11205,8 @@ fn toggle_notes_window(_editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(notes_wnd_proc),
             hInstance: hinst.into(),
+            hIcon: ctx.app_icon_big,
+            hIconSm: ctx.app_icon_small,
             hbrBackground: notes_dark_brush(),
             lpszClassName: cls,
             ..Default::default()
@@ -11102,6 +11229,7 @@ fn toggle_notes_window(_editor_hwnd: HWND, ctx: &mut EditorWindowCtx) {
             return;
         };
         apply_dwm_theme(nh, ThemeMode::Dark);
+        apply_window_app_icons(nh, ctx.app_icon_big, ctx.app_icon_small);
         let _ = apply_hud_content_protection(nh, ctx.hud.content_protection_enabled);
         let edit_style = WINDOW_STYLE(
             WS_CHILD.0

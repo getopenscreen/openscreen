@@ -72,6 +72,7 @@
 		"typeBlur": "Blur",
 		"blurIntensity": "Blur Intensity",
 		"selectStyle": "Select style",
+		"numberedStep": "Convert to numbered step",
 		"textContent": "Text",
 		"typeArrow": "Arrow",
 		"none": "None",

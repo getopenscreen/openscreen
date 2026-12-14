@@ -326,6 +326,46 @@ describe("FloatingInspector", () => {
 		const centreOf = (patch: { position: { x: number }; size: { width: number } }) =>
 			patch.position.x + patch.size.width / 2;
 
+		it("turns text into an editable static step and refits it in one commit", () => {
+			const { tl, updateAnnotationLive } = annotationTl();
+			render(<FloatingInspector {...defaultProps} tl={tl} />);
+			fireEvent.click(screen.getByRole("button", { name: "settings.annotation.numberedStep" }));
+			const [id, patch] = updateAnnotationLive.mock.calls[0];
+			expect(id).toBe(text.id);
+			expect(patch).toMatchObject({
+				content: "1",
+				style: {
+					textAnimation: "none",
+					backgroundColor: "rgba(0, 0, 0, 0.7)",
+					color: "#ffffff",
+					textAlign: "center",
+				},
+			});
+			expect(centreOf(patch)).toBeCloseTo(50, 6);
+			expect(tl.commitAnnotationChange).toHaveBeenCalledTimes(1);
+		});
+
+		it("fills the first gap in text step numbers, ignoring non-text annotations", () => {
+			const { tl, updateAnnotationLive } = annotationTl();
+			const [current] = tl.annotationRegions;
+			render(
+				<FloatingInspector
+					{...defaultProps}
+					tl={{
+						...tl,
+						annotationRegions: [
+							current,
+							{ ...current, id: "b", content: "1" },
+							{ ...current, id: "c", content: "3" },
+							{ ...current, id: "d", type: "blur", content: "2" },
+						],
+					}}
+				/>,
+			);
+			fireEvent.click(screen.getByRole("button", { name: "settings.annotation.numberedStep" }));
+			expect(updateAnnotationLive.mock.calls[0][1].content).toBe("2");
+		});
+
 		it("refits the box to the words as they are typed, around the same centre", () => {
 			const { tl, updateAnnotationLive } = annotationTl();
 			render(<FloatingInspector {...defaultProps} tl={tl} />);

@@ -1052,6 +1052,38 @@ function SelectionPane({ tl, onClose }: { tl: TimelineApi; onClose: () => void }
 								rows={2}
 								className={shell.control}
 							/>
+							<button
+								type="button"
+								className={PANE_BUTTON}
+								onClick={() => {
+									const used = new Set(
+										tl.annotationRegions
+											.filter((a) => a.type === "text" && a.id !== region.id)
+											.map((a) => a.content?.trim()),
+									);
+									let number = 1;
+									while (used.has(String(number))) number++;
+									tl.updateAnnotationLive(
+										region.id,
+										textEdit(region, {
+											content: String(number),
+											style: {
+												...setTextPlate(region.style, "dark"),
+												color: "#ffffff",
+												fontSize: 48,
+												fontWeight: "bold",
+												fontStyle: "normal",
+												textDecoration: "none",
+												textAlign: "center",
+												textAnimation: "none",
+											},
+										}),
+									);
+									commitAnnotation();
+								}}
+							>
+								{ts("annotation.numberedStep")}
+							</button>
 						</div>
 					) : null}
 					{region.type === "image" ? (

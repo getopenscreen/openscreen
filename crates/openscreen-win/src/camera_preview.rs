@@ -1125,6 +1125,7 @@ mod win_impl {
                         latest,
                         seq,
                         ready_event,
+                        None,
                     ) {
                         eprintln!("[camera_preview] MF live preview ended: {err:#}");
                     }
@@ -1141,6 +1142,7 @@ mod win_impl {
             latest: &Mutex<LiveCameraFrame>,
             seq: &AtomicU64,
             ready_event: SendHandle,
+            status_out: Option<&std::sync::atomic::AtomicU8>,
         ) -> Result<()> {
             let mut enum_attrs = None;
             MFCreateAttributes(&mut enum_attrs, 1).context("MFCreateAttributes(vidcap)")?;
@@ -1152,11 +1154,22 @@ mod win_impl {
                 )
                 .context("SetGUID(VIDCAP)")?;
 
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
             let mut activates_ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
             let mut count = 0_u32;
             MFEnumDeviceSources(&enum_attrs, &mut activates_ptr, &mut count)
                 .context("MFEnumDeviceSources")?;
             if count == 0 || activates_ptr.is_null() {
+                return Ok(());
+            }
+            if stop.load(Ordering::Acquire) {
+                let slice = std::slice::from_raw_parts_mut(activates_ptr, count as usize);
+                for item in slice.iter_mut() {
+                    let _ = item.take();
+                }
+                CoTaskMemFree(Some(activates_ptr.cast()));
                 return Ok(());
             }
 
@@ -1225,12 +1238,20 @@ mod win_impl {
 
             // Try DXGI Advanced Video Processing -> CPU Video Processing -> Bare CPU, activating a
             // BRAND NEW `IMFMediaSource` on every attempt so a rejected attempt never poisons the next
-            // with `MF_E_SHUTDOWN (0xC00D3E85)`.
+            // with `MF_E_SHUTDOWN (0xC00D3E85)`. Check `stop` between every attempt so rapid
+            // `Record -> Edit` aborts opening immediately (`#231`).
             let mut opened: Option<OpenedMfReader> = None;
             let mut attempt_errors: Vec<String> = Vec::new();
             for mode in [0_u8, 1_u8, 2_u8] {
+                if stop.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 match open_mf_reader_fresh(&activate, mode) {
                     Ok(o) => {
+                        if stop.load(Ordering::Acquire) {
+                            let _ = o.source.Shutdown();
+                            return Ok(());
+                        }
                         opened = Some(o);
                         break;
                     }
@@ -1361,6 +1382,9 @@ mod win_impl {
                         g.width = dw;
                         g.height = dh;
                         g.bgra = bgra;
+                    }
+                    if let Some(st_u8) = status_out {
+                        st_u8.store(CameraStreamStatus::Streaming as u8, Ordering::Release);
                     }
                     last_pub = Instant::now();
                     let _ = SetEvent(ready_event.as_handle());
@@ -1511,6 +1535,305 @@ mod win_impl {
         }
     }
 
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct CameraTarget {
+        pub device_id: String,
+        pub device_name: String,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u8)]
+    pub enum CameraStreamStatus {
+        Idle = 0,
+        Starting = 1,
+        Streaming = 2,
+        Failed = 3,
+    }
+
+    impl CameraStreamStatus {
+        fn from_u8(v: u8) -> Self {
+            match v {
+                1 => Self::Starting,
+                2 => Self::Streaming,
+                3 => Self::Failed,
+                _ => Self::Idle,
+            }
+        }
+    }
+
+    struct CameraActorState {
+        desired: Option<CameraTarget>,
+        in_flight: bool,
+        shutdown: bool,
+        exited: bool,
+    }
+
+    struct CameraControllerInner {
+        mu: Mutex<CameraActorState>,
+        cv: std::sync::Condvar,
+        abort_current: AtomicBool,
+        status: std::sync::atomic::AtomicU8,
+        latest: Mutex<LiveCameraFrame>,
+        seq: AtomicU64,
+        ready_event: SendHandle,
+    }
+
+    /// Persistent serialized background Media Foundation camera controller (`#231`).
+    /// `set_desired` returns in `< 0.01 ms` (NEVER joins on the Win32 UI thread!), eliminates
+    /// UVC sharing races on rapid `Edit <-> Record <-> Media` switches, keeps COM+MF alive once,
+    /// and exposes `wait_until_released(timeout)` exclusively for `wgc-capture.exe` handoff.
+    pub struct CameraPreviewController {
+        inner: Arc<CameraControllerInner>,
+        _join: Option<JoinHandle<()>>,
+    }
+
+    impl CameraPreviewController {
+        pub fn new() -> Result<Self> {
+            let ev = unsafe { CreateEventW(None, false, false, None)? };
+            let ready_event = SendHandle(ev.0 as isize);
+            let inner = Arc::new(CameraControllerInner {
+                mu: Mutex::new(CameraActorState {
+                    desired: None,
+                    in_flight: false,
+                    shutdown: false,
+                    exited: false,
+                }),
+                cv: std::sync::Condvar::new(),
+                abort_current: AtomicBool::new(false),
+                status: std::sync::atomic::AtomicU8::new(CameraStreamStatus::Idle as u8),
+                latest: Mutex::new(LiveCameraFrame::default()),
+                seq: AtomicU64::new(0),
+                ready_event,
+            });
+            let bg = Arc::clone(&inner);
+            let join = std::thread::Builder::new()
+                .name("openscreen-mf-cam-actor".to_string())
+                .spawn(move || Self::actor_loop(bg))?;
+            Ok(Self {
+                inner,
+                _join: Some(join),
+            })
+        }
+
+        /// Non-blocking (`< 0.01 ms`): set desired camera target (`Some` = stream, `None` = release).
+        pub fn set_desired(&self, target: Option<CameraTarget>) {
+            let Ok(mut st) = self.inner.mu.lock() else {
+                return;
+            };
+            if st.desired == target {
+                return;
+            }
+            st.desired = target.clone();
+            self.inner.abort_current.store(true, Ordering::Release);
+            if target.is_some() {
+                self.inner
+                    .status
+                    .store(CameraStreamStatus::Starting as u8, Ordering::Release);
+            } else {
+                self.inner
+                    .status
+                    .store(CameraStreamStatus::Idle as u8, Ordering::Release);
+            }
+            if let Ok(mut f) = self.inner.latest.try_lock() {
+                f.width = 0;
+                f.height = 0;
+                f.bgra.clear();
+            }
+            self.inner.cv.notify_all();
+        }
+
+        pub fn status(&self) -> CameraStreamStatus {
+            CameraStreamStatus::from_u8(self.inner.status.load(Ordering::Acquire))
+        }
+
+        pub fn current_seq(&self) -> u64 {
+            self.inner.seq.load(Ordering::Acquire)
+        }
+
+        pub fn ready_event_handle(&self) -> HANDLE {
+            self.inner.ready_event.as_handle()
+        }
+
+        pub fn latest_frame(&self) -> Option<LiveCameraFrame> {
+            let g = self.inner.latest.try_lock().ok()?;
+            if g.seq == 0 || g.width == 0 || g.height == 0 || g.bgra.is_empty() {
+                None
+            } else {
+                Some(g.clone())
+            }
+        }
+
+        /// Exclusively for `wgc-capture.exe` handoff: requests release and waits up to `timeout`
+        /// until the background actor confirms `IMFMediaSource::Shutdown()` completed.
+        pub fn wait_until_released(&self, timeout: Duration) -> bool {
+            self.set_desired(None);
+            let deadline = Instant::now() + timeout;
+            let Ok(mut st) = self.inner.mu.lock() else {
+                return true;
+            };
+            while st.in_flight {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    return false;
+                };
+                if rem.is_zero() {
+                    return false;
+                }
+                let Ok((next_st, wr)) = self.inner.cv.wait_timeout(st, rem) else {
+                    return false;
+                };
+                st = next_st;
+                if wr.timed_out() && st.in_flight {
+                    return false;
+                }
+            }
+            true
+        }
+
+        fn actor_loop(inner: Arc<CameraControllerInner>) {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let mf_ok = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok();
+                let mut last_failed: Option<(CameraTarget, Instant)> = None;
+
+                loop {
+                    let target = {
+                        let Ok(mut st) = inner.mu.lock() else {
+                            break;
+                        };
+                        loop {
+                            if st.shutdown {
+                                st.in_flight = false;
+                                st.exited = true;
+                                inner.cv.notify_all();
+                                if mf_ok {
+                                    let _ = MFShutdown();
+                                }
+                                CoUninitialize();
+                                return;
+                            }
+                            if let Some(want) = st.desired.clone() {
+                                // 2.5 s retry backoff for the same failing device
+                                if let Some((ref ft, at)) = last_failed {
+                                    if ft == &want && at.elapsed() < Duration::from_millis(2500) {
+                                        let rem = Duration::from_millis(2500)
+                                            .saturating_sub(at.elapsed())
+                                            .max(Duration::from_millis(20));
+                                        let Ok((next_st, _)) = inner.cv.wait_timeout(st, rem) else {
+                                            break None;
+                                        };
+                                        st = next_st;
+                                        continue;
+                                    }
+                                }
+                                st.in_flight = true;
+                                inner.abort_current.store(false, Ordering::Release);
+                                inner
+                                    .status
+                                    .store(CameraStreamStatus::Starting as u8, Ordering::Release);
+                                break Some(want);
+                            }
+                            if st.in_flight {
+                                st.in_flight = false;
+                                inner.cv.notify_all();
+                            }
+                            inner
+                                .status
+                                .store(CameraStreamStatus::Idle as u8, Ordering::Release);
+                            let Ok(next_st) = inner.cv.wait(st) else {
+                                break None;
+                            };
+                            st = next_st;
+                        }
+                    };
+
+                    let Some(target) = target else {
+                        break;
+                    };
+
+                    if mf_ok {
+                        let seq_before = inner.seq.load(Ordering::Acquire);
+                        let res = LiveCameraEngine::run_mf_capture_loop(
+                            &target.device_id,
+                            &target.device_name,
+                            &inner.abort_current,
+                            &inner.latest,
+                            &inner.seq,
+                            inner.ready_event,
+                            Some(&inner.status),
+                        );
+                        let aborted = inner.abort_current.load(Ordering::Acquire);
+                        match res {
+                            Ok(()) => {
+                                if !aborted && inner.seq.load(Ordering::Acquire) == seq_before {
+                                    last_failed = Some((target, Instant::now()));
+                                    inner
+                                        .status
+                                        .store(CameraStreamStatus::Failed as u8, Ordering::Release);
+                                } else {
+                                    last_failed = None;
+                                }
+                            }
+                            Err(err) => {
+                                if !aborted {
+                                    eprintln!("[camera_preview] actor stream ended: {err:#}");
+                                    last_failed = Some((target, Instant::now()));
+                                    inner
+                                        .status
+                                        .store(CameraStreamStatus::Failed as u8, Ordering::Release);
+                                }
+                            }
+                        }
+                    }
+
+                    if let Ok(mut st) = inner.mu.lock() {
+                        st.in_flight = false;
+                        if st.desired.is_none() {
+                            inner
+                                .status
+                                .store(CameraStreamStatus::Idle as u8, Ordering::Release);
+                        }
+                        inner.cv.notify_all();
+                    }
+                }
+
+                if mf_ok {
+                    let _ = MFShutdown();
+                }
+                CoUninitialize();
+            }
+        }
+    }
+
+    impl Drop for CameraPreviewController {
+        fn drop(&mut self) {
+            if let Ok(mut st) = self.inner.mu.lock() {
+                st.desired = None;
+                st.shutdown = true;
+                self.inner.abort_current.store(true, Ordering::Release);
+                self.inner.cv.notify_all();
+                let deadline = Instant::now() + Duration::from_millis(400);
+                while !st.exited {
+                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    if rem.is_zero() {
+                        break;
+                    }
+                    let Ok((next_st, wr)) = self.inner.cv.wait_timeout(st, rem) else {
+                        break;
+                    };
+                    st = next_st;
+                    if wr.timed_out() {
+                        break;
+                    }
+                }
+            }
+            unsafe {
+                let _ = CloseHandle(self.inner.ready_event.as_handle());
+            }
+        }
+    }
+
     impl Drop for WebcamShmSession {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::Release);
@@ -1530,7 +1853,9 @@ mod win_impl {
 }
 
 #[cfg(windows)]
-pub use win_impl::{LiveCameraEngine, WebcamShmSession};
+pub use win_impl::{
+    CameraPreviewController, CameraStreamStatus, CameraTarget, LiveCameraEngine, WebcamShmSession,
+};
 
 #[cfg(test)]
 mod tests {

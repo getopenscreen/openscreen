@@ -841,6 +841,7 @@ pub enum ControlVisual {
         trimmed: bool,
         edited: bool,
         editing: bool,
+        blanked: bool,
     },
     SilencePill {
         trimmed: bool,
@@ -921,6 +922,11 @@ pub enum InspectorControlAction {
     SetCamBgMode(CamBackgroundMode),
     SetCamBlurIntensity(f32),
     SetCamCustomBg(String),
+    SetCamBgTab(BgTabKind),
+    SelectCamWallpaperNum(u8),
+    SelectCamGradientPreset(usize),
+    SelectCamSolidColor(usize),
+    OpenColorPicker(ColorPickerTarget),
     ResetCamFraming,
     ToggleMuteRecording,
     SetOutputGain(f32),
@@ -962,6 +968,7 @@ pub enum InspectorControlAction {
     SeekTranscriptWord(f64),
     SelectTranscriptWord(String, f64),
     ToggleTrimSelectedWord,
+    CutSelectedTranscriptWords { backward: bool },
     TrimSelectedProseWords,
     ToggleTrimSilence(f64, f64),
     RevertEditedWord(String),
@@ -1373,6 +1380,7 @@ pub struct EditorLayout {
     pub nav_right_grip: Option<RectF>,
     pub media_detail_panel: Option<RectF>,
     pub media_detail_controls: Vec<PanelControl>,
+    pub transcript_prose_rects: Vec<RectF>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2392,9 +2400,22 @@ pub fn locale_display_name(code: &str) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineNavDragMode {
+    Pan,
+    ResizeLeft,
+    ResizeRight,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActiveDrag {
     TimelineScrub,
+    TimelineNav {
+        mode: TimelineNavDragMode,
+        anchor_x: f32,
+        orig_zoom: f32,
+        orig_scroll_x: f32,
+    },
     Slider {
         index: usize,
     },
@@ -2458,6 +2479,10 @@ pub enum ActiveDrag {
     },
     TranscriptProseSelect {
         anchor_word_id: String,
+        anchor_word_sec: f64,
+        anchor_x: f32,
+        anchor_y: f32,
+        dragged: bool,
     },
     LayoutBoundary {
         segment_id: String,
@@ -2471,6 +2496,8 @@ pub enum ActiveDrag {
         duration_sec: f64,
     },
     ChatResize,
+    ColorPickerSv,
+    ColorPickerHue,
 }
 
 pub const BG_PRESETS: &[(u32, u32, &str)] = &[
@@ -2503,6 +2530,474 @@ pub const GRAD_PRESETS: &[(&str, u32, u32)] = &[
     ("linear-gradient(135deg, #ef4444, #8b5cf6)", 0xef4444, 0x8b5cf6),
     ("linear-gradient(135deg, #bcc0c6, #eaebed)", 0xbcc0c6, 0xeaebed),
 ];
+
+/// Exact 16 common ColorField presets (2 rows × 8 cols) matching `ColorField.tsx:22-39`.
+pub const COLOR_FIELD_PRESETS: &[(&str, u32)] = &[
+    ("#ffffff", 0xffffff),
+    ("#bcc0c6", 0xbcc0c6),
+    ("#6b7280", 0x6b7280),
+    ("#16171d", 0x16171d),
+    ("#0f172a", 0x0f172a),
+    ("#10b981", 0x10b981),
+    ("#22c55e", 0x22c55e),
+    ("#3b82f6", 0x3b82f6),
+    ("#0ea5e9", 0x0ea5e9),
+    ("#6366f1", 0x6366f1),
+    ("#8b5cf6", 0x8b5cf6),
+    ("#ec4899", 0xec4899),
+    ("#f43f5e", 0xf43f5e),
+    ("#ef4444", 0xef4444),
+    ("#f97316", 0xf97316),
+    ("#f59e0b", 0xf59e0b),
+];
+
+pub fn normalize_hex_color(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let body = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if body.len() == 3 && body.chars().all(|c| c.is_ascii_hexdigit()) {
+        let mut out = String::with_capacity(7);
+        out.push('#');
+        for ch in body.chars() {
+            let lc = ch.to_ascii_lowercase();
+            out.push(lc);
+            out.push(lc);
+        }
+        Some(out)
+    } else if body.len() == 6 && body.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{}", body.to_ascii_lowercase()))
+    } else {
+        None
+    }
+}
+
+pub fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let norm = normalize_hex_color(hex)?;
+    let n = u32::from_str_radix(&norm[1..], 16).ok()?;
+    Some((((n >> 16) & 0xff) as u8, ((n >> 8) & 0xff) as u8, (n & 0xff) as u8))
+}
+
+pub fn parse_hex_u32(hex: &str) -> Option<u32> {
+    let norm = normalize_hex_color(hex)?;
+    u32::from_str_radix(&norm[1..], 16).ok()
+}
+
+pub fn rgb_to_hex(r: u8, g: u8, b: u8) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let d = max - min;
+    let v = max;
+    let s = if max <= 1e-6 { 0.0 } else { d / max };
+    let h = if d <= 1e-6 {
+        0.0
+    } else if (max - rf).abs() <= 1e-6 {
+        (((gf - bf) / d) + if gf < bf { 6.0 } else { 0.0 }) * 60.0
+    } else if (max - gf).abs() <= 1e-6 {
+        (((bf - rf) / d) + 2.0) * 60.0
+    } else {
+        (((rf - gf) / d) + 4.0) * 60.0
+    };
+    (h.rem_euclid(360.0), s.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
+}
+
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - (((h / 60.0) % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    (
+        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn hex_to_hsl(hex: &str) -> (f32, f32, f32) {
+    let (r8, g8, b8) = parse_hex_rgb(hex).unwrap_or((16, 185, 129));
+    let r = r8 as f32 / 255.0;
+    let g = g8 as f32 / 255.0;
+    let b = b8 as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d <= 1e-6 {
+        return (0.0, 0.0, l * 100.0);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if (max - r).abs() <= 1e-6 {
+        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) * 60.0
+    } else if (max - g).abs() <= 1e-6 {
+        ((b - r) / d + 2.0) * 60.0
+    } else {
+        ((r - g) / d + 4.0) * 60.0
+    };
+    (h.rem_euclid(360.0), (s * 100.0).clamp(0.0, 100.0), (l * 100.0).clamp(0.0, 100.0))
+}
+
+fn hsl_to_hex(h: f32, s: f32, l: f32) -> String {
+    let h = h.rem_euclid(360.0);
+    let sat = (s / 100.0).clamp(0.0, 1.0);
+    let lig = (l / 100.0).clamp(0.0, 1.0);
+    let a = sat * lig.min(1.0 - lig);
+    let ch = |k: f32| -> u8 {
+        let p = (k + h / 30.0).rem_euclid(12.0);
+        let v = lig - a * (p - 3.0).min(9.0 - p).clamp(-1.0, 1.0);
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    rgb_to_hex(ch(0.0), ch(8.0), ch(4.0))
+}
+
+/// Exact port of Legacy `src/lib/gradientBuilder.ts:10-22` (`oneColorGradient`):
+/// holds lightness within `[35, 85]`, steps `±12` lightness and `+18°` hue at `135deg`.
+pub fn one_color_gradient(hex: &str) -> String {
+    const ANGLE_DEG: i32 = 135;
+    const L_MIN: f32 = 35.0;
+    const L_MAX: f32 = 85.0;
+    const HUE_TURN: f32 = 18.0;
+    const LIGHTNESS_STEP: f32 = 12.0;
+    let (h, s, l) = hex_to_hsl(hex);
+    let from = l.clamp(L_MIN, L_MAX);
+    let to = if from - LIGHTNESS_STEP >= L_MIN {
+        from - LIGHTNESS_STEP
+    } else {
+        from + LIGHTNESS_STEP
+    };
+    format!(
+        "linear-gradient({ANGLE_DEG}deg, {}, {})",
+        hsl_to_hex(h, s, from),
+        hsl_to_hex((h + HUE_TURN).rem_euclid(360.0), s, to)
+    )
+}
+
+pub fn two_stop_gradient(angle_deg: f32, stop1: &str, stop2: &str) -> String {
+    let c1 = normalize_hex_color(stop1).unwrap_or_else(|| "#10b981".to_string());
+    let c2 = normalize_hex_color(stop2).unwrap_or_else(|| "#0f766e".to_string());
+    let deg = angle_deg.round().rem_euclid(360.0) as i32;
+    format!("linear-gradient({deg}deg, {c1}, {c2})")
+}
+
+/// Parses CSS `linear-gradient(...)` angle (default `135.0`) and first/last `#rrggbb` stops.
+pub fn parse_css_gradient_stops_and_angle(css: &str) -> Option<(f32, u32, u32)> {
+    let trimmed = css.trim();
+    let inner = trimmed
+        .strip_prefix("linear-gradient(")
+        .and_then(|s| s.strip_suffix(')'))?;
+    let mut angle = 135.0_f32;
+    let mut stops = Vec::new();
+    for (idx, part) in inner.split(',').enumerate() {
+        let p = part.trim();
+        if idx == 0 && !p.starts_with('#') {
+            let lower = p.to_ascii_lowercase();
+            if let Some(d) = lower.strip_suffix("deg").and_then(|s| s.trim().parse::<f32>().ok()) {
+                if d.is_finite() {
+                    angle = d.rem_euclid(360.0);
+                    continue;
+                }
+            }
+        }
+        if let Some(tok) = p.split_whitespace().next() {
+            if tok.starts_with('#') {
+                if let Some(u) = parse_hex_u32(tok) {
+                    stops.push(u);
+                }
+            }
+        }
+    }
+    if stops.len() >= 2 {
+        Some((angle, stops[0], *stops.last().unwrap_or(&stops[0])))
+    } else {
+        None
+    }
+}
+
+/// Exact port of Legacy `gradientSeedColor` (`gradientBuilder.ts:25-28`).
+pub fn gradient_seed_color(wallpaper: &str) -> Option<String> {
+    let (_, first, _) = parse_css_gradient_stops_and_angle(wallpaper)?;
+    Some(format!("#{first:06x}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorPickerTarget {
+    BgGradient,
+    BgSolid,
+    CamBgGradient,
+    CamBgSolid,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorPickerGeometry {
+    pub panel: RectF,
+    pub sv_rect: RectF,
+    pub hue_rect: RectF,
+    pub hex_input_rect: RectF,
+    pub preset_rects: Vec<(RectF, &'static str, u32)>,
+    pub mode_toggle_rect: Option<RectF>,
+    pub stop1_btn_rect: Option<RectF>,
+    pub stop2_btn_rect: Option<RectF>,
+    pub angle_btn_rect: Option<RectF>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorPickerHitKind {
+    Preset(usize),
+    HexInput,
+    ToggleTwoStop,
+    SelectStop(u8),
+    CycleAngle,
+    Dismiss,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorPickerPopoverState {
+    pub target: ColorPickerTarget,
+    pub anchor_rect: RectF,
+    pub hue: f32,
+    pub sat: f32,
+    pub val: f32,
+    pub hex_draft: String,
+    pub two_stop_mode: bool,
+    pub active_stop: u8,
+    pub stop1_hex: String,
+    pub stop2_hex: String,
+    pub angle_deg: f32,
+    pub undo_snapshot: Option<AxcutDocument>,
+}
+
+impl ColorPickerPopoverState {
+    pub fn is_gradient_target(&self) -> bool {
+        matches!(
+            self.target,
+            ColorPickerTarget::BgGradient | ColorPickerTarget::CamBgGradient
+        )
+    }
+
+    pub fn current_hex(&self) -> String {
+        let (r, g, b) = hsv_to_rgb(self.hue, self.sat, self.val);
+        rgb_to_hex(r, g, b)
+    }
+
+    pub fn set_from_hex(&mut self, hex: &str) {
+        if let Some(norm) = normalize_hex_color(hex) {
+            if let Some((r, g, b)) = parse_hex_rgb(&norm) {
+                let (h, s, v) = rgb_to_hsv(r, g, b);
+                if s > 0.001 {
+                    self.hue = h;
+                }
+                self.sat = s;
+                self.val = v;
+            }
+            self.hex_draft = norm.clone();
+            if self.active_stop == 1 && self.two_stop_mode {
+                self.stop2_hex = norm;
+            } else {
+                self.stop1_hex = norm;
+            }
+        }
+    }
+
+    pub fn set_sv(&mut self, sat: f32, val: f32) {
+        self.sat = sat.clamp(0.0, 1.0);
+        self.val = val.clamp(0.0, 1.0);
+        let hex = self.current_hex();
+        self.hex_draft = hex.clone();
+        if self.active_stop == 1 && self.two_stop_mode {
+            self.stop2_hex = hex;
+        } else {
+            self.stop1_hex = hex;
+        }
+    }
+
+    pub fn set_hue(&mut self, hue: f32) {
+        self.hue = hue.clamp(0.0, 359.9);
+        let hex = self.current_hex();
+        self.hex_draft = hex.clone();
+        if self.active_stop == 1 && self.two_stop_mode {
+            self.stop2_hex = hex;
+        } else {
+            self.stop1_hex = hex;
+        }
+    }
+
+    pub fn select_active_stop(&mut self, stop: u8) {
+        self.active_stop = if stop == 1 { 1 } else { 0 };
+        let hex = if self.active_stop == 1 {
+            self.stop2_hex.clone()
+        } else {
+            self.stop1_hex.clone()
+        };
+        if let Some((r, g, b)) = parse_hex_rgb(&hex) {
+            let (h, s, v) = rgb_to_hsv(r, g, b);
+            if s > 0.001 {
+                self.hue = h;
+            }
+            self.sat = s;
+            self.val = v;
+        }
+        self.hex_draft = hex;
+    }
+
+    pub fn output_value(&self) -> String {
+        if !self.is_gradient_target() {
+            return self.current_hex();
+        }
+        if self.two_stop_mode {
+            two_stop_gradient(self.angle_deg, &self.stop1_hex, &self.stop2_hex)
+        } else {
+            one_color_gradient(&self.stop1_hex)
+        }
+    }
+
+    pub fn geometry(&self, win_w: f32, win_h: f32, rtl: bool) -> ColorPickerGeometry {
+        let pw = 216.0_f32;
+        let pad = 12.0_f32;
+        let inner_w = pw - pad * 2.0; // 192px
+        let sv_h = 132.0_f32;
+        let hue_h = 14.0_f32;
+        let hex_h = 28.0_f32;
+        let swatch_h = 20.0_f32;
+        let swatch_gap = 5.0_f32;
+        let swatch_grid_h = swatch_h * 2.0 + swatch_gap;
+        let grad_bar_h = if self.is_gradient_target() { 26.0 } else { 0.0 };
+        let grad_bar_gap = if self.is_gradient_target() { 8.0 } else { 0.0 };
+        let ph = pad
+            + grad_bar_h
+            + grad_bar_gap
+            + sv_h
+            + 10.0
+            + hue_h
+            + 10.0
+            + hex_h
+            + 10.0
+            + swatch_grid_h
+            + pad;
+
+        let pref_x = if rtl {
+            self.anchor_rect.x + self.anchor_rect.width + 10.0
+        } else {
+            self.anchor_rect.x - pw - 10.0
+        };
+        let px = safe_clamp_pos(pref_x, 12.0, (win_w - pw - 12.0).max(12.0));
+        let py = safe_clamp_pos(
+            self.anchor_rect.y - 18.0,
+            12.0,
+            (win_h - ph - 12.0).max(12.0),
+        );
+        let panel = RectF {
+            x: px,
+            y: py,
+            width: pw,
+            height: ph,
+        };
+        let mut cy = py + pad;
+        let (mode_toggle_rect, stop1_btn_rect, stop2_btn_rect, angle_btn_rect) =
+            if self.is_gradient_target() {
+                let mode_r = RectF {
+                    x: px + pad,
+                    y: cy,
+                    width: 66.0,
+                    height: 24.0,
+                };
+                let (s1, s2, ang) = if self.two_stop_mode {
+                    (
+                        Some(RectF {
+                            x: px + pad + 72.0,
+                            y: cy,
+                            width: 34.0,
+                            height: 24.0,
+                        }),
+                        Some(RectF {
+                            x: px + pad + 110.0,
+                            y: cy,
+                            width: 34.0,
+                            height: 24.0,
+                        }),
+                        Some(RectF {
+                            x: px + pad + 148.0,
+                            y: cy,
+                            width: 44.0,
+                            height: 24.0,
+                        }),
+                    )
+                } else {
+                    (None, None, None)
+                };
+                cy += grad_bar_h + grad_bar_gap;
+                (Some(mode_r), s1, s2, ang)
+            } else {
+                (None, None, None, None)
+            };
+        let sv_rect = RectF {
+            x: px + pad,
+            y: cy,
+            width: inner_w,
+            height: sv_h,
+        };
+        cy += sv_h + 10.0;
+        let hue_rect = RectF {
+            x: px + pad,
+            y: cy,
+            width: inner_w,
+            height: hue_h,
+        };
+        cy += hue_h + 10.0;
+        let hex_input_rect = RectF {
+            x: px + pad,
+            y: cy,
+            width: inner_w,
+            height: hex_h,
+        };
+        cy += hex_h + 10.0;
+        let sw = (inner_w - swatch_gap * 7.0) / 8.0;
+        let mut preset_rects = Vec::with_capacity(COLOR_FIELD_PRESETS.len());
+        for (i, &(hex_s, hex_u)) in COLOR_FIELD_PRESETS.iter().enumerate() {
+            let col = i % 8;
+            let row = i / 8;
+            preset_rects.push((
+                RectF {
+                    x: px + pad + (col as f32) * (sw + swatch_gap),
+                    y: cy + (row as f32) * (swatch_h + swatch_gap),
+                    width: sw,
+                    height: swatch_h,
+                },
+                hex_s,
+                hex_u,
+            ));
+        }
+        ColorPickerGeometry {
+            panel,
+            sv_rect,
+            hue_rect,
+            hex_input_rect,
+            preset_rects,
+            mode_toggle_rect,
+            stop1_btn_rect,
+            stop2_btn_rect,
+            angle_btn_rect,
+        }
+    }
+}
 
 /// Exact 16 solid colors matching `RightPanes.tsx` `COLOR_PALETTE`.
 pub const COLOR_PALETTE: &[(&str, u32)] = &[
@@ -2591,6 +3086,7 @@ pub enum InputFocusTarget {
     EditClipCropField(EditClipCropField),
     OpenProjectSearch,
     NewProjectTitle,
+    ColorPickerHex,
 }
 
 pub struct EditorPilotState {
@@ -2640,6 +3136,8 @@ pub struct EditorPilotState {
     pub help_popover_open: bool,
     pub captions_customize_open: bool,
     pub transcript_prose_selected_ids: Vec<String>,
+    pub transcript_selection_anchor_id: Option<String>,
+    pub transcript_caret_on_left: bool,
     pub transcript_hovered_word_id: Option<String>,
     pub media_selected_asset_id: Option<String>,
     pub timeline_zoom: f32,
@@ -2658,6 +3156,7 @@ pub struct EditorPilotState {
     pub cam_bg_mode: CamBackgroundMode,
     pub cam_blur_intensity_pct: f32,
     pub cam_custom_bg: String,
+    pub cam_bg_tab: BgTabKind,
     pub cam_crop_size: f32,
     pub cam_crop_pan_x: f32,
     pub cam_crop_pan_y: f32,
@@ -2725,6 +3224,7 @@ pub struct EditorPilotState {
     pub rec_preferred_cam_id: Option<String>,
     pub rec_camera_quality: String,
     pub rec_camera_preview_png: Option<Vec<u8>>,
+    pub rec_camera_starting: bool,
     pub rec_countdown_sec: u8,
     pub rec_countdown_remaining: Option<u8>,
     pub rec_mic_level: f32,
@@ -2780,6 +3280,8 @@ pub struct EditorPilotState {
     pub clipboard_region: Option<CopiedRegion>,
     /// Shared floating native dropdown / context-menu overlay (`B-1..B-12`, `D-12`).
     pub open_dropdown: Option<OpenDropdownState>,
+    /// Reusable floating `216 px` ColorField / Custom Gradient popover (`#229`).
+    pub color_picker: Option<ColorPickerPopoverState>,
     /// LLM reasoning effort (`"low"` | `"medium"` | `"high"`) persisted in `LlmConfig` (`B-8`).
     pub reasoning_effort: String,
     /// Language selected in Media Stage for regenerating clip transcripts (`B-9`).
@@ -3124,6 +3626,13 @@ impl EditorPilotState {
             .and_then(|v| v.as_str())
             .map(ToString::to_string)
             .unwrap_or_else(|| "#10b981".to_string());
+        let cam_bg_tab = if cam_custom_bg.trim().starts_with("linear-gradient(") {
+            BgTabKind::Gradient
+        } else if cam_custom_bg.trim().starts_with('#') || cam_custom_bg.trim().is_empty() {
+            BgTabKind::Color
+        } else {
+            BgTabKind::Image
+        };
         let (cam_crop_size, cam_crop_pan_x, cam_crop_pan_y) = legacy
             .and_then(|m| m.get("webcamCropRegion"))
             .and_then(|v| v.as_object())
@@ -3219,6 +3728,8 @@ impl EditorPilotState {
             help_popover_open: false,
             captions_customize_open: false,
             transcript_prose_selected_ids: Vec::new(),
+            transcript_selection_anchor_id: None,
+            transcript_caret_on_left: false,
             transcript_hovered_word_id: None,
             media_selected_asset_id: None,
             timeline_zoom: 1.0,
@@ -3237,6 +3748,7 @@ impl EditorPilotState {
             cam_bg_mode,
             cam_blur_intensity_pct,
             cam_custom_bg,
+            cam_bg_tab,
             cam_crop_size,
             cam_crop_pan_x,
             cam_crop_pan_y,
@@ -3307,6 +3819,7 @@ impl EditorPilotState {
             rec_preferred_cam_id: None,
             rec_camera_quality: "2160p".into(),
             rec_camera_preview_png: None,
+            rec_camera_starting: false,
             rec_countdown_sec: 0,
             rec_countdown_remaining: None,
             rec_mic_level: 0.0,
@@ -3358,6 +3871,7 @@ impl EditorPilotState {
             settings_status_line: String::new(),
             clipboard_region: None,
             open_dropdown: None,
+            color_picker: None,
             reasoning_effort: "medium".into(),
             media_transcript_lang: "auto".into(),
             available_update_url: None,
@@ -4647,6 +5161,14 @@ impl EditorPilotState {
             .and_then(|v| v.as_str())
             .map(ToString::to_string)
             .unwrap_or_else(|| "#10b981".to_string());
+        self.cam_bg_tab = if self.cam_custom_bg.trim().starts_with("linear-gradient(") {
+            BgTabKind::Gradient
+        } else if self.cam_custom_bg.trim().starts_with('#') || self.cam_custom_bg.trim().is_empty()
+        {
+            BgTabKind::Color
+        } else {
+            BgTabKind::Image
+        };
         let (csz, cpx, cpy) = legacy
             .and_then(|m| m.get("webcamCropRegion"))
             .and_then(|v| v.as_object())
@@ -4969,6 +5491,9 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::SetCamBgMode(_)
         | InspectorControlAction::SetCamBlurIntensity(_)
         | InspectorControlAction::SetCamCustomBg(_)
+        | InspectorControlAction::SelectCamWallpaperNum(_)
+        | InspectorControlAction::SelectCamGradientPreset(_)
+        | InspectorControlAction::SelectCamSolidColor(_)
         | InspectorControlAction::ResetCamFraming => Some("Update camera layout"),
         InspectorControlAction::ToggleMuteRecording
         | InspectorControlAction::SetOutputGain(_)
@@ -5299,6 +5824,32 @@ impl EditorPilotState {
                 self.cam_bg_mode = CamBackgroundMode::Custom;
                 self.sync_camera_to_doc();
             }
+            InspectorControlAction::SetCamBgTab(tab) => {
+                self.cam_bg_tab = tab;
+            }
+            InspectorControlAction::SelectCamWallpaperNum(num) => {
+                self.cam_custom_bg = format!("/wallpapers/wallpaper{num}.jpg");
+                self.cam_bg_tab = BgTabKind::Image;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SelectCamGradientPreset(idx) => {
+                let (css, _, _) = GRAD_PRESETS[idx % GRAD_PRESETS.len()];
+                self.cam_custom_bg = css.to_string();
+                self.cam_bg_tab = BgTabKind::Gradient;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::SelectCamSolidColor(idx) => {
+                let (hex, _) = COLOR_PALETTE[idx % COLOR_PALETTE.len()];
+                self.cam_custom_bg = hex.to_string();
+                self.cam_bg_tab = BgTabKind::Color;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            InspectorControlAction::OpenColorPicker(_) => {
+                // Handled in `win_shell.rs` with exact control `anchor_rect`.
+            }
             InspectorControlAction::ResetCamFraming => {
                 self.cam_crop_size = 1.0;
                 self.cam_crop_pan_x = 0.5;
@@ -5570,7 +6121,71 @@ impl EditorPilotState {
                     self.transcript_word_edit_draft = w.text.clone();
                 }
                 self.selected_transcript_word_id = Some(word_id.clone());
+                self.transcript_selection_anchor_id = Some(word_id.clone());
                 self.transcript_prose_selected_ids = vec![word_id];
+            }
+            InspectorControlAction::CutSelectedTranscriptWords { backward } => {
+                let target_ids: Vec<String> = if !self.transcript_prose_selected_ids.is_empty() {
+                    self.transcript_prose_selected_ids.clone()
+                } else {
+                    self.selected_transcript_word_id.clone().into_iter().collect()
+                };
+                if !target_ids.is_empty() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    let sel_indices: Vec<usize> = words
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, w)| target_ids.iter().any(|id| id == &w.word_id))
+                        .map(|(i, _)| i)
+                        .collect();
+                    let prev = self.doc.clone();
+                    let changed = crate::transcript_ops::cut_kept_words_with_breathe(
+                        &mut self.doc,
+                        &words,
+                        &target_ids,
+                    );
+                    if changed {
+                        self.history.push_snapshot("Cut transcript words", prev);
+                        self.dirty = true;
+                        self.scene_dirty = true;
+                    }
+                    // Advance caret to previous (Backspace) or next (Delete) remaining kept word!
+                    let updated = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    let next_word = if let (Some(&first_i), Some(&last_i)) =
+                        (sel_indices.first(), sel_indices.last())
+                    {
+                        if backward {
+                            (0..first_i)
+                                .rev()
+                                .find_map(|idx| updated.get(idx).filter(|w| !w.trimmed))
+                                .or_else(|| {
+                                    ((last_i + 1)..updated.len())
+                                        .find_map(|idx| updated.get(idx).filter(|w| !w.trimmed))
+                                })
+                        } else {
+                            ((last_i + 1)..updated.len())
+                                .find_map(|idx| updated.get(idx).filter(|w| !w.trimmed))
+                                .or_else(|| {
+                                    (0..first_i)
+                                        .rev()
+                                        .find_map(|idx| updated.get(idx).filter(|w| !w.trimmed))
+                                })
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(nw) = next_word {
+                        self.selected_transcript_word_id = Some(nw.word_id.clone());
+                        self.transcript_selection_anchor_id = Some(nw.word_id.clone());
+                        self.transcript_prose_selected_ids = vec![nw.word_id.clone()];
+                        self.transcript_word_edit_draft = nw.text.clone();
+                    } else {
+                        self.selected_transcript_word_id = None;
+                        self.transcript_selection_anchor_id = None;
+                        self.transcript_prose_selected_ids.clear();
+                    }
+                }
             }
             InspectorControlAction::ToggleTrimSelectedWord => {
                 let target_ids: Vec<String> = if !self.transcript_prose_selected_ids.is_empty() {
@@ -7292,6 +7907,274 @@ impl EditorPilotState {
         }
     }
 
+    pub fn selected_transcript_plain_text(&self) -> String {
+        let target_ids: Vec<&str> = if !self.transcript_prose_selected_ids.is_empty() {
+            self.transcript_prose_selected_ids
+                .iter()
+                .map(|s| s.as_str())
+                .collect()
+        } else {
+            self.selected_transcript_word_id.as_deref().into_iter().collect()
+        };
+        if target_ids.is_empty() {
+            return String::new();
+        }
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        words
+            .iter()
+            .filter(|w| target_ids.contains(&w.word_id.as_str()))
+            .map(|w| w.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn select_all_transcript_words(&mut self) -> usize {
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        if words.is_empty() {
+            return 0;
+        }
+        // If a word is selected and belongs to a clip, select that clip's block; otherwise select all.
+        let active_clip = self.selected_transcript_word_id.as_deref().and_then(|wid| {
+            words
+                .iter()
+                .find(|w| w.word_id == wid)
+                .and_then(|w| w.clip_id.clone())
+        });
+        let ids: Vec<String> = words
+            .iter()
+            .filter(|w| active_clip.is_none() || w.clip_id == active_clip)
+            .map(|w| w.word_id.clone())
+            .collect();
+        let n = ids.len();
+        if let (Some(first), Some(last)) = (ids.first().cloned(), ids.last().cloned()) {
+            self.transcript_selection_anchor_id = Some(first);
+            self.selected_transcript_word_id = Some(last);
+            self.transcript_prose_selected_ids = ids;
+        }
+        n
+    }
+
+    /// Move word caret by `delta` (`-1` or `+1`); with `extend`, grows/shrinks selection from anchor.
+    /// Returns the new caret word's `timeline_start_sec` when moved.
+    pub fn navigate_transcript_caret(&mut self, delta: i32, extend: bool) -> Option<f64> {
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        if words.is_empty() {
+            return None;
+        }
+        let cur_idx = self
+            .selected_transcript_word_id
+            .as_deref()
+            .and_then(|wid| words.iter().position(|w| w.word_id == wid))?;
+        let next_idx = (cur_idx as isize + delta as isize)
+            .clamp(0, (words.len() as isize) - 1) as usize;
+        let target = &words[next_idx];
+        self.selected_transcript_word_id = Some(target.word_id.clone());
+        self.transcript_word_edit_draft = target.text.clone();
+        if extend {
+            let anchor_id = self
+                .transcript_selection_anchor_id
+                .clone()
+                .unwrap_or_else(|| words[cur_idx].word_id.clone());
+            self.transcript_selection_anchor_id = Some(anchor_id.clone());
+            let anchor_idx = words
+                .iter()
+                .position(|w| w.word_id == anchor_id)
+                .unwrap_or(cur_idx);
+            let (lo, hi) = if anchor_idx <= next_idx {
+                (anchor_idx, next_idx)
+            } else {
+                (next_idx, anchor_idx)
+            };
+            self.transcript_prose_selected_ids = words[lo..=hi]
+                .iter()
+                .map(|w| w.word_id.clone())
+                .collect();
+        } else {
+            self.transcript_selection_anchor_id = Some(target.word_id.clone());
+            self.transcript_prose_selected_ids = vec![target.word_id.clone()];
+        }
+        Some(target.timeline_start_sec)
+    }
+
+    pub fn open_color_picker(&mut self, target: ColorPickerTarget, anchor_rect: RectF) {
+        // If already open for the same target, commit & close (toggle behavior matching Radix Popover).
+        if self
+            .color_picker
+            .as_ref()
+            .is_some_and(|cp| cp.target == target)
+        {
+            self.commit_and_close_color_picker();
+            return;
+        }
+        // Commit any previous color picker before switching target.
+        if self.color_picker.is_some() {
+            self.commit_and_close_color_picker();
+        }
+        self.open_dropdown = None;
+        let current_val = match target {
+            ColorPickerTarget::BgGradient | ColorPickerTarget::BgSolid => {
+                self.wallpaper_value.clone()
+            }
+            ColorPickerTarget::CamBgGradient | ColorPickerTarget::CamBgSolid => {
+                self.cam_custom_bg.clone()
+            }
+        };
+        let (seed_hex, stop2_hex, angle_deg, two_stop_mode) = match target {
+            ColorPickerTarget::BgGradient | ColorPickerTarget::CamBgGradient => {
+                if let Some((ang, c1, c2)) = parse_css_gradient_stops_and_angle(&current_val) {
+                    let s1 = format!("#{c1:06x}");
+                    let s2 = format!("#{c2:06x}");
+                    // Detect if existing gradient matches `one_color_gradient(&s1)`; otherwise preserve 2-stop mode!
+                    let is_one_color = one_color_gradient(&s1).eq_ignore_ascii_case(current_val.trim());
+                    (s1, s2, ang, !is_one_color)
+                } else {
+                    ("#10b981".to_string(), "#0f766e".to_string(), 135.0, false)
+                }
+            }
+            ColorPickerTarget::BgSolid | ColorPickerTarget::CamBgSolid => {
+                let s = normalize_hex_color(&current_val).unwrap_or_else(|| "#10b981".to_string());
+                (s.clone(), s, 135.0, false)
+            }
+        };
+        let (h, s, v) = parse_hex_rgb(&seed_hex)
+            .map(|(r, g, b)| rgb_to_hsv(r, g, b))
+            .unwrap_or((160.0, 0.91, 0.73));
+        self.color_picker = Some(ColorPickerPopoverState {
+            target,
+            anchor_rect,
+            hue: h,
+            sat: s,
+            val: v,
+            hex_draft: seed_hex.clone(),
+            two_stop_mode,
+            active_stop: 0,
+            stop1_hex: seed_hex,
+            stop2_hex,
+            angle_deg,
+            undo_snapshot: Some(self.doc.clone()),
+        });
+    }
+
+    pub fn apply_color_picker_live(&mut self) {
+        let Some(ref cp) = self.color_picker else {
+            return;
+        };
+        let target = cp.target;
+        let val = cp.output_value();
+        match target {
+            ColorPickerTarget::BgGradient => {
+                self.wallpaper_value = val.clone();
+                self.bg_tab = BgTabKind::Gradient;
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "wallpaper",
+                    serde_json::Value::String(val.clone()),
+                );
+                if let Some((ang, c1, c2)) = parse_css_gradient_stops_and_angle(&val) {
+                    set_legacy_editor_field(
+                        &mut self.doc,
+                        "wallpaperGradient",
+                        serde_json::json!({
+                            "angleDeg": ang,
+                            "stops": [format!("#{c1:06x}"), format!("#{c2:06x}")]
+                        }),
+                    );
+                }
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            ColorPickerTarget::BgSolid => {
+                self.wallpaper_value = val.clone();
+                self.bg_tab = BgTabKind::Color;
+                remove_legacy_editor_field(&mut self.doc, "wallpaperGradient");
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "wallpaper",
+                    serde_json::Value::String(val),
+                );
+                self.dirty = true;
+                self.scene_dirty = true;
+            }
+            ColorPickerTarget::CamBgGradient => {
+                self.cam_custom_bg = val;
+                self.cam_bg_tab = BgTabKind::Gradient;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+            ColorPickerTarget::CamBgSolid => {
+                self.cam_custom_bg = val;
+                self.cam_bg_tab = BgTabKind::Color;
+                self.cam_bg_mode = CamBackgroundMode::Custom;
+                self.sync_camera_to_doc();
+            }
+        }
+    }
+
+    pub fn apply_color_picker_hex_draft(&mut self) {
+        let valid_norm = self
+            .color_picker
+            .as_ref()
+            .and_then(|cp| normalize_hex_color(&cp.hex_draft));
+        if let Some(norm) = valid_norm {
+            if let Some(ref mut cp) = self.color_picker {
+                if let Some((r, g, b)) = parse_hex_rgb(&norm) {
+                    let (h, s, v) = rgb_to_hsv(r, g, b);
+                    if s > 0.001 {
+                        cp.hue = h;
+                    }
+                    cp.sat = s;
+                    cp.val = v;
+                }
+                if cp.active_stop == 1 && cp.two_stop_mode {
+                    cp.stop2_hex = norm;
+                } else {
+                    cp.stop1_hex = norm;
+                }
+            }
+            self.apply_color_picker_live();
+        }
+    }
+
+    pub fn commit_and_close_color_picker(&mut self) {
+        if let Some(cp) = self.color_picker.take() {
+            if let Some(prev_doc) = cp.undo_snapshot {
+                if self.doc != prev_doc {
+                    let label = match cp.target {
+                        ColorPickerTarget::BgGradient | ColorPickerTarget::BgSolid => {
+                            "Change background"
+                        }
+                        ColorPickerTarget::CamBgGradient | ColorPickerTarget::CamBgSolid => {
+                            "Update camera layout"
+                        }
+                    };
+                    self.history.push_snapshot(label, prev_doc);
+                }
+            }
+        }
+        if self.focused_input == Some(InputFocusTarget::ColorPickerHex) {
+            self.focused_input = None;
+        }
+    }
+
+    pub fn cancel_color_picker(&mut self) {
+        if let Some(cp) = self.color_picker.take() {
+            if let Some(prev_doc) = cp.undo_snapshot {
+                if self.doc != prev_doc {
+                    self.doc = prev_doc;
+                    self.sync_cached_fields_from_doc();
+                    self.scene_dirty = true;
+                }
+            }
+        }
+        if self.focused_input == Some(InputFocusTarget::ColorPickerHex) {
+            self.focused_input = None;
+        }
+    }
+
     /// Open a native right-click context menu on a timeline pill (`D-12`).
     pub fn open_timeline_context_menu(&mut self, id: String, kind: TimelinePillKind, px: f32, py: f32) {
         self.selected_id = Some(id.clone());
@@ -7636,6 +8519,7 @@ pub enum UiControlHit {
     Overlay(String),
     DropdownOption(usize),
     DismissDropdown,
+    ColorPickerHit(ColorPickerHitKind),
     DismissAudioPopover,
     DismissAutoEnhancePopover,
     DismissLayoutPopover,
@@ -10330,6 +11214,48 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         all_controls.extend(crate::inspector_layout::build_rec_controls(state, rec_settings_card));
     }
 
+    let mut transcript_prose_rects: Vec<RectF> = Vec::new();
+    if state.mode == EditorWorkspaceMode::Edit
+        && state.facet == InspectorFacet::Transcript
+        && state.transcript_subtab == TranscriptSubtab::Transcript
+    {
+        let mut by_block: std::collections::BTreeMap<String, (f32, f32, f32, f32)> =
+            std::collections::BTreeMap::new();
+        for c in &all_controls {
+            if matches!(c.visual, ControlVisual::ProseWord { .. }) {
+                let block_key = c
+                    .id
+                    .strip_prefix("tr.word.")
+                    .and_then(|s| s.split('.').next())
+                    .unwrap_or("0")
+                    .to_string();
+                let x0 = c.rect.x;
+                let y0 = c.rect.y;
+                let x1 = c.rect.x + c.rect.width;
+                let y1 = c.rect.y + c.rect.height;
+                by_block
+                    .entry(block_key)
+                    .and_modify(|b| {
+                        b.0 = b.0.min(x0);
+                        b.1 = b.1.min(y0);
+                        b.2 = b.2.max(x1);
+                        b.3 = b.3.max(y1);
+                    })
+                    .or_insert((x0, y0, x1, y1));
+            }
+        }
+        for (_, (x0, y0, x1, y1)) in by_block {
+            let full_x = inspector_body_rect.x + 12.0;
+            let full_w = (inspector_body_rect.width - 24.0).max(x1 - x0);
+            transcript_prose_rects.push(RectF {
+                x: x0.min(full_x),
+                y: y0 - 2.0,
+                width: full_w.max(x1 - x0 + 8.0),
+                height: (y1 - y0) + 4.0,
+            });
+        }
+    }
+
     let (webcam_framing_box_rect, webcam_framing_crop_rect) = if state.mode == EditorWorkspaceMode::Edit
         && state.dialog == ActiveDialog::None
         && state.inspector_open
@@ -10500,6 +11426,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         nav_right_grip,
         media_detail_panel,
         media_detail_controls,
+        transcript_prose_rects,
     }
 }
 
@@ -10618,6 +11545,100 @@ pub fn scrub_sec_from_x(state: &EditorPilotState, layout: &EditorLayout, px: f32
     (scroll_s + frac * vis_span).clamp(0.0, total_dur)
 }
 
+/// Gap-tolerant nearest transcript prose word lookup (`#230` Fix 3.5).
+/// Returns `(word_id, timeline_start_sec, clicked_on_left_half)`.
+pub fn nearest_transcript_word(layout: &EditorLayout, x: f32, y: f32) -> Option<(String, f64, bool)> {
+    let mut exact: Option<(String, f64, bool)> = None;
+    let mut best_same_row: Option<(f32, String, f64, bool)> = None;
+    let mut best_any: Option<(f32, String, f64, bool)> = None;
+    for c in &layout.inspector_controls {
+        if !matches!(c.visual, ControlVisual::ProseWord { .. }) {
+            continue;
+        }
+        let InspectorControlAction::SelectTranscriptWord(ref wid, sec) = c.action else {
+            continue;
+        };
+        let on_left = x < c.rect.x + c.rect.width * 0.5;
+        if c.rect.contains(x, y) {
+            exact = Some((wid.clone(), sec, on_left));
+            break;
+        }
+        let dx = if x < c.rect.x {
+            c.rect.x - x
+        } else if x > c.rect.x + c.rect.width {
+            x - (c.rect.x + c.rect.width)
+        } else {
+            0.0
+        };
+        if y >= c.rect.y - 4.0
+            && y <= c.rect.y + c.rect.height + 6.0
+            && best_same_row.as_ref().is_none_or(|b| dx < b.0)
+        {
+            best_same_row = Some((dx, wid.clone(), sec, on_left));
+        }
+        let cy = c.rect.y + c.rect.height * 0.5;
+        let dy = (y - cy).abs();
+        let score = dy * 4.0 + dx;
+        if best_any.as_ref().is_none_or(|b| score < b.0) {
+            best_any = Some((score, wid.clone(), sec, on_left));
+        }
+    }
+    exact
+        .or_else(|| best_same_row.map(|(_, id, s, l)| (id, s, l)))
+        .or_else(|| best_any.map(|(_, id, s, l)| (id, s, l)))
+}
+
+pub fn ordered_transcript_word_ids(layout: &EditorLayout) -> Vec<String> {
+    layout
+        .inspector_controls
+        .iter()
+        .filter_map(|c| match &c.action {
+            InspectorControlAction::SelectTranscriptWord(wid, _) => Some(wid.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn inspector_help_popover_rect(inspector: RectF) -> RectF {
+    RectF {
+        x: inspector.x + 14.0,
+        y: inspector.y + 44.0,
+        width: (inspector.width - 28.0).max(120.0),
+        height: 68.0,
+    }
+}
+
+pub fn is_dialog_control_clipped(ctrl_id: &str, body_rect: Option<RectF>, px: f32, py: f32) -> bool {
+    let is_fixed = ctrl_id == "dlg.closeX"
+        || ctrl_id == "dlg.set.back"
+        || ctrl_id.starts_with("dlg.sc.")
+        || ctrl_id.starts_with("dlg.ch.")
+        || ctrl_id.starts_with("dlg.unsaved.")
+        || ctrl_id.starts_with("dlg.op.search")
+        || ctrl_id.starts_with("dlg.op.browse")
+        || ctrl_id.starts_with("dlg.op.cancel")
+        || ctrl_id.starts_with("dlg.np.")
+        || ctrl_id.starts_with("dlg.mr.sel")
+        || ctrl_id.starts_with("dlg.mr.del")
+        || ctrl_id.starts_with("dlg.mr.confirm")
+        || ctrl_id.starts_with("dlg.mr.cancel")
+        || ctrl_id.starts_with("dlg.mr.refresh")
+        || ctrl_id.starts_with("dlg.about.")
+        || ctrl_id.starts_with("src.tab.")
+        || ctrl_id == "src.cancel"
+        || ctrl_id == "src.refresh";
+    if is_fixed {
+        return false;
+    }
+    body_rect.is_some_and(|body_r| !body_r.contains(px, py))
+}
+
+pub fn is_chat_control_clipped(ctrl_id: &str, chat_messages_rect: RectF, px: f32, py: f32) -> bool {
+    let is_scrolled_msg_btn =
+        ctrl_id.starts_with("chat.copy.") || ctrl_id.starts_with("chat.revert.");
+    is_scrolled_msg_btn && !chat_messages_rect.contains(px, py)
+}
+
 pub fn hit_test_editor_ui(
     state: &EditorPilotState,
     layout: &EditorLayout,
@@ -10638,34 +11659,49 @@ pub fn hit_test_editor_ui(
         return Some(UiControlHit::DismissDropdown);
     }
 
+    // 0b. Floating 216px ColorField / Custom Gradient popover (`#229`).
+    if let Some(ref cp) = state.color_picker {
+        let g = cp.geometry(layout.width, layout.height, layout.rtl);
+        if let Some(r) = g.mode_toggle_rect {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::ToggleTwoStop));
+            }
+        }
+        if let Some(r) = g.stop1_btn_rect {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::SelectStop(0)));
+            }
+        }
+        if let Some(r) = g.stop2_btn_rect {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::SelectStop(1)));
+            }
+        }
+        if let Some(r) = g.angle_btn_rect {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::CycleAngle));
+            }
+        }
+        if g.hex_input_rect.contains(px, py) {
+            return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::HexInput));
+        }
+        for (idx, (r, _, _)) in g.preset_rects.iter().enumerate() {
+            if r.contains(px, py) {
+                return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::Preset(idx)));
+            }
+        }
+        if g.panel.contains(px, py) {
+            return None;
+        }
+        return Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::Dismiss));
+    }
+
     // 1. Modals block background hits when open
     if let Some(dialog_rect) = layout.dialog_panel {
         for ctrl in &layout.dialog_controls {
             if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
-                let is_fixed = ctrl.id == "dlg.closeX"
-                    || ctrl.id == "dlg.set.back"
-                    || ctrl.id.starts_with("dlg.sc.")
-                    || ctrl.id.starts_with("dlg.ch.")
-                    || ctrl.id.starts_with("dlg.unsaved.")
-                    || ctrl.id.starts_with("dlg.op.search")
-                    || ctrl.id.starts_with("dlg.op.browse")
-                    || ctrl.id.starts_with("dlg.op.cancel")
-                    || ctrl.id.starts_with("dlg.np.")
-                    || ctrl.id.starts_with("dlg.mr.sel")
-                    || ctrl.id.starts_with("dlg.mr.del")
-                    || ctrl.id.starts_with("dlg.mr.confirm")
-                    || ctrl.id.starts_with("dlg.mr.cancel")
-                    || ctrl.id.starts_with("dlg.mr.refresh")
-                    || ctrl.id.starts_with("dlg.about.")
-                    || ctrl.id.starts_with("src.tab.")
-                    || ctrl.id == "src.cancel"
-                    || ctrl.id == "src.refresh";
-                if !is_fixed {
-                    if let Some(body_r) = layout.dialog_body_rect {
-                        if !body_r.contains(px, py) {
-                            continue;
-                        }
-                    }
+                if is_dialog_control_clipped(&ctrl.id, layout.dialog_body_rect, px, py) {
+                    continue;
                 }
                 if ctrl.kind == PanelControlKind::Slider {
                     if let Some(updated) = slider_action_for_state(state, ctrl.rect, px, &ctrl.action) {
@@ -10880,7 +11916,10 @@ pub fn hit_test_editor_ui(
             return Some(UiControlHit::OpenDialog(ActiveDialog::Settings));
         }
         for ctrl in &layout.chat_controls {
-            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+            if ctrl.rect.contains(px, py)
+                && ctrl.action != InspectorControlAction::None
+                && !is_chat_control_clipped(&ctrl.id, layout.chat_messages_rect, px, py)
+            {
                 return Some(UiControlHit::PanelControl(ctrl.action.clone()));
             }
         }
@@ -11071,10 +12110,20 @@ pub fn resolve_editor_cursor(
             | ActiveDrag::TimelineAudioSlip { .. }
             | ActiveDrag::LayoutBoundary { .. }
             | ActiveDrag::TimelineScrub
+            | ActiveDrag::TimelineNav {
+                mode: TimelineNavDragMode::ResizeLeft | TimelineNavDragMode::ResizeRight,
+                ..
+            }
             | ActiveDrag::Slider { .. }
             | ActiveDrag::DialogSlider { .. }
-            | ActiveDrag::ChatResize => NativeCursorKind::ResizeEw,
+            | ActiveDrag::ChatResize
+            | ActiveDrag::ColorPickerHue => NativeCursorKind::ResizeEw,
+            ActiveDrag::ColorPickerSv => NativeCursorKind::Hand,
             ActiveDrag::TimelinePillMove { .. }
+            | ActiveDrag::TimelineNav {
+                mode: TimelineNavDragMode::Pan,
+                ..
+            }
             | ActiveDrag::ClipReorder { .. }
             | ActiveDrag::ZoomFocus { .. }
             | ActiveDrag::MediaCardDrag { .. } => NativeCursorKind::GrabMove,
@@ -11092,6 +12141,24 @@ pub fn resolve_editor_cursor(
         if dd
             .hit_test(layout.width, layout.height, px, py)
             .is_some()
+        {
+            return NativeCursorKind::Hand;
+        }
+        return NativeCursorKind::Arrow;
+    }
+
+    if let Some(ref cp) = state.color_picker {
+        let g = cp.geometry(layout.width, layout.height, layout.rtl);
+        if g.hex_input_rect.contains(px, py) {
+            return NativeCursorKind::TextIbeam;
+        }
+        if g.sv_rect.contains(px, py)
+            || g.hue_rect.contains(px, py)
+            || g.preset_rects.iter().any(|(r, _, _)| r.contains(px, py))
+            || g.mode_toggle_rect.is_some_and(|r| r.contains(px, py))
+            || g.stop1_btn_rect.is_some_and(|r| r.contains(px, py))
+            || g.stop2_btn_rect.is_some_and(|r| r.contains(px, py))
+            || g.angle_btn_rect.is_some_and(|r| r.contains(px, py))
         {
             return NativeCursorKind::Hand;
         }
@@ -11123,7 +12190,10 @@ pub fn resolve_editor_cursor(
             }
         }
         for ctrl in &layout.dialog_controls {
-            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+            if ctrl.rect.contains(px, py)
+                && ctrl.action != InspectorControlAction::None
+                && !is_dialog_control_clipped(&ctrl.id, layout.dialog_body_rect, px, py)
+            {
                 return match ctrl.kind {
                     PanelControlKind::TextInput => NativeCursorKind::TextIbeam,
                     PanelControlKind::Slider => NativeCursorKind::ResizeEw,
@@ -11272,13 +12342,26 @@ pub fn resolve_editor_cursor(
                     if ctrl.kind == PanelControlKind::Slider {
                         return NativeCursorKind::ResizeEw;
                     }
-                    if matches!(ctrl.visual, ControlVisual::ProseWord { editing: true, .. }) {
+                    if matches!(
+                        ctrl.visual,
+                        ControlVisual::InlineActionBadge(_) | ControlVisual::SilencePill { .. }
+                    ) {
+                        return NativeCursorKind::Hand;
+                    }
+                    if matches!(ctrl.visual, ControlVisual::ProseWord { .. }) {
                         return NativeCursorKind::TextIbeam;
                     }
                     if ctrl.action != InspectorControlAction::None {
                         return NativeCursorKind::Hand;
                     }
                 }
+            }
+            if layout
+                .transcript_prose_rects
+                .iter()
+                .any(|r| r.contains(px, py))
+            {
+                return NativeCursorKind::TextIbeam;
             }
         }
     }
@@ -11303,6 +12386,15 @@ pub fn resolve_editor_cursor(
                 NativeCursorKind::GrabMove
             };
         }
+    }
+
+    if layout.nav_left_grip.is_some_and(|r| r.contains(px, py))
+        || layout.nav_right_grip.is_some_and(|r| r.contains(px, py))
+    {
+        return NativeCursorKind::ResizeEw;
+    }
+    if layout.nav_thumb_rect.is_some_and(|r| r.contains(px, py)) {
+        return NativeCursorKind::GrabMove;
     }
 
     if layout.zoom_focus_box_rect.is_some_and(|r| r.contains(px, py)) {
@@ -12989,6 +14081,9 @@ pub fn resolve_editor_tooltip(
                         }
                         InspectorControlAction::SelectGradientPreset(_)
                         | InspectorControlAction::SelectSolidColor(_)
+                        | InspectorControlAction::SelectCamGradientPreset(_)
+                        | InspectorControlAction::SelectCamSolidColor(_)
+                        | InspectorControlAction::OpenColorPicker(_)
                         | InspectorControlAction::SetCaptionColor(_)
                         | InspectorControlAction::SetCaptionPlate(_)
                         | InspectorControlAction::SetCamCustomBg(_)

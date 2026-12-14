@@ -4,6 +4,29 @@ use openscreen_core::document::{Rotation3DPreset, ZoomFocusMode};
 
 use crate::ui_model::*;
 
+/// Proportional glyph width estimator for 13px UI prose typography (`#230` Fix 3.10).
+pub(crate) fn estimate_prose_word_width(text: &str, editing: bool, max_w: f32) -> f32 {
+    let mut sum = 0.0_f32;
+    for ch in text.chars() {
+        let adv = match ch {
+            'i' | 'l' | 'I' | '!' | '.' | ',' | ';' | ':' | '\'' | '|' | '`' => 3.6,
+            't' | 'f' | 'r' | 'j' | '(' | ')' | '[' | ']' | '-' | '/' => 4.8,
+            'm' | 'w' | 'M' | 'W' | '@' => 10.2,
+            'A'..='Z' => 8.2,
+            '0'..='9' => 7.2,
+            ' ' => 4.0,
+            c if (c as u32) >= 0x2E80 => 13.0,
+            _ => 6.9,
+        };
+        sum += adv;
+    }
+    if editing {
+        crate::ui_model::safe_clamp_size(sum + 18.0, 34.0, max_w)
+    } else {
+        crate::ui_model::safe_clamp_size(sum + 5.0, 12.0, max_w)
+    }
+}
+
 pub(crate) fn build_inspector_controls(
     state: &EditorPilotState,
     panel: RectF,
@@ -750,7 +773,111 @@ pub(crate) fn build_inspector_controls(
                 }
             }
             let grid_rows = grid_count.div_ceil(cols).max(1);
-            y += (grid_rows as f32) * (sh + gap) + 12.0;
+            y += (grid_rows as f32) * (sh + gap) + 10.0;
+
+            // `Custom` ColorField row for Background -> Gradient & Color tabs (`ColorField.tsx`, `#229`)
+            if state.bg_tab == BgTabKind::Gradient {
+                let (_, c1, c2) = parse_css_gradient_stops_and_angle(&state.wallpaper_value)
+                    .unwrap_or((135.0, 0x10b981, 0x0f766e));
+                let picker_open = state
+                    .color_picker
+                    .as_ref()
+                    .is_some_and(|cp| cp.target == ColorPickerTarget::BgGradient);
+                controls.push(PanelControl {
+                    id: "fx.grad.custom.lbl".into(),
+                    rect: RectF {
+                        x: ix,
+                        y: y + 8.0,
+                        width: (iw - 54.0).max(60.0),
+                        height: 18.0,
+                    },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state
+                        .tr_bi("settings.background.custom", "Custom", "Personnalisé")
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                controls.push(PanelControl {
+                    id: "fx.grad.custom".into(),
+                    rect: RectF {
+                        x: ix + iw - 44.0,
+                        y,
+                        width: 44.0,
+                        height: 34.0,
+                    },
+                    kind: PanelControlKind::Swatch,
+                    label: state
+                        .tr_bi("settings.background.custom", "Custom gradient", "Dégradé personnalisé")
+                        .to_string(),
+                    value_label: String::new(),
+                    active: picker_open
+                        || (state.wallpaper_value.trim().starts_with("linear-gradient(")
+                            && !GRAD_PRESETS
+                                .iter()
+                                .any(|(css, _, _)| *css == state.wallpaper_value)),
+                    slider_frac: 0.0,
+                    swatch_colors: Some([c1, c2]),
+                    visual: ControlVisual::GradientSwatch(c1, c2),
+                    action: InspectorControlAction::OpenColorPicker(ColorPickerTarget::BgGradient),
+                });
+                y += 44.0;
+            } else if state.bg_tab == BgTabKind::Color {
+                let solid_u = parse_hex_u32(&state.wallpaper_value).unwrap_or(0x10b981);
+                let picker_open = state
+                    .color_picker
+                    .as_ref()
+                    .is_some_and(|cp| cp.target == ColorPickerTarget::BgSolid);
+                controls.push(PanelControl {
+                    id: "fx.color.custom.lbl".into(),
+                    rect: RectF {
+                        x: ix,
+                        y: y + 8.0,
+                        width: (iw - 54.0).max(60.0),
+                        height: 18.0,
+                    },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state
+                        .tr_bi("settings.background.custom", "Custom", "Personnalisé")
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                controls.push(PanelControl {
+                    id: "fx.color.custom".into(),
+                    rect: RectF {
+                        x: ix + iw - 44.0,
+                        y,
+                        width: 44.0,
+                        height: 34.0,
+                    },
+                    kind: PanelControlKind::Swatch,
+                    label: state
+                        .tr_bi("settings.background.custom", "Custom color", "Couleur personnalisée")
+                        .to_string(),
+                    value_label: String::new(),
+                    active: picker_open
+                        || (state.wallpaper_value.trim().starts_with('#')
+                            && !COLOR_PALETTE
+                                .iter()
+                                .any(|(h, _)| state.wallpaper_value.eq_ignore_ascii_case(h))),
+                    slider_frac: 0.0,
+                    swatch_colors: Some([solid_u, solid_u]),
+                    visual: ControlVisual::SolidSwatch(solid_u),
+                    action: InspectorControlAction::OpenColorPicker(ColorPickerTarget::BgSolid),
+                });
+                y += 44.0;
+            } else {
+                y += 2.0;
+            }
 
             // Animation (shown for image / gradient wallpapers, exact Legacy y=331, pills y=352..383)
             if state.bg_tab != BgTabKind::Color && !state.wallpaper_value.starts_with('#') {
@@ -1576,51 +1703,264 @@ pub(crate) fn build_inspector_controls(
                     });
                     y += 40.0;
                 } else if state.cam_bg_mode == CamBackgroundMode::Custom {
-                    let sw = (iw - 35.0) / 8.0;
-                    for (si, &(_, hex_u32)) in COLOR_PALETTE.iter().take(8).enumerate() {
-                        let hex_str = COLOR_PALETTE[si].0;
+                    // Full 3-tab Image | Gradient | Color picker + Custom ColorField (`#229`, matching `RightPanes.tsx`)
+                    let tab_w = (iw - 8.0) / 3.0;
+                    for (ti, (tab, key, fb, fr)) in [
+                        (BgTabKind::Image, "settings.background.image", "Image", "Image"),
+                        (BgTabKind::Gradient, "settings.background.gradient", "Gradient", "Dégradé"),
+                        (BgTabKind::Color, "settings.background.color", "Color", "Couleur"),
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
                         controls.push(PanelControl {
-                            id: format!("lay.bg.swatch.{si}"),
+                            id: format!("lay.bg.tab.{ti}"),
                             rect: RectF {
-                                x: ix + (si as f32) * (sw + 5.0),
+                                x: ix + (ti as f32) * (tab_w + 4.0),
                                 y,
-                                width: sw,
-                                height: 22.0,
+                                width: tab_w,
+                                height: 26.0,
                             },
-                            kind: PanelControlKind::Swatch,
-                            label: hex_str.to_string(),
+                            kind: PanelControlKind::SegmentedTab,
+                            label: state.tr_bi(key, fb, fr).to_string(),
                             value_label: String::new(),
-                            active: state.cam_custom_bg.eq_ignore_ascii_case(hex_str),
+                            active: state.cam_bg_tab == *tab,
                             slider_frac: 0.0,
-                            swatch_colors: Some([hex_u32, hex_u32]),
-                            visual: ControlVisual::SolidSwatch(hex_u32),
-                            action: InspectorControlAction::SetCamCustomBg(hex_str.to_string()),
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SetCamBgTab(*tab),
                         });
                     }
-                    y += 28.0;
-                    let img_lbl = if !state.cam_custom_bg.is_empty() && !state.cam_custom_bg.starts_with('#') {
-                        state
-                            .cam_custom_bg
-                            .rsplit(['\\', '/'])
-                            .next()
-                            .unwrap_or("Custom image")
-                            .to_string()
-                    } else {
-                        String::new()
-                    };
-                    controls.push(PanelControl {
-                        id: "lay.bg.chooseImg".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 26.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: state.tr_bi("settings.layout.chooseBgImage", "Choose image...", "Choisir une image...").to_string(),
-                        value_label: img_lbl,
-                        active: !state.cam_custom_bg.is_empty() && !state.cam_custom_bg.starts_with('#'),
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::UploadPlus,
-                        action: InspectorControlAction::UploadCustomCamBg,
-                    });
-                    y += 32.0;
+                    y += 34.0;
+
+                    let cols = 5usize;
+                    let gap = 6.0_f32;
+                    let sw = (iw - gap * ((cols - 1) as f32)) / (cols as f32);
+                    let sh = 28.0_f32;
+                    match state.cam_bg_tab {
+                        BgTabKind::Image => {
+                            let img_lbl = if !state.cam_custom_bg.is_empty()
+                                && !state.cam_custom_bg.starts_with('#')
+                                && !state.cam_custom_bg.starts_with("linear-gradient(")
+                            {
+                                state
+                                    .cam_custom_bg
+                                    .rsplit(['\\', '/'])
+                                    .next()
+                                    .unwrap_or("Custom image")
+                                    .to_string()
+                            } else {
+                                String::new()
+                            };
+                            controls.push(PanelControl {
+                                id: "lay.bg.chooseImg".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: state
+                                    .tr_bi(
+                                        "settings.layout.chooseBgImage",
+                                        "Choose image...",
+                                        "Choisir une image...",
+                                    )
+                                    .to_string(),
+                                value_label: img_lbl,
+                                active: !state.cam_custom_bg.is_empty()
+                                    && !state.cam_custom_bg.starts_with('#')
+                                    && !state.cam_custom_bg.starts_with("linear-gradient(")
+                                    && !state.cam_custom_bg.starts_with("/wallpapers/"),
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::UploadPlus,
+                                action: InspectorControlAction::UploadCustomCamBg,
+                            });
+                            y += 34.0;
+                            for (idx, wp_num) in (1u8..=10u8).enumerate() {
+                                let col = idx % cols;
+                                let row = idx / cols;
+                                let suffix = format!("/wallpaper{wp_num}.jpg");
+                                controls.push(PanelControl {
+                                    id: format!("lay.bg.wp.{wp_num}"),
+                                    rect: RectF {
+                                        x: ix + (col as f32) * (sw + gap),
+                                        y: y + (row as f32) * (sh + gap),
+                                        width: sw,
+                                        height: sh,
+                                    },
+                                    kind: PanelControlKind::Swatch,
+                                    label: format!("Wallpaper {wp_num}"),
+                                    value_label: String::new(),
+                                    active: state.cam_custom_bg.ends_with(&suffix),
+                                    slider_frac: 0.0,
+                                    swatch_colors: None,
+                                    visual: ControlVisual::WallpaperThumb(wp_num),
+                                    action: InspectorControlAction::SelectCamWallpaperNum(wp_num),
+                                });
+                            }
+                            y += 2.0 * (sh + gap) + 4.0;
+                        }
+                        BgTabKind::Gradient => {
+                            for (idx, &(css, c1, c2)) in GRAD_PRESETS.iter().enumerate() {
+                                let col = idx % cols;
+                                let row = idx / cols;
+                                controls.push(PanelControl {
+                                    id: format!("lay.bg.grad.{idx}"),
+                                    rect: RectF {
+                                        x: ix + (col as f32) * (sw + gap),
+                                        y: y + (row as f32) * (sh + gap),
+                                        width: sw,
+                                        height: sh,
+                                    },
+                                    kind: PanelControlKind::Swatch,
+                                    label: format!("Gradient {}", idx + 1),
+                                    value_label: String::new(),
+                                    active: state.cam_custom_bg == css,
+                                    slider_frac: 0.0,
+                                    swatch_colors: Some([c1, c2]),
+                                    visual: ControlVisual::GradientSwatch(c1, c2),
+                                    action: InspectorControlAction::SelectCamGradientPreset(idx),
+                                });
+                            }
+                            let rows = GRAD_PRESETS.len().div_ceil(cols).max(1);
+                            y += (rows as f32) * (sh + gap) + 6.0;
+                            let (_, c1, c2) =
+                                parse_css_gradient_stops_and_angle(&state.cam_custom_bg)
+                                    .unwrap_or((135.0, 0x10b981, 0x0f766e));
+                            let picker_open = state
+                                .color_picker
+                                .as_ref()
+                                .is_some_and(|cp| cp.target == ColorPickerTarget::CamBgGradient);
+                            controls.push(PanelControl {
+                                id: "lay.bg.grad.custom.lbl".into(),
+                                rect: RectF {
+                                    x: ix,
+                                    y: y + 8.0,
+                                    width: (iw - 54.0).max(60.0),
+                                    height: 18.0,
+                                },
+                                kind: PanelControlKind::SectionHeader,
+                                label: state
+                                    .tr_bi("settings.background.custom", "Custom", "Personnalisé")
+                                    .to_string(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::None,
+                            });
+                            controls.push(PanelControl {
+                                id: "lay.bg.grad.custom".into(),
+                                rect: RectF {
+                                    x: ix + iw - 44.0,
+                                    y,
+                                    width: 44.0,
+                                    height: 34.0,
+                                },
+                                kind: PanelControlKind::Swatch,
+                                label: state
+                                    .tr_bi(
+                                        "settings.background.custom",
+                                        "Custom gradient",
+                                        "Dégradé personnalisé",
+                                    )
+                                    .to_string(),
+                                value_label: String::new(),
+                                active: picker_open
+                                    || (state.cam_custom_bg.trim().starts_with("linear-gradient(")
+                                        && !GRAD_PRESETS
+                                            .iter()
+                                            .any(|(css, _, _)| *css == state.cam_custom_bg)),
+                                slider_frac: 0.0,
+                                swatch_colors: Some([c1, c2]),
+                                visual: ControlVisual::GradientSwatch(c1, c2),
+                                action: InspectorControlAction::OpenColorPicker(
+                                    ColorPickerTarget::CamBgGradient,
+                                ),
+                            });
+                            y += 42.0;
+                        }
+                        BgTabKind::Color => {
+                            let c_cols = 8usize;
+                            let c_sw = (iw - 5.0 * ((c_cols - 1) as f32)) / (c_cols as f32);
+                            for (si, &(hex_str, hex_u32)) in COLOR_PALETTE.iter().enumerate() {
+                                let col = si % c_cols;
+                                let row = si / c_cols;
+                                controls.push(PanelControl {
+                                    id: format!("lay.bg.swatch.{si}"),
+                                    rect: RectF {
+                                        x: ix + (col as f32) * (c_sw + 5.0),
+                                        y: y + (row as f32) * 27.0,
+                                        width: c_sw,
+                                        height: 22.0,
+                                    },
+                                    kind: PanelControlKind::Swatch,
+                                    label: hex_str.to_string(),
+                                    value_label: String::new(),
+                                    active: state.cam_custom_bg.eq_ignore_ascii_case(hex_str),
+                                    slider_frac: 0.0,
+                                    swatch_colors: Some([hex_u32, hex_u32]),
+                                    visual: ControlVisual::SolidSwatch(hex_u32),
+                                    action: InspectorControlAction::SelectCamSolidColor(si),
+                                });
+                            }
+                            let c_rows = COLOR_PALETTE.len().div_ceil(c_cols).max(1);
+                            y += (c_rows as f32) * 27.0 + 4.0;
+                            let solid_u = parse_hex_u32(&state.cam_custom_bg).unwrap_or(0x10b981);
+                            let picker_open = state
+                                .color_picker
+                                .as_ref()
+                                .is_some_and(|cp| cp.target == ColorPickerTarget::CamBgSolid);
+                            controls.push(PanelControl {
+                                id: "lay.bg.color.custom.lbl".into(),
+                                rect: RectF {
+                                    x: ix,
+                                    y: y + 8.0,
+                                    width: (iw - 54.0).max(60.0),
+                                    height: 18.0,
+                                },
+                                kind: PanelControlKind::SectionHeader,
+                                label: state
+                                    .tr_bi("settings.background.custom", "Custom", "Personnalisé")
+                                    .to_string(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::None,
+                            });
+                            controls.push(PanelControl {
+                                id: "lay.bg.color.custom".into(),
+                                rect: RectF {
+                                    x: ix + iw - 44.0,
+                                    y,
+                                    width: 44.0,
+                                    height: 34.0,
+                                },
+                                kind: PanelControlKind::Swatch,
+                                label: state
+                                    .tr_bi(
+                                        "settings.background.custom",
+                                        "Custom color",
+                                        "Couleur personnalisée",
+                                    )
+                                    .to_string(),
+                                value_label: String::new(),
+                                active: picker_open
+                                    || (state.cam_custom_bg.trim().starts_with('#')
+                                        && !COLOR_PALETTE
+                                            .iter()
+                                            .any(|(h, _)| state.cam_custom_bg.eq_ignore_ascii_case(h))),
+                                slider_frac: 0.0,
+                                swatch_colors: Some([solid_u, solid_u]),
+                                visual: ControlVisual::SolidSwatch(solid_u),
+                                action: InspectorControlAction::OpenColorPicker(
+                                    ColorPickerTarget::CamBgSolid,
+                                ),
+                            });
+                            y += 42.0;
+                        }
+                    }
                 }
                 }
 
@@ -2431,17 +2771,15 @@ pub(crate) fn build_inspector_controls(
                                     == Some(InputFocusTarget::TranscriptWordEdit)
                                     && state.selected_transcript_word_id.as_deref()
                                         == Some(w.word_id.as_str());
+                                let is_blanked = !is_editing && w.edited && w.text.trim().is_empty();
                                 let shown_text = if is_editing {
                                     state.transcript_word_edit_draft.as_str()
+                                } else if is_blanked {
+                                    "[removed]"
                                 } else {
                                     w.text.as_str()
                                 };
-                                let char_n = shown_text.chars().count().max(1) as f32;
-                                let ww = if is_editing {
-                                    crate::ui_model::safe_clamp_size(char_n * 8.0 + 16.0, 34.0, iw)
-                                } else {
-                                    crate::ui_model::safe_clamp_size(char_n * 7.4 + 6.0, 16.0, iw)
-                                };
+                                let ww = estimate_prose_word_width(shown_text, is_editing, iw);
                                 if cx > ix + 1.0 && cx + ww > ix + iw {
                                     cx = ix;
                                     cy += line_h;
@@ -2473,6 +2811,7 @@ pub(crate) fn build_inspector_controls(
                                         trimmed: w.trimmed,
                                         edited: w.edited,
                                         editing: is_editing,
+                                        blanked: is_blanked,
                                     },
                                     action: InspectorControlAction::SelectTranscriptWord(
                                         w.word_id.clone(),
@@ -2480,7 +2819,8 @@ pub(crate) fn build_inspector_controls(
                                     ),
                                 });
 
-                                // Non-reflowing overlay restore / revert badge (never shifts line layout!)
+                                // Non-reflowing overlay restore / revert badge overlapped by 2px so
+                                // moving pointer from word -> chip NEVER drops hover (`#230` Fix 3.10).
                                 let is_hov_word = state.transcript_hovered_word_id.as_deref()
                                     == Some(w.word_id.as_str());
                                 if w.trimmed && (is_hov_word || is_sel) {
@@ -2501,14 +2841,14 @@ pub(crate) fn build_inspector_controls(
                                         slider_frac: 0.0,
                                         swatch_colors: None,
                                         visual: ControlVisual::InlineActionBadge(
-                                            crate::lucide_data::VectorIcon::RotateCcw,
+                                            crate::lucide_data::VectorIcon::Trash2,
                                         ),
                                         action: InspectorControlAction::RestoreTrimmedWord(
                                             w.word_id.clone(),
                                         ),
                                     });
                                 } else if w.edited && !w.trimmed && !is_editing && (is_hov_word || is_sel) {
-                                    let bx = (word_rect.x + word_rect.width + 1.0)
+                                    let bx = (word_rect.x + word_rect.width - 2.0)
                                         .min(ix + iw - 18.0);
                                     overlay_badges.push(PanelControl {
                                         id: format!("tr.revert.{block_num}.{}", w.word_id),
@@ -2533,7 +2873,7 @@ pub(crate) fn build_inspector_controls(
                                     });
                                 }
 
-                                cx += ww + 6.0;
+                                cx += ww + 4.0;
                                 prev_end = w.end_sec.max(prev_end);
                             }
 

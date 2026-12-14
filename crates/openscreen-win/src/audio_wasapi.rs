@@ -1317,6 +1317,314 @@ pub mod wasapi {
         }
     }
 
+    struct MicActorState {
+        desired: Option<String>,
+        in_flight: bool,
+        shutdown: bool,
+        exited: bool,
+    }
+
+    struct MicControllerInner {
+        mu: Mutex<MicActorState>,
+        cv: std::sync::Condvar,
+        abort_current: AtomicBool,
+        level_bits: AtomicU32,
+        wake_event: isize,
+    }
+
+    /// Persistent serialized background WASAPI mic meter controller (`#231`).
+    /// `set_desired` returns in `< 0.01 ms` with ZERO `j.join()` on the Win32 UI thread!
+    pub struct MicMeterController {
+        inner: Arc<MicControllerInner>,
+        _join: Option<JoinHandle<()>>,
+    }
+
+    impl MicMeterController {
+        pub fn new() -> Result<Self> {
+            let ev = unsafe { CreateEventW(None, false, false, None)? };
+            let wake_event = ev.0 as isize;
+            let inner = Arc::new(MicControllerInner {
+                mu: Mutex::new(MicActorState {
+                    desired: None,
+                    in_flight: false,
+                    shutdown: false,
+                    exited: false,
+                }),
+                cv: std::sync::Condvar::new(),
+                abort_current: AtomicBool::new(false),
+                level_bits: AtomicU32::new(0.0_f32.to_bits()),
+                wake_event,
+            });
+            let bg = Arc::clone(&inner);
+            let join = std::thread::Builder::new()
+                .name("openscreen-wasapi-mic-actor".to_string())
+                .spawn(move || Self::actor_loop(bg))?;
+            Ok(Self {
+                inner,
+                _join: Some(join),
+            })
+        }
+
+        /// Non-blocking (`< 0.01 ms`): set desired mic endpoint (`Some("")` = Windows default mic,
+        /// `Some(id)` = specific endpoint, `None` = stop capturing).
+        pub fn set_desired(&self, endpoint_id: Option<&str>) {
+            let norm = endpoint_id.map(|s| s.trim().to_string());
+            let Ok(mut st) = self.inner.mu.lock() else {
+                return;
+            };
+            if st.desired == norm {
+                return;
+            }
+            st.desired = norm;
+            self.inner.abort_current.store(true, Ordering::Release);
+            if st.desired.is_none() {
+                self.inner
+                    .level_bits
+                    .store(0.0_f32.to_bits(), Ordering::Relaxed);
+            }
+            unsafe {
+                let _ = SetEvent(HANDLE(self.inner.wake_event as *mut c_void));
+            }
+            self.inner.cv.notify_all();
+        }
+
+        pub fn level(&self) -> f32 {
+            f32::from_bits(self.inner.level_bits.load(Ordering::Relaxed))
+        }
+
+        pub fn wait_until_released(&self, timeout: Duration) -> bool {
+            self.set_desired(None);
+            let deadline = std::time::Instant::now() + timeout;
+            let Ok(mut st) = self.inner.mu.lock() else {
+                return true;
+            };
+            while st.in_flight {
+                let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                    return false;
+                };
+                if rem.is_zero() {
+                    return false;
+                }
+                let Ok((next_st, wr)) = self.inner.cv.wait_timeout(st, rem) else {
+                    return false;
+                };
+                st = next_st;
+                if wr.timed_out() && st.in_flight {
+                    return false;
+                }
+            }
+            true
+        }
+
+        fn actor_loop(inner: Arc<MicControllerInner>) {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let evt_handle = HANDLE(inner.wake_event as *mut c_void);
+                let mut last_failed: Option<(String, std::time::Instant)> = None;
+
+                loop {
+                    let ep_opt = {
+                        let Ok(mut st) = inner.mu.lock() else {
+                            break;
+                        };
+                        loop {
+                            if st.shutdown {
+                                st.in_flight = false;
+                                st.exited = true;
+                                inner.cv.notify_all();
+                                CoUninitialize();
+                                return;
+                            }
+                            if let Some(want) = st.desired.clone() {
+                                if let Some((ref fep, at)) = last_failed {
+                                    if fep == &want && at.elapsed() < Duration::from_millis(2500) {
+                                        let rem = Duration::from_millis(2500)
+                                            .saturating_sub(at.elapsed())
+                                            .max(Duration::from_millis(20));
+                                        let Ok((next_st, _)) = inner.cv.wait_timeout(st, rem) else {
+                                            break None;
+                                        };
+                                        st = next_st;
+                                        continue;
+                                    }
+                                }
+                                st.in_flight = true;
+                                inner.abort_current.store(false, Ordering::Release);
+                                break Some(want);
+                            }
+                            if st.in_flight {
+                                st.in_flight = false;
+                                inner.cv.notify_all();
+                            }
+                            let Ok(next_st) = inner.cv.wait(st) else {
+                                break None;
+                            };
+                            st = next_st;
+                        }
+                    };
+                    let Some(ep_clone) = ep_opt else {
+                        break;
+                    };
+
+                    let run: Result<()> = (|| {
+                        let enumerator: IMMDeviceEnumerator =
+                            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                        if inner.abort_current.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        let device = if !ep_clone.is_empty() {
+                            let wide: Vec<u16> =
+                                ep_clone.encode_utf16().chain(std::iter::once(0)).collect();
+                            enumerator
+                                .GetDevice(PCWSTR(wide.as_ptr()))
+                                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eCapture, eConsole))?
+                        } else {
+                            enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?
+                        };
+                        if inner.abort_current.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+                        let mix_ptr = client.GetMixFormat()?;
+                        let mix_fmt = *mix_ptr;
+                        let sr = mix_fmt.nSamplesPerSec.max(16_000);
+                        let ch = mix_fmt.nChannels.clamp(1, 2);
+                        let req_fmt = WAVEFORMATEX {
+                            wFormatTag: WAVE_FORMAT_IEEE_FLOAT,
+                            nChannels: ch,
+                            nSamplesPerSec: sr,
+                            nAvgBytesPerSec: sr * (ch as u32) * 4,
+                            nBlockAlign: ch * 4,
+                            wBitsPerSample: 32,
+                            cbSize: 0,
+                        };
+                        let use_event = client
+                            .Initialize(
+                                AUDCLNT_SHAREMODE_SHARED,
+                                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                400_000,
+                                0,
+                                &req_fmt,
+                                None,
+                            )
+                            .is_ok();
+                        if !use_event {
+                            client.Initialize(
+                                AUDCLNT_SHAREMODE_SHARED,
+                                0,
+                                400_000,
+                                0,
+                                &req_fmt,
+                                None,
+                            )?;
+                        } else {
+                            client.SetEventHandle(evt_handle)?;
+                        }
+                        CoTaskMemFree(Some(mix_ptr.cast()));
+                        if inner.abort_current.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        let cap_client: IAudioCaptureClient = client.GetService()?;
+                        client.Start()?;
+
+                        let mut smoothed = 0.0_f32;
+                        while !inner.abort_current.load(Ordering::Acquire) {
+                            if use_event {
+                                let _ = WaitForSingleObject(evt_handle, 50);
+                            } else {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            if inner.abort_current.load(Ordering::Acquire) {
+                                break;
+                            }
+                            let mut peak = 0.0_f32;
+                            while cap_client.GetNextPacketSize().unwrap_or(0) > 0 {
+                                let mut data: *mut u8 = std::ptr::null_mut();
+                                let mut frames: u32 = 0;
+                                let mut flags: u32 = 0;
+                                if cap_client
+                                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                                    .is_ok()
+                                {
+                                    if !data.is_null()
+                                        && (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) == 0
+                                    {
+                                        let count = (frames as usize) * (ch as usize);
+                                        let slice = std::slice::from_raw_parts(
+                                            data as *const f32,
+                                            count,
+                                        );
+                                        for &s in slice {
+                                            peak = peak.max(s.abs());
+                                        }
+                                    }
+                                    let _ = cap_client.ReleaseBuffer(frames);
+                                } else {
+                                    break;
+                                }
+                            }
+                            let target = (peak * 1.45).clamp(0.0, 1.0);
+                            smoothed = if target > smoothed {
+                                target
+                            } else {
+                                (smoothed * 0.72).max(0.0)
+                            };
+                            inner.level_bits.store(smoothed.to_bits(), Ordering::Relaxed);
+                        }
+                        let _ = client.Stop();
+                        Ok(())
+                    })();
+
+                    inner.level_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
+                    if run.is_err() && !inner.abort_current.load(Ordering::Acquire) {
+                        last_failed = Some((ep_clone, std::time::Instant::now()));
+                    } else {
+                        last_failed = None;
+                    }
+                    if let Ok(mut st) = inner.mu.lock() {
+                        st.in_flight = false;
+                        inner.cv.notify_all();
+                    }
+                }
+                CoUninitialize();
+            }
+        }
+    }
+
+    impl Drop for MicMeterController {
+        fn drop(&mut self) {
+            if let Ok(mut st) = self.inner.mu.lock() {
+                st.desired = None;
+                st.shutdown = true;
+                self.inner.abort_current.store(true, Ordering::Release);
+                unsafe {
+                    let _ = SetEvent(HANDLE(self.inner.wake_event as *mut c_void));
+                }
+                self.inner.cv.notify_all();
+                let deadline = std::time::Instant::now() + Duration::from_millis(250);
+                while !st.exited {
+                    let Some(rem) = deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        break;
+                    };
+                    if rem.is_zero() {
+                        break;
+                    }
+                    let Ok((next_st, wr)) = self.inner.cv.wait_timeout(st, rem) else {
+                        break;
+                    };
+                    st = next_st;
+                    if wr.timed_out() {
+                        break;
+                    }
+                }
+            }
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.inner.wake_event as *mut c_void));
+            }
+        }
+    }
+
     pub fn probe_mic_peak_level() -> f32 {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

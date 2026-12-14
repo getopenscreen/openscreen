@@ -295,6 +295,95 @@ pub fn trim_word_span(doc: &mut AxcutDocument, words: &[TranscriptWordItem]) -> 
     true
 }
 
+/// Cut ONLY kept (`!w.trimmed`) words from `selected_ids`, applying a `0.04 s` inward
+/// `breatheCut` safety margin against adjacent kept words so neighboring phonemes aren't clipped.
+/// Never restores already-cut words (restore is explicit via the chip or Undo).
+pub fn cut_kept_words_with_breathe(
+    doc: &mut AxcutDocument,
+    all_words: &[TranscriptWordItem],
+    selected_ids: &[String],
+) -> bool {
+    const BREATHE_SEC: f64 = 0.04;
+    if selected_ids.is_empty() || all_words.is_empty() {
+        return false;
+    }
+    let sel_set: HashSet<&str> = selected_ids.iter().map(|s| s.as_str()).collect();
+    let mut changed = false;
+    let mut i = 0usize;
+    while i < all_words.len() {
+        let w = &all_words[i];
+        if !sel_set.contains(w.word_id.as_str()) || w.trimmed {
+            i += 1;
+            continue;
+        }
+        // Extend contiguous kept selected run within the same asset & clip.
+        let run_start_idx = i;
+        let asset_id = w.asset_id.clone();
+        let clip_id = w.clip_id.clone();
+        let mut run_end_idx = i;
+        while run_end_idx + 1 < all_words.len() {
+            let nxt = &all_words[run_end_idx + 1];
+            if sel_set.contains(nxt.word_id.as_str())
+                && !nxt.trimmed
+                && nxt.asset_id == asset_id
+                && nxt.clip_id == clip_id
+            {
+                run_end_idx += 1;
+            } else {
+                break;
+            }
+        }
+
+        let mut start = all_words[run_start_idx..=run_end_idx]
+            .iter()
+            .map(|x| x.start_sec)
+            .fold(f64::INFINITY, f64::min)
+            .max(0.0);
+        let mut end = all_words[run_start_idx..=run_end_idx]
+            .iter()
+            .map(|x| x.end_sec)
+            .fold(0.0_f64, f64::max)
+            .max(start + 0.04);
+
+        // Apply `breatheCut` (`0.04 s` inward margin) against immediately adjacent KEPT words.
+        if run_start_idx > 0 {
+            let prev = &all_words[run_start_idx - 1];
+            if prev.asset_id == asset_id && !prev.trimmed {
+                let target_start = (prev.end_sec + BREATHE_SEC).max(start);
+                if end - target_start >= 0.04 {
+                    start = target_start;
+                }
+            }
+        }
+        if run_end_idx + 1 < all_words.len() {
+            let next = &all_words[run_end_idx + 1];
+            if next.asset_id == asset_id && !next.trimmed {
+                let target_end = (next.start_sec - BREATHE_SEC).min(end);
+                if target_end - start >= 0.04 {
+                    end = target_end;
+                }
+            }
+        }
+
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: next_unique_id("trim"),
+            asset_id,
+            clip_id,
+            start_sec: start,
+            end_sec: end.max(start + 0.04),
+            reason: if run_start_idx == run_end_idx {
+                format!("Transcript cut: {}", all_words[run_start_idx].text)
+            } else {
+                "Transcript cut".to_owned()
+            },
+            origin: RegionOrigin::User,
+        });
+        changed = true;
+        i = run_end_idx + 1;
+    }
+    changed
+}
+
 /// Toggle a non-destructive trim range covering an inline silence gap `[start_sec, end_sec]`.
 pub fn toggle_trim_span(
     doc: &mut AxcutDocument,
@@ -399,7 +488,7 @@ fn update_transcript_word_in(tr: &mut AxcutTranscript, word_id: &str, new_text: 
         let joined = tr
             .words
             .iter()
-            .filter(|w| w.segment_id == seg_id)
+            .filter(|w| w.segment_id == seg_id && !w.text.trim().is_empty())
             .map(|w| w.text.as_str())
             .collect::<Vec<_>>()
             .join(" ");
@@ -417,9 +506,6 @@ pub fn set_word_text(
     raw_text: &str,
 ) -> bool {
     let clean = raw_text.trim();
-    if clean.is_empty() {
-        return false;
-    }
     let mut changed = false;
     for tr in &mut doc.transcripts {
         if tr.asset_id == asset_id && update_transcript_word_in(tr, word_id, clean) {

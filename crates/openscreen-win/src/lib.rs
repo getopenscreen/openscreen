@@ -598,6 +598,27 @@ mod tests {
             NativeCursorKind::ResizeEw
         );
         state.dialog = ActiveDialog::Settings;
+        let set_layout_unscrolled = compute_editor_layout(&state, 1440.0, 900.0);
+        let input_unscrolled = set_layout_unscrolled
+            .dialog_controls
+            .iter()
+            .find(|c| c.kind == crate::ui_model::PanelControlKind::TextInput)
+            .expect("settings text input");
+        if let Some(body) = set_layout_unscrolled.dialog_body_rect {
+            if !body.contains(input_unscrolled.rect.x + 10.0, input_unscrolled.rect.y + 10.0) {
+                // Scrolled-out dialog input must NOT leak TextIbeam outside dialog_body_rect (`#228`).
+                assert_eq!(
+                    resolve_editor_cursor(
+                        &state,
+                        &set_layout_unscrolled,
+                        input_unscrolled.rect.x + 10.0,
+                        input_unscrolled.rect.y + 10.0
+                    ),
+                    NativeCursorKind::Arrow
+                );
+                state.dialog_scroll_y = (input_unscrolled.rect.y - body.y - 20.0).max(0.0);
+            }
+        }
         let set_layout = compute_editor_layout(&state, 1440.0, 900.0);
         let input_ctrl = set_layout
             .dialog_controls
@@ -3655,5 +3676,543 @@ mod tests {
             play_btn.rect.y + play_btn.rect.height,
             tr.y - 20.0
         );
+    }
+
+    #[test]
+    fn round14_5_sidebar_gaussian_blur_scales_dynamically_with_zero_sharp_bleed() {
+        use crate::bitmap_cache::WebcamSidebarAssets;
+        use crate::ui_model::{
+            compute_editor_layout, CamBackgroundMode, EditorPilotState, InspectorFacet,
+        };
+        use crate::win_gpu::ZeroCopyGpuPipeline;
+        use openscreen_core::document::AxcutCameraTrack;
+
+        let mut doc = pilot_sample_doc();
+        if let Some(asset) = doc.assets.first_mut() {
+            asset.camera_track = Some(AxcutCameraTrack {
+                source_path: "dummy-webcam.mp4".into(),
+                visible: true,
+                offset_ms: 0,
+                start_ms: 0.0,
+                width: Some(480),
+                height: Some(270),
+            });
+        }
+
+        // Synthesize high-contrast 16px alternating black/white vertical stripes in the background
+        // (left & right thirds) and a vivid emerald foreground cutout in the center third.
+        let (bw, bh) = (240u32, 135u32);
+        let px_count = (bw * bh) as usize;
+        let mut static_bgra = vec![0u8; px_count * 4];
+        let mut blur_bgra = vec![0u8; px_count * 4];
+        let mut cutout_bgra = vec![0u8; px_count * 4];
+        for y in 0..bh as usize {
+            for x in 0..bw as usize {
+                let off = (y * bw as usize + x) * 4;
+                let stripe = if (x / 12) % 2 == 0 { 245u8 } else { 15u8 };
+                static_bgra[off..off + 4].copy_from_slice(&[stripe, stripe, stripe, 255]);
+                blur_bgra[off..off + 4].copy_from_slice(&[130, 130, 130, 255]);
+                if x >= 88 && x < 152 && y >= 24 && y < 116 {
+                    cutout_bgra[off..off + 4].copy_from_slice(&[110, 210, 40, 255]);
+                } else {
+                    cutout_bgra[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+                }
+            }
+        }
+
+        let pipeline = ZeroCopyGpuPipeline::new().expect("GPU init");
+        pipeline.set_webcam_sidebar_bitmaps(&WebcamSidebarAssets {
+            cam_path: "dummy-webcam.mp4".into(),
+            width: bw,
+            height: bh,
+            static_bgra,
+            blur_bgra,
+            cutout_bgra: Some(cutout_bgra),
+        });
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Layout;
+        state.cam_crop_size = 1.0; // full-frame crop so inner sample avoids crop handles/border
+
+        let render_and_measure = |st: &mut EditorPilotState| -> (Vec<u8>, crate::ui_model::RectF, f64) {
+            // Re-scroll to bottom after mode changes because Blur adds the Blur intensity slider!
+            let probe = compute_editor_layout(st, 1440.0, 900.0);
+            st.inspector_scroll_y = (probe.inspector_content_height - probe.inspector_body_rect.height).max(0.0);
+            let (frame, lay) = pipeline
+                .render_to_bgra_pixels(1440, 900, 96.0, st)
+                .expect("render");
+            let box_r = lay
+                .webcam_framing_box_rect
+                .expect("webcam_framing_box_rect must be laid out");
+            // Sample strictly inside the left background stripe band (avoiding crop border & center cutout)
+            let x0 = (box_r.x + 14.0).round() as usize;
+            let x1 = (box_r.x + box_r.width * 0.28).round() as usize;
+            let y0 = (box_r.y + 18.0).round() as usize;
+            let y1 = (box_r.y + box_r.height - 18.0).round() as usize;
+            let mut sum = 0.0f64;
+            let mut sum_sq = 0.0f64;
+            let mut n = 0.0f64;
+            for py in y0..y1 {
+                for px in x0..x1 {
+                    let off = (py * 1440 + px) * 4;
+                    let luma = 0.299 * frame[off + 2] as f64
+                        + 0.587 * frame[off + 1] as f64
+                        + 0.114 * frame[off] as f64;
+                    sum += luma;
+                    sum_sq += luma * luma;
+                    n += 1.0;
+                }
+            }
+            let mean = sum / n.max(1.0);
+            let std = (sum_sq / n.max(1.0) - mean * mean).max(0.0).sqrt();
+            (frame, box_r, std)
+        };
+
+        // Use 24px-wide stripes so 20% blur attenuates partially and 100% blur flattens even further!
+        let mut wide_static = vec![0u8; px_count * 4];
+        let mut wide_blur = vec![0u8; px_count * 4];
+        let mut wide_cutout = vec![0u8; px_count * 4];
+        for y in 0..bh as usize {
+            for x in 0..bw as usize {
+                let off = (y * bw as usize + x) * 4;
+                let stripe = if (x / 20) % 2 == 0 { 245u8 } else { 15u8 };
+                wide_static[off..off + 4].copy_from_slice(&[stripe, stripe, stripe, 255]);
+                wide_blur[off..off + 4].copy_from_slice(&[130, 130, 130, 255]);
+                if x >= 88 && x < 152 && y >= 24 && y < 116 {
+                    wide_cutout[off..off + 4].copy_from_slice(&[110, 210, 40, 255]);
+                } else {
+                    wide_cutout[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+                }
+            }
+        }
+        pipeline.set_webcam_sidebar_bitmaps(&WebcamSidebarAssets {
+            cam_path: "dummy-webcam.mp4".into(),
+            width: bw,
+            height: bh,
+            static_bgra: wide_static,
+            blur_bgra: wide_blur,
+            cutout_bgra: Some(wide_cutout),
+        });
+
+        state.cam_bg_mode = CamBackgroundMode::None;
+        let (_, _, std_orig) = render_and_measure(&mut state);
+
+        state.cam_bg_mode = CamBackgroundMode::Blur;
+        state.cam_blur_intensity_pct = 25.0;
+        let (_, _, std_blur25) = render_and_measure(&mut state);
+
+        state.cam_blur_intensity_pct = 50.0;
+        let (_, _, std_blur50) = render_and_measure(&mut state);
+
+        state.cam_blur_intensity_pct = 100.0;
+        let (frame_blur100, box_r100, std_blur100) = render_and_measure(&mut state);
+
+        assert!(
+            std_orig > 70.0,
+            "Original striped background must have high contrast (got std={std_orig:.2})"
+        );
+        assert!(
+            std_blur50 < std_orig * 0.45,
+            "Blur 50% must heavily attenuate background stripes with zero sharp bleed (orig={std_orig:.2}, blur25={std_blur25:.2}, blur50={std_blur50:.2}, blur100={std_blur100:.2})"
+        );
+        assert!(
+            std_blur100 < std_blur25,
+            "Blur 100% must blur strictly stronger than Blur 25% (blur25={std_blur25:.2}, blur50={std_blur50:.2}, blur100={std_blur100:.2})"
+        );
+        // Verify foreground cutout center stays vivid green (not blurred away!)
+        let cx = (box_r100.x + box_r100.width * 0.5).round() as usize;
+        let cy = (box_r100.y + box_r100.height * 0.5).round() as usize;
+        let coff = (cy * 1440 + cx) * 4;
+        assert!(
+            frame_blur100[coff + 1] > frame_blur100[coff + 2].saturating_add(40),
+            "Foreground cutout must remain razor-sharp on top of Blur 100% backdrop (bgr=({},{},{}))",
+            frame_blur100[coff],
+            frame_blur100[coff + 1],
+            frame_blur100[coff + 2]
+        );
+    }
+
+    #[test]
+    fn round14_5b_part1_scroll_viewport_clipping_and_nav_bar_cursor() {
+        use crate::ui_model::{
+            compute_editor_layout, hit_test_editor_ui, is_chat_control_clipped,
+            is_dialog_control_clipped, resolve_editor_cursor, ActiveDialog, EditorPilotState,
+            InspectorFacet, NativeCursorKind, PanelControlKind, RectF,
+        };
+
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Effects;
+        state.inspector_open = true;
+        // Scroll inspector down far enough that top controls are above `inspector_body_rect`.
+        state.inspector_scroll_y = 220.0;
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let body = layout.inspector_body_rect;
+        // Any scrolled-out inspector slider above `body.y` must NOT hijack hits outside `body`.
+        let above_y = (body.y - 18.0).max(4.0);
+        let hit_above = hit_test_editor_ui(&state, &layout, body.x + 40.0, above_y);
+        assert!(
+            !matches!(hit_above, Some(crate::ui_model::UiControlHit::PanelControl(_))),
+            "Scrolled-out inspector controls must never intercept hits above inspector_body_rect: {hit_above:?}"
+        );
+
+        // Dialog scroll clipping: scrolled-out body control is clipped while fixed closeX is NOT.
+        state.dialog = ActiveDialog::Settings;
+        let dlg_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let dlg_body = dlg_layout.dialog_body_rect.expect("settings dialog body");
+        assert!(is_dialog_control_clipped(
+            "dlg.set.slider",
+            Some(dlg_body),
+            dlg_body.x + 20.0,
+            dlg_body.y - 25.0
+        ));
+        assert!(!is_dialog_control_clipped(
+            "dlg.closeX",
+            Some(dlg_body),
+            dlg_body.x + 20.0,
+            dlg_body.y - 25.0
+        ));
+
+        // Chat message buttons (`chat.copy.*`) clip to `chat_messages_rect`; footer buttons don't.
+        let msg_rect = RectF {
+            x: 16.0,
+            y: 100.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        assert!(is_chat_control_clipped("chat.copy.0", msg_rect, 40.0, 320.0));
+        assert!(!is_chat_control_clipped("chat.copy.0", msg_rect, 40.0, 150.0));
+        assert!(!is_chat_control_clipped("chat.undoAi", msg_rect, 40.0, 320.0));
+
+        // Bottom Timeline Navigator bar cursor parity (`ResizeEw` on grips, `GrabMove` on thumb).
+        state.dialog = ActiveDialog::None;
+        state.timeline_zoom = 2.0;
+        let nav_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let lg = nav_layout.nav_left_grip.expect("nav_left_grip");
+        let rg = nav_layout.nav_right_grip.expect("nav_right_grip");
+        let th = nav_layout.nav_thumb_rect.expect("nav_thumb_rect");
+        assert_eq!(
+            resolve_editor_cursor(&state, &nav_layout, lg.x + 2.0, lg.y + lg.height * 0.5),
+            NativeCursorKind::ResizeEw
+        );
+        assert_eq!(
+            resolve_editor_cursor(&state, &nav_layout, rg.x + 2.0, rg.y + rg.height * 0.5),
+            NativeCursorKind::ResizeEw
+        );
+        assert_eq!(
+            resolve_editor_cursor(
+                &state,
+                &nav_layout,
+                th.x + th.width * 0.5,
+                th.y + th.height * 0.5
+            ),
+            NativeCursorKind::GrabMove
+        );
+        // Confirm at least one inspector slider exists so our scroll-clip test is non-vacuous.
+        assert!(
+            layout
+                .inspector_controls
+                .iter()
+                .any(|c| c.kind == PanelControlKind::Slider)
+        );
+    }
+
+    #[test]
+    fn round14_5b_part2_custom_gradient_color_picker_and_cam_bg_tabs() {
+        use crate::ui_model::{
+            compute_editor_layout, gradient_seed_color, hit_test_editor_ui, one_color_gradient,
+            parse_css_gradient_stops_and_angle, BgTabKind, CamBackgroundMode, ColorPickerHitKind,
+            ColorPickerTarget, EditorPilotState, InspectorControlAction, InspectorFacet,
+            UiControlHit,
+        };
+
+        // 1. Exact Legacy v2.5.0 `oneColorGradient` & `gradientSeedColor` parity
+        let grad = one_color_gradient("#10b981");
+        assert!(grad.starts_with("linear-gradient(135deg, #"));
+        let (ang, c1, c2) =
+            parse_css_gradient_stops_and_angle(&grad).expect("parsed one_color_gradient");
+        assert!((ang - 135.0).abs() < 0.01);
+        assert_ne!(c1, c2, "one_color_gradient must step hue (+18°) & lightness (±12%)");
+        assert_eq!(gradient_seed_color(&grad), Some(format!("#{c1:06x}")));
+
+        // 2. Background -> Gradient & Color expose `Custom` swatch opening ColorPickerPopoverState
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Effects;
+        state.bg_tab = BgTabKind::Gradient;
+        let lay_g = compute_editor_layout(&state, 1440.0, 900.0);
+        let custom_grad_ctrl = lay_g
+            .inspector_controls
+            .iter()
+            .find(|c| {
+                matches!(
+                    c.action,
+                    InspectorControlAction::OpenColorPicker(ColorPickerTarget::BgGradient)
+                )
+            })
+            .expect("Background -> Gradient must expose Custom swatch");
+
+        // Open picker, live-edit via SV/Hue/Hex + 2-stop + angle, verify 1 single Undo snapshot on close!
+        let undo_before = state.history.undo_labels().len();
+        state.open_color_picker(ColorPickerTarget::BgGradient, custom_grad_ctrl.rect);
+        assert!(state.color_picker.is_some());
+        if let Some(ref mut cp) = state.color_picker {
+            cp.hex_draft = "ff5500".into(); // implicit '#'
+        }
+        state.apply_color_picker_hex_draft();
+        assert!(state.wallpaper_value.starts_with("linear-gradient(135deg, #"));
+        if let Some(ref mut cp) = state.color_picker {
+            cp.two_stop_mode = true;
+            cp.stop1_hex = "#ff0000".into();
+            cp.stop2_hex = "#0000ff".into();
+            cp.angle_deg = 45.0;
+        }
+        state.apply_color_picker_live();
+        assert_eq!(state.wallpaper_value, "linear-gradient(45deg, #ff0000, #0000ff)");
+        // Still 0 undo entries pushed during live drag/typing!
+        assert_eq!(state.history.undo_labels().len(), undo_before);
+        // Hit-test preset swatch inside floating 216px popover
+        let lay_pop = compute_editor_layout(&state, 1440.0, 900.0);
+        let geom = state
+            .color_picker
+            .as_ref()
+            .unwrap()
+            .geometry(lay_pop.width, lay_pop.height, lay_pop.rtl);
+        assert!((geom.panel.width - 216.0).abs() < 0.1);
+        let (pr0, _, _) = geom.preset_rects[0];
+        assert_eq!(
+            hit_test_editor_ui(&state, &lay_pop, pr0.x + 4.0, pr0.y + 4.0),
+            Some(UiControlHit::ColorPickerHit(ColorPickerHitKind::Preset(0)))
+        );
+        // Commit & close pushes EXACTLY ONE Undo entry
+        state.commit_and_close_color_picker();
+        assert!(state.color_picker.is_none());
+        assert_eq!(state.history.undo_labels().len(), undo_before + 1);
+
+        // 3. Camera -> Custom background exposes all 3 tabs (`Image | Gradient | Color`) + `Custom` swatches
+        state.facet = InspectorFacet::Layout;
+        state.cam_bg_mode = CamBackgroundMode::Custom;
+        state.cam_bg_tab = BgTabKind::Gradient;
+        let lay_cam_g = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_cam_g
+            .inspector_controls
+            .iter()
+            .any(|c| matches!(c.action, InspectorControlAction::SetCamBgTab(BgTabKind::Image))));
+        assert!(lay_cam_g
+            .inspector_controls
+            .iter()
+            .any(|c| matches!(c.action, InspectorControlAction::SetCamBgTab(BgTabKind::Gradient))));
+        assert!(lay_cam_g
+            .inspector_controls
+            .iter()
+            .any(|c| matches!(c.action, InspectorControlAction::SetCamBgTab(BgTabKind::Color))));
+        assert!(lay_cam_g.inspector_controls.iter().any(|c| matches!(
+            c.action,
+            InspectorControlAction::OpenColorPicker(ColorPickerTarget::CamBgGradient)
+        )));
+
+        state.cam_bg_tab = BgTabKind::Color;
+        let lay_cam_c = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_cam_c.inspector_controls.iter().any(|c| matches!(
+            c.action,
+            InspectorControlAction::OpenColorPicker(ColorPickerTarget::CamBgSolid)
+        )));
+    }
+
+    #[test]
+    fn round14_5b_part3_transcript_hybrid_selection_breathe_cut_and_blanked_word() {
+        use crate::ui_model::{
+            compute_editor_layout, nearest_transcript_word, resolve_editor_cursor, ControlVisual,
+            EditorPilotState, InspectorControlAction, InspectorFacet, NativeCursorKind,
+            TranscriptSubtab,
+        };
+        use openscreen_core::document::{
+            AxcutTranscript, AxcutTranscriptSegment, AxcutWord, TranscriptSegmentKind, WordSource,
+        };
+
+        let mut doc = pilot_sample_doc();
+        doc.transcripts = vec![AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            segments: vec![AxcutTranscriptSegment {
+                id: "seg_1".into(),
+                start_sec: 0.0,
+                end_sec: 3.0,
+                text: "Hello wonderful world today".into(),
+                kind: TranscriptSegmentKind::Speech,
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into(), "w4".into()],
+            }],
+            words: vec![
+                AxcutWord {
+                    id: "w1".into(),
+                    segment_id: "seg_1".into(),
+                    text: "Hello".into(),
+                    original_text: None,
+                    start_sec: 0.0,
+                    end_sec: 0.5,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w2".into(),
+                    segment_id: "seg_1".into(),
+                    text: "wonderful".into(),
+                    original_text: None,
+                    start_sec: 0.5,
+                    end_sec: 1.2,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w3".into(),
+                    segment_id: "seg_1".into(),
+                    text: "world".into(),
+                    original_text: None,
+                    start_sec: 1.2,
+                    end_sec: 1.8,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w4".into(),
+                    segment_id: "seg_1".into(),
+                    text: "today".into(),
+                    original_text: None,
+                    start_sec: 1.8,
+                    end_sec: 2.4,
+                    source: Some(WordSource::Asr),
+                },
+            ],
+            source_dsl_path: None,
+            source_json_path: None,
+        }];
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.inspector_open = true;
+        state.facet = InspectorFacet::Transcript;
+        state.transcript_subtab = TranscriptSubtab::Transcript;
+        let layout = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!layout.transcript_prose_rects.is_empty());
+
+        // 1. Native `TextIbeam` cursor over prose words AND over the 4px inter-word gap!
+        let w1_ctrl = layout
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(&c.action, InspectorControlAction::SelectTranscriptWord(id, _) if id == "w1"))
+            .expect("w1 control");
+        let w2_ctrl = layout
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(&c.action, InspectorControlAction::SelectTranscriptWord(id, _) if id == "w2"))
+            .expect("w2 control");
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, w1_ctrl.rect.x + 5.0, w1_ctrl.rect.y + 8.0),
+            NativeCursorKind::TextIbeam
+        );
+        let gap_x = (w1_ctrl.rect.x + w1_ctrl.rect.width + w2_ctrl.rect.x) * 0.5;
+        assert_eq!(
+            resolve_editor_cursor(&state, &layout, gap_x, w1_ctrl.rect.y + 8.0),
+            NativeCursorKind::TextIbeam
+        );
+        assert!(nearest_transcript_word(&layout, gap_x, w1_ctrl.rect.y + 8.0).is_some());
+
+        // 2. Select all + plain text copy + Arrow / Shift+Arrow navigation
+        assert_eq!(state.select_all_transcript_words(), 4);
+        assert_eq!(state.selected_transcript_plain_text(), "Hello wonderful world today");
+
+        state.apply_panel_action(InspectorControlAction::SelectTranscriptWord("w2".into(), 0.5));
+        assert!(state.navigate_transcript_caret(1, true).is_some());
+        assert_eq!(state.transcript_prose_selected_ids, vec!["w2", "w3"]);
+        assert_eq!(state.selected_transcript_plain_text(), "wonderful world");
+
+        // 3. Cut-only Backspace/Delete with `breatheCut` (0.04s inward margin) + caret advance!
+        state.apply_panel_action(InspectorControlAction::CutSelectedTranscriptWords {
+            backward: true,
+        });
+        assert_eq!(state.doc.timeline.trim_ranges.len(), 1);
+        let trim = &state.doc.timeline.trim_ranges[0];
+        assert!(
+            (trim.start_sec - 0.54).abs() < 1e-4 && (trim.end_sec - 1.76).abs() < 1e-4,
+            "breatheCut must leave 0.04s inward margin from adjacent kept w1/w4, got [{:.3}, {:.3}]",
+            trim.start_sec,
+            trim.end_sec
+        );
+        // Caret advanced backward to previous kept word `w1`!
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+
+        // Pressing cut again on already-trimmed word `w2` must NEVER toggle-restore it!
+        state.selected_transcript_word_id = Some("w2".into());
+        state.transcript_prose_selected_ids = vec!["w2".into()];
+        state.apply_panel_action(InspectorControlAction::CutSelectedTranscriptWords {
+            backward: false,
+        });
+        assert_eq!(state.doc.timeline.trim_ranges.len(), 1);
+
+        // Hovering cut word `w2` exposes 2px-overlapping `Trash2` restore badge!
+        state.transcript_hovered_word_id = Some("w2".into());
+        let cut_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let restore_badge = cut_layout
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(&c.action, InspectorControlAction::RestoreTrimmedWord(id) if id == "w2"))
+            .expect("hovered cut word must expose restore chip");
+        assert!(matches!(
+            restore_badge.visual,
+            ControlVisual::InlineActionBadge(crate::lucide_data::VectorIcon::Trash2)
+        ));
+        assert_eq!(
+            resolve_editor_cursor(
+                &state,
+                &cut_layout,
+                restore_badge.rect.x + 6.0,
+                restore_badge.rect.y + 6.0
+            ),
+            NativeCursorKind::Hand
+        );
+
+        // 4. Emptying a word via inline edit stores `""` and renders `[removed]` (`blanked: true`)
+        state.selected_transcript_word_id = Some("w4".into());
+        state.transcript_word_edit_draft = "   ".into();
+        state.apply_panel_action(InspectorControlAction::CommitEditSelectedWord);
+        let blank_layout = compute_editor_layout(&state, 1440.0, 900.0);
+        let w4_ctrl = blank_layout
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(&c.action, InspectorControlAction::SelectTranscriptWord(id, _) if id == "w4"))
+            .expect("blanked w4 must still render");
+        assert_eq!(w4_ctrl.label, "[removed]");
+        assert!(matches!(
+            w4_ctrl.visual,
+            ControlVisual::ProseWord { blanked: true, edited: true, .. }
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn round14_5b_part4_async_camera_and_mic_controllers_never_block_ui_thread() {
+        use crate::audio_wasapi::wasapi::MicMeterController;
+        use crate::camera_preview::{CameraPreviewController, CameraStreamStatus, CameraTarget};
+
+        let cam = CameraPreviewController::new().expect("CameraPreviewController::new");
+        let mic = MicMeterController::new().expect("MicMeterController::new");
+
+        // Rapid Edit -> Record -> Edit -> Media -> Record -> Edit burst must never block UI thread!
+        let t0 = std::time::Instant::now();
+        for i in 0..10 {
+            let target = if i % 2 == 0 {
+                Some(CameraTarget {
+                    device_id: format!("__nonexistent_cam_{i}__"),
+                    device_name: format!("Nonexistent Cam {i}"),
+                })
+            } else {
+                None
+            };
+            cam.set_desired(target);
+            mic.set_desired(if i % 2 == 0 { Some("") } else { None });
+        }
+        cam.set_desired(None);
+        mic.set_desired(None);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            elapsed_ms < 25.0,
+            "10 rapid async camera/mic desired-state transitions must stay < 25 ms on UI thread (took {elapsed_ms:.2} ms)"
+        );
+        assert_eq!(cam.status(), CameraStreamStatus::Idle);
+        assert_eq!(mic.level(), 0.0);
     }
 }

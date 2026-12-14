@@ -73,8 +73,9 @@ fn fast_box_blur_rgba(src: &[u8], width: usize, height: usize, radius: usize) ->
     let mut tmp = vec![0u8; width * height * 4];
     let r = radius.min(width.saturating_sub(1)).min(height.saturating_sub(1)).max(1);
     let win = (2 * r + 1) as u32;
-    // 2-pass separable horizontal + vertical box blur (~1.2 ms at 480x270) approximates Gaussian cleanly.
-    for _pass in 0..2 {
+    // 3-pass separable horizontal + vertical box blur (~3 ms at 480x270 on background thread)
+    // yields a smooth cubic B-spline Gaussian fallback when D2D GaussianBlur effect is unavailable.
+    for _pass in 0..3 {
         // Horizontal
         for y in 0..height {
             let row = y * width * 4;
@@ -156,7 +157,7 @@ pub fn build_webcam_sidebar_assets(cam_path: &str, sample_sec: f64) -> Option<We
     }
     let raw_rgba = rgba_img.into_raw();
     let static_bgra = rgba_to_premul_bgra(&raw_rgba);
-    let blurred_rgba = fast_box_blur_rgba(&raw_rgba, w as usize, h as usize, 9);
+    let blurred_rgba = fast_box_blur_rgba(&raw_rgba, w as usize, h as usize, 18);
     let blur_bgra = rgba_to_premul_bgra(&blurred_rgba);
 
     #[cfg(feature = "compositor-bridge")]
@@ -671,10 +672,146 @@ mod win_impl {
             d2d.FillRectangle(&d2d_r, &brush);
         }
     }
+
+    /// Draw a GPU-blurred cover-fitted rounded frame using Direct2D's built-in
+    /// `CLSID_D2D1GaussianBlur` effect (`D2D1_BORDER_MODE_HARD`, zero CPU work, real-time
+    /// `blur_pct` 0..100% response matching the main compositor Gaussian bokeh).
+    /// Returns `true` if drawn on GPU; returns `false` if effect creation fails so callers can
+    /// fall back to the precomputed 3-pass `__cam_blur__` bitmap at 100% opacity.
+    ///
+    /// # Safety
+    /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside a `BeginDraw`/`EndDraw` pair.
+    pub unsafe fn draw_gaussian_blurred_cover_bitmap(
+        d2d: &ID2D1DeviceContext,
+        effect_slot: &mut Option<windows::Win32::Graphics::Direct2D::ID2D1Effect>,
+        bitmap: &ID2D1Bitmap1,
+        rect: RectF,
+        radius: f32,
+        mirror_x: bool,
+        blur_pct: f32,
+    ) -> bool {
+        use windows::Win32::Graphics::Direct2D::Common::{D2D1_BORDER_MODE_HARD, D2D_RECT_F};
+        use windows::Win32::Graphics::Direct2D::{
+            CLSID_D2D1GaussianBlur, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
+            D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_IMAGE_BRUSH_PROPERTIES,
+            D2D1_PROPERTY_TYPE_ENUM, D2D1_PROPERTY_TYPE_FLOAT,
+        };
+
+        if rect.width <= 1.0 || rect.height <= 1.0 {
+            return false;
+        }
+        let clamped_pct = blur_pct.clamp(0.0, 100.0);
+        if clamped_pct <= 0.1 {
+            draw_fitted_frame_bitmap(d2d, bitmap, rect, radius, 0, mirror_x, true);
+            return true;
+        }
+        let sz = bitmap.GetSize();
+        if sz.width <= 1.0 || sz.height <= 1.0 {
+            return false;
+        }
+
+        if effect_slot.is_none() {
+            match d2d.CreateEffect(&CLSID_D2D1GaussianBlur) {
+                Ok(fx) => *effect_slot = Some(fx),
+                Err(_) => return false,
+            }
+        }
+        let Some(effect) = effect_slot.as_ref() else {
+            return false;
+        };
+
+        // Dynamic real-time Gaussian sigma: 2.0 px at subtle low values -> 9.0 px at 50% -> 16.0 px at 100%.
+        let frac = clamped_pct / 100.0;
+        let std_dev: f32 = (2.0 + frac * 14.0).clamp(0.0, 16.0);
+        effect.SetInput(0, bitmap, false);
+        if effect
+            .SetValue(
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                D2D1_PROPERTY_TYPE_FLOAT,
+                &std_dev.to_ne_bytes(),
+            )
+            .is_err()
+        {
+            return false;
+        }
+        let hard_mode = D2D1_BORDER_MODE_HARD.0 as u32;
+        let _ = effect.SetValue(
+            D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32,
+            D2D1_PROPERTY_TYPE_ENUM,
+            &hard_mode.to_ne_bytes(),
+        );
+        let Ok(output) = effect.GetOutput() else {
+            return false;
+        };
+
+        let img_props = D2D1_IMAGE_BRUSH_PROPERTIES {
+            sourceRectangle: D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: sz.width,
+                bottom: sz.height,
+            },
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        let Ok(brush) = d2d.CreateImageBrush(&output, &img_props, None) else {
+            return false;
+        };
+        let Ok(brush_base): windows_core::Result<windows::Win32::Graphics::Direct2D::ID2D1Brush> =
+            brush.cast()
+        else {
+            return false;
+        };
+
+        let scale = (rect.width / sz.width).max(rect.height / sz.height);
+        let ox = rect.x + (rect.width - sz.width * scale) * 0.5;
+        let oy = rect.y + (rect.height - sz.height * scale) * 0.5;
+        let mat = if mirror_x {
+            windows::Foundation::Numerics::Matrix3x2 {
+                M11: -scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: scale,
+                M31: ox + sz.width * scale,
+                M32: oy,
+            }
+        } else {
+            windows::Foundation::Numerics::Matrix3x2 {
+                M11: scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: scale,
+                M31: ox,
+                M32: oy,
+            }
+        };
+        brush_base.SetTransform(&mat);
+
+        let d2d_r = D2D_RECT_F {
+            left: rect.x,
+            top: rect.y,
+            right: rect.x + rect.width,
+            bottom: rect.y + rect.height,
+        };
+        if radius > 0.2 {
+            d2d.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: d2d_r,
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &brush,
+            );
+        } else {
+            d2d.FillRectangle(&d2d_r, &brush);
+        }
+        true
+    }
 }
 
 #[cfg(windows)]
 pub use win_impl::{
     decode_to_d2d_bitmap, draw_fitted_frame_bitmap, draw_fitted_frame_bitmap_alpha,
-    draw_rounded_cover_bitmap, BitmapCache,
+    draw_gaussian_blurred_cover_bitmap, draw_rounded_cover_bitmap, BitmapCache,
 };

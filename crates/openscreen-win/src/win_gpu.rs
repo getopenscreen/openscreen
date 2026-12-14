@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
     ID2D1LinearGradientBrush, ID2D1PathGeometry1, ID2D1RenderTarget,
     ID2D1RoundedRectangleGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -73,7 +73,7 @@ use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
 use openscreen_core::surface::validate_zero_copy_surface;
 
 use crate::bitmap_cache::{
-    draw_fitted_frame_bitmap, draw_fitted_frame_bitmap_alpha, draw_rounded_cover_bitmap,
+    draw_fitted_frame_bitmap, draw_gaussian_blurred_cover_bitmap, draw_rounded_cover_bitmap,
     resolve_public_dir, BitmapCache, WebcamSidebarAssets,
 };
 use crate::icons::{round_stroke_style, IconGeometryCache};
@@ -305,6 +305,7 @@ pub struct ZeroCopyGpuPipeline {
     #[cfg(feature = "compositor-bridge")]
     clip_preview_d2d_cache: RefCell<Vec<(usize, ID2D1Bitmap1)>>,
     cam_sidebar_loaded_path: RefCell<Option<String>>,
+    cam_blur_effect: RefCell<Option<ID2D1Effect>>,
 }
 
 struct CachedPresenterTarget {
@@ -597,6 +598,7 @@ impl ZeroCopyGpuPipeline {
             #[cfg(feature = "compositor-bridge")]
             clip_preview_d2d_cache: RefCell::new(Vec::new()),
             cam_sidebar_loaded_path: RefCell::new(None),
+            cam_blur_effect: RefCell::new(None),
         })
     }
 
@@ -2337,6 +2339,7 @@ impl ZeroCopyGpuPipeline {
 
         self.draw_dialog_overlay(state, layout, &surface_b, &border_hi_b)?;
         self.draw_open_dropdown(state, layout)?;
+        self.draw_color_picker_popover(state, layout)?;
         self.draw_editor_hover_tooltip(state, layout)?;
 
         let _ = (&muted_b, &fg_b, &fg_emp_b, &accent_on_b, &playhead_b, &zoom_b, &ann_b, &speed_b, &danger_b);
@@ -2572,6 +2575,309 @@ impl ZeroCopyGpuPipeline {
         Ok(())
     }
 
+    unsafe fn draw_color_picker_popover(
+        &self,
+        state: &EditorPilotState,
+        layout: &EditorLayout,
+    ) -> Result<()> {
+        let Some(ref cp) = state.color_picker else {
+            return Ok(());
+        };
+        let tokens = state.tokens();
+        let g = cp.geometry(layout.width, layout.height, layout.rtl);
+        let panel = g.panel;
+
+        // Elevation shadow + surface card matching `ColorField.tsx:130-142` (`216px`, `borderRadius: 14`)
+        let shadow_outer = self.make_brush(RgbaColor::from_hex(0x000000, 0.30))?;
+        let shadow_inner = self.make_brush(RgbaColor::from_hex(0x000000, 0.18))?;
+        self.fill_round(
+            RectF {
+                x: panel.x - 2.0,
+                y: panel.y + 4.0,
+                width: panel.width + 4.0,
+                height: panel.height + 4.0,
+            },
+            15.0,
+            &shadow_outer,
+        );
+        self.fill_round(
+            RectF {
+                x: panel.x - 1.0,
+                y: panel.y + 2.0,
+                width: panel.width + 2.0,
+                height: panel.height + 2.0,
+            },
+            14.5,
+            &shadow_inner,
+        );
+
+        let bg_b = self.make_brush(tokens.surface_1)?;
+        let s2_b = self.make_brush(tokens.surface_2)?;
+        let brd_b = self.make_brush(tokens.border_hi)?;
+        let accent_b = self.make_brush(tokens.brand)?;
+        let white_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
+        let dark_ring_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.45))?;
+
+        self.fill_round(panel, 14.0, &bg_b);
+        self.stroke_round(panel, 14.0, &brd_b, 1.0);
+
+        // Optional Gradient Mode bar (`1-color` / `2-stop`, Stop 1/2 chips, Angle cycle)
+        if let Some(mr) = g.mode_toggle_rect {
+            self.fill_round(mr, 6.0, &s2_b);
+            self.stroke_round(
+                mr,
+                6.0,
+                if cp.two_stop_mode { &accent_b } else { &brd_b },
+                1.0,
+            );
+            let mode_lbl = if cp.two_stop_mode { "2-stop" } else { "1-color" };
+            self.draw_text(
+                mode_lbl,
+                mr,
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Center,
+                if cp.two_stop_mode {
+                    tokens.fg_emphasis
+                } else {
+                    tokens.muted
+                },
+                &state.locale,
+            )?;
+        }
+        if let Some(s1r) = g.stop1_btn_rect {
+            let u1 = crate::ui_model::parse_hex_u32(&cp.stop1_hex).unwrap_or(0x10b981);
+            let b1 = self.make_brush(RgbaColor::from_hex(u1, 1.0))?;
+            self.fill_round(s1r, 6.0, &b1);
+            self.stroke_round(
+                s1r,
+                6.0,
+                if cp.active_stop == 0 { &accent_b } else { &brd_b },
+                if cp.active_stop == 0 { 2.0 } else { 1.0 },
+            );
+        }
+        if let Some(s2r) = g.stop2_btn_rect {
+            let u2 = crate::ui_model::parse_hex_u32(&cp.stop2_hex).unwrap_or(0x0f766e);
+            let b2 = self.make_brush(RgbaColor::from_hex(u2, 1.0))?;
+            self.fill_round(s2r, 6.0, &b2);
+            self.stroke_round(
+                s2r,
+                6.0,
+                if cp.active_stop == 1 { &accent_b } else { &brd_b },
+                if cp.active_stop == 1 { 2.0 } else { 1.0 },
+            );
+        }
+        if let Some(ar) = g.angle_btn_rect {
+            self.fill_round(ar, 6.0, &s2_b);
+            self.stroke_round(ar, 6.0, &brd_b, 1.0);
+            let ang_lbl = format!("{}°", cp.angle_deg.round().rem_euclid(360.0) as i32);
+            self.draw_text(
+                &ang_lbl,
+                ar,
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::UiTabular,
+                TextAlignKind::Center,
+                tokens.fg,
+                &state.locale,
+            )?;
+        }
+
+        // 1. Saturation-Value 2D square (`sv_rect`)
+        let sv = g.sv_rect;
+        let (hr, hg, hb) = crate::ui_model::hsv_to_rgb(cp.hue, 1.0, 1.0);
+        let pure_hue = RgbaColor {
+            r: hr as f32 / 255.0,
+            g: hg as f32 / 255.0,
+            b: hb as f32 / 255.0,
+            a: 1.0,
+        };
+        if let Some(sat_brush) = self.make_linear_gradient_brush(
+            D2D_POINT_2F { x: sv.x, y: sv.y },
+            D2D_POINT_2F {
+                x: sv.x + sv.width,
+                y: sv.y,
+            },
+            RgbaColor::from_hex(0xffffff, 1.0),
+            pure_hue,
+        ) {
+            self.d2d_context.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: d2d_rect(sv),
+                    radiusX: 8.0,
+                    radiusY: 8.0,
+                },
+                &sat_brush,
+            );
+        }
+        if let Some(val_brush) = self.make_linear_gradient_brush(
+            D2D_POINT_2F { x: sv.x, y: sv.y },
+            D2D_POINT_2F {
+                x: sv.x,
+                y: sv.y + sv.height,
+            },
+            RgbaColor {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            },
+            RgbaColor {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            },
+        ) {
+            self.d2d_context.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: d2d_rect(sv),
+                    radiusX: 8.0,
+                    radiusY: 8.0,
+                },
+                &val_brush,
+            );
+        }
+        self.stroke_round(sv, 8.0, &brd_b, 1.0);
+        // SV picker circular reticle
+        let rx = sv.x + cp.sat.clamp(0.0, 1.0) * sv.width;
+        let ry = sv.y + (1.0 - cp.val.clamp(0.0, 1.0)) * sv.height;
+        let (cr, cg, cb) = crate::ui_model::hsv_to_rgb(cp.hue, cp.sat, cp.val);
+        let cur_fill = self.make_brush(RgbaColor {
+            r: cr as f32 / 255.0,
+            g: cg as f32 / 255.0,
+            b: cb as f32 / 255.0,
+            a: 1.0,
+        })?;
+        self.d2d_context.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: rx, y: ry },
+                radiusX: 6.5,
+                radiusY: 6.5,
+            },
+            &cur_fill,
+        );
+        self.d2d_context.DrawEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: rx, y: ry },
+                radiusX: 6.5,
+                radiusY: 6.5,
+            },
+            &white_b,
+            2.0,
+            None,
+        );
+        self.d2d_context.DrawEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: rx, y: ry },
+                radiusX: 7.5,
+                radiusY: 7.5,
+            },
+            &dark_ring_b,
+            1.0,
+            None,
+        );
+
+        // 2. Rainbow Hue slider (`hue_rect`)
+        let hue_r = g.hue_rect;
+        if let Some(hue_brush) = self.make_multi_gradient_brush(
+            D2D_POINT_2F {
+                x: hue_r.x,
+                y: hue_r.y,
+            },
+            D2D_POINT_2F {
+                x: hue_r.x + hue_r.width,
+                y: hue_r.y,
+            },
+            &[
+                (0.0 / 6.0, RgbaColor::from_hex(0xff0000, 1.0)),
+                (1.0 / 6.0, RgbaColor::from_hex(0xffff00, 1.0)),
+                (2.0 / 6.0, RgbaColor::from_hex(0x00ff00, 1.0)),
+                (3.0 / 6.0, RgbaColor::from_hex(0x00ffff, 1.0)),
+                (4.0 / 6.0, RgbaColor::from_hex(0x0000ff, 1.0)),
+                (5.0 / 6.0, RgbaColor::from_hex(0xff00ff, 1.0)),
+                (1.0, RgbaColor::from_hex(0xff0000, 1.0)),
+            ],
+        ) {
+            self.d2d_context.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: d2d_rect(hue_r),
+                    radiusX: 7.0,
+                    radiusY: 7.0,
+                },
+                &hue_brush,
+            );
+        }
+        let hx = hue_r.x + (cp.hue.clamp(0.0, 360.0) / 360.0) * hue_r.width;
+        let hy = hue_r.y + hue_r.height * 0.5;
+        let hue_thumb_fill = self.make_brush(pure_hue)?;
+        self.d2d_context.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: hx, y: hy },
+                radiusX: 6.5,
+                radiusY: 6.5,
+            },
+            &hue_thumb_fill,
+        );
+        self.d2d_context.DrawEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: hx, y: hy },
+                radiusX: 6.5,
+                radiusY: 6.5,
+            },
+            &white_b,
+            2.0,
+            None,
+        );
+
+        // 3. Monospace `#rrggbb` hex input (`hex_input_rect`)
+        let hex_focused = state.focused_input == Some(InputFocusTarget::ColorPickerHex);
+        self.fill_round(g.hex_input_rect, 7.0, &s2_b);
+        self.stroke_round(
+            g.hex_input_rect,
+            7.0,
+            if hex_focused { &accent_b } else { &brd_b },
+            if hex_focused { 1.5 } else { 1.0 },
+        );
+        let disp_hex = if hex_focused {
+            format!("{}|", cp.hex_draft)
+        } else {
+            cp.hex_draft.clone()
+        };
+        self.draw_text(
+            &disp_hex,
+            RectF {
+                x: g.hex_input_rect.x + 10.0,
+                y: g.hex_input_rect.y + 4.0,
+                width: g.hex_input_rect.width - 20.0,
+                height: g.hex_input_rect.height - 8.0,
+            },
+            12.0,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            FontFamilyKind::Mono,
+            TextAlignKind::Natural,
+            tokens.fg_emphasis,
+            &state.locale,
+        )?;
+
+        // 4. 2×8 `COLOR_FIELD_PRESETS` swatches
+        let active_hex = cp.current_hex();
+        for (sr, hex_s, hex_u) in &g.preset_rects {
+            let sb = self.make_brush(RgbaColor::from_hex(*hex_u, 1.0))?;
+            self.fill_round(*sr, 6.0, &sb);
+            let is_sel = active_hex.eq_ignore_ascii_case(hex_s);
+            self.stroke_round(
+                *sr,
+                6.0,
+                if is_sel { &accent_b } else { &brd_b },
+                if is_sel { 2.0 } else { 1.0 },
+            );
+        }
+
+        Ok(())
+    }
+
     unsafe fn draw_open_dropdown(
         &self,
         state: &EditorPilotState,
@@ -2750,33 +3056,36 @@ impl ZeroCopyGpuPipeline {
                     a: 1.0,
                 })?;
                 self.fill_round(vp_r, 10.0, &b);
-            } else if let Some(lg_brush) = self.make_linear_gradient_brush(
-                D2D_POINT_2F { x: vp_r.x, y: vp_r.y },
-                D2D_POINT_2F {
-                    x: vp_r.x + vp_r.width,
-                    y: vp_r.y + vp_r.height,
-                },
-                RgbaColor {
-                    r: col_a[0],
-                    g: col_a[1],
-                    b: col_a[2],
-                    a: 1.0,
-                },
-                RgbaColor {
-                    r: col_b[0],
-                    g: col_b[1],
-                    b: col_b[2],
-                    a: 1.0,
-                },
-            ) {
-                self.d2d_context.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: d2d_rect(vp_r),
-                        radiusX: 10.0,
-                        radiusY: 10.0,
+            } else {
+                let ang = crate::ui_model::parse_css_gradient_stops_and_angle(wp_trimmed)
+                    .map(|(a, _, _)| a)
+                    .unwrap_or(135.0);
+                let (p0, p1) = gradient_endpoints_for_angle(vp_r, ang);
+                if let Some(lg_brush) = self.make_linear_gradient_brush(
+                    p0,
+                    p1,
+                    RgbaColor {
+                        r: col_a[0],
+                        g: col_a[1],
+                        b: col_a[2],
+                        a: 1.0,
                     },
-                    &lg_brush,
-                );
+                    RgbaColor {
+                        r: col_b[0],
+                        g: col_b[1],
+                        b: col_b[2],
+                        a: 1.0,
+                    },
+                ) {
+                    self.d2d_context.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: d2d_rect(vp_r),
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        },
+                        &lg_brush,
+                    );
+                }
             }
         } else if !wp_trimmed.is_empty() {
             let resolved = crate::settings_store::resolve_bundled_asset_path(wp_trimmed);
@@ -3195,10 +3504,31 @@ impl ZeroCopyGpuPipeline {
                     self.stroke_round(pip_rect, cam_radius, &pip_ring, 1.25);
                 }
                 CamBackgroundMode::Custom => {
-                    let hex_u32 = u32::from_str_radix(state.cam_custom_bg.trim_start_matches('#'), 16)
-                        .unwrap_or(0x10b981);
-                    let pip_bg = self.make_brush(RgbaColor::from_hex(hex_u32, 0.95))?;
-                    self.fill_round(pip_rect, cam_radius, &pip_bg);
+                    if let Some((ang, c1, c2)) =
+                        crate::ui_model::parse_css_gradient_stops_and_angle(&state.cam_custom_bg)
+                    {
+                        let (p0, p1) = gradient_endpoints_for_angle(pip_rect, ang);
+                        if let Some(gb) = self.make_linear_gradient_brush(
+                            p0,
+                            p1,
+                            RgbaColor::from_hex(c1, 0.95),
+                            RgbaColor::from_hex(c2, 0.95),
+                        ) {
+                            self.d2d_context.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: d2d_rect(pip_rect),
+                                    radiusX: cam_radius,
+                                    radiusY: cam_radius,
+                                },
+                                &gb,
+                            );
+                        }
+                    } else {
+                        let hex_u32 = crate::ui_model::parse_hex_u32(&state.cam_custom_bg)
+                            .unwrap_or(0x10b981);
+                        let pip_bg = self.make_brush(RgbaColor::from_hex(hex_u32, 0.95))?;
+                        self.fill_round(pip_rect, cam_radius, &pip_bg);
+                    }
                     let pip_ring = self.make_brush(RgbaColor::from_hex(0xffffff, 0.25))?;
                     self.stroke_round(pip_rect, cam_radius, &pip_ring, 1.25);
                 }
@@ -4140,12 +4470,7 @@ impl ZeroCopyGpuPipeline {
             }
 
             if state.help_popover_open {
-                let help_r = RectF {
-                    x: layout.inspector.x + 14.0,
-                    y: layout.inspector.y + 44.0,
-                    width: (layout.inspector.width - 28.0).max(120.0),
-                    height: 68.0,
-                };
+                let help_r = crate::ui_model::inspector_help_popover_rect(layout.inspector);
                 let pop_b = self.make_brush(tokens.surface_2)?;
                 let brd_b = self.make_brush(tokens.border_hi)?;
                 self.fill_round(help_r, 9.0, &pop_b);
@@ -4220,6 +4545,59 @@ impl ZeroCopyGpuPipeline {
         let accent_soft_b = self.make_brush(tokens.accent_soft)?;
         let accent_brd_b = self.make_brush(tokens.accent_border)?;
         let knob_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
+
+        // Continuous multi-word Transcript prose selection bands (`#230` Fix 3.4):
+        // bridges consecutive selected words on the same visual line into one seamless highlight.
+        let multi_prose_sel = state.transcript_prose_selected_ids.len() > 1
+            && state.focused_input != Some(InputFocusTarget::TranscriptWordEdit);
+        if multi_prose_sel {
+            let sel_band_b = self.make_brush(tokens.brand.with_alpha(0.28))?;
+            let mut cur_band: Option<RectF> = None;
+            for ctrl in controls {
+                let is_sel_word = ctrl.active
+                    && matches!(
+                        ctrl.visual,
+                        ControlVisual::ProseWord { editing: false, .. }
+                    );
+                if !is_sel_word {
+                    if let Some(b) = cur_band.take() {
+                        if clip_rect.is_none_or(|c| {
+                            b.y + b.height >= c.y - 2.0 && b.y <= c.y + c.height + 2.0
+                        }) {
+                            self.fill_round(b, 4.0, &sel_band_b);
+                        }
+                    }
+                    continue;
+                }
+                let r = ctrl.rect;
+                if let Some(ref mut b) = cur_band {
+                    if (b.y - r.y).abs() < 4.0 && r.x >= b.x - 2.0 {
+                        let right = (b.x + b.width).max(r.x + r.width);
+                        b.x = b.x.min(r.x);
+                        b.width = right - b.x;
+                        b.height = b.height.max(r.height);
+                    } else {
+                        let finished = *b;
+                        if clip_rect.is_none_or(|c| {
+                            finished.y + finished.height >= c.y - 2.0
+                                && finished.y <= c.y + c.height + 2.0
+                        }) {
+                            self.fill_round(finished, 4.0, &sel_band_b);
+                        }
+                        *b = r;
+                    }
+                } else {
+                    cur_band = Some(r);
+                }
+            }
+            if let Some(b) = cur_band {
+                if clip_rect.is_none_or(|c| {
+                    b.y + b.height >= c.y - 2.0 && b.y <= c.y + c.height + 2.0
+                }) {
+                    self.fill_round(b, 4.0, &sel_band_b);
+                }
+            }
+        }
 
         for ctrl in controls {
             // Off-screen vertical culling: skip scrolled-out inspector controls so DirectWrite
@@ -5944,17 +6322,17 @@ impl ZeroCopyGpuPipeline {
                         trimmed,
                         edited,
                         editing,
+                        blanked,
                     } => {
                         let hov = is_hov(ctrl.rect);
                         if editing {
                             self.fill_round(ctrl.rect, 4.0, &s2_b);
-                            let edit_txt = format!("{}|", ctrl.label);
                             self.draw_text(
-                                &edit_txt,
+                                &ctrl.label,
                                 RectF {
-                                    x: ctrl.rect.x + 2.0,
+                                    x: ctrl.rect.x + 4.0,
                                     y: ctrl.rect.y,
-                                    width: (ctrl.rect.width - 4.0).max(16.0),
+                                    width: (ctrl.rect.width - 8.0).max(16.0),
                                     height: ctrl.rect.height,
                                 },
                                 13.0,
@@ -5964,6 +6342,34 @@ impl ZeroCopyGpuPipeline {
                                 tokens.fg_emphasis,
                                 &state.locale,
                             )?;
+                            // Real 530 ms blinking text caret (`#230` Fix 3.4)
+                            let blink_on = (std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis())
+                                .unwrap_or(0)
+                                / 530)
+                                .is_multiple_of(2);
+                            if blink_on {
+                                let tw = self.measure_text_width(
+                                    &ctrl.label,
+                                    13.0,
+                                    DWRITE_FONT_WEIGHT_NORMAL,
+                                    FontFamilyKind::Ui,
+                                    &state.locale,
+                                );
+                                let cx = (ctrl.rect.x + 4.0 + tw)
+                                    .min(ctrl.rect.x + ctrl.rect.width - 3.0);
+                                self.d2d_context.DrawLine(
+                                    D2D_POINT_2F { x: cx, y: ctrl.rect.y + 3.0 },
+                                    D2D_POINT_2F {
+                                        x: cx,
+                                        y: ctrl.rect.y + ctrl.rect.height - 3.0,
+                                    },
+                                    &brand_b,
+                                    1.5,
+                                    None,
+                                );
+                            }
                             self.d2d_context.DrawLine(
                                 D2D_POINT_2F {
                                     x: ctrl.rect.x,
@@ -5978,15 +6384,29 @@ impl ZeroCopyGpuPipeline {
                                 None,
                             );
                         } else {
-                            if ctrl.active {
-                                let sel_b = self.make_brush(tokens.brand.with_alpha(0.26))?;
+                            if ctrl.active && !multi_prose_sel {
+                                let sel_b = self.make_brush(tokens.brand.with_alpha(0.18))?;
                                 self.fill_round(ctrl.rect, 4.0, &sel_b);
-                            } else if hov {
+                            } else if hov && !ctrl.active {
                                 let hov_b = self.make_brush(tokens.fg.with_alpha(0.06))?;
                                 self.fill_round(ctrl.rect, 4.0, &hov_b);
                             }
+                            if blanked {
+                                self.d2d_context.DrawRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: d2d_rect(ctrl.rect),
+                                        radiusX: 5.0,
+                                        radiusY: 5.0,
+                                    },
+                                    &border_hi_b,
+                                    1.0,
+                                    self.dashed_stroke_style.as_ref(),
+                                );
+                            }
                             let txt_col = if trimmed {
                                 tokens.danger.with_alpha(0.90)
+                            } else if blanked {
+                                tokens.muted
                             } else if ctrl.active {
                                 tokens.fg_emphasis
                             } else {
@@ -6000,7 +6420,7 @@ impl ZeroCopyGpuPipeline {
                                     width: (ctrl.rect.width - 2.0).max(10.0),
                                     height: ctrl.rect.height,
                                 },
-                                13.0,
+                                if blanked { 11.5 } else { 13.0 },
                                 if trimmed {
                                     DWRITE_FONT_WEIGHT_SEMI_BOLD
                                 } else {
@@ -6011,6 +6431,27 @@ impl ZeroCopyGpuPipeline {
                                 txt_col,
                                 &state.locale,
                             )?;
+                            // Single-word selection vertical caret bar (`#230` Fix 3.4)
+                            if ctrl.active && !multi_prose_sel {
+                                let caret_x = if state.transcript_caret_on_left {
+                                    ctrl.rect.x + 0.75
+                                } else {
+                                    ctrl.rect.x + ctrl.rect.width - 0.75
+                                };
+                                self.d2d_context.DrawLine(
+                                    D2D_POINT_2F {
+                                        x: caret_x,
+                                        y: ctrl.rect.y + 3.0,
+                                    },
+                                    D2D_POINT_2F {
+                                        x: caret_x,
+                                        y: ctrl.rect.y + ctrl.rect.height - 3.0,
+                                    },
+                                    &brand_b,
+                                    1.5,
+                                    None,
+                                );
+                            }
                             if trimmed {
                                 let sy = ctrl.rect.y + ctrl.rect.height * 0.52;
                                 self.d2d_context.DrawLine(
@@ -6023,7 +6464,7 @@ impl ZeroCopyGpuPipeline {
                                     1.3,
                                     None,
                                 );
-                            } else if edited {
+                            } else if edited && !blanked {
                                 let uy = ctrl.rect.y + ctrl.rect.height - 2.0;
                                 self.d2d_context.DrawLine(
                                     D2D_POINT_2F { x: ctrl.rect.x + 2.0, y: uy },
@@ -6587,11 +7028,27 @@ impl ZeroCopyGpuPipeline {
                 let mut drew_bg = false;
                 if has_webcam_asset {
                     let cache = self.bitmap_cache.borrow();
+                    // NEVER draw sharp `raw_bmp` behind blur (`#225`): run Direct2D GPU
+                    // `CLSID_D2D1GaussianBlur` directly on `__cam_static__` so `Blur intensity`
+                    // responds in real time (0..100%), falling back to the 3-pass `__cam_blur__`
+                    // bitmap at 100% opacity if effect creation is ever unavailable.
                     if let Some(raw_bmp) = cache.get_cached_bitmap("__cam_static__") {
-                        draw_fitted_frame_bitmap(&self.d2d_context, raw_bmp, r, 8.0, 0, state.cam_mirror, true);
+                        let mut fx = self.cam_blur_effect.borrow_mut();
+                        if draw_gaussian_blurred_cover_bitmap(
+                            &self.d2d_context,
+                            &mut fx,
+                            raw_bmp,
+                            r,
+                            8.0,
+                            state.cam_mirror,
+                            state.cam_blur_intensity_pct,
+                        ) {
+                            drew_bg = true;
+                        }
+                    }
+                    if !drew_bg {
                         if let Some(blur_bmp) = cache.get_cached_bitmap("__cam_blur__") {
-                            let blur_alpha = (state.cam_blur_intensity_pct / 100.0).clamp(0.15, 1.0);
-                            draw_fitted_frame_bitmap_alpha(
+                            draw_fitted_frame_bitmap(
                                 &self.d2d_context,
                                 blur_bmp,
                                 r,
@@ -6599,10 +7056,9 @@ impl ZeroCopyGpuPipeline {
                                 0,
                                 state.cam_mirror,
                                 true,
-                                blur_alpha,
                             );
+                            drew_bg = true;
                         }
-                        drew_bg = true;
                     }
                     if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__") {
                         draw_fitted_frame_bitmap(&self.d2d_context, cutout, r, 8.0, 0, state.cam_mirror, true);
@@ -6635,9 +7091,13 @@ impl ZeroCopyGpuPipeline {
                 let mut drew_custom_bg = false;
                 let custom = state.cam_custom_bg.trim();
                 if let Some((c0, c1)) = parse_wallpaper_gradient_colors(custom) {
+                    let ang = crate::ui_model::parse_css_gradient_stops_and_angle(custom)
+                        .map(|(a, _, _)| a)
+                        .unwrap_or(135.0);
+                    let (p0, p1) = gradient_endpoints_for_angle(r, ang);
                     if let Some(gb) = self.make_linear_gradient_brush(
-                        D2D_POINT_2F { x: r.x, y: r.y },
-                        D2D_POINT_2F { x: r.x + r.width, y: r.y + r.height },
+                        p0,
+                        p1,
                         RgbaColor { r: c0[0], g: c0[1], b: c0[2], a: 1.0 },
                         RgbaColor { r: c1[0], g: c1[1], b: c1[2], a: 1.0 },
                     ) {
@@ -7677,11 +8137,15 @@ impl ZeroCopyGpuPipeline {
                     None,
                 );
                 self.draw_vec_icon(VectorIcon::Camera, cam_cx, cam_cy - 6.0, 28.0, tokens.brand);
-                let cam_lbl = state
-                    .rec_cam_devices
-                    .get(state.rec_cam_device_idx)
-                    .map(String::as_str)
-                    .unwrap_or("No camera found");
+                let cam_lbl = if state.rec_camera_starting {
+                    state.tr("editor.rec.startingCamera", "Starting camera…")
+                } else {
+                    state
+                        .rec_cam_devices
+                        .get(state.rec_cam_device_idx)
+                        .map(String::as_str)
+                        .unwrap_or("No camera found")
+                };
                 self.draw_text(
                     cam_lbl,
                     RectF {
@@ -8945,6 +9409,25 @@ fn parse_hex_color_token(tok: &str) -> Option<[f32; 4]> {
         return None;
     };
     Some(RgbaColor::from_hex(val, 1.0).to_array())
+}
+
+fn gradient_endpoints_for_angle(r: RectF, angle_deg: f32) -> (D2D_POINT_2F, D2D_POINT_2F) {
+    let rad = angle_deg.to_radians();
+    let dx = rad.sin();
+    let dy = -rad.cos();
+    let cx = r.x + r.width * 0.5;
+    let cy = r.y + r.height * 0.5;
+    let half_len = 0.5 * (r.width * dx.abs() + r.height * dy.abs());
+    (
+        D2D_POINT_2F {
+            x: cx - dx * half_len,
+            y: cy - dy * half_len,
+        },
+        D2D_POINT_2F {
+            x: cx + dx * half_len,
+            y: cy + dy * half_len,
+        },
+    )
 }
 
 fn parse_wallpaper_gradient_colors(raw: &str) -> Option<([f32; 4], [f32; 4])> {

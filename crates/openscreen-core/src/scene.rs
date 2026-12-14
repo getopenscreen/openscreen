@@ -742,20 +742,90 @@ fn parse_background_value(
         };
     }
     let trimmed = wallpaper.trim();
-    if trimmed.starts_with("linear-gradient(") {
+    if let Some(inner) = trimmed
+        .strip_prefix("linear-gradient(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let mut angle_deg: f32 = 135.0;
         let mut stops: Vec<String> = Vec::new();
-        for token in trimmed.split([',', '(', ')']) {
-            let tok = token.trim();
-            if tok.starts_with('#') && tok.len() >= 4 {
-                let hex = tok.split_whitespace().next().unwrap_or(tok);
-                stops.push(hex.to_owned());
+        let mut parsed_offsets: Vec<f32> = Vec::new();
+        for (idx, raw_part) in inner.split(',').enumerate() {
+            let part = raw_part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            if idx == 0 && !part.starts_with('#') {
+                let lower = part.to_ascii_lowercase();
+                if let Some(deg_str) = lower.strip_suffix("deg") {
+                    if let Ok(deg) = deg_str.trim().parse::<f32>() {
+                        if deg.is_finite() {
+                            angle_deg = deg.rem_euclid(360.0);
+                            continue;
+                        }
+                    }
+                } else {
+                    let kw_angle = match lower.as_str() {
+                        "to top" => Some(0.0),
+                        "to top right" | "to right top" => Some(45.0),
+                        "to right" => Some(90.0),
+                        "to bottom right" | "to right bottom" => Some(135.0),
+                        "to bottom" => Some(180.0),
+                        "to bottom left" | "to left bottom" => Some(225.0),
+                        "to left" => Some(270.0),
+                        "to top left" | "to left top" => Some(315.0),
+                        _ => None,
+                    };
+                    if let Some(deg) = kw_angle {
+                        angle_deg = deg;
+                        continue;
+                    }
+                }
+            }
+            let mut ws = part.split_whitespace();
+            if let Some(tok) = ws.next() {
+                if let Some(hex_body) = tok.strip_prefix('#') {
+                    let expanded = if hex_body.len() == 3
+                        && hex_body.chars().all(|c| c.is_ascii_hexdigit())
+                    {
+                        let mut out = String::with_capacity(7);
+                        out.push('#');
+                        for ch in hex_body.chars() {
+                            out.push(ch);
+                            out.push(ch);
+                        }
+                        Some(out)
+                    } else if (hex_body.len() == 6 || hex_body.len() == 8)
+                        && hex_body.chars().all(|c| c.is_ascii_hexdigit())
+                    {
+                        Some(tok.to_owned())
+                    } else {
+                        None
+                    };
+                    if let Some(hex) = expanded {
+                        stops.push(hex);
+                        if let Some(off_tok) = ws.next() {
+                            if let Some(pct_str) = off_tok.strip_suffix('%') {
+                                if let Ok(pct) = pct_str.trim().parse::<f32>() {
+                                    if pct.is_finite() {
+                                        parsed_offsets.push((pct / 100.0).clamp(0.0, 1.0));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         if stops.len() >= 2 {
+            let offsets = if parsed_offsets.len() == stops.len() {
+                parsed_offsets
+            } else {
+                Vec::new()
+            };
             return SceneBackground::Gradient {
-                angle_deg: 135.0,
+                angle_deg,
                 stops,
-                offsets: Vec::new(),
+                offsets,
                 motion,
             };
         }
@@ -2777,5 +2847,49 @@ mod tests {
         assert_eq!(aw % 2, 0);
         assert_eq!(ah % 2, 0);
         assert!(aw > 0 && ah > 0);
+    }
+
+    #[test]
+    fn round14_5b_linear_gradient_parses_real_angle_keywords_and_offsets() {
+        let g1 = parse_background_value(
+            "linear-gradient(45deg, #10b981 10%, #3b82f6 90%)",
+            None,
+            WallpaperMotion::None,
+        );
+        match g1 {
+            SceneBackground::Gradient {
+                angle_deg,
+                stops,
+                offsets,
+                ..
+            } => {
+                assert!((angle_deg - 45.0).abs() < 1e-4, "expected 45deg, got {angle_deg}");
+                assert_eq!(stops, vec!["#10b981", "#3b82f6"]);
+                assert_eq!(offsets.len(), 2);
+                assert!((offsets[0] - 0.1).abs() < 1e-4);
+                assert!((offsets[1] - 0.9).abs() < 1e-4);
+            }
+            other => panic!("expected Gradient, got {other:?}"),
+        }
+
+        let g2 = parse_background_value(
+            "linear-gradient(to right, #f00, #00f)",
+            None,
+            WallpaperMotion::Aurora,
+        );
+        match g2 {
+            SceneBackground::Gradient {
+                angle_deg,
+                stops,
+                offsets,
+                motion,
+            } => {
+                assert!((angle_deg - 90.0).abs() < 1e-4);
+                assert_eq!(stops, vec!["#ff0000", "#0000ff"]);
+                assert!(offsets.is_empty());
+                assert_eq!(motion, WallpaperMotion::Aurora);
+            }
+            other => panic!("expected Gradient, got {other:?}"),
+        }
     }
 }

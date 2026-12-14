@@ -421,7 +421,11 @@
 		"playbackControls": "Ovládání přehrávání",
 		"play": "Přehrát",
 		"pause": "Pozastavit",
-		"loop": "Opakovat"
+		"loop": "Opakovat",
+		"output": "Výstup",
+		"outputClock": "Čas exportovaného videa",
+		"outputClockHint": "V exportovaném videu: {{position}} / {{length}}. Kliknutím zobrazíte tento čas",
+		"timelineClockHint": "Čas v exportovaném videu po střizích a změnách rychlosti. Kliknutím zobrazíte čas časové osy"
 	},
 	"shell": {
 		"aiEditor": "AI editor",

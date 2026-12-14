@@ -421,7 +421,11 @@
 		"playbackControls": "Contrôles de lecture",
 		"play": "Lecture",
 		"pause": "Pause",
-		"loop": "Boucle"
+		"loop": "Boucle",
+		"output": "Sortie",
+		"outputClock": "Temps de la vidéo exportée",
+		"outputClockHint": "Dans la vidéo exportée : {{position}} / {{length}}. Cliquez pour afficher ce temps",
+		"timelineClockHint": "Temps dans la vidéo exportée, après coupes et changements de vitesse. Cliquez pour afficher le temps de la timeline"
 	},
 	"shell": {
 		"aiEditor": "Éditeur IA",

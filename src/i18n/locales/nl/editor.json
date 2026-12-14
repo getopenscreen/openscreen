@@ -421,7 +421,11 @@
 		"playbackControls": "Afspeelbediening",
 		"play": "Afspelen",
 		"pause": "Pauzeren",
-		"loop": "Herhalen"
+		"loop": "Herhalen",
+		"output": "Uitvoer",
+		"outputClock": "Tijd in de geëxporteerde video",
+		"outputClockHint": "In de geëxporteerde video: {{position}} / {{length}}. Klik om deze tijd te tonen",
+		"timelineClockHint": "Tijd in de geëxporteerde video, na knippen en snelheidswijzigingen. Klik om de tijd van de tijdlijn te tonen"
 	},
 	"shell": {
 		"aiEditor": "AI-editor",

@@ -421,7 +421,11 @@
 		"playbackControls": "Sterowanie odtwarzaniem",
 		"play": "Odtwórz",
 		"pause": "Wstrzymaj",
-		"loop": "Zapętl"
+		"loop": "Zapętl",
+		"output": "Wynik",
+		"outputClock": "Czas eksportowanego wideo",
+		"outputClockHint": "W eksportowanym wideo: {{position}} / {{length}}. Kliknij, aby pokazać ten czas",
+		"timelineClockHint": "Czas w eksportowanym wideo po cięciach i zmianach prędkości. Kliknij, aby pokazać czas osi czasu"
 	},
 	"shell": {
 		"aiEditor": "Edytor AI",

@@ -421,7 +421,11 @@
 		"playbackControls": "再生コントロール",
 		"play": "再生",
 		"pause": "一時停止",
-		"loop": "ループ"
+		"loop": "ループ",
+		"output": "出力",
+		"outputClock": "エクスポート後の動画の時間",
+		"outputClockHint": "エクスポート後の動画: {{position}} / {{length}}。クリックするとこの時間を表示します",
+		"timelineClockHint": "カットと速度変更を反映した、エクスポート後の動画の時間。クリックするとタイムラインの時間を表示します"
 	},
 	"shell": {
 		"aiEditor": "AI エディター",

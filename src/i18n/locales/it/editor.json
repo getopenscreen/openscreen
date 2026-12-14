@@ -421,7 +421,11 @@
 		"playbackControls": "Controlli di riproduzione",
 		"play": "Riproduci",
 		"pause": "Pausa",
-		"loop": "Ripeti"
+		"loop": "Ripeti",
+		"output": "Output",
+		"outputClock": "Tempo del video esportato",
+		"outputClockHint": "Nel video esportato: {{position}} / {{length}}. Fai clic per mostrare questo tempo",
+		"timelineClockHint": "Tempo nel video esportato, dopo tagli e cambi di velocità. Fai clic per mostrare il tempo della timeline"
 	},
 	"shell": {
 		"aiEditor": "Editor IA",

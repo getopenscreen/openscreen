@@ -806,6 +806,27 @@
 }
 .transport .time .sep { color: var(--meta); margin-inline: 4px; }
 .transport .time .total { color: var(--muted); }
+/* The timecode is a button: a click switches it between the timeline's clock and the exported
+   video's. On the timeline's it looks as it always has until hovered; on the exported video's it
+   sits in a pill with a label, so it is never read as ruler time. */
+.transport .clock {
+	display: inline-flex;
+	align-items: baseline;
+	justify-content: center;
+	padding: 6px 10px;
+	margin-inline-start: -6px;
+	border: 0;
+	border-radius: var(--r-pill);
+	background: transparent;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background var(--motion-fast) var(--ease);
+}
+.transport .clock:hover { background: var(--surface-2); }
+.transport .clock:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.transport .clock[data-clock="output"] { background: var(--surface-2); }
+.transport .clock[data-clock="output"]:hover { background: var(--surface-3); }
+.transport .clock .clockLabel { color: var(--meta); font-weight: 600; margin-inline-end: 6px; }
 .transport .spacer { flex: 1; }
 
 /* ─── right panel-stack (one pane visible at a time) ──────────── */

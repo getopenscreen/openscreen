@@ -421,7 +421,11 @@
 		"playbackControls": "Wiedergabesteuerung",
 		"play": "Wiedergabe",
 		"pause": "Pause",
-		"loop": "Wiederholen"
+		"loop": "Wiederholen",
+		"output": "Ausgabe",
+		"outputClock": "Zeit im exportierten Video",
+		"outputClockHint": "Im exportierten Video: {{position}} / {{length}}. Klicken, um diese Zeit anzuzeigen",
+		"timelineClockHint": "Zeit im exportierten Video nach Schnitten und Tempoänderungen. Klicken, um die Zeit der Zeitleiste anzuzeigen"
 	},
 	"shell": {
 		"aiEditor": "KI-Editor",

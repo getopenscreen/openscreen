@@ -32,6 +32,11 @@ export interface UserPreferences {
 	 * the app off the network for a user who never asks for a transcript (issue #1419).
 	 */
 	autoTranscribe: boolean;
+	/**
+	 * Which clock the editor's timecode reads: the timeline's, which matches the ruler, or the
+	 * exported video's, after cuts and speed changes. Clicking the timecode switches it.
+	 */
+	transportClock: "timeline" | "output";
 }
 
 export const DEFAULT_PREFS: UserPreferences = {
@@ -45,6 +50,7 @@ export const DEFAULT_PREFS: UserPreferences = {
 	preferSoftwareEncoder: false,
 	hideSoftwareEncoderFallbackNotice: false,
 	autoTranscribe: true,
+	transportClock: "timeline",
 };
 
 /** Parses stored preferences without throwing on malformed JSON. */
@@ -108,6 +114,10 @@ export function loadUserPreferences(): UserPreferences {
 				: DEFAULT_PREFS.hideSoftwareEncoderFallbackNotice,
 		autoTranscribe:
 			typeof raw.autoTranscribe === "boolean" ? raw.autoTranscribe : DEFAULT_PREFS.autoTranscribe,
+		transportClock:
+			raw.transportClock === "timeline" || raw.transportClock === "output"
+				? raw.transportClock
+				: DEFAULT_PREFS.transportClock,
 	};
 }
 

@@ -2393,6 +2393,8 @@ export function V4Timeline({
 								playing={playing}
 								overrideTimeSec={scrubbingTimeSec}
 								clips={clips}
+								trimRanges={tl.trimRanges}
+								speedRegions={tl.speedRegions}
 								onTogglePlay={onTogglePlay}
 							/>
 						</TooltipProvider>

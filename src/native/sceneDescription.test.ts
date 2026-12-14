@@ -13,14 +13,17 @@ import {
 	ZOOM_DEPTH_SCALES,
 } from "@/components/video-editor/types";
 import { prepareClickSound } from "@/lib/ai-edition/clickSound";
+import { programmeDurationSec, readSpeedRegions } from "@/lib/ai-edition/document/timeline";
 import type {
 	AxcutAsset,
 	AxcutClip,
 	AxcutDocument,
+	AxcutTrimRange,
 	AxcutZoomRegion,
 } from "@/lib/ai-edition/schema";
 import { axcutSchemaVersion } from "@/lib/ai-edition/schema";
 import { CURSOR_KIND_IDS, DEFAULT_CURSOR_THEME_ID } from "@/lib/cursor/cursorThemes";
+import { outputFrameCount } from "@/lib/exporter/outputFrameCount";
 import { DEVICE_FRAMES } from "@/lib/projectDefaults";
 import { getFocusBoundsForScale } from "@/lib/zoomMath/focusUtils";
 import { nativeBridgeClient } from "./client";
@@ -3318,5 +3321,96 @@ describe("buildSceneDescription.rotationByClip", () => {
 		});
 		const scene = buildSceneDescription(makeDoc({ assets: [asset], clips: [clip] }));
 		expect(scene.rotationByClip).toEqual([0]);
+	});
+});
+
+// --- the editor's output length against the exporter's ------------------------------------
+// The transport's output readout says how long the export will run. It computes that on the raw
+// ruler (`programmeDurationSec`); the exporter counts frames over the trim-narrowed clip list and
+// the speed regions projected onto source time (`outputFrameCount`, the Rust exporter's own
+// arithmetic). Different routes to one number, so they are held to one frame of each other.
+
+describe("programmeDurationSec agrees with the exporter's frame total", () => {
+	function trim(
+		overrides: Pick<AxcutTrimRange, "id" | "clipId" | "startSec" | "endSec">,
+	): AxcutTrimRange {
+		return { assetId: "a", origin: "user", reason: "", ...overrides };
+	}
+
+	function expectAgreement(doc: AxcutDocument) {
+		const editorSec = programmeDurationSec(
+			doc.timeline.clips,
+			doc.timeline.trimRanges,
+			readSpeedRegions(doc),
+		);
+		const clips = buildNativeClipList(doc);
+		const { speedRegions } = buildSceneDescription(doc);
+		for (const fps of [30, 60]) {
+			const exportSec = outputFrameCount(clips, speedRegions, fps) / fps;
+			expect(Math.abs(exportSec - editorSec)).toBeLessThanOrEqual(1 / fps);
+		}
+		return editorSec;
+	}
+
+	it("on one recording with a cut, a 4x stretch and a 2x stretch", () => {
+		const doc = makeDoc({
+			assets: [makeAsset({ id: "a", originalPath: "/a.mp4", durationSec: 90 })],
+			clips: [
+				makeClip({
+					id: "c1",
+					assetId: "a",
+					sourceStartSec: 0,
+					sourceEndSec: 90,
+					timelineStartSec: 0,
+					timelineEndSec: 90,
+				}),
+			],
+			timeline: {
+				trimRanges: [trim({ id: "t1", clipId: "c1", startSec: 20.045, endSec: 25.583 })],
+			},
+			legacyEditor: {
+				speedRegions: [
+					{ id: "s1", startMs: 40_032, endMs: 59_012, speed: 4 },
+					{ id: "s2", startMs: 65_016, endMs: 70_554, speed: 2 },
+				],
+			},
+		});
+		// 90 - 5.538 cut - 18.98 * 3/4 - 5.538 / 2
+		expect(expectAgreement(doc)).toBeCloseTo(67.458, 3);
+	});
+
+	it("on #876's project: two clips, a cut under a speed region, a speed region on clip two", () => {
+		const doc = makeDoc({
+			assets: [makeAsset({ id: "a", originalPath: "/a.mp4", durationSec: 47.833 })],
+			clips: [
+				makeClip({
+					id: "c1",
+					assetId: "a",
+					sourceStartSec: 0,
+					sourceEndSec: 47.833,
+					timelineStartSec: 0,
+					timelineEndSec: 47.833,
+				}),
+				makeClip({
+					id: "c2",
+					assetId: "a",
+					sourceStartSec: 0,
+					sourceEndSec: 47.833,
+					timelineStartSec: 47.833,
+					timelineEndSec: 95.666,
+				}),
+			],
+			timeline: {
+				trimRanges: [trim({ id: "t1", clipId: "c1", startSec: 44.818, endSec: 47.833 })],
+			},
+			legacyEditor: {
+				speedRegions: [
+					{ id: "s1", startMs: 44_818, endMs: 47_833, speed: 1.5 },
+					{ id: "s2", startMs: 47_833, endMs: 49_703, speed: 1.5 },
+				],
+			},
+		});
+		// 95.666 - 3.015 cut (its 1.5x plays nothing) - 1.87 / 3
+		expect(expectAgreement(doc)).toBeCloseTo(92.028, 3);
 	});
 });

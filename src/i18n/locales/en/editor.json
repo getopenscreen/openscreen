@@ -421,7 +421,11 @@
 		"playbackControls": "Playback controls",
 		"play": "Play",
 		"pause": "Pause",
-		"loop": "Loop"
+		"loop": "Loop",
+		"output": "Output",
+		"outputClock": "Exported video time",
+		"outputClockHint": "In the exported video: {{position}} / {{length}}. Click to show this time instead",
+		"timelineClockHint": "Time in the exported video, after cuts and speed changes. Click to show timeline time"
 	},
 	"shell": {
 		"aiEditor": "AI editor",

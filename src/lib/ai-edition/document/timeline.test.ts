@@ -15,6 +15,7 @@ import {
 	normalizeIntervals,
 	planTimelineReplacement,
 	primaryAssetDuration,
+	programmeDurationSec,
 	projectRawTimelineSecToPlayback,
 	readSpeedRegions,
 	rederiveRegionMs,
@@ -2477,6 +2478,77 @@ describe("projectRawTimelineSecToPlayback with speed regions", () => {
 	it("ignores a nonsense rate rather than dividing by it", () => {
 		const speed = [{ startMs: 0, endMs: 4000, speed: 0 }];
 		expect(projectRawTimelineSecToPlayback([clip], [], 4, speed)).toBeCloseTo(4, 6);
+	});
+});
+
+describe("programmeDurationSec: how long the finished film runs", () => {
+	// One 20s clip, as in the speed-region projection tests above.
+	const clip = makeClip({
+		sourceStartSec: 0,
+		sourceEndSec: 20,
+		timelineStartSec: 0,
+		timelineEndSec: 20,
+	});
+
+	it("is the sum of the clips when nothing is cut or sped up", () => {
+		const second = makeClip({
+			id: "clip_b",
+			sourceStartSec: 0,
+			sourceEndSec: 5,
+			timelineStartSec: 20,
+			timelineEndSec: 25,
+		});
+		expect(programmeDurationSec([clip, second], [], [])).toBeCloseTo(25, 6);
+	});
+
+	it("takes out what a cut removed, counting overlapping cuts once", () => {
+		const trims = [
+			makeTrim({ id: "t1", startSec: 2, endSec: 6 }),
+			makeTrim({ id: "t2", startSec: 4, endSec: 8 }),
+		];
+		// 2..8 is removed once: 20 - 6.
+		expect(programmeDurationSec([clip], trims, [])).toBeCloseTo(14, 6);
+	});
+
+	it("plays a sped-up stretch at its speed, and a slowed one longer", () => {
+		expect(
+			programmeDurationSec([clip], [], [{ startMs: 4000, endMs: 8000, speed: 2 }]),
+		).toBeCloseTo(18, 6);
+		expect(programmeDurationSec([clip], [], [{ startMs: 0, endMs: 4000, speed: 0.5 }])).toBeCloseTo(
+			24,
+			6,
+		);
+	});
+
+	it("does not count a speed region twice where a cut already removed its footage", () => {
+		// Raw 2..6 cut, 2x over raw 4..10: only 6..10 of the region is in the film.
+		// 2 kept + 4 at 2x (2) + 10 kept = 14.
+		const trim = makeTrim({ startSec: 2, endSec: 6 });
+		const speed = [{ startMs: 4000, endMs: 10_000, speed: 2 }];
+		expect(programmeDurationSec([clip], [trim], speed)).toBeCloseTo(14, 6);
+	});
+
+	it("leaves a gap between clips out of the film", () => {
+		const later = makeClip({
+			id: "clip_b",
+			sourceStartSec: 0,
+			sourceEndSec: 5,
+			timelineStartSec: 30,
+			timelineEndSec: 35,
+		});
+		expect(programmeDurationSec([clip, later], [], [])).toBeCloseTo(25, 6);
+	});
+
+	it("is where the projection puts the end of the last clip", () => {
+		const trim = makeTrim({ startSec: 2, endSec: 4 });
+		const speed = [
+			{ startMs: 6000, endMs: 10_000, speed: 2 },
+			{ startMs: 12_000, endMs: 16_000, speed: 4 },
+		];
+		expect(programmeDurationSec([clip], [trim], speed)).toBeCloseTo(
+			projectRawTimelineSecToPlayback([clip], [trim], 20, speed),
+			6,
+		);
 	});
 });
 

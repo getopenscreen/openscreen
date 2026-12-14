@@ -14,6 +14,7 @@ pub mod commands;
 pub mod document;
 pub mod export;
 pub mod ffi_abi;
+pub mod layout_regions;
 pub mod perf_telemetry;
 pub mod scene;
 pub mod secrets;

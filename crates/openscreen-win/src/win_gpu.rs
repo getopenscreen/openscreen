@@ -73,7 +73,8 @@ use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
 use openscreen_core::surface::validate_zero_copy_surface;
 
 use crate::bitmap_cache::{
-    draw_fitted_frame_bitmap, draw_rounded_cover_bitmap, resolve_public_dir, BitmapCache,
+    draw_fitted_frame_bitmap, draw_fitted_frame_bitmap_alpha, draw_rounded_cover_bitmap,
+    resolve_public_dir, BitmapCache, WebcamSidebarAssets,
 };
 use crate::icons::{round_stroke_style, IconGeometryCache};
 use crate::lucide_data::VectorIcon;
@@ -298,7 +299,12 @@ pub struct ZeroCopyGpuPipeline {
     #[cfg(feature = "compositor-bridge")]
     last_submitted_video_key: Cell<(u64, u64, u32, u32, bool, bool, u64)>,
     #[cfg(feature = "compositor-bridge")]
+    last_clip_submit_key: Cell<(u64, u64, u16, u32, u32, bool, bool)>,
+    #[cfg(feature = "compositor-bridge")]
     last_blitted_video_gen: Cell<u64>,
+    #[cfg(feature = "compositor-bridge")]
+    clip_preview_d2d_cache: RefCell<Vec<(usize, ID2D1Bitmap1)>>,
+    cam_sidebar_loaded_path: RefCell<Option<String>>,
 }
 
 struct CachedPresenterTarget {
@@ -585,7 +591,12 @@ impl ZeroCopyGpuPipeline {
             #[cfg(feature = "compositor-bridge")]
             last_submitted_video_key: Cell::new((u64::MAX, u64::MAX, 0, 0, false, false, 0)),
             #[cfg(feature = "compositor-bridge")]
+            last_clip_submit_key: Cell::new((u64::MAX, u64::MAX, 0, 0, 0, false, false)),
+            #[cfg(feature = "compositor-bridge")]
             last_blitted_video_gen: Cell::new(0),
+            #[cfg(feature = "compositor-bridge")]
+            clip_preview_d2d_cache: RefCell::new(Vec::new()),
+            cam_sidebar_loaded_path: RefCell::new(None),
         })
     }
 
@@ -668,7 +679,107 @@ impl ZeroCopyGpuPipeline {
             self.async_has_doc.set(false);
             self.last_submitted_video_key
                 .set((u64::MAX, u64::MAX, 0, 0, false, false, 0));
+            self.last_clip_submit_key
+                .set((u64::MAX, u64::MAX, 0, 0, 0, false, false));
             self.last_blitted_video_gen.set(0);
+            self.clip_preview_d2d_cache.borrow_mut().clear();
+        }
+    }
+
+    /// Clear cached EditClip preview slot when closing or switching clips so stale frames never flash.
+    pub fn clear_edit_clip_preview(&self) {
+        #[cfg(feature = "compositor-bridge")]
+        {
+            if let Some(w) = self.async_video_worker.borrow().as_ref() {
+                w.clear_clip_published();
+            }
+            self.last_clip_submit_key
+                .set((u64::MAX, u64::MAX, 0, 0, 0, false, false));
+            self.clip_preview_d2d_cache.borrow_mut().clear();
+        }
+    }
+
+    /// Upload precomputed off-UI-thread sidebar webcam bitmaps (`__cam_static__`, `__cam_blur__`,
+    /// and optional ONNX alpha-matted `__cam_cutout__`) into the D2D bitmap cache once per source.
+    pub fn set_webcam_sidebar_bitmaps(&self, assets: &WebcamSidebarAssets) {
+        let mut cache = self.bitmap_cache.borrow_mut();
+        cache.set_bgra_bitmap(
+            &self.d2d_context,
+            "__cam_static__",
+            assets.width,
+            assets.height,
+            &assets.static_bgra,
+        );
+        cache.set_bgra_bitmap(
+            &self.d2d_context,
+            "__cam_blur__",
+            assets.width,
+            assets.height,
+            &assets.blur_bgra,
+        );
+        if let Some(ref cutout) = assets.cutout_bgra {
+            cache.set_bgra_bitmap(
+                &self.d2d_context,
+                "__cam_cutout__",
+                assets.width,
+                assets.height,
+                cutout,
+            );
+        } else {
+            cache.remove_bitmap("__cam_cutout__");
+        }
+        *self.cam_sidebar_loaded_path.borrow_mut() = Some(assets.cam_path.clone());
+    }
+
+    pub fn clear_webcam_sidebar_bitmaps(&self) {
+        let mut cache = self.bitmap_cache.borrow_mut();
+        cache.remove_bitmap("__cam_static__");
+        cache.remove_bitmap("__cam_blur__");
+        cache.remove_bitmap("__cam_cutout__");
+        *self.cam_sidebar_loaded_path.borrow_mut() = None;
+    }
+
+    /// Zero-copy `ID2D1Bitmap1` view over the latest shared VRAM texture published by
+    /// `AsyncVideoWorker` for `ActiveDialog::EditClip` (cached by `ID3D11Texture2D` pointer, 0 copies!).
+    pub(crate) unsafe fn latest_edit_clip_d2d_bitmap(&self) -> Option<ID2D1Bitmap1> {
+        #[cfg(feature = "compositor-bridge")]
+        {
+            let (tex, _w, _h) = self
+                .async_video_worker
+                .borrow()
+                .as_ref()
+                .and_then(|w| w.latest_clip_tex())?;
+            let ptr = tex.as_raw() as usize;
+            {
+                let cache = self.clip_preview_d2d_cache.borrow();
+                if let Some((_, bmp)) = cache.iter().find(|(p, _)| *p == ptr) {
+                    return Some(bmp.clone());
+                }
+            }
+            let surf: IDXGISurface = tex.cast().ok()?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
+            let bmp = self
+                .d2d_context
+                .CreateBitmapFromDxgiSurface(&surf, Some(&props))
+                .ok()?;
+            let mut cache = self.clip_preview_d2d_cache.borrow_mut();
+            if cache.len() >= 6 {
+                cache.remove(0);
+            }
+            cache.push((ptr, bmp.clone()));
+            Some(bmp)
+        }
+        #[cfg(not(feature = "compositor-bridge"))]
+        {
+            None
         }
     }
 
@@ -757,6 +868,64 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
             }
+            // While `ActiveDialog::EditClip` is open, route `AsyncVideoWorker` exclusively to the
+            // edited clip's D3D11VA preview (freezing main-stage decode behind the dimmed scrim!).
+            if state.dialog == ActiveDialog::EditClip {
+                if let Some(pv) = layout.edit_clip_preview_rect {
+                    let clip_path = state
+                        .editing_clip_id
+                        .as_deref()
+                        .and_then(|cid| state.doc.timeline.clips.iter().find(|c| c.id == cid))
+                        .or_else(|| state.doc.timeline.clips.first())
+                        .and_then(|c| state.doc.assets.iter().find(|a| a.id == c.asset_id))
+                        .map(|a| a.original_path.clone());
+                    if let Some(video_path) = clip_path {
+                        let pv_w = (pv.width * scale).round().clamp(160.0, 1280.0) as u32;
+                        let pv_h = (pv.height * scale).round().clamp(90.0, 720.0) as u32;
+                        let clip_scrubbing =
+                            matches!(state.active_drag, Some(ActiveDrag::EditClipTrim { .. }));
+                        let mut path_hash: u64 = 0xcbf2_9ce4_8422_2325;
+                        for &b in video_path.as_bytes() {
+                            path_hash ^= b as u64;
+                            path_hash = path_hash.wrapping_mul(0x100_0000_01b3);
+                        }
+                        let clip_key = (
+                            path_hash,
+                            state.edit_clip_playhead_sec.to_bits(),
+                            state.edit_clip_rotation_deg,
+                            pv_w,
+                            pv_h,
+                            state.edit_clip_playing,
+                            clip_scrubbing,
+                        );
+                        if self.last_clip_submit_key.get() == clip_key {
+                            return;
+                        }
+                        self.last_clip_submit_key.set(clip_key);
+                        let req = crate::compositor_bridge::VideoWorkerRequest {
+                            timeline_sec: state.timeline_sec,
+                            anim_override_sec: None,
+                            playing: state.edit_clip_playing,
+                            scrubbing: clip_scrubbing,
+                            vp_w,
+                            vp_h,
+                            scene_gen: self.async_scene_gen.get(),
+                            doc_update: None,
+                            clip_preview: Some(crate::compositor_bridge::ClipPreviewRequest {
+                                video_path,
+                                source_time_sec: state.edit_clip_playhead_sec,
+                                rotation_deg: state.edit_clip_rotation_deg,
+                                pv_w,
+                                pv_h,
+                            }),
+                        };
+                        if let Some(worker) = self.async_video_worker.borrow().as_ref() {
+                            worker.submit(req);
+                        }
+                    }
+                }
+                return;
+            }
             let need_doc = doc_changed || !self.async_has_doc.get();
             if need_doc {
                 self.async_scene_gen
@@ -800,6 +969,7 @@ impl ZeroCopyGpuPipeline {
                 } else {
                     None
                 },
+                clip_preview: None,
             };
             if let Some(worker) = self.async_video_worker.borrow().as_ref() {
                 worker.submit(req);
@@ -1989,6 +2159,59 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
+        if let Some(lp_rect) = layout.layout_popover_panel {
+            let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.30))?;
+            self.fill_round(
+                RectF {
+                    x: lp_rect.x - 1.0,
+                    y: lp_rect.y + 3.0,
+                    width: lp_rect.width + 2.0,
+                    height: lp_rect.height + 2.0,
+                },
+                11.0,
+                &shadow_b,
+            );
+            self.fill_round(lp_rect, 10.0, &surface_b);
+            self.stroke_round(lp_rect, 10.0, &border_hi_b, 1.0);
+            self.draw_text(
+                &layout.layout_popover_header,
+                RectF {
+                    x: lp_rect.x + 12.0,
+                    y: lp_rect.y + 10.0,
+                    width: lp_rect.width - 24.0,
+                    height: 18.0,
+                },
+                12.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                FontFamilyKind::Ui,
+                TextAlignKind::Natural,
+                tokens.fg_2,
+                &state.locale,
+            )?;
+            self.draw_panel_controls(state, &layout.layout_popover_controls)?;
+            if layout.layout_popover_no_camera {
+                self.draw_text(
+                    state.tr_bi(
+                        "timeline.layouts.noCamera",
+                        "No webcam on this footage; screen only is shown.",
+                        "Pas de webcam sur cette vidéo ; l'écran seul est affiché.",
+                    ),
+                    RectF {
+                        x: lp_rect.x + 12.0,
+                        y: lp_rect.y + lp_rect.height - 26.0,
+                        width: lp_rect.width - 24.0,
+                        height: 18.0,
+                    },
+                    10.5,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    FontFamilyKind::Ui,
+                    TextAlignKind::Natural,
+                    tokens.muted,
+                    &state.locale,
+                )?;
+            }
+        }
+
         if let Some(ap_rect) = layout.audio_popover_panel {
             self.fill_round(ap_rect, 10.0, &surface_b);
             self.stroke_round(ap_rect, 10.0, &border_hi_b, 1.0);
@@ -2114,8 +2337,238 @@ impl ZeroCopyGpuPipeline {
 
         self.draw_dialog_overlay(state, layout, &surface_b, &border_hi_b)?;
         self.draw_open_dropdown(state, layout)?;
+        self.draw_editor_hover_tooltip(state, layout)?;
 
         let _ = (&muted_b, &fg_b, &fg_emp_b, &accent_on_b, &playhead_b, &zoom_b, &ann_b, &speed_b, &danger_b);
+        Ok(())
+    }
+
+    /// Global Editor floating hover tooltip (`technical-documentation/engineering/tooltips.md`
+    /// & `round_14_cutout_perf_audit.md §5.2`): dark pill (`#111318` dark / `#18181b` light),
+    /// `12 px` wrapped text (`max_width = 260 px`), optional inline `<kbd>` shortcut chip,
+    /// `8 px` anchor gap with automatic opposite-side flip and `8 px` window clamping.
+    unsafe fn draw_editor_hover_tooltip(
+        &self,
+        state: &EditorPilotState,
+        layout: &EditorLayout,
+    ) -> Result<()> {
+        if !state.hover_tooltip_visible || state.has_blocking_tooltip_overlay() {
+            return Ok(());
+        }
+        let Some(spec) = state.hover_tooltip_target.as_ref() else {
+            return Ok(());
+        };
+        if spec.text.trim().is_empty() {
+            return Ok(());
+        }
+
+        let tokens = state.tokens();
+        let pad_x = 10.0_f32;
+        let pad_y = 6.0_f32;
+        let max_text_w = 260.0_f32;
+
+        // Measure shortcut chip (`10.5 px` semi-bold, `2px 5px` padding, `4px` radius, `6px` gap)
+        let chip = spec.shortcut.as_deref().filter(|s| !s.trim().is_empty()).map(|kbd| {
+            let kw = self.measure_text_width(
+                kbd,
+                10.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                FontFamilyKind::Ui,
+                &state.locale,
+            );
+            (kbd, (kw + 10.0).max(18.0), 17.0_f32)
+        });
+        let chip_reserve = chip.map_or(0.0, |(_, cw, _)| cw + 6.0);
+
+        let text_wrap_w = (max_text_w - chip_reserve).max(120.0);
+        let text_layout = self.create_text_layout(
+            &spec.text,
+            &state.locale,
+            12.0,
+            text_wrap_w,
+            180.0,
+        )?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        let _ = text_layout.GetMetrics(&mut metrics);
+        let text_w = metrics.widthIncludingTrailingWhitespace.ceil().min(text_wrap_w).max(12.0);
+        let text_h = metrics.height.ceil().max(16.0);
+
+        let content_w = text_w + chip_reserve;
+        let content_h = text_h.max(chip.map_or(0.0, |(_, _, ch)| ch));
+        let box_w = (content_w + pad_x * 2.0).min(max_text_w + pad_x * 2.0);
+        let box_h = content_h + pad_y * 2.0;
+
+        let gap = 8.0_f32;
+        let margin = 8.0_f32;
+        let a = spec.anchor;
+        let acx = a.x + a.width * 0.5;
+        let acy = a.y + a.height * 0.5;
+
+        let place = |side: crate::ui_model::TooltipSide| -> (f32, f32) {
+            match side {
+                crate::ui_model::TooltipSide::Top => (acx - box_w * 0.5, a.y - gap - box_h),
+                crate::ui_model::TooltipSide::Bottom => (acx - box_w * 0.5, a.y + a.height + gap),
+                crate::ui_model::TooltipSide::Left => (a.x - gap - box_w, acy - box_h * 0.5),
+                crate::ui_model::TooltipSide::Right => (a.x + a.width + gap, acy - box_h * 0.5),
+            }
+        };
+        let opposite = |side: crate::ui_model::TooltipSide| -> crate::ui_model::TooltipSide {
+            match side {
+                crate::ui_model::TooltipSide::Top => crate::ui_model::TooltipSide::Bottom,
+                crate::ui_model::TooltipSide::Bottom => crate::ui_model::TooltipSide::Top,
+                crate::ui_model::TooltipSide::Left => crate::ui_model::TooltipSide::Right,
+                crate::ui_model::TooltipSide::Right => crate::ui_model::TooltipSide::Left,
+            }
+        };
+        let clipped = |x: f32, y: f32, side: crate::ui_model::TooltipSide| -> bool {
+            match side {
+                crate::ui_model::TooltipSide::Top => y < margin,
+                crate::ui_model::TooltipSide::Bottom => y + box_h > layout.height - margin,
+                crate::ui_model::TooltipSide::Left => x < margin,
+                crate::ui_model::TooltipSide::Right => x + box_w > layout.width - margin,
+            }
+        };
+
+        let mut side = spec.preferred_side;
+        let (mut tx, mut ty) = place(side);
+        if clipped(tx, ty, side) {
+            let opp = opposite(side);
+            let (ox, oy) = place(opp);
+            if !clipped(ox, oy, opp) {
+                side = opp;
+                tx = ox;
+                ty = oy;
+            }
+        }
+        let _ = side;
+        tx = crate::ui_model::safe_clamp_pos(tx, margin, layout.width - box_w - margin).round();
+        ty = crate::ui_model::safe_clamp_pos(ty, margin, layout.height - box_h - margin).round();
+
+        let tip_r = RectF {
+            x: tx,
+            y: ty,
+            width: box_w,
+            height: box_h,
+        };
+        let shadow_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.34))?;
+        self.fill_round(
+            RectF {
+                x: tip_r.x - 1.0,
+                y: tip_r.y + 3.0,
+                width: tip_r.width + 2.0,
+                height: tip_r.height + 2.0,
+            },
+            8.0,
+            &shadow_b,
+        );
+        let bg_hex = if tokens.mode == ThemeMode::Dark {
+            0x111318
+        } else {
+            0x18181b
+        };
+        let bg_b = self.make_brush(RgbaColor::from_hex(bg_hex, 0.98))?;
+        let brd_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.12))?;
+        self.fill_round(tip_r, 7.0, &bg_b);
+        self.stroke_round(tip_r, 7.0, &brd_b, 1.0);
+
+        let fg_b = self.make_brush(RgbaColor::from_hex(0xf4f4f5, 1.0))?;
+        let text_y = tip_r.y + pad_y + ((content_h - text_h) * 0.5).max(0.0);
+        self.d2d_context.DrawTextLayout(
+            D2D_POINT_2F {
+                x: tip_r.x + pad_x,
+                y: text_y,
+            },
+            &text_layout,
+            &fg_b,
+            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP,
+        );
+
+        if let Some((kbd, cw, ch)) = chip {
+            let chip_r = RectF {
+                x: tip_r.x + pad_x + text_w + 6.0,
+                y: tip_r.y + (tip_r.height - ch) * 0.5,
+                width: cw,
+                height: ch,
+            };
+            let chip_bg = self.make_brush(RgbaColor::from_hex(0xffffff, 0.12))?;
+            let chip_brd = self.make_brush(RgbaColor::from_hex(0xffffff, 0.18))?;
+            self.fill_round(chip_r, 4.0, &chip_bg);
+            self.stroke_round(chip_r, 4.0, &chip_brd, 1.0);
+            self.draw_text(
+                kbd,
+                chip_r,
+                10.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                FontFamilyKind::Ui,
+                TextAlignKind::Center,
+                RgbaColor::from_hex(0xf4f4f5, 0.95),
+                &state.locale,
+            )?;
+        }
+
+        Ok(())
+    }
+
+    /// Draw the mini layout schematic (`Layouts.module.css:.mini`) for both `LayoutPresetTile`
+    /// and `LayoutLane` segment pills.
+    pub(crate) unsafe fn draw_layout_preset_mini(
+        &self,
+        scheme_r: RectF,
+        preset: CamLayoutPreset,
+        alpha: f32,
+    ) -> Result<()> {
+        let a = alpha.clamp(0.0, 1.0);
+        let screen_b = self.make_brush(RgbaColor::from_hex(0x1f3a36, 0.92 * a))?;
+        let frame_brd_b = self.make_brush(RgbaColor::from_hex(0x3a524d, 0.85 * a))?;
+        let brand_b = self.make_brush(RgbaColor::from_hex(0x10b981, a))?;
+        self.fill_round(scheme_r, 3.0, &screen_b);
+        self.stroke_round(scheme_r, 3.0, &frame_brd_b, 1.0);
+        match preset {
+            CamLayoutPreset::PictureInPicture => {
+                let rad = (scheme_r.height * 0.19).clamp(2.2, 4.0);
+                self.d2d_context.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: scheme_r.x + scheme_r.width - rad - 2.5,
+                            y: scheme_r.y + scheme_r.height - rad - 2.2,
+                        },
+                        radiusX: rad,
+                        radiusY: rad,
+                    },
+                    &brand_b,
+                );
+            }
+            CamLayoutPreset::DualFrame => {
+                self.fill_round(
+                    RectF {
+                        x: scheme_r.x + scheme_r.width * 0.58,
+                        y: scheme_r.y,
+                        width: scheme_r.width * 0.42,
+                        height: scheme_r.height,
+                    },
+                    2.5,
+                    &brand_b,
+                );
+            }
+            CamLayoutPreset::VerticalStack => {
+                self.fill_round(
+                    RectF {
+                        x: scheme_r.x,
+                        y: scheme_r.y + scheme_r.height * 0.58,
+                        width: scheme_r.width,
+                        height: scheme_r.height * 0.42,
+                    },
+                    2.0,
+                    &brand_b,
+                );
+            }
+            CamLayoutPreset::CameraOnly => {
+                self.fill_round(scheme_r, 3.0, &brand_b);
+            }
+            CamLayoutPreset::NoWebcam => {
+                // Solid slate frame with no camera overlay (exact Legacy 5th tile)
+            }
+        }
         Ok(())
     }
 
@@ -3456,7 +3909,15 @@ impl ZeroCopyGpuPipeline {
             self.stroke_round(layout.inspector, 16.0, &border_b, 1.0);
 
             let (hdr_icon, hdr_title) = if let Some(sel) = state.selected_id.as_deref() {
-                if let Some(track) = state.doc.audio_tracks.iter().find(|a| a.id == sel) {
+                let is_layout_seg = openscreen_core::layout_regions::layout_runs(&state.doc)
+                    .iter()
+                    .any(|r| r.ids.iter().any(|x| x == sel));
+                if is_layout_seg {
+                    (
+                        VectorIcon::PanelsTopLeft,
+                        state.tr_bi("timeline.layouts.title", "Layouts", "Dispositions"),
+                    )
+                } else if let Some(track) = state.doc.audio_tracks.iter().find(|a| a.id == sel) {
                     if track.kind == openscreen_core::document::AudioTrackKind::Voiceover {
                         (
                             VectorIcon::Mic,
@@ -3647,7 +4108,11 @@ impl ZeroCopyGpuPipeline {
                 &d2d_rect(layout.inspector_body_rect),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
-            let draw_res = self.draw_panel_controls(state, &layout.inspector_controls);
+            let draw_res = self.draw_panel_controls_clipped(
+                state,
+                &layout.inspector_controls,
+                Some(layout.inspector_body_rect),
+            );
             self.d2d_context.PopAxisAlignedClip();
             draw_res?;
 
@@ -3731,6 +4196,15 @@ impl ZeroCopyGpuPipeline {
         state: &EditorPilotState,
         controls: &[crate::ui_model::PanelControl],
     ) -> Result<()> {
+        self.draw_panel_controls_clipped(state, controls, None)
+    }
+
+    pub(crate) unsafe fn draw_panel_controls_clipped(
+        &self,
+        state: &EditorPilotState,
+        controls: &[crate::ui_model::PanelControl],
+        clip_rect: Option<RectF>,
+    ) -> Result<()> {
         let tokens = state.tokens();
         let hover = state.hover_point;
         let is_hov = |r: RectF| hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
@@ -3748,6 +4222,15 @@ impl ZeroCopyGpuPipeline {
         let knob_b = self.make_brush(RgbaColor::from_hex(0xffffff, 1.0))?;
 
         for ctrl in controls {
+            // Off-screen vertical culling: skip scrolled-out inspector controls so DirectWrite
+            // layout & D2D geometry work stays O(visible) during scrubbing (`#200`, `#201`).
+            if let Some(clip) = clip_rect {
+                if ctrl.rect.y + ctrl.rect.height < clip.y - 2.0
+                    || ctrl.rect.y > clip.y + clip.height + 2.0
+                {
+                    continue;
+                }
+            }
             match ctrl.kind {
                 PanelControlKind::SectionHeader => match &ctrl.visual {
                     ControlVisual::EmptyTranscriptHero => {
@@ -4846,9 +5329,12 @@ impl ZeroCopyGpuPipeline {
                         let box_w = if shape == CamMaskShape::Rectangle { 18.0 } else { box_s };
                         let sx = ctrl.rect.x + 12.0;
                         let sy = ctrl.rect.y + (ctrl.rect.height - box_s) * 0.5;
+                        // Morph shape icon corner radius live with `cam_roundness_pct` (`RightPanes.tsx:2980`, `#197`)
+                        let r_icon = (state.cam_roundness_pct / 100.0).clamp(0.0, 1.0)
+                            * (box_s.min(box_w) * 0.5);
                         self.stroke_round(
                             RectF { x: sx, y: sy, width: box_w, height: box_s },
-                            if shape == CamMaskShape::Square { 5.0 } else { 2.5 },
+                            r_icon,
                             &icon_b,
                             1.5,
                         );
@@ -5214,7 +5700,10 @@ impl ZeroCopyGpuPipeline {
                         height: 6.0,
                     };
                     self.fill_round(track, 3.0, &border_hi_b);
-                    let fill_w = (track.width * ctrl.slider_frac.clamp(0.0, 1.0)).max(6.0);
+                    let inset = crate::ui_model::SLIDER_THUMB_RADIUS.min(track.width * 0.45);
+                    let frac = ctrl.slider_frac.clamp(0.0, 1.0);
+                    let knob_x = track.x + inset + frac * (track.width - inset * 2.0).max(0.0);
+                    let fill_w = (knob_x - track.x).clamp(6.0, track.width.max(6.0));
                     self.fill_round(
                         RectF {
                             x: track.x,
@@ -5228,15 +5717,11 @@ impl ZeroCopyGpuPipeline {
                     self.d2d_context.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F {
-                                x: crate::ui_model::safe_clamp_pos(
-                                    track.x + fill_w,
-                                    track.x + 7.5,
-                                    track.x + track.width - 7.5,
-                                ),
+                                x: knob_x,
                                 y: ty + 3.0,
                             },
-                            radiusX: 7.5,
-                            radiusY: 7.5,
+                            radiusX: crate::ui_model::SLIDER_THUMB_RADIUS,
+                            radiusY: crate::ui_model::SLIDER_THUMB_RADIUS,
                         },
                         &knob_b,
                     );
@@ -5873,81 +6358,69 @@ impl ZeroCopyGpuPipeline {
                     )?;
                 }
                 PanelControlKind::LayoutPresetTile => {
-                    // Exact v2.5.0 `11_inspector_camera_top.png`: icon-only 38px tiles with emerald camera geometry (NO text inside!)
-                    let hov = is_hov(ctrl.rect);
-                    self.fill_round(
-                        ctrl.rect,
-                        8.0,
-                        if ctrl.active {
-                            &accent_soft_b
-                        } else if hov {
-                            &s3_b
-                        } else {
-                            &s2_b
-                        },
-                    );
+                    let (preset, disabled) = match ctrl.visual {
+                        ControlVisual::CamPreset(p) => (Some(p), false),
+                        ControlVisual::CamPresetDisabled(p) => (Some(p), true),
+                        _ => (None, false),
+                    };
+                    let hov = !disabled && is_hov(ctrl.rect);
+                    let alpha = if disabled { 0.45 } else { 1.0 };
+                    let fill_col = if ctrl.active {
+                        tokens.accent_soft.with_alpha(tokens.accent_soft.a * alpha)
+                    } else if hov {
+                        tokens.surface_3.with_alpha(alpha)
+                    } else {
+                        tokens.surface_2.with_alpha(alpha)
+                    };
+                    let fill_b = self.make_brush(fill_col)?;
+                    let stroke_col = if ctrl.active {
+                        tokens.brand.with_alpha(alpha)
+                    } else {
+                        tokens.border.with_alpha(alpha)
+                    };
+                    let stroke_b = self.make_brush(stroke_col)?;
+                    self.fill_round(ctrl.rect, 8.0, &fill_b);
                     self.stroke_round(
                         ctrl.rect,
                         8.0,
-                        if ctrl.active { &brand_b } else { &border_b },
+                        &stroke_b,
                         if ctrl.active { 1.4 } else { 1.0 },
                     );
-                    let scheme_r = RectF {
-                        x: ctrl.rect.x + (ctrl.rect.width - 26.0) * 0.5,
-                        y: ctrl.rect.y + (ctrl.rect.height - 18.0) * 0.5,
-                        width: 26.0,
-                        height: 18.0,
+                    let show_label = ctrl.rect.height >= 48.0 && !ctrl.label.trim().is_empty();
+                    let (sw, sh, sy) = if show_label {
+                        (36.0_f32, 22.0_f32, ctrl.rect.y + 8.0)
+                    } else {
+                        (
+                            26.0_f32,
+                            18.0_f32,
+                            ctrl.rect.y + (ctrl.rect.height - 18.0) * 0.5,
+                        )
                     };
-                    let screen_b = self.make_brush(RgbaColor::from_hex(0x1f3a36, 0.92))?;
-                    let frame_brd_b = self.make_brush(RgbaColor::from_hex(0x3a524d, 0.85))?;
-                    self.fill_round(scheme_r, 3.0, &screen_b);
-                    if let ControlVisual::CamPreset(preset) = ctrl.visual {
-                        match preset {
-                            CamLayoutPreset::PictureInPicture => {
-                                self.stroke_round(scheme_r, 3.0, &frame_brd_b, 1.0);
-                                self.d2d_context.FillEllipse(
-                                    &D2D1_ELLIPSE {
-                                        point: D2D_POINT_2F {
-                                            x: scheme_r.x + scheme_r.width - 5.5,
-                                            y: scheme_r.y + scheme_r.height - 5.0,
-                                        },
-                                        radiusX: 3.0,
-                                        radiusY: 3.0,
-                                    },
-                                    &brand_b,
-                                );
-                            }
-                            CamLayoutPreset::DualFrame => {
-                                self.fill_round(
-                                    RectF {
-                                        x: scheme_r.x + scheme_r.width * 0.5,
-                                        y: scheme_r.y,
-                                        width: scheme_r.width * 0.5,
-                                        height: scheme_r.height,
-                                    },
-                                    2.5,
-                                    &brand_b,
-                                );
-                            }
-                            CamLayoutPreset::VerticalStack => {
-                                self.fill_round(
-                                    RectF {
-                                        x: scheme_r.x,
-                                        y: scheme_r.y + scheme_r.height * 0.62,
-                                        width: scheme_r.width,
-                                        height: scheme_r.height * 0.38,
-                                    },
-                                    2.0,
-                                    &brand_b,
-                                );
-                            }
-                            CamLayoutPreset::CameraOnly => {
-                                self.fill_round(scheme_r, 3.0, &brand_b);
-                            }
-                            CamLayoutPreset::NoWebcam => {
-                                // Solid slate frame with no camera overlay (exact Legacy 5th tile)
-                            }
-                        }
+                    let scheme_r = RectF {
+                        x: ctrl.rect.x + (ctrl.rect.width - sw) * 0.5,
+                        y: sy,
+                        width: sw,
+                        height: sh,
+                    };
+                    if let Some(p) = preset {
+                        self.draw_layout_preset_mini(scheme_r, p, alpha)?;
+                    }
+                    if show_label {
+                        self.draw_text(
+                            &ctrl.label,
+                            RectF {
+                                x: ctrl.rect.x + 2.0,
+                                y: scheme_r.y + scheme_r.height + 5.0,
+                                width: (ctrl.rect.width - 4.0).max(16.0),
+                                height: 15.0,
+                            },
+                            10.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Center,
+                            tokens.fg.with_alpha(alpha),
+                            &state.locale,
+                        )?;
                     }
                 }
                 PanelControlKind::CamBgModeTile => {
@@ -6056,15 +6529,36 @@ impl ZeroCopyGpuPipeline {
     ) -> Result<()> {
         let tokens = state.tokens();
         let r = ctrl.rect;
-        // 16:9 simulated camera background reflecting active AI background mode
+        // 16:9 static cached camera preview reflecting active AI background mode in 0 ms (`#196`, `#200`).
+        // NEVER decodes video or spawns ffmpeg on the UI thread; uses 1-time off-thread cached bitmaps!
+        let mut drew_real_webcam = false;
+        let has_webcam_asset = state.doc.assets.iter().any(|a| {
+            a.camera_track
+                .as_ref()
+                .is_some_and(|c| c.visible && !c.source_path.trim().is_empty())
+        });
+
         match state.cam_bg_mode {
+            CamBackgroundMode::None => {
+                let bg = self.make_brush(RgbaColor::from_hex(0x0b1018, 1.0))?;
+                self.fill_round(r, 8.0, &bg);
+                if has_webcam_asset {
+                    let cache = self.bitmap_cache.borrow();
+                    if let Some(bmp) = cache.get_cached_bitmap("__cam_static__") {
+                        draw_fitted_frame_bitmap(&self.d2d_context, bmp, r, 8.0, 0, state.cam_mirror, true);
+                        drew_real_webcam = true;
+                    }
+                }
+            }
             CamBackgroundMode::Transparent => {
+                // Checkerboard backdrop clipped cleanly inside rounded preview card
                 let d_b = self.make_brush(RgbaColor::from_hex(0x1f2937, 1.0))?;
                 let l_b = self.make_brush(RgbaColor::from_hex(0x334155, 1.0))?;
                 let cols = 12_usize;
                 let rows = 6_usize;
                 let cw = r.width / cols as f32;
                 let ch = r.height / rows as f32;
+                self.d2d_context.PushAxisAlignedClip(&d2d_rect(r), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                 for row in 0..rows {
                     for col in 0..cols {
                         self.d2d_context.FillRectangle(
@@ -6078,55 +6572,119 @@ impl ZeroCopyGpuPipeline {
                         );
                     }
                 }
+                self.d2d_context.PopAxisAlignedClip();
+                if has_webcam_asset {
+                    let cache = self.bitmap_cache.borrow();
+                    if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__") {
+                        draw_fitted_frame_bitmap(&self.d2d_context, cutout, r, 8.0, 0, state.cam_mirror, true);
+                        drew_real_webcam = true;
+                    }
+                }
             }
             CamBackgroundMode::Blur => {
                 let bg = self.make_brush(RgbaColor::from_hex(0x151e2c, 1.0))?;
                 self.fill_round(r, 8.0, &bg);
-                let halo1 = self.make_brush(RgbaColor::from_hex(0x38bdf8, 0.16))?;
-                let halo2 = self.make_brush(RgbaColor::from_hex(0x818cf8, 0.12))?;
-                self.d2d_context.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: r.x + r.width * 0.25, y: r.y + r.height * 0.35 },
-                        radiusX: 36.0,
-                        radiusY: 28.0,
-                    },
-                    &halo1,
-                );
-                self.d2d_context.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: r.x + r.width * 0.78, y: r.y + r.height * 0.65 },
-                        radiusX: 34.0,
-                        radiusY: 26.0,
-                    },
-                    &halo2,
-                );
+                let mut drew_bg = false;
+                if has_webcam_asset {
+                    let cache = self.bitmap_cache.borrow();
+                    if let Some(raw_bmp) = cache.get_cached_bitmap("__cam_static__") {
+                        draw_fitted_frame_bitmap(&self.d2d_context, raw_bmp, r, 8.0, 0, state.cam_mirror, true);
+                        if let Some(blur_bmp) = cache.get_cached_bitmap("__cam_blur__") {
+                            let blur_alpha = (state.cam_blur_intensity_pct / 100.0).clamp(0.15, 1.0);
+                            draw_fitted_frame_bitmap_alpha(
+                                &self.d2d_context,
+                                blur_bmp,
+                                r,
+                                8.0,
+                                0,
+                                state.cam_mirror,
+                                true,
+                                blur_alpha,
+                            );
+                        }
+                        drew_bg = true;
+                    }
+                    if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__") {
+                        draw_fitted_frame_bitmap(&self.d2d_context, cutout, r, 8.0, 0, state.cam_mirror, true);
+                        drew_real_webcam = true;
+                    }
+                }
+                if !drew_bg {
+                    let halo1 = self.make_brush(RgbaColor::from_hex(0x38bdf8, 0.16))?;
+                    let halo2 = self.make_brush(RgbaColor::from_hex(0x818cf8, 0.12))?;
+                    self.d2d_context.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: r.x + r.width * 0.25, y: r.y + r.height * 0.35 },
+                            radiusX: 36.0,
+                            radiusY: 28.0,
+                        },
+                        &halo1,
+                    );
+                    self.d2d_context.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: r.x + r.width * 0.78, y: r.y + r.height * 0.65 },
+                            radiusX: 34.0,
+                            radiusY: 26.0,
+                        },
+                        &halo2,
+                    );
+                }
             }
             CamBackgroundMode::Custom => {
-                let hex_u32 = u32::from_str_radix(state.cam_custom_bg.trim_start_matches('#'), 16)
-                    .unwrap_or(0x10b981);
-                let bg = self.make_brush(RgbaColor::from_hex(hex_u32, 0.92))?;
-                self.fill_round(r, 8.0, &bg);
-            }
-            CamBackgroundMode::None => {
-                let bg = self.make_brush(RgbaColor::from_hex(0x0b1018, 1.0))?;
-                self.fill_round(r, 8.0, &bg);
-            }
-        }
-
-        // Real webcam video frame inside WebcamFraming (falls back to stylized silhouette if absent)
-        let webcam_src = state.doc.assets.iter().find_map(|a| {
-            a.camera_track
-                .as_ref()
-                .filter(|c| c.visible && !c.source_path.trim().is_empty())
-                .map(|c| (c.source_path.as_str(), c.offset_ms as f64 / 1000.0))
-        });
-        let mut drew_real_webcam = false;
-        if let Some((cam_path, offset_sec)) = webcam_src {
-            let wt = (state.timeline_sec - offset_sec).max(0.0);
-            let mut cache = self.bitmap_cache.borrow_mut();
-            if let Some(bmp) = cache.get_video_frame_bitmap(&self.d2d_context, cam_path, wt, 480, 270) {
-                draw_fitted_frame_bitmap(&self.d2d_context, bmp, r, 8.0, 0, state.cam_mirror, true);
-                drew_real_webcam = true;
+                // Render chosen custom wallpaper image, gradient, or solid hex behind the alpha-matted cutout!
+                let mut drew_custom_bg = false;
+                let custom = state.cam_custom_bg.trim();
+                if let Some((c0, c1)) = parse_wallpaper_gradient_colors(custom) {
+                    if let Some(gb) = self.make_linear_gradient_brush(
+                        D2D_POINT_2F { x: r.x, y: r.y },
+                        D2D_POINT_2F { x: r.x + r.width, y: r.y + r.height },
+                        RgbaColor { r: c0[0], g: c0[1], b: c0[2], a: 1.0 },
+                        RgbaColor { r: c1[0], g: c1[1], b: c1[2], a: 1.0 },
+                    ) {
+                        self.d2d_context.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT { rect: d2d_rect(r), radiusX: 8.0, radiusY: 8.0 },
+                            &gb,
+                        );
+                        drew_custom_bg = true;
+                    }
+                } else if custom.starts_with("/wallpapers/wallpaper") {
+                    if let Some(num) = custom
+                        .trim_start_matches("/wallpapers/wallpaper")
+                        .split('.')
+                        .next()
+                        .and_then(|s| s.parse::<u8>().ok())
+                    {
+                        if let Some(ref pub_dir) = self.public_dir {
+                            let mut cache = self.bitmap_cache.borrow_mut();
+                            if let Some(bmp) = cache.get_wallpaper_thumb(&self.d2d_context, pub_dir, num) {
+                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, r, 8.0);
+                                drew_custom_bg = true;
+                            }
+                        }
+                    }
+                } else if !custom.is_empty() && !custom.starts_with('#') {
+                    let p = std::path::Path::new(custom.trim_start_matches("file:///"));
+                    if p.is_file() {
+                        let mut cache = self.bitmap_cache.borrow_mut();
+                        if let Some(bmp) = cache.get_file_bitmap(&self.d2d_context, p) {
+                            draw_rounded_cover_bitmap(&self.d2d_context, bmp, r, 8.0);
+                            drew_custom_bg = true;
+                        }
+                    }
+                }
+                if !drew_custom_bg {
+                    let hex_u32 = u32::from_str_radix(custom.trim_start_matches('#'), 16)
+                        .unwrap_or(0x10b981);
+                    let bg = self.make_brush(RgbaColor::from_hex(hex_u32, 0.94))?;
+                    self.fill_round(r, 8.0, &bg);
+                }
+                if has_webcam_asset {
+                    let cache = self.bitmap_cache.borrow();
+                    if let Some(cutout) = cache.get_cached_bitmap("__cam_cutout__") {
+                        draw_fitted_frame_bitmap(&self.d2d_context, cutout, r, 8.0, 0, state.cam_mirror, true);
+                        drew_real_webcam = true;
+                    }
+                }
             }
         }
         if !drew_real_webcam {

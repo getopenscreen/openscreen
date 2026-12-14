@@ -189,11 +189,17 @@ impl ZeroCopyGpuPipeline {
                         None,
                     );
                 }
-                let active = kind == TimelineToolKind::AutoFocusAll && state.auto_focus_all;
+                let over_clip = state.doc.timeline.clips.iter().any(|c| {
+                    state.timeline_sec >= c.timeline_start_sec
+                        && state.timeline_sec <= c.timeline_end_sec + 0.05
+                });
+                let disabled = kind == TimelineToolKind::ChangeLayout && !over_clip;
+                let active = (kind == TimelineToolKind::AutoFocusAll && state.auto_focus_all)
+                    || (kind == TimelineToolKind::ChangeLayout && state.layout_change_popover_open);
                 if active {
                     let soft = self.make_brush(tokens.accent_soft)?;
                     self.fill_round(rect, 8.0, &soft);
-                } else if is_hov(rect) {
+                } else if !disabled && is_hov(rect) {
                     self.fill_round(rect, 8.0, &s2_b);
                 }
                 let icon = match kind {
@@ -204,7 +210,7 @@ impl ZeroCopyGpuPipeline {
                     TimelineToolKind::AddSpeed => VectorIcon::Clock,
                     TimelineToolKind::AddZoom => VectorIcon::ZoomIn,
                     TimelineToolKind::AutoFocusAll => VectorIcon::Crosshair,
-                    TimelineToolKind::SplitClip => VectorIcon::PanelsTopLeft,
+                    TimelineToolKind::ChangeLayout => VectorIcon::PanelsTopLeft,
                     TimelineToolKind::ClearTimeline => VectorIcon::Eraser,
                 };
                 self.draw_vec_icon(
@@ -212,7 +218,13 @@ impl ZeroCopyGpuPipeline {
                     rect.x + rect.width * 0.5,
                     rect.y + rect.height * 0.5,
                     15.5,
-                    if active { tokens.brand } else { tokens.muted },
+                    if disabled {
+                        tokens.muted.with_alpha(0.38)
+                    } else if active {
+                        tokens.brand
+                    } else {
+                        tokens.muted
+                    },
                 );
             }
 
@@ -535,28 +547,32 @@ impl ZeroCopyGpuPipeline {
             }
         }
 
-        // ── Lane Strips & Empty Hints (Edit Mode) ───────────────────────────
+        // ── Lane Strips & Dynamic Empty Hints (Edit Mode, `#198.1`) ─────────
         if state.mode == EditorWorkspaceMode::Edit {
+            let ann_hint = state.tr_annotation_hint();
+            let spd_hint = state.tr_speed_hint();
+            let trim_hint = state.tr_trim_hint();
+            let zoom_hint = state.tr_zoom_hint();
             let aud_hint = state.tr_audio_hint();
             for (lane_r, hint_text, has_items) in [
                 (
                     layout.lane_ann_rect,
-                    None,
+                    Some(ann_hint.as_str()),
                     !state.doc.annotations.is_empty(),
                 ),
                 (
                     layout.lane_speed_rect,
-                    None,
+                    Some(spd_hint.as_str()),
                     !state.doc.timeline.speed_ranges.is_empty(),
                 ),
                 (
                     layout.lane_trim_rect,
-                    None,
+                    Some(trim_hint.as_str()),
                     !state.doc.timeline.trim_ranges.is_empty(),
                 ),
                 (
                     layout.lane_zoom_rect,
-                    None,
+                    Some(zoom_hint.as_str()),
                     !state.doc.zoom_ranges.is_empty(),
                 ),
                 (
@@ -568,16 +584,123 @@ impl ZeroCopyGpuPipeline {
                 self.fill_round(lane_r, 8.0, &s1_b);
                 if !has_items {
                     if let Some(hint) = hint_text {
+                        // Centered strictly in the visible viewport span `[scrub_track.x .. +width]`
+                        let vis_r = RectF {
+                            x: layout.scrub_track.x,
+                            y: lane_r.y,
+                            width: layout.scrub_track.width,
+                            height: lane_r.height,
+                        };
                         self.draw_text(
                             hint,
-                            lane_r,
+                            vis_r,
                             12.0,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            DWRITE_FONT_WEIGHT_NORMAL,
                             FontFamilyKind::Ui,
                             TextAlignKind::Center,
                             tokens.meta,
                             &state.locale,
                         )?;
+                    }
+                }
+            }
+
+            // ── Conditional LayoutLane (`LayoutLane.tsx`, directly below Zoom lane) ─
+            if let Some(lane_r) = layout.lane_layout_rect {
+                self.fill_round(lane_r, 8.0, &s1_b);
+                let seg_bg_b = self.make_brush(RgbaColor {
+                    r: tokens.surface_2.r * 0.88 + tokens.brand.r * 0.12,
+                    g: tokens.surface_2.g * 0.88 + tokens.brand.g * 0.12,
+                    b: tokens.surface_2.b * 0.88 + tokens.brand.b * 0.12,
+                    a: 1.0,
+                })?;
+                let seg_hov_b = self.make_brush(RgbaColor {
+                    r: tokens.surface_2.r * 0.78 + tokens.brand.r * 0.22,
+                    g: tokens.surface_2.g * 0.78 + tokens.brand.g * 0.22,
+                    b: tokens.surface_2.b * 0.78 + tokens.brand.b * 0.22,
+                    a: 1.0,
+                })?;
+                let seg_sel_b = self.make_brush(tokens.brand)?;
+                let bound_b = self.make_brush(tokens.brand.with_alpha(0.85))?;
+                let bound_hot_b = self.make_brush(tokens.fg_emphasis)?;
+                for seg in &layout.layout_segments {
+                    let hov_seg = is_hov(seg.rect);
+                    self.fill_round(seg.rect, 5.0, if hov_seg { &seg_hov_b } else { &seg_bg_b });
+                    self.stroke_round(
+                        seg.rect,
+                        5.0,
+                        if seg.selected { &seg_sel_b } else { &border_b },
+                        if seg.selected { 1.8 } else { 1.0 },
+                    );
+                    let show_lbl = seg.rect.width > 110.0;
+                    let mini_w = 23.0_f32;
+                    let mini_h = 16.0_f32.min((seg.rect.height - 6.0).max(10.0));
+                    let lbl = if show_lbl {
+                        crate::ui_model::layout_preset_display_name(state, seg.preset)
+                    } else {
+                        String::new()
+                    };
+                    let lbl_w = if show_lbl {
+                        self.measure_text_width(
+                            &lbl,
+                            11.0,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::Ui,
+                            &state.locale,
+                        )
+                        .min((seg.rect.width - mini_w - 20.0).max(0.0))
+                    } else {
+                        0.0
+                    };
+                    let group_w = if show_lbl { mini_w + 7.0 + lbl_w } else { mini_w };
+                    if seg.rect.width >= mini_w + 6.0 {
+                        let gx = seg.rect.x + ((seg.rect.width - group_w) * 0.5).max(3.0);
+                        let mini_r = RectF {
+                            x: gx,
+                            y: seg.rect.y + (seg.rect.height - mini_h) * 0.5,
+                            width: mini_w,
+                            height: mini_h,
+                        };
+                        self.draw_layout_preset_mini(mini_r, seg.preset, 1.0)?;
+                        if show_lbl && lbl_w > 6.0 {
+                            self.draw_text(
+                                &lbl,
+                                RectF {
+                                    x: gx + mini_w + 7.0,
+                                    y: seg.rect.y,
+                                    width: lbl_w + 6.0,
+                                    height: seg.rect.height,
+                                },
+                                11.0,
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                tokens.fg,
+                                &state.locale,
+                            )?;
+                        }
+                    }
+                }
+                // Draw draggable boundary handles on top of adjacent segment edges
+                for seg in &layout.layout_segments {
+                    if let Some(bh) = seg.boundary_handle {
+                        let dragging_this = matches!(
+                            &state.active_drag,
+                            Some(ActiveDrag::LayoutBoundary { segment_id, .. }) if segment_id == &seg.id
+                        );
+                        let hot = dragging_this || is_hov(bh);
+                        let bar_w = if hot { 3.0 } else { 2.0 };
+                        let bar_h = 14.0_f32.min((bh.height - 4.0).max(8.0));
+                        self.fill_round(
+                            RectF {
+                                x: bh.x + (bh.width - bar_w) * 0.5,
+                                y: bh.y + (bh.height - bar_h) * 0.5,
+                                width: bar_w,
+                                height: bar_h,
+                            },
+                            1.0,
+                            if hot { &bound_hot_b } else { &bound_b },
+                        );
                     }
                 }
             }
@@ -695,6 +818,7 @@ impl ZeroCopyGpuPipeline {
                 TimelinePillKind::Annotation => tokens.annotation,
                 TimelinePillKind::Speed => tokens.speed,
                 TimelinePillKind::Audio => audio_pink,
+                TimelinePillKind::Layout => tokens.brand,
             };
             let top_col = if pill.kind == TimelinePillKind::Clip {
                 match tokens.mode {
@@ -1122,6 +1246,7 @@ impl ZeroCopyGpuPipeline {
                     TimelinePillKind::Zoom => VectorIcon::ZoomIn,
                     TimelinePillKind::Audio => VectorIcon::Music,
                     TimelinePillKind::Clip => VectorIcon::Film,
+                    TimelinePillKind::Layout => VectorIcon::PanelsTopLeft,
                 };
                 self.draw_vec_icon(
                     icon,

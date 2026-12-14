@@ -508,35 +508,11 @@ impl ZeroCopyGpuPipeline {
         self.fill_round(pv, 10.0, &pv_bg);
         self.stroke_round(pv, 10.0, &pv_brd, 1.0);
 
-        // Real decoded video frame inside `pv` (falls back to schematic window only if unavailable)
-        let active_clip_path = state
-            .editing_clip_id
-            .as_deref()
-            .and_then(|cid| state.doc.timeline.clips.iter().find(|c| c.id == cid))
-            .or_else(|| state.doc.timeline.clips.first())
-            .and_then(|c| state.doc.assets.iter().find(|a| a.id == c.asset_id))
-            .map(|a| a.original_path.as_str());
+        // Zero-copy D3D11VA decoded clip frame from `AsyncVideoWorker` (rotation already applied on GPU, `#201`).
         let mut drew_real_frame = false;
-        if let Some(vid_path) = active_clip_path {
-            let mut cache = self.bitmap_cache.borrow_mut();
-            if let Some(bmp) = cache.get_video_frame_bitmap(
-                &self.d2d_context,
-                vid_path,
-                state.edit_clip_playhead_sec,
-                960,
-                540,
-            ) {
-                draw_fitted_frame_bitmap(
-                    &self.d2d_context,
-                    bmp,
-                    pv,
-                    8.0,
-                    state.edit_clip_rotation_deg.into(),
-                    false,
-                    false,
-                );
-                drew_real_frame = true;
-            }
+        if let Some(bmp) = self.latest_edit_clip_d2d_bitmap() {
+            draw_fitted_frame_bitmap(&self.d2d_context, &bmp, pv, 8.0, 0, false, false);
+            drew_real_frame = true;
         }
         if !drew_real_frame {
             // Simulated video frame fallback when no file video frame could be decoded

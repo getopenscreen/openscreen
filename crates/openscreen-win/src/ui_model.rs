@@ -495,6 +495,7 @@ pub enum TimelinePillKind {
     Annotation,
     Speed,
     Audio,
+    Layout,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -617,7 +618,7 @@ pub enum TimelineToolKind {
     AddSpeed,
     AddZoom,
     AutoFocusAll,
-    SplitClip,
+    ChangeLayout,
     ClearTimeline,
 }
 
@@ -829,6 +830,7 @@ pub enum ControlVisual {
     SolidSwatch(u32),
     FrameTile(crate::lucide_data::VectorIcon),
     CamPreset(CamLayoutPreset),
+    CamPresetDisabled(CamLayoutPreset),
     CamShape(CamMaskShape),
     CamBgMode(CamBackgroundMode),
     CamAnchor(CamAnchorKind),
@@ -1149,6 +1151,12 @@ pub enum InspectorControlAction {
     ToggleCursorType(String),
     AutoEnhanceZooms,
     AutoEnhanceSmartCuts,
+    AddLayoutChange(CamLayoutPreset),
+    SetLayoutSegmentPreset {
+        segment_id: String,
+        preset: CamLayoutPreset,
+    },
+    RemoveLayoutChange(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1163,6 +1171,86 @@ pub struct PanelControl {
     pub swatch_colors: Option<[u32; 2]>,
     pub visual: ControlVisual,
     pub action: InspectorControlAction,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutSegmentRect {
+    pub id: String,
+    pub ids: Vec<String>,
+    pub index: usize,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub preset: CamLayoutPreset,
+    pub selected: bool,
+    pub rect: RectF,
+    pub boundary_handle: Option<RectF>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TooltipSide {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorTooltipSpec {
+    pub id: String,
+    pub text: String,
+    pub shortcut: Option<String>,
+    pub anchor: RectF,
+    pub preferred_side: TooltipSide,
+}
+
+pub fn cam_preset_to_core(p: CamLayoutPreset) -> openscreen_core::document::LayoutPreset {
+    match p {
+        CamLayoutPreset::PictureInPicture => openscreen_core::document::LayoutPreset::PictureInPicture,
+        CamLayoutPreset::DualFrame => openscreen_core::document::LayoutPreset::DualFrame,
+        CamLayoutPreset::VerticalStack => openscreen_core::document::LayoutPreset::VerticalStack,
+        CamLayoutPreset::CameraOnly => openscreen_core::document::LayoutPreset::CameraOnly,
+        CamLayoutPreset::NoWebcam => openscreen_core::document::LayoutPreset::NoWebcam,
+    }
+}
+
+pub fn core_to_cam_preset(p: openscreen_core::document::LayoutPreset) -> CamLayoutPreset {
+    match p {
+        openscreen_core::document::LayoutPreset::PictureInPicture => CamLayoutPreset::PictureInPicture,
+        openscreen_core::document::LayoutPreset::DualFrame => CamLayoutPreset::DualFrame,
+        openscreen_core::document::LayoutPreset::VerticalStack => CamLayoutPreset::VerticalStack,
+        openscreen_core::document::LayoutPreset::CameraOnly => CamLayoutPreset::CameraOnly,
+        openscreen_core::document::LayoutPreset::NoWebcam => CamLayoutPreset::NoWebcam,
+    }
+}
+
+pub fn layout_preset_display_name(state: &EditorPilotState, p: CamLayoutPreset) -> String {
+    match p {
+        CamLayoutPreset::PictureInPicture => state
+            .tr_bi("timeline.layouts.picture-in-picture", "Picture in picture", "Incrustation")
+            .to_string(),
+        CamLayoutPreset::DualFrame => state
+            .tr_bi("timeline.layouts.dual-frame", "Side by side", "Côte à côte")
+            .to_string(),
+        CamLayoutPreset::VerticalStack => state
+            .tr_bi("timeline.layouts.vertical-stack", "Top / bottom", "Haut / bas")
+            .to_string(),
+        CamLayoutPreset::CameraOnly => state
+            .tr_bi("timeline.layouts.camera-only", "Camera only", "Caméra seule")
+            .to_string(),
+        CamLayoutPreset::NoWebcam => state
+            .tr_bi("timeline.layouts.no-webcam", "Screen only", "Écran seul")
+            .to_string(),
+    }
+}
+
+pub fn format_layout_from_until(state: &EditorPilotState, start_sec: f64, end_sec: f64) -> String {
+    let raw = state.tr_bi(
+        "timeline.layouts.fromUntil",
+        "From {{start}} to {{end}}",
+        "De {{start}} à {{end}}",
+    );
+    raw.replace("{{start}}", &format_timecode(start_sec))
+        .replace("{{end}}", &format_timecode(end_sec))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1233,12 +1321,14 @@ pub struct EditorLayout {
     pub scrub_track: RectF,
     pub lane_clip_rect: RectF,
     pub lane_zoom_rect: RectF,
+    pub lane_layout_rect: Option<RectF>,
     pub lane_ann_rect: RectF,
     pub lane_speed_rect: RectF,
     pub lane_trim_rect: RectF,
     pub lane_audio_rect: RectF,
     pub playhead_x: f32,
     pub pills: Vec<TimelinePillRect>,
+    pub layout_segments: Vec<LayoutSegmentRect>,
     pub zoom_trails: Vec<ZoomTrailRect>,
     pub overlays: Vec<OverlayHitBox>,
     pub app_menu_panel: Option<RectF>,
@@ -1274,6 +1364,13 @@ pub struct EditorLayout {
     pub chat_content_height: f32,
     pub auto_enhance_popover_panel: Option<RectF>,
     pub auto_enhance_popover_controls: Vec<PanelControl>,
+    pub layout_popover_panel: Option<RectF>,
+    pub layout_popover_header: String,
+    pub layout_popover_no_camera: bool,
+    pub layout_popover_controls: Vec<PanelControl>,
+    pub nav_thumb_rect: Option<RectF>,
+    pub nav_left_grip: Option<RectF>,
+    pub nav_right_grip: Option<RectF>,
     pub media_detail_panel: Option<RectF>,
     pub media_detail_controls: Vec<PanelControl>,
 }
@@ -2362,6 +2459,11 @@ pub enum ActiveDrag {
     TranscriptProseSelect {
         anchor_word_id: String,
     },
+    LayoutBoundary {
+        segment_id: String,
+        orig_start_sec: f64,
+        orig_doc: Box<AxcutDocument>,
+    },
     TimelineAudioSlip {
         id: String,
         anchor_x: f32,
@@ -2762,6 +2864,11 @@ pub struct EditorPilotState {
     pub cursor_as_arrow: Vec<String>,
     pub recorded_cursor_types: Vec<String>,
     pub auto_enhance_popover_open: bool,
+    pub layout_change_popover_open: bool,
+    pub hover_tooltip_target: Option<EditorTooltipSpec>,
+    pub hover_tooltip_since: Option<std::time::Instant>,
+    pub hover_tooltip_visible: bool,
+    pub hover_tooltip_last_closed_at: Option<std::time::Instant>,
 }
 
 /// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
@@ -2970,12 +3077,12 @@ impl EditorPilotState {
             .and_then(|m| m.get("webcamRoundness"))
             .and_then(|v| v.as_f64())
             .map(|r| (r * 100.0).clamp(0.0, 100.0) as f32)
-            .unwrap_or(if cam_mask_shape == CamMaskShape::Square { 100.0 } else { 15.0 });
+            .unwrap_or(if cam_mask_shape == CamMaskShape::Square { 70.0 } else { 40.0 });
         let cam_size_pct = legacy
             .and_then(|m| m.get("webcamSizePreset"))
             .and_then(|v| v.as_f64())
             .map(|s| (s as f32).clamp(12.0, 50.0))
-            .unwrap_or(24.0);
+            .unwrap_or(40.0);
         let cam_anchor = legacy
             .and_then(|m| m.get("webcamAnchor"))
             .and_then(|v| v.as_str())
@@ -3323,6 +3430,11 @@ impl EditorPilotState {
             cursor_as_arrow,
             recorded_cursor_types,
             auto_enhance_popover_open: false,
+            layout_change_popover_open: false,
+            hover_tooltip_target: None,
+            hover_tooltip_since: None,
+            hover_tooltip_visible: false,
+            hover_tooltip_last_closed_at: None,
         }
     }
 
@@ -3331,11 +3443,7 @@ impl EditorPilotState {
             || !self.doc.timeline.trim_ranges.is_empty()
             || !self.doc.timeline.speed_ranges.is_empty()
             || !self.doc.annotations.is_empty()
-            || self
-                .doc
-                .layout_regions
-                .as_ref()
-                .is_some_and(|v| !v.is_empty())
+            || openscreen_core::layout_regions::has_layout_lane(&self.doc)
     }
 
     pub fn sync_edit_clip_crop_px_drafts(&mut self) {
@@ -4112,14 +4220,191 @@ impl EditorPilotState {
         raw.replace("{{key}}", shortcut)
     }
 
+    pub fn tr_annotation_hint(&self) -> String {
+        let k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddAnnotation)
+            .format_keycap();
+        self.tr_hint(
+            "timeline.hints.pressAnnotation",
+            &k,
+            "Press {{key}} to add annotation",
+            "Appuyez sur {{key}} pour ajouter une annotation",
+        )
+    }
+
+    pub fn tr_speed_hint(&self) -> String {
+        let k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddSpeed)
+            .format_keycap();
+        self.tr_hint(
+            "timeline.hints.pressSpeed",
+            &k,
+            "Press {{key}} to add speed",
+            "Appuyez sur {{key}} pour ajouter une vitesse",
+        )
+    }
+
+    pub fn tr_trim_hint(&self) -> String {
+        let k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddTrim)
+            .format_keycap();
+        self.tr_hint(
+            "timeline.hints.pressTrim",
+            &k,
+            "Press {{key}} to add trim",
+            "Appuyez sur {{key}} pour ajouter une coupe",
+        )
+    }
+
+    pub fn tr_zoom_hint(&self) -> String {
+        let k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddZoom)
+            .format_keycap();
+        self.tr_hint(
+            "timeline.hints.pressZoom",
+            &k,
+            "Press {{key}} to add zoom",
+            "Appuyez sur {{key}} pour ajouter un zoom",
+        )
+    }
+
     pub fn tr_audio_hint(&self) -> String {
+        let aud_k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::AddAudio)
+            .format_keycap();
+        let vo_k = self
+            .shortcuts
+            .binding_for(crate::shortcuts_store::ShortcutActionId::RecordVoiceover)
+            .format_keycap();
         let raw = self.tr_bi(
             "timeline.hints.pressAudio",
             "Press {{audioKey}} to add audio, {{voiceoverKey}} to record a voiceover",
             "Appuyez sur {{audioKey}} pour ajouter de l'audio, {{voiceoverKey}} pour enregistrer une voix off",
         );
-        raw.replace("{{audioKey}}", "M")
-            .replace("{{voiceoverKey}}", "V")
+        raw.replace("{{audioKey}}", &aud_k)
+            .replace("{{voiceoverKey}}", &vo_k)
+    }
+
+    pub const TOOLTIP_OPEN_DELAY_MS: u64 = 400;
+    pub const TOOLTIP_INSTANT_SWITCH_WINDOW_MS: u64 = 300;
+
+    pub fn has_blocking_tooltip_overlay(&self) -> bool {
+        self.active_drag.is_some()
+            || self.open_dropdown.is_some()
+            || self.app_menu_open
+            || self.presets_menu_open
+            || self.audio_popover_open
+            || self.auto_enhance_popover_open
+            || self.layout_change_popover_open
+            || self.clip_picker_open
+            || self.dialog != ActiveDialog::None
+    }
+
+    /// Update global Editor hover tooltip target using exact `tooltips.md §5` timing:
+    /// - 400 ms delay on cold hover,
+    /// - 0 ms instant switch between neighboring controls (while visible or within 300 ms of closing),
+    /// - immediate dismissal while dragging or when any menu/popover/dialog is open.
+    ///
+    /// Returns `true` when visual tooltip visibility or displayed content changed.
+    pub fn update_hover_tooltip(
+        &mut self,
+        next: Option<EditorTooltipSpec>,
+        now: std::time::Instant,
+    ) -> bool {
+        if self.has_blocking_tooltip_overlay() {
+            return self.dismiss_hover_tooltip(now, false);
+        }
+        let Some(spec) = next else {
+            return self.dismiss_hover_tooltip(now, true);
+        };
+        let same_target = self
+            .hover_tooltip_target
+            .as_ref()
+            .is_some_and(|cur| cur.id == spec.id);
+        if same_target {
+            let text_changed = self
+                .hover_tooltip_target
+                .as_ref()
+                .is_some_and(|cur| cur.text != spec.text || cur.shortcut != spec.shortcut);
+            self.hover_tooltip_target = Some(spec);
+            if !self.hover_tooltip_visible
+                && self.hover_tooltip_since.is_some_and(|t| {
+                    now.saturating_duration_since(t)
+                        >= std::time::Duration::from_millis(Self::TOOLTIP_OPEN_DELAY_MS)
+                })
+            {
+                self.hover_tooltip_visible = true;
+                return true;
+            }
+            return self.hover_tooltip_visible && text_changed;
+        }
+        let instant = self.hover_tooltip_visible
+            || self.hover_tooltip_last_closed_at.is_some_and(|t| {
+                now.saturating_duration_since(t)
+                    <= std::time::Duration::from_millis(Self::TOOLTIP_INSTANT_SWITCH_WINDOW_MS)
+            });
+        self.hover_tooltip_target = Some(spec);
+        self.hover_tooltip_since = Some(now);
+        let was_visible = self.hover_tooltip_visible;
+        self.hover_tooltip_visible = instant;
+        instant || was_visible
+    }
+
+    /// Check whether a pending cold-hover tooltip has reached its 400 ms delay.
+    pub fn poll_hover_tooltip(&mut self, now: std::time::Instant) -> bool {
+        if self.has_blocking_tooltip_overlay() {
+            return self.dismiss_hover_tooltip(now, false);
+        }
+        if !self.hover_tooltip_visible && self.hover_tooltip_target.is_some() {
+            if let Some(since) = self.hover_tooltip_since {
+                if now.saturating_duration_since(since)
+                    >= std::time::Duration::from_millis(Self::TOOLTIP_OPEN_DELAY_MS)
+                {
+                    self.hover_tooltip_visible = true;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Immediately dismiss any active or armed hover tooltip (`WM_MOUSELEAVE`, click, drag, wheel, Escape, popover).
+    pub fn dismiss_hover_tooltip(
+        &mut self,
+        now: std::time::Instant,
+        record_closed_window: bool,
+    ) -> bool {
+        let was_visible = self.hover_tooltip_visible;
+        if was_visible && record_closed_window {
+            self.hover_tooltip_last_closed_at = Some(now);
+        } else if !record_closed_window {
+            self.hover_tooltip_last_closed_at = None;
+        }
+        self.hover_tooltip_target = None;
+        self.hover_tooltip_since = None;
+        self.hover_tooltip_visible = false;
+        was_visible
+    }
+
+    /// Remaining milliseconds until an armed tooltip should appear (used to cap `MsgWaitForMultipleObjectsEx`
+    /// without spinning).
+    pub fn tooltip_remaining_delay_ms(&self, now: std::time::Instant) -> Option<u32> {
+        if self.hover_tooltip_visible || self.has_blocking_tooltip_overlay() {
+            return None;
+        }
+        let _ = self.hover_tooltip_target.as_ref()?;
+        let since = self.hover_tooltip_since?;
+        let elapsed = now.saturating_duration_since(since).as_millis() as u64;
+        if elapsed >= Self::TOOLTIP_OPEN_DELAY_MS {
+            Some(1)
+        } else {
+            Some((Self::TOOLTIP_OPEN_DELAY_MS - elapsed).min(400) as u32)
+        }
     }
 
     pub fn tokens(&self) -> ThemeTokens {
@@ -4310,15 +4595,15 @@ impl EditorPilotState {
             .and_then(|v| v.as_f64())
             .map(|r| (r * 100.0).clamp(0.0, 100.0) as f32)
             .unwrap_or(if self.cam_mask_shape == CamMaskShape::Square {
-                100.0
+                70.0
             } else {
-                15.0
+                40.0
             });
         self.cam_size_pct = legacy
             .and_then(|m| m.get("webcamSizePreset"))
             .and_then(|v| v.as_f64())
             .map(|s| (s as f32).clamp(12.0, 50.0))
-            .unwrap_or(24.0);
+            .unwrap_or(40.0);
         self.cam_anchor = legacy
             .and_then(|m| m.get("webcamAnchor"))
             .and_then(|v| v.as_str())
@@ -4716,6 +5001,9 @@ fn panel_action_undo_label(action: &InspectorControlAction, dragging: bool) -> O
         | InspectorControlAction::SetCaptionMaxWords(_)
         | InspectorControlAction::SelectCaptionDisplayLang(_)
         | InspectorControlAction::SetCaptionLane(_) => Some("Update captions"),
+        InspectorControlAction::AddLayoutChange(_) => Some("Change layout"),
+        InspectorControlAction::SetLayoutSegmentPreset { .. } => Some("Change layout preset"),
+        InspectorControlAction::RemoveLayoutChange(_) => Some("Remove layout change"),
         _ => None,
     }
 }
@@ -6599,6 +6887,51 @@ impl EditorPilotState {
                 }
                 self.sync_cursor_click_sound_to_doc();
             }
+            InspectorControlAction::AddLayoutChange(preset) => {
+                let next = openscreen_core::layout_regions::add_layout_change(
+                    &self.doc,
+                    self.timeline_sec,
+                    cam_preset_to_core(preset),
+                );
+                if next != self.doc {
+                    self.doc = next;
+                    self.sync_cached_fields_from_doc();
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+                self.layout_change_popover_open = false;
+            }
+            InspectorControlAction::SetLayoutSegmentPreset { segment_id, preset } => {
+                let next = openscreen_core::layout_regions::set_layout_preset(
+                    &self.doc,
+                    &segment_id,
+                    cam_preset_to_core(preset),
+                );
+                if next != self.doc {
+                    self.doc = next;
+                    self.sync_cached_fields_from_doc();
+                    if !openscreen_core::layout_regions::has_layout_lane(&self.doc)
+                        && self.selected_id.as_deref() == Some(segment_id.as_str())
+                    {
+                        self.selected_id = None;
+                    }
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+            }
+            InspectorControlAction::RemoveLayoutChange(segment_id) => {
+                let next = openscreen_core::layout_regions::remove_layout_change(
+                    &self.doc,
+                    &segment_id,
+                );
+                if next != self.doc {
+                    self.doc = next;
+                    self.sync_cached_fields_from_doc();
+                    self.selected_id = None;
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                }
+            }
             InspectorControlAction::UnsavedDiscard
             | InspectorControlAction::UnsavedSaveContinue
             | InspectorControlAction::OpenProjectConfirm(_)
@@ -7305,6 +7638,11 @@ pub enum UiControlHit {
     DismissDropdown,
     DismissAudioPopover,
     DismissAutoEnhancePopover,
+    DismissLayoutPopover,
+    LayoutBoundaryHandle {
+        segment_id: String,
+        start_sec: f64,
+    },
     ChatModelPill,
     UpdateAvailableClick,
 }
@@ -7850,9 +8188,19 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     };
 
     // ── Body & Timeline Regions solved via Taffy Flexbox Engine ───────────────
+    let show_layout_lane = state.mode == EditorWorkspaceMode::Edit
+        && openscreen_core::layout_regions::has_layout_lane(&state.doc);
     let body_top = tokens.topbar_h;
     let bottom_h = match state.mode {
-        EditorWorkspaceMode::Edit => tokens.bottom_h.min((h - body_top) * 0.48),
+        EditorWorkspaceMode::Edit => {
+            let base = if show_layout_lane {
+                tokens.bottom_h + 32.0
+            } else {
+                tokens.bottom_h
+            };
+            let max_frac = if show_layout_lane { 0.52 } else { 0.48 };
+            base.min((h - body_top) * max_frac)
+        }
         EditorWorkspaceMode::Media => 188.0_f32.min((h - body_top) * 0.32),
         EditorWorkspaceMode::Rec => 0.0,
     };
@@ -8553,7 +8901,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             TimelineToolKind::AddSpeed,
             TimelineToolKind::AddZoom,
             TimelineToolKind::AutoFocusAll,
-            TimelineToolKind::SplitClip,
+            TimelineToolKind::ChangeLayout,
         ];
         if state.has_clearable_timeline_regions() {
             tools.push(TimelineToolKind::ClearTimeline);
@@ -8706,9 +9054,21 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         width: track_w,
         height: lane_audio_h,
     };
+    let layout_lane_h = if compact_lanes { 24.0 } else { 28.0 };
+    let (lane_layout_rect, above_layout_y) = if show_layout_lane {
+        let lr = RectF {
+            x: track_x,
+            y: lane_audio_rect.y - lane_gap - layout_lane_h,
+            width: track_w,
+            height: layout_lane_h,
+        };
+        (Some(lr), lr.y)
+    } else {
+        (None, lane_audio_rect.y)
+    };
     let lane_zoom_rect = RectF {
         x: track_x,
-        y: lane_audio_rect.y - lane_gap - effect_h,
+        y: above_layout_y - lane_gap - effect_h,
         width: track_w,
         height: effect_h,
     };
@@ -9004,6 +9364,91 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             });
         }
     }
+
+    // ── LayoutLane segments & draggable boundary handles (shown when > 1 layout segment) ─
+    let mut layout_segments = Vec::new();
+    if let Some(lane_r) = lane_layout_rect {
+        let runs = openscreen_core::layout_regions::layout_runs(&state.doc);
+        for (index, run) in runs.iter().enumerate() {
+            let (sx, sw) = span_x_for(run.start, run.end);
+            if sw < 2.0 {
+                continue;
+            }
+            let primary_id = run
+                .ids
+                .first()
+                .cloned()
+                .unwrap_or_else(|| format!("layout_seg_{index}"));
+            let selected = state
+                .selected_id
+                .as_deref()
+                .is_some_and(|sel| run.ids.iter().any(|x| x == sel));
+            let seg_rect = RectF {
+                x: sx,
+                y: lane_r.y + 1.0,
+                width: sw,
+                height: (lane_r.height - 2.0).max(16.0),
+            };
+            let boundary_handle = (index > 0).then(|| {
+                let bx = if rtl { sx + sw } else { sx };
+                RectF {
+                    x: bx - 6.0,
+                    y: seg_rect.y,
+                    width: 12.0,
+                    height: seg_rect.height,
+                }
+            });
+            layout_segments.push(LayoutSegmentRect {
+                id: primary_id,
+                ids: run.ids.clone(),
+                index,
+                start_sec: run.start,
+                end_sec: run.end,
+                preset: core_to_cam_preset(run.member.preset),
+                selected,
+                rect: seg_rect,
+                boundary_handle,
+            });
+        }
+    }
+
+    // ── Bottom Pan/Zoom Navigator Scrollbar bounds (for tooltip & hit-test parity) ─
+    let (nav_thumb_rect, nav_left_grip, nav_right_grip) = if state.mode == EditorWorkspaceMode::Edit
+    {
+        let nav_h = 14.0_f32;
+        let nav_y = timeline_dock.y + timeline_dock.height - 23.0;
+        let thumb_w = safe_clamp_size(
+            scrub_track.width / state.timeline_zoom.max(1.0),
+            36.0,
+            scrub_track.width,
+        );
+        let thumb_x = if max_scroll_s > 0.0 {
+            scrub_track.x + ((scroll_s / max_scroll_s) as f32) * (scrub_track.width - thumb_w)
+        } else {
+            scrub_track.x
+        };
+        let thumb = RectF {
+            x: thumb_x,
+            y: nav_y,
+            width: thumb_w,
+            height: nav_h,
+        };
+        let left_g = RectF {
+            x: thumb.x,
+            y: thumb.y,
+            width: 12.0_f32.min(thumb.width * 0.3),
+            height: thumb.height,
+        };
+        let right_g = RectF {
+            x: thumb.x + thumb.width - 12.0_f32.min(thumb.width * 0.3),
+            y: thumb.y,
+            width: 12.0_f32.min(thumb.width * 0.3),
+            height: thumb.height,
+        };
+        (Some(thumb), Some(left_g), Some(right_g))
+    } else {
+        (None, None, None)
+    };
 
     // ── AppMenu Popover (exact v2.5.0 EditorTopBar.tsx + inline scrollable locale list) ─
     let (app_menu_panel, app_menu_items) = if state.app_menu_open {
@@ -9534,7 +9979,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 label: state
                     .tr_bi("timeline.audio.addVoiceover", "Add voiceover", "Ajouter une voix off")
                     .to_string(),
-                value_label: "V".into(),
+                value_label: state
+                    .shortcuts
+                    .binding_for(crate::shortcuts_store::ShortcutActionId::RecordVoiceover)
+                    .format_keycap(),
                 active: state.voiceover_bar_open || state.voiceover_recording,
                 slider_frac: 0.0,
                 swatch_colors: None,
@@ -9556,7 +10004,10 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 label: state
                     .tr_bi("timeline.audio.addTrack", "Add audio track", "Ajouter une piste audio")
                     .to_string(),
-                value_label: "M".into(),
+                value_label: state
+                    .shortcuts
+                    .binding_for(crate::shortcuts_store::ShortcutActionId::AddAudio)
+                    .format_keycap(),
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
@@ -9644,7 +10095,106 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         (None, Vec::new())
     };
 
-    // ── Non-Modal Floating Voiceover Recorder Bar (`AUD-3`, centered above timeline dock) ─
+    // ── Change Layout Popover (`LayoutChangeMenu`, 290px wide anchored above `PanelsTopLeft`) ─
+    let (
+        layout_popover_panel,
+        layout_popover_header,
+        layout_popover_no_camera,
+        layout_popover_controls,
+    ) = if state.layout_change_popover_open
+        && state.mode == EditorWorkspaceMode::Edit
+        && state.dialog == ActiveDialog::None
+    {
+        let anchor_r = timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::ChangeLayout)
+            .map(|(_, r)| *r)
+            .unwrap_or(RectF {
+                x: 296.0,
+                y: timeline_dock.y + 8.0,
+                width: 32.0,
+                height: 32.0,
+            });
+        let runs = openscreen_core::layout_regions::layout_runs(&state.doc);
+        let t_now = state.timeline_sec;
+        let active_run = runs
+            .iter()
+            .find(|r| t_now >= r.start && t_now < r.end)
+            .or_else(|| runs.last().filter(|r| (t_now - r.end).abs() <= 0.05));
+        let active_preset = active_run
+            .map(|r| core_to_cam_preset(r.member.preset))
+            .unwrap_or(state.cam_layout_preset);
+        let seg_end = active_run.map(|r| r.end).unwrap_or(total_dur);
+        let header = format_layout_from_until(state, t_now, seg_end);
+        let has_cam = openscreen_core::layout_regions::clip_has_camera_at(&state.doc, t_now);
+
+        let lpw = 290.0_f32;
+        let tile_gap = 6.0_f32;
+        let pad = 12.0_f32;
+        let tile_w = (lpw - pad * 2.0 - tile_gap * 2.0) / 3.0;
+        let tile_h = 56.0_f32;
+        let note_h = if has_cam { 0.0 } else { 22.0 };
+        let lph = pad + 24.0 + tile_h * 2.0 + tile_gap + note_h + pad;
+        let lpx = safe_clamp_pos(
+            anchor_r.x + anchor_r.width * 0.5 - lpw * 0.5,
+            8.0,
+            w - lpw - 8.0,
+        );
+        let lpy = (anchor_r.y - lph - 8.0).max(tokens.topbar_h + 8.0);
+
+        let presets = [
+            CamLayoutPreset::PictureInPicture,
+            CamLayoutPreset::DualFrame,
+            CamLayoutPreset::VerticalStack,
+            CamLayoutPreset::CameraOnly,
+            CamLayoutPreset::NoWebcam,
+        ];
+        let mut lctrls = Vec::with_capacity(5);
+        for (idx, preset) in presets.iter().enumerate() {
+            let col = (idx % 3) as f32;
+            let row = (idx / 3) as f32;
+            let unavailable = !has_cam && *preset != CamLayoutPreset::NoWebcam;
+            let name = layout_preset_display_name(state, *preset);
+            lctrls.push(PanelControl {
+                id: format!("layoutPopover.preset.{idx}"),
+                rect: RectF {
+                    x: lpx + pad + col * (tile_w + tile_gap),
+                    y: lpy + pad + 24.0 + row * (tile_h + tile_gap),
+                    width: tile_w,
+                    height: tile_h,
+                },
+                kind: PanelControlKind::LayoutPresetTile,
+                label: name,
+                value_label: String::new(),
+                active: active_preset == *preset,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: if unavailable {
+                    ControlVisual::CamPresetDisabled(*preset)
+                } else {
+                    ControlVisual::CamPreset(*preset)
+                },
+                action: if unavailable {
+                    InspectorControlAction::None
+                } else {
+                    InspectorControlAction::AddLayoutChange(*preset)
+                },
+            });
+        }
+        (
+            Some(RectF {
+                x: lpx,
+                y: lpy,
+                width: lpw,
+                height: lph,
+            }),
+            header,
+            !has_cam,
+            lctrls,
+        )
+    } else {
+        (None, String::new(), false, Vec::new())
+    };
     let (voiceover_bar_rect, voiceover_bar_controls) = if state.voiceover_bar_open
         && state.mode == EditorWorkspaceMode::Edit
         && state.dialog == ActiveDialog::None
@@ -9898,12 +10448,14 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         scrub_track,
         lane_clip_rect,
         lane_zoom_rect,
+        lane_layout_rect,
         lane_ann_rect,
         lane_speed_rect,
         lane_trim_rect,
         lane_audio_rect,
         playhead_x,
         pills,
+        layout_segments,
         zoom_trails,
         overlays,
         app_menu_panel,
@@ -9939,13 +10491,30 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         chat_content_height,
         auto_enhance_popover_panel,
         auto_enhance_popover_controls,
+        layout_popover_panel,
+        layout_popover_header,
+        layout_popover_no_camera,
+        layout_popover_controls,
+        nav_thumb_rect,
+        nav_left_grip,
+        nav_right_grip,
         media_detail_panel,
         media_detail_controls,
     }
 }
 
+/// Visual thumb radius (in logical DIP) used by slider drawing and hit-testing so dragging
+/// or clicking to the visual left/right stop reliably hits exact `0.0%` and `100.0%` (`#197`).
+pub const SLIDER_THUMB_RADIUS: f32 = 7.5;
+
+pub fn slider_frac_from_x(rect: RectF, px: f32) -> f32 {
+    let inset = SLIDER_THUMB_RADIUS.min(rect.width * 0.45);
+    let usable = (rect.width - inset * 2.0).max(1.0);
+    ((px - (rect.x + inset)) / usable).clamp(0.0, 1.0)
+}
+
 pub fn slider_value_from_x(rect: RectF, px: f32, action: &InspectorControlAction) -> Option<InspectorControlAction> {
-    let frac = ((px - rect.x) / rect.width.max(1.0)).clamp(0.0, 1.0);
+    let frac = slider_frac_from_x(rect, px);
     match action {
         InspectorControlAction::SetBgBlur(_) => Some(InspectorControlAction::SetBgBlur(frac * 100.0)),
         InspectorControlAction::SetPadding(_) => Some(InspectorControlAction::SetPadding(frac * 100.0)),
@@ -10011,7 +10580,7 @@ pub fn slider_action_for_state(
     px: f32,
     action: &InspectorControlAction,
 ) -> Option<InspectorControlAction> {
-    let frac = ((px - rect.x) / rect.width.max(1.0)).clamp(0.0, 1.0) as f64;
+    let frac = slider_frac_from_x(rect, px) as f64;
     let orig = state.edit_clip_orig_dur_sec.max(0.5);
     match action {
         InspectorControlAction::EditClipSetStart(_) => {
@@ -10139,6 +10708,26 @@ pub fn hit_test_editor_ui(
             return Some(UiControlHit::DismissAutoEnhancePopover);
         }
         if ae_rect.contains(px, py) {
+            return None;
+        }
+    }
+
+    // 1a-1. Timeline Change Layout Popover (`LayoutChangeMenu`, `#198.3`, `#199`)
+    if let Some(lp_rect) = layout.layout_popover_panel {
+        for ctrl in &layout.layout_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return Some(UiControlHit::PanelControl(ctrl.action.clone()));
+            }
+        }
+        let on_layout_tool = layout
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::ChangeLayout)
+            .is_some_and(|(_, r)| r.contains(px, py));
+        if !lp_rect.contains(px, py) && !on_layout_tool {
+            return Some(UiControlHit::DismissLayoutPopover);
+        }
+        if lp_rect.contains(px, py) {
             return None;
         }
     }
@@ -10414,6 +11003,25 @@ pub fn hit_test_editor_ui(
     if layout.scrub_track.contains(px, py) {
         return Some(UiControlHit::ScrubToSec(scrub_sec_from_x(state, layout, px)));
     }
+    // Check LayoutLane boundary handles first (so dragging adjacent transition wins over segment click)
+    for seg in &layout.layout_segments {
+        if let Some(bh) = seg.boundary_handle {
+            if bh.contains(px, py) {
+                return Some(UiControlHit::LayoutBoundaryHandle {
+                    segment_id: seg.id.clone(),
+                    start_sec: seg.start_sec,
+                });
+            }
+        }
+    }
+    for seg in &layout.layout_segments {
+        if seg.rect.contains(px, py) {
+            return Some(UiControlHit::TimelinePill {
+                id: seg.id.clone(),
+                kind: TimelinePillKind::Layout,
+            });
+        }
+    }
     for pill in layout.pills.iter().rev() {
         if pill.kind == TimelinePillKind::Clip {
             if clip_delete_badge_rect(pill.rect, pill.selected)
@@ -10461,6 +11069,7 @@ pub fn resolve_editor_cursor(
             ActiveDrag::TimelinePillResizeLeft { .. }
             | ActiveDrag::TimelinePillResizeRight { .. }
             | ActiveDrag::TimelineAudioSlip { .. }
+            | ActiveDrag::LayoutBoundary { .. }
             | ActiveDrag::TimelineScrub
             | ActiveDrag::Slider { .. }
             | ActiveDrag::DialogSlider { .. }
@@ -10571,6 +11180,17 @@ pub fn resolve_editor_cursor(
         }
     }
 
+    if let Some(lp_rect) = layout.layout_popover_panel {
+        for ctrl in &layout.layout_popover_controls {
+            if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
+                return NativeCursorKind::Hand;
+            }
+        }
+        if lp_rect.contains(px, py) {
+            return NativeCursorKind::Arrow;
+        }
+    }
+
     if let Some(ap_rect) = layout.audio_popover_panel {
         for ctrl in &layout.audio_popover_controls {
             if ctrl.rect.contains(px, py) && ctrl.action != InspectorControlAction::None {
@@ -10660,6 +11280,15 @@ pub fn resolve_editor_cursor(
                     }
                 }
             }
+        }
+    }
+
+    for seg in &layout.layout_segments {
+        if seg.boundary_handle.is_some_and(|bh| bh.contains(px, py)) {
+            return NativeCursorKind::ResizeEw;
+        }
+        if seg.rect.contains(px, py) {
+            return NativeCursorKind::Hand;
         }
     }
 
@@ -11021,7 +11650,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             TimelineToolKind::AddSpeed => ("addSpeed", "Add speed"),
             TimelineToolKind::AddAudio => ("addAudio", "Add audio"),
             TimelineToolKind::AutoFocusAll => ("autoFocusAll", "Auto-focus zooms"),
-            TimelineToolKind::SplitClip => ("splitClip", "Split clip"),
+            TimelineToolKind::ChangeLayout => ("changeLayout", "Change layout here"),
             TimelineToolKind::ClearTimeline => ("clearTimeline", "Clear timeline"),
         };
         timeline_children.push(UiAutomationNode {
@@ -11031,6 +11660,24 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             locale: state.locale.clone(),
             rtl: layout.rtl,
             bounds: rect,
+            value: None,
+            children: Vec::new(),
+        });
+    }
+
+    for seg in &layout.layout_segments {
+        timeline_children.push(UiAutomationNode {
+            automation_id: format!("timeline.layout.{}", seg.id),
+            role: UiaRole::Button,
+            name: format!(
+                "{} · {} – {}",
+                layout_preset_display_name(state, seg.preset),
+                format_timecode(seg.start_sec),
+                format_timecode(seg.end_sec),
+            ),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: seg.rect,
             value: None,
             children: Vec::new(),
         });
@@ -11327,6 +11974,24 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
             bounds: ae_bounds,
             value: None,
             children: ae_children,
+        });
+    }
+
+    if let Some(lp_bounds) = layout.layout_popover_panel {
+        let lp_children: Vec<UiAutomationNode> = layout
+            .layout_popover_controls
+            .iter()
+            .map(&uia_node_from_ctrl)
+            .collect();
+        root_children.push(UiAutomationNode {
+            automation_id: "openscreen.layoutChangePopover".into(),
+            role: UiaRole::Pane,
+            name: "Change layout here".into(),
+            locale: state.locale.clone(),
+            rtl: layout.rtl,
+            bounds: lp_bounds,
+            value: None,
+            children: lp_children,
         });
     }
 
@@ -11751,4 +12416,821 @@ impl ImeCompositionState {
             format!("{}{}", self.committed, self.composing)
         }
     }
+}
+
+/// Complete verbatim Editor hover tooltip resolver (`technical-documentation/engineering/tooltips.md`
+/// & `round_14_cutout_perf_audit.md §5.2`).
+///
+/// Rules enforced here:
+/// - Text-labelled mode tabs (`Edit`, `Media`, `Rec`), `Style`, and `Export` pills carry NO tooltip.
+/// - Disabled Undo/Redo buttons STILL resolve tooltips (`tooltips.md §6`).
+/// - Shortcut keys are NEVER baked into `text`; they are passed separately in `shortcut` for `<kbd>` pill rendering.
+/// - Suppresses tooltips automatically whenever any drag, menu, popover, dropdown, or dialog is active.
+pub fn resolve_editor_tooltip(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    px: f32,
+    py: f32,
+) -> Option<EditorTooltipSpec> {
+    if state.has_blocking_tooltip_overlay() {
+        return None;
+    }
+
+    let kbd = |act: crate::shortcuts_store::ShortcutActionId| -> Option<String> {
+        Some(state.shortcuts.binding_for(act).format_keycap())
+    };
+    let tip = |id: &str,
+               text: String,
+               shortcut: Option<String>,
+               anchor: RectF,
+               preferred_side: TooltipSide|
+     -> EditorTooltipSpec {
+        EditorTooltipSpec {
+            id: id.to_owned(),
+            text,
+            shortcut,
+            anchor,
+            preferred_side,
+        }
+    };
+
+    // ── 1. TopBar (`preferred_side = Bottom`) ────────────────────────────────
+    if layout.chat_toggle_btn.width > 0.0 && layout.chat_toggle_btn.contains(px, py) {
+        return Some(tip(
+            "topbar.chatToggle",
+            state
+                .tr_bi(
+                    "editor.topbar.toggleChatPanel",
+                    "Toggle AI chat panel",
+                    "Afficher/masquer le panneau de discussion IA",
+                )
+                .to_string(),
+            None,
+            layout.chat_toggle_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+    if layout.project_badge_rect.width > 0.0 && layout.project_badge_rect.contains(px, py) {
+        let dot_r = RectF {
+            x: if layout.rtl {
+                layout.project_badge_rect.x + layout.project_badge_rect.width - 24.0
+            } else {
+                layout.project_badge_rect.x
+            },
+            y: layout.project_badge_rect.y,
+            width: 24.0,
+            height: layout.project_badge_rect.height,
+        };
+        if dot_r.contains(px, py) {
+            let txt = if state.dirty {
+                state
+                    .tr_bi(
+                        "editor.topbar.unsavedChanges",
+                        "Unsaved changes",
+                        "Modifications non enregistrées",
+                    )
+                    .to_string()
+            } else {
+                state
+                    .tr_bi(
+                        "editor.topbar.allSaved",
+                        "All changes saved",
+                        "Toutes les modifications sont enregistrées",
+                    )
+                    .to_string()
+            };
+            return Some(tip("topbar.saveDot", txt, None, dot_r, TooltipSide::Bottom));
+        }
+    }
+    if layout.undo_btn.width > 0.0 && layout.undo_btn.contains(px, py) {
+        return Some(tip(
+            "topbar.undo",
+            state.tr_bi("common.actions.undo", "Undo", "Annuler").to_string(),
+            Some("Ctrl + Z".to_string()),
+            layout.undo_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+    if layout.redo_btn.width > 0.0 && layout.redo_btn.contains(px, py) {
+        return Some(tip(
+            "topbar.redo",
+            state.tr_bi("common.actions.redo", "Redo", "Rétablir").to_string(),
+            Some("Ctrl + Shift + Z".to_string()),
+            layout.redo_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+    if layout.topbar_update_btn.width > 0.0 && layout.topbar_update_btn.contains(px, py) {
+        if let Some(ref ver) = state.available_update_version {
+            let txt = state
+                .tr_bi(
+                    "editor.topbar.updateTo",
+                    "Update to {{version}}",
+                    "Mettre à jour vers {{version}}",
+                )
+                .replace("{{version}}", ver);
+            return Some(tip(
+                "topbar.update",
+                txt,
+                None,
+                layout.topbar_update_btn,
+                TooltipSide::Bottom,
+            ));
+        }
+    }
+
+    // ── 2. Timeline Toolbar, Transport, Clips, Trails, LayoutLane & Nav Bar ─
+    if state.mode == EditorWorkspaceMode::Edit {
+        for &(kind, rect) in &layout.timeline_tools {
+            if rect.contains(px, py) {
+                let (id, text, sc) = match kind {
+                    TimelineToolKind::AutoEnhance => (
+                        "tl.autoEnhance",
+                        state
+                            .tr_bi("timeline.toolbar.autoEnhance", "Auto-enhance", "Amélioration auto")
+                            .to_string(),
+                        None,
+                    ),
+                    TimelineToolKind::AddTrim => (
+                        "tl.addTrim",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.addTrim",
+                                "Add a trim: removes a section of the video at the current time",
+                                "Ajouter une coupe : supprime une section de la vidéo à l'instant actuel",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddTrim),
+                    ),
+                    TimelineToolKind::AddAnnotation => (
+                        "tl.addAnnotation",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.addAnnotation",
+                                "Add text, an arrow, an image or a blur at the current time",
+                                "Ajouter du texte, une flèche, une image ou un flou à l'instant actuel",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddAnnotation),
+                    ),
+                    TimelineToolKind::AddAudio => (
+                        "tl.addAudio",
+                        state
+                            .tr_bi("timeline.toolbar.addAudioTooltip", "Add audio", "Ajouter de l'audio")
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddAudio),
+                    ),
+                    TimelineToolKind::AddSpeed => (
+                        "tl.addSpeed",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.addSpeed",
+                                "Add a speed change at the current time",
+                                "Ajouter un changement de vitesse à l'instant actuel",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddSpeed),
+                    ),
+                    TimelineToolKind::AddZoom => (
+                        "tl.addZoom",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.addZoom",
+                                "Add a zoom at the current time",
+                                "Ajouter un zoom à l'instant actuel",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::AddZoom),
+                    ),
+                    TimelineToolKind::AutoFocusAll => (
+                        "tl.autoFocusAll",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.autoFocusAllTip",
+                                "All zooms follow the cursor. Off: you choose the focus of each zoom.",
+                                "Tous les zooms suivent le curseur. Désactivé : vous choisissez le focus de chaque zoom.",
+                            )
+                            .to_string(),
+                        None,
+                    ),
+                    TimelineToolKind::ChangeLayout => (
+                        "tl.changeLayout",
+                        state
+                            .tr_bi(
+                                "timeline.layouts.changeHere",
+                                "Change layout here",
+                                "Changer la disposition ici",
+                            )
+                            .to_string(),
+                        kbd(crate::shortcuts_store::ShortcutActionId::ChangeLayout),
+                    ),
+                    TimelineToolKind::ClearTimeline => (
+                        "tl.clearTimeline",
+                        state
+                            .tr_bi(
+                                "timeline.buttons.clearTimeline",
+                                "Remove all zooms, trims, speeds, annotations and Full Camera. Clips, audio and captions stay.",
+                                "Supprimer tous les zooms, coupes, vitesses, annotations et Plein écran caméra. Les clips, l'audio et les sous-titres restent.",
+                            )
+                            .to_string(),
+                        None,
+                    ),
+                };
+                return Some(tip(id, text, sc, rect, TooltipSide::Top));
+            }
+        }
+        if layout.transport_play_btn.contains(px, py) {
+            let txt = if state.playing {
+                state.tr_bi("common.actions.pause", "Pause", "Pause").to_string()
+            } else {
+                state.tr_bi("common.actions.play", "Play", "Lecture").to_string()
+            };
+            return Some(tip(
+                "tl.playPause",
+                txt,
+                kbd(crate::shortcuts_store::ShortcutActionId::PlayPause),
+                layout.transport_play_btn,
+                TooltipSide::Top,
+            ));
+        }
+
+        // Clip card pencil / trash badges
+        for pill in layout.pills.iter().rev() {
+            if pill.kind == TimelinePillKind::Clip {
+                if let Some(del_r) = clip_delete_badge_rect(pill.rect, pill.selected) {
+                    if del_r.contains(px, py) {
+                        return Some(tip(
+                            &format!("clip.del.{}", pill.id),
+                            state
+                                .tr_bi("timeline.toolbar.deleteClip", "Delete clip", "Supprimer le clip")
+                                .to_string(),
+                            None,
+                            del_r,
+                            TooltipSide::Top,
+                        ));
+                    }
+                }
+                if let Some(edit_r) = clip_edit_badge_rect(pill.rect) {
+                    if edit_r.contains(px, py) {
+                        return Some(tip(
+                            &format!("clip.edit.{}", pill.id),
+                            state
+                                .tr_bi(
+                                    "timeline.toolbar.editInOutPoints",
+                                    "Edit start and end",
+                                    "Modifier le début et la fin",
+                                )
+                                .to_string(),
+                            None,
+                            edit_r,
+                            TooltipSide::Top,
+                        ));
+                    }
+                }
+            }
+        }
+
+        // LayoutLane boundary handles & segments
+        for seg in &layout.layout_segments {
+            if let Some(bh) = seg.boundary_handle {
+                if bh.contains(px, py) {
+                    let txt = state
+                        .tr_bi(
+                            "timeline.layouts.moveBoundary",
+                            "Move the change at {{time}}",
+                            "Déplacer le changement à {{time}}",
+                        )
+                        .replace("{{time}}", &format_timecode(seg.start_sec));
+                    return Some(tip(
+                        &format!("layout.bound.{}", seg.id),
+                        txt,
+                        None,
+                        bh,
+                        TooltipSide::Top,
+                    ));
+                }
+            }
+            if seg.rect.contains(px, py) {
+                let txt = format!(
+                    "{} · {} – {}",
+                    layout_preset_display_name(state, seg.preset),
+                    format_timecode(seg.start_sec),
+                    format_timecode(seg.end_sec),
+                );
+                return Some(tip(
+                    &format!("layout.seg.{}", seg.id),
+                    txt,
+                    None,
+                    seg.rect,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+
+        // Zoom transition trails (zoom-in / zoom-out / pan + cut warnings)
+        for (idx, trail) in layout.zoom_trails.iter().enumerate() {
+            if trail.rect.contains(px, py) {
+                let txt = match trail.kind {
+                    ZoomTrailKind::ZoomIn => {
+                        if trail.cut_rect.is_some() {
+                            state
+                                .tr_bi(
+                                    "timeline.trails.zoomInCut",
+                                    "A trim removes part of the zoom-in. The export jumps at the cut.",
+                                    "Une coupe supprime une partie du zoom avant. L'export saute à la coupe.",
+                                )
+                                .replace("{{seconds}} s", "part")
+                        } else {
+                            state
+                                .tr_bi(
+                                    "timeline.trails.zoomIn",
+                                    "Zoom-in: the view moves in until the zoom starts",
+                                    "Zoom avant : la vue se rapproche jusqu'au début du zoom",
+                                )
+                                .to_string()
+                        }
+                    }
+                    ZoomTrailKind::ZoomOut => {
+                        if trail.cut_rect.is_some() {
+                            state
+                                .tr_bi(
+                                    "timeline.trails.zoomOutCut",
+                                    "A trim removes part of the zoom-out. The export jumps at the cut.",
+                                    "Une coupe supprime une partie du zoom arrière. L'export saute à la coupe.",
+                                )
+                                .replace("{{seconds}} s", "part")
+                        } else {
+                            state
+                                .tr_bi(
+                                    "timeline.trails.zoomOut",
+                                    "Zoom-out: the view moves back out after the zoom ends",
+                                    "Zoom arrière : la vue s'éloigne après la fin du zoom",
+                                )
+                                .to_string()
+                        }
+                    }
+                    ZoomTrailKind::Pan => state
+                        .tr_bi(
+                            "timeline.trails.pan",
+                            "Pan: the view moves straight to the next zoom",
+                            "Panoramique : la vue se déplace directement vers le zoom suivant",
+                        )
+                        .to_string(),
+                };
+                return Some(tip(
+                    &format!("tl.trail.{idx}"),
+                    txt,
+                    None,
+                    trail.rect,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+
+        // Bottom pan/zoom navigator bar grips & thumb
+        if let Some(lg) = layout.nav_left_grip {
+            if lg.contains(px, py) {
+                return Some(tip(
+                    "tl.nav.leftGrip",
+                    state
+                        .tr_bi("timeline.labels.zoomTip", "Zoom the timeline", "Zoomer la timeline")
+                        .to_string(),
+                    None,
+                    lg,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+        if let Some(rg) = layout.nav_right_grip {
+            if rg.contains(px, py) {
+                return Some(tip(
+                    "tl.nav.rightGrip",
+                    state
+                        .tr_bi("timeline.labels.zoomTip", "Zoom the timeline", "Zoomer la timeline")
+                        .to_string(),
+                    None,
+                    rg,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+        if let Some(thumb) = layout.nav_thumb_rect {
+            if thumb.contains(px, py) {
+                return Some(tip(
+                    "tl.nav.thumb",
+                    state
+                        .tr_bi("timeline.labels.panTip", "Scroll the timeline", "Faire défiler la timeline")
+                        .to_string(),
+                    None,
+                    thumb,
+                    TooltipSide::Top,
+                ));
+            }
+        }
+
+        // ── 3. Right Facet Rail (`preferred_side = Left`) ────────────────────
+        for &(facet, rect) in &layout.inspector_facet_btns {
+            if rect.contains(px, py) {
+                let (id, txt) = match facet {
+                    InspectorFacet::Effects => (
+                        "rail.effects",
+                        state.tr_bi(
+                            "settings.facets.tips.effects",
+                            "Background, frame, padding, roundness and shadow",
+                            "Arrière-plan, cadre, marge, arrondi et ombre",
+                        ),
+                    ),
+                    InspectorFacet::Layout => (
+                        "rail.layout",
+                        state.tr_bi(
+                            "settings.facets.tips.layout",
+                            "Camera layout, shape, position and background",
+                            "Disposition caméra, forme, position et arrière-plan",
+                        ),
+                    ),
+                    InspectorFacet::Audio => (
+                        "rail.audio",
+                        state.tr_bi(
+                            "settings.facets.tips.audio",
+                            "Recording volume, voice enhancement and voiceover",
+                            "Volume d'enregistrement, amélioration vocale et voix off",
+                        ),
+                    ),
+                    InspectorFacet::Cursor => (
+                        "rail.cursor",
+                        state.tr_bi(
+                            "settings.facets.tips.cursor",
+                            "Cursor theme, size, smoothing and click effects",
+                            "Thème du curseur, taille, lissage et effets de clic",
+                        ),
+                    ),
+                    InspectorFacet::Transcript => (
+                        "rail.transcript",
+                        state.tr_bi(
+                            "settings.facets.tips.transcript",
+                            "Transcript, word editing and captions",
+                            "Transcription, édition de mots et sous-titres",
+                        ),
+                    ),
+                };
+                return Some(tip(id, txt.to_string(), None, rect, TooltipSide::Left));
+            }
+        }
+        if layout.rail_edit_clip_btn.width > 0.0 && layout.rail_edit_clip_btn.contains(px, py) {
+            return Some(tip(
+                "rail.editClip",
+                state
+                    .tr_bi(
+                        "editor.inspector.editClipTip",
+                        "Trim, crop and rotate a clip",
+                        "Couper, recadrer et pivoter un clip",
+                    )
+                    .to_string(),
+                None,
+                layout.rail_edit_clip_btn,
+                TooltipSide::Left,
+            ));
+        }
+
+        // ── 4. Inspector Header & Icon-Only Controls ─────────────────────────
+        if layout.inspector.width > 0.0 {
+            if layout.inspector_help_btn.width > 0.0 && layout.inspector_help_btn.contains(px, py) {
+                return Some(tip(
+                    "insp.help",
+                    state
+                        .tr_bi("editor.inspector.aboutPane", "About this pane", "À propos de ce panneau")
+                        .to_string(),
+                    None,
+                    layout.inspector_help_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.inspector_collapse_btn.width > 0.0
+                && layout.inspector_collapse_btn.contains(px, py)
+            {
+                let txt = if state.selected_id.is_some() {
+                    state.tr_bi("common.actions.close", "Close", "Fermer").to_string()
+                } else {
+                    state
+                        .tr_bi(
+                            "editor.inspector.collapse",
+                            "Collapse inspector",
+                            "Replier l'inspecteur",
+                        )
+                        .to_string()
+                };
+                return Some(tip(
+                    "insp.collapse",
+                    txt,
+                    None,
+                    layout.inspector_collapse_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+
+            if layout.inspector_body_rect.contains(px, py) {
+                for ctrl in layout.inspector_controls.iter().rev() {
+                    if !ctrl.rect.contains(px, py) {
+                        continue;
+                    }
+                    if matches!(ctrl.visual, ControlVisual::ResetIconButton) {
+                        return Some(tip(
+                            &format!("insp.reset.{}", ctrl.id),
+                            state
+                                .tr_bi(
+                                    "common.actions.resetToDefault",
+                                    "Reset to default",
+                                    "Réinitialiser par défaut",
+                                )
+                                .to_string(),
+                            None,
+                            ctrl.rect,
+                            TooltipSide::Top,
+                        ));
+                    }
+                    match &ctrl.action {
+                        InspectorControlAction::UploadCustomWallpaper => {
+                            return Some(tip(
+                                "insp.wp.upload",
+                                state
+                                    .tr_bi(
+                                        "settings.effects.uploadCustomImage",
+                                        "Upload custom image",
+                                        "Importer une image personnalisée",
+                                    )
+                                    .to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectWallpaperNum(n) => {
+                            return Some(tip(
+                                &format!("insp.wp.{n}"),
+                                format!("Wallpaper {n}"),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectCustomWallpaper(_) => {
+                            let name = if ctrl.label.trim().is_empty() {
+                                "Custom wallpaper".to_string()
+                            } else {
+                                ctrl.label.clone()
+                            };
+                            return Some(tip(
+                                &format!("insp.cwp.{}", ctrl.id),
+                                name,
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectGradientPreset(_)
+                        | InspectorControlAction::SelectSolidColor(_)
+                        | InspectorControlAction::SetCaptionColor(_)
+                        | InspectorControlAction::SetCaptionPlate(_)
+                        | InspectorControlAction::SetCamCustomBg(_)
+                            if ctrl.kind == PanelControlKind::Swatch
+                                && !ctrl.label.trim().is_empty() =>
+                        {
+                            return Some(tip(
+                                &format!("insp.swatch.{}", ctrl.id),
+                                ctrl.label.clone(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectCursorTheme(_)
+                            if !ctrl.label.trim().is_empty() =>
+                        {
+                            return Some(tip(
+                                &format!("insp.cur.{}", ctrl.id),
+                                ctrl.label.clone(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        _ => {}
+                    }
+                    if ctrl.kind == PanelControlKind::LayoutPresetTile && ctrl.rect.height < 48.0 {
+                        match ctrl.visual {
+                            ControlVisual::CamPreset(p) => {
+                                return Some(tip(
+                                    &format!("insp.layout.{}", ctrl.id),
+                                    layout_preset_display_name(state, p),
+                                    None,
+                                    ctrl.rect,
+                                    TooltipSide::Top,
+                                ));
+                            }
+                            ControlVisual::CamPresetDisabled(_) => {
+                                return Some(tip(
+                                    &format!("insp.layout.dis.{}", ctrl.id),
+                                    state
+                                        .tr_bi(
+                                            "timeline.layouts.noCamera",
+                                            "No webcam on this footage; screen only is shown.",
+                                            "Pas de webcam sur cette vidéo ; l'écran seul est affiché.",
+                                        )
+                                        .to_string(),
+                                    None,
+                                    ctrl.rect,
+                                    TooltipSide::Top,
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        // ── 5. Left AI Chat Panel ────────────────────────────────────────────
+        if layout.chat_panel.is_some() {
+            if layout.chat_summarize_btn.width > 0.0 && layout.chat_summarize_btn.contains(px, py) {
+                return Some(tip(
+                    "chat.compact",
+                    state
+                        .tr_bi(
+                            "ai.chat.compactTip",
+                            "Summarize earlier messages to use less context",
+                            "Résumer les messages précédents pour utiliser moins de contexte",
+                        )
+                        .to_string(),
+                    None,
+                    layout.chat_summarize_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.chat_settings_btn.width > 0.0 && layout.chat_settings_btn.contains(px, py) {
+                return Some(tip(
+                    "chat.settings",
+                    state
+                        .tr_bi("ai.chat.settingsTip", "AI settings", "Paramètres IA")
+                        .to_string(),
+                    None,
+                    layout.chat_settings_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.chat_history_btn.width > 0.0 && layout.chat_history_btn.contains(px, py) {
+                return Some(tip(
+                    "chat.history",
+                    state
+                        .tr_bi(
+                            "ai.chat.historyTip",
+                            "Conversation history",
+                            "Historique des conversations",
+                        )
+                        .to_string(),
+                    None,
+                    layout.chat_history_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.chat_new_btn.width > 0.0 && layout.chat_new_btn.contains(px, py) {
+                return Some(tip(
+                    "chat.new",
+                    state
+                        .tr_bi("ai.chat.newTip", "New conversation", "Nouvelle conversation")
+                        .to_string(),
+                    None,
+                    layout.chat_new_btn,
+                    TooltipSide::Bottom,
+                ));
+            }
+            if layout.chat_send_btn.width > 0.0 && layout.chat_send_btn.contains(px, py) {
+                let (txt, sc) = if state.chat_running {
+                    (
+                        state.tr_bi("common.actions.stop", "Stop", "Arrêter").to_string(),
+                        None,
+                    )
+                } else {
+                    (
+                        state.tr_bi("common.actions.send", "Send", "Envoyer").to_string(),
+                        Some("Enter".to_string()),
+                    )
+                };
+                return Some(tip("chat.send", txt, sc, layout.chat_send_btn, TooltipSide::Top));
+            }
+            for ctrl in layout.chat_controls.iter().rev() {
+                if !ctrl.rect.contains(px, py) {
+                    continue;
+                }
+                match ctrl.action {
+                    InspectorControlAction::ChatCopyMessage(_) => {
+                        return Some(tip(
+                            &format!("chat.copy.{}", ctrl.id),
+                            state
+                                .tr_bi("ai.chat.copyMessage", "Copy message", "Copier le message")
+                                .to_string(),
+                            None,
+                            ctrl.rect,
+                            TooltipSide::Top,
+                        ));
+                    }
+                    InspectorControlAction::ChatRevertCheckpoint(_) => {
+                        return Some(tip(
+                            &format!("chat.revert.{}", ctrl.id),
+                            state
+                                .tr_bi(
+                                    "ai.chat.rewindTip",
+                                    "Rewind to before this message",
+                                    "Revenir avant ce message",
+                                )
+                                .to_string(),
+                            None,
+                            ctrl.rect,
+                            TooltipSide::Top,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // ── 6. Media Mode ────────────────────────────────────────────────────────
+    if state.mode == EditorWorkspaceMode::Media
+        && layout.media_regen_btn.width > 0.0
+        && layout.media_regen_btn.contains(px, py)
+    {
+        return Some(tip(
+            "media.regen",
+            state
+                .tr_bi(
+                    "media.regenerateTranscript",
+                    "Regenerate transcript",
+                    "Régénérer la transcription",
+                )
+                .to_string(),
+            None,
+            layout.media_regen_btn,
+            TooltipSide::Bottom,
+        ));
+    }
+
+    // ── 7. Record Mode ───────────────────────────────────────────────────────
+    if state.mode == EditorWorkspaceMode::Rec {
+        for ctrl in layout.inspector_controls.iter().rev() {
+            if !ctrl.rect.contains(px, py) {
+                continue;
+            }
+            match ctrl.action {
+                InspectorControlAction::RecToggleSystemAudio => {
+                    return Some(tip(
+                        "rec.sysAudio",
+                        state
+                            .tr_bi(
+                                "rec.systemAudioTip",
+                                "Capture desktop and app sound during recording",
+                                "Capturer le son du bureau et des applications pendant l'enregistrement",
+                            )
+                            .to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                InspectorControlAction::RecToggleEditableCursor => {
+                    return Some(tip(
+                        "rec.editCursor",
+                        state
+                            .tr_bi(
+                                "rec.editableCursorTip",
+                                "Record cursor separately so you can resize, restyle, or hide it later",
+                                "Enregistrer le curseur séparément pour le redimensionner, changer son style ou le masquer plus tard",
+                            )
+                            .to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                InspectorControlAction::RecToggleHideIcons => {
+                    return Some(tip(
+                        "rec.hideIcons",
+                        state
+                            .tr_bi(
+                                "rec.hideIconsTip",
+                                "Hide desktop icons cleanly while recording",
+                                "Masquer les icônes du bureau pendant l'enregistrement",
+                            )
+                            .to_string(),
+                        None,
+                        ctrl.rect,
+                        TooltipSide::Top,
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    None
 }

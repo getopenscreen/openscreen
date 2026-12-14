@@ -19,6 +19,137 @@ pub(crate) fn build_inspector_controls(
         // Contextual SelectionPane (`17_selection_zoom.png` — exact Legacy x=[1056..1306], y_top=155)
         let ix = panel.x + 20.0;
         let iw = (panel.width - 54.0).max(160.0);
+        let layout_runs = openscreen_core::layout_regions::layout_runs(&state.doc);
+        let sel_layout = layout_runs
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.ids.iter().any(|x| x == sel_id));
+        if let Some((seg_idx, run)) = sel_layout {
+            y = body_rect.y + 18.0;
+            let cur_preset = core_to_cam_preset(run.member.preset);
+            let has_cam = openscreen_core::layout_regions::span_has_camera(
+                &state.doc,
+                run.start,
+                run.end,
+            );
+            controls.push(PanelControl {
+                id: "sel.layout.range".into(),
+                rect: RectF {
+                    x: ix,
+                    y,
+                    width: iw,
+                    height: 18.0,
+                },
+                kind: PanelControlKind::SectionHeader,
+                label: format_layout_from_until(state, run.start, run.end),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 26.0;
+            let presets = [
+                CamLayoutPreset::PictureInPicture,
+                CamLayoutPreset::DualFrame,
+                CamLayoutPreset::VerticalStack,
+                CamLayoutPreset::CameraOnly,
+                CamLayoutPreset::NoWebcam,
+            ];
+            let tile_gap = 6.0_f32;
+            let tile_w = (iw - tile_gap * 2.0) / 3.0;
+            let tile_h = 56.0_f32;
+            let seg_id = run.ids[0].clone();
+            for (idx, preset) in presets.iter().enumerate() {
+                let col = (idx % 3) as f32;
+                let row = (idx / 3) as f32;
+                let unavailable = !has_cam && *preset != CamLayoutPreset::NoWebcam;
+                controls.push(PanelControl {
+                    id: format!("sel.layout.preset.{idx}"),
+                    rect: RectF {
+                        x: ix + col * (tile_w + tile_gap),
+                        y: y + row * (tile_h + tile_gap),
+                        width: tile_w,
+                        height: tile_h,
+                    },
+                    kind: PanelControlKind::LayoutPresetTile,
+                    label: layout_preset_display_name(state, *preset),
+                    value_label: String::new(),
+                    active: cur_preset == *preset,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: if unavailable {
+                        ControlVisual::CamPresetDisabled(*preset)
+                    } else {
+                        ControlVisual::CamPreset(*preset)
+                    },
+                    action: if unavailable {
+                        InspectorControlAction::None
+                    } else {
+                        InspectorControlAction::SetLayoutSegmentPreset {
+                            segment_id: seg_id.clone(),
+                            preset: *preset,
+                        }
+                    },
+                });
+            }
+            y += tile_h * 2.0 + tile_gap + 14.0;
+            if !has_cam && cur_preset != CamLayoutPreset::NoWebcam {
+                controls.push(PanelControl {
+                    id: "sel.layout.noCam".into(),
+                    rect: RectF {
+                        x: ix,
+                        y,
+                        width: iw,
+                        height: 28.0,
+                    },
+                    kind: PanelControlKind::SectionHeader,
+                    label: state
+                        .tr_bi(
+                            "timeline.layouts.noCamera",
+                            "No webcam on this footage; screen only is shown.",
+                            "Pas de webcam sur cette vidéo ; l'écran seul est affiché.",
+                        )
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 32.0;
+            }
+            if seg_idx > 0 {
+                controls.push(PanelControl {
+                    id: "sel.layout.remove".into(),
+                    rect: RectF {
+                        x: ix,
+                        y,
+                        width: iw,
+                        height: 32.0,
+                    },
+                    kind: PanelControlKind::ActionButton,
+                    label: state
+                        .tr_bi(
+                            "timeline.layouts.removeChange",
+                            "Remove this change",
+                            "Supprimer ce changement",
+                        )
+                        .to_string(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DangerOutline,
+                    action: InspectorControlAction::RemoveLayoutChange(seg_id),
+                });
+                y += 40.0;
+            }
+            return (controls, (y - start_y + 12.0).max(160.0));
+        }
+
         let is_zoom = state.doc.zoom_ranges.iter().any(|z| z.id == sel_id);
         let is_speed = sel_id.starts_with("speed_");
         let is_clip = state.doc.timeline.clips.iter().any(|c| c.id == sel_id);
@@ -1063,19 +1194,40 @@ pub(crate) fn build_inspector_controls(
             let iw = (panel.width - 52.0).max(160.0);
             y = body_rect.y + 18.0;
 
-            let preset_friendly = match state.cam_layout_preset {
-                CamLayoutPreset::PictureInPicture => "Picture in picture",
-                CamLayoutPreset::DualFrame => "Dual frame",
-                CamLayoutPreset::VerticalStack => "Vertical stack",
-                CamLayoutPreset::CameraOnly => "Camera only",
-                CamLayoutPreset::NoWebcam => "No webcam",
+            let has_layout_changes = openscreen_core::layout_regions::has_layout_lane(&state.doc);
+            let layout_runs = openscreen_core::layout_regions::layout_runs(&state.doc);
+            let active_passage = if has_layout_changes {
+                layout_runs
+                    .iter()
+                    .find(|r| state.timeline_sec >= r.start && state.timeline_sec < r.end)
+                    .or_else(|| {
+                        layout_runs
+                            .last()
+                            .filter(|r| (state.timeline_sec - r.end).abs() <= 0.05)
+                    })
+            } else {
+                None
             };
+            let effective_preset = active_passage
+                .map(|r| core_to_cam_preset(r.member.preset))
+                .unwrap_or(state.cam_layout_preset);
+            let passage_has_cam = if let Some(p) = active_passage {
+                openscreen_core::layout_regions::span_has_camera(&state.doc, p.start, p.end)
+            } else {
+                state.doc.timeline.clips.is_empty()
+                    || state.doc.assets.iter().any(|a| {
+                        a.camera_track
+                            .as_ref()
+                            .is_some_and(|c| c.visible && !c.source_path.trim().is_empty())
+                    })
+            };
+            let preset_friendly = layout_preset_display_name(state, effective_preset);
             controls.push(PanelControl {
                 id: "lay.preset.hdr".into(),
                 rect: RectF { x: ix + 10.0, y, width: iw - 10.0, height: 18.0 },
                 kind: PanelControlKind::SectionHeader,
                 label: state.tr("settings.layout.preset", "Preset").to_string(),
-                value_label: preset_friendly.into(),
+                value_label: preset_friendly,
                 active: false,
                 slider_frac: 0.0,
                 swatch_colors: None,
@@ -1083,11 +1235,18 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::None,
             });
             y += 27.0;
+            let scope_lbl = if let Some(p) = active_passage {
+                format_layout_from_until(state, p.start, p.end)
+            } else {
+                state
+                    .tr_bi("timeline.layouts.wholeVideo", "Entire video", "Toute la vidéo")
+                    .to_string()
+            };
             controls.push(PanelControl {
                 id: "lay.preset.scope".into(),
                 rect: RectF { x: ix, y, width: iw, height: 16.0 },
                 kind: PanelControlKind::SectionHeader,
-                label: "Entire video".into(),
+                label: scope_lbl,
                 value_label: String::new(),
                 active: false,
                 slider_frac: 0.0,
@@ -1105,6 +1264,17 @@ pub(crate) fn build_inspector_controls(
             ];
             let pw = (iw - 24.0) / 5.0;
             for (idx, (preset, short_lbl)) in presets.iter().enumerate() {
+                let unavailable = !passage_has_cam && *preset != CamLayoutPreset::NoWebcam;
+                let act = if unavailable {
+                    InspectorControlAction::None
+                } else if let Some(p) = active_passage {
+                    InspectorControlAction::SetLayoutSegmentPreset {
+                        segment_id: p.ids[0].clone(),
+                        preset: *preset,
+                    }
+                } else {
+                    InspectorControlAction::SetCamPreset(*preset)
+                };
                 controls.push(PanelControl {
                     id: format!("lay.preset.{idx}"),
                     rect: RectF {
@@ -1116,17 +1286,21 @@ pub(crate) fn build_inspector_controls(
                     kind: PanelControlKind::LayoutPresetTile,
                     label: (*short_lbl).to_string(),
                     value_label: String::new(),
-                    active: state.cam_layout_preset == *preset,
+                    active: effective_preset == *preset,
                     slider_frac: 0.0,
                     swatch_colors: None,
-                    visual: ControlVisual::CamPreset(*preset),
-                    action: InspectorControlAction::SetCamPreset(*preset),
+                    visual: if unavailable {
+                        ControlVisual::CamPresetDisabled(*preset)
+                    } else {
+                        ControlVisual::CamPreset(*preset)
+                    },
+                    action: act,
                 });
             }
             y += 57.0;
 
-            if state.cam_layout_preset != CamLayoutPreset::NoWebcam {
-                let is_pip = state.cam_layout_preset == CamLayoutPreset::PictureInPicture;
+            if effective_preset != CamLayoutPreset::NoWebcam {
+                let is_pip = effective_preset == CamLayoutPreset::PictureInPicture;
                 let inner_x = ix + 10.0;
                 let inner_w = (iw - 10.0).max(160.0);
                 controls.push(PanelControl {

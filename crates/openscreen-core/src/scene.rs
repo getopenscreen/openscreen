@@ -16,6 +16,11 @@ use crate::document::{
     AxcutDocument, BlurColor, BlurShape, BlurType, FontStyleKind, FontWeightKind, LayoutPreset,
     Rotation3DPreset, TextAlignKind, TextAnimationKind, TextDecorationKind, ZoomFocusMode,
 };
+use crate::layout_regions::{
+    is_webcam_block_layout, legacy_camera_envelopes, materialize_layouts,
+    resolve_webcam_layout_preset, resolve_webcam_reactive_zoom, LAYOUT_TRANSITION_SECONDS,
+};
+use crate::store::next_unique_id;
 use crate::timeline::{project_regions_to_source, resolve_playback_segments, RulerRegion};
 
 /// Reference short-side pixels for `roundnessFrac` (`paramUnits.ts`).
@@ -844,7 +849,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     let webcam_shape = legacy
         .and_then(|m| m.get("webcamMaskShape"))
         .and_then(Value::as_str)
-        .unwrap_or("rounded")
+        .unwrap_or("square")
         .to_owned();
     let webcam_roundness = legacy
         .and_then(|m| m.get("webcamRoundness"))
@@ -1184,14 +1189,20 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
 
     let webcam_crop_box = webcam_crop.map_or((1.0_f32, 1.0_f32), |c| (c.width, c.height));
     let webcam_size_frac = (webcam_size_preset.clamp(15.0, 50.0)) / 100.0;
-    let default_cam_roundness = if matches!(webcam_shape.as_str(), "square" | "circle") {
-        1.0_f32
-    } else {
-        0.24_f32
+    let default_cam_roundness = match webcam_shape.as_str() {
+        "circle" => 1.0_f32,
+        "square" => 0.70_f32,
+        _ => 0.40_f32,
     };
     let eff_cam_roundness = webcam_roundness.unwrap_or(default_cam_roundness);
 
-    let layout_by_clip: Vec<Option<ResolvedClipLayout>> = visible
+    struct ClipGeom {
+        sw: f32,
+        sh: f32,
+        has_cam: bool,
+        cam_dims: Option<(f32, f32)>,
+    }
+    let clip_geom: Vec<ClipGeom> = visible
         .iter()
         .enumerate()
         .map(|(idx, clip)| {
@@ -1210,31 +1221,195 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                 .and_then(|a| a.camera_track.as_ref())
                 .filter(|ct| ct.visible && !ct.source_path.trim().is_empty());
             let has_cam = cam_track.is_some();
-            let eff_preset = if has_cam {
-                preset.as_str()
-            } else {
-                "no-webcam"
-            };
             let cam_dims = cam_track.map(|ct| {
                 let cw = ct.width.unwrap_or(960).max(1) as f32 * webcam_crop_box.0;
                 let ch = ct.height.unwrap_or(720).max(1) as f32 * webcam_crop_box.1;
                 (cw.round().max(1.0), ch.round().max(1.0))
             });
-            Some(compute_resolved_clip_layout(
-                (canvas_w, canvas_h),
-                max_content,
-                if format_fill { max_content } else { (sw, sh) },
+            ClipGeom {
+                sw,
+                sh,
+                has_cam,
                 cam_dims,
-                eff_preset,
-                webcam_size_frac,
-                &webcam_anchor,
-                &webcam_shape,
-                eff_cam_roundness,
-                frame,
-                format_fill,
-            ))
+            }
         })
         .collect();
+
+    let resolve_clip_layout = |idx: usize, preset_str: &str| -> ResolvedClipLayout {
+        let ClipGeom {
+            sw,
+            sh,
+            has_cam,
+            cam_dims,
+        } = clip_geom[idx];
+        let eff_preset = if has_cam { preset_str } else { "no-webcam" };
+        let preset_is_block = matches!(eff_preset, "dual-frame" | "vertical-stack");
+        let clip_format_fill = format_follow_cursor
+            && !even_border
+            && !aspect_ratio_str.eq_ignore_ascii_case("native")
+            && frame == SceneFrame::None
+            && !preset_is_block
+            && {
+                let src_ar = sw / sh.max(1.0);
+                let out_ar = canvas_w / canvas_h.max(1.0);
+                ((src_ar / out_ar) - 1.0).abs() >= 0.01
+            };
+        compute_resolved_clip_layout(
+            (canvas_w, canvas_h),
+            max_content,
+            if clip_format_fill {
+                max_content
+            } else {
+                (sw, sh)
+            },
+            cam_dims,
+            eff_preset,
+            webcam_size_frac,
+            &webcam_anchor,
+            &webcam_shape,
+            eff_cam_roundness,
+            frame,
+            clip_format_fill,
+        )
+    };
+
+    let layout_by_clip: Vec<Option<ResolvedClipLayout>> = (0..visible.len())
+        .map(|idx| Some(resolve_clip_layout(idx, preset.as_str())))
+        .collect();
+
+    // Source-anchored layout region changes (`src/native/sceneDescription.ts:1390-1465`)
+    let stored_layouts = materialize_layouts(doc);
+    let has_stored_layouts = doc
+        .layout_regions
+        .as_ref()
+        .is_some_and(|v| !v.is_empty());
+    let projected_layouts = if has_stored_layouts {
+        let mut make_layout_id = || next_unique_id("layout");
+        project_regions_to_source(
+            &stored_layouts,
+            &visible,
+            &doc.timeline.clips,
+            &mut make_layout_id,
+        )
+    } else {
+        Vec::new()
+    };
+    let layout_regions: Vec<SceneLayoutRegion> = projected_layouts
+        .into_iter()
+        .filter_map(|proj| {
+            let clip_index = proj.clip_index?;
+            if clip_index >= visible.len() {
+                return None;
+            }
+            let has_cam = clip_geom[clip_index].has_cam;
+            let requested = proj
+                .region
+                .legacy_camera
+                .as_ref()
+                .map(|lc| lc.base_preset)
+                .unwrap_or(proj.region.preset);
+            let eff_preset = resolve_webcam_layout_preset(requested, has_cam);
+            let layout = resolve_clip_layout(clip_index, eff_preset.as_str());
+            let previous = stored_layouts.iter().find(|r| {
+                r.clip_id == proj.region.clip_id
+                    && r.source_end_sec.is_some()
+                    && proj.region.source_start_sec.is_some()
+                    && (r.source_end_sec.unwrap() - proj.region.source_start_sec.unwrap()).abs()
+                        < 0.001
+            });
+            let (from_layout, from_preset, from_webcam_reactive_zoom) =
+                if proj.region.legacy_camera.is_none() {
+                    if let Some(prev) = previous.filter(|p| p.legacy_camera.is_none()) {
+                        let prev_preset = resolve_webcam_layout_preset(prev.preset, has_cam);
+                        (
+                            Some(resolve_clip_layout(clip_index, prev_preset.as_str())),
+                            Some(prev_preset.as_str().to_owned()),
+                            Some(resolve_webcam_reactive_zoom(
+                                prev_preset,
+                                webcam_reactive_zoom,
+                            )),
+                        )
+                    } else {
+                        (None, None, None)
+                    }
+                } else {
+                    (None, None, None)
+                };
+            let keep_screen_clip_from_sec = stored_layouts
+                .iter()
+                .filter_map(|candidate| {
+                    let cand_end = candidate.source_end_sec?;
+                    let reg_start = proj.region.source_start_sec?;
+                    if candidate.clip_id != proj.region.clip_id || cand_end > reg_start + 0.0001 {
+                        return None;
+                    }
+                    let cand_preset = candidate
+                        .legacy_camera
+                        .as_ref()
+                        .map(|lc| lc.base_preset)
+                        .unwrap_or(candidate.preset);
+                    if format_fill || (has_cam && is_webcam_block_layout(cand_preset)) {
+                        Some(cand_end as f32)
+                    } else {
+                        None
+                    }
+                })
+                .reduce(f32::max);
+            let src_start = proj
+                .region
+                .source_start_sec
+                .unwrap_or(proj.start_ms / 1000.0);
+            let src_end = proj
+                .region
+                .source_end_sec
+                .unwrap_or(proj.end_ms / 1000.0);
+            let transition_sec = if from_layout.is_some() {
+                LAYOUT_TRANSITION_SECONDS
+                    .min(((src_end - src_start) * 0.5).max(0.0)) as f32
+            } else {
+                0.0
+            };
+            Some(SceneLayoutRegion {
+                clip_index,
+                start_sec: (proj.start_ms / 1000.0) as f32,
+                end_sec: (proj.end_ms / 1000.0) as f32,
+                preset: eff_preset.as_str().to_owned(),
+                layout,
+                webcam_reactive_zoom: resolve_webcam_reactive_zoom(
+                    eff_preset,
+                    webcam_reactive_zoom,
+                ),
+                from_layout,
+                from_preset,
+                from_webcam_reactive_zoom,
+                keep_screen_clip_from_sec,
+                transition_start_sec: src_start as f32,
+                transition_sec,
+            })
+        })
+        .collect();
+
+    let legacy_cam_raw = legacy_camera_envelopes(doc);
+    let camera_fullscreen_regions: Vec<SceneCameraFullscreenRegion> = if legacy_cam_raw.is_empty() {
+        Vec::new()
+    } else {
+        let mut make_cf_id = || next_unique_id("cf");
+        project_regions_to_source(
+            &legacy_cam_raw,
+            &visible,
+            &doc.timeline.clips,
+            &mut make_cf_id,
+        )
+        .into_iter()
+        .map(|p| SceneCameraFullscreenRegion {
+            clip_index: p.clip_index,
+            start_sec: p.start_ms / 1000.0,
+            end_sec: p.end_ms / 1000.0,
+            continues_before: false,
+            continues_after: false,
+        })
+        .collect()
+    };
 
     let primary_layout = layout_by_clip.first().and_then(|l| l.clone());
     let resolved_screen_rect = primary_layout.as_ref().map(|l| l.screen_rect);
@@ -1296,8 +1471,8 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         zoom_regions,
         annotations,
         speed_regions,
-        camera_fullscreen_regions: Vec::new(),
-        layout_regions: Vec::new(),
+        camera_fullscreen_regions,
+        layout_regions,
         cursor: SceneCursor {
             show: cursor_show,
             auto_hide: cursor_auto_hide,

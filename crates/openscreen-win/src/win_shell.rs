@@ -566,6 +566,7 @@ struct EditorWindowCtx {
     stt_job: Arc<Mutex<SttJobState>>,
     ai_job: Arc<Mutex<AsyncAiJobState>>,
     current_cursor: NativeCursorKind,
+    editor_tracking_mouse: bool,
     capture: Option<ActiveWgcCapture>,
     mcp_runtime: crate::mcp_runtime::McpRuntimeController,
     whisper_child: Option<std::process::Child>,
@@ -591,6 +592,9 @@ struct EditorWindowCtx {
     device_refresh_out: Arc<Mutex<Option<DeviceRefreshPayload>>>,
     thumb_refresh_running: Arc<AtomicBool>,
     thumb_refresh_out: Arc<Mutex<Option<HashMap<String, SourceThumbnail>>>>,
+    cam_sidebar_path: Option<String>,
+    cam_sidebar_running: Arc<AtomicBool>,
+    cam_sidebar_out: Arc<Mutex<Option<crate::bitmap_cache::WebcamSidebarAssets>>>,
     pending_stop_out: Arc<Mutex<Option<CompletedCaptureStop>>>,
     drag_undo_snapshot: Option<(&'static str, AxcutDocument)>,
     input_all_selected: bool,
@@ -1645,6 +1649,7 @@ impl Win32PilotSession {
             stt_job: Arc::new(Mutex::new(SttJobState::default())),
             ai_job: Arc::new(Mutex::new(AsyncAiJobState::default())),
             current_cursor: NativeCursorKind::Arrow,
+            editor_tracking_mouse: false,
             capture: None,
             mcp_runtime,
             whisper_child: None,
@@ -1670,6 +1675,9 @@ impl Win32PilotSession {
             device_refresh_out: Arc::new(Mutex::new(None)),
             thumb_refresh_running: Arc::new(AtomicBool::new(false)),
             thumb_refresh_out: Arc::new(Mutex::new(None)),
+            cam_sidebar_path: None,
+            cam_sidebar_running: Arc::new(AtomicBool::new(false)),
+            cam_sidebar_out: Arc::new(Mutex::new(None)),
             pending_stop_out: Arc::new(Mutex::new(None)),
             drag_undo_snapshot: None,
             input_all_selected: false,
@@ -2493,12 +2501,64 @@ impl Win32PilotSession {
             self.ctx.state.last_edit_instant = None;
         }
 
+        // Non-blocking 1-time off-UI-thread sidebar webcam preview & ONNX cutout (`#196`, `#200`).
+        if let Ok(mut slot) = self.ctx.cam_sidebar_out.try_lock() {
+            if let Some(assets) = slot.take() {
+                self.ctx.gpu.set_webcam_sidebar_bitmaps(&assets);
+                self.ctx.needs_render = true;
+            }
+        }
+        let active_cam_src = self.ctx.state.doc.assets.iter().find_map(|a| {
+            a.camera_track
+                .as_ref()
+                .filter(|c| c.visible && !c.source_path.trim().is_empty())
+                .map(|c| {
+                    let sample_sec = a.duration_sec.map_or(1.0, |d| (d * 0.5).clamp(0.0, 1.0));
+                    (c.source_path.clone(), sample_sec)
+                })
+        });
+        match active_cam_src {
+            Some((cam_path, sample_sec)) => {
+                if self.ctx.cam_sidebar_path.as_deref() != Some(cam_path.as_str())
+                    && !self.ctx.cam_sidebar_running.swap(true, Ordering::AcqRel)
+                {
+                    self.ctx.cam_sidebar_path = Some(cam_path.clone());
+                    let running = Arc::clone(&self.ctx.cam_sidebar_running);
+                    let out = Arc::clone(&self.ctx.cam_sidebar_out);
+                    std::thread::Builder::new()
+                        .name("openscreen-cam-sidebar".into())
+                        .spawn(move || {
+                            let built =
+                                crate::bitmap_cache::build_webcam_sidebar_assets(&cam_path, sample_sec);
+                            if let Some(assets) = built {
+                                if let Ok(mut g) = out.lock() {
+                                    *g = Some(assets);
+                                }
+                            }
+                            running.store(false, Ordering::Release);
+                        })
+                        .ok();
+                }
+            }
+            None => {
+                if self.ctx.cam_sidebar_path.take().is_some() {
+                    self.ctx.gpu.clear_webcam_sidebar_bitmaps();
+                }
+            }
+        }
+
         // F6-3: Preview playback inside Edit Clip modal (loops cleanly inside [source_start..source_end]).
         if self.ctx.state.dialog == ActiveDialog::EditClip && self.ctx.state.edit_clip_playing && dt > 0.0 {
+            let step = dt.min(0.05);
             let lo = self.ctx.state.edit_clip_source_start_sec.max(0.0);
             let hi = self.ctx.state.edit_clip_source_end_sec.max(lo + 0.1);
-            let next = self.ctx.state.edit_clip_playhead_sec + dt;
+            let next = self.ctx.state.edit_clip_playhead_sec + step;
             self.ctx.state.edit_clip_playhead_sec = if next >= hi { lo } else { next.clamp(lo, hi) };
+            self.ctx.needs_render = true;
+        }
+
+        // Poll armed global Editor hover tooltip (`400 ms` delay, zero spin-loop)
+        if self.ctx.state.poll_hover_tooltip(Instant::now()) {
             self.ctx.needs_render = true;
         }
 
@@ -2654,7 +2714,7 @@ impl Win32PilotSession {
             } else {
                 // Idle or HUD-only: event-driven 0% CPU wait waking immediately on Win32 input,
                 // background video worker completion, OR live 30–60 FPS camera frame arrival!
-                let timeout_ms = if self.ctx.rec_countdown_pending.is_some()
+                let mut timeout_ms = if self.ctx.rec_countdown_pending.is_some()
                     || hud_vis
                     || self.ctx.capture.is_some()
                     || self.ctx.hud.saving
@@ -2663,6 +2723,9 @@ impl Win32PilotSession {
                 } else {
                     50
                 };
+                if let Some(tip_ms) = self.ctx.state.tooltip_remaining_delay_ms(Instant::now()) {
+                    timeout_ms = timeout_ms.min(tip_ms.clamp(16, 400));
+                }
                 let wait_res = unsafe {
                     MsgWaitForMultipleObjectsEx(
                         if n_handles > 0 { Some(&handles[..n_handles]) } else { None },
@@ -2885,6 +2948,13 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
                         sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                     }
                 }
+            }
+        } else if let ActiveDrag::LayoutBoundary { orig_doc, .. } = drag {
+            let orig = *orig_doc;
+            if ctx.state.doc != orig {
+                ctx.state.history.push_snapshot("Move layout boundary", orig);
+                ctx.state.dirty = true;
+                ctx.state.scene_dirty = true;
             }
         } else if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
             if ctx.state.doc != orig_doc {
@@ -3938,8 +4008,8 @@ unsafe extern "system" fn editor_wnd_proc(
                                 import_audio_track_dialog(ctx);
                                 return LRESULT(0);
                             }
-                            ShortcutActionId::SplitClip => {
-                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::SplitClip));
+                            ShortcutActionId::ChangeLayout => {
+                                handle_ui_hit(hwnd, ctx, UiControlHit::TimelineTool(TimelineToolKind::ChangeLayout));
                                 return LRESULT(0);
                             }
                             ShortcutActionId::RecordVoiceover => {
@@ -4027,6 +4097,20 @@ unsafe extern "system" fn editor_wnd_proc(
                     ctx.needs_render = true;
                     return LRESULT(0);
                 } else if vk == VK_ESCAPE.0 {
+                    let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
+                    if let Some(ActiveDrag::LayoutBoundary { orig_doc, .. }) =
+                        ctx.state.active_drag.take()
+                    {
+                        ctx.state.doc = *orig_doc;
+                        ctx.state.sync_cached_fields_from_doc();
+                        ctx.state.scene_dirty = true;
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    }
                     if ctx.rec_countdown_pending.is_some() {
                         cancel_countdown(ctx);
                         return LRESULT(0);
@@ -4043,6 +4127,11 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     if ctx.state.auto_enhance_popover_open {
                         ctx.state.auto_enhance_popover_open = false;
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    }
+                    if ctx.state.layout_change_popover_open {
+                        ctx.state.layout_change_popover_open = false;
                         ctx.needs_render = true;
                         return LRESULT(0);
                     }
@@ -4095,7 +4184,17 @@ unsafe extern "system" fn editor_wnd_proc(
                     return LRESULT(0);
                 } else if (vk == VK_DELETE.0 || vk == VK_BACK.0) && ctx.state.focused_input.is_none() {
                     let clips_before = ctx.state.doc.timeline.clips.len();
-                    if ctx.state.facet == InspectorFacet::Transcript
+                    let sel_layout_id = ctx.state.selected_id.as_deref().and_then(|sel| {
+                        let runs = openscreen_core::layout_regions::layout_runs(&ctx.state.doc);
+                        runs.iter()
+                            .enumerate()
+                            .find(|(idx, r)| *idx > 0 && r.ids.iter().any(|x| x == sel))
+                            .map(|(_, r)| r.ids[0].clone())
+                    });
+                    if let Some(seg_id) = sel_layout_id {
+                        ctx.state
+                            .apply_panel_action(InspectorControlAction::RemoveLayoutChange(seg_id));
+                    } else if ctx.state.facet == InspectorFacet::Transcript
                         && (!ctx.state.transcript_prose_selected_ids.is_empty()
                             || ctx.state.selected_transcript_word_id.is_some())
                     {
@@ -4117,6 +4216,36 @@ unsafe extern "system" fn editor_wnd_proc(
                     ctx.needs_render = true;
                     return LRESULT(0);
                 } else if vk == VK_LEFT.0 || vk == VK_RIGHT.0 {
+                    // When a LayoutLane segment (`index > 0`) is selected, ArrowLeft/ArrowRight
+                    // nudges its start boundary (`±0.1 s`, `±1.0 s` with Shift — matching `LayoutLane.tsx:62-70`).
+                    if ctx.state.focused_input.is_none() {
+                        if let Some(sel) = ctx.state.selected_id.clone() {
+                            let runs = openscreen_core::layout_regions::layout_runs(&ctx.state.doc);
+                            if let Some((_, run)) = runs
+                                .iter()
+                                .enumerate()
+                                .find(|(idx, r)| *idx > 0 && r.ids.iter().any(|x| x == &sel))
+                            {
+                                let step = if shift { 1.0 } else { 0.1 };
+                                let dir = if vk == VK_RIGHT.0 { 1.0 } else { -1.0 };
+                                let prev = ctx.state.doc.clone();
+                                let next = openscreen_core::layout_regions::move_layout_boundary(
+                                    &ctx.state.doc,
+                                    &run.ids[0],
+                                    run.start + dir * step,
+                                );
+                                if next != prev {
+                                    ctx.state.doc = next;
+                                    ctx.state.history.push_snapshot("Move layout boundary", prev);
+                                    ctx.state.dirty = true;
+                                    ctx.state.scene_dirty = true;
+                                    ctx.layout_dirty = true;
+                                    ctx.needs_render = true;
+                                }
+                                return LRESULT(0);
+                            }
+                        }
+                    }
                     let delta = if vk == VK_RIGHT.0 { 0.2 } else { -0.2 };
                     let dur = edited_timeline_duration_sec(&ctx.state.doc).max(1.0);
                     let next = (ctx.state.timeline_sec + delta).clamp(0.0, dur);
@@ -4126,6 +4255,18 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
             }
             WM_MOUSEMOVE => {
+                if !ctx.editor_tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut tme);
+                    }
+                    ctx.editor_tracking_mouse = true;
+                }
                 // Safety guard: if a drag lost its `WM_LBUTTONUP` (e.g. external window capture
                 // steal or synthesized mouse sequence) and `MK_LBUTTON` (`0x0001`) is no longer
                 // held, finalize the drag immediately so `active_drag` never stays wedged.
@@ -4135,13 +4276,19 @@ unsafe extern "system" fn editor_wnd_proc(
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.state.hover_point = Some((x, y));
                 let _ = ensure_cached_layout(ctx, hwnd);
-                let next_cur = {
+                let (next_cur, next_tip) = {
                     let layout = &ctx.cached_layout.as_ref().expect("layout").3;
-                    resolve_editor_cursor(&ctx.state, layout, x, y)
+                    (
+                        resolve_editor_cursor(&ctx.state, layout, x, y),
+                        crate::ui_model::resolve_editor_tooltip(&ctx.state, layout, x, y),
+                    )
                 };
                 if next_cur != ctx.current_cursor {
                     ctx.current_cursor = next_cur;
                     apply_native_cursor(next_cur);
+                }
+                if ctx.state.update_hover_tooltip(next_tip, Instant::now()) {
+                    ctx.needs_render = true;
                 }
                 if ctx.state.open_dropdown.is_some() {
                     let (win_w, win_h) = {
@@ -4181,6 +4328,33 @@ unsafe extern "system" fn editor_wnd_proc(
                     let dir = if layout.rtl { -1.0_f64 } else { 1.0_f64 };
                     match drag {
                         ActiveDrag::TimelineScrub => {}
+                        ActiveDrag::LayoutBoundary {
+                            ref segment_id,
+                            ref orig_doc,
+                            ..
+                        } => {
+                            let mut time = scrub_sec_from_x(&ctx.state, &layout, x);
+                            let px_per_sec = track_w as f64 / vis_span.max(0.01);
+                            // 6-screen-pixel snap to clip boundaries (matching `LayoutLane.tsx:92-94`)
+                            for c in &orig_doc.timeline.clips {
+                                for edge in [c.timeline_start_sec, c.timeline_end_sec] {
+                                    if (edge - time).abs() * px_per_sec < 6.0 {
+                                        time = edge;
+                                        break;
+                                    }
+                                }
+                            }
+                            let next = openscreen_core::layout_regions::move_layout_boundary(
+                                orig_doc,
+                                segment_id,
+                                time,
+                            );
+                            if next != ctx.state.doc {
+                                ctx.state.doc = next;
+                                ctx.state.scene_dirty = true;
+                                ctx.layout_dirty = true;
+                            }
+                        }
                         ActiveDrag::Slider { index } => {
                             if let Some(ctrl) = layout.inspector_controls.get(index) {
                                 if let Some(act) =
@@ -4301,6 +4475,9 @@ unsafe extern "system" fn editor_wnd_proc(
                                     ctx.state.apply_panel_action(InspectorControlAction::EditClipSetPlayhead(sec));
                                 }
                             }
+                            let scale = (window_dpi(hwnd) / 96.0).max(1.0);
+                            ctx.gpu
+                                .submit_async_video_target(&ctx.state, &layout, scale, false);
                         }
                         ActiveDrag::WebcamFraming {
                             handle,
@@ -4463,7 +4640,16 @@ unsafe extern "system" fn editor_wnd_proc(
                 }
                 return LRESULT(0);
             }
+            WM_MOUSELEAVE => {
+                ctx.editor_tracking_mouse = false;
+                ctx.state.hover_point = None;
+                if ctx.state.dismiss_hover_tooltip(Instant::now(), false) {
+                    ctx.needs_render = true;
+                }
+                return LRESULT(0);
+            }
             WM_MOUSEWHEEL => {
+                let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
                 ctx.layout_dirty = true;
                 let delta_lines = (((wparam.0 >> 16) as u16) as i16) as f32 / 120.0;
                 let low_flags = (wparam.0 & 0xffff) as u32;
@@ -4566,6 +4752,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_RBUTTONUP => {
+                let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.layout_dirty = true;
                 let layout = current_layout(ctx, hwnd);
@@ -4574,6 +4761,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     ctx.state.app_menu_lang_open = false;
                     ctx.state.presets_menu_open = false;
                     ctx.state.clip_picker_open = false;
+                    ctx.state.layout_change_popover_open = false;
                     if ctx.state.mode == EditorWorkspaceMode::Media {
                         if let Some((asset_id, _, _)) = layout
                             .media_cards
@@ -4643,6 +4831,7 @@ unsafe extern "system" fn editor_wnd_proc(
                 return LRESULT(0);
             }
             WM_LBUTTONDOWN => {
+                let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.layout_dirty = true;
                 let layout = current_layout(ctx, hwnd);
@@ -4738,6 +4927,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     && !ctx.state.presets_menu_open
                     && !ctx.state.audio_popover_open
                     && !ctx.state.auto_enhance_popover_open
+                    && !ctx.state.layout_change_popover_open
                     && !ctx.state.clip_picker_open
                     && ctx.state.open_dropdown.is_none()
                 {
@@ -4840,7 +5030,24 @@ unsafe extern "system" fn editor_wnd_proc(
                             ctx.uia_deferred = true;
                         }
                     } else if !started_direct_drag {
-                        if let Some(pill) = layout
+                        // LayoutLane draggable boundary handles take priority over pill hits
+                        if let Some((seg_id, orig_start_sec)) = layout
+                            .layout_segments
+                            .iter()
+                            .find_map(|s| {
+                                s.boundary_handle
+                                    .filter(|bh| bh.contains(x, y))
+                                    .map(|_| (s.id.clone(), s.start_sec))
+                            })
+                        {
+                            ctx.state.active_drag = Some(ActiveDrag::LayoutBoundary {
+                                segment_id: seg_id,
+                                orig_start_sec,
+                                orig_doc: Box::new(ctx.state.doc.clone()),
+                            });
+                            unsafe { SetCapture(hwnd) };
+                            started_direct_drag = true;
+                        } else if let Some(pill) = layout
                             .pills
                             .iter()
                             .rev()
@@ -5217,6 +5424,12 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.layout_dirty = true;
             ctx.uia_deferred = true;
         }
+        UiControlHit::DismissLayoutPopover => {
+            ctx.state.layout_change_popover_open = false;
+            ctx.layout_dirty = true;
+            ctx.uia_deferred = true;
+        }
+        UiControlHit::LayoutBoundaryHandle { .. } => {}
         UiControlHit::UpdateAvailableClick => {
             let url = ctx
                 .state
@@ -6935,6 +7148,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 TimelineToolKind::AutoEnhance => {
                     ctx.state.auto_enhance_popover_open = !ctx.state.auto_enhance_popover_open;
                     ctx.state.audio_popover_open = false;
+                    ctx.state.layout_change_popover_open = false;
                     ctx.state.clip_picker_open = false;
                     ctx.state.app_menu_open = false;
                     ctx.state.presets_menu_open = false;
@@ -7021,6 +7235,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 TimelineToolKind::AddAudio => {
                     ctx.state.audio_popover_open = !ctx.state.audio_popover_open;
+                    ctx.state.auto_enhance_popover_open = false;
+                    ctx.state.layout_change_popover_open = false;
                     ctx.state.clip_picker_open = false;
                     ctx.state.app_menu_open = false;
                     ctx.state.presets_menu_open = false;
@@ -7043,23 +7259,22 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             Some(format!("Auto-focus enabled on {count} zoom regions"));
                     }
                 }
-                TimelineToolKind::SplitClip => {
+                TimelineToolKind::ChangeLayout => {
                     let t_sec = ctx.state.timeline_sec;
-                    if let Some(clip) = ctx
-                        .state
-                        .doc
-                        .timeline
-                        .clips
-                        .iter()
-                        .find(|c| t_sec > c.timeline_start_sec && t_sec < c.timeline_end_sec)
-                        .cloned()
-                    {
-                        if let Err(err) = ctx.state.apply_command(DocumentCommand::SplitClip {
-                            clip_id: clip.id,
-                            at_timeline_sec: t_sec,
-                        }) {
-                            eprintln!("[win_shell] SplitClip failed: {err:#}");
-                        }
+                    let over_clip = ctx.state.doc.timeline.clips.iter().any(|c| {
+                        t_sec >= c.timeline_start_sec && t_sec <= c.timeline_end_sec + 0.05
+                    });
+                    if over_clip {
+                        ctx.state.layout_change_popover_open =
+                            !ctx.state.layout_change_popover_open;
+                        ctx.state.audio_popover_open = false;
+                        ctx.state.auto_enhance_popover_open = false;
+                        ctx.state.clip_picker_open = false;
+                        ctx.state.app_menu_open = false;
+                        ctx.state.presets_menu_open = false;
+                        ctx.uia_deferred = true;
+                    } else {
+                        ctx.state.layout_change_popover_open = false;
                     }
                 }
                 TimelineToolKind::ClearTimeline => {
@@ -7069,9 +7284,20 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.doc.timeline.speed_ranges.clear();
                     ctx.state.doc.timeline.trim_ranges.clear();
                     ctx.state.doc.timeline.mute_ranges.clear();
+                    ctx.state.doc.layout_regions = None;
+                    if let Some(obj) = ctx
+                        .state
+                        .doc
+                        .legacy_editor
+                        .as_mut()
+                        .and_then(|v| v.as_object_mut())
+                    {
+                        obj.remove("cameraFullscreenRegions");
+                    }
                     // Never wipe `doc.audio_tracks` on ClearTimeline (`AUD-4` parity with v2.5.0).
                     ctx.state.sync_legacy_speed_regions();
                     ctx.state.selected_id = None;
+                    ctx.state.layout_change_popover_open = false;
                     ctx.state.history.push_snapshot("Clear timeline", prev);
                     ctx.state.dirty = true;
                     ctx.state.scene_dirty = true;
@@ -7218,6 +7444,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ctx.state.presets_menu_open = false;
             } else {
                 ctx.state.clip_picker_open = false;
+                ctx.gpu.clear_edit_clip_preview();
                 ctx.state.open_edit_clip(clip_id.as_deref());
             }
         }
@@ -8147,6 +8374,7 @@ fn lookup_pill_span(state: &EditorPilotState, id: &str, kind: TimelinePillKind) 
             .iter()
             .find(|a| a.id == id)
             .map(|a| (a.start_ms / 1000.0, a.end_ms / 1000.0)),
+        TimelinePillKind::Layout => None,
     }
 }
 
@@ -8206,6 +8434,7 @@ fn apply_pill_span(
                 state.scene_dirty = true;
             }
         }
+        TimelinePillKind::Layout => {}
     }
 }
 

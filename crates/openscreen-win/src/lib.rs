@@ -1434,9 +1434,9 @@ mod tests {
         state.apply_panel_action(InspectorControlAction::SettingsBackToProviders);
         assert!(!state.settings_provider_detail_open);
 
-        // 4. Shortcuts modal: 420×815 + exact Legacy bindings (C=Change layout, A=Add Annotation, M=Add Audio, Ctrl+D=Delete)
+        // 4. Shortcuts modal: 420×815 + exact Legacy bindings (C=Change layout, A=Add Annotation, M=Add Audio, Ctrl+D=Duplicate)
         let sc_map = ShortcutMap::default_bindings();
-        assert_eq!(sc_map.binding_for(ShortcutActionId::SplitClip).format_keycap(), "C");
+        assert_eq!(sc_map.binding_for(ShortcutActionId::ChangeLayout).format_keycap(), "C");
         assert_eq!(sc_map.binding_for(ShortcutActionId::AddAnnotation).format_keycap(), "A");
         assert_eq!(sc_map.binding_for(ShortcutActionId::AddAudio).format_keycap(), "M");
         assert_eq!(ShortcutActionId::Duplicate.label(), "Duplicate Selected");
@@ -3214,5 +3214,446 @@ mod tests {
         assert!(find_uia(&uia_all, "timeline.tool.addAudio").is_some());
         assert!(find_uia(&uia_all, "openscreen.autoEnhancePopover").is_some());
         assert!(find_uia(&uia_all, "ctrl.preset.nameInput").is_some());
+    }
+
+    #[test]
+    fn round14a_slider_endpoints_camera_defaults_sidebar_cutout_and_seg_teardown() {
+        use crate::bitmap_cache::WebcamSidebarAssets;
+        use crate::ui_model::{
+            slider_frac_from_x, slider_value_from_x, ActiveDialog, CamBackgroundMode, CamMaskShape,
+            EditorPilotState, InspectorControlAction, InspectorFacet, RectF, SLIDER_THUMB_RADIUS,
+        };
+
+        // 1. Slider visual left/right thumb stops hit exact 0.0% and 100.0% (`#197`)
+        let r = RectF { x: 100.0, y: 200.0, width: 272.0, height: 36.0 };
+        assert_eq!(slider_frac_from_x(r, r.x + SLIDER_THUMB_RADIUS), 0.0);
+        assert_eq!(slider_frac_from_x(r, r.x + r.width - SLIDER_THUMB_RADIUS), 1.0);
+        assert_eq!(
+            slider_value_from_x(
+                r,
+                r.x + r.width - SLIDER_THUMB_RADIUS,
+                &InspectorControlAction::SetCamRoundness(0.0),
+            ),
+            Some(InspectorControlAction::SetCamRoundness(100.0)),
+            "dragging/clicking to visual right thumb stop must produce exact 100.0% roundness"
+        );
+
+        // 2. Unset Square / Rectangle defaults align with v2.5.0 (70% / 40%) in both UI and Scene
+        let mut empty_doc = openscreen_core::document::create_empty_document(
+            "r14a_def",
+            "Defaults",
+            "2026-12-14T00:00:00Z",
+        );
+        let st_sq = EditorPilotState::new(empty_doc.clone(), ThemeMode::Dark, "en");
+        assert_eq!(st_sq.cam_mask_shape, CamMaskShape::Square);
+        assert!((st_sq.cam_roundness_pct - 70.0).abs() < 0.01);
+        let sd_sq = openscreen_core::scene::build_scene_description(
+            &empty_doc,
+            openscreen_core::scene::SceneOutput { width: 1920, height: 1080, fps: Some(60.0) },
+        );
+        assert_eq!(sd_sq.layout.webcam_shape, "square");
+
+        empty_doc.legacy_editor = Some(serde_json::json!({ "webcamMaskShape": "rectangle" }));
+        let st_rect = EditorPilotState::new(empty_doc, ThemeMode::Dark, "en");
+        assert_eq!(st_rect.cam_mask_shape, CamMaskShape::Rectangle);
+        assert!((st_rect.cam_roundness_pct - 40.0).abs() < 0.01);
+
+        // 3. Sidebar cached bitmaps render cleanly across all 4 CamBackgroundModes + EditClip modal
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new()
+            .expect("D3D11 + D2D + DirectWrite init failed");
+        let w = 32u32;
+        let h = 18u32;
+        let px_count = (w * h) as usize;
+        let mut static_bgra = vec![0u8; px_count * 4];
+        let mut blur_bgra = vec![0u8; px_count * 4];
+        let mut cutout_bgra = vec![0u8; px_count * 4];
+        for i in 0..px_count {
+            static_bgra[i * 4..i * 4 + 4].copy_from_slice(&[80, 120, 200, 255]);
+            blur_bgra[i * 4..i * 4 + 4].copy_from_slice(&[60, 90, 160, 255]);
+            let a = if (i % w as usize) > 8 && (i % w as usize) < 24 { 255 } else { 0 };
+            cutout_bgra[i * 4..i * 4 + 4].copy_from_slice(&[
+                ((80u16 * a as u16) / 255) as u8,
+                ((120u16 * a as u16) / 255) as u8,
+                ((200u16 * a as u16) / 255) as u8,
+                a,
+            ]);
+        }
+        pipeline.set_webcam_sidebar_bitmaps(&WebcamSidebarAssets {
+            cam_path: "dummy-webcam.mp4".into(),
+            width: w,
+            height: h,
+            static_bgra,
+            blur_bgra,
+            cutout_bgra: Some(cutout_bgra),
+        });
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Layout;
+        state.cam_roundness_pct = 100.0;
+        for mode in [
+            CamBackgroundMode::None,
+            CamBackgroundMode::Transparent,
+            CamBackgroundMode::Blur,
+            CamBackgroundMode::Custom,
+        ] {
+            state.cam_bg_mode = mode;
+            let _ = pipeline
+                .render_to_bgra_pixels(1440, 900, 96.0, &state)
+                .unwrap_or_else(|e| panic!("Camera sidebar render failed for {mode:?}: {e:#}"));
+        }
+        state.open_edit_clip(None);
+        assert_eq!(state.dialog, ActiveDialog::EditClip);
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("EditClip modal D2D render failed");
+        pipeline.clear_webcam_sidebar_bitmaps();
+
+        // 4. Compositor::disable_segmentation cleanly tears down mask & worker (`#196`, `#200`)
+        #[cfg(feature = "compositor-bridge")]
+        {
+            let gpu = openscreen_compositor::d3d::Gpu::create_backend(
+                openscreen_compositor::d3d::Backend::Cpu,
+                false,
+            )
+            .expect("CPU/WARP Gpu init");
+            let comp = openscreen_compositor::compositor::Compositor::new_sized(&gpu, 320, 180)
+                .expect("Compositor init");
+            let mask = vec![255u8; (256 * 144) as usize];
+            comp.set_webcam_mask(&mask, 256, 144).expect("set_webcam_mask");
+            assert!(comp.has_webcam_mask());
+            comp.disable_segmentation();
+            assert!(!comp.has_webcam_mask());
+            assert!(!comp.has_segmentation_worker());
+        }
+    }
+
+    #[test]
+    fn round14b_change_layout_lane_hints_and_global_editor_tooltips() {
+        use std::time::{Duration, Instant};
+        use crate::shortcuts_store::{ShortcutActionId, ShortcutBinding};
+        use crate::ui_model::{
+            resolve_editor_tooltip, CamLayoutPreset, ControlVisual, InspectorControlAction,
+            TimelineToolKind, TooltipSide,
+        };
+        use crate::win_gpu::ZeroCopyGpuPipeline;
+        use openscreen_core::document::{AxcutCameraTrack, LayoutPreset};
+        use openscreen_core::layout_regions::{
+            add_layout_change, has_layout_lane, layout_runs, move_layout_boundary,
+            remove_layout_change,
+        };
+        use openscreen_core::scene::{build_scene_description, SceneOutput};
+
+        // 1. ChangeLayout (`C`) NEVER splits clips, updates `doc.layout_regions` with Undo,
+        //    populates `SceneDescription::layout_regions`, shows `LayoutLane` only when > 1 segment,
+        //    and exposes contextual Layout segment SelectionPane + boundary handles.
+        let mut doc = pilot_sample_doc();
+        let initial_clips = doc.timeline.clips.len();
+        // Give the primary asset a webcam so all 5 layout presets are available
+        if let Some(asset) = doc.assets.first_mut() {
+            asset.camera_track = Some(AxcutCameraTrack {
+                source_path: "webcam.mp4".into(),
+                visible: true,
+                offset_ms: 0,
+                start_ms: 0.0,
+                width: Some(960),
+                height: Some(720),
+            });
+        }
+        assert!(!has_layout_lane(&doc));
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.timeline_sec = 4.0;
+        let lay_before = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_before.lane_layout_rect.is_none(),
+            "LayoutLane must stay hidden when <= 1 segment"
+        );
+        assert!(
+            lay_before
+                .timeline_tools
+                .iter()
+                .any(|(k, _)| *k == TimelineToolKind::ChangeLayout),
+            "PanelsTopLeft toolbar tool must be ChangeLayout"
+        );
+
+        // Open LayoutChangeMenu popover (290 px wide, header + 5 preset tiles)
+        state.layout_change_popover_open = true;
+        let lay_pop = compute_editor_layout(&state, 1440.0, 900.0);
+        let lp_rect = lay_pop
+            .layout_popover_panel
+            .expect("layout_popover_panel must open");
+        assert!((lp_rect.width - 290.0).abs() <= 0.5);
+        assert!(lay_pop.layout_popover_header.starts_with("From "));
+        assert_eq!(lay_pop.layout_popover_controls.len(), 5);
+        assert!(!lay_pop.layout_popover_no_camera);
+
+        // Apply layout change -> NEVER splits clips, creates 2 runs, populates scene.layout_regions!
+        state.apply_panel_action(InspectorControlAction::AddLayoutChange(
+            CamLayoutPreset::DualFrame,
+        ));
+        assert!(!state.layout_change_popover_open);
+        assert_eq!(
+            state.doc.timeline.clips.len(),
+            initial_clips,
+            "ChangeLayout must NEVER split clips!"
+        );
+        assert!(has_layout_lane(&state.doc));
+        let runs = layout_runs(&state.doc);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].member.preset, LayoutPreset::PictureInPicture);
+        assert_eq!(runs[1].member.preset, LayoutPreset::DualFrame);
+
+        let scene = build_scene_description(
+            &state.doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(60.0),
+            },
+        );
+        assert_eq!(
+            scene.layout_regions.len(),
+            2,
+            "scene.layout_regions must be populated for preview & export"
+        );
+        assert_eq!(scene.layout_regions[1].preset, "dual-frame");
+        assert!(
+            scene.layout_regions[1].from_layout.is_some()
+                && scene.layout_regions[1].transition_sec > 0.0,
+            "second layout region must carry from_layout & smooth transition_sec"
+        );
+
+        // LayoutLane renders directly below Zoom lane with boundary handle on segment 1
+        let lay_after = compute_editor_layout(&state, 1440.0, 900.0);
+        let ll_rect = lay_after
+            .lane_layout_rect
+            .expect("LayoutLane must appear when > 1 layout segment");
+        assert!(
+            ll_rect.y > lay_after.lane_zoom_rect.y,
+            "LayoutLane must sit directly below Zoom lane"
+        );
+        assert_eq!(lay_after.layout_segments.len(), 2);
+        assert!(lay_after.layout_segments[0].boundary_handle.is_none());
+        let bh = lay_after.layout_segments[1]
+            .boundary_handle
+            .expect("segment index 1 must have a draggable boundary handle");
+        assert!(matches!(
+            hit_test_editor_ui(
+                &state,
+                &lay_after,
+                bh.x + bh.width * 0.5,
+                bh.y + bh.height * 0.5
+            ),
+            Some(UiControlHit::LayoutBoundaryHandle { .. })
+        ));
+
+        // Move boundary & select segment -> contextual Layout SelectionPane with Remove button
+        let seg1_id = runs[1].ids[0].clone();
+        state.doc = move_layout_boundary(&state.doc, &seg1_id, 5.5);
+        assert!((layout_runs(&state.doc)[1].start - 5.5).abs() < 0.05);
+        state.selected_id = Some(seg1_id.clone());
+        let lay_sel = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            lay_sel
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "sel.layout.remove"),
+            "Selected layout segment (index > 0) must expose Remove this change button"
+        );
+
+        // Remove change merges back to single uniform preset and hides LayoutLane; Undo restores it!
+        state.apply_panel_action(InspectorControlAction::RemoveLayoutChange(seg1_id));
+        assert!(!has_layout_lane(&state.doc));
+        assert!(state.undo().is_some());
+        assert!(has_layout_lane(&state.doc));
+
+        // Also test standalone core add/remove cycle + no-webcam disabling in LayoutChangeMenu
+        let no_cam_doc = pilot_sample_doc();
+        let mut no_cam_state = EditorPilotState::new(no_cam_doc, ThemeMode::Dark, "en");
+        no_cam_state.layout_change_popover_open = true;
+        let nc_lay = compute_editor_layout(&no_cam_state, 1440.0, 900.0);
+        assert!(nc_lay.layout_popover_no_camera);
+        let disabled_cnt = nc_lay
+            .layout_popover_controls
+            .iter()
+            .filter(|c| matches!(c.visual, ControlVisual::CamPresetDisabled(_)))
+            .count();
+        assert_eq!(disabled_cnt, 4, "4 camera presets must be disabled when clip has no webcam");
+        let _ = (add_layout_change, remove_layout_change);
+
+        // 2. Dynamic Timeline Lane Shortcut Hints (`#198.1`) across all 5 lanes & custom rebinds
+        state.selected_id = None;
+        state.layout_change_popover_open = false;
+        assert_eq!(state.tr_annotation_hint(), "Press A to add annotation");
+        assert_eq!(state.tr_speed_hint(), "Press S to add speed");
+        assert_eq!(state.tr_trim_hint(), "Press T to add trim");
+        assert_eq!(state.tr_zoom_hint(), "Press Z to add zoom");
+        assert_eq!(
+            state.tr_audio_hint(),
+            "Press M to add audio, V to record a voiceover"
+        );
+        state.shortcuts.rebind(
+            ShortcutActionId::AddZoom,
+            ShortcutBinding {
+                vk: b'Q' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
+        );
+        state.shortcuts.rebind(
+            ShortcutActionId::AddAudio,
+            ShortcutBinding {
+                vk: b'B' as u16,
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
+        );
+        assert_eq!(state.tr_zoom_hint(), "Press Q to add zoom");
+        assert!(state.tr_audio_hint().contains("Press B to add audio"));
+
+        // 3. Global Editor Hover Tooltips (`#198.2`, `tooltips.md` parity)
+        let tip_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        // Text-labelled tabs & Export pill MUST NOT show tooltips (`tooltips.md §2`)
+        assert!(resolve_editor_tooltip(
+            &state,
+            &tip_lay,
+            tip_lay.mode_edit_btn.x + 10.0,
+            tip_lay.mode_edit_btn.y + 10.0
+        )
+        .is_none());
+        assert!(resolve_editor_tooltip(
+            &state,
+            &tip_lay,
+            tip_lay.export_btn.x + 10.0,
+            tip_lay.export_btn.y + 10.0
+        )
+        .is_none());
+        // TopBar Undo (even if disabled) -> Undo + `Ctrl + Z` chip on Bottom
+        let undo_tip = resolve_editor_tooltip(
+            &state,
+            &tip_lay,
+            tip_lay.undo_btn.x + 8.0,
+            tip_lay.undo_btn.y + 8.0,
+        )
+        .expect("Undo tooltip");
+        assert_eq!(undo_tip.text, "Undo");
+        assert_eq!(undo_tip.shortcut.as_deref(), Some("Ctrl + Z"));
+        assert_eq!(undo_tip.preferred_side, TooltipSide::Bottom);
+
+        // Timeline ChangeLayout tool -> "Change layout here" + dynamic `C` chip on Top
+        let (_, cl_rect) = tip_lay
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::ChangeLayout)
+            .copied()
+            .expect("ChangeLayout rect");
+        let cl_tip = resolve_editor_tooltip(
+            &state,
+            &tip_lay,
+            cl_rect.x + 8.0,
+            cl_rect.y + 8.0,
+        )
+        .expect("ChangeLayout tooltip");
+        assert_eq!(cl_tip.text, "Change layout here");
+        assert_eq!(cl_tip.shortcut.as_deref(), Some("C"));
+        assert_eq!(cl_tip.preferred_side, TooltipSide::Top);
+
+        // Timeline AddZoom tool -> reflects rebound `Q` chip!
+        let (_, zm_rect) = tip_lay
+            .timeline_tools
+            .iter()
+            .find(|(k, _)| *k == TimelineToolKind::AddZoom)
+            .copied()
+            .expect("AddZoom rect");
+        let zm_tip = resolve_editor_tooltip(&state, &tip_lay, zm_rect.x + 8.0, zm_rect.y + 8.0)
+            .expect("AddZoom tooltip");
+        assert_eq!(zm_tip.shortcut.as_deref(), Some("Q"));
+
+        // Right Facet Rail -> Left side
+        let (_, eff_rect) = tip_lay.inspector_facet_btns[0];
+        let rail_tip = resolve_editor_tooltip(&state, &tip_lay, eff_rect.x + 8.0, eff_rect.y + 8.0)
+            .expect("Right rail tooltip");
+        assert_eq!(rail_tip.preferred_side, TooltipSide::Left);
+
+        // Timing state machine: 400ms initial delay -> 0ms instant neighbor switch -> immediate dismiss
+        let t0 = Instant::now();
+        assert!(!state.update_hover_tooltip(Some(undo_tip.clone()), t0));
+        assert!(!state.hover_tooltip_visible);
+        assert!(state.tooltip_remaining_delay_ms(t0).is_some());
+        assert!(!state.poll_hover_tooltip(t0 + Duration::from_millis(250)));
+        assert!(state.poll_hover_tooltip(t0 + Duration::from_millis(410)));
+        assert!(state.hover_tooltip_visible);
+
+        // Instant switch (0 ms) to neighboring control while visible
+        assert!(state.update_hover_tooltip(Some(cl_tip.clone()), t0 + Duration::from_millis(420)));
+        assert!(state.hover_tooltip_visible);
+        assert_eq!(
+            state.hover_tooltip_target.as_ref().map(|t| t.id.as_str()),
+            Some("tl.changeLayout")
+        );
+
+        // Leave -> close window (< 300ms) -> re-enter new button -> instant 0 ms open
+        assert!(state.update_hover_tooltip(None, t0 + Duration::from_millis(450)));
+        assert!(!state.hover_tooltip_visible);
+        assert!(state.update_hover_tooltip(Some(zm_tip.clone()), t0 + Duration::from_millis(600)));
+        assert!(state.hover_tooltip_visible);
+
+        // Render live Direct2D frame with tooltip AND LayoutLane visible (zero panic!)
+        let pipeline = ZeroCopyGpuPipeline::new().expect("GPU init");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render with LayoutLane + hover tooltip failed");
+
+        // Immediate dismissal on click (record_closed_window = false -> next hover waits full 400ms!)
+        assert!(state.dismiss_hover_tooltip(t0 + Duration::from_millis(620), false));
+        assert!(!state.hover_tooltip_visible);
+        assert!(!state.update_hover_tooltip(Some(undo_tip), t0 + Duration::from_millis(650)));
+        assert!(!state.hover_tooltip_visible);
+
+        // 4. DEF-R14-1: Unset `webcamSizePreset` defaults to 40% matching `scene.rs:819` so clicking
+        //    Cutout -> Original never shrinks the webcam from 40% -> 24%!
+        let mut bare_doc = pilot_sample_doc();
+        if let Some(obj) = bare_doc.legacy_editor.as_mut().and_then(|v| v.as_object_mut()) {
+            obj.remove("webcamSizePreset");
+        }
+        let mut bare_state = EditorPilotState::new(bare_doc, ThemeMode::Dark, "en");
+        assert!(
+            (bare_state.cam_size_pct - 40.0).abs() < 1e-4,
+            "unset webcamSizePreset must default to 40.0% (got {})",
+            bare_state.cam_size_pct
+        );
+        bare_state.apply_panel_action(InspectorControlAction::SetCamBgMode(
+            crate::ui_model::CamBackgroundMode::Transparent,
+        ));
+        let synced_sz = bare_state
+            .doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("webcamSizePreset"))
+            .and_then(|v| v.as_f64())
+            .expect("webcamSizePreset synced");
+        assert!(
+            (synced_sz - 40.0).abs() < 1e-4,
+            "clicking Cutout must keep webcamSizePreset=40.0 (got {synced_sz})"
+        );
+
+        // 5. DEF-R14-2: Edit Clip Play/Pause button sits cleanly above the `0:00..orig` labels (`tr.y - 20`).
+        bare_state.open_edit_clip(None);
+        let ec_lay = compute_editor_layout(&bare_state, 1440.0, 900.0);
+        let tr = ec_lay
+            .edit_clip_trim_track_rect
+            .expect("edit_clip_trim_track_rect");
+        let play_btn = ec_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.clip.play")
+            .expect("dlg.clip.play");
+        assert!(
+            play_btn.rect.y + play_btn.rect.height <= tr.y - 24.0,
+            "Play/Pause button bottom ({}) must clear duration label top ({})",
+            play_btn.rect.y + play_btn.rect.height,
+            tr.y - 20.0
+        );
     }
 }

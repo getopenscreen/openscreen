@@ -440,6 +440,18 @@ impl CompositorLiveSession {
     }
 }
 
+/// Dedicated raw-clip preview request for `ActiveDialog::EditClip` (`#201`), decoded via
+/// `AsyncVideoWorker`'s D3D11VA `DecoderPool` and triple-buffered cross-device shared VRAM SRV
+/// so Edit Clip scrubbing & playback run at 60–120 FPS with zero UI-thread `ffmpeg.exe` spawns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPreviewRequest {
+    pub video_path: String,
+    pub source_time_sec: f64,
+    pub rotation_deg: u16,
+    pub pv_w: u32,
+    pub pv_h: u32,
+}
+
 /// Latest-target request submitted lock-free/sub-microsecond by the Win32 UI thread to the
 /// dedicated async video decode & composition worker.
 #[derive(Clone)]
@@ -452,6 +464,7 @@ pub struct VideoWorkerRequest {
     pub vp_h: u32,
     pub scene_gen: u64,
     pub doc_update: Option<Arc<AxcutDocument>>,
+    pub clip_preview: Option<ClipPreviewRequest>,
 }
 
 /// Latest-target coalescing mailbox: rapid scrub updates overwrite the pending slot in O(1)
@@ -488,6 +501,17 @@ impl LatestTargetMailbox {
             .lock()
             .map(|g| g.0)
             .unwrap_or(0)
+    }
+
+    /// Wake a paused worker to re-compose the latest submitted target (e.g. immediately after
+    /// `SegmentationWorker` lands a new webcam cutout mask while the editor is paused, `#196`).
+    pub fn wake_for_recompose(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.1.is_some() {
+            g.0 = g.0.saturating_add(1);
+            drop(g);
+            self.cvar.notify_one();
+        }
     }
 
     pub fn stop(&self) {
@@ -549,7 +573,7 @@ impl SendHandle {
 struct OutputSlot {
     worker_tex: ID3D11Texture2D,
     worker_rtv: ID3D11RenderTargetView,
-    _ui_tex: ID3D11Texture2D,
+    ui_tex: ID3D11Texture2D,
     ui_srv: ID3D11ShaderResourceView,
     width: u32,
     height: u32,
@@ -609,7 +633,7 @@ impl OutputSlot {
             Ok(Self {
                 worker_tex,
                 worker_rtv,
-                _ui_tex: ui_tex,
+                ui_tex,
                 ui_srv,
                 width: w,
                 height: h,
@@ -818,6 +842,9 @@ pub struct AsyncVideoWorker {
     slots: Arc<Mutex<[Option<OutputSlot>; 3]>>,
     published_slot: Arc<AtomicUsize>,
     published_gen: Arc<AtomicU64>,
+    clip_slots: Arc<Mutex<[Option<OutputSlot>; 3]>>,
+    clip_published_slot: Arc<AtomicUsize>,
+    clip_published_gen: Arc<AtomicU64>,
     ready_event: SendHandle,
     join: Option<JoinHandle<()>>,
 }
@@ -840,11 +867,18 @@ impl AsyncVideoWorker {
         let slots: Arc<Mutex<[Option<OutputSlot>; 3]>> = Arc::new(Mutex::new([None, None, None]));
         let published_slot = Arc::new(AtomicUsize::new(usize::MAX));
         let published_gen = Arc::new(AtomicU64::new(0));
+        let clip_slots: Arc<Mutex<[Option<OutputSlot>; 3]>> =
+            Arc::new(Mutex::new([None, None, None]));
+        let clip_published_slot = Arc::new(AtomicUsize::new(usize::MAX));
+        let clip_published_gen = Arc::new(AtomicU64::new(0));
 
         let m_worker = Arc::clone(&mailbox);
         let s_worker = Arc::clone(&slots);
         let p_slot = Arc::clone(&published_slot);
         let p_gen = Arc::clone(&published_gen);
+        let cs_worker = Arc::clone(&clip_slots);
+        let cp_slot = Arc::clone(&clip_published_slot);
+        let cp_gen = Arc::clone(&clip_published_gen);
 
         let join = std::thread::Builder::new()
             .name("openscreen-video-worker".to_string())
@@ -858,6 +892,9 @@ impl AsyncVideoWorker {
                     s_worker,
                     p_slot,
                     p_gen,
+                    cs_worker,
+                    cp_slot,
+                    cp_gen,
                     ready_event,
                     telemetry,
                 );
@@ -868,6 +905,9 @@ impl AsyncVideoWorker {
             slots,
             published_slot,
             published_gen,
+            clip_slots,
+            clip_published_slot,
+            clip_published_gen,
             ready_event,
             join: Some(join),
         })
@@ -882,7 +922,9 @@ impl AsyncVideoWorker {
     }
 
     pub fn published_generation(&self) -> u64 {
-        self.published_gen.load(Ordering::Acquire)
+        self.published_gen
+            .load(Ordering::Acquire)
+            .wrapping_add(self.clip_published_gen.load(Ordering::Acquire))
     }
 
     /// Lock-free / sub-microsecond retrieval of the latest published zero-copy UI-device SRV.
@@ -896,9 +938,25 @@ impl AsyncVideoWorker {
         Some((slot.ui_srv.clone(), slot.width, slot.height))
     }
 
+    /// Lock-free retrieval of the latest zero-copy UI-device `ID3D11Texture2D` for `EditClip`.
+    pub fn latest_clip_tex(&self) -> Option<(ID3D11Texture2D, u32, u32)> {
+        let idx = self.clip_published_slot.load(Ordering::Acquire);
+        if idx >= 3 {
+            return None;
+        }
+        let guard = self.clip_slots.lock().ok()?;
+        let slot = guard[idx].as_ref()?;
+        Some((slot.ui_tex.clone(), slot.width, slot.height))
+    }
+
     /// Clear published slot (used when project resets to empty workspace).
     pub fn clear_published(&self) {
         self.published_slot.store(usize::MAX, Ordering::Release);
+        self.clip_published_slot.store(usize::MAX, Ordering::Release);
+    }
+
+    pub fn clear_clip_published(&self) {
+        self.clip_published_slot.store(usize::MAX, Ordering::Release);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -911,6 +969,9 @@ impl AsyncVideoWorker {
         slots: Arc<Mutex<[Option<OutputSlot>; 3]>>,
         published_slot: Arc<AtomicUsize>,
         published_gen: Arc<AtomicU64>,
+        clip_slots: Arc<Mutex<[Option<OutputSlot>; 3]>>,
+        clip_published_slot: Arc<AtomicUsize>,
+        clip_published_gen: Arc<AtomicU64>,
         ready_event: SendHandle,
         telemetry: PerfTelemetry,
     ) {
@@ -946,15 +1007,27 @@ impl AsyncVideoWorker {
 
         let (mut cur_w, mut cur_h) = Compositor::normalize_render_size(initial_w, initial_h);
         let mut compositor = match Compositor::new_sized(&gpu, cur_w, cur_h) {
-            Ok(c) => Some(c),
+            Ok(c) => {
+                let wake_mb = Arc::clone(&mailbox);
+                c.set_segmentation_mask_ready_callback(Some(Arc::new(move || {
+                    wake_mb.wake_for_recompose();
+                })));
+                Some(c)
+            }
             Err(err) => {
                 eprintln!("[video-worker] Compositor::new_sized failed: {err:#}");
                 return;
             }
         };
+        let mut clip_compositor: Option<Compositor> = None;
+        let mut clip_comp_dims: (u32, u32) = (0, 0);
+        let mut clip_scene_key: Option<(String, u16, u32, u32)> = None;
+        let mut clip_gop_cache = GopGpuCache::new();
+        let mut clip_last_src_sec: f64 = -10.0;
+        let mut clip_last_path: String = String::new();
         let mut cfg = Cfg::c8();
         let mut full_mblur_n: u32 = 1;
-        let mut screen_pool = DecoderPool::new(3);
+        let mut screen_pool = DecoderPool::new(5);
         let mut webcam_pool = DecoderPool::new(3);
         let mut loaded_cursor_screen: Option<String> = None;
         let mut raw_cursor: Option<CursorTrack> = None;
@@ -997,6 +1070,221 @@ impl AsyncVideoWorker {
                     }
                 }
             };
+
+            // Dedicated zero-copy D3D11VA preview path for `ActiveDialog::EditClip` (`#201`):
+            // freezes main-stage composition behind the dimmed backdrop so EditClip gets 100% of
+            // hardware decode & GPU bandwidth across multi-clip projects!
+            if let Some(ref cp) = req.clip_preview {
+                let t0 = Instant::now();
+                let screen_file = resolve_scene_asset_path(&cp.video_path);
+                if !Path::new(&screen_file).is_file() {
+                    clip_published_slot.store(usize::MAX, Ordering::Release);
+                    continue;
+                }
+                let (cw, ch) = Compositor::normalize_render_size(cp.pv_w.max(64), cp.pv_h.max(64));
+                if clip_compositor.is_none() || clip_comp_dims != (cw, ch) {
+                    let built = match clip_compositor.take() {
+                        Some(old) => old.resized(cw, ch),
+                        None => Compositor::new_sized(&gpu, cw, ch),
+                    };
+                    match built {
+                        Ok(c) => {
+                            clip_compositor = Some(c);
+                            clip_comp_dims = (cw, ch);
+                            clip_scene_key = None;
+                        }
+                        Err(err) => {
+                            eprintln!("[video-worker] clip compositor init failed: {err:#}");
+                            continue;
+                        }
+                    }
+                }
+                let Some(ccomp) = clip_compositor.as_ref() else {
+                    continue;
+                };
+                let want_key = (screen_file.clone(), cp.rotation_deg, cw, ch);
+                if clip_scene_key.as_ref() != Some(&want_key) {
+                    let raw_json = serde_json::json!({
+                        "clips": [{
+                            "screenPath": screen_file,
+                            "webcamPath": "",
+                            "sourceStartSec": 0.0,
+                            "sourceEndSec": 86400.0,
+                            "webcamOffsetSec": 0.0,
+                            "hasAudio": false
+                        }],
+                        "layout": {
+                            "preset": "no-webcam",
+                            "webcamSize": 1.0,
+                            "webcamShape": "square",
+                            "webcamMirror": false,
+                            "webcamPosition": null,
+                            "webcamReactiveZoom": false
+                        },
+                        "effects": {
+                            "padding": 0.0,
+                            "blur": false,
+                            "shadow": 0.0,
+                            "roundnessFrac": 0.0,
+                            "motionBlur": 0.0
+                        },
+                        "background": { "kind": "color", "color": "#070a0f" },
+                        "zoomRegions": [],
+                        "speedRegions": [],
+                        "cursor": {
+                            "show": false,
+                            "size": 1.0,
+                            "smoothing": 0.0,
+                            "motionBlur": 0.0,
+                            "clickBounce": 0.0,
+                            "clipToBounds": false,
+                            "theme": "default"
+                        },
+                        "cropByClip": [null],
+                        "rotationByClip": [cp.rotation_deg],
+                        "output": { "width": cw, "height": ch, "fps": 60.0 }
+                    });
+                    if let Ok(sc) = Scene::from_json(&raw_json.to_string()) {
+                        let mut lp = live_params_from_scene(&sc);
+                        lp.has_webcam = false;
+                        ccomp.set_live_params(lp);
+                        ccomp.set_scene(Some(sc));
+                        ccomp.clear_cursor();
+                        clip_scene_key = Some(want_key);
+                    }
+                }
+
+                let pub_idx = clip_published_slot.load(Ordering::Acquire);
+                let write_idx = if pub_idx < 3 { (pub_idx + 1) % 3 } else { 0 };
+                let write_slot_ok = if let Ok(mut sg) = clip_slots.lock() {
+                    let needs_alloc = sg[write_idx]
+                        .as_ref()
+                        .is_none_or(|s| s.width != cw || s.height != ch);
+                    if needs_alloc {
+                        match OutputSlot::new_shared(&worker_dev, &ui_device, cw, ch) {
+                            Ok(slot) => {
+                                sg[write_idx] = Some(slot);
+                                true
+                            }
+                            Err(err) => {
+                                eprintln!("[video-worker] clip OutputSlot failed: {err:#}");
+                                false
+                            }
+                        }
+                    } else {
+                        true
+                    }
+                } else {
+                    false
+                };
+                if !write_slot_ok {
+                    continue;
+                }
+                let (cslot_tex, cslot_rtv) = {
+                    let Ok(sg) = clip_slots.lock() else { continue };
+                    let Some(s) = sg[write_idx].as_ref() else { continue };
+                    (s.worker_tex.clone(), s.worker_rtv.clone())
+                };
+
+                let clip_hash = hash_str_u64(&screen_file)
+                    ^ ((cp.rotation_deg as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                let frame_bucket = (cp.source_time_sec.max(0.0) * 60.0).round() as i64;
+                clip_gop_cache.reset_if_needed(cw, ch, cp.rotation_deg as u64);
+
+                if let Some(cached_tex) = clip_gop_cache.get(clip_hash, frame_bucket) {
+                    unsafe {
+                        worker_ctx.CopyResource(&cslot_tex, cached_tex);
+                        flush_and_wait_gpu_query(&worker_ctx, &copied_query);
+                    }
+                    clip_published_slot.store(write_idx, Ordering::Release);
+                    clip_published_gen.fetch_add(1, Ordering::Release);
+                    unsafe {
+                        let _ = SetEvent(ready_event.as_handle());
+                    }
+                    telemetry.record_video_decode(
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                        true,
+                        false,
+                        None,
+                    );
+                    clip_last_src_sec = cp.source_time_sec;
+                    clip_last_path = screen_file;
+                    continue;
+                }
+
+                let fast_keyframe = req.scrubbing
+                    && !is_refine_pass
+                    && (clip_last_path != screen_file
+                        || (cp.source_time_sec - clip_last_src_sec).abs() > 0.35);
+
+                let (fps, sf, is_hw) = match screen_pool.get_or_open(&screen_file, &gpu) {
+                    Ok(sdec) => unsafe {
+                        let f = if req.playing && !req.scrubbing {
+                            sdec.advance_playback_to(cp.source_time_sec)
+                        } else if fast_keyframe {
+                            sdec.seek_keyframe_fast(cp.source_time_sec)
+                        } else {
+                            sdec.seek_to_or_last(cp.source_time_sec)
+                        };
+                        match f {
+                            Ok(frame) => (sdec.fps(), frame, Some(sdec.is_hardware_d3d11va())),
+                            Err(_) => continue,
+                        }
+                    },
+                    Err(_) => continue,
+                };
+                if sf.is_null() {
+                    continue;
+                }
+
+                let mut clip_cfg = Cfg::c8();
+                clip_cfg.cursor = false;
+                clip_cfg.bg_blur = 0.0;
+                clip_cfg.mblur_n = 1;
+                ccomp.set_timeline_time(Some(cp.source_time_sec as f32));
+                ccomp.set_programme_time(Some(cp.source_time_sec as f32));
+                ccomp.set_cursor_time(Some(cp.source_time_sec as f32));
+                ccomp.set_has_webcam(false);
+                let frame_idx = (cp.source_time_sec.max(0.0) * fps.max(1.0)).round() as f32;
+                let composed_ok = unsafe {
+                    ccomp
+                        .compose_frame(sf as *const _, sf as *const _, frame_idx, &clip_cfg)
+                        .is_ok()
+                };
+                if !composed_ok {
+                    continue;
+                }
+                unsafe {
+                    ccomp.blit_to(&cslot_rtv, 0.0, 0.0, cw as f32, ch as f32);
+                    flush_and_wait_gpu_query(&worker_ctx, &copied_query);
+                }
+                if !fast_keyframe {
+                    clip_gop_cache.insert_copy(
+                        &worker_dev,
+                        &worker_ctx,
+                        &cslot_tex,
+                        clip_hash,
+                        frame_bucket,
+                    );
+                }
+                clip_published_slot.store(write_idx, Ordering::Release);
+                clip_published_gen.fetch_add(1, Ordering::Release);
+                unsafe {
+                    let _ = SetEvent(ready_event.as_handle());
+                }
+                clip_last_src_sec = cp.source_time_sec;
+                clip_last_path = screen_file;
+                if fast_keyframe {
+                    pending_refine = Some(req);
+                }
+                telemetry.record_video_decode(
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                    false,
+                    fast_keyframe,
+                    is_hw,
+                );
+                continue;
+            }
 
             let Some(ref doc) = current_doc else {
                 continue;
@@ -1134,7 +1422,15 @@ impl AsyncVideoWorker {
             gop_cache.reset_if_needed(cur_w, cur_h, req.scene_gen);
 
             // Fast GPU GOP ring cache hit (`< 0.3 ms`, zero FFmpeg decode!) for scrubbing & pause.
-            if req.anim_override_sec.is_none() {
+            // Never return a stale-mask cached frame while a webcam segmentation effect is active
+            // without a fresh mask (prevents stale silhouettes & allows first-click paused update!).
+            let scene_has_webcam_effect = full_scene
+                .as_ref()
+                .and_then(|s| s.webcam_effect.as_ref())
+                .is_some_and(|e| matches!(e.mode.as_str(), "transparent" | "blur" | "custom"));
+            let allow_gop_hit = req.anim_override_sec.is_none()
+                && (!scene_has_webcam_effect || (comp.has_webcam_mask() && comp.segmentation_mask_fresh()));
+            if allow_gop_hit {
                 if let Some(cached_tex) = gop_cache.get(clip_hash, frame_bucket) {
                     unsafe {
                         worker_ctx.CopyResource(&slot_tex, cached_tex);
@@ -1252,6 +1548,7 @@ impl AsyncVideoWorker {
             comp.set_programme_time(Some(programme_t as f32));
             comp.set_cursor_time(Some(source_time_sec as f32));
             comp.set_has_webcam(has_cam);
+            comp.set_segmentation_scrubbing(req.scrubbing && !is_refine_pass);
 
             // Force `mblur_n = 1` during scrubbing (8× faster compose during live drag!).
             cfg.mblur_n = if req.scrubbing && !is_refine_pass {
@@ -1273,8 +1570,14 @@ impl AsyncVideoWorker {
             }
 
             // Cache exact frames into the bounded GPU GOP ring cache on the worker's own device
-            // (skip fast-keyframe approx & throttle playback cache writes to every 2nd frame).
-            if !fast_keyframe && req.anim_override_sec.is_none() {
+            // (skip fast-keyframe approx, stale/pending segmentation masks, and throttle playback writes).
+            let allow_gop_insert = !fast_keyframe
+                && req.anim_override_sec.is_none()
+                && (!scene_has_webcam_effect
+                    || (comp.has_webcam_mask()
+                        && comp.segmentation_mask_fresh()
+                        && (!req.scrubbing || is_refine_pass)));
+            if allow_gop_insert {
                 let should_cache = if req.playing && !req.scrubbing {
                     playback_cache_skip = playback_cache_skip.wrapping_add(1);
                     playback_cache_skip.is_multiple_of(2)
@@ -1286,6 +1589,10 @@ impl AsyncVideoWorker {
                     gop_cache.insert_copy(&worker_dev, &worker_ctx, &slot_tex, clip_hash, exact_bucket);
                 }
             }
+            // During active webcam cutout scrubbing, schedule a 45 ms crisp refine pass once scrub settles
+            // even on intra/keyframe hits so the final resting frame gets a fresh ONNX silhouette!
+            let need_seg_refine =
+                scene_has_webcam_effect && req.scrubbing && !is_refine_pass;
 
             published_slot.store(write_idx, Ordering::Release);
             published_gen.fetch_add(1, Ordering::Release);
@@ -1295,7 +1602,7 @@ impl AsyncVideoWorker {
 
             last_decoded_source_sec = source_time_sec;
             last_decoded_clip = screen_file;
-            if fast_keyframe {
+            if fast_keyframe || need_seg_refine {
                 pending_refine = Some(req);
             }
 
@@ -1886,6 +2193,7 @@ mod tests {
                 vp_h: 540,
                 scene_gen: 1,
                 doc_update: if i == 1 { Some(Arc::clone(&doc)) } else { None },
+                clip_preview: None,
             });
         }
         let submit_ms = submit_start.elapsed().as_secs_f64() * 1000.0;
@@ -2139,5 +2447,80 @@ mod tests {
         eprintln!(
             "[R9.5 GPU pixel regression PASS] gen={last_gen} pad_luma=({pad_luma0:.1}->{pad_luma_f:.1}) mid_luma=({mid_luma0:.1}->{mid_luma_f:.1}) topbar_std={topbar_std:.1} insp_std={inspector_std:.1} export_rgb=({exp_r:.0},{exp_g:.0},{exp_b:.0})"
         );
+    }
+
+    #[test]
+    fn round14a_mailbox_wake_for_recompose_and_clip_preview_routing() {
+        let mailbox = Arc::new(LatestTargetMailbox::new());
+        let woken = Arc::new(AtomicUsize::new(0));
+        let last_was_clip = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mb_bg = Arc::clone(&mailbox);
+        let w_bg = Arc::clone(&woken);
+        let c_bg = Arc::clone(&last_was_clip);
+
+        let worker = std::thread::spawn(move || {
+            let mut seen = 0u64;
+            while let Some((gen, req, _doc)) = mb_bg.wait_for_next(seen, None) {
+                seen = gen;
+                c_bg.store(req.clip_preview.is_some(), Ordering::SeqCst);
+                w_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+
+        // 1. Normal frame submit
+        mailbox.submit(VideoWorkerRequest {
+            timeline_sec: 1.5,
+            anim_override_sec: None,
+            playing: false,
+            scrubbing: false,
+            vp_w: 960,
+            vp_h: 540,
+            scene_gen: 1,
+            doc_update: None,
+            clip_preview: None,
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while woken.load(Ordering::SeqCst) < 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+
+        // 2. Paused ONNX mask-ready callback fires `wake_for_recompose()` with NO new submit!
+        mailbox.wake_for_recompose();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while woken.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            woken.load(Ordering::SeqCst) >= 2,
+            "wake_for_recompose must immediately wake parked worker to recompose with fresh mask"
+        );
+
+        // 3. EditClip modal preview routes through `clip_preview` on the same async mailbox
+        mailbox.submit(VideoWorkerRequest {
+            timeline_sec: 1.5,
+            anim_override_sec: None,
+            playing: false,
+            scrubbing: true,
+            vp_w: 960,
+            vp_h: 540,
+            scene_gen: 1,
+            doc_update: None,
+            clip_preview: Some(ClipPreviewRequest {
+                video_path: "dummy.mp4".to_string(),
+                source_time_sec: 2.25,
+                rotation_deg: 90,
+                pv_w: 640,
+                pv_h: 360,
+            }),
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while woken.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(last_was_clip.load(Ordering::SeqCst));
+
+        mailbox.stop();
+        let _ = worker.join();
     }
 }

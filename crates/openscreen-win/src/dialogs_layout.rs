@@ -1491,9 +1491,11 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
 
             // Interactive Visual Trim Track at exact Legacy y=602..638 (36px height; stats drawn left-aligned above)
             let trim_y = (panel.y + 550.0).max(preview_rect.y + preview_rect.height + 90.0);
+            // Align Play/Pause button cleanly on the top stat header row (`trim_y - 62 .. trim_y - 36`),
+            // giving 16px vertical clearance above the `0:00.0 .. <dur>` mono labels at `trim_y - 20` (`DEF-R14-2`).
             ctrls.push(PanelControl {
                 id: "dlg.clip.play".into(),
-                rect: RectF { x: ix + iw - 84.0, y: trim_y - 32.0, width: 84.0, height: 26.0 },
+                rect: RectF { x: ix + iw - 84.0, y: trim_y - 62.0, width: 84.0, height: 26.0 },
                 kind: PanelControlKind::PillButton,
                 label: if state.edit_clip_playing { "Pause" } else { "Play" }.into(),
                 value_label: String::new(),

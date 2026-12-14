@@ -115,7 +115,7 @@ pub fn builtin_style_presets() -> Vec<StylePresetEntry> {
             cam_preset: CamLayoutPreset::PictureInPicture,
             cam_shape: CamMaskShape::Square,
             cam_anchor: CamAnchorKind::BottomRight,
-            cam_size_pct: 24.0,
+            cam_size_pct: 40.0,
             cam_bg_mode: CamBackgroundMode::None,
             cam_shadow: ShadowLevelKind::Medium,
             cursor_theme: "default".to_owned(),

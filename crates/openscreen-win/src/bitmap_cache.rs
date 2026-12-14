@@ -52,6 +52,188 @@ pub fn resolve_public_dir(custom: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// Precomputed off-UI-thread sidebar webcam preview bitmaps (1 static frame, blurred backdrop,
+/// and optional ONNX alpha-matted cutout) so Camera tab mode switches take 0 ms and timeline scrub
+/// performs zero video decoding (`#196`, `#200`).
+#[derive(Clone)]
+pub struct WebcamSidebarAssets {
+    pub cam_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub static_bgra: Vec<u8>,
+    pub blur_bgra: Vec<u8>,
+    pub cutout_bgra: Option<Vec<u8>>,
+}
+
+fn fast_box_blur_rgba(src: &[u8], width: usize, height: usize, radius: usize) -> Vec<u8> {
+    if width == 0 || height == 0 || radius == 0 || src.len() < width * height * 4 {
+        return src.to_vec();
+    }
+    let mut cur = src.to_vec();
+    let mut tmp = vec![0u8; width * height * 4];
+    let r = radius.min(width.saturating_sub(1)).min(height.saturating_sub(1)).max(1);
+    let win = (2 * r + 1) as u32;
+    // 2-pass separable horizontal + vertical box blur (~1.2 ms at 480x270) approximates Gaussian cleanly.
+    for _pass in 0..2 {
+        // Horizontal
+        for y in 0..height {
+            let row = y * width * 4;
+            let mut sum = [0u32; 4];
+            for dx in -(r as isize)..=(r as isize) {
+                let sx = dx.clamp(0, (width - 1) as isize) as usize;
+                let off = row + sx * 4;
+                for c in 0..4 {
+                    sum[c] += cur[off + c] as u32;
+                }
+            }
+            for x in 0..width {
+                let dst = row + x * 4;
+                for c in 0..4 {
+                    tmp[dst + c] = (sum[c] / win) as u8;
+                }
+                let rem_x = (x as isize - r as isize).clamp(0, (width - 1) as isize) as usize;
+                let add_x = (x as isize + r as isize + 1).clamp(0, (width - 1) as isize) as usize;
+                let ro = row + rem_x * 4;
+                let ao = row + add_x * 4;
+                for c in 0..4 {
+                    sum[c] = sum[c] + cur[ao + c] as u32 - cur[ro + c] as u32;
+                }
+            }
+        }
+        // Vertical
+        for x in 0..width {
+            let mut sum = [0u32; 4];
+            for dy in -(r as isize)..=(r as isize) {
+                let sy = dy.clamp(0, (height - 1) as isize) as usize;
+                let off = (sy * width + x) * 4;
+                for c in 0..4 {
+                    sum[c] += tmp[off + c] as u32;
+                }
+            }
+            for y in 0..height {
+                let dst = (y * width + x) * 4;
+                for c in 0..4 {
+                    cur[dst + c] = (sum[c] / win) as u8;
+                }
+                let rem_y = (y as isize - r as isize).clamp(0, (height - 1) as isize) as usize;
+                let add_y = (y as isize + r as isize + 1).clamp(0, (height - 1) as isize) as usize;
+                let ro = (rem_y * width + x) * 4;
+                let ao = (add_y * width + x) * 4;
+                for c in 0..4 {
+                    sum[c] = sum[c] + tmp[ao + c] as u32 - tmp[ro + c] as u32;
+                }
+            }
+        }
+    }
+    cur
+}
+
+fn rgba_to_premul_bgra(rgba: &[u8]) -> Vec<u8> {
+    let mut bgra = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        let r = px[0] as u16;
+        let g = px[1] as u16;
+        let b = px[2] as u16;
+        let a = px[3] as u16;
+        bgra.push(((b * a + 127) / 255) as u8);
+        bgra.push(((g * a + 127) / 255) as u8);
+        bgra.push(((r * a + 127) / 255) as u8);
+        bgra.push(px[3]);
+    }
+    bgra
+}
+
+/// Background-thread helper (NEVER called on the UI thread): extracts ONE static representative
+/// webcam frame (`480x270`), precomputes a soft blurred backdrop, and runs ONNX `Segmenter` once
+/// (dropping the session immediately) to produce a premultiplied alpha-matted cutout bitmap.
+pub fn build_webcam_sidebar_assets(cam_path: &str, sample_sec: f64) -> Option<WebcamSidebarAssets> {
+    let png = crate::settings_store::decode_video_frame_png(cam_path, sample_sec, 480, 270)?;
+    let img = image::load_from_memory(&png).ok()?;
+    let rgba_img = img.to_rgba8();
+    let (w, h) = rgba_img.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let raw_rgba = rgba_img.into_raw();
+    let static_bgra = rgba_to_premul_bgra(&raw_rgba);
+    let blurred_rgba = fast_box_blur_rgba(&raw_rgba, w as usize, h as usize, 9);
+    let blur_bgra = rgba_to_premul_bgra(&blurred_rgba);
+
+    #[cfg(feature = "compositor-bridge")]
+    let cutout_bgra = {
+        let _ = crate::settings_store::ensure_onnx_runtime_env();
+        if openscreen_compositor::segmentation::runtime_available() {
+            crate::settings_store::resolve_selfie_segmentation_model().and_then(|model_path| {
+                let mut seg =
+                    openscreen_compositor::segmentation::Segmenter::load(&model_path).ok()?;
+                let mw = openscreen_compositor::segmentation::MODEL_WIDTH as usize;
+                let mh = openscreen_compositor::segmentation::MODEL_HEIGHT as usize;
+                let mut rgb = Vec::with_capacity(mw * mh * 3);
+                let sw = w as usize;
+                let sh = h as usize;
+                for my in 0..mh {
+                    let sy = ((my * sh) / mh).min(sh - 1);
+                    for mx in 0..mw {
+                        let sx = ((mx * sw) / mw).min(sw - 1);
+                        let off = (sy * sw + sx) * 4;
+                        rgb.push(raw_rgba[off]);
+                        rgb.push(raw_rgba[off + 1]);
+                        rgb.push(raw_rgba[off + 2]);
+                    }
+                }
+                let mask = seg.run(&rgb).ok()?.to_vec();
+                drop(seg);
+                // Bilinear upsample 256x144 matte -> (w x h) and premultiply BGRA8
+                let mut out = Vec::with_capacity(sw * sh * 4);
+                for y in 0..sh {
+                    let fy = ((y as f32 + 0.5) * (mh as f32) / (sh as f32) - 0.5)
+                        .clamp(0.0, (mh - 1) as f32);
+                    let y0 = fy.floor() as usize;
+                    let y1 = (y0 + 1).min(mh - 1);
+                    let ty = fy - y0 as f32;
+                    for x in 0..sw {
+                        let fx = ((x as f32 + 0.5) * (mw as f32) / (sw as f32) - 0.5)
+                            .clamp(0.0, (mw - 1) as f32);
+                        let x0 = fx.floor() as usize;
+                        let x1 = (x0 + 1).min(mw - 1);
+                        let tx = fx - x0 as f32;
+                        let m00 = mask[y0 * mw + x0] as f32;
+                        let m10 = mask[y0 * mw + x1] as f32;
+                        let m01 = mask[y1 * mw + x0] as f32;
+                        let m11 = mask[y1 * mw + x1] as f32;
+                        let m0 = m00 + (m10 - m00) * tx;
+                        let m1 = m01 + (m11 - m01) * tx;
+                        let a_f = (m0 + (m1 - m0) * ty).clamp(0.0, 255.0);
+                        let a = a_f.round() as u16;
+                        let off = (y * sw + x) * 4;
+                        let r = raw_rgba[off] as u16;
+                        let g = raw_rgba[off + 1] as u16;
+                        let b = raw_rgba[off + 2] as u16;
+                        out.push(((b * a + 127) / 255) as u8);
+                        out.push(((g * a + 127) / 255) as u8);
+                        out.push(((r * a + 127) / 255) as u8);
+                        out.push(a as u8);
+                    }
+                }
+                Some(out)
+            })
+        } else {
+            None
+        }
+    };
+    #[cfg(not(feature = "compositor-bridge"))]
+    let cutout_bgra: Option<Vec<u8>> = None;
+
+    Some(WebcamSidebarAssets {
+        cam_path: cam_path.to_string(),
+        width: w,
+        height: h,
+        static_bgra,
+        blur_bgra,
+        cutout_bgra,
+    })
+}
+
 #[cfg(windows)]
 mod win_impl {
     use std::collections::{HashMap, HashSet};
@@ -74,7 +256,19 @@ mod win_impl {
     #[derive(Default)]
     pub struct BitmapCache {
         bitmaps: HashMap<String, ID2D1Bitmap1>,
+        png_hashes: HashMap<String, u64>,
         failed_keys: HashSet<String>,
+    }
+
+    fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (bytes.len() as u64);
+        // Sample length + head/middle/tail stride for O(1) change detection on large PNGs.
+        let step = (bytes.len() / 64).max(1);
+        for &b in bytes.iter().step_by(step) {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        h
     }
 
     impl BitmapCache {
@@ -96,8 +290,13 @@ mod win_impl {
             key: &str,
             bytes: &[u8],
         ) -> Option<&ID2D1Bitmap1> {
+            let hash = fnv1a_bytes(bytes);
+            if self.png_hashes.get(key) == Some(&hash) && self.bitmaps.contains_key(key) {
+                return self.bitmaps.get(key);
+            }
             if let Some(bmp) = decode_to_d2d_bitmap(d2d, bytes) {
                 self.failed_keys.remove(key);
+                self.png_hashes.insert(key.to_string(), hash);
                 self.bitmaps.insert(key.to_string(), bmp);
                 return self.bitmaps.get(key);
             }
@@ -159,6 +358,7 @@ mod win_impl {
 
         pub fn remove_bitmap(&mut self, key: &str) {
             self.bitmaps.remove(key);
+            self.png_hashes.remove(key);
             self.failed_keys.remove(key);
         }
 
@@ -229,52 +429,6 @@ mod win_impl {
             }
             let fallback = public_dir.join(format!("cursors/default/{sprite}.png"));
             self.get_file_bitmap(d2d, &fallback)
-        }
-
-        pub fn get_video_frame_bitmap(
-            &mut self,
-            d2d: &ID2D1DeviceContext,
-            video_path: &str,
-            time_sec: f64,
-            max_w: u32,
-            max_h: u32,
-        ) -> Option<&ID2D1Bitmap1> {
-            let bucket_ms = ((time_sec.max(0.0) * 1000.0) / 250.0).round() as u64 * 250;
-            let key = format!("vframe:{video_path}@{bucket_ms}@{max_w}x{max_h}");
-            if !self.bitmaps.contains_key(&key) && !self.failed_keys.contains(&key) {
-                // Evict stale video frame bitmaps so long scrubbing stays bounded.
-                if self
-                    .bitmaps
-                    .keys()
-                    .filter(|k| k.starts_with("vframe:"))
-                    .count()
-                    >= 12
-                {
-                    let stale: Vec<String> = self
-                        .bitmaps
-                        .keys()
-                        .filter(|k| k.starts_with("vframe:"))
-                        .take(4)
-                        .cloned()
-                        .collect();
-                    for s in stale {
-                        self.bitmaps.remove(&s);
-                    }
-                }
-                let sample_sec = bucket_ms as f64 / 1000.0;
-                if let Some(png) =
-                    crate::settings_store::decode_video_frame_png(video_path, sample_sec, max_w, max_h)
-                {
-                    if let Some(bmp) = decode_to_d2d_bitmap(d2d, &png) {
-                        self.bitmaps.insert(key.clone(), bmp);
-                    } else {
-                        self.failed_keys.insert(key.clone());
-                    }
-                } else {
-                    self.failed_keys.insert(key.clone());
-                }
-            }
-            self.bitmaps.get(&key)
         }
     }
 
@@ -409,6 +563,29 @@ mod win_impl {
         mirror_x: bool,
         cover: bool,
     ) {
+        draw_fitted_frame_bitmap_alpha(d2d, bitmap, rect, radius, rotation_deg, mirror_x, cover, 1.0);
+    }
+
+    /// Same as [`draw_fitted_frame_bitmap`] with brush opacity (`0.0..=1.0`), used to blend
+    /// the cached blurred backdrop smoothly over the static camera frame on live slider drag.
+    ///
+    /// # Safety
+    /// `d2d` and `bitmap` must belong to the same valid active Direct2D device context inside a `BeginDraw`/`EndDraw` pair.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn draw_fitted_frame_bitmap_alpha(
+        d2d: &ID2D1DeviceContext,
+        bitmap: &ID2D1Bitmap1,
+        rect: RectF,
+        radius: f32,
+        rotation_deg: i32,
+        mirror_x: bool,
+        cover: bool,
+        opacity: f32,
+    ) {
+        let op = opacity.clamp(0.0, 1.0);
+        if op <= 0.001 {
+            return;
+        }
         let bmp_size = bitmap.GetSize();
         if bmp_size.width <= 0.0 || bmp_size.height <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0
         {
@@ -459,6 +636,7 @@ mod win_impl {
             M31: tx,
             M32: ty,
         };
+        brush_base.SetOpacity(op);
         brush_base.SetTransform(&mat);
         let draw_rect = if cover {
             rect
@@ -497,5 +675,6 @@ mod win_impl {
 
 #[cfg(windows)]
 pub use win_impl::{
-    decode_to_d2d_bitmap, draw_fitted_frame_bitmap, draw_rounded_cover_bitmap, BitmapCache,
+    decode_to_d2d_bitmap, draw_fitted_frame_bitmap, draw_fitted_frame_bitmap_alpha,
+    draw_rounded_cover_bitmap, BitmapCache,
 };

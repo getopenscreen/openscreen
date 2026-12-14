@@ -24,7 +24,8 @@ pub enum ShortcutActionId {
     AddSpeed,
     AddAnnotation,
     AddAudio,
-    SplitClip,
+    #[serde(alias = "splitClip", alias = "addCameraFullscreen")]
+    ChangeLayout,
     RecordVoiceover,
     Duplicate,
     PlayPause,
@@ -39,7 +40,7 @@ impl ShortcutActionId {
             Self::AddZoom,
             Self::AddTrim,
             Self::AddSpeed,
-            Self::SplitClip,
+            Self::ChangeLayout,
             Self::AddAnnotation,
             Self::AddAudio,
             Self::RecordVoiceover,
@@ -56,7 +57,7 @@ impl ShortcutActionId {
             Self::AddZoom => "Add Zoom",
             Self::AddTrim => "Add Trim",
             Self::AddSpeed => "Add Speed",
-            Self::SplitClip => "Change layout here",
+            Self::ChangeLayout => "Change layout here",
             Self::AddAnnotation => "Add Annotation",
             Self::AddAudio => "Add Audio",
             Self::RecordVoiceover => "Record Voiceover",
@@ -280,7 +281,7 @@ impl ShortcutMap {
             },
         );
         bindings.insert(
-            ShortcutActionId::SplitClip,
+            ShortcutActionId::ChangeLayout,
             ShortcutBinding {
                 vk: b'C' as u16,
                 ctrl: false,
@@ -367,7 +368,7 @@ impl ShortcutMap {
             for (k, v) in parsed.bindings {
                 defaults.bindings.insert(k, v);
             }
-            // Migrate stale pre-Round-5 rotated defaults (`SplitClip=M, AddAnnotation=C, AddAudio=A`)
+            // Migrate stale pre-Round-5 rotated defaults (`ChangeLayout=M, AddAnnotation=C, AddAudio=A`)
             // back to v2.5.0 canonical defaults (`C, A, M`) without clobbering genuine user rebinds.
             let plain = |ch: u8| ShortcutBinding {
                 vk: ch as u16,
@@ -375,13 +376,13 @@ impl ShortcutMap {
                 shift: false,
                 alt: false,
             };
-            if defaults.bindings.get(&ShortcutActionId::SplitClip) == Some(&plain(b'M'))
+            if defaults.bindings.get(&ShortcutActionId::ChangeLayout) == Some(&plain(b'M'))
                 && defaults.bindings.get(&ShortcutActionId::AddAnnotation) == Some(&plain(b'C'))
                 && defaults.bindings.get(&ShortcutActionId::AddAudio) == Some(&plain(b'A'))
             {
                 defaults
                     .bindings
-                    .insert(ShortcutActionId::SplitClip, plain(b'C'));
+                    .insert(ShortcutActionId::ChangeLayout, plain(b'C'));
                 defaults
                     .bindings
                     .insert(ShortcutActionId::AddAnnotation, plain(b'A'));
@@ -545,7 +546,7 @@ mod tests {
         let mut stale = ShortcutMap::default_bindings();
         stale
             .bindings
-            .insert(ShortcutActionId::SplitClip, plain(b'M'));
+            .insert(ShortcutActionId::ChangeLayout, plain(b'M'));
         stale
             .bindings
             .insert(ShortcutActionId::AddAnnotation, plain(b'C'));
@@ -556,7 +557,9 @@ mod tests {
 
         let migrated = ShortcutMap::load(&dir);
         assert_eq!(
-            migrated.binding_for(ShortcutActionId::SplitClip).format_keycap(),
+            migrated
+                .binding_for(ShortcutActionId::ChangeLayout)
+                .format_keycap(),
             "C"
         );
         assert_eq!(
@@ -573,7 +576,19 @@ mod tests {
         // Verify migrated bindings were persisted back to disk
         let raw = fs::read_to_string(ShortcutMap::file_path(&dir)).unwrap();
         let parsed: ShortcutMap = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed.binding_for(ShortcutActionId::SplitClip), plain(b'C'));
+        assert_eq!(
+            parsed.binding_for(ShortcutActionId::ChangeLayout),
+            plain(b'C')
+        );
+        // Verify legacy `splitClip` and `addCameraFullscreen` JSON keys deserialize losslessly
+        let legacy_json = r#"{"bindings":{"splitClip":{"vk":75,"ctrl":false,"shift":false,"alt":false}}}"#;
+        let legacy_parsed: ShortcutMap = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(
+            legacy_parsed
+                .binding_for(ShortcutActionId::ChangeLayout)
+                .format_keycap(),
+            "K"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

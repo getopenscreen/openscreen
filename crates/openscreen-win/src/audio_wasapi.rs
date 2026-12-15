@@ -11,7 +11,9 @@ use anyhow::Result;
 
 pub use openscreen_core::audio_live::AtomicPlaybackClock;
 use openscreen_core::audio_live::{
-    mix_pcm_buffers, resolve_audio_mix, AudioMixerPlan, MasterAvClock,
+    heard_ceiling_in_kept_span, mix_pcm_buffers, next_playback_boundary_dt_sec,
+    project_doc_raw_to_programme_sec, resolve_audio_mix, retreat_raw_by_programme_sec,
+    AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::AxcutDocument;
 
@@ -590,40 +592,47 @@ impl SharedAudioMixerState {
         self.click_hits = scene_clicks.hits;
     }
 
-    /// Hardware-heard timeline position compensated for WASAPI ring-buffer padding (`written - padding`),
-    /// smoothly interpolated between 8ms audio thread ticks so video tracks speakers at exact 1.000×.
+    /// Hardware-heard timeline position compensated for WASAPI ring-buffer padding (`written - padding`)
+    /// in programme time so it NEVER backs into a trimmed cut, smoothly interpolated between 8ms ticks.
     pub fn heard_timeline_sec(&self) -> f64 {
         if !self.clock.playing {
             return self.clock.timeline_sec;
         }
         let rate = self.last_effective_rate.max(0.01);
-        let base = (self.clock.timeline_sec - self.last_padding_sec * rate).max(0.0);
+        let base = retreat_raw_by_programme_sec(&self.doc, self.clock.timeline_sec, self.last_padding_sec);
+        let ceil = heard_ceiling_in_kept_span(&self.doc, base, self.clock.timeline_sec);
         let since_write = self.last_write_instant.elapsed().as_secs_f64().clamp(0.0, 0.025);
-        (base + since_write * rate).clamp(0.0, self.clock.timeline_sec)
+        (base + since_write * rate).clamp(0.0, ceil)
     }
 
     /// Record the hardware ring-buffer occupancy (in frames) right after writing PCM to WASAPI,
-    /// and publish the compensated heard position to `self.atomic_clock`.
+    /// and publish the compensated heard position (clamped inside its kept span) to `self.atomic_clock`.
     pub fn update_hardware_padding_frames(&mut self, queued_frames_after_write: u32) {
         self.last_padding_sec =
             queued_frames_after_write as f64 / self.sample_rate.max(8_000) as f64;
         self.last_write_instant = Instant::now();
         let rate = self.last_effective_rate.max(0.01);
-        let heard = if self.clock.playing {
-            (self.clock.timeline_sec - self.last_padding_sec * rate).max(0.0)
+        let (heard, ceil) = if self.clock.playing {
+            let h = retreat_raw_by_programme_sec(
+                &self.doc,
+                self.clock.timeline_sec,
+                self.last_padding_sec,
+            );
+            let c = heard_ceiling_in_kept_span(&self.doc, h, self.clock.timeline_sec);
+            (h, c)
         } else {
-            self.clock.timeline_sec
+            (self.clock.timeline_sec, self.clock.timeline_sec)
         };
         self.atomic_clock.publish_wasapi_state(
             heard,
-            self.clock.timeline_sec,
+            ceil,
             rate,
             self.clock.playing,
         );
     }
 
-    /// Render interleaved stereo PCM starting at the **pre-advance** `clock.timeline_sec`,
-    /// THEN advance `self.clock` by `dt_sec` (fixes off-by-one 50ms skip on playback start!).
+    /// Render interleaved stereo PCM sample-accurately across trim cuts, clip junctions, and speed
+    /// boundaries, starting at pre-advance `clock.timeline_sec` and advancing `self.clock` per chunk.
     pub fn render_block(&mut self, out_pcm: &mut [f32]) -> AudioClockRenderSnapshot {
         let ch = self.channels as usize;
         let frames = out_pcm.len() / ch.max(1);
@@ -645,126 +654,161 @@ impl SharedAudioMixerState {
             };
         }
 
-        // Resolve mix plan at PRE-ADVANCE position so sample 0 matches `clock.timeline_sec`!
-        let start_timeline_sec = self.clock.timeline_sec;
-        let start_plan =
-            resolve_audio_mix(&self.doc, start_timeline_sec, self.clock.mute_recording);
-        let rate = start_plan.playback_rate.max(0.1);
-        self.last_effective_rate = rate;
-        self.last_write_instant = Instant::now();
+        // If playback started while parked inside a trim cut, jump immediately to the next kept frame
+        // before sampling frame 0 so zero trimmed audio leaks.
+        if let Some(next_kept) =
+            openscreen_core::audio_live::next_kept_raw_start_for_doc(&self.doc, self.clock.timeline_sec)
+        {
+            if (next_kept - self.clock.timeline_sec).abs() > 1e-6 {
+                self.clock.timeline_sec = next_kept;
+            }
+        }
 
+        let first_plan =
+            resolve_audio_mix(&self.doc, self.clock.timeline_sec, self.clock.mute_recording);
         let sr = self.sample_rate.max(8_000) as f64;
         let master_gain = self.output_gain_linear.clamp(0.0, 4.0);
+        self.last_write_instant = Instant::now();
 
-        let active_primary_asset = start_plan
-            .clip_index
-            .and_then(|idx| self.doc.timeline.clips.get(idx))
-            .map(|c| c.asset_id.as_str())
-            .and_then(|aid| self.asset_pcm.get(aid));
-        let has_any_real_pcm =
-            active_primary_asset.is_some()
-                || self.decoded_pcm.is_some()
-                || !self.click_hits.is_empty()
-                || start_plan
-                    .tracks
-                    .iter()
-                    .any(|t| !t.muted && t.gain > 0.0 && self.asset_pcm.contains_key(&t.asset_id));
+        let has_any_real_pcm = !self.asset_pcm.is_empty()
+            || self.decoded_pcm.is_some()
+            || !self.click_hits.is_empty();
 
         if has_any_real_pcm {
-            // 1. Primary clip PCM (via `start_plan.clip_index` -> `asset_id`, linear resampled)
-            if !start_plan.primary_muted && start_plan.primary_gain > 0.0 {
-                let start_sec = start_plan.source_time_sec.unwrap_or(start_timeline_sec);
-                let p_gain = start_plan.primary_gain * master_gain;
-                if let Some(pcm) = active_primary_asset {
-                    for i in 0..frames {
-                        let t = start_sec + (i as f64 / sr) * rate;
-                        let (l, r) = pcm.sample_linear(t);
-                        out_pcm[i * ch] += l * p_gain;
-                        if ch > 1 {
-                            out_pcm[i * ch + 1] += r * p_gain;
-                        }
+            let mut rendered_frames = 0usize;
+            while rendered_frames < frames && self.clock.playing {
+                let start_timeline_sec = self.clock.timeline_sec;
+                let sub_plan = resolve_audio_mix(
+                    &self.doc,
+                    start_timeline_sec,
+                    self.clock.mute_recording,
+                );
+                let rate = sub_plan.playback_rate.max(0.1);
+                self.last_effective_rate = rate;
+
+                let rem_frames = frames - rendered_frames;
+                let sub_frames = match next_playback_boundary_dt_sec(
+                    &self.doc,
+                    start_timeline_sec,
+                    self.clock.user_rate,
+                ) {
+                    Some(b_dt) => {
+                        let b_frames = (b_dt * sr).ceil().max(1.0) as usize;
+                        b_frames.min(rem_frames).max(1)
                     }
-                } else if self.asset_pcm.is_empty() {
-                    if let Some((left, right)) = &self.decoded_pcm {
-                        let legacy = DecodedAssetPcm {
-                            left: left.clone(),
-                            right: right.clone(),
-                            sample_rate: 48_000,
-                        };
-                        for i in 0..frames {
+                    None => rem_frames,
+                };
+                let sub_dt = sub_frames as f64 / sr;
+
+                // 1. Primary clip PCM keyed directly by `sub_plan.primary_asset_id` (works across
+                //    trimmed segments where `clip_index` > `doc.timeline.clips.len()`!).
+                let active_primary_asset = sub_plan
+                    .primary_asset_id
+                    .as_deref()
+                    .and_then(|aid| self.asset_pcm.get(aid));
+                if !sub_plan.primary_muted && sub_plan.primary_gain > 0.0 {
+                    let start_sec = sub_plan.source_time_sec.unwrap_or(start_timeline_sec);
+                    let p_gain = sub_plan.primary_gain * master_gain;
+                    if let Some(pcm) = active_primary_asset {
+                        for i in 0..sub_frames {
+                            let idx = rendered_frames + i;
                             let t = start_sec + (i as f64 / sr) * rate;
-                            let (l, r) = legacy.sample_linear(t);
-                            out_pcm[i * ch] += l * p_gain;
+                            let (l, r) = pcm.sample_linear(t);
+                            out_pcm[idx * ch] += l * p_gain;
                             if ch > 1 {
-                                out_pcm[i * ch + 1] += r * p_gain;
+                                out_pcm[idx * ch + 1] += r * p_gain;
+                            }
+                        }
+                    } else if self.asset_pcm.is_empty() {
+                        if let Some((left, right)) = &self.decoded_pcm {
+                            let legacy = DecodedAssetPcm {
+                                left: left.clone(),
+                                right: right.clone(),
+                                sample_rate: 48_000,
+                            };
+                            for i in 0..sub_frames {
+                                let idx = rendered_frames + i;
+                                let t = start_sec + (i as f64 / sr) * rate;
+                                let (l, r) = legacy.sample_linear(t);
+                                out_pcm[idx * ch] += l * p_gain;
+                                if ch > 1 {
+                                    out_pcm[idx * ch + 1] += r * p_gain;
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // 2. Auxiliary `doc.audio_tracks` (voiceover WAVs, TTS takes, music/SFX) with fade, gain & ~10 dB speech ducking (`AUD-5`)
-            let speech_active = (!start_plan.primary_muted && start_plan.primary_gain > 0.01)
-                || start_plan.tracks.iter().any(|t| {
-                    !t.muted
-                        && t.gain > 0.01
-                        && t.kind == openscreen_core::audio_live::AudioSourceKind::Voiceover
-                });
-            for track in &start_plan.tracks {
-                if track.muted || track.gain <= 0.0 {
-                    continue;
-                }
-                let Some(pcm) = self.asset_pcm.get(&track.asset_id) else {
-                    continue;
-                };
-                let duck = if speech_active
-                    && track.kind == openscreen_core::audio_live::AudioSourceKind::Music
-                {
-                    0.316_227_76_f32 // -10 dB music auto-ducking under speech
-                } else {
-                    1.0_f32
-                };
-                let t_gain = track.gain * duck * master_gain;
-                let t_rate = track.playback_rate.max(0.1);
-                for i in 0..frames {
-                    let t = track.source_time_sec + (i as f64 / sr) * t_rate;
-                    let (l, r) = pcm.sample_linear(t);
-                    out_pcm[i * ch] += l * t_gain;
-                    if ch > 1 {
-                        out_pcm[i * ch + 1] += r * t_gain;
-                    }
-                }
-            }
-
-            // 3. Mouse-click SFX preview hits (`CHK-3`, mixed in programme seconds)
-            if !self.click_hits.is_empty() {
-                let win_start = start_timeline_sec - 0.16;
-                let win_end = start_timeline_sec + dt_sec * rate + 0.02;
-                for hit in &self.click_hits {
-                    if hit.time_sec < win_start || hit.time_sec > win_end {
+                // 2. Auxiliary `doc.audio_tracks` (voiceover WAVs, music/SFX) with fade, gain & -10 dB ducking
+                let speech_active = (!sub_plan.primary_muted && sub_plan.primary_gain > 0.01)
+                    || sub_plan.tracks.iter().any(|t| {
+                        !t.muted
+                            && t.gain > 0.01
+                            && t.kind == openscreen_core::audio_live::AudioSourceKind::Voiceover
+                    });
+                for track in &sub_plan.tracks {
+                    if track.muted || track.gain <= 0.0 {
                         continue;
                     }
-                    let pcm_opt = if hit.release {
-                        self.click_up_pcm.as_ref()
+                    let Some(pcm) = self.asset_pcm.get(&track.asset_id) else {
+                        continue;
+                    };
+                    let duck = if speech_active
+                        && track.kind == openscreen_core::audio_live::AudioSourceKind::Music
+                    {
+                        0.316_227_76_f32
                     } else {
-                        self.click_down_pcm.as_ref()
+                        1.0_f32
                     };
-                    let Some(pcm) = pcm_opt else {
-                        continue;
-                    };
-                    let h_gain = hit.gain * master_gain;
-                    for i in 0..frames {
-                        let t = start_timeline_sec + (i as f64 / sr) * rate;
-                        let dt = t - hit.time_sec;
-                        if (0.0..0.15).contains(&dt) {
-                            let (l, r) = pcm.sample_linear(dt);
-                            out_pcm[i * ch] += l * h_gain;
-                            if ch > 1 {
-                                out_pcm[i * ch + 1] += r * h_gain;
+                    let t_gain = track.gain * duck * master_gain;
+                    let t_rate = track.playback_rate.max(0.1);
+                    for i in 0..sub_frames {
+                        let idx = rendered_frames + i;
+                        let t = track.source_time_sec + (i as f64 / sr) * t_rate;
+                        let (l, r) = pcm.sample_linear(t);
+                        out_pcm[idx * ch] += l * t_gain;
+                        if ch > 1 {
+                            out_pcm[idx * ch + 1] += r * t_gain;
+                        }
+                    }
+                }
+
+                // 3. Mouse-click SFX preview hits (`CHK-3`, mixed in programme seconds @ 1.0x)
+                if !self.click_hits.is_empty() {
+                    let start_prog_sec =
+                        project_doc_raw_to_programme_sec(&self.doc, start_timeline_sec);
+                    let win_start = start_prog_sec - 0.16;
+                    let win_end = start_prog_sec + sub_dt + 0.02;
+                    for hit in &self.click_hits {
+                        if hit.time_sec < win_start || hit.time_sec > win_end {
+                            continue;
+                        }
+                        let pcm_opt = if hit.release {
+                            self.click_up_pcm.as_ref()
+                        } else {
+                            self.click_down_pcm.as_ref()
+                        };
+                        let Some(pcm) = pcm_opt else {
+                            continue;
+                        };
+                        let h_gain = hit.gain * master_gain;
+                        for i in 0..sub_frames {
+                            let idx = rendered_frames + i;
+                            let t = start_prog_sec + (i as f64 / sr);
+                            let dt = t - hit.time_sec;
+                            if (0.0..0.15).contains(&dt) {
+                                let (l, r) = pcm.sample_linear(dt);
+                                out_pcm[idx * ch] += l * h_gain;
+                                if ch > 1 {
+                                    out_pcm[idx * ch + 1] += r * h_gain;
+                                }
                             }
                         }
                     }
                 }
+
+                let _ = self.clock.advance(sub_dt, &self.doc);
+                rendered_frames += sub_frames;
             }
 
             // Optional Voice Enhance DSP (`E-9`): 85 Hz 1st-order high-pass rumble removal
@@ -789,10 +833,9 @@ impl SharedAudioMixerState {
             for s in out_pcm.iter_mut() {
                 *s = s.clamp(-1.0, 1.0);
             }
-            let _ = self.clock.advance(dt_sec, &self.doc);
             let peak_level = out_pcm.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
             return AudioClockRenderSnapshot {
-                plan: start_plan,
+                plan: first_plan,
                 sample_rate: self.sample_rate,
                 channels: self.channels,
                 frames_rendered: frames,
@@ -800,10 +843,11 @@ impl SharedAudioMixerState {
             };
         }
 
+        self.last_effective_rate = first_plan.playback_rate.max(0.1);
         if !self.synthesize_test_tone {
             let _ = self.clock.advance(dt_sec, &self.doc);
             return AudioClockRenderSnapshot {
-                plan: start_plan,
+                plan: first_plan,
                 sample_rate: self.sample_rate,
                 channels: self.channels,
                 frames_rendered: frames,
@@ -830,11 +874,10 @@ impl SharedAudioMixerState {
         }
         self.phase += dt_sec;
 
-        let aux_gain: f32 = start_plan.tracks.iter().map(|t| t.gain).sum();
-        let master_gain = self.output_gain_linear.clamp(0.0, 4.0);
+        let aux_gain: f32 = first_plan.tracks.iter().map(|t| t.gain).sum();
         let mixed = mix_pcm_buffers(
             &[
-                (&primary_buf, start_plan.primary_gain * master_gain),
+                (&primary_buf, first_plan.primary_gain * master_gain),
                 (&track_buf, aux_gain * master_gain),
             ],
             out_pcm.len(),
@@ -844,7 +887,7 @@ impl SharedAudioMixerState {
         let peak_level = out_pcm.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
 
         AudioClockRenderSnapshot {
-            plan: start_plan,
+            plan: first_plan,
             sample_rate: self.sample_rate,
             channels: self.channels,
             frames_rendered: frames,
@@ -2414,6 +2457,96 @@ mod tests {
             (snap_duck.peak_level - expected).abs() < 0.02,
             "music under speech must duck by ~10 dB (~{expected}), got {}",
             snap_duck.peak_level
+        );
+    }
+
+    #[test]
+    fn round20_wasapi_skips_cuts_mid_block_and_keeps_audio_alive_on_segment_2() {
+        use openscreen_core::document::{
+            create_empty_document, AssetKind, AxcutAsset, AxcutClip, AxcutTrimRange, RegionOrigin,
+        };
+        let sr = 48_000usize;
+        let mut doc = create_empty_document("r20_wasapi", "Trim Audio Test", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(6.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        // Single clip [0..6] with cut [2..4]: kept segments are seg1=[0..2] (idx 0) and seg2=[4..6] (idx 1).
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(6.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 6.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.timeline.trim_ranges.push(AxcutTrimRange {
+            id: "tr1".into(),
+            asset_id: "a1".into(),
+            clip_id: Some("c1".into()),
+            start_sec: 2.0,
+            end_sec: 4.0,
+            reason: "cut".into(),
+            origin: RegionOrigin::User,
+        });
+
+        // Distinct amplitudes: [0..2] = 0.25, [2..4] (CUT!) = -0.95 (must NEVER appear!), [4..6] = 0.65.
+        let mut pcm = vec![0.0_f32; sr * 6];
+        for s in &mut pcm[0..sr * 2] {
+            *s = 0.25;
+        }
+        for s in &mut pcm[sr * 2..sr * 4] {
+            *s = -0.95;
+        }
+        for s in &mut pcm[sr * 4..sr * 6] {
+            *s = 0.65;
+        }
+
+        let mut mixer = SharedAudioMixerState::new(doc.clone(), sr as u32);
+        mixer
+            .asset_pcm
+            .insert("a1".into(), Arc::new(DecodedAssetPcm::from_mono(pcm, sr as u32)));
+        mixer.clock.seek(1.995, &doc);
+        mixer.clock.playing = true;
+
+        // Render 10ms block (480 frames) straddling the cut [2.0, 4.0]:
+        // first 240 frames from [1.995..2.0] (0.25), next 240 frames from [4.0..4.005] (0.65).
+        let mut buf = vec![0.0_f32; 480 * 2];
+        let _snap = mixer.render_block(&mut buf);
+        assert!(
+            (mixer.clock.timeline_sec - 4.005).abs() < 1e-4,
+            "clock must jump across [2.0, 4.0] to 4.005, got {}",
+            mixer.clock.timeline_sec
+        );
+        assert!(
+            buf.iter().all(|&s| s >= 0.0),
+            "ZERO samples from the cut region (-0.95) may leak into rendered PCM!"
+        );
+        assert!(
+            (buf[0] - 0.25).abs() < 0.02,
+            "first sample must come from pre-cut segment (0.25), got {}",
+            buf[0]
+        );
+        assert!(
+            (buf[479 * 2] - 0.65).abs() < 0.02,
+            "tail sample must come from post-cut segment 2 (0.65, NOT silent!), got {}",
+            buf[479 * 2]
         );
     }
 }

@@ -159,7 +159,7 @@ pub const PROVIDER_DEFINITIONS: &[ProviderDefinition] = &[
     ProviderDefinition {
         id: "fal",
         label: "fal.ai (All-in-One)",
-        default_model: "google/gemini-3.8-flash",
+        default_model: "google/gemini-4-hydrogen",
         supports_reasoning_effort: true,
         requires_base_url: false,
         wire_protocol: WireProtocol::OpenAi,

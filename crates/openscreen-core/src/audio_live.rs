@@ -10,7 +10,12 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::document::{AudioTrackKind, AxcutAudioTrack, AxcutDocument};
-use crate::timeline::{resolve_native_position, resolve_playback_segments};
+use crate::timeline::{
+    is_raw_sec_kept, kept_raw_spans, kept_span_containing_raw, next_kept_raw_start_at_or_after,
+    output_duration_of_raw_span, project_playback_sec_to_raw_timeline,
+    project_raw_timeline_sec_to_playback, resolve_native_position, resolve_playback_segments,
+    total_programme_duration_sec, SpeedSpan,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -39,6 +44,8 @@ pub struct AudioMixerPlan {
     pub timeline_sec: f64,
     pub source_time_sec: Option<f64>,
     pub clip_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_asset_id: Option<String>,
     pub playback_rate: f64,
     pub primary_muted: bool,
     pub primary_gain: f32,
@@ -67,21 +74,59 @@ impl Default for MasterAvClock {
 }
 
 impl MasterAvClock {
+    /// Seek on the RAW timeline ruler (allows pausing/scrubbing freely inside cuts, matching v2.5.0).
     pub fn seek(&mut self, timeline_sec: f64, doc: &AxcutDocument) {
-        let total = edited_timeline_duration_sec(doc);
-        self.timeline_sec = timeline_sec.clamp(0.0, total);
+        let total = raw_timeline_duration_sec(doc);
+        let safe = if timeline_sec.is_finite() {
+            timeline_sec
+        } else {
+            0.0
+        };
+        self.timeline_sec = safe.clamp(0.0, total);
     }
 
+    /// Advance the master playback clock by `dt_sec` of wall-clock playback time, automatically
+    /// skipping all `trim_ranges` (cuts) and integrating regional playback speed (`speed_ranges`).
     pub fn advance(&mut self, dt_sec: f64, doc: &AxcutDocument) -> AudioMixerPlan {
         if self.playing && dt_sec.is_finite() && dt_sec > 0.0 {
-            let rate = effective_speed_at(doc, self.timeline_sec) * self.user_rate.max(0.1);
-            let total = edited_timeline_duration_sec(doc);
-            let next = self.timeline_sec + dt_sec * rate;
-            if total > 0.0 && next >= total {
-                self.timeline_sec = total;
-                self.playing = false;
+            let kept = kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+            if kept.is_empty() {
+                // Unclipped/empty timeline fallback
+                let total = raw_timeline_duration_sec(doc);
+                let rate = effective_speed_at(doc, self.timeline_sec) * self.user_rate.max(0.1);
+                let next = self.timeline_sec + dt_sec * rate;
+                if total > 0.0 && next >= total {
+                    self.timeline_sec = total;
+                    self.playing = false;
+                } else {
+                    self.timeline_sec = next.max(0.0);
+                }
             } else {
-                self.timeline_sec = next.max(0.0);
+                let speeds = doc_speed_spans(doc);
+                let total_prog = total_programme_duration_sec(
+                    &doc.timeline.clips,
+                    &doc.timeline.trim_ranges,
+                    &speeds,
+                );
+                let last_raw_end = kept.last().map_or(0.0, |s| s.end_sec);
+                let cur_prog = project_raw_timeline_sec_to_playback(
+                    &doc.timeline.clips,
+                    &doc.timeline.trim_ranges,
+                    self.timeline_sec,
+                    &speeds,
+                );
+                let next_prog = cur_prog + dt_sec * self.user_rate.max(0.1);
+                if total_prog <= 0.0 || next_prog >= total_prog - 1e-9 {
+                    self.timeline_sec = last_raw_end;
+                    self.playing = false;
+                } else {
+                    self.timeline_sec = project_playback_sec_to_raw_timeline(
+                        &doc.timeline.clips,
+                        &doc.timeline.trim_ranges,
+                        next_prog,
+                        &speeds,
+                    );
+                }
             }
         }
         resolve_audio_mix(doc, self.timeline_sec, self.mute_recording)
@@ -285,13 +330,173 @@ impl AtomicPlaybackClock {
     }
 }
 
-/// Compute total playable duration of `doc` (or 0 when empty).
+/// Compute total RAW timeline ruler duration of `doc` (including trimmed spans, matching v2.5.0).
+pub fn raw_timeline_duration_sec(doc: &AxcutDocument) -> f64 {
+    let clip_end = doc
+        .timeline
+        .clips
+        .iter()
+        .map(|c| {
+            let src_end = c.resolved_source_end_sec();
+            if src_end > c.source_start_sec {
+                c.timeline_start_sec + (src_end - c.source_start_sec)
+            } else {
+                c.timeline_end_sec
+            }
+        })
+        .fold(0.0_f64, f64::max);
+    clip_end.max(edited_timeline_duration_sec(doc))
+}
+
+/// Compute total playable duration of `doc` after subtracting trims (without speed scaling).
 pub fn edited_timeline_duration_sec(doc: &AxcutDocument) -> f64 {
     let visible = resolve_playback_segments(&doc.timeline.clips, &doc.timeline.trim_ranges);
     visible
         .iter()
         .map(|c| c.timeline_end_sec)
         .fold(0.0_f64, f64::max)
+}
+
+/// Extract canonical RAW-ruler speed spans from `doc.timeline.speed_ranges` or `legacyEditor.speedRegions`.
+pub fn doc_speed_spans(doc: &AxcutDocument) -> Vec<SpeedSpan> {
+    if !doc.timeline.speed_ranges.is_empty() {
+        return doc
+            .timeline
+            .speed_ranges
+            .iter()
+            .filter(|sp| sp.start_sec.is_finite() && sp.end_sec.is_finite() && sp.end_sec > sp.start_sec)
+            .map(|sp| SpeedSpan {
+                start_sec: sp.start_sec.max(0.0),
+                end_sec: sp.end_sec.max(0.0),
+                speed: parse_speed_multiplier(&sp.reason),
+            })
+            .collect();
+    }
+    if let Some(editor) = &doc.legacy_editor {
+        if let Some(regions) = editor.get("speedRegions").and_then(|v| v.as_array()) {
+            return regions
+                .iter()
+                .filter_map(|r| {
+                    let s = r.get("startMs")?.as_f64()? / 1000.0;
+                    let e = r.get("endMs")?.as_f64()? / 1000.0;
+                    let spd = r.get("speed")?.as_f64()?;
+                    if s.is_finite() && e.is_finite() && e > s && spd.is_finite() && spd > 0.0 {
+                        Some(SpeedSpan {
+                            start_sec: s.max(0.0),
+                            end_sec: e.max(0.0),
+                            speed: spd.clamp(0.25, 8.0),
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// Project a RAW ruler timestamp onto trim- & speed-adjusted output programme seconds.
+pub fn project_doc_raw_to_programme_sec(doc: &AxcutDocument, raw_sec: f64) -> f64 {
+    let speeds = doc_speed_spans(doc);
+    project_raw_timeline_sec_to_playback(&doc.timeline.clips, &doc.timeline.trim_ranges, raw_sec, &speeds)
+}
+
+/// Inverse projection: map an output programme timestamp back to its RAW ruler second.
+pub fn project_doc_programme_to_raw_sec(doc: &AxcutDocument, prog_sec: f64) -> f64 {
+    let speeds = doc_speed_spans(doc);
+    project_playback_sec_to_raw_timeline(&doc.timeline.clips, &doc.timeline.trim_ranges, prog_sec, &speeds)
+}
+
+/// Total wall-clock output duration of `doc` accounting for both `trim_ranges` and `speed_ranges`.
+pub fn total_programme_duration_sec_for_doc(doc: &AxcutDocument) -> f64 {
+    let speeds = doc_speed_spans(doc);
+    total_programme_duration_sec(&doc.timeline.clips, &doc.timeline.trim_ranges, &speeds)
+}
+
+/// First playable RAW timestamp (non-zero when the head of clip 0 is trimmed).
+pub fn first_kept_raw_start_sec(doc: &AxcutDocument) -> f64 {
+    kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges)
+        .first()
+        .map_or(0.0, |s| s.start_sec)
+}
+
+/// Last playable RAW timestamp (equals raw clip end unless the tail is trimmed).
+pub fn last_kept_raw_end_sec(doc: &AxcutDocument) -> f64 {
+    kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges)
+        .last()
+        .map_or_else(|| raw_timeline_duration_sec(doc), |s| s.end_sec)
+}
+
+/// First kept RAW timestamp at or after `raw_sec` (returns `None` when past the last kept span).
+pub fn next_kept_raw_start_for_doc(doc: &AxcutDocument, raw_sec: f64) -> Option<f64> {
+    let kept = kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+    if kept.is_empty() {
+        return Some(raw_sec.clamp(0.0, raw_timeline_duration_sec(doc)));
+    }
+    next_kept_raw_start_at_or_after(raw_sec, &kept)
+}
+
+/// Retreat a RAW timestamp backwards by `delta_prog_sec` of wall-clock programme time (used to
+/// compensate hardware audio ring-buffer latency without ever backing into a trimmed cut!).
+pub fn retreat_raw_by_programme_sec(doc: &AxcutDocument, raw_sec: f64, delta_prog_sec: f64) -> f64 {
+    if !delta_prog_sec.is_finite() || delta_prog_sec <= 0.0 {
+        return raw_sec.max(0.0);
+    }
+    let kept = kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+    if kept.is_empty() {
+        let rate = effective_speed_at(doc, raw_sec).max(0.1);
+        return (raw_sec - delta_prog_sec * rate).max(0.0);
+    }
+    let speeds = doc_speed_spans(doc);
+    let cur_prog =
+        project_raw_timeline_sec_to_playback(&doc.timeline.clips, &doc.timeline.trim_ranges, raw_sec, &speeds);
+    let target_prog = (cur_prog - delta_prog_sec).max(0.0);
+    project_playback_sec_to_raw_timeline(&doc.timeline.clips, &doc.timeline.trim_ranges, target_prog, &speeds)
+}
+
+/// Cap an audio clock's interpolation ceiling to the end of the kept span containing `heard_raw_sec`,
+/// preventing `AtomicPlaybackClock::read_heard_state` from ever gliding into a cut gap.
+pub fn heard_ceiling_in_kept_span(
+    doc: &AxcutDocument,
+    heard_raw_sec: f64,
+    written_raw_sec: f64,
+) -> f64 {
+    let kept = kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+    if let Some(span) = kept_span_containing_raw(heard_raw_sec, &kept) {
+        if written_raw_sec >= heard_raw_sec {
+            return written_raw_sec.min(span.end_sec).max(heard_raw_sec);
+        }
+        return span.end_sec.max(heard_raw_sec);
+    }
+    written_raw_sec.max(heard_raw_sec)
+}
+
+/// Wall-clock duration (seconds) from `raw_sec` until the next cut boundary, clip boundary, or
+/// speed-region edge. Used by native audio mixers to split PCM blocks sample-accurately across cuts.
+pub fn next_playback_boundary_dt_sec(
+    doc: &AxcutDocument,
+    raw_sec: f64,
+    user_rate: f64,
+) -> Option<f64> {
+    let kept = kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+    let span = kept_span_containing_raw(raw_sec, &kept)?;
+    let speeds = doc_speed_spans(doc);
+    let mut next_edge = span.end_sec;
+    for sp in &speeds {
+        if sp.start_sec > raw_sec + 1e-6 && sp.start_sec < next_edge {
+            next_edge = sp.start_sec;
+        }
+        if sp.end_sec > raw_sec + 1e-6 && sp.end_sec < next_edge {
+            next_edge = sp.end_sec;
+        }
+    }
+    let out_dt = output_duration_of_raw_span(raw_sec, next_edge, &speeds);
+    if out_dt > 1e-9 {
+        Some(out_dt / user_rate.max(0.1))
+    } else {
+        None
+    }
 }
 
 /// Parse a speed multiplier from an `AxcutRange::reason` string such as `"1.50×"`, `"2x"`, or `"0.5×"`.
@@ -343,13 +548,15 @@ pub fn effective_speed_at(doc: &AxcutDocument, timeline_sec: f64) -> f64 {
     1.0
 }
 
-/// Compute exact audio gains, mute gates, and source playheads at `timeline_sec`.
+/// Compute exact audio gains, mute gates, and source playheads at RAW `timeline_sec`.
 pub fn resolve_audio_mix(
     doc: &AxcutDocument,
     timeline_sec: f64,
     mute_recording: bool,
 ) -> AudioMixerPlan {
     let visible = resolve_playback_segments(&doc.timeline.clips, &doc.timeline.trim_ranges);
+    let kept = kept_raw_spans(&doc.timeline.clips, &doc.timeline.trim_ranges);
+    let in_kept = kept.is_empty() || is_raw_sec_kept(timeline_sec, &kept);
     let pos = resolve_native_position(timeline_sec, &visible, &doc.timeline.clips);
     let playback_rate = effective_speed_at(doc, timeline_sec);
 
@@ -359,13 +566,23 @@ pub fn resolve_audio_mix(
         .iter()
         .any(|m| timeline_sec >= m.start_sec && timeline_sec < m.end_sec);
 
-    let primary_muted = mute_recording || in_mute_range || pos.is_none();
+    let primary_muted = mute_recording || in_mute_range || !in_kept || pos.is_none();
     let primary_gain = if primary_muted { 0.0 } else { 1.0 };
 
-    let t_ms = timeline_sec * 1000.0;
+    // Auxiliary audio tracks (voiceover / music) are placed in output programme time and play at
+    // their natural 1.0× speed (never sped up by video speed regions, matching v2.5.0 `VirtualPreview`).
+    let speeds = doc_speed_spans(doc);
+    let output_time_sec = project_raw_timeline_sec_to_playback(
+        &doc.timeline.clips,
+        &doc.timeline.trim_ranges,
+        timeline_sec,
+        &speeds,
+    );
     let mut tracks = Vec::new();
     for track in &doc.audio_tracks {
-        if let Some(active) = evaluate_audio_track(track, t_ms, playback_rate) {
+        if let Some(active) =
+            evaluate_audio_track(doc, track, output_time_sec, &speeds)
+        {
             tracks.push(active);
         }
     }
@@ -374,6 +591,7 @@ pub fn resolve_audio_mix(
         timeline_sec,
         source_time_sec: pos.as_ref().map(|p| p.source_time_sec),
         clip_index: pos.as_ref().map(|p| p.clip_index),
+        primary_asset_id: pos.as_ref().map(|p| p.clip.asset_id.clone()),
         playback_rate,
         primary_muted,
         primary_gain,
@@ -382,16 +600,49 @@ pub fn resolve_audio_mix(
 }
 
 fn evaluate_audio_track(
+    doc: &AxcutDocument,
     track: &AxcutAudioTrack,
-    t_ms: f64,
-    playback_rate: f64,
+    output_time_sec: f64,
+    speeds: &[SpeedSpan],
 ) -> Option<ActiveAudioTrackGain> {
-    if t_ms < track.start_ms || t_ms >= track.end_ms {
+    let raw_start = (track.start_ms / 1000.0).max(0.0);
+    let raw_end = (track.end_ms / 1000.0).max(raw_start);
+    let output_start = project_raw_timeline_sec_to_playback(
+        &doc.timeline.clips,
+        &doc.timeline.trim_ranges,
+        raw_start,
+        speeds,
+    );
+    // Span is measured trim-compressed without speed scaling (matches v2.5.0 `VirtualPreview.tsx:1143`).
+    let trim_span_sec = (project_raw_timeline_sec_to_playback(
+        &doc.timeline.clips,
+        &doc.timeline.trim_ranges,
+        raw_end,
+        &[],
+    ) - project_raw_timeline_sec_to_playback(
+        &doc.timeline.clips,
+        &doc.timeline.trim_ranges,
+        raw_start,
+        &[],
+    ))
+    .max(0.0);
+    let overflow_sec = if track.kind == AudioTrackKind::Music {
+        track.end_overflow_ms.unwrap_or(0) as f64 / 1000.0
+    } else {
+        0.0
+    };
+    let playback_span_sec = trim_span_sec + overflow_sec;
+    if playback_span_sec <= 1e-6 {
         return None;
     }
-    let dur_ms = (track.end_ms - track.start_ms).max(1.0);
-    let elapsed_ms = (t_ms - track.start_ms).max(0.0);
-    let remaining_ms = (track.end_ms - t_ms).max(0.0);
+    let local_sec = output_time_sec - output_start;
+    if local_sec < 0.0 || local_sec >= playback_span_sec {
+        return None;
+    }
+
+    let dur_ms = (playback_span_sec * 1000.0).max(1.0);
+    let elapsed_ms = (local_sec * 1000.0).max(0.0);
+    let remaining_ms = ((playback_span_sec - local_sec) * 1000.0).max(0.0);
 
     let mut env = 1.0_f64;
     if track.fade_in_ms > 0 {
@@ -408,8 +659,22 @@ fn evaluate_audio_track(
     let gain = if muted { 0.0 } else { (base_vol * env) as f32 };
     let base_src = track
         .source_start_sec
-        .unwrap_or_else(|| track.offset_ms as f64 / 1000.0);
-    let source_time_sec = (base_src + elapsed_ms / 1000.0).max(0.0);
+        .unwrap_or_else(|| track.offset_ms as f64 / 1000.0)
+        .max(0.0);
+    let source_end = if track.duration_sec > 0.0 {
+        track.duration_sec
+    } else {
+        base_src + playback_span_sec
+    };
+    let window_len = (source_end - base_src).max(0.0);
+    let source_time_sec = if track.loop_enabled && window_len > 1e-6 {
+        base_src + (local_sec % window_len)
+    } else {
+        if local_sec >= window_len && track.duration_sec > 0.0 {
+            return None;
+        }
+        (base_src + local_sec).clamp(base_src, source_end.max(base_src))
+    };
     let kind = match track.kind {
         AudioTrackKind::Voiceover => AudioSourceKind::Voiceover,
         AudioTrackKind::Music => AudioSourceKind::Music,
@@ -422,7 +687,7 @@ fn evaluate_audio_track(
         gain,
         muted,
         source_time_sec,
-        playback_rate,
+        playback_rate: 1.0,
     })
 }
 
@@ -518,31 +783,162 @@ mod tests {
             origin: RegionOrigin::User,
         });
 
-        // At t = 1.5s: fade-in is 50% -> 0.5 gain; primary unmuted.
+        // At t = 1.5s: fade-in is 50% -> 0.5 gain; primary unmuted and resolves primary_asset_id.
         let p1 = resolve_audio_mix(&doc, 1.5, false);
         assert!(!p1.primary_muted);
         assert!((p1.primary_gain - 1.0).abs() < 1e-6);
+        assert_eq!(p1.primary_asset_id.as_deref(), Some("a1"));
         assert_eq!(p1.tracks.len(), 1);
         assert!((p1.tracks[0].gain - 0.5).abs() < 1e-5);
+        assert!((p1.tracks[0].playback_rate - 1.0).abs() < 1e-6);
 
-        // At t = 4.5s: inside mute_range [4.0, 6.0] -> primary muted; voiceover fade-out is 50% -> 0.5 gain.
+        // Inside the cut [2.0, 4.0]: primary recording is muted when scrubbed/paused.
+        let p_cut = resolve_audio_mix(&doc, 3.0, false);
+        assert!(p_cut.primary_muted);
+
+        // At t = 4.5s (segment 2, clip_index = 1): inside mute_range [4.0, 6.0] -> primary muted;
+        // primary_asset_id still resolves "a1" (fixes post-cut WASAPI silence!), and voiceover fade-out is 50%.
         let p2 = resolve_audio_mix(&doc, 4.5, false);
         assert!(p2.primary_muted);
         assert!((p2.primary_gain - 0.0).abs() < 1e-6);
+        assert_eq!(p2.clip_index, Some(1));
+        assert_eq!(p2.primary_asset_id.as_deref(), Some("a1"));
         assert!((p2.tracks[0].gain - 0.5).abs() < 1e-5);
 
-        // Clock stops cleanly at end of trimmed duration (10 - 2 = 8s).
+        // Playback skips the cut [2.0, 4.0] seamlessly and stops cleanly at RAW end (10.0s, NOT 8.0s)!
         let mut clock = MasterAvClock {
             playing: true,
             ..Default::default()
         };
+        let p_pre = clock.advance(1.9, &doc);
+        assert!(clock.playing);
+        assert!((p_pre.timeline_sec - 1.9).abs() < 1e-6);
+        let p_post = clock.advance(0.2, &doc);
+        assert!(clock.playing);
+        assert!(
+            (p_post.timeline_sec - 4.1).abs() < 1e-6,
+            "playhead must jump across cut [2.0, 4.0] from 1.9 -> 4.1, got {}",
+            p_post.timeline_sec
+        );
         let end_plan = clock.advance(20.0, &doc);
         assert!(!clock.playing);
-        assert!((end_plan.timeline_sec - 8.0).abs() < 1e-6);
+        assert!(
+            (end_plan.timeline_sec - 10.0).abs() < 1e-6,
+            "playhead must stop at last kept RAW end 10.0s, got {}",
+            end_plan.timeline_sec
+        );
 
         // PCM mix clamps safely
         let mixed = mix_pcm_buffers(&[(&[0.8, -0.8], 1.0), (&[0.5, -0.5], 1.0)], 2);
         assert_eq!(mixed, vec![1.0, -1.0]);
+    }
+
+    #[test]
+    fn round20_master_clock_skips_head_mid_tail_trims_and_honors_speed_regions() {
+        let mut doc = create_empty_document("r20_p", "Round 20 Playback", "2026-01-01T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(12.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(12.0),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 12.0,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        // Head cut [0, 1], mid cut [3, 5], tail cut [10, 12] -> kept spans: [1, 3] (2s) + [5, 10] (5s)
+        doc.timeline.trim_ranges = vec![
+            AxcutTrimRange {
+                id: "tr_head".into(),
+                asset_id: "a1".into(),
+                clip_id: Some("c1".into()),
+                start_sec: 0.0,
+                end_sec: 1.0,
+                reason: "head".into(),
+                origin: RegionOrigin::User,
+            },
+            AxcutTrimRange {
+                id: "tr_mid".into(),
+                asset_id: "a1".into(),
+                clip_id: Some("c1".into()),
+                start_sec: 3.0,
+                end_sec: 5.0,
+                reason: "mid".into(),
+                origin: RegionOrigin::User,
+            },
+            AxcutTrimRange {
+                id: "tr_tail".into(),
+                asset_id: "a1".into(),
+                clip_id: Some("c1".into()),
+                start_sec: 10.0,
+                end_sec: 12.0,
+                reason: "tail".into(),
+                origin: RegionOrigin::User,
+            },
+        ];
+        // 2x speed region over [6, 8] -> 2s RAW takes 1s wall-clock; total programme = 2 + 1 + 1 + 2 = 6s.
+        doc.timeline.speed_ranges.push(AxcutRange {
+            start_sec: 6.0,
+            end_sec: 8.0,
+            reason: "2.0x".into(),
+        });
+
+        assert!((raw_timeline_duration_sec(&doc) - 12.0).abs() < 1e-6);
+        assert!((first_kept_raw_start_sec(&doc) - 1.0).abs() < 1e-6);
+        assert!((last_kept_raw_end_sec(&doc) - 10.0).abs() < 1e-6);
+        assert!((total_programme_duration_sec_for_doc(&doc) - 6.0).abs() < 1e-6);
+
+        // Seeking into the tail cut [10, 12] works when paused (v2.5.0 parity)
+        let mut clock = MasterAvClock::default();
+        clock.seek(11.0, &doc);
+        assert!((clock.timeline_sec - 11.0).abs() < 1e-6);
+
+        // Starting from 0.0 (head cut) jumps straight past 1.0 on the first tick
+        clock.seek(0.0, &doc);
+        clock.playing = true;
+        clock.advance(0.5, &doc);
+        assert!((clock.timeline_sec - 1.5).abs() < 1e-6);
+
+        // Advancing 1.6s crosses mid cut [3, 5]: 1.5s left in [1,3] + 0.1s into [5,10] -> 5.1s
+        clock.advance(1.6, &doc);
+        assert!((clock.timeline_sec - 5.1).abs() < 1e-6);
+
+        // Advancing 1.4s crosses [5.1..6.0] (0.9s @ 1x) + 0.5s @ 2x (= 1.0s RAW) -> 7.0s
+        clock.advance(1.4, &doc);
+        assert!((clock.timeline_sec - 7.0).abs() < 1e-6);
+
+        // Advancing 3.0s reaches EOF at last kept end 10.0s (skipping tail cut [10, 12])
+        clock.advance(3.0, &doc);
+        assert!(!clock.playing);
+        assert!((clock.timeline_sec - 10.0).abs() < 1e-6);
+
+        // Hardware padding retreat never backs into mid cut [3, 5]
+        let retreated = retreat_raw_by_programme_sec(&doc, 5.01, 0.03);
+        assert!(
+            (retreated - 2.98).abs() < 1e-6,
+            "retreating 30ms before 5.01 must land at 2.98 (before cut), got {retreated}"
+        );
+        // Ceiling for heard=2.98 when written=5.01 stays capped at segment 1's end (3.0)
+        let ceil = heard_ceiling_in_kept_span(&doc, 2.98, 5.01);
+        assert!((ceil - 3.0).abs() < 1e-6);
     }
 
     #[test]

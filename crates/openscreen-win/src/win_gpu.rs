@@ -68,7 +68,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-use openscreen_core::audio_live::edited_timeline_duration_sec;
+use openscreen_core::audio_live::raw_timeline_duration_sec;
 use openscreen_core::ffi_abi::{OsGpuBackend, OsGpuSurfaceDesc};
 use openscreen_core::surface::validate_zero_copy_surface;
 
@@ -3366,7 +3366,7 @@ impl ZeroCopyGpuPipeline {
         )?;
         let time_info = format_timecode_pair(
             state.timeline_sec,
-            edited_timeline_duration_sec(&state.doc),
+            raw_timeline_duration_sec(&state.doc),
         );
         self.draw_text(
             &time_info,
@@ -4614,6 +4614,90 @@ impl ZeroCopyGpuPipeline {
                 }) {
                     self.fill_round(b, 4.0, &sel_band_b);
                 }
+            }
+        }
+
+        // Seamless continuous lavender highlight bands for inserted-speech passages (Round 19):
+        // merges consecutive `ProseWord { synth: true, editing: false }` words on the same line
+        // into ONE smooth wash + subtle 1.5 px bottom underline — ZERO individual word borders!
+        {
+            let wash_alpha_idle = if tokens.mode == ThemeMode::Dark { 0.14 } else { 0.11 };
+            let wash_alpha_act = if tokens.mode == ThemeMode::Dark { 0.19 } else { 0.15 };
+            let synth_wash_idle =
+                self.make_brush(RgbaColor::from_hex(0xa855f7, wash_alpha_idle))?;
+            let synth_wash_act =
+                self.make_brush(RgbaColor::from_hex(0xa855f7, wash_alpha_act))?;
+            let synth_ul_idle = self.make_brush(RgbaColor::from_hex(0xc084fc, 0.55))?;
+            let synth_ul_act = self.make_brush(RgbaColor::from_hex(0xc084fc, 0.78))?;
+
+            let mut cur_synth: Option<(RectF, bool, &InspectorControlAction)> = None;
+            let paint_synth_band = |b: RectF, active_band: bool| {
+                if clip_rect.is_none_or(|c| {
+                    b.y + b.height >= c.y - 2.0 && b.y <= c.y + c.height + 2.0
+                }) {
+                    let padded = RectF {
+                        x: b.x - 2.0,
+                        y: b.y,
+                        width: b.width + 4.0,
+                        height: b.height,
+                    };
+                    self.fill_round(
+                        padded,
+                        6.0,
+                        if active_band { &synth_wash_act } else { &synth_wash_idle },
+                    );
+                    let uy = padded.y + padded.height - 1.0;
+                    unsafe {
+                        self.d2d_context.DrawLine(
+                            D2D_POINT_2F { x: padded.x + 2.0, y: uy },
+                            D2D_POINT_2F { x: padded.x + padded.width - 2.0, y: uy },
+                            if active_band { &synth_ul_act } else { &synth_ul_idle },
+                            1.5,
+                            None,
+                        );
+                    }
+                }
+            };
+            for ctrl in controls {
+                let is_synth_word = matches!(
+                    ctrl.visual,
+                    ControlVisual::ProseWord {
+                        synth: true,
+                        editing: false,
+                        ..
+                    }
+                );
+                if !is_synth_word {
+                    if let Some((b, act, _)) = cur_synth.take() {
+                        paint_synth_band(b, act);
+                    }
+                    continue;
+                }
+                let r = ctrl.rect;
+                if let Some((ref mut b, ref mut act, ref mut prev_action)) = cur_synth {
+                    if (b.y - r.y).abs() < 4.0
+                        && r.x >= b.x - 2.0
+                        && *prev_action == &ctrl.action
+                    {
+                        let right = (b.x + b.width).max(r.x + r.width);
+                        b.x = b.x.min(r.x);
+                        b.width = right - b.x;
+                        b.height = b.height.max(r.height);
+                        *act |= ctrl.active;
+                    } else {
+                        let finished_b = *b;
+                        let finished_act = *act;
+                        paint_synth_band(finished_b, finished_act);
+                        *b = r;
+                        *act = ctrl.active;
+                        *prev_action = &ctrl.action;
+                    }
+                } else {
+                    cur_synth = Some((r, ctrl.active, &ctrl.action));
+                }
+            }
+            if let Some((b, act, _)) = cur_synth {
+                paint_synth_band(b, act);
             }
         }
 
@@ -6581,14 +6665,13 @@ impl ZeroCopyGpuPipeline {
                             );
                         } else {
                             if synth {
-                                let synth_fill = self.make_brush(
-                                    RgbaColor::from_hex(0xa855f7, if ctrl.active { 0.28 } else { 0.16 }),
-                                )?;
-                                let synth_stroke = self.make_brush(
-                                    RgbaColor::from_hex(0xc084fc, if ctrl.active { 0.92 } else { 0.58 }),
-                                )?;
-                                self.fill_round(ctrl.rect, 5.0, &synth_fill);
-                                self.stroke_round(ctrl.rect, 5.0, &synth_stroke, 1.0);
+                                // Continuous lavender wash & bottom underline are painted in the
+                                // seamless band pass above — ZERO individual word pill boxes!
+                                if hov {
+                                    let hov_b =
+                                        self.make_brush(RgbaColor::from_hex(0xc084fc, 0.08))?;
+                                    self.fill_round(ctrl.rect, 4.0, &hov_b);
+                                }
                             } else if ctrl.active && !multi_prose_sel {
                                 let sel_b = self.make_brush(tokens.brand.with_alpha(0.18))?;
                                 self.fill_round(ctrl.rect, 4.0, &sel_b);
@@ -6709,27 +6792,41 @@ impl ZeroCopyGpuPipeline {
                         is_placeholder,
                         busy,
                         editing_existing,
+                        char_start,
+                        char_end,
                     } => {
-                        let (fill_col, brd_col, txt_col) = if busy {
+                        let (fill_col, ul_col, sel_col, caret_col, txt_col) = if busy {
                             (
-                                RgbaColor::from_hex(0x06b6d4, 0.18),
-                                RgbaColor::from_hex(0x22d3ee, 0.85),
+                                RgbaColor::from_hex(0x06b6d4, 0.16),
+                                RgbaColor::from_hex(0x22d3ee, 0.80),
+                                RgbaColor::from_hex(0x06b6d4, 0.30),
+                                RgbaColor::from_hex(0x22d3ee, 1.0),
                                 tokens.fg_emphasis,
                             )
                         } else if editing_existing {
                             (
-                                RgbaColor::from_hex(0xa855f7, 0.22),
-                                RgbaColor::from_hex(0xc084fc, 0.92),
+                                RgbaColor::from_hex(0xa855f7, 0.16),
+                                RgbaColor::from_hex(0xc084fc, if ctrl.active { 0.85 } else { 0.55 }),
+                                RgbaColor::from_hex(0xa855f7, 0.38),
+                                if tokens.mode == ThemeMode::Dark {
+                                    RgbaColor::from_hex(0xd8b4fe, 1.0)
+                                } else {
+                                    RgbaColor::from_hex(0x7e22ce, 1.0)
+                                },
                                 if is_placeholder {
                                     tokens.muted
+                                } else if tokens.mode == ThemeMode::Dark {
+                                    RgbaColor::from_hex(0xf3e8ff, 1.0)
                                 } else {
-                                    tokens.fg_emphasis
+                                    RgbaColor::from_hex(0x581c87, 1.0)
                                 },
                             )
                         } else {
                             (
-                                tokens.brand.with_alpha(if ctrl.active { 0.18 } else { 0.11 }),
-                                tokens.brand.with_alpha(if ctrl.active { 0.88 } else { 0.55 }),
+                                tokens.brand.with_alpha(0.13),
+                                tokens.brand.with_alpha(if ctrl.active { 0.85 } else { 0.50 }),
+                                tokens.brand.with_alpha(0.32),
+                                tokens.brand,
                                 if is_placeholder {
                                     tokens.muted
                                 } else {
@@ -6738,15 +6835,78 @@ impl ZeroCopyGpuPipeline {
                             )
                         };
                         let fb = self.make_brush(fill_col)?;
-                        let bb = self.make_brush(brd_col)?;
+                        let ub = self.make_brush(ul_col)?;
+                        // Airy continuous wash + crisp 1.5 px bottom underline (NO heavy 4-sided box)
                         self.fill_round(ctrl.rect, 5.0, &fb);
-                        self.stroke_round(ctrl.rect, 5.0, &bb, 1.0);
+                        let uy = ctrl.rect.y + ctrl.rect.height - 1.0;
+                        self.d2d_context.DrawLine(
+                            D2D_POINT_2F { x: ctrl.rect.x + 1.0, y: uy },
+                            D2D_POINT_2F { x: ctrl.rect.x + ctrl.rect.width - 1.0, y: uy },
+                            &ub,
+                            1.5,
+                            None,
+                        );
+
+                        let text_x = ctrl.rect.x + 4.0;
+                        // Real translucent text selection highlight on overlapping `[char_start..char_end]`
+                        if ctrl.active && !busy && !is_placeholder {
+                            if let Some((sel_lo, sel_hi)) = state.inline_sel_range() {
+                                let ov_lo = sel_lo.max(char_start);
+                                let ov_hi = sel_hi.min(char_end);
+                                if ov_lo < ov_hi {
+                                    let rel_lo = ov_lo - char_start;
+                                    let rel_hi = ov_hi - char_start;
+                                    let pre_str: String = ctrl.label.chars().take(rel_lo).collect();
+                                    let end_str: String = ctrl.label.chars().take(rel_hi).collect();
+                                    let x0 = text_x
+                                        + if pre_str.is_empty() {
+                                            0.0
+                                        } else {
+                                            self.measure_text_width(
+                                                &pre_str,
+                                                13.0,
+                                                DWRITE_FONT_WEIGHT_NORMAL,
+                                                FontFamilyKind::Ui,
+                                                &state.locale,
+                                            )
+                                        };
+                                    let x1 = text_x
+                                        + self.measure_text_width(
+                                            &end_str,
+                                            13.0,
+                                            DWRITE_FONT_WEIGHT_NORMAL,
+                                            FontFamilyKind::Ui,
+                                            &state.locale,
+                                        );
+                                    let cx0 = x0.clamp(
+                                        ctrl.rect.x + 2.0,
+                                        ctrl.rect.x + ctrl.rect.width - 2.0,
+                                    );
+                                    let cx1 = x1.clamp(
+                                        cx0 + 2.0,
+                                        ctrl.rect.x + ctrl.rect.width - 2.0,
+                                    );
+                                    let sel_b = self.make_brush(sel_col)?;
+                                    self.fill_round(
+                                        RectF {
+                                            x: cx0,
+                                            y: ctrl.rect.y + 2.0,
+                                            width: (cx1 - cx0).max(2.0),
+                                            height: (ctrl.rect.height - 5.0).max(12.0),
+                                        },
+                                        3.0,
+                                        &sel_b,
+                                    );
+                                }
+                            }
+                        }
+
                         self.draw_text(
                             &ctrl.label,
                             RectF {
-                                x: ctrl.rect.x + 5.0,
+                                x: text_x,
                                 y: ctrl.rect.y,
-                                width: (ctrl.rect.width - 10.0).max(16.0),
+                                width: (ctrl.rect.width - 8.0).max(12.0),
                                 height: ctrl.rect.height,
                             },
                             13.0,
@@ -6760,52 +6920,85 @@ impl ZeroCopyGpuPipeline {
                             txt_col,
                             &state.locale,
                         )?;
-                        if ctrl.active && is_last && !busy {
-                            let blink_on = (std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_millis())
-                                .unwrap_or(0)
-                                / 530)
-                                .is_multiple_of(2);
-                            if blink_on {
-                                let tw = if is_placeholder {
-                                    0.0
-                                } else {
-                                    self.measure_text_width(
-                                        &ctrl.label,
-                                        13.0,
-                                        DWRITE_FONT_WEIGHT_NORMAL,
-                                        FontFamilyKind::Ui,
-                                        &state.locale,
-                                    )
-                                };
-                                let cx_bar = (ctrl.rect.x + 5.0 + tw)
-                                    .min(ctrl.rect.x + ctrl.rect.width - 3.0);
-                                self.d2d_context.DrawLine(
-                                    D2D_POINT_2F {
-                                        x: cx_bar,
-                                        y: ctrl.rect.y + 3.0,
-                                    },
-                                    D2D_POINT_2F {
-                                        x: cx_bar,
-                                        y: ctrl.rect.y + ctrl.rect.height - 3.0,
-                                    },
-                                    &brand_b,
-                                    2.0,
-                                    None,
-                                );
+
+                        // Real 530 ms blinking caret ONLY on the segment containing `inline_caret_char`
+                        if ctrl.active && !busy {
+                            let caret = state.inline_caret_char;
+                            let caret_in_seg = if is_placeholder {
+                                is_last
+                            } else if is_last {
+                                caret >= char_start
+                            } else {
+                                caret >= char_start && caret < char_end
+                            };
+                            if caret_in_seg {
+                                let blink_on = (std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis())
+                                    .unwrap_or(0)
+                                    / 530)
+                                    .is_multiple_of(2);
+                                if blink_on {
+                                    let tw = if is_placeholder {
+                                        0.0
+                                    } else {
+                                        let rel = caret
+                                            .saturating_sub(char_start)
+                                            .min(char_end.saturating_sub(char_start));
+                                        if rel == 0 {
+                                            0.0
+                                        } else {
+                                            let prefix: String =
+                                                ctrl.label.chars().take(rel).collect();
+                                            self.measure_text_width(
+                                                &prefix,
+                                                13.0,
+                                                DWRITE_FONT_WEIGHT_NORMAL,
+                                                FontFamilyKind::Ui,
+                                                &state.locale,
+                                            )
+                                        }
+                                    };
+                                    let cx_bar = (text_x + tw)
+                                        .min(ctrl.rect.x + ctrl.rect.width - 2.0);
+                                    let caret_b = self.make_brush(caret_col)?;
+                                    self.d2d_context.DrawLine(
+                                        D2D_POINT_2F {
+                                            x: cx_bar,
+                                            y: ctrl.rect.y + 3.0,
+                                        },
+                                        D2D_POINT_2F {
+                                            x: cx_bar,
+                                            y: ctrl.rect.y + ctrl.rect.height - 3.0,
+                                        },
+                                        &caret_b,
+                                        1.8,
+                                        None,
+                                    );
+                                }
                             }
                         }
                     }
                     ControlVisual::SilencePill { trimmed } => {
+                        let sil_fill = self.make_brush(if trimmed {
+                            tokens.danger.with_alpha(0.08)
+                        } else {
+                            tokens.fg.with_alpha(0.04)
+                        })?;
+                        let sil_brd = self.make_brush(if trimmed {
+                            tokens.danger.with_alpha(0.65)
+                        } else {
+                            tokens.muted.with_alpha(0.32)
+                        })?;
+                        self.fill_round(ctrl.rect, 6.0, &sil_fill);
                         self.d2d_context.DrawRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: d2d_rect(ctrl.rect),
                                 radiusX: 6.0,
                                 radiusY: 6.0,
                             },
-                            if trimmed { &danger_b } else { &border_hi_b },
-                            1.0,
+                            &sil_brd,
+                            0.9,
                             self.dashed_stroke_style.as_ref(),
                         );
                         self.draw_text(
@@ -6815,7 +7008,11 @@ impl ZeroCopyGpuPipeline {
                             DWRITE_FONT_WEIGHT_NORMAL,
                             FontFamilyKind::Mono,
                             TextAlignKind::Center,
-                            if trimmed { tokens.danger } else { tokens.muted },
+                            if trimmed {
+                                tokens.danger.with_alpha(0.85)
+                            } else {
+                                tokens.muted.with_alpha(0.75)
+                            },
                             &state.locale,
                         )?;
                         if trimmed {

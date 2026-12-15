@@ -9,7 +9,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use openscreen_core::ai::{run_agent_loop, AgentLoopConfig, AgentTransport, ChatMessage};
-use openscreen_core::audio_live::{edited_timeline_duration_sec, resolve_audio_mix, AudioMixerPlan};
+use openscreen_core::audio_live::{resolve_audio_mix, AudioMixerPlan};
 use openscreen_core::commands::{CommandHistory, CommandOutcome, DocumentCommand};
 use openscreen_core::document::{
     create_empty_document, AnnotationStyle, AnnotationType, AssetKind,
@@ -444,13 +444,34 @@ pub fn zoom_transition_sec(scale: f64) -> f64 {
     0.600 + 0.550 * scale.max(1.0).ln()
 }
 
-pub fn raw_timeline_duration_sec(doc: &AxcutDocument) -> f64 {
-    doc.timeline
-        .clips
+/// Convert a RAW timeline span `[raw_start, raw_end]` into the carrying clip's source anchor
+/// `(clip_id, asset_id, source_start_sec, source_end_sec)`.
+pub(crate) fn raw_span_to_clip_source_anchor(
+    clips: &[AxcutClip],
+    raw_start: f64,
+    raw_end: f64,
+) -> Option<(String, String, f64, f64)> {
+    let lo = raw_start.min(raw_end).max(0.0);
+    let hi = raw_start.max(raw_end).max(lo + 0.05);
+    let clip = clips
         .iter()
-        .map(|c| c.timeline_end_sec)
-        .fold(0.0_f64, f64::max)
-        .max(edited_timeline_duration_sec(doc))
+        .find(|c| lo >= c.timeline_start_sec - 1e-4 && lo < c.timeline_end_sec - 1e-4)
+        .or_else(|| {
+            clips
+                .iter()
+                .find(|c| hi > c.timeline_start_sec + 1e-4 && lo < c.timeline_end_sec - 1e-4)
+        })
+        .or_else(|| clips.last())?;
+    let src_end_limit = clip.resolved_source_end_sec().max(clip.source_start_sec + 0.05);
+    let s0 = (clip.source_start_sec + (lo - clip.timeline_start_sec))
+        .clamp(clip.source_start_sec, (src_end_limit - 0.05).max(clip.source_start_sec));
+    let s1 = (clip.source_start_sec + (hi - clip.timeline_start_sec))
+        .clamp((s0 + 0.05).min(src_end_limit), src_end_limit);
+    Some((clip.id.clone(), clip.asset_id.clone(), s0, s1.max(s0 + 0.01)))
+}
+
+pub fn raw_timeline_duration_sec(doc: &AxcutDocument) -> f64 {
+    openscreen_core::audio_live::raw_timeline_duration_sec(doc)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -869,6 +890,8 @@ pub enum ControlVisual {
         is_placeholder: bool,
         busy: bool,
         editing_existing: bool,
+        char_start: usize,
+        char_end: usize,
     },
     SilencePill {
         trimmed: bool,
@@ -1016,6 +1039,8 @@ pub enum InspectorControlAction {
     SelectElevenLabsModel(String),
     SelectFalVoiceModel(String),
     SelectFalVideoModel(String),
+    SelectFalVideoResolution(String),
+    SelectFalLipsyncMode(String),
     RefreshElevenLabsVoices,
     CloneVoiceFromRecording,
     ToggleTranscriptInsertAnimatePip,
@@ -2546,6 +2571,9 @@ pub enum ActiveDrag {
         anchor_y: f32,
         dragged: bool,
     },
+    InlineTextSelect {
+        editing_existing: bool,
+    },
     LayoutBoundary {
         segment_id: String,
         orig_start_sec: f64,
@@ -3471,7 +3499,12 @@ pub struct EditorPilotState {
     // Round 18 — Unified `fal.ai` voice model, PiP video model, & cached MiniMax cloned voice ID
     pub fal_voice_model: String,
     pub fal_video_model: String,
+    pub fal_video_resolution: String,
+    pub fal_lipsync_mode: String,
     pub fal_minimax_voice_id: Option<String>,
+    // Round 19 — Free-caret & substring selection inside inline transcript drafts
+    pub inline_caret_char: usize,
+    pub inline_sel_anchor_char: Option<usize>,
 }
 
 /// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
@@ -4082,7 +4115,11 @@ impl EditorPilotState {
             elevenlabs_key_caps_probed: false,
             fal_voice_model: crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID.into(),
             fal_video_model: crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID.into(),
+            fal_video_resolution: crate::settings_store::DEFAULT_FAL_VIDEO_RESOLUTION.into(),
+            fal_lipsync_mode: crate::settings_store::DEFAULT_FAL_LIPSYNC_MODE.into(),
             fal_minimax_voice_id: None,
+            inline_caret_char: 0,
+            inline_sel_anchor_char: None,
         }
     }
 
@@ -4370,8 +4407,9 @@ impl EditorPilotState {
     }
 
     /// Block single-letter timeline/editor shortcuts (`C`, `S`, `Z`, `V`, `A`, `I`, `M`, etc.)
-    /// when the Transcript caret is active so typing flows straight into `WM_CHAR` (`#295`).
-    /// Keeps bare `Space` (play/pause), `Ctrl+*` shortcuts, `AltGr`, arrows, `Backspace`/`Delete`, and `Escape`.
+    /// AND `Space` (`0x20`) when the Transcript caret is active so typing or pressing Space
+    /// NEVER hijacks playback/shortcuts while editing prose (`#295`, Round 19).
+    /// Keeps `Ctrl+*` shortcuts, `AltGr`, arrows, `Backspace`/`Delete`, and `Escape`.
     pub fn should_block_single_key_shortcut_for_transcript(
         &self,
         vk: u16,
@@ -4381,7 +4419,7 @@ impl EditorPilotState {
         if ctrl || alt || !self.transcript_caret_ready_for_inline_typing() {
             return false;
         }
-        matches!(vk, 0x30..=0x39 | 0x41..=0x5A | 0xBA..=0xDF | 0xE2)
+        matches!(vk, 0x20 | 0x30..=0x39 | 0x41..=0x5A | 0xBA..=0xDF | 0xE2)
     }
 
     /// Open a Descript-style inline editable insertion run right at the active transcript caret,
@@ -4425,7 +4463,11 @@ impl EditorPilotState {
         if let Some(ch) = initial_char {
             self.transcript_insert_text.clear();
             self.transcript_insert_text.push(ch);
+            self.inline_caret_char = 1;
+        } else {
+            self.inline_caret_char = self.transcript_insert_text.chars().count();
         }
+        self.inline_sel_anchor_char = None;
         self.focused_input = Some(InputFocusTarget::TranscriptInsertText);
     }
 
@@ -4436,7 +4478,439 @@ impl EditorPilotState {
         }
         self.transcript_insert_error = None;
         self.transcript_insert_notice = None;
+        self.inline_caret_char = self.inserted_clip_edit_text.chars().count();
+        self.inline_sel_anchor_char = None;
         self.focused_input = Some(InputFocusTarget::InsertedClipEditText);
+        true
+    }
+
+    /// Return the active inline draft string when focused on either new insertion or existing clip edit.
+    pub fn inline_active_text(&self) -> Option<&str> {
+        match self.focused_input {
+            Some(InputFocusTarget::TranscriptInsertText) => Some(self.transcript_insert_text.as_str()),
+            Some(InputFocusTarget::InsertedClipEditText) => Some(self.inserted_clip_edit_text.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Return a mutable reference to the active inline draft string.
+    pub fn inline_active_text_mut(&mut self) -> Option<&mut String> {
+        match self.focused_input {
+            Some(InputFocusTarget::TranscriptInsertText) => Some(&mut self.transcript_insert_text),
+            Some(InputFocusTarget::InsertedClipEditText) => Some(&mut self.inserted_clip_edit_text),
+            _ => None,
+        }
+    }
+
+    /// Return sorted `(lo, hi)` char selection range clamped to `char_len`, or `None` if collapsed.
+    pub fn inline_sel_range(&self) -> Option<(usize, usize)> {
+        let text = self.inline_active_text()?;
+        let anchor = self.inline_sel_anchor_char?;
+        let len = text.chars().count();
+        let a = anchor.min(len);
+        let b = self.inline_caret_char.min(len);
+        if a == b {
+            None
+        } else if a < b {
+            Some((a, b))
+        } else {
+            Some((b, a))
+        }
+    }
+
+    /// Move the inline caret to `char_idx`, optionally extending the active selection.
+    pub fn inline_set_caret(&mut self, char_idx: usize, extend_sel: bool) {
+        let len = self
+            .inline_active_text()
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        let clamped = char_idx.min(len);
+        if extend_sel {
+            if self.inline_sel_anchor_char.is_none() {
+                self.inline_sel_anchor_char = Some(self.inline_caret_char.min(len));
+            }
+            self.inline_caret_char = clamped;
+        } else {
+            self.inline_caret_char = clamped;
+            self.inline_sel_anchor_char = None;
+        }
+    }
+
+    /// Select the entire active inline draft (`Ctrl+A`).
+    pub fn inline_select_all(&mut self) {
+        let len = self
+            .inline_active_text()
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        if len > 0 {
+            self.inline_sel_anchor_char = Some(0);
+            self.inline_caret_char = len;
+        } else {
+            self.inline_sel_anchor_char = None;
+            self.inline_caret_char = 0;
+        }
+    }
+
+    /// Return the currently selected UTF-8 substring inside the active inline draft, if non-empty.
+    pub fn inline_selected_text(&self) -> Option<String> {
+        let (lo, hi) = self.inline_sel_range()?;
+        let text = self.inline_active_text()?;
+        let b0 = char_to_byte_idx(text, lo);
+        let b1 = char_to_byte_idx(text, hi);
+        Some(text[b0..b1].to_owned())
+    }
+
+    /// Insert `s` at the inline caret (replacing any active selection), clearing selection and advancing caret.
+    pub fn inline_insert_str(&mut self, s: &str) {
+        let sel = self.inline_sel_range();
+        let caret = self.inline_caret_char;
+        let Some(buf) = self.inline_active_text_mut() else {
+            return;
+        };
+        let char_len = buf.chars().count();
+        let insert_at = if let Some((lo, hi)) = sel {
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.replace_range(b0..b1, s);
+            lo
+        } else {
+            let pos = caret.min(char_len);
+            let b = char_to_byte_idx(buf, pos);
+            buf.insert_str(b, s);
+            pos
+        };
+        self.inline_caret_char = insert_at + s.chars().count();
+        self.inline_sel_anchor_char = None;
+    }
+
+    /// Delete selection or character before caret. Returns `false` if buffer was already empty
+    /// (allowing empty new drafts to close cleanly on Backspace).
+    pub fn inline_backspace(&mut self) -> bool {
+        let sel = self.inline_sel_range();
+        let caret = self.inline_caret_char;
+        let Some(buf) = self.inline_active_text_mut() else {
+            return false;
+        };
+        if buf.is_empty() {
+            self.inline_caret_char = 0;
+            self.inline_sel_anchor_char = None;
+            return false;
+        }
+        if let Some((lo, hi)) = sel {
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.drain(b0..b1);
+            self.inline_caret_char = lo;
+            self.inline_sel_anchor_char = None;
+            return true;
+        }
+        let char_len = buf.chars().count();
+        let pos = caret.min(char_len);
+        if pos > 0 {
+            let b0 = char_to_byte_idx(buf, pos - 1);
+            let b1 = char_to_byte_idx(buf, pos);
+            buf.drain(b0..b1);
+            self.inline_caret_char = pos - 1;
+        } else {
+            self.inline_caret_char = 0;
+        }
+        self.inline_sel_anchor_char = None;
+        true
+    }
+
+    /// Delete selection or character after caret (forward `Delete`).
+    pub fn inline_delete_forward(&mut self) {
+        let sel = self.inline_sel_range();
+        let caret = self.inline_caret_char;
+        let Some(buf) = self.inline_active_text_mut() else {
+            return;
+        };
+        if let Some((lo, hi)) = sel {
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.drain(b0..b1);
+            self.inline_caret_char = lo;
+            self.inline_sel_anchor_char = None;
+            return;
+        }
+        let char_len = buf.chars().count();
+        let pos = caret.min(char_len);
+        if pos < char_len {
+            let b0 = char_to_byte_idx(buf, pos);
+            let b1 = char_to_byte_idx(buf, pos + 1);
+            buf.drain(b0..b1);
+        }
+        self.inline_caret_char = pos;
+        self.inline_sel_anchor_char = None;
+    }
+
+    /// Jump caret left by one word (`Ctrl+Left`), optionally extending selection (`Ctrl+Shift+Left`).
+    pub fn inline_move_word_left(&mut self, extend_sel: bool) {
+        let Some(text) = self.inline_active_text() else {
+            return;
+        };
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = self.inline_caret_char.min(chars.len());
+        while i > 0 && chars[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        if i > 0 {
+            if is_inline_word_char(chars[i - 1]) {
+                while i > 0 && is_inline_word_char(chars[i - 1]) {
+                    i -= 1;
+                }
+            } else {
+                while i > 0 && !chars[i - 1].is_whitespace() && !is_inline_word_char(chars[i - 1]) {
+                    i -= 1;
+                }
+            }
+        }
+        self.inline_set_caret(i, extend_sel);
+    }
+
+    /// Jump caret right by one word (`Ctrl+Right`), optionally extending selection (`Ctrl+Shift+Right`).
+    pub fn inline_move_word_right(&mut self, extend_sel: bool) {
+        let Some(text) = self.inline_active_text() else {
+            return;
+        };
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = self.inline_caret_char.min(chars.len());
+        if i < chars.len() {
+            if chars[i].is_whitespace() {
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+            } else if is_inline_word_char(chars[i]) {
+                while i < chars.len() && is_inline_word_char(chars[i]) {
+                    i += 1;
+                }
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+            } else {
+                while i < chars.len()
+                    && !chars[i].is_whitespace()
+                    && !is_inline_word_char(chars[i])
+                {
+                    i += 1;
+                }
+                while i < chars.len() && chars[i].is_whitespace() {
+                    i += 1;
+                }
+            }
+        }
+        self.inline_set_caret(i, extend_sel);
+    }
+
+    /// Select the word around `char_idx` (for double-click inside inline draft).
+    pub fn inline_select_word_at(&mut self, char_idx: usize) {
+        let Some(text) = self.inline_active_text() else {
+            return;
+        };
+        let chars: Vec<char> = text.chars().collect();
+        if chars.is_empty() {
+            self.inline_caret_char = 0;
+            self.inline_sel_anchor_char = None;
+            return;
+        }
+        let mut idx = char_idx.min(chars.len());
+        if idx == chars.len() {
+            idx = chars.len() - 1;
+        } else if chars[idx].is_whitespace() && idx > 0 && !chars[idx - 1].is_whitespace() {
+            idx -= 1;
+        }
+        let kind = inline_char_class(chars[idx]);
+        let mut lo = idx;
+        while lo > 0 && inline_char_class(chars[lo - 1]) == kind {
+            lo -= 1;
+        }
+        let mut hi = idx + 1;
+        while hi < chars.len() && inline_char_class(chars[hi]) == kind {
+            hi += 1;
+        }
+        self.inline_sel_anchor_char = Some(lo);
+        self.inline_caret_char = hi;
+    }
+
+    /// 1-click natural editing directly inside ANY purple inserted speech passage:
+    /// selects the clip (showing the compact 28px mini-bar), immediately enters inline edit
+    /// at the exact clicked character inside `clip.inserted_speech.text`, and sets the
+    /// selection anchor at `target_char` ready for drag selection.
+    pub fn click_inserted_speech_word_in_layout(
+        &mut self,
+        layout: &EditorLayout,
+        clip_id: &str,
+        clicked_ctrl_idx: usize,
+        click_x: f32,
+    ) -> Option<f64> {
+        let clicked_ctrl = layout.inspector_controls.get(clicked_ctrl_idx)?;
+        let word_ordinal = layout.inspector_controls[..clicked_ctrl_idx]
+            .iter()
+            .filter(|c| {
+                matches!(c.visual, ControlVisual::ProseWord { synth: true, .. })
+                    && c.action == InspectorControlAction::SelectInsertedSpeechClip(clip_id.to_owned())
+            })
+            .count();
+        let clip = self
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id && c.is_synth_speech())
+            .cloned()?;
+        let tl_start = clip.timeline_start_sec;
+        let full_text = clip
+            .inserted_speech
+            .as_ref()
+            .map(|m| m.text.as_str())
+            .unwrap_or("");
+        let word_char_start = synth_word_char_offset_in_clip(full_text, word_ordinal);
+        let target_char = hit_test_inline_char_in_segment(
+            &clicked_ctrl.label,
+            clicked_ctrl.rect,
+            word_char_start,
+            click_x,
+        )
+        .min(full_text.chars().count());
+        if !self.begin_inline_edit_inserted_clip(clip_id) {
+            return None;
+        }
+        self.inline_caret_char = target_char;
+        self.inline_sel_anchor_char = Some(target_char);
+        Some(tl_start)
+    }
+
+    /// Seamless edge exit when pressing `Left` at char 0 or `Right` at end of an unmodified
+    /// existing inserted speech clip: closes inline edit and places the normal transcript caret
+    /// right next to the clip (`dir < 0` -> word before clip, `dir > 0` -> word after clip).
+    pub fn exit_inline_edit_to_adjacent_normal_word(&mut self, dir: i32) -> Option<f64> {
+        if self.focused_input != Some(InputFocusTarget::InsertedClipEditText) {
+            return None;
+        }
+        let cid = self.selected_inserted_clip_id.clone()?;
+        let orig_text = self
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == cid)
+            .and_then(|c| c.inserted_speech.as_ref())
+            .map(|m| m.text.as_str())?;
+        if self.inserted_clip_edit_text != orig_text {
+            return None;
+        }
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        let first_synth = words.iter().position(|w| w.clip_id.as_deref() == Some(cid.as_str()))?;
+        let last_synth = words.iter().rposition(|w| w.clip_id.as_deref() == Some(cid.as_str()))?;
+        let target = if dir < 0 {
+            words[..first_synth].iter().rev().find(|w| !w.is_synth)
+        } else {
+            words[last_synth + 1..].iter().find(|w| !w.is_synth)
+        }?;
+        self.focused_input = None;
+        self.selected_inserted_clip_id = None;
+        self.inline_caret_char = 0;
+        self.inline_sel_anchor_char = None;
+        self.selected_transcript_word_id = Some(target.word_id.clone());
+        self.transcript_selection_anchor_id = Some(target.word_id.clone());
+        self.transcript_prose_selected_ids = vec![target.word_id.clone()];
+        self.transcript_word_edit_draft = target.text.clone();
+        // Stepping LEFT into the preceding word lands on its RIGHT edge; stepping RIGHT lands on LEFT edge.
+        let on_left = dir > 0;
+        self.transcript_caret_on_left = on_left;
+        self.transcript_insert_side_after = !on_left;
+        Some(if on_left {
+            target.timeline_start_sec
+        } else {
+            target.timeline_end_sec
+        })
+    }
+
+    /// Return the existing generated webcam video path for an inserted speech clip if present and on disk.
+    pub fn inserted_clip_existing_webcam_path(&self, clip_id: &str) -> Option<String> {
+        let clip = self
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id && c.is_synth_speech())?;
+        let asset_cam = self
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == clip.asset_id)
+            .and_then(|a| a.camera_track.as_ref())
+            .map(|ct| ct.source_path.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let meta_cam = clip
+            .inserted_speech
+            .as_ref()
+            .and_then(|m| m.animated_webcam_path.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let path = asset_cam.or(meta_cam)?;
+        if std::path::Path::new(path).is_file() {
+            Some(path.to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// Instantly re-show an already-generated lip-synced webcam video on an inserted clip (`$0` API cost).
+    /// Returns `false` if no generated webcam video exists on disk yet (caller should spawn generation).
+    pub fn try_show_existing_inserted_webcam(&mut self, clip_id: &str) -> bool {
+        let Some(existing_path) = self.inserted_clip_existing_webcam_path(clip_id) else {
+            return false;
+        };
+        let prev = self.doc.clone();
+        let Some(clip_idx) = self
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .position(|c| c.id == clip_id && c.is_synth_speech())
+        else {
+            return false;
+        };
+        let synth_asset_id = self.doc.timeline.clips[clip_idx].asset_id.clone();
+        let parent_cam_dims = self.doc.timeline.clips[clip_idx]
+            .inserted_speech
+            .as_ref()
+            .and_then(|m| {
+                self.doc
+                    .assets
+                    .iter()
+                    .find(|a| a.id == m.parent_source_asset_id)
+                    .and_then(|a| a.camera_track.as_ref())
+                    .map(|ct| (ct.width, ct.height))
+            });
+        if let Some(meta) = self.doc.timeline.clips[clip_idx].inserted_speech.as_mut() {
+            meta.webcam_mode = openscreen_core::document::InsertedWebcamMode::AnimatePip;
+            meta.animated_webcam_path = Some(existing_path.clone());
+        }
+        if let Some(asset) = self.doc.assets.iter_mut().find(|a| a.id == synth_asset_id) {
+            if let Some(ct) = asset.camera_track.as_mut() {
+                if ct.source_path.trim().is_empty() {
+                    ct.source_path = existing_path;
+                }
+                ct.visible = true;
+            } else {
+                asset.camera_track = Some(openscreen_core::document::AxcutCameraTrack {
+                    source_path: existing_path,
+                    start_ms: 0.0,
+                    offset_ms: 0,
+                    visible: true,
+                    width: parent_cam_dims.and_then(|d| d.0),
+                    height: parent_cam_dims.and_then(|d| d.1),
+                });
+            }
+        }
+        self.history.push_snapshot("Show webcam on inserted speech", prev);
+        self.dirty = true;
+        self.scene_dirty = true;
+        self.inserted_clip_status = "Webcam shown on inserted clip".into();
         true
     }
 
@@ -4769,6 +5243,14 @@ impl EditorPilotState {
         } else {
             loaded.tts_audio_config.fal_video_model.clone()
         };
+        self.fal_video_resolution = crate::settings_store::fal_normalize_video_resolution(
+            &loaded.tts_audio_config.fal_video_resolution,
+        )
+        .to_owned();
+        self.fal_lipsync_mode = crate::settings_store::fal_normalize_lipsync_mode(
+            &loaded.tts_audio_config.fal_lipsync_mode,
+        )
+        .to_owned();
         self.fal_minimax_voice_id = loaded
             .tts_audio_config
             .fal_minimax_voice_id
@@ -4926,6 +5408,8 @@ impl EditorPilotState {
                 elevenlabs_model_id: self.elevenlabs_model_id.clone(),
                 fal_voice_model: self.fal_voice_model.clone(),
                 fal_video_model: self.fal_video_model.clone(),
+                fal_video_resolution: self.fal_video_resolution.clone(),
+                fal_lipsync_mode: self.fal_lipsync_mode.clone(),
                 fal_minimax_voice_id: self.fal_minimax_voice_id.clone(),
                 whisper_model: WHISPER_MODELS[self.whisper_model_idx % WHISPER_MODELS.len()]
                     .to_string(),
@@ -6844,6 +7328,8 @@ impl EditorPilotState {
             InspectorControlAction::CloseTranscriptInsertCard => {
                 self.transcript_insert_open = false;
                 self.transcript_insert_text.clear();
+                self.inline_caret_char = 0;
+                self.inline_sel_anchor_char = None;
                 self.transcript_insert_error = None;
                 self.transcript_insert_notice = None;
                 if !self.transcript_insert_busy {
@@ -6943,6 +7429,14 @@ impl EditorPilotState {
                     self.fal_video_model = mid;
                 }
             }
+            InspectorControlAction::SelectFalVideoResolution(res) => {
+                self.fal_video_resolution =
+                    crate::settings_store::fal_normalize_video_resolution(&res).to_owned();
+            }
+            InspectorControlAction::SelectFalLipsyncMode(mode) => {
+                self.fal_lipsync_mode =
+                    crate::settings_store::fal_normalize_lipsync_mode(&mode).to_owned();
+            }
             InspectorControlAction::RefreshElevenLabsVoices
             | InspectorControlAction::CloneVoiceFromRecording
             | InspectorControlAction::ResetProjectVoiceClone
@@ -6960,6 +7454,8 @@ impl EditorPilotState {
                     self.selected_id = None;
                 }
                 self.selected_inserted_clip_id = None;
+                self.inline_caret_char = 0;
+                self.inline_sel_anchor_char = None;
                 if self.focused_input == Some(InputFocusTarget::InsertedClipEditText) {
                     self.focused_input = None;
                 }
@@ -7015,37 +7511,30 @@ impl EditorPilotState {
             }
             InspectorControlAction::SetInsertedSpeechHideWebcam(clip_id) => {
                 let prev = self.doc.clone();
-                if let Some(clip) = self
+                if let Some(clip_idx) = self
                     .doc
                     .timeline
                     .clips
                     .iter()
-                    .find(|c| c.id == clip_id && c.is_synth_speech())
-                    .cloned()
+                    .position(|c| c.id == clip_id && c.is_synth_speech())
                 {
-                    if let Some(meta) = clip.inserted_speech {
-                        let dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.25);
-                        if crate::transcript_ops::replace_inserted_speech_clip(
-                            &mut self.doc,
-                            &clip_id,
-                            &meta.text,
-                            &meta.provider,
-                            &meta.voice_id,
-                            meta.mode,
-                            openscreen_core::document::InsertedWebcamMode::HideWebcam,
-                            None,
-                            None,
-                            dur,
-                        )
-                        .is_ok()
-                        {
-                            self.history.push_snapshot("Hide webcam on inserted speech", prev);
-                            self.dirty = true;
-                            self.scene_dirty = true;
-                            self.inserted_clip_status =
-                                "Webcam hidden during inserted clip (Screen only)".into();
+                    let synth_asset_id = self.doc.timeline.clips[clip_idx].asset_id.clone();
+                    if let Some(meta) = self.doc.timeline.clips[clip_idx].inserted_speech.as_mut() {
+                        meta.webcam_mode =
+                            openscreen_core::document::InsertedWebcamMode::HideWebcam;
+                    }
+                    // Preserve `asset.camera_track` (keep `source_path` intact so toggling back on
+                    // re-enables the generated lip-sync video in 0 ms without a paid API call!).
+                    if let Some(asset) = self.doc.assets.iter_mut().find(|a| a.id == synth_asset_id) {
+                        if let Some(ct) = asset.camera_track.as_mut() {
+                            ct.visible = false;
                         }
                     }
+                    self.history.push_snapshot("Hide webcam on inserted speech", prev);
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.inserted_clip_status =
+                        "Webcam hidden during inserted clip (generated video kept)".into();
                 }
             }
             InspectorControlAction::DeleteInsertedSpeechClip(clip_id) => {
@@ -7225,7 +7714,7 @@ impl EditorPilotState {
                             .is_ok()
                         {
                             self.selected_id = None;
-                            let max_t = edited_timeline_duration_sec(&self.doc).max(0.0);
+                            let max_t = raw_timeline_duration_sec(&self.doc).max(0.0);
                             self.timeline_sec = self.timeline_sec.clamp(0.0, max_t);
                             self.sync_legacy_speed_regions();
                         }
@@ -9322,8 +9811,18 @@ impl EditorPilotState {
                 z.id = new_id.clone();
                 z.start_ms = at_sec * 1000.0;
                 z.end_ms = z.start_ms + dur_ms;
-                z.source_start_sec = Some(at_sec);
-                z.source_end_sec = Some(at_sec + dur_ms / 1000.0);
+                if let Some((cid, _, ss, se)) = raw_span_to_clip_source_anchor(
+                    &self.doc.timeline.clips,
+                    at_sec,
+                    at_sec + dur_ms / 1000.0,
+                ) {
+                    z.clip_id = Some(cid);
+                    z.source_start_sec = Some(ss);
+                    z.source_end_sec = Some(se);
+                } else {
+                    z.source_start_sec = Some(at_sec);
+                    z.source_end_sec = Some(at_sec + dur_ms / 1000.0);
+                }
                 self.doc.zoom_ranges.push(z);
                 self.selected_id = Some(new_id);
             }
@@ -9333,8 +9832,18 @@ impl EditorPilotState {
                 a.id = new_id.clone();
                 a.start_ms = at_sec * 1000.0;
                 a.end_ms = a.start_ms + dur_ms;
-                a.source_start_sec = Some(at_sec);
-                a.source_end_sec = Some(at_sec + dur_ms / 1000.0);
+                if let Some((cid, _, ss, se)) = raw_span_to_clip_source_anchor(
+                    &self.doc.timeline.clips,
+                    at_sec,
+                    at_sec + dur_ms / 1000.0,
+                ) {
+                    a.clip_id = Some(cid);
+                    a.source_start_sec = Some(ss);
+                    a.source_end_sec = Some(se);
+                } else {
+                    a.source_start_sec = Some(at_sec);
+                    a.source_end_sec = Some(at_sec + dur_ms / 1000.0);
+                }
                 self.doc.annotations.push(*a);
                 self.selected_id = Some(new_id);
             }
@@ -9351,8 +9860,17 @@ impl EditorPilotState {
                 let dur = (tr.end_sec - tr.start_sec).max(0.2);
                 let new_id = openscreen_core::store::next_unique_id("trim");
                 tr.id = new_id.clone();
-                tr.start_sec = at_sec;
-                tr.end_sec = at_sec + dur;
+                if let Some((cid, aid, ss, se)) =
+                    raw_span_to_clip_source_anchor(&self.doc.timeline.clips, at_sec, at_sec + dur)
+                {
+                    tr.clip_id = Some(cid);
+                    tr.asset_id = aid;
+                    tr.start_sec = ss;
+                    tr.end_sec = se;
+                } else {
+                    tr.start_sec = at_sec;
+                    tr.end_sec = at_sec + dur;
+                }
                 self.doc.timeline.trim_ranges.push(tr);
                 self.selected_id = Some(new_id);
             }
@@ -10991,10 +11509,22 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         };
         (x0.min(x1), (x1 - x0).abs())
     };
+    let trim_raw_spans: Vec<(String, f64, f64)> = state
+        .doc
+        .timeline
+        .trim_ranges
+        .iter()
+        .map(|tr| {
+            let (rs, re) =
+                openscreen_core::timeline::trim_to_timeline_span(tr, &state.doc.timeline.clips)
+                    .map_or((tr.start_sec, tr.end_sec), |iv| (iv.start_sec, iv.end_sec));
+            (tr.id.clone(), rs, re)
+        })
+        .collect();
     let overlap_trim_rect = |start_s: f64, end_s: f64, ry: f32, rh: f32| -> Option<RectF> {
-        for tr in &state.doc.timeline.trim_ranges {
-            let cs = tr.start_sec.max(start_s);
-            let ce = tr.end_sec.min(end_s);
+        for (_, ts, te) in &trim_raw_spans {
+            let cs = ts.max(start_s);
+            let ce = te.min(end_s);
             if ce > cs + 0.01 {
                 let (cx, cw) = span_x_for(cs, ce);
                 if cw >= 1.5 {
@@ -11050,12 +11580,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         let trail_h = 12.0_f32;
         let trail_y = lane_zoom_rect.y + (lane_zoom_rect.height - trail_h) * 0.5;
         let has_trim_between = |s0: f64, s1: f64| -> bool {
-            state
-                .doc
-                .timeline
-                .trim_ranges
-                .iter()
-                .any(|t| t.end_sec > s0 && t.start_sec < s1)
+            trim_raw_spans.iter().any(|(_, ts, te)| *te > s0 && *ts < s1)
         };
 
         for (zi, zoom) in sorted_zooms.iter().enumerate() {
@@ -11205,14 +11730,14 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 },
             });
         }
-        for tr in &state.doc.timeline.trim_ranges {
-            let (px, pw) = pill_x_for(tr.start_sec, tr.end_sec);
-            let trim_dur = (tr.end_sec - tr.start_sec).max(0.0);
+        for (tr_id, raw_s, raw_e) in &trim_raw_spans {
+            let (px, pw) = pill_x_for(*raw_s, *raw_e);
+            let trim_dur = (*raw_e - *raw_s).max(0.0);
             pills.push(TimelinePillRect {
-                id: tr.id.clone(),
+                id: tr_id.clone(),
                 kind: TimelinePillKind::Trim,
                 label: format_timecode(trim_dur),
-                selected: state.selected_id.as_deref() == Some(tr.id.as_str()),
+                selected: state.selected_id.as_deref() == Some(tr_id.as_str()),
                 is_synth_speech: false,
                 rect: RectF {
                     x: px,
@@ -13135,7 +13660,8 @@ pub fn resolve_editor_cursor(
             | ActiveDrag::ClipReorder { .. }
             | ActiveDrag::ZoomFocus { .. }
             | ActiveDrag::MediaCardDrag { .. } => NativeCursorKind::GrabMove,
-            ActiveDrag::TranscriptProseSelect { .. } => NativeCursorKind::TextIbeam,
+            ActiveDrag::TranscriptProseSelect { .. }
+            | ActiveDrag::InlineTextSelect { .. } => NativeCursorKind::TextIbeam,
             ActiveDrag::EditClipCrop { handle, .. }
             | ActiveDrag::WebcamFraming { handle, .. } => cursor_for_crop_handle(*handle),
             ActiveDrag::EditClipTrim { handle, .. } => match handle {
@@ -13356,7 +13882,11 @@ pub fn resolve_editor_cursor(
                     ) {
                         return NativeCursorKind::Hand;
                     }
-                    if matches!(ctrl.visual, ControlVisual::ProseWord { .. }) {
+                    if matches!(
+                        ctrl.visual,
+                        ControlVisual::ProseWord { .. }
+                            | ControlVisual::InlineInsertDraft { busy: false, .. }
+                    ) {
                         return NativeCursorKind::TextIbeam;
                     }
                     if ctrl.action != InspectorControlAction::None {
@@ -15134,6 +15664,31 @@ pub fn resolve_editor_tooltip(
                                 TooltipSide::Top,
                             ));
                         }
+                        InspectorControlAction::SetInsertedSpeechHideWebcam(_) => {
+                            return Some(tip(
+                                "insp.synth.camHide",
+                                "Hide webcam on this inserted clip (keeps generated video)"
+                                    .to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::AnimateInsertedSpeechWebcam(cid) => {
+                            let has_gen = state.inserted_clip_existing_webcam_path(cid).is_some();
+                            let msg = if has_gen {
+                                "Show already-generated webcam video (instant)"
+                            } else {
+                                "Generate lip-synced webcam video for this clip"
+                            };
+                            return Some(tip(
+                                "insp.synth.camShow",
+                                msg.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
                         _ => {}
                     }
                     if ctrl.kind == PanelControlKind::LayoutPresetTile && ctrl.rect.height < 48.0 {
@@ -15353,4 +15908,96 @@ pub fn resolve_editor_tooltip(
     }
 
     None
+}
+
+/// Panic-proof UTF-8 char index -> byte offset conversion.
+pub(crate) fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+fn is_inline_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '\'' || c == '’'
+}
+
+fn inline_char_class(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if is_inline_word_char(c) {
+        1
+    } else {
+        2
+    }
+}
+
+/// Proportional glyph width estimator for 13 px UI prose typography (`#230`, Round 19).
+pub(crate) fn prose_char_advance(ch: char) -> f32 {
+    match ch {
+        'i' | 'l' | 'I' | '!' | '.' | ',' | ';' | ':' | '\'' | '’' | '|' | '`' => 3.6,
+        't' | 'f' | 'r' | 'j' | '(' | ')' | '[' | ']' | '-' | '/' => 4.8,
+        'm' | 'w' | 'M' | 'W' | '@' => 10.2,
+        'A'..='Z' => 8.2,
+        '0'..='9' => 7.2,
+        ' ' => 4.0,
+        c if (c as u32) >= 0x2E80 => 13.0,
+        _ => 6.9,
+    }
+}
+
+/// Proportional character hit-test inside a rendered inline draft segment or prose word rect.
+/// Accounts for narrow glyphs (`i/l/t/f/ /'`) vs wide glyphs (`m/w/M/W`) so clicking anywhere
+/// in a word lands directly on the clicked letter.
+pub fn hit_test_inline_char_in_segment(
+    seg_text: &str,
+    seg_rect: RectF,
+    char_start: usize,
+    click_x: f32,
+) -> usize {
+    let chars: Vec<char> = seg_text.chars().collect();
+    if chars.is_empty() {
+        return char_start;
+    }
+    let pad = 4.0_f32.min(seg_rect.width * 0.12);
+    let inner_x = seg_rect.x + pad;
+    let inner_w = (seg_rect.width - pad * 2.0).max(1.0);
+    if click_x <= inner_x {
+        return char_start;
+    }
+    if click_x >= inner_x + inner_w {
+        return char_start + chars.len();
+    }
+    let advs: Vec<f32> = chars.iter().copied().map(prose_char_advance).collect();
+    let total_adv: f32 = advs.iter().sum::<f32>().max(1.0);
+    let scale = inner_w / total_adv;
+    let rel = click_x - inner_x;
+    let mut acc = 0.0_f32;
+    for (i, adv) in advs.into_iter().enumerate() {
+        let w = adv * scale;
+        if rel < acc + w * 0.5 {
+            return char_start + i;
+        }
+        acc += w;
+    }
+    char_start + chars.len()
+}
+
+/// Locate the starting UTF-8 character offset of the `word_ordinal`-th whitespace-separated word
+/// in `full_text` (matching `build_synth_transcript`'s `split_whitespace()` tokenization).
+pub fn synth_word_char_offset_in_clip(full_text: &str, word_ordinal: usize) -> usize {
+    let mut in_word = false;
+    let mut cur_word = 0usize;
+    for (ci, ch) in full_text.chars().enumerate() {
+        if ch.is_whitespace() {
+            in_word = false;
+        } else if !in_word {
+            if cur_word == word_ordinal {
+                return ci;
+            }
+            cur_word += 1;
+            in_word = true;
+        }
+    }
+    full_text.chars().count()
 }

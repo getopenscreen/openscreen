@@ -23,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use openscreen_core::audio_live::edited_timeline_duration_sec;
+use openscreen_core::audio_live::raw_timeline_duration_sec;
 use openscreen_core::document::{
     AssetKind, AxcutAsset, AxcutAssetAudio, AxcutAssetVideo, AxcutCameraTrack, AxcutClip,
     AxcutDocument, RegionOrigin,
@@ -1673,7 +1673,7 @@ pub fn append_capture_to_document(
         transcription_failure: None,
         camera_track,
     });
-    let start_sec = edited_timeline_duration_sec(doc).max(0.0);
+    let start_sec = raw_timeline_duration_sec(doc).max(0.0);
     doc.timeline.clips.push(AxcutClip {
         id: clip_id.clone(),
         asset_id: asset_id.clone(),
@@ -2237,7 +2237,7 @@ mod tests {
     fn append_capture_appends_second_take_to_existing_timeline() {
         let mut doc = crate::ui_model::create_demo_project_document();
         let initial_clips = doc.timeline.clips.len();
-        let initial_end = edited_timeline_duration_sec(&doc);
+        let initial_end = raw_timeline_duration_sec(&doc);
         let (asset_id, clip_id) = append_capture_to_document(
             &mut doc,
             &WgcStopResult {

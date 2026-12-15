@@ -917,7 +917,7 @@ pub fn toggle_mute_recording_with_history(
     history: &mut CommandHistory,
     doc: &mut AxcutDocument,
 ) -> Result<bool> {
-    let dur = edited_timeline_duration_sec(doc).max(1.0);
+    let dur = timeline_span_duration_sec(doc).max(1.0);
     history.apply(
         doc,
         DocumentCommand::ToggleMuteRecording {

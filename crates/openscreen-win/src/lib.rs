@@ -4468,7 +4468,7 @@ mod tests {
         }));
         assert!(lay_set.dialog_controls.iter().any(|c| {
             c.id == "dlg.set.tts.falVideoModel"
-                && c.value_label.contains("Sync Lipsync v2 (Real webcam)")
+                && c.value_label.contains("Sync Lipsync v2 (Default)")
         }));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.disclosure"));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip" && !c.active));
@@ -4498,7 +4498,7 @@ mod tests {
         let lay_tr = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(!lay_tr.inspector_controls.iter().any(|c| c.id == "tr.insertSpeechBtn"));
         assert!(!lay_tr.inspector_controls.iter().any(|c| c.id.starts_with("tr.insertCard.")));
-        assert!(lay_tr.inspector_controls.iter().any(|c| c.id == "tr.hint" && c.label.contains("type to insert")));
+        assert!(lay_tr.inspector_controls.iter().any(|c| c.id == "tr.hint" && c.label.contains("place cursor & type")));
 
         // Verify Audio tab has 0 `aud.tts.*` controls
         state.facet = crate::ui_model::InspectorFacet::Audio;
@@ -4539,7 +4539,10 @@ mod tests {
                 "single-letter vk=0x{vk:02x} must NOT hijack timeline shortcuts while transcript caret is active"
             );
         }
-        assert!(!state.should_block_single_key_shortcut_for_transcript(0x20 /* Space */, false, false));
+        assert!(
+            state.should_block_single_key_shortcut_for_transcript(0x20 /* Space */, false, false),
+            "Space must NOT trigger timeline PlayPause while transcript caret is active (Round 19)"
+        );
         assert!(!state.should_block_single_key_shortcut_for_transcript(0x5A /* Ctrl+Z */, true, false));
         assert!(state.navigate_transcript_caret(-1, false).is_some());
         assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
@@ -4756,7 +4759,7 @@ mod tests {
             .unwrap();
         state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(fal_idx));
         assert_eq!(state.provider_id, "fal");
-        assert_eq!(state.model_id, "google/gemini-3.8-flash");
+        assert_eq!(state.model_id, "google/gemini-4-hydrogen");
         assert_eq!(
             state.available_llm_models.len(),
             crate::settings_store::FAL_LLM_DEFAULT_MODELS.len()
@@ -4843,20 +4846,21 @@ mod tests {
             }
         }
 
-        // Selecting PiP video model & caching a clone shows `Reset cloned voice` cleanly
+        // Selecting Pipeline A lip-sync HD model & caching a clone shows `Reset cloned voice` cleanly
         state.apply_panel_action(InspectorControlAction::SelectFalVideoModel(
-            "omnihuman-v1.5".into(),
+            "sync-lipsync-v2-pro".into(),
         ));
         state.fal_minimax_voice_id = Some("mm_clone_1".into());
         let cached_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(cached_lay.dialog_controls.iter().any(|c| {
-            c.id == "dlg.set.tts.falVideoModel" && c.value_label.contains("OmniHuman v1.5")
+            c.id == "dlg.set.tts.falVideoModel"
+                && c.value_label.contains("Sync Lipsync v2 Pro")
         }));
         assert!(cached_lay.dialog_controls.iter().any(|c| {
             c.id == "dlg.set.tts.resetClone" && c.label == "Reset cloned voice"
         }));
 
-        // 3. Transcript error/notice banner has snug height & non-overlapping `Open AI Settings`, `fal.ai Docs ↗`, `×`
+        // 3. Transcript error/notice banner has snug height & non-overlapping `AI Settings`, `fal.ai Docs ↗`, `×`
         state.dialog = ActiveDialog::None;
         state.facet = crate::ui_model::InspectorFacet::Transcript;
         state.transcript_insert_notice = Some(
@@ -4870,6 +4874,8 @@ mod tests {
             box_c.rect.height
         );
         let b_set = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.settings").unwrap();
+        assert_eq!(b_set.label, "AI Settings");
+        assert!(!b_set.label.contains("Open AI"));
         let b_gd = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.guide").unwrap();
         let b_x = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.dismiss").unwrap();
         assert_eq!(b_gd.label, "fal.ai Docs ↗");
@@ -4913,5 +4919,503 @@ mod tests {
             copy_btn.rect,
             chat_lay.chat_messages_rect
         );
+    }
+
+    #[test]
+    fn round19_airy_editorial_transcript_free_caret_and_webcam_toggle() {
+        let mut doc = pilot_sample_doc();
+        // Attach a webcam track to host asset `a1` so mini-bar webcam controls appear
+        doc.assets[0].camera_track = Some(openscreen_core::document::AxcutCameraTrack {
+            source_path: "host_cam.mp4".into(),
+            start_ms: 0.0,
+            offset_ms: 0,
+            visible: true,
+            width: Some(1280),
+            height: Some(720),
+        });
+        doc.transcripts.push(openscreen_core::document::AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "fr".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![openscreen_core::document::AxcutTranscriptSegment {
+                id: "seg1".into(),
+                start_sec: 0.0,
+                end_sec: 6.0,
+                text: "Salut tout le monde".into(),
+                kind: openscreen_core::document::TranscriptSegmentKind::Speech,
+                word_ids: vec!["w1".into(), "w2".into(), "w3".into(), "w4".into()],
+            }],
+            words: vec![
+                openscreen_core::document::AxcutWord {
+                    id: "w1".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 0.0,
+                    end_sec: 0.8,
+                    text: "Salut".into(),
+                    original_text: None,
+                    source: None,
+                },
+                openscreen_core::document::AxcutWord {
+                    id: "w2".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 1.5, // 0.7s silence gap -> SilencePill
+                    end_sec: 2.2,
+                    text: "tout".into(),
+                    original_text: None,
+                    source: None,
+                },
+                openscreen_core::document::AxcutWord {
+                    id: "w3".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 2.3,
+                    end_sec: 2.8,
+                    text: "le".into(),
+                    original_text: None,
+                    source: None,
+                },
+                openscreen_core::document::AxcutWord {
+                    id: "w4".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 2.9,
+                    end_sec: 3.6,
+                    text: "monde".into(),
+                    original_text: None,
+                    source: None,
+                },
+            ],
+        });
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        state.facet = InspectorFacet::Transcript;
+        state.inspector_open = true;
+
+        // 1. UTF-8 French accent free-caret editing (mid-sentence insert, Backspace, Delete, Ctrl+arrows, Shift selection, double-click word select)
+        state.selected_transcript_word_id = Some("w1".into());
+        state.begin_inline_transcript_insert(None);
+        assert_eq!(state.focused_input, Some(InputFocusTarget::TranscriptInsertText));
+        assert_eq!(state.inline_caret_char, 0);
+        assert!(state.inline_sel_range().is_none());
+
+        state.inline_insert_str("bonjour à tous");
+        assert_eq!(state.transcript_insert_text, "bonjour à tous");
+        assert_eq!(state.inline_caret_char, 14);
+
+        // Insert " très" right at char 7 (`"bonjour| à tous"`)
+        state.inline_set_caret(7, false);
+        state.inline_insert_str(" très");
+        assert_eq!(state.transcript_insert_text, "bonjour très à tous");
+        assert_eq!(state.inline_caret_char, 12);
+
+        // Backspace & forward Delete mid-sentence across accented UTF-8 chars (`è` is 2 bytes!)
+        assert!(state.inline_backspace()); // deletes 's'
+        assert_eq!(state.transcript_insert_text, "bonjour trè à tous");
+        assert_eq!(state.inline_caret_char, 11);
+        state.inline_set_caret(10, false); // right before 'è'
+        state.inline_delete_forward(); // deletes 'è' cleanly without UTF-8 panic!
+        assert_eq!(state.transcript_insert_text, "bonjour tr à tous");
+        state.inline_insert_str("ès");
+        assert_eq!(state.transcript_insert_text, "bonjour très à tous");
+
+        // Ctrl+Left / Ctrl+Right word jumping across accents
+        state.inline_set_caret(state.transcript_insert_text.chars().count(), false);
+        state.inline_move_word_left(false);
+        assert_eq!(state.inline_caret_char, 15); // "|tous"
+        state.inline_move_word_left(false);
+        assert_eq!(state.inline_caret_char, 13); // "|à tous"
+        state.inline_move_word_left(false);
+        assert_eq!(state.inline_caret_char, 8); // "|très à tous"
+        state.inline_move_word_right(false);
+        assert_eq!(state.inline_caret_char, 13); // "|à tous"
+
+        // Shift selection + replacement
+        state.inline_set_caret(8, false);
+        state.inline_move_word_right(true); // selects "très "
+        assert_eq!(state.inline_selected_text().as_deref(), Some("très "));
+        state.inline_insert_str("cher ");
+        assert_eq!(state.transcript_insert_text, "bonjour cher à tous");
+
+        // Double-click word select (`inline_select_word_at`) & Ctrl+A (`inline_select_all`)
+        state.inline_select_word_at(10); // inside "cher"
+        assert_eq!(state.inline_selected_text().as_deref(), Some("cher"));
+        state.inline_select_all();
+        assert_eq!(
+            state.inline_selected_text().as_deref(),
+            Some("bonjour cher à tous")
+        );
+        assert!(state.inline_backspace());
+        assert!(state.transcript_insert_text.is_empty());
+        assert!(
+            !state.inline_backspace(),
+            "Backspace on already-empty buffer returns false so empty new draft closes cleanly"
+        );
+
+        // 2. Wrapped InlineInsertDraft segments, airy editorial rhythm (line_h=30, word_h=24, spacing=5.5, SilencePill=21), & hit-testing
+        let long_fr = "bonjour à tous aujourd'hui nous allons découvrir cette fonctionnalité éditoriale";
+        state.inline_insert_str(long_fr);
+        let segs = crate::inspector_layout::wrap_inline_draft_segments(long_fr, 180.0, 220.0);
+        assert!(segs.len() >= 2, "long French sentence must wrap across >= 2 segments");
+        let mut rebuilt = String::new();
+        let mut expect_start = 0usize;
+        for (txt, _w, _nl, cs, ce) in &segs {
+            assert_eq!(*cs, expect_start, "segments must be strictly contiguous");
+            assert_eq!(*ce - *cs, txt.chars().count());
+            rebuilt.push_str(txt);
+            expect_start = *ce;
+        }
+        assert_eq!(expect_start, long_fr.chars().count());
+        assert_eq!(rebuilt, long_fr);
+
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let hint = lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.hint")
+            .unwrap();
+        assert_eq!(
+            hint.label,
+            "Click anywhere to place cursor & type · Double-click to fix spelling · Backspace cuts"
+        );
+        let draft_ctrls: Vec<_> = lay
+            .inspector_controls
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.visual,
+                    crate::ui_model::ControlVisual::InlineInsertDraft { busy: false, .. }
+                )
+            })
+            .collect();
+        assert!(draft_ctrls.len() >= 2);
+        assert!((draft_ctrls[0].rect.height - 24.0).abs() < 0.1);
+        assert!(
+            ((draft_ctrls[1].rect.y - draft_ctrls[0].rect.y) - 30.0).abs() < 0.1,
+            "transcript prose line_h must be 30.0 px (got {})",
+            draft_ctrls[1].rect.y - draft_ctrls[0].rect.y
+        );
+
+        let prose_words: Vec<_> = lay
+            .inspector_controls
+            .iter()
+            .filter(|c| matches!(c.visual, crate::ui_model::ControlVisual::ProseWord { .. }))
+            .collect();
+        assert!(prose_words.iter().all(|w| (w.rect.height - 24.0).abs() < 0.1));
+        // Find two words on the same line ("le" and "monde") to verify 5.5 px airy word spacing
+        let w_le = prose_words.iter().find(|w| w.label == "le").unwrap();
+        let w_monde = prose_words.iter().find(|w| w.label == "monde").unwrap();
+        if (w_le.rect.y - w_monde.rect.y).abs() < 1.0 {
+            let gap = w_monde.rect.x - (w_le.rect.x + w_le.rect.width);
+            assert!(
+                (gap - 5.5).abs() < 0.2,
+                "inter-word spacing must be 5.5 px (got {gap})"
+            );
+        }
+        let sil = lay
+            .inspector_controls
+            .iter()
+            .find(|c| matches!(c.visual, crate::ui_model::ControlVisual::SilencePill { .. }))
+            .expect("silence chip must exist");
+        assert!((sil.rect.height - 21.0).abs() < 0.1);
+
+        // Hit-test proportional mid-word char offset (narrow vs wide chars)
+        let test_rect = crate::ui_model::RectF {
+            x: 100.0,
+            y: 50.0,
+            width: 80.0,
+            height: 24.0,
+        };
+        assert_eq!(
+            crate::ui_model::hit_test_inline_char_in_segment("bonjour", test_rect, 10, 100.0),
+            10
+        );
+        let mid_c = crate::ui_model::hit_test_inline_char_in_segment("bonjour", test_rect, 10, 140.0);
+        assert!((12..=15).contains(&mid_c), "mid-word click expected 12..=15, got {mid_c}");
+        assert_eq!(
+            crate::ui_model::hit_test_inline_char_in_segment("bonjour", test_rect, 10, 190.0),
+            17
+        );
+        // Narrow 'iiii' vs wide 'MMMM': clicking at 35% width should already be past 'iiii' (index >= 4)!
+        let nw_c = crate::ui_model::hit_test_inline_char_in_segment("iiiiMMMM", test_rect, 0, 128.0);
+        assert!(nw_c >= 4, "narrow 'iiii' take <35% width so click lands at char >= 4 (got {nw_c})");
+
+        // Close new draft and test 1-click purple word editing + non-destructive webcam toggle
+        state.apply_panel_action(InspectorControlAction::CloseTranscriptInsertCard);
+
+        // Create a real temp file for the generated webcam video so `is_file()` returns true
+        let tmp_cam = std::env::temp_dir().join(format!(
+            "os_r19_cam_{}.mp4",
+            openscreen_core::store::next_unique_id("c")
+        ));
+        std::fs::write(&tmp_cam, b"fake mp4 bytes for unit test").unwrap();
+        let tmp_cam_str = tmp_cam.to_string_lossy().into_owned();
+
+        let outcome = crate::transcript_ops::splice_inserted_speech_clip(
+            &mut state.doc,
+            crate::transcript_ops::SpliceInsertedSpeechInput {
+                text: "bonjour à tous".into(),
+                provider: "fal".into(),
+                voice_id: "mm_v1".into(),
+                mode: openscreen_core::document::InsertedSpeechMode::Voice,
+                webcam_mode: openscreen_core::document::InsertedWebcamMode::AnimatePip,
+                clip_media_path: "synth_r19.mp4".into(),
+                audio_path: Some("synth_r19.wav".into()),
+                animated_webcam_path: Some(tmp_cam_str.clone()),
+                duration_sec: 2.4,
+                host_asset_id: Some("a1".into()),
+                anchor_word_id: Some("w1".into()),
+                side: crate::transcript_ops::InsertSpeechSide::After,
+                caption_lane: "recording".into(),
+                language: "fr".into(),
+            },
+        )
+        .unwrap();
+
+        // 3. 1-click purple word ("tous") immediately enters inline edit at exact clicked char offset (NO double-click needed!)
+        let lay_synth = compute_editor_layout(&state, 1440.0, 900.0);
+        let (tous_idx, tous_ctrl) = lay_synth
+            .inspector_controls
+            .iter()
+            .enumerate()
+            .find(|(_, c)| {
+                matches!(c.visual, crate::ui_model::ControlVisual::ProseWord { synth: true, .. })
+                    && c.label == "tous"
+            })
+            .expect("inserted word 'tous' must be laid out");
+        let click_mid_x = tous_ctrl.rect.x + tous_ctrl.rect.width * 0.5;
+        assert!(
+            state
+                .click_inserted_speech_word_in_layout(&lay_synth, &outcome.clip_id, tous_idx, click_mid_x)
+                .is_some()
+        );
+        assert_eq!(state.focused_input, Some(InputFocusTarget::InsertedClipEditText));
+        assert_eq!(state.selected_inserted_clip_id.as_deref(), Some(outcome.clip_id.as_str()));
+        // "bonjour à tous" -> "tous" starts at char 10, mid-word is 11..=13
+        assert!(
+            (11..=13).contains(&state.inline_caret_char),
+            "clicking middle of 'tous' must place caret inside 'tous' (11..=13), got {}",
+            state.inline_caret_char
+        );
+
+        // Seamless edge exit on unmodified clip: caret at 0 + Left -> normal word 'w1' before clip
+        state.inline_set_caret(0, false);
+        assert!(state.exit_inline_edit_to_adjacent_normal_word(-1).is_some());
+        assert!(state.focused_input.is_none());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+
+        // 4. Non-destructive webcam toggle (`Cam On` -> `Cam Off` -> instant `Cam On` preserving `source_path`!)
+        assert!(state.select_inserted_speech_clip(&outcome.clip_id));
+        let lay_cam_on = compute_editor_layout(&state, 1440.0, 900.0);
+        let cam_btn_on = lay_cam_on
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.synthBar.pip")
+            .expect("webcam toggle button must appear in mini-bar");
+        assert_eq!(cam_btn_on.label, "Cam On");
+        assert!(cam_btn_on.active);
+
+        // Hide webcam -> MUST preserve `asset.camera_track.source_path` with `visible == false` & `HideWebcam`
+        state.apply_panel_action(InspectorControlAction::SetInsertedSpeechHideWebcam(
+            outcome.clip_id.clone(),
+        ));
+        let synth_clip = state
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == outcome.clip_id)
+            .unwrap();
+        assert_eq!(
+            synth_clip.inserted_speech.as_ref().unwrap().webcam_mode,
+            openscreen_core::document::InsertedWebcamMode::HideWebcam
+        );
+        let synth_asset = state
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == synth_clip.asset_id)
+            .unwrap();
+        let ct_hidden = synth_asset
+            .camera_track
+            .as_ref()
+            .expect("SetInsertedSpeechHideWebcam must NEVER wipe asset.camera_track!");
+        assert_eq!(ct_hidden.source_path, tmp_cam_str);
+        assert!(!ct_hidden.visible);
+        let lay_cam_off = compute_editor_layout(&state, 1440.0, 900.0);
+        let cam_btn_off = lay_cam_off
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.synthBar.pip")
+            .unwrap();
+        assert_eq!(cam_btn_off.label, "Cam Off");
+        assert!(!cam_btn_off.active);
+
+        // Re-enable -> instant 0 ms toggle restores `AnimatePip` + `visible == true` with original file!
+        assert!(state.try_show_existing_inserted_webcam(&outcome.clip_id));
+        let synth_clip2 = state
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == outcome.clip_id)
+            .unwrap();
+        assert_eq!(
+            synth_clip2.inserted_speech.as_ref().unwrap().webcam_mode,
+            openscreen_core::document::InsertedWebcamMode::AnimatePip
+        );
+        let ct_restored = state
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == synth_clip2.asset_id)
+            .unwrap()
+            .camera_track
+            .as_ref()
+            .unwrap();
+        assert_eq!(ct_restored.source_path, tmp_cam_str);
+        assert!(ct_restored.visible);
+
+        // Removing the file turns the hidden clip button into `+ Cam AI`
+        let _ = std::fs::remove_file(&tmp_cam);
+        state.apply_panel_action(InspectorControlAction::SetInsertedSpeechHideWebcam(
+            outcome.clip_id.clone(),
+        ));
+        assert!(!state.try_show_existing_inserted_webcam(&outcome.clip_id));
+        let lay_no_file = compute_editor_layout(&state, 1440.0, 900.0);
+        let cam_btn_add = lay_no_file
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.synthBar.pip")
+            .unwrap();
+        assert_eq!(cam_btn_add.label, "+ Cam AI");
+
+        // 5. Voice & Avatar dialog renders clear Webcam Lip-Sync section, Resolution, & Sync Mode controls
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::TtsHeygen;
+        let dlg_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(dlg_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.div.webcam"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.webcamHdr" && c.label == "Webcam Lip-Sync"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.res.480p"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.res.720p" && c.active));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.res.1080p"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.sync.bounce" && c.active));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.sync.loop"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.sync.cut_off"));
+
+        // Selecting Resolution & Sync Mode updates state + persists cleanly
+        state.apply_panel_action(InspectorControlAction::SelectFalVideoResolution("1080p".into()));
+        state.apply_panel_action(InspectorControlAction::SelectFalLipsyncMode("cut_off".into()));
+        assert_eq!(state.fal_video_resolution, "1080p");
+        assert_eq!(state.fal_lipsync_mode, "cut_off");
+        let persisted = state.to_persisted_settings();
+        assert_eq!(persisted.tts_audio_config.fal_video_resolution, "1080p");
+        assert_eq!(persisted.tts_audio_config.fal_lipsync_mode, "cut_off");
+
+        // Pipeline A (existing webcam) isolates Video-to-Video Sync Lipsync from Pipeline B photo
+        // avatars: a legacy persisted "omnihuman-v1.5" normalizes cleanly to Sync Lipsync v2 and
+        // keeps Resolution + Sync Mode visible.
+        state.apply_panel_action(InspectorControlAction::SelectFalVideoModel("omnihuman-v1.5".into()));
+        let av_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(av_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.res.1080p" && c.active));
+        assert!(av_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.falVideoModel" && c.value_label.contains("Sync Lipsync v2 (Default)")
+        }));
+        assert!(av_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.sync.cut_off" && c.active));
+    }
+
+    #[test]
+    fn round20_multi_clip_trim_pill_renders_at_raw_timeline_not_source_offset() {
+        use openscreen_core::document::{AxcutClip, AxcutTrimRange, RegionOrigin};
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "en",
+        );
+        // Clip 1: [0..4] (src 0..4), Clip 2: [4..10] (src 0..6 of a second asset)
+        state.doc.timeline.clips = vec![
+            AxcutClip {
+                id: "c1".into(),
+                asset_id: "asset_screen_1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(4.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 4.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::System,
+                reason: "c1".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+            AxcutClip {
+                id: "c2".into(),
+                asset_id: "asset_screen_2".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(6.0),
+                timeline_start_sec: 4.0,
+                timeline_end_sec: 10.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::System,
+                reason: "c2".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+        ];
+        // Trim on clip 2 at SOURCE [1.0..2.5] -> RAW ruler [5.0..6.5] (NOT [1.0..2.5]!)
+        state.doc.timeline.trim_ranges = vec![AxcutTrimRange {
+            id: "tr_c2".into(),
+            asset_id: "asset_screen_2".into(),
+            clip_id: Some("c2".into()),
+            start_sec: 1.0,
+            end_sec: 2.5,
+            reason: "cut on clip 2".into(),
+            origin: RegionOrigin::User,
+        }];
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let c2_pill = lay
+            .pills
+            .iter()
+            .find(|p| p.kind == crate::ui_model::TimelinePillKind::Clip && p.id == "c2")
+            .expect("clip 2 pill");
+        let tr_pill = lay
+            .pills
+            .iter()
+            .find(|p| p.kind == crate::ui_model::TimelinePillKind::Trim && p.id == "tr_c2")
+            .expect("trim pill");
+        assert!(
+            tr_pill.rect.x > c2_pill.rect.x,
+            "trim on clip 2 (source 1.0..2.5 = RAW 5.0..6.5) must render inside clip 2 (x={}), got x={}",
+            c2_pill.rect.x,
+            tr_pill.rect.x
+        );
+        // Raw-to-source helper round-trips clip 2 accurately
+        let (cid, aid, ss, se) =
+            crate::ui_model::raw_span_to_clip_source_anchor(&state.doc.timeline.clips, 5.0, 6.5)
+                .expect("clip 2 anchor");
+        assert_eq!(cid, "c2");
+        assert_eq!(aid, "asset_screen_2");
+        assert!((ss - 1.0).abs() < 1e-6);
+        assert!((se - 2.5).abs() < 1e-6);
     }
 }

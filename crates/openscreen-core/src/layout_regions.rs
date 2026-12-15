@@ -201,8 +201,9 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
         Vec::new()
     };
 
-    let mut result = Vec::new();
+    let mut result: Vec<LayoutRegion> = Vec::new();
     for clip in clips {
+        let prev_clip_preset = result.last().map(|r| r.preset);
         let clip_end_src = clip.resolved_source_end_sec();
         let start = clip.timeline_start_sec * 1000.0;
         let end = (clip.timeline_start_sec + clip_end_src - clip.source_start_sec) * 1000.0;
@@ -219,6 +220,14 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                 (raw.end_ms > start && raw.start_ms < end).then_some(raw)
             })
             .collect();
+        // Inserted-speech clips are layout-agnostic SSOT clips: when no explicit layout region is
+        // anchored to the inserted clip itself, seamlessly carry the active layout overlay from
+        // the immediately preceding clip boundary (e.g. fullscreen `camera-only` across a split).
+        let clip_fallback = if clip.is_synth_speech() && regions.is_empty() && !stored.is_empty() {
+            prev_clip_preset.unwrap_or(fallback)
+        } else {
+            fallback
+        };
 
         let envelopes: Vec<SourceEnvelope> = if stored.is_empty() {
             old_camera
@@ -291,7 +300,7 @@ pub fn materialize_layouts(doc: &AxcutDocument) -> Vec<LayoutRegion> {
                     if camera {
                         LayoutPreset::CameraOnly
                     } else {
-                        inherited.map(|r| r.preset).unwrap_or(fallback)
+                        inherited.map(|r| r.preset).unwrap_or(clip_fallback)
                     }
                 });
             let legacy_camera = if let Some(ex) = existing.and_then(|r| r.legacy_camera.clone()) {

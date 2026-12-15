@@ -49,6 +49,8 @@ pub const LOCAL_TTS_PIPER_ENABLED: bool = false;
 pub const DEFAULT_TTS_PROVIDER_ID: &str = "fal";
 pub const DEFAULT_FAL_VOICE_MODEL_ID: &str = "minimax-2.8-hd";
 pub const DEFAULT_FAL_VIDEO_MODEL_ID: &str = "sync-lipsync-v2";
+pub const DEFAULT_FAL_VIDEO_RESOLUTION: &str = "720p";
+pub const DEFAULT_FAL_LIPSYNC_MODE: &str = "bounce";
 pub const DEFAULT_ELEVENLABS_VOICE_ID: &str = "21m00Tcm4TlvDq8ikWAM";
 pub const DEFAULT_ELEVENLABS_TTS_MODEL_ID: &str = "eleven_v4_turbo";
 
@@ -57,24 +59,47 @@ pub const FAL_VOICE_MODELS: &[(&str, &str)] = &[
     ("minimax-2.8-hd", "MiniMax Speech 2.8 HD (Studio)"),
     ("chatterbox-multilingual", "Chatterbox Multilingual (Fast)"),
     ("qwen3-tts-1.7b", "Qwen3-TTS 1.7B (Natural)"),
+    ("elevenlabs-v4-turbo", "Eleven v4 Turbo (Preset · fal.ai)"),
+    ("elevenlabs-v4", "Eleven v4 (Preset · fal.ai)"),
 ];
 
-/// Curated `fal.ai` webcam PiP continuity video models.
+/// Pipeline A — Video-to-Video lip-sync models on `fal.ai` for patching an existing webcam
+/// recording (preserves real pixels, lighting & background; layout-agnostic for PiP & fullscreen).
 pub const FAL_VIDEO_MODELS: &[(&str, &str)] = &[
-    ("sync-lipsync-v2", "Sync Lipsync v2 (Real webcam)"),
-    ("sync-lipsync-v2-pro", "Sync Lipsync v2 Pro (Webcam HD)"),
-    ("sync-lipsync-1.9", "Sync Lipsync 1.9 (Budget)"),
+    ("sync-lipsync-v2", "Sync Lipsync v2 (Default)"),
+    ("sync-lipsync-v2-pro", "Sync Lipsync v2 Pro (HD / Fullscreen)"),
+    ("sync-lipsync-1.9", "Sync Lipsync 1.9 (Fast / Budget)"),
+];
+
+/// Pipeline B — Image-to-Video talking-avatar models on `fal.ai` for generating a presenter
+/// from scratch from a static portrait photo (kept strictly separate from existing-webcam lip-sync).
+pub const FAL_PHOTO_AVATAR_MODELS: &[(&str, &str)] = &[
     ("omnihuman-v1.5", "OmniHuman v1.5 (Photo Avatar)"),
     ("creatify-aurora", "Creatify Aurora (Photo Avatar)"),
 ];
 
+/// Supported output resolutions for `fal.ai` PiP video models.
+pub const FAL_VIDEO_RESOLUTIONS: &[&str] = &["480p", "720p", "1080p"];
+
+/// Supported lip-sync timing modes for `fal.ai` Sync Lipsync models.
+pub const FAL_LIPSYNC_MODES: &[(&str, &str)] = &[
+    ("bounce", "Bounce"),
+    ("loop", "Loop"),
+    ("cut_off", "Cut off"),
+];
+
 /// Default curated Chat AI models routed through `fal.ai`'s OpenRouter endpoint.
 pub const FAL_LLM_DEFAULT_MODELS: &[&str] = &[
+    "google/gemini-4-hydrogen",
+    "google/gemini-4-neon",
+    "google/gemini-4-carbon",
     "google/gemini-3.8-flash",
+    "anthropic/claude-opus-5.5",
     "anthropic/claude-sonnet-5.5",
     "anthropic/claude-haiku-5.5",
+    "openai/gpt-5.6-sol",
+    "openai/gpt-5.6-luna",
     "openai/gpt-5.5",
-    "openai/gpt-5.4-mini",
     "deepseek/deepseek-v4.1-flash",
 ];
 
@@ -102,9 +127,29 @@ pub fn fal_voice_model_label(model_id: &str) -> &'static str {
 pub fn fal_video_model_label(model_id: &str) -> &'static str {
     FAL_VIDEO_MODELS
         .iter()
+        .chain(FAL_PHOTO_AVATAR_MODELS.iter())
         .find(|(id, _)| *id == model_id)
         .map(|(_, lbl)| *lbl)
-        .unwrap_or("Sync Lipsync v2 (Real webcam)")
+        .unwrap_or("Sync Lipsync v2 (Default)")
+}
+
+/// Normalize a persisted `fal.ai` Pipeline A (existing-webcam lip-sync) model ID.
+/// Photo-avatar models from Pipeline B fall back cleanly to `DEFAULT_FAL_VIDEO_MODEL_ID`.
+pub fn fal_normalize_lipsync_video_model(model_id: &str) -> &'static str {
+    match model_id.trim() {
+        "sync-lipsync-v2-pro" => "sync-lipsync-v2-pro",
+        "sync-lipsync-1.9" => "sync-lipsync-1.9",
+        _ => DEFAULT_FAL_VIDEO_MODEL_ID,
+    }
+}
+
+/// Target maximum height (pixels) for `fal.ai` webcam lip-sync segment extraction.
+pub fn fal_video_resolution_max_height(res: &str) -> u32 {
+    match fal_normalize_video_resolution(res) {
+        "480p" => 480,
+        "1080p" => 1080,
+        _ => 720,
+    }
 }
 
 fn default_fal_voice_model_id() -> String {
@@ -113,6 +158,38 @@ fn default_fal_voice_model_id() -> String {
 
 fn default_fal_video_model_id() -> String {
     DEFAULT_FAL_VIDEO_MODEL_ID.to_string()
+}
+
+fn default_fal_video_resolution() -> String {
+    DEFAULT_FAL_VIDEO_RESOLUTION.to_string()
+}
+
+fn default_fal_lipsync_mode() -> String {
+    DEFAULT_FAL_LIPSYNC_MODE.to_string()
+}
+
+/// Whether the chosen `fal.ai` voice model requires cloning a speaker sample from the recording
+/// (false for preset-voice models such as Eleven v4 Turbo / Eleven v4).
+pub fn fal_voice_model_uses_cloning(model_id: &str) -> bool {
+    !matches!(model_id.trim(), "elevenlabs-v4-turbo" | "elevenlabs-v4")
+}
+
+/// Normalize a user/persisted `fal.ai` PiP video resolution (`480p` | `720p` | `1080p`).
+pub fn fal_normalize_video_resolution(res: &str) -> &'static str {
+    match res.trim().to_ascii_lowercase().as_str() {
+        "480p" => "480p",
+        "1080p" => "1080p",
+        _ => DEFAULT_FAL_VIDEO_RESOLUTION,
+    }
+}
+
+/// Normalize a user/persisted `fal.ai` Sync Lipsync timing mode (`bounce` | `loop` | `cut_off`).
+pub fn fal_normalize_lipsync_mode(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "loop" => "loop",
+        "cut_off" | "cutoff" | "cut off" => "cut_off",
+        _ => DEFAULT_FAL_LIPSYNC_MODE,
+    }
 }
 
 pub fn elevenlabs_model_label(model_id: &str) -> &'static str {
@@ -364,6 +441,10 @@ pub struct NativeTtsAudioConfig {
     pub fal_voice_model: String,
     #[serde(default = "default_fal_video_model_id")]
     pub fal_video_model: String,
+    #[serde(default = "default_fal_video_resolution")]
+    pub fal_video_resolution: String,
+    #[serde(default = "default_fal_lipsync_mode")]
+    pub fal_lipsync_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fal_minimax_voice_id: Option<String>,
     pub whisper_model: String,
@@ -384,6 +465,8 @@ impl Default for NativeTtsAudioConfig {
             elevenlabs_model_id: DEFAULT_ELEVENLABS_TTS_MODEL_ID.to_string(),
             fal_voice_model: DEFAULT_FAL_VOICE_MODEL_ID.to_string(),
             fal_video_model: DEFAULT_FAL_VIDEO_MODEL_ID.to_string(),
+            fal_video_resolution: DEFAULT_FAL_VIDEO_RESOLUTION.to_string(),
+            fal_lipsync_mode: DEFAULT_FAL_LIPSYNC_MODE.to_string(),
             fal_minimax_voice_id: None,
             whisper_model: "Base".to_string(),
             stt_language: "auto".to_string(),
@@ -1897,7 +1980,7 @@ fn http_request_bytes_unix(
     Ok((status, out.stdout[..nl].to_vec()))
 }
 
-fn http_request_bytes(
+pub(crate) fn http_request_bytes(
     method: &str,
     url_str: &str,
     headers: &[(&str, &str)],
@@ -2444,13 +2527,15 @@ fn fal_queue_run_with_base(
     Ok(result_val)
 }
 
-/// Extract a clean H.264 720p (max height 720, even dimensions) real webcam segment right
-/// before/around `cut_source_sec` (`target_dur_sec.clamp(2.5, 8.0)` s) for `fal.ai` Sync Lipsync.
-pub fn extract_webcam_segment_mp4(
+/// Extract a clean H.264 real webcam segment right before/around `cut_source_sec`
+/// (`target_dur_sec.clamp(2.5, 8.0)` s) scaled to `max_height` (`480` / `720` / `1080`, even dims)
+/// for `fal.ai` Video-to-Video Sync Lipsync.
+pub fn extract_webcam_segment_mp4_with_resolution(
     ffmpeg: &Path,
     webcam_path: &Path,
     cut_source_sec: f64,
     target_dur_sec: f64,
+    max_height: u32,
     out_mp4: &Path,
 ) -> Result<()> {
     if !webcam_path.is_file() {
@@ -2464,6 +2549,8 @@ pub fn extract_webcam_segment_mp4(
     }
     let seg_dur = target_dur_sec.clamp(2.5, 8.0);
     let start_sec = (cut_source_sec - seg_dur).max(0.0);
+    let h_cap = max_height.clamp(240, 2160) & !1;
+    let vf = format!("scale=-2:'min({h_cap},trunc(ih/2)*2)',format=yuv420p");
     let mut cmd = std::process::Command::new(ffmpeg);
     configure_hidden_command(&mut cmd);
     cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
@@ -2471,12 +2558,7 @@ pub fn extract_webcam_segment_mp4(
         cmd.args(["-ss", &format!("{start_sec:.3}")]);
     }
     cmd.arg("-i").arg(webcam_path);
-    cmd.args([
-        "-t",
-        &format!("{seg_dur:.3}"),
-        "-vf",
-        "scale=-2:'min(720,trunc(ih/2)*2)',format=yuv420p",
-    ]);
+    cmd.args(["-t", &format!("{seg_dur:.3}"), "-vf", &vf]);
     cmd.args(select_h264_encoder_args(ffmpeg));
     cmd.args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"])
         .arg(out_mp4);
@@ -2491,6 +2573,25 @@ pub fn extract_webcam_segment_mp4(
         );
     }
     Ok(())
+}
+
+/// Extract a clean H.264 720p (max height 720, even dimensions) real webcam segment right
+/// before/around `cut_source_sec` (`target_dur_sec.clamp(2.5, 8.0)` s) for `fal.ai` Sync Lipsync.
+pub fn extract_webcam_segment_mp4(
+    ffmpeg: &Path,
+    webcam_path: &Path,
+    cut_source_sec: f64,
+    target_dur_sec: f64,
+    out_mp4: &Path,
+) -> Result<()> {
+    extract_webcam_segment_mp4_with_resolution(
+        ffmpeg,
+        webcam_path,
+        cut_source_sec,
+        target_dur_sec,
+        720,
+        out_mp4,
+    )
 }
 
 fn fal_normalize_chatterbox_lang(lang_hint: Option<&str>, text: &str) -> &'static str {
@@ -2628,6 +2729,13 @@ pub fn build_fal_qwen3_tts_payload(
     }
 }
 
+/// Build the `elevenlabs/tts/eleven-v4-turbo` & `elevenlabs/tts/eleven-v4` request JSON on `fal.ai`.
+pub fn build_fal_elevenlabs_tts_payload(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "text": text
+    })
+}
+
 /// Resolve `(fal_endpoint_path, uses_real_webcam_video)` for curated `fal.ai` PiP video models.
 pub fn fal_video_model_endpoint(video_model: &str) -> (&'static str, bool) {
     match video_model.trim() {
@@ -2639,28 +2747,83 @@ pub fn fal_video_model_endpoint(video_model: &str) -> (&'static str, bool) {
     }
 }
 
-/// Build the `fal-ai/sync-lipsync/*` request JSON (`sync_mode: "bounce"`).
-pub fn build_fal_lipsync_video_payload(video_url: &str, audio_url: &str) -> serde_json::Value {
+/// Build the `fal-ai/sync-lipsync/*` request JSON with configurable `sync_mode` (`bounce` | `loop` | `cut_off`).
+pub fn build_fal_lipsync_video_payload(
+    video_url: &str,
+    audio_url: &str,
+    sync_mode: &str,
+) -> serde_json::Value {
     serde_json::json!({
         "video_url": video_url,
         "audio_url": audio_url,
-        "sync_mode": "bounce"
+        "sync_mode": fal_normalize_lipsync_mode(sync_mode)
     })
 }
 
-/// Build the `fal-ai/bytedance/omnihuman/v1.5` & `fal-ai/creatify/aurora` request JSON (`720p`).
-pub fn build_fal_avatar_video_payload(image_url: &str, audio_url: &str) -> serde_json::Value {
+/// Build the `fal-ai/bytedance/omnihuman/v1.5` & `fal-ai/creatify/aurora` request JSON with configurable resolution.
+pub fn build_fal_avatar_video_payload(
+    image_url: &str,
+    audio_url: &str,
+    resolution: &str,
+) -> serde_json::Value {
     serde_json::json!({
         "image_url": image_url,
         "audio_url": audio_url,
-        "resolution": "720p"
+        "resolution": fal_normalize_video_resolution(resolution)
     })
+}
+
+/// Ensure a speaker sample WAV meets a minimum duration (e.g. MiniMax voice-clone requires >= 10s).
+/// If `measure_wav_duration_sec` is in `[0.5, min_sec)`, cleanly loops/extends it via FFmpeg to
+/// `>= (min_sec + 1.0).max(11.5)` seconds (`44.1 kHz` mono PCM16) and returns the extended path.
+pub fn ensure_min_wav_duration(ffmpeg: &Path, wav_path: &Path, min_sec: f64) -> Result<PathBuf> {
+    let wav_bytes = fs::read(wav_path)?;
+    let Some(dur) = measure_wav_duration_sec(&wav_bytes) else {
+        return Ok(wav_path.to_path_buf());
+    };
+    if dur < 0.5 || dur >= min_sec {
+        return Ok(wav_path.to_path_buf());
+    }
+    let target_sec = (min_sec + 1.0).max(11.5);
+    let stem = wav_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("sample");
+    let ext_wav = wav_path.with_file_name(format!("{stem}_ext.wav"));
+    let mut cmd = std::process::Command::new(ffmpeg);
+    configure_hidden_command(&mut cmd);
+    let out = cmd
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1", "-i"])
+        .arg(wav_path)
+        .args([
+            "-t",
+            &format!("{target_sec:.2}"),
+            "-ar",
+            "44100",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&ext_wav)
+        .output()
+        .with_context(|| format!("failed to spawn {}", ffmpeg.display()))?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&ext_wav);
+        anyhow::bail!(
+            "ffmpeg WAV extend failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(ext_wav)
 }
 
 /// Clone a speaker's voice from an extracted recording WAV on `fal.ai`:
 /// - `"minimax-2.8-hd"` -> returns reusable `custom_voice_id`
 /// - `"qwen3-tts-1.7b"` -> returns `speaker_embedding.url` (`.safetensors`)
 /// - `"chatterbox-multilingual"` -> returns uploaded reference `audio_url`
+/// - `"elevenlabs-v4-turbo" | "elevenlabs-v4"` -> preset voice (`Ok(String::new())`, no cloning call)
 pub fn fal_clone_voice_from_recording(
     api_key: &str,
     voice_model: &str,
@@ -2669,20 +2832,45 @@ pub fn fal_clone_voice_from_recording(
     cancel: &std::sync::atomic::AtomicBool,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<String> {
+    let trimmed_model = voice_model.trim();
+    if matches!(trimmed_model, "elevenlabs-v4-turbo" | "elevenlabs-v4") {
+        return Ok(String::new());
+    }
     if api_key.trim().is_empty() {
         anyhow::bail!("fal.ai API key is not configured");
     }
     if !wav_path.is_file() {
         anyhow::bail!("voice sample WAV not found: {}", wav_path.display());
     }
-    let wav_bytes = fs::read(wav_path)?;
+    let is_minimax = !matches!(trimmed_model, "chatterbox-multilingual" | "qwen3-tts-1.7b");
+    let mut temp_extended: Option<PathBuf> = None;
+    let effective_wav = if is_minimax {
+        if let Some(ffmpeg) = find_ffmpeg_binary() {
+            match ensure_min_wav_duration(&ffmpeg, wav_path, 10.5) {
+                Ok(p) if p != wav_path => {
+                    temp_extended = Some(p.clone());
+                    p
+                }
+                _ => wav_path.to_path_buf(),
+            }
+        } else {
+            wav_path.to_path_buf()
+        }
+    } else {
+        wav_path.to_path_buf()
+    };
+    let wav_bytes_res = fs::read(&effective_wav);
+    if let Some(tmp) = temp_extended {
+        let _ = fs::remove_file(tmp);
+    }
+    let wav_bytes = wav_bytes_res?;
     if wav_bytes.len() < 1024 {
         anyhow::bail!("voice sample WAV is empty or invalid");
     }
     on_progress("Uploading speaker sample to fal.ai…");
     let audio_url = fal_upload_bytes(api_key, "recording_sample.wav", "audio/wav", &wav_bytes)?;
 
-    match voice_model.trim() {
+    match trimmed_model {
         "chatterbox-multilingual" => Ok(audio_url),
         "qwen3-tts-1.7b" => {
             on_progress("Extracting Qwen3-TTS speaker embedding on fal.ai…");
@@ -3828,6 +4016,43 @@ pub fn generate_webcam_continuity_clip_with_model(
     video_model: Option<&str>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<ContinuityVideoOutcome> {
+    generate_webcam_continuity_clip_with_options(
+        config_dir,
+        provider_id,
+        api_key,
+        spoken_text,
+        host_webcam_path,
+        cut_source_sec,
+        audio_wav_path,
+        duration_sec,
+        cam_w,
+        cam_h,
+        fps,
+        video_model,
+        None,
+        None,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate_webcam_continuity_clip_with_options(
+    config_dir: &Path,
+    provider_id: &str,
+    api_key: &str,
+    spoken_text: &str,
+    host_webcam_path: &Path,
+    cut_source_sec: f64,
+    audio_wav_path: Option<&Path>,
+    duration_sec: f64,
+    cam_w: u32,
+    cam_h: u32,
+    fps: f64,
+    video_model: Option<&str>,
+    video_resolution: Option<&str>,
+    lipsync_mode: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<ContinuityVideoOutcome> {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -3896,11 +4121,15 @@ pub fn generate_webcam_continuity_clip_with_model(
 
             let payload = if is_real_webcam {
                 let seg_mp4 = out_dir.join(format!("{job_id}_webcam_seg.mp4"));
-                if let Err(err) = extract_webcam_segment_mp4(
+                let max_h = fal_video_resolution_max_height(
+                    video_resolution.unwrap_or(DEFAULT_FAL_VIDEO_RESOLUTION),
+                );
+                if let Err(err) = extract_webcam_segment_mp4_with_resolution(
                     &ffmpeg,
                     host_webcam_path,
                     cut_source_sec,
                     duration_sec,
+                    max_h,
                     &seg_mp4,
                 ) {
                     let _ = fs::remove_file(&seg_mp4);
@@ -3922,7 +4151,11 @@ pub fn generate_webcam_continuity_clip_with_model(
                         });
                     }
                 };
-                build_fal_lipsync_video_payload(&video_url, &audio_url)
+                build_fal_lipsync_video_payload(
+                    &video_url,
+                    &audio_url,
+                    lipsync_mode.unwrap_or(DEFAULT_FAL_LIPSYNC_MODE),
+                )
             } else {
                 let start_jpg = out_dir.join(format!("{job_id}_start.jpg"));
                 if let Err(err) = extract_video_frame_jpg(
@@ -3950,7 +4183,11 @@ pub fn generate_webcam_continuity_clip_with_model(
                         });
                     }
                 };
-                build_fal_avatar_video_payload(&image_url, &audio_url)
+                build_fal_avatar_video_payload(
+                    &image_url,
+                    &audio_url,
+                    video_resolution.unwrap_or(DEFAULT_FAL_VIDEO_RESOLUTION),
+                )
             };
 
             let run_res = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |_| {});
@@ -4007,7 +4244,10 @@ pub fn generate_webcam_continuity_clip_with_model(
             let _ = fs::remove_file(&end_png);
             Ok(ContinuityVideoOutcome::Ready {
                 webcam_mp4_path: final_mp4,
-                summary: format!("fal.ai {} PiP webcam ready", fal_video_model_label(chosen_model)),
+                summary: format!(
+                    "fal.ai {} webcam lip-sync ready",
+                    fal_video_model_label(chosen_model)
+                ),
             })
         }
         "gemini" => {
@@ -4507,7 +4747,7 @@ pub fn synthesize_tts_take_with_options(
     match tts_id {
         "fal" => {
             if api_key.trim().is_empty() {
-                bail!("fal.ai API key is not configured (open AI Settings -> Voice & Avatar or run scripts/set-openscreen-tts-keys.ps1)");
+                bail!("fal.ai API key is not configured (go to AI Settings -> Voice & Avatar or run scripts/set-openscreen-tts-keys.ps1)");
             }
             let model_id = model_id_override
                 .map(str::trim)
@@ -4523,6 +4763,16 @@ pub fn synthesize_tts_take_with_options(
                     "fal-ai/qwen-3-tts/text-to-speech/1.7b",
                     build_fal_qwen3_tts_payload(text, voice, language_hint),
                     "wav",
+                ),
+                "elevenlabs-v4-turbo" => (
+                    "elevenlabs/tts/eleven-v4-turbo",
+                    build_fal_elevenlabs_tts_payload(text),
+                    "mp3",
+                ),
+                "elevenlabs-v4" => (
+                    "elevenlabs/tts/eleven-v4",
+                    build_fal_elevenlabs_tts_payload(text),
+                    "mp3",
                 ),
                 _ => (
                     "fal-ai/minimax/speech-2.8-hd",
@@ -4591,7 +4841,7 @@ pub fn synthesize_tts_take_with_options(
         }
         "elevenlabs" => {
             if api_key.trim().is_empty() {
-                bail!("ElevenLabs API key is not configured (open AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
+                bail!("ElevenLabs API key is not configured (go to AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
             }
             let voice_id = if voice.trim().is_empty() {
                 "21m00Tcm4TlvDq8ikWAM"
@@ -4646,7 +4896,7 @@ pub fn synthesize_tts_take_with_options(
         }
         "gemini" => {
             if api_key.trim().is_empty() {
-                bail!("Gemini API key is not configured (open AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
+                bail!("Gemini API key is not configured (go to AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
             }
             let vname = if voice.trim().is_empty() {
                 "Kore"
@@ -4692,7 +4942,7 @@ pub fn synthesize_tts_take_with_options(
         }
         "heygen" => {
             if api_key.trim().is_empty() {
-                bail!("HeyGen API key is not configured (open AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
+                bail!("HeyGen API key is not configured (go to AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
             }
             let vid = if voice.trim().is_empty() || voice.trim() == "default" {
                 "1bd001e7e50f421d891986aad5158bc8"
@@ -5709,25 +5959,41 @@ mod tests {
         assert_eq!(fb.unwrap().expose(), "fal-legacy-tts-key");
 
         // 2. Curated model lists & persisted NativeTtsAudioConfig defaults/round-trip
-        assert_eq!(FAL_VOICE_MODELS.len(), 3);
+        assert_eq!(FAL_VOICE_MODELS.len(), 5);
         assert_eq!(FAL_VOICE_MODELS[0].0, DEFAULT_FAL_VOICE_MODEL_ID);
-        assert_eq!(FAL_VIDEO_MODELS.len(), 5);
+        assert!(FAL_VOICE_MODELS.iter().any(|(id, _)| *id == "elevenlabs-v4-turbo"));
+        assert!(FAL_VOICE_MODELS.iter().any(|(id, _)| *id == "elevenlabs-v4"));
+        assert!(!fal_voice_model_uses_cloning("elevenlabs-v4-turbo"));
+        assert!(!fal_voice_model_uses_cloning("elevenlabs-v4"));
+        assert!(fal_voice_model_uses_cloning("minimax-2.8-hd"));
+        assert_eq!(FAL_VIDEO_MODELS.len(), 3);
         assert_eq!(FAL_VIDEO_MODELS[0].0, DEFAULT_FAL_VIDEO_MODEL_ID);
-        assert_eq!(FAL_LLM_DEFAULT_MODELS[0], "google/gemini-3.8-flash");
+        assert_eq!(FAL_PHOTO_AVATAR_MODELS.len(), 2);
+        assert_eq!(fal_normalize_lipsync_video_model("omnihuman-v1.5"), DEFAULT_FAL_VIDEO_MODEL_ID);
+        assert_eq!(fal_video_resolution_max_height("480p"), 480);
+        assert_eq!(fal_video_resolution_max_height("720p"), 720);
+        assert_eq!(fal_video_resolution_max_height("1080p"), 1080);
+        assert_eq!(FAL_LLM_DEFAULT_MODELS[0], "google/gemini-4-hydrogen");
 
         let mut cfg = NativeTtsAudioConfig::default();
         assert_eq!(cfg.tts_provider, "fal");
         assert_eq!(cfg.fal_voice_model, "minimax-2.8-hd");
         assert_eq!(cfg.fal_video_model, "sync-lipsync-v2");
+        assert_eq!(cfg.fal_video_resolution, "720p");
+        assert_eq!(cfg.fal_lipsync_mode, "bounce");
         assert_eq!(cfg.fal_minimax_voice_id, None);
         cfg.fal_minimax_voice_id = Some("voice_mm_cached_123".into());
         cfg.fal_voice_model = "qwen3-tts-1.7b".into();
         cfg.fal_video_model = "omnihuman-v1.5".into();
+        cfg.fal_video_resolution = "1080p".into();
+        cfg.fal_lipsync_mode = "cut_off".into();
         let rt: NativeTtsAudioConfig =
             serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
         assert_eq!(rt.fal_minimax_voice_id.as_deref(), Some("voice_mm_cached_123"));
         assert_eq!(rt.fal_voice_model, "qwen3-tts-1.7b");
         assert_eq!(rt.fal_video_model, "omnihuman-v1.5");
+        assert_eq!(rt.fal_video_resolution, "1080p");
+        assert_eq!(rt.fal_lipsync_mode, "cut_off");
 
         // 3. `format_fal_http_error` — clean human-readable messages with zero raw JSON
         let e401 = format_fal_http_error(
@@ -5803,20 +6069,106 @@ mod tests {
         assert_eq!(qw_preset["voice"], "Vivian");
         assert_eq!(qw_preset["language"], "Auto");
 
+        let el_fal = build_fal_elevenlabs_tts_payload("Bonjour tout le monde");
+        assert_eq!(el_fal["text"], "Bonjour tout le monde");
+
+        let never_cancel = std::sync::atomic::AtomicBool::new(false);
+        let dummy_wav = std::env::temp_dir().join("nonexistent_preset_test.wav");
+        assert_eq!(
+            fal_clone_voice_from_recording(
+                "",
+                "elevenlabs-v4-turbo",
+                &dummy_wav,
+                None,
+                &never_cancel,
+                &mut |_| {}
+            )
+            .unwrap(),
+            ""
+        );
+        assert_eq!(
+            fal_clone_voice_from_recording(
+                "",
+                "elevenlabs-v4",
+                &dummy_wav,
+                None,
+                &never_cancel,
+                &mut |_| {}
+            )
+            .unwrap(),
+            ""
+        );
+
         assert_eq!(fal_video_model_endpoint("sync-lipsync-v2"), ("fal-ai/sync-lipsync/v2", true));
         assert_eq!(fal_video_model_endpoint("sync-lipsync-v2-pro"), ("fal-ai/sync-lipsync/v2/pro", true));
         assert_eq!(fal_video_model_endpoint("sync-lipsync-1.9"), ("fal-ai/sync-lipsync", true));
         assert_eq!(fal_video_model_endpoint("omnihuman-v1.5"), ("fal-ai/bytedance/omnihuman/v1.5", false));
         assert_eq!(fal_video_model_endpoint("creatify-aurora"), ("fal-ai/creatify/aurora", false));
 
-        let lip = build_fal_lipsync_video_payload("https://fal.media/cam.mp4", "https://fal.media/a.wav");
+        let lip = build_fal_lipsync_video_payload(
+            "https://fal.media/cam.mp4",
+            "https://fal.media/a.wav",
+            "bounce",
+        );
         assert_eq!(lip["video_url"], "https://fal.media/cam.mp4");
         assert_eq!(lip["audio_url"], "https://fal.media/a.wav");
         assert_eq!(lip["sync_mode"], "bounce");
 
-        let av = build_fal_avatar_video_payload("https://fal.media/face.jpg", "https://fal.media/a.wav");
+        let lip_cut = build_fal_lipsync_video_payload(
+            "https://fal.media/cam.mp4",
+            "https://fal.media/a.wav",
+            "cut_off",
+        );
+        assert_eq!(lip_cut["sync_mode"], "cut_off");
+
+        let av = build_fal_avatar_video_payload(
+            "https://fal.media/face.jpg",
+            "https://fal.media/a.wav",
+            "720p",
+        );
         assert_eq!(av["image_url"], "https://fal.media/face.jpg");
         assert_eq!(av["audio_url"], "https://fal.media/a.wav");
         assert_eq!(av["resolution"], "720p");
+
+        let av_hd = build_fal_avatar_video_payload(
+            "https://fal.media/face.jpg",
+            "https://fal.media/a.wav",
+            "1080p",
+        );
+        assert_eq!(av_hd["resolution"], "1080p");
+    }
+
+    #[test]
+    fn round19_ensure_min_wav_duration_extends_short_sample_for_minimax() {
+        let Some(ffmpeg) = find_ffmpeg_binary() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "os_wav_ext_{}",
+            openscreen_core::store::next_unique_id("t")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let short_wav = dir.join("short_6s.wav");
+        // Create a valid 6.0 s 44.1 kHz mono PCM16 WAV (matches user's ~6.67s recording sample)
+        let samples = 44_100usize * 6;
+        let pcm = vec![0u8; samples * 2];
+        let wav_bytes = wrap_pcm16_as_wav(&pcm, 44_100, 1);
+        fs::write(&short_wav, &wav_bytes).unwrap();
+        let orig_dur = measure_wav_duration_sec(&fs::read(&short_wav).unwrap()).unwrap();
+        assert!((orig_dur - 6.0).abs() < 0.05, "orig_dur={orig_dur}");
+
+        let extended = ensure_min_wav_duration(&ffmpeg, &short_wav, 10.5).unwrap();
+        assert_ne!(extended, short_wav);
+        let ext_dur = measure_wav_duration_sec(&fs::read(&extended).unwrap()).unwrap();
+        assert!(
+            ext_dur >= 11.0,
+            "extended WAV must be >= 11.0s for MiniMax voice-clone (got {ext_dur:.2}s)"
+        );
+
+        // Already-long WAV is returned unchanged without re-encoding
+        let untouched = ensure_min_wav_duration(&ffmpeg, &extended, 10.5).unwrap();
+        assert_eq!(untouched, extended);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

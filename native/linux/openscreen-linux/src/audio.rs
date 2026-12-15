@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Result};
 use openscreen_app::settings_store::resolve_ffmpeg_executable;
 use openscreen_core::audio_live::{
-    mix_pcm_buffers, resolve_audio_mix, AtomicPlaybackClock, AudioMixerPlan, MasterAvClock,
+    heard_ceiling_in_kept_span, mix_pcm_buffers, next_kept_raw_start_for_doc, resolve_audio_mix,
+    AtomicPlaybackClock, AudioMixerPlan, MasterAvClock,
 };
 use openscreen_core::document::AxcutDocument;
 
@@ -401,13 +402,22 @@ impl LiveAudioWorker {
                     let _sought = clock_w.drain_commands(&mut master, &doc_snap);
 
                     if master.playing {
+                        if let Some(next_kept) =
+                            next_kept_raw_start_for_doc(&doc_snap, master.timeline_sec)
+                        {
+                            if (next_kept - master.timeline_sec).abs() > 1e-6 {
+                                master.timeline_sec = next_kept;
+                            }
+                        }
                         let start_t = master.timeline_sec;
-                        let plan = master.advance(QUANTUM_SEC, &doc_snap);
+                        let start_plan =
+                            resolve_audio_mix(&doc_snap, start_t, master.mute_recording);
+                        let _ = master.advance(QUANTUM_SEC, &doc_snap);
                         let end_t = master.timeline_sec;
 
-                        // Slice primary decoded PCM at source_time_sec if available
+                        // Slice primary decoded PCM at pre-advance source_time_sec if available
                         let mut primary_slice = vec![0.0_f32; QUANTUM_SAMPLES];
-                        if let Some(src_t) = plan.source_time_sec {
+                        if let Some(src_t) = start_plan.source_time_sec {
                             let pcm = pcm_w.lock().expect("pcm mutex").1.clone();
                             let start_idx =
                                 ((src_t.max(0.0) * SAMPLE_RATE_HZ as f64).round() as usize)
@@ -420,17 +430,18 @@ impl LiveAudioWorker {
                         }
 
                         let mut inputs: Vec<(&[f32], f32)> = Vec::new();
-                        if !plan.primary_muted && plan.primary_gain > 0.0 {
-                            inputs.push((primary_slice.as_slice(), plan.primary_gain));
+                        if !start_plan.primary_muted && start_plan.primary_gain > 0.0 {
+                            inputs.push((primary_slice.as_slice(), start_plan.primary_gain));
                         }
                         let mixed = mix_pcm_buffers(&inputs, QUANTUM_SAMPLES);
                         // Non-fatal audio write (headless/device disconnect degrades gracefully)
                         let _ = sink.write_interleaved_f32(&mixed);
 
+                        let ceil_t = heard_ceiling_in_kept_span(&doc_snap, start_t, end_t);
                         clock_w.publish_audio_state(
                             start_t,
-                            end_t,
-                            plan.playback_rate,
+                            ceil_t,
+                            start_plan.playback_rate,
                             master.playing,
                         );
 

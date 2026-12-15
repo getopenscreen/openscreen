@@ -11,7 +11,10 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::audio_live::{edited_timeline_duration_sec, parse_speed_multiplier, resolve_audio_mix, AudioMixerPlan};
+use crate::audio_live::{
+    edited_timeline_duration_sec, resolve_audio_mix, total_programme_duration_sec_for_doc,
+    AudioMixerPlan,
+};
 use crate::document::AxcutDocument;
 use crate::scene::{build_scene_description, SceneDescription, SceneOutput};
 
@@ -86,42 +89,7 @@ pub fn compute_gif_size_choices(base_w: u32, base_h: u32) -> Vec<(GifSizePreset,
 
 /// Speed- and trim-adjusted output duration matching v2.5.0 `ExportDialog.tsx` (`EXP-2`).
 pub fn speed_adjusted_output_duration_sec(doc: &AxcutDocument) -> f64 {
-    let base_dur = edited_timeline_duration_sec(doc);
-    if base_dur <= 0.0 {
-        return 0.0;
-    }
-    if doc.timeline.speed_ranges.is_empty() {
-        return base_dur;
-    }
-    // Integrate 1 / speed(t) over the trimmed timeline intervals (piecewise constant).
-    let mut breaks = vec![0.0_f64, base_dur];
-    for sp in &doc.timeline.speed_ranges {
-        let s = sp.start_sec.clamp(0.0, base_dur);
-        let e = sp.end_sec.clamp(0.0, base_dur);
-        if e > s + 1e-4 {
-            breaks.push(s);
-            breaks.push(e);
-        }
-    }
-    breaks.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    breaks.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
-    let mut total_out = 0.0_f64;
-    for win in breaks.windows(2) {
-        let (a, b) = (win[0], win[1]);
-        if b <= a {
-            continue;
-        }
-        let mid = (a + b) * 0.5;
-        let speed = doc
-            .timeline
-            .speed_ranges
-            .iter()
-            .find(|sp| mid >= sp.start_sec && mid < sp.end_sec)
-            .map(|sp| parse_speed_multiplier(&sp.reason).clamp(0.25, 8.0))
-            .unwrap_or(1.0);
-        total_out += (b - a) / speed;
-    }
-    total_out.max(0.0)
+    total_programme_duration_sec_for_doc(doc)
 }
 
 /// Exact output frame count `ceil((P - 0.001) * fps)` matching v2.5.0 `outputFrameCount` (`EXP-2`).

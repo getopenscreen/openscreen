@@ -356,6 +356,249 @@ pub fn resolve_playback_segments(
 }
 
 // ---------------------------------------------------------------------------
+// Programme-time projection (`programme-time.ts` + `document/timeline.ts`)
+// ---------------------------------------------------------------------------
+
+/// Speed region span on the RAW ruler (seconds) with a positive playback multiplier.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeedSpan {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub speed: f64,
+}
+
+/// Every stretch of the RAW ruler that survives `trim_ranges`, in playback order
+/// (`keptRawSpans` in `src/lib/ai-edition/timeline/programme-time.ts`).
+pub fn kept_raw_spans(clips: &[AxcutClip], trim_ranges: &[AxcutTrimRange]) -> Vec<Interval> {
+    let mut ordered = clips.to_vec();
+    ordered.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
+    let mut spans = Vec::new();
+    for clip in ordered {
+        let source_end = clip.resolved_source_end_sec();
+        if source_end <= clip.source_start_sec {
+            if clip.timeline_end_sec > clip.timeline_start_sec {
+                spans.push(Interval {
+                    start_sec: clip.timeline_start_sec,
+                    end_sec: clip.timeline_end_sec,
+                });
+            }
+            continue;
+        }
+        let mut kept = vec![Interval {
+            start_sec: clip.source_start_sec,
+            end_sec: source_end,
+        }];
+        for trim in trim_ranges {
+            if !trim_applies_to_clip(trim, &clip) {
+                continue;
+            }
+            kept = subtract_interval(
+                &kept,
+                Interval {
+                    start_sec: trim.start_sec,
+                    end_sec: trim.end_sec,
+                },
+            );
+        }
+        for iv in kept {
+            let start_sec = clip.timeline_start_sec + (iv.start_sec - clip.source_start_sec);
+            let end_sec = clip.timeline_start_sec + (iv.end_sec - clip.source_start_sec);
+            if end_sec > start_sec + 1e-9 {
+                spans.push(Interval { start_sec, end_sec });
+            }
+        }
+    }
+    spans
+}
+
+/// Output (wall-clock) duration of a RAW interval `[from_sec, to_sec)` under `speed_spans`
+/// (`outputDurationOfRawSpan` in `src/lib/ai-edition/document/timeline.ts`).
+pub fn output_duration_of_raw_span(from_sec: f64, to_sec: f64, speed_spans: &[SpeedSpan]) -> f64 {
+    if !from_sec.is_finite() || !to_sec.is_finite() || to_sec <= from_sec {
+        return 0.0;
+    }
+    if speed_spans.is_empty() {
+        return to_sec - from_sec;
+    }
+    let mut edges = vec![from_sec, to_sec];
+    for sp in speed_spans {
+        if sp.start_sec > from_sec && sp.start_sec < to_sec {
+            edges.push(sp.start_sec);
+        }
+        if sp.end_sec > from_sec && sp.end_sec < to_sec {
+            edges.push(sp.end_sec);
+        }
+    }
+    edges.sort_by(f64::total_cmp);
+    edges.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let mut out = 0.0;
+    for win in edges.windows(2) {
+        let (a, b) = (win[0], win[1]);
+        if b <= a {
+            continue;
+        }
+        let mid = 0.5 * (a + b);
+        let speed = speed_spans
+            .iter()
+            .find(|r| mid >= r.start_sec && mid < r.end_sec && r.speed > 0.0)
+            .map(|r| r.speed.clamp(0.25, 8.0))
+            .unwrap_or(1.0);
+        out += (b - a) / speed;
+    }
+    out
+}
+
+/// Inverse of [`output_duration_of_raw_span`] within one RAW span `[from_sec, to_sec]`:
+/// walks forward by `target_out_sec` of wall-clock playback time and returns `(raw_sec, consumed_out_sec)`.
+fn advance_within_raw_span(
+    from_sec: f64,
+    to_sec: f64,
+    target_out_sec: f64,
+    speed_spans: &[SpeedSpan],
+) -> (f64, f64) {
+    if to_sec <= from_sec || target_out_sec <= 0.0 {
+        return (from_sec, 0.0);
+    }
+    if speed_spans.is_empty() {
+        let max_d = to_sec - from_sec;
+        let used = target_out_sec.min(max_d);
+        return (from_sec + used, used);
+    }
+    let mut edges = vec![from_sec, to_sec];
+    for sp in speed_spans {
+        if sp.start_sec > from_sec && sp.start_sec < to_sec {
+            edges.push(sp.start_sec);
+        }
+        if sp.end_sec > from_sec && sp.end_sec < to_sec {
+            edges.push(sp.end_sec);
+        }
+    }
+    edges.sort_by(f64::total_cmp);
+    edges.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let mut rem = target_out_sec;
+    let mut consumed = 0.0;
+    for win in edges.windows(2) {
+        let (a, b) = (win[0], win[1]);
+        if b <= a {
+            continue;
+        }
+        let mid = 0.5 * (a + b);
+        let speed = speed_spans
+            .iter()
+            .find(|r| mid >= r.start_sec && mid < r.end_sec && r.speed > 0.0)
+            .map(|r| r.speed.clamp(0.25, 8.0))
+            .unwrap_or(1.0);
+        let piece_out = (b - a) / speed;
+        if rem <= piece_out + 1e-12 {
+            let raw_pos = (a + rem * speed).clamp(a, b);
+            return (raw_pos, consumed + rem.min(piece_out));
+        }
+        rem -= piece_out;
+        consumed += piece_out;
+    }
+    (to_sec, consumed)
+}
+
+/// Project a RAW ruler second onto the trim- & speed-adjusted output programme clock
+/// (`projectRawTimelineSecToPlayback` in `src/lib/ai-edition/document/timeline.ts`).
+pub fn project_raw_timeline_sec_to_playback(
+    clips: &[AxcutClip],
+    trim_ranges: &[AxcutTrimRange],
+    raw_sec: f64,
+    speed_spans: &[SpeedSpan],
+) -> f64 {
+    let raw = if raw_sec.is_finite() { raw_sec.max(0.0) } else { 0.0 };
+    let mut out_cursor = 0.0;
+    let mut last_raw_end = 0.0;
+    let mut landed: Option<f64> = None;
+
+    for seg in kept_raw_spans(clips, trim_ranges) {
+        if landed.is_none() && raw < seg.end_sec {
+            let within = raw.clamp(seg.start_sec, seg.end_sec);
+            landed = Some(out_cursor + output_duration_of_raw_span(seg.start_sec, within, speed_spans));
+        }
+        out_cursor += output_duration_of_raw_span(seg.start_sec, seg.end_sec, speed_spans);
+        last_raw_end = seg.end_sec;
+    }
+    landed.unwrap_or_else(|| out_cursor + (raw - last_raw_end).max(0.0))
+}
+
+/// Exact inverse of [`project_raw_timeline_sec_to_playback`]: maps programme seconds `out_sec`
+/// to the RAW ruler second playing at that instant. A boundary between two kept spans separated
+/// by a cut lands on the kept side that follows the cut; past EOF clamps to the last kept end.
+pub fn project_playback_sec_to_raw_timeline(
+    clips: &[AxcutClip],
+    trim_ranges: &[AxcutTrimRange],
+    out_sec: f64,
+    speed_spans: &[SpeedSpan],
+) -> f64 {
+    let spans = kept_raw_spans(clips, trim_ranges);
+    if spans.is_empty() {
+        return if out_sec.is_finite() { out_sec.max(0.0) } else { 0.0 };
+    }
+    let target = if out_sec.is_finite() { out_sec.max(0.0) } else { 0.0 };
+    if target <= 1e-12 {
+        return spans[0].start_sec;
+    }
+    let mut rem = target;
+    let last_idx = spans.len() - 1;
+    for (i, seg) in spans.iter().enumerate() {
+        let seg_out = output_duration_of_raw_span(seg.start_sec, seg.end_sec, speed_spans);
+        let is_last = i == last_idx;
+        if rem < seg_out - 1e-9 || (is_last && rem <= seg_out + 1e-9) {
+            let (raw_pos, _) = advance_within_raw_span(seg.start_sec, seg.end_sec, rem, speed_spans);
+            return raw_pos;
+        }
+        if !is_last && (rem - seg_out).abs() <= 1e-9 {
+            return spans[i + 1].start_sec;
+        }
+        rem -= seg_out;
+    }
+    spans[last_idx].end_sec
+}
+
+/// Total wall-clock output duration (seconds) of all kept spans, honoring both trims and speed regions.
+pub fn total_programme_duration_sec(
+    clips: &[AxcutClip],
+    trim_ranges: &[AxcutTrimRange],
+    speed_spans: &[SpeedSpan],
+) -> f64 {
+    kept_raw_spans(clips, trim_ranges)
+        .into_iter()
+        .map(|seg| output_duration_of_raw_span(seg.start_sec, seg.end_sec, speed_spans))
+        .sum()
+}
+
+/// True when `raw_sec` lies inside a kept (non-trimmed) stretch of the film.
+pub fn is_raw_sec_kept(raw_sec: f64, kept: &[Interval]) -> bool {
+    kept_span_containing_raw(raw_sec, kept).is_some()
+}
+
+/// Return the kept RAW interval containing `raw_sec` (inclusive of the very last span's end).
+pub fn kept_span_containing_raw(raw_sec: f64, kept: &[Interval]) -> Option<Interval> {
+    let last_idx = kept.len().checked_sub(1)?;
+    for (i, &seg) in kept.iter().enumerate() {
+        let is_last = i == last_idx;
+        if raw_sec >= seg.start_sec - 1e-6
+            && (raw_sec < seg.end_sec - 1e-9 || (is_last && raw_sec <= seg.end_sec + 1e-6))
+        {
+            return Some(seg);
+        }
+    }
+    None
+}
+
+/// Return the first kept RAW timestamp at or after `raw_sec` (used when starting playback from a cut).
+pub fn next_kept_raw_start_at_or_after(raw_sec: f64, kept: &[Interval]) -> Option<f64> {
+    if let Some(span) = kept_span_containing_raw(raw_sec, kept) {
+        return Some(raw_sec.clamp(span.start_sec, span.end_sec));
+    }
+    kept.iter()
+        .find(|seg| seg.start_sec >= raw_sec - 1e-6)
+        .map(|seg| seg.start_sec)
+}
+
+// ---------------------------------------------------------------------------
 // Virtual / raw / source position lookup (`virtual-preview.ts`)
 // ---------------------------------------------------------------------------
 

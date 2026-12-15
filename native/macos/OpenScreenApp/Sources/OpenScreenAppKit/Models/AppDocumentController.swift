@@ -50,8 +50,74 @@ public final class AppDocumentController: ObservableObject {
 
     public var totalDurationSec: Double {
         let clipEnd = document.timeline.clips.map(\.timelineEndSec).max() ?? 0
-        let trimDuration = document.timeline.trimRanges.reduce(0.0) { $0 + max(0, $1.endSec - $1.startSec) }
-        return max(0.0, clipEnd - trimDuration)
+        return max(0.0, clipEnd)
+    }
+
+    /// Kept (non-trimmed) RAW timeline intervals in playback order, matching `openscreen_core::timeline::kept_raw_spans`.
+    public var keptRawSpans: [(start: Double, end: Double)] {
+        let ordered = document.timeline.clips.sorted { $0.timelineStartSec < $1.timelineStartSec }
+        var result: [(start: Double, end: Double)] = []
+        for clip in ordered {
+            let srcStart = clip.sourceStartSec
+            let srcEnd = clip.sourceEndSec ?? (srcStart + max(0, clip.timelineEndSec - clip.timelineStartSec))
+            guard srcEnd > srcStart else { continue }
+            var kept: [(Double, Double)] = [(srcStart, srcEnd)]
+            for trim in document.timeline.trimRanges {
+                let applies: Bool = if let tcid = trim.clipId {
+                    tcid == clip.id
+                } else {
+                    trim.assetId == clip.assetId
+                }
+                guard applies, trim.endSec > trim.startSec else { continue }
+                var next: [(Double, Double)] = []
+                for (a, b) in kept {
+                    if trim.endSec <= a || trim.startSec >= b {
+                        next.append((a, b))
+                    } else {
+                        if trim.startSec > a { next.append((a, trim.startSec)) }
+                        if trim.endSec < b { next.append((trim.endSec, b)) }
+                    }
+                }
+                kept = next
+            }
+            for (a, b) in kept {
+                let rawStart = clip.timelineStartSec + (a - srcStart)
+                let rawEnd = clip.timelineStartSec + (b - srcStart)
+                if rawEnd > rawStart + 1e-6 {
+                    result.append((rawStart, rawEnd))
+                }
+            }
+        }
+        return result
+    }
+
+    /// Advance a RAW timestamp forward by `dtRaw` seconds across `keptRawSpans`, skipping cuts cleanly.
+    private func advanceRawSkippingCuts(from rawSec: Double, by dtRaw: Double) -> (raw: Double, finished: Bool) {
+        let spans = keptRawSpans
+        guard !spans.isEmpty else {
+            let total = totalDurationSec
+            let next = rawSec + dtRaw
+            if total > 0, next >= total { return (total, true) }
+            return (max(0, next), false)
+        }
+        var cur = rawSec
+        var rem = max(0, dtRaw)
+        for (idx, span) in spans.enumerated() {
+            if cur >= span.end - 1e-6 { continue }
+            if cur < span.start { cur = span.start }
+            let avail = span.end - cur
+            if rem < avail - 1e-9 {
+                return (cur + rem, false)
+            }
+            rem -= avail
+            if idx + 1 < spans.count {
+                cur = spans[idx + 1].start
+                if rem <= 1e-9 { return (cur, false) }
+            } else {
+                return (span.end, true)
+            }
+        }
+        return (spans.last!.end, true)
     }
 
     /// Initializes the controller with ZERO hardcoded demo data:
@@ -633,9 +699,25 @@ public final class AppDocumentController: ObservableObject {
     public func syncFromMasterClock() {
         guard playing, !isScrubbing else { return }
         let state = LiveAudioEngine.shared.readMasterClockState()
-        let total = totalDurationSec
-        let clamped = total > 0 ? min(state.heardSec, total) : max(0, state.heardSec)
-        timelineSec = clamped
+        let spans = keptRawSpans
+        let lastKeptEnd = spans.last?.end ?? totalDurationSec
+        var heard = lastKeptEnd > 0 ? min(state.heardSec, lastKeptEnd) : max(0, state.heardSec)
+        // Skip any trim cut if the hardware clock crossed into a removed span
+        if !spans.isEmpty {
+            let inKept = spans.contains { heard >= $0.start - 1e-4 && heard <= $0.end + 1e-4 }
+            if !inKept {
+                if let next = spans.first(where: { $0.start > heard }) {
+                    heard = next.start
+                    LiveAudioEngine.shared.seekMasterClock(to: heard, clock: playbackClock)
+                } else {
+                    heard = lastKeptEnd
+                    playing = false
+                    LiveAudioEngine.shared.pauseMasterPlayback(at: heard, clock: playbackClock)
+                    perfTelemetry.recordA11ySync(duringScrub: false)
+                }
+            }
+        }
+        timelineSec = heard
         if !state.playing {
             playing = false
             perfTelemetry.recordA11ySync(duringScrub: false)
@@ -644,7 +726,7 @@ public final class AppDocumentController: ObservableObject {
         let regionRate = latestAudioPlan?.playbackRate ?? 1.0
         LiveAudioEngine.shared.updateMasterRateAndLoop(
             rate: regionRate * playbackRate,
-            durationSec: total,
+            durationSec: lastKeptEnd,
             loopEnabled: loopEnabled
         )
     }
@@ -656,25 +738,32 @@ public final class AppDocumentController: ObservableObject {
             syncFromMasterClock()
             return
         }
-        let total = totalDurationSec
         let rate = latestAudioPlan?.playbackRate ?? 1.0
-        let next = timelineSec + deltaSec * rate * playbackRate
-        if total > 0, next >= total {
+        let (nextRaw, finished) = advanceRawSkippingCuts(from: timelineSec, by: deltaSec * rate * playbackRate)
+        if finished {
             if loopEnabled {
-                timelineSec = 0
+                timelineSec = keptRawSpans.first?.start ?? 0
             } else {
-                timelineSec = total
+                timelineSec = nextRaw
                 playing = false
             }
         } else {
-            timelineSec = max(0, next)
+            timelineSec = max(0, nextRaw)
         }
         refreshAudioMix()
     }
 
     public func togglePlay() {
-        if !playing, totalDurationSec > 0, timelineSec >= totalDurationSec - 0.01 {
-            timelineSec = 0
+        let spans = keptRawSpans
+        let firstKept = spans.first?.start ?? 0
+        let lastKept = spans.last?.end ?? totalDurationSec
+        if !playing {
+            if lastKept > 0, timelineSec >= lastKept - 0.01 {
+                timelineSec = firstKept
+            } else if !spans.isEmpty,
+                      !spans.contains(where: { timelineSec >= $0.start - 1e-4 && timelineSec < $0.end - 1e-4 }) {
+                timelineSec = spans.first(where: { $0.start >= timelineSec })?.start ?? firstKept
+            }
         }
         playing.toggle()
         if let primaryPath = document.assets.first(where: { $0.kind == .video })?.originalPath {
@@ -686,7 +775,7 @@ public final class AppDocumentController: ObservableObject {
             resetPlaybackClock()
             LiveAudioEngine.shared.startMasterPlayback(
                 atTimelineSec: timelineSec,
-                durationSec: totalDurationSec,
+                durationSec: lastKept,
                 rate: effectiveRate,
                 loopEnabled: loopEnabled,
                 clock: playbackClock

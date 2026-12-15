@@ -257,6 +257,11 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             crate::settings_store::load_persisted_settings(&self.config_dir);
         let fal_voice_model = persisted_settings.tts_audio_config.fal_voice_model.clone();
         let fal_video_model = persisted_settings.tts_audio_config.fal_video_model.clone();
+        let fal_video_resolution = persisted_settings
+            .tts_audio_config
+            .fal_video_resolution
+            .clone();
+        let fal_lipsync_mode = persisted_settings.tts_audio_config.fal_lipsync_mode.clone();
         let (audio_wav, dur_sec) = if req.subtitle_only {
             let est = ((req.text.split_whitespace().count() as f64) * 0.42).clamp(1.2, 12.0);
             (None, est)
@@ -267,7 +272,10 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
                     anyhow::anyhow!("API key for `{p}` is not configured in env or OS vault")
                 })?,
             };
-            if req.provider == "fal" && voice_id == crate::settings_store::AUTO_CLONE_VOICE_ID {
+            if req.provider == "fal"
+                && voice_id == crate::settings_store::AUTO_CLONE_VOICE_ID
+                && crate::settings_store::fal_voice_model_uses_cloning(&fal_voice_model)
+            {
                 let cached_fal = match fal_voice_model.as_str() {
                     "minimax-2.8-hd" => persisted_settings
                         .tts_audio_config
@@ -510,7 +518,7 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             {
                 let api_key = self.resolve_key(&req.provider).unwrap_or_default();
                 let cancel = AtomicBool::new(false);
-                match crate::settings_store::generate_webcam_continuity_clip_with_model(
+                match crate::settings_store::generate_webcam_continuity_clip_with_options(
                     &self.config_dir,
                     &req.provider,
                     &api_key,
@@ -523,6 +531,8 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
                     cam.height.unwrap_or(720),
                     fps,
                     (req.provider == "fal").then_some(fal_video_model.as_str()),
+                    (req.provider == "fal").then_some(fal_video_resolution.as_str()),
+                    (req.provider == "fal").then_some(fal_lipsync_mode.as_str()),
                     &cancel,
                 )? {
                     crate::settings_store::ContinuityVideoOutcome::Ready {

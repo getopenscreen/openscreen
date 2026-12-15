@@ -43,7 +43,8 @@ use windows::Win32::UI::Input::Ime::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey,
     HOT_KEY_MODIFIERS, MOD_CONTROL, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, SHFileOperationW, ShellExecuteW,
@@ -82,7 +83,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use openscreen_core::ai::{get_provider_definition, run_agent_loop, AgentLoopConfig};
 use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
-use openscreen_core::audio_live::edited_timeline_duration_sec;
+use openscreen_core::audio_live::{
+    first_kept_raw_start_sec, last_kept_raw_end_sec, next_kept_raw_start_for_doc,
+};
 use openscreen_core::commands::DocumentCommand;
 use openscreen_core::document::{
     create_empty_document, AnnotationType, AssetKind, AudioTrackKind, AxcutAsset,
@@ -3414,13 +3417,25 @@ fn maybe_sync_editor_uia(
 }
 
 fn toggle_play_pause(ctx: &mut EditorWindowCtx) {
-    let dur = edited_timeline_duration_sec(&ctx.state.doc).max(0.1);
-    if !ctx.state.playing && ctx.state.timeline_sec >= dur - 0.02 {
-        ctx.state.timeline_sec = 0.0;
-        ctx.audio_clock.request_seek(0.0);
-        if !ctx.audio_clock.is_wasapi_active() {
-            if let Ok(mut g) = ctx.audio.lock() {
-                g.clock.seek(0.0, &ctx.state.doc);
+    if !ctx.state.playing {
+        let start_kept = first_kept_raw_start_sec(&ctx.state.doc);
+        let end_kept = last_kept_raw_end_sec(&ctx.state.doc).max(0.1);
+        let target_start = if ctx.state.timeline_sec >= end_kept - 0.02 {
+            Some(start_kept)
+        } else {
+            match next_kept_raw_start_for_doc(&ctx.state.doc, ctx.state.timeline_sec) {
+                Some(next) if (next - ctx.state.timeline_sec).abs() > 1e-4 => Some(next),
+                None => Some(start_kept),
+                _ => None,
+            }
+        };
+        if let Some(seek_to) = target_start {
+            ctx.state.timeline_sec = seek_to;
+            ctx.audio_clock.request_seek(seek_to);
+            if !ctx.audio_clock.is_wasapi_active() {
+                if let Ok(mut g) = ctx.audio.lock() {
+                    g.clock.seek(seek_to, &ctx.state.doc);
+                }
             }
         }
     }
@@ -3537,6 +3552,10 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
                 if let Some(w) = words.iter().find(|item| item.word_id == anchor_word_id) {
                     ctx.state.transcript_word_edit_draft = w.text.clone();
                 }
+            }
+        } else if let ActiveDrag::InlineTextSelect { .. } = drag {
+            if ctx.state.inline_sel_range().is_none() {
+                ctx.state.inline_sel_anchor_char = None;
             }
         } else if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
             if ctx.state.doc != orig_doc {
@@ -4138,16 +4157,11 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         Some(InputFocusTarget::TranscriptInsertText) => {
                             if ch == '\x08' {
-                                if ctx.state.transcript_insert_text.is_empty() {
-                                    ctx.input_all_selected = false;
+                                ctx.input_all_selected = false;
+                                if !ctx.state.inline_backspace() {
                                     ctx.state.apply_panel_action(
                                         InspectorControlAction::CloseTranscriptInsertCard,
                                     );
-                                } else if ctx.input_all_selected {
-                                    ctx.state.transcript_insert_text.clear();
-                                    ctx.input_all_selected = false;
-                                } else {
-                                    ctx.state.transcript_insert_text.pop();
                                 }
                                 ctx.uia_deferred = true;
                             } else if ch == '\r' || ch == '\n' {
@@ -4161,23 +4175,17 @@ unsafe extern "system" fn editor_wnd_proc(
                                 }
                                 ctx.uia_deferred = true;
                             } else if !ch.is_control() {
-                                if ctx.input_all_selected {
-                                    ctx.state.transcript_insert_text.clear();
-                                    ctx.input_all_selected = false;
-                                }
+                                ctx.input_all_selected = false;
                                 ctx.state.transcript_insert_error = None;
-                                ctx.state.transcript_insert_text.push(ch);
+                                let mut utf8 = [0u8; 4];
+                                ctx.state.inline_insert_str(ch.encode_utf8(&mut utf8));
                                 ctx.uia_deferred = true;
                             }
                         }
                         Some(InputFocusTarget::InsertedClipEditText) => {
                             if ch == '\x08' {
-                                if ctx.input_all_selected {
-                                    ctx.state.inserted_clip_edit_text.clear();
-                                    ctx.input_all_selected = false;
-                                } else {
-                                    ctx.state.inserted_clip_edit_text.pop();
-                                }
+                                ctx.input_all_selected = false;
+                                let _ = ctx.state.inline_backspace();
                                 ctx.uia_deferred = true;
                             } else if ch == '\r' || ch == '\n' {
                                 ctx.input_all_selected = false;
@@ -4186,12 +4194,10 @@ unsafe extern "system" fn editor_wnd_proc(
                                 }
                                 ctx.uia_deferred = true;
                             } else if !ch.is_control() {
-                                if ctx.input_all_selected {
-                                    ctx.state.inserted_clip_edit_text.clear();
-                                    ctx.input_all_selected = false;
-                                }
+                                ctx.input_all_selected = false;
                                 ctx.state.transcript_insert_error = None;
-                                ctx.state.inserted_clip_edit_text.push(ch);
+                                let mut utf8 = [0u8; 4];
+                                ctx.state.inline_insert_str(ch.encode_utf8(&mut utf8));
                                 ctx.uia_deferred = true;
                             }
                         }
@@ -4320,9 +4326,11 @@ unsafe extern "system" fn editor_wnd_proc(
                             && !ch.is_control()
                             && ch != ' ' =>
                         {
-                            // Pure Descript (`#295`): typing any printable char (incl. accents & punctuation,
-                            // skipping leading bare Space so Space still plays/pauses) opens an inline
+                            // Pure Descript (`#295`, Round 19): pause playback and open an inline
                             // editable insertion span right at the transcript caret!
+                            if ctx.state.playing {
+                                toggle_play_pause(ctx);
+                            }
                             ctx.state.begin_inline_transcript_insert(Some(ch));
                             ctx.input_all_selected = false;
                             spawn_fetch_elevenlabs_voices(ctx, false);
@@ -4473,6 +4481,153 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         ctx.layout_dirty = true;
                         ctx.needs_render = true;
+                        return LRESULT(0);
+                    }
+                }
+                if let Some(
+                    focus @ (InputFocusTarget::TranscriptInsertText
+                    | InputFocusTarget::InsertedClipEditText),
+                ) = ctx.state.focused_input
+                {
+                    let editing_existing = focus == InputFocusTarget::InsertedClipEditText;
+                    if ctrl && !alt && vk == 0x41 /* Ctrl+A */ {
+                        ctx.state.inline_select_all();
+                        ctx.input_all_selected = false;
+                        return LRESULT(0);
+                    } else if ctrl && !alt && vk == 0x43 /* Ctrl+C */ {
+                        if let Some(txt) = ctx.state.inline_selected_text() {
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                let _ = cb.set_text(txt);
+                            }
+                        }
+                        return LRESULT(0);
+                    } else if ctrl && !alt && vk == 0x58 /* Ctrl+X */ {
+                        if let Some(txt) = ctx.state.inline_selected_text() {
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                let _ = cb.set_text(txt);
+                            }
+                            ctx.state.inline_delete_forward();
+                            ctx.uia_deferred = true;
+                        }
+                        return LRESULT(0);
+                    } else if ctrl && !alt && vk == 0x56 /* Ctrl+V */ {
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            if let Ok(pasted) = cb.get_text() {
+                                let clean = sanitize_inline_paste(&pasted);
+                                if !clean.is_empty() {
+                                    ctx.state.transcript_insert_error = None;
+                                    ctx.state.inline_insert_str(&clean);
+                                    ctx.uia_deferred = true;
+                                }
+                            }
+                        }
+                        return LRESULT(0);
+                    } else if vk == VK_LEFT.0 {
+                        if ctrl {
+                            ctx.state.inline_move_word_left(shift);
+                        } else if !shift {
+                            if let Some((lo, _)) = ctx.state.inline_sel_range() {
+                                ctx.state.inline_set_caret(lo, false);
+                            } else if ctx.state.inline_caret_char == 0 {
+                                if let Some(sec) =
+                                    ctx.state.exit_inline_edit_to_adjacent_normal_word(-1)
+                                {
+                                    seek_timeline_lock_free(ctx, sec);
+                                    ctx.uia_deferred = true;
+                                }
+                            } else {
+                                ctx.state
+                                    .inline_set_caret(ctx.state.inline_caret_char - 1, false);
+                            }
+                        } else {
+                            ctx.state.inline_set_caret(
+                                ctx.state.inline_caret_char.saturating_sub(1),
+                                true,
+                            );
+                        }
+                        return LRESULT(0);
+                    } else if vk == VK_RIGHT.0 {
+                        let char_len = ctx
+                            .state
+                            .inline_active_text()
+                            .map(|s| s.chars().count())
+                            .unwrap_or(0);
+                        if ctrl {
+                            ctx.state.inline_move_word_right(shift);
+                        } else if !shift {
+                            if let Some((_, hi)) = ctx.state.inline_sel_range() {
+                                ctx.state.inline_set_caret(hi, false);
+                            } else if ctx.state.inline_caret_char >= char_len {
+                                if let Some(sec) =
+                                    ctx.state.exit_inline_edit_to_adjacent_normal_word(1)
+                                {
+                                    seek_timeline_lock_free(ctx, sec);
+                                    ctx.uia_deferred = true;
+                                }
+                            } else {
+                                ctx.state
+                                    .inline_set_caret(ctx.state.inline_caret_char + 1, false);
+                            }
+                        } else {
+                            ctx.state
+                                .inline_set_caret((ctx.state.inline_caret_char + 1).min(char_len), true);
+                        }
+                        return LRESULT(0);
+                    } else if vk == VK_UP.0 || vk == VK_DOWN.0 {
+                        let layout = current_layout(ctx, hwnd);
+                        let segs = inline_draft_segments(&layout, editing_existing);
+                        let char_len = ctx
+                            .state
+                            .inline_active_text()
+                            .map(|s| s.chars().count())
+                            .unwrap_or(0);
+                        if !segs.is_empty() {
+                            let caret = ctx.state.inline_caret_char.min(char_len);
+                            let last_idx = segs.len() - 1;
+                            let cur_si = segs
+                                .iter()
+                                .position(|(_, _, cs, ce)| caret >= *cs && caret < *ce)
+                                .unwrap_or(last_idx);
+                            let (cur_rect, cur_lbl, cur_cs, cur_ce) = segs[cur_si];
+                            let col_x = estimate_inline_caret_x(
+                                cur_lbl,
+                                cur_rect,
+                                caret.saturating_sub(cur_cs).min(cur_ce.saturating_sub(cur_cs)),
+                            );
+                            let target_char = if vk == VK_UP.0 {
+                                if cur_si > 0 {
+                                    let (tr, tl, tcs, _) = segs[cur_si - 1];
+                                    crate::ui_model::hit_test_inline_char_in_segment(
+                                        tl, tr, tcs, col_x,
+                                    )
+                                } else {
+                                    0
+                                }
+                            } else if cur_si + 1 < segs.len() {
+                                let (tr, tl, tcs, _) = segs[cur_si + 1];
+                                crate::ui_model::hit_test_inline_char_in_segment(
+                                    tl, tr, tcs, col_x,
+                                )
+                            } else {
+                                char_len
+                            };
+                            ctx.state.inline_set_caret(target_char, shift);
+                        }
+                        return LRESULT(0);
+                    } else if vk == VK_HOME.0 {
+                        ctx.state.inline_set_caret(0, shift);
+                        return LRESULT(0);
+                    } else if vk == VK_END.0 {
+                        let char_len = ctx
+                            .state
+                            .inline_active_text()
+                            .map(|s| s.chars().count())
+                            .unwrap_or(0);
+                        ctx.state.inline_set_caret(char_len, shift);
+                        return LRESULT(0);
+                    } else if vk == VK_DELETE.0 {
+                        ctx.state.inline_delete_forward();
+                        ctx.uia_deferred = true;
                         return LRESULT(0);
                     }
                 }
@@ -4637,8 +4792,12 @@ unsafe extern "system" fn editor_wnd_proc(
                                     ctx.state.ime.committed.push_str(&pasted);
                                 }
                                 None if ctx.state.transcript_caret_ready_for_inline_typing() => {
+                                    if ctx.state.playing {
+                                        toggle_play_pause(ctx);
+                                    }
                                     ctx.state.begin_inline_transcript_insert(None);
-                                    ctx.state.transcript_insert_text.push_str(&pasted);
+                                    let clean_paste = sanitize_inline_paste(&pasted);
+                                    ctx.state.inline_insert_str(&clean_paste);
                                     spawn_fetch_elevenlabs_voices(ctx, false);
                                     ctx.layout_dirty = true;
                                     ctx.uia_deferred = true;
@@ -4753,6 +4912,9 @@ unsafe extern "system" fn editor_wnd_proc(
                     && ctx.state.facet == InspectorFacet::Transcript
                     && !ctx.state.doc.timeline.clips.is_empty()
                 {
+                    if ctx.state.playing {
+                        toggle_play_pause(ctx);
+                    }
                     ctx.state.begin_inline_transcript_insert(None);
                     spawn_fetch_elevenlabs_voices(ctx, false);
                     ctx.input_all_selected = false;
@@ -4920,7 +5082,23 @@ unsafe extern "system" fn editor_wnd_proc(
                         return LRESULT(0);
                     }
                     if ctx.state.focused_input == Some(InputFocusTarget::InsertedClipEditText) {
+                        if let Some(cid) = ctx.state.selected_inserted_clip_id.as_deref() {
+                            if let Some(orig) = ctx
+                                .state
+                                .doc
+                                .timeline
+                                .clips
+                                .iter()
+                                .find(|c| c.id == cid)
+                                .and_then(|c| c.inserted_speech.as_ref())
+                                .map(|m| m.text.clone())
+                            {
+                                ctx.state.inserted_clip_edit_text = orig;
+                            }
+                        }
                         ctx.state.focused_input = None;
+                        ctx.state.inline_caret_char = 0;
+                        ctx.state.inline_sel_anchor_char = None;
                         ctx.input_all_selected = false;
                         ctx.layout_dirty = true;
                         ctx.needs_render = true;
@@ -5105,7 +5283,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                     }
                     let delta = if vk == VK_RIGHT.0 { 0.2 } else { -0.2 };
-                    let dur = edited_timeline_duration_sec(&ctx.state.doc).max(1.0);
+                    let dur = raw_timeline_duration_sec(&ctx.state.doc).max(1.0);
                     let next = (ctx.state.timeline_sec + delta).clamp(0.0, dur);
                     seek_timeline_lock_free(ctx, next);
                     ctx.needs_render = true;
@@ -5463,6 +5641,29 @@ unsafe extern "system" fn editor_wnd_proc(
                                 });
                             }
                         }
+                        ActiveDrag::InlineTextSelect { editing_existing } => {
+                            let segs = inline_draft_segments(&layout, editing_existing);
+                            if !segs.is_empty() {
+                                let picked = segs
+                                    .iter()
+                                    .find(|(r, _, _, _)| r.contains(x, y))
+                                    .or_else(|| {
+                                        segs.iter().min_by(|(ra, _, _, _), (rb, _, _, _)| {
+                                            let dya = (y - (ra.y + ra.height * 0.5)).abs();
+                                            let dyb = (y - (rb.y + rb.height * 0.5)).abs();
+                                            dya.total_cmp(&dyb)
+                                        })
+                                    });
+                                if let Some(&(rect, lbl, cs, _)) = picked {
+                                    let target_char =
+                                        crate::ui_model::hit_test_inline_char_in_segment(
+                                            lbl, rect, cs, x,
+                                        );
+                                    ctx.state.inline_set_caret(target_char, true);
+                                    ctx.layout_dirty = true;
+                                }
+                            }
+                        }
                         ActiveDrag::ChatResize => {
                             let new_w = if layout.rtl { layout.width - x } else { x };
                             ctx.state.chat_panel_width = new_w.clamp(280.0, 560.0);
@@ -5777,33 +5978,75 @@ unsafe extern "system" fn editor_wnd_proc(
                     && !ctx.state.layout_change_popover_open
                     && !ctx.state.clip_picker_open
                 {
-                    // 1. Transcript prose word double-click -> inline edit (works for both normal
-                    //    transcript words AND existing `✨` inserted speech clips!).
+                    // 1. Transcript double-click:
+                    //    - Inside active `InlineInsertDraft` -> selects the clicked word!
+                    //    - On normal transcript word -> inline spelling edit (`TranscriptWordEdit`).
+                    //    - On purple inserted word (even right after click-1 mini-bar shift) -> selects clicked word!
                     if ctx.state.facet == InspectorFacet::Transcript
                         && ctx.state.transcript_subtab == crate::ui_model::TranscriptSubtab::Transcript
                         && layout.inspector_body_rect.contains(x, y)
                     {
-                        if let Some((scid, px, py, clicked_at)) = ctx.last_synth_word_click.take()
-                        {
-                            if clicked_at.elapsed() <= std::time::Duration::from_millis(650)
-                                && (x - px).hypot(y - py) <= 8.0
-                                && ctx.state.begin_inline_edit_inserted_clip(&scid)
+                        if let Some(ctrl) = layout.inspector_controls.iter().find(|c| {
+                            c.rect.contains(x, y)
+                                && matches!(
+                                    c.visual,
+                                    crate::ui_model::ControlVisual::InlineInsertDraft {
+                                        busy: false,
+                                        is_placeholder: false,
+                                        ..
+                                    }
+                                )
+                        }) {
+                            if let crate::ui_model::ControlVisual::InlineInsertDraft {
+                                char_start,
+                                ..
+                            } = ctrl.visual
                             {
-                                ctx.input_all_selected = true;
+                                let cidx = crate::ui_model::hit_test_inline_char_in_segment(
+                                    &ctrl.label,
+                                    ctrl.rect,
+                                    char_start,
+                                    x,
+                                );
+                                ctx.state.inline_select_word_at(cidx);
+                                ctx.input_all_selected = false;
                                 ctx.layout_dirty = true;
                                 ctx.needs_render = true;
                                 ctx.uia_deferred = true;
                                 return LRESULT(0);
                             }
                         }
-                        if let Some(ctrl) = layout.inspector_controls.iter().find(|c| {
-                            c.rect.contains(x, y)
-                                && matches!(
-                                    c.action,
-                                    InspectorControlAction::SelectTranscriptWord(_, _)
-                                        | InspectorControlAction::SelectInsertedSpeechClip(_)
-                                )
-                        }) {
+                        if let Some((scid, px, py, clicked_at)) = ctx.last_synth_word_click.take()
+                        {
+                            if clicked_at.elapsed() <= std::time::Duration::from_millis(650)
+                                && (x - px).hypot(y - py) <= 8.0
+                                && ctx.state.focused_input
+                                    == Some(InputFocusTarget::InsertedClipEditText)
+                                && ctx.state.selected_inserted_clip_id.as_deref()
+                                    == Some(scid.as_str())
+                            {
+                                let cidx = ctx.state.inline_caret_char;
+                                ctx.state.inline_select_word_at(cidx);
+                                ctx.input_all_selected = false;
+                                ctx.layout_dirty = true;
+                                ctx.needs_render = true;
+                                ctx.uia_deferred = true;
+                                return LRESULT(0);
+                            }
+                        }
+                        if let Some((idx, ctrl)) = layout
+                            .inspector_controls
+                            .iter()
+                            .enumerate()
+                            .find(|(_, c)| {
+                                c.rect.contains(x, y)
+                                    && matches!(
+                                        c.action,
+                                        InspectorControlAction::SelectTranscriptWord(_, _)
+                                            | InspectorControlAction::SelectInsertedSpeechClip(_)
+                                    )
+                            })
+                        {
                             match &ctrl.action {
                                 InspectorControlAction::SelectTranscriptWord(wid, sec) => {
                                     ctx.state.apply_panel_action(
@@ -5822,8 +6065,18 @@ unsafe extern "system" fn editor_wnd_proc(
                                     return LRESULT(0);
                                 }
                                 InspectorControlAction::SelectInsertedSpeechClip(scid) => {
-                                    ctx.state.begin_inline_edit_inserted_clip(scid);
-                                    ctx.input_all_selected = true;
+                                    if ctx.state.playing {
+                                        toggle_play_pause(ctx);
+                                    }
+                                    if ctx
+                                        .state
+                                        .click_inserted_speech_word_in_layout(&layout, scid, idx, x)
+                                        .is_some()
+                                    {
+                                        let cidx = ctx.state.inline_caret_char;
+                                        ctx.state.inline_select_word_at(cidx);
+                                    }
+                                    ctx.input_all_selected = false;
                                     ctx.layout_dirty = true;
                                     ctx.needs_render = true;
                                     ctx.uia_deferred = true;
@@ -5909,6 +6162,94 @@ unsafe extern "system" fn editor_wnd_proc(
     }
 
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn sanitize_inline_paste(raw: &str) -> String {
+    raw.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ")
+}
+
+fn inline_draft_segments(
+    layout: &crate::ui_model::EditorLayout,
+    editing_existing: bool,
+) -> Vec<(crate::ui_model::RectF, &str, usize, usize)> {
+    layout
+        .inspector_controls
+        .iter()
+        .filter_map(|c| match c.visual {
+            crate::ui_model::ControlVisual::InlineInsertDraft {
+                busy: false,
+                is_placeholder: false,
+                editing_existing: ex,
+                char_start,
+                char_end,
+                ..
+            } if ex == editing_existing => Some((c.rect, c.label.as_str(), char_start, char_end)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn estimate_inline_caret_x(
+    seg_text: &str,
+    seg_rect: crate::ui_model::RectF,
+    rel_char: usize,
+) -> f32 {
+    let chars: Vec<char> = seg_text.chars().collect();
+    let pad = 4.0_f32.min(seg_rect.width * 0.12);
+    let inner_x = seg_rect.x + pad;
+    let inner_w = (seg_rect.width - pad * 2.0).max(1.0);
+    if chars.is_empty() || rel_char == 0 {
+        return inner_x;
+    }
+    let total_adv: f32 = chars
+        .iter()
+        .copied()
+        .map(crate::ui_model::prose_char_advance)
+        .sum::<f32>()
+        .max(1.0);
+    let pre_adv: f32 = chars
+        .iter()
+        .take(rel_char.min(chars.len()))
+        .copied()
+        .map(crate::ui_model::prose_char_advance)
+        .sum();
+    inner_x + (pre_adv / total_adv) * inner_w
+}
+
+fn spawn_refresh_llm_models(ctx: &mut EditorWindowCtx) {
+    if ctx.state.settings_loading_models {
+        return;
+    }
+    let vault = open_native_vault();
+    let env_keys = get_provider_definition(&ctx.state.provider_id)
+        .map(|d| d.env_keys)
+        .unwrap_or(&[]);
+    let draft_key = ctx.state.settings_api_key_draft.trim().to_string();
+    let api_key = resolve_provider_api_key(vault.as_ref(), &ctx.state.provider_id, env_keys)
+        .ok()
+        .and_then(|(s, _)| s)
+        .map(|s| s.expose().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!draft_key.is_empty()).then_some(draft_key));
+    let provider_id = ctx.state.provider_id.clone();
+    let base_override = (!ctx.state.llm_base_url.trim().is_empty())
+        .then(|| ctx.state.llm_base_url.trim().to_string());
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    ctx.state.settings_loading_models = true;
+    ctx.state.settings_status_line = "Fetching models...".into();
+    std::thread::spawn(move || {
+        let models = crate::chat_store::list_provider_models(
+            &provider_id,
+            base_override.as_deref(),
+            api_key.as_deref(),
+        );
+        let count = models.len();
+        if let Ok(mut j) = ai_arc.lock() {
+            j.llm_models_done = true;
+            j.pending_llm_models = Some(models);
+            j.pending_settings_status = Some(format!("Loaded {count} models for `{provider_id}`"));
+        }
+    });
 }
 
 fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPARAM) -> LRESULT {
@@ -6434,25 +6775,74 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         if layout.inspector_body_rect.contains(x, y)
                             && ctrl.action != InspectorControlAction::None
                         {
+                            if let crate::ui_model::ControlVisual::InlineInsertDraft {
+                                is_placeholder,
+                                busy: false,
+                                editing_existing,
+                                char_start,
+                                ..
+                            } = ctrl.visual
+                            {
+                                let shift_down = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                                let target_focus = if editing_existing {
+                                    InputFocusTarget::InsertedClipEditText
+                                } else {
+                                    InputFocusTarget::TranscriptInsertText
+                                };
+                                let was_same_focus = ctx.state.focused_input == Some(target_focus);
+                                ctx.state.focused_input = Some(target_focus);
+                                ctx.input_all_selected = false;
+                                let char_idx = if is_placeholder {
+                                    0
+                                } else {
+                                    crate::ui_model::hit_test_inline_char_in_segment(
+                                        &ctrl.label,
+                                        ctrl.rect,
+                                        char_start,
+                                        x,
+                                    )
+                                };
+                                if shift_down && was_same_focus {
+                                    ctx.state.inline_set_caret(char_idx, true);
+                                } else {
+                                    let max_len = ctx
+                                        .state
+                                        .inline_active_text()
+                                        .map(|s| s.chars().count())
+                                        .unwrap_or(0);
+                                    let clamped = char_idx.min(max_len);
+                                    ctx.state.inline_caret_char = clamped;
+                                    ctx.state.inline_sel_anchor_char = Some(clamped);
+                                }
+                                ctx.state.active_drag =
+                                    Some(ActiveDrag::InlineTextSelect { editing_existing });
+                                unsafe { SetCapture(hwnd) };
+                                ctx.uia_deferred = true;
+                                started_direct_drag = true;
+                                break;
+                            }
                             if let InspectorControlAction::SelectInsertedSpeechClip(ref scid) =
                                 ctrl.action
                             {
-                                // Keep `selected_inserted_clip_id` stable on click 1 so prose does
-                                // not jump to `nearest_transcript_word` and double-click cleanly
-                                // opens `tr.inline.editDraft` (`DEF-R16-2`).
-                                ctx.state.select_inserted_speech_clip(scid);
-                                if let Some(clip) = ctx
-                                    .state
-                                    .doc
-                                    .timeline
-                                    .clips
-                                    .iter()
-                                    .find(|c| c.id == *scid)
-                                {
-                                    seek_timeline_lock_free(ctx, clip.timeline_start_sec);
+                                // 1-click natural editing directly inside ANY purple inserted passage (Round 19):
+                                // pauses playback, shows the compact mini-bar, places the caret right at
+                                // the clicked letter, and arms click-and-drag text selection immediately!
+                                if ctx.state.playing {
+                                    toggle_play_pause(ctx);
                                 }
-                                ctx.last_synth_word_click =
-                                    Some((scid.clone(), x, y, Instant::now()));
+                                if let Some(tl_start) = ctx
+                                    .state
+                                    .click_inserted_speech_word_in_layout(&layout, scid, idx, x)
+                                {
+                                    seek_timeline_lock_free(ctx, tl_start);
+                                    ctx.input_all_selected = false;
+                                    ctx.state.active_drag = Some(ActiveDrag::InlineTextSelect {
+                                        editing_existing: true,
+                                    });
+                                    unsafe { SetCapture(hwnd) };
+                                    ctx.last_synth_word_click =
+                                        Some((scid.clone(), x, y, Instant::now()));
+                                }
                                 ctx.uia_deferred = true;
                                 started_direct_drag = true;
                                 break;
@@ -7512,44 +7902,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.status_banner = Some("Cancelled AI turn".into());
                 }
                 InspectorControlAction::RefreshLlmModels => {
-                    if ctx.state.settings_loading_models {
-                        return;
-                    }
-                    let vault = open_native_vault();
-                    let env_keys = get_provider_definition(&ctx.state.provider_id)
-                        .map(|d| d.env_keys)
-                        .unwrap_or(&[]);
-                    let draft_key = ctx.state.settings_api_key_draft.trim().to_string();
-                    let api_key = resolve_provider_api_key(
-                        vault.as_ref(),
-                        &ctx.state.provider_id,
-                        env_keys,
-                    )
-                    .ok()
-                    .and_then(|(s, _)| s)
-                    .map(|s| s.expose().to_string())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| (!draft_key.is_empty()).then_some(draft_key));
-                    let provider_id = ctx.state.provider_id.clone();
-                    let base_override = (!ctx.state.llm_base_url.trim().is_empty())
-                        .then(|| ctx.state.llm_base_url.trim().to_string());
-                    let ai_arc = Arc::clone(&ctx.ai_job);
-                    ctx.state.settings_loading_models = true;
-                    ctx.state.settings_status_line = "Fetching models...".into();
-                    std::thread::spawn(move || {
-                        let models = crate::chat_store::list_provider_models(
-                            &provider_id,
-                            base_override.as_deref(),
-                            api_key.as_deref(),
-                        );
-                        let count = models.len();
-                        if let Ok(mut j) = ai_arc.lock() {
-                            j.llm_models_done = true;
-                            j.pending_llm_models = Some(models);
-                            j.pending_settings_status =
-                                Some(format!("Loaded {count} models for `{provider_id}`"));
-                        }
-                    });
+                    spawn_refresh_llm_models(ctx);
                 }
                 InspectorControlAction::SaveLlmApiKey => {
                     let draft = ctx.state.settings_api_key_draft.trim().to_string();
@@ -7791,12 +8144,25 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.uia_deferred = true;
                 }
                 InspectorControlAction::OpenTranscriptInsertCard => {
+                    if ctx.state.playing {
+                        toggle_play_pause(ctx);
+                    }
                     ctx.input_all_selected = false;
                     ctx.state
                         .apply_panel_action(InspectorControlAction::OpenTranscriptInsertCard);
                     if crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED {
                         spawn_fetch_elevenlabs_voices(ctx, false);
                     }
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::BeginInlineEditInsertedClip(cid) => {
+                    if ctx.state.playing {
+                        toggle_play_pause(ctx);
+                    }
+                    ctx.input_all_selected = false;
+                    ctx.state.begin_inline_edit_inserted_clip(&cid);
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
@@ -7824,7 +8190,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::SelectSettingsTtsVoice(_)
                 | InspectorControlAction::SelectElevenLabsModel(_)
                 | InspectorControlAction::SelectFalVoiceModel(_)
-                | InspectorControlAction::SelectFalVideoModel(_) => {
+                | InspectorControlAction::SelectFalVideoModel(_)
+                | InspectorControlAction::SelectFalVideoResolution(_)
+                | InspectorControlAction::SelectFalLipsyncMode(_) => {
                     ctx.state.apply_panel_action(act);
                     if let Err(err) = save_persisted_settings(
                         &ctx.state.settings_dir,
@@ -7860,7 +8228,12 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.uia_deferred = true;
                 }
                 InspectorControlAction::AnimateInsertedSpeechWebcam(cid) => {
-                    spawn_animate_inserted_webcam_job(ctx, cid);
+                    if ctx.state.try_show_existing_inserted_webcam(&cid) {
+                        ctx.gpu.reset_compositor_session();
+                        ctx.audio_clock.request_seek(ctx.state.timeline_sec);
+                    } else {
+                        spawn_animate_inserted_webcam_job(ctx, cid);
+                    }
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
@@ -7868,7 +8241,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::SetInsertedSpeechHideWebcam(_)
                 | InspectorControlAction::DeleteInsertedSpeechClip(_) => {
                     ctx.state.apply_panel_action(act);
-                    let max_t = edited_timeline_duration_sec(&ctx.state.doc).max(0.0);
+                    let max_t = raw_timeline_duration_sec(&ctx.state.doc).max(0.0);
                     ctx.state.timeline_sec = ctx.state.timeline_sec.clamp(0.0, max_t);
                     ctx.state.sync_legacy_speed_regions();
                     ctx.gpu.reset_compositor_session();
@@ -8790,6 +9163,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         ) {
                             eprintln!("[win_shell] save_persisted_settings failed: {err:#}");
                         }
+                        if matches!(other, InspectorControlAction::SettingsOpenProvider(_))
+                            && ctx.state.provider_id == "fal"
+                            && ctx.state.available_llm_models.len()
+                                <= crate::settings_store::FAL_LLM_DEFAULT_MODELS.len().max(12)
+                        {
+                            spawn_refresh_llm_models(ctx);
+                        }
                     }
                 }
             }
@@ -8872,17 +9252,32 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 TimelineToolKind::AddTrim => {
-                    let active_clip = ctx.state.active_clip_for_edit().cloned();
-                    let clip_id = active_clip.as_ref().map(|c| c.id.clone());
-                    let asset_id = active_clip
-                        .as_ref()
-                        .map(|c| c.asset_id.clone())
-                        .or_else(|| ctx.state.doc.assets.first().map(|a| a.id.clone()));
+                    let raw_start = ctx.state.timeline_sec;
+                    let raw_end = raw_start + 1.2;
+                    let (clip_id, asset_id, src_start, src_end) =
+                        if let Some((cid, aid, ss, se)) = crate::ui_model::raw_span_to_clip_source_anchor(
+                            &ctx.state.doc.timeline.clips,
+                            raw_start,
+                            raw_end,
+                        ) {
+                            (Some(cid), Some(aid), ss, se)
+                        } else {
+                            let active_clip = ctx.state.active_clip_for_edit().cloned();
+                            (
+                                active_clip.as_ref().map(|c| c.id.clone()),
+                                active_clip
+                                    .as_ref()
+                                    .map(|c| c.asset_id.clone())
+                                    .or_else(|| ctx.state.doc.assets.first().map(|a| a.id.clone())),
+                                raw_start,
+                                raw_end,
+                            )
+                        };
                     if let Err(err) = ctx.state.apply_command(DocumentCommand::TrimClip {
                         asset_id,
                         clip_id,
-                        start_sec: ctx.state.timeline_sec,
-                        end_sec: ctx.state.timeline_sec + 1.2,
+                        start_sec: src_start,
+                        end_sec: src_end,
                         reason: Some("Trim".into()),
                     }) {
                         eprintln!("[win_shell] TrimClip failed: {err:#}");
@@ -9139,7 +9534,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 if ctx.state.selected_inserted_clip_id.as_deref() == Some(clip_id.as_str()) {
                     ctx.state.selected_inserted_clip_id = None;
                 }
-                let max_t = edited_timeline_duration_sec(&ctx.state.doc).max(0.0);
+                let max_t = raw_timeline_duration_sec(&ctx.state.doc).max(0.0);
                 ctx.state.timeline_sec = ctx.state.timeline_sec.clamp(0.0, max_t);
                 ctx.state.sync_legacy_speed_regions();
                 ctx.gpu.reset_compositor_session();
@@ -9768,6 +10163,8 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
 
     let fal_voice_model = ctx.state.fal_voice_model.clone();
     let fal_video_model = ctx.state.fal_video_model.clone();
+    let fal_video_resolution = ctx.state.fal_video_resolution.clone();
+    let fal_lipsync_mode = ctx.state.fal_lipsync_mode.clone();
     let cached_clone_id = if provider == "fal" {
         match fal_voice_model.as_str() {
             "minimax-2.8-hd" => ctx.state.fal_minimax_voice_id.clone(),
@@ -9780,6 +10177,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
     };
     let wants_auto_clone = !subtitle_only
         && ((provider == "fal"
+            && crate::settings_store::fal_voice_model_uses_cloning(&fal_voice_model)
             && (voice.trim().is_empty() || voice == crate::settings_store::AUTO_CLONE_VOICE_ID))
             || (provider == "elevenlabs" && voice == crate::settings_store::AUTO_CLONE_VOICE_ID));
     let need_clone_now = wants_auto_clone && cached_clone_id.is_none();
@@ -10047,7 +10445,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                 push_progress(format!(
                     "Step {total_steps}/{total_steps} · Generating webcam PiP lip-sync…"
                 ));
-                match crate::settings_store::generate_webcam_continuity_clip_with_model(
+                match crate::settings_store::generate_webcam_continuity_clip_with_options(
                     &config_dir,
                     &provider,
                     &api_key,
@@ -10060,6 +10458,8 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                     *cam_h,
                     vid_fps,
                     (provider == "fal").then_some(fal_video_model.as_str()),
+                    (provider == "fal").then_some(fal_video_resolution.as_str()),
+                    (provider == "fal").then_some(fal_lipsync_mode.as_str()),
                     &cancel_flag,
                 ) {
                     Ok(crate::settings_store::ContinuityVideoOutcome::Ready {
@@ -10180,6 +10580,8 @@ fn spawn_animate_inserted_webcam_job(ctx: &mut EditorWindowCtx, clip_id: String)
         crate::settings_store::DEFAULT_TTS_PROVIDER_ID.to_owned()
     };
     let fal_video_model = ctx.state.fal_video_model.clone();
+    let fal_video_resolution = ctx.state.fal_video_resolution.clone();
+    let fal_lipsync_mode = ctx.state.fal_lipsync_mode.clone();
     let api_key = match resolve_tts_api_key(vault.as_ref(), &provider) {
         Ok((Some(sec), _)) => sec.expose().to_owned(),
         _ => {
@@ -10230,7 +10632,7 @@ fn spawn_animate_inserted_webcam_job(ctx: &mut EditorWindowCtx, clip_id: String)
                 .ok()
                 .map(|_| extracted_wav.clone())
         });
-        let outcome = crate::settings_store::generate_webcam_continuity_clip_with_model(
+        let outcome = crate::settings_store::generate_webcam_continuity_clip_with_options(
             &config_dir,
             &provider,
             &api_key,
@@ -10243,6 +10645,8 @@ fn spawn_animate_inserted_webcam_job(ctx: &mut EditorWindowCtx, clip_id: String)
             cam_h,
             fps,
             (provider == "fal").then_some(fal_video_model.as_str()),
+            (provider == "fal").then_some(fal_video_resolution.as_str()),
+            (provider == "fal").then_some(fal_lipsync_mode.as_str()),
             &cancel_flag,
         );
         let _ = std::fs::remove_file(&extracted_wav);
@@ -10992,7 +11396,10 @@ fn lookup_pill_span(state: &EditorPilotState, id: &str, kind: TimelinePillKind) 
             .trim_ranges
             .iter()
             .find(|t| t.id == id)
-            .map(|t| (t.start_sec, t.end_sec)),
+            .map(|t| {
+                openscreen_core::timeline::trim_to_timeline_span(t, &state.doc.timeline.clips)
+                    .map_or((t.start_sec, t.end_sec), |iv| (iv.start_sec, iv.end_sec))
+            }),
         TimelinePillKind::Speed => id
             .strip_prefix("speed_")
             .and_then(|s| s.parse::<usize>().ok())
@@ -11018,29 +11425,63 @@ fn apply_pill_span(
     match kind {
         TimelinePillKind::Clip => {}
         TimelinePillKind::Zoom => {
+            let anchor = crate::ui_model::raw_span_to_clip_source_anchor(
+                &state.doc.timeline.clips,
+                start_sec,
+                end_sec,
+            );
             if let Some(z) = state.doc.zoom_ranges.iter_mut().find(|z| z.id == id) {
                 z.start_ms = start_sec * 1000.0;
                 z.end_ms = end_sec * 1000.0;
-                z.source_start_sec = Some(start_sec);
-                z.source_end_sec = Some(end_sec);
+                if let Some((cid, _, ss, se)) = anchor {
+                    z.clip_id = Some(cid);
+                    z.source_start_sec = Some(ss);
+                    z.source_end_sec = Some(se);
+                } else {
+                    z.source_start_sec = Some(start_sec);
+                    z.source_end_sec = Some(end_sec);
+                }
                 state.dirty = true;
                 state.scene_dirty = true;
             }
         }
         TimelinePillKind::Annotation => {
+            let anchor = crate::ui_model::raw_span_to_clip_source_anchor(
+                &state.doc.timeline.clips,
+                start_sec,
+                end_sec,
+            );
             if let Some(a) = state.doc.annotations.iter_mut().find(|a| a.id == id) {
                 a.start_ms = start_sec * 1000.0;
                 a.end_ms = end_sec * 1000.0;
-                a.source_start_sec = Some(start_sec);
-                a.source_end_sec = Some(end_sec);
+                if let Some((cid, _, ss, se)) = anchor {
+                    a.clip_id = Some(cid);
+                    a.source_start_sec = Some(ss);
+                    a.source_end_sec = Some(se);
+                } else {
+                    a.source_start_sec = Some(start_sec);
+                    a.source_end_sec = Some(end_sec);
+                }
                 state.dirty = true;
                 state.scene_dirty = true;
             }
         }
         TimelinePillKind::Trim => {
+            let anchor = crate::ui_model::raw_span_to_clip_source_anchor(
+                &state.doc.timeline.clips,
+                start_sec,
+                end_sec,
+            );
             if let Some(t) = state.doc.timeline.trim_ranges.iter_mut().find(|t| t.id == id) {
-                t.start_sec = start_sec;
-                t.end_sec = end_sec;
+                if let Some((cid, aid, ss, se)) = anchor {
+                    t.clip_id = Some(cid);
+                    t.asset_id = aid;
+                    t.start_sec = ss;
+                    t.end_sec = se;
+                } else {
+                    t.start_sec = start_sec;
+                    t.end_sec = end_sec;
+                }
                 state.dirty = true;
                 state.scene_dirty = true;
             }
@@ -12657,7 +13098,7 @@ fn import_media_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
         ctx.state.inspector_open = true;
     } else {
         let clip_id = next_unique_id("clip");
-        let start_sec = edited_timeline_duration_sec(&ctx.state.doc);
+        let start_sec = raw_timeline_duration_sec(&ctx.state.doc);
         ctx.state.doc.timeline.clips.push(AxcutClip {
             id: clip_id.clone(),
             asset_id: asset_id.clone(),

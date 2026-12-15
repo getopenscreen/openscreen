@@ -871,7 +871,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             let plabel = def.map(|d| d.label).unwrap_or("fal.ai (All-in-One)");
                             let def_model = def
                                 .map(|d| d.default_model)
-                                .unwrap_or("google/gemini-3.8-flash");
+                                .unwrap_or("google/gemini-4-hydrogen");
                             let shown_model =
                                 if state.provider_id == pid && !state.model_id.is_empty() {
                                     state.model_id.clone()
@@ -1228,13 +1228,16 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         });
                         y += 44.0;
 
-                        // Concise 1-line note explaining voice cloning behavior
+                        // Concise 1-line note explaining voice cloning / preset behavior
                         let clone_note = match state.fal_voice_model.as_str() {
                             "chatterbox-multilingual" => {
                                 "Zero-fee instant voice cloning from your recording on each speech insert."
                             }
                             "qwen3-tts-1.7b" => {
                                 "Zero-fee speaker embedding extracted from your recording and cached per project."
+                            }
+                            "elevenlabs-v4-turbo" | "elevenlabs-v4" => {
+                                "Preset ElevenLabs voice on fal.ai — ready immediately with zero cloning step."
                             }
                             _ => {
                                 "Auto-clones your voice once and reuses it across projects (switch to Chatterbox/Qwen3 for zero-fee cloning)."
@@ -1270,14 +1273,43 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             y += 42.0;
                         }
 
-                        // Persisted opt-in PiP webcam animation toggle
+                        // Clear Webcam Lip-Sync divider + section header
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.div.webcam".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 1.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: String::new(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DividerLine,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 14.0;
+
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.webcamHdr".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 24.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: "Webcam Lip-Sync".into(),
+                            value_label: "Existing webcam · Video-to-Video".into(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::InlineSectionHeader,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 30.0;
+
+                        // Persisted opt-in webcam lip-sync toggle
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.tts.animatePip".into(),
                             rect: RectF { x: ix, y, width: iw, height: 34.0 },
                             kind: PanelControlKind::ToggleRow,
-                            label: "Animate webcam on insert (PiP)".into(),
+                            label: "Animate webcam on insert".into(),
                             value_label: if state.transcript_insert_animate_pip {
-                                "On · animates PiP"
+                                "On · keeps active layout"
                             } else {
                                 "Off · hides webcam"
                             }
@@ -1290,17 +1322,19 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         });
                         y += 44.0;
 
-                        // PiP Video Model dropdown (`Sync Lipsync v2 (Real webcam)` default)
+                        // Video Model dropdown (Pipeline A: Video-to-Video Sync Lipsync only)
+                        let eff_video_model =
+                            crate::settings_store::fal_normalize_lipsync_video_model(
+                                &state.fal_video_model,
+                            );
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.tts.falVideoModel".into(),
                             rect: RectF { x: ix, y, width: iw, height: 34.0 },
                             kind: PanelControlKind::PillButton,
-                            label: "PiP Video Model".into(),
+                            label: "Video Model".into(),
                             value_label: format!(
                                 "{} ▾",
-                                crate::settings_store::fal_video_model_label(
-                                    &state.fal_video_model
-                                )
+                                crate::settings_store::fal_video_model_label(eff_video_model)
                             ),
                             active: state
                                 .open_dropdown
@@ -1314,6 +1348,88 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             ),
                         });
                         y += 44.0;
+
+                        // Resolution segmented row (`480p` | `720p` | `1080p`)
+                        let lbl_w = 104.0_f32;
+                        let seg_x = ix + lbl_w + 8.0;
+                        let seg_gap = 6.0_f32;
+                        let seg_w = ((iw - lbl_w - 8.0) - seg_gap * 2.0) / 3.0;
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.resLbl".into(),
+                            rect: RectF { x: ix, y, width: lbl_w, height: 30.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: "Resolution".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        for (ri, &res) in crate::settings_store::FAL_VIDEO_RESOLUTIONS.iter().enumerate() {
+                            body_ctrls.push(PanelControl {
+                                id: format!("dlg.set.tts.res.{res}"),
+                                rect: RectF {
+                                    x: seg_x + (ri as f32) * (seg_w + seg_gap),
+                                    y,
+                                    width: seg_w,
+                                    height: 30.0,
+                                },
+                                kind: PanelControlKind::SegmentedTab,
+                                label: res.into(),
+                                value_label: String::new(),
+                                active: state.fal_video_resolution == res,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::SelectFalVideoResolution(
+                                    res.to_owned(),
+                                ),
+                            });
+                        }
+                        y += 40.0;
+
+                        // Sync Mode segmented row (`Bounce` | `Loop` | `Cut off`) for Video-to-Video Sync Lipsync
+                        let is_sync_lipsync =
+                            crate::settings_store::fal_video_model_endpoint(eff_video_model).1;
+                        if is_sync_lipsync {
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.syncLbl".into(),
+                                rect: RectF { x: ix, y, width: lbl_w, height: 30.0 },
+                                kind: PanelControlKind::SectionHeader,
+                                label: "Sync Mode".into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::None,
+                            });
+                            for (si, &(mode_id, mode_lbl)) in
+                                crate::settings_store::FAL_LIPSYNC_MODES.iter().enumerate()
+                            {
+                                body_ctrls.push(PanelControl {
+                                    id: format!("dlg.set.tts.sync.{mode_id}"),
+                                    rect: RectF {
+                                        x: seg_x + (si as f32) * (seg_w + seg_gap),
+                                        y,
+                                        width: seg_w,
+                                        height: 30.0,
+                                    },
+                                    kind: PanelControlKind::SegmentedTab,
+                                    label: mode_lbl.into(),
+                                    value_label: String::new(),
+                                    active: state.fal_lipsync_mode == mode_id,
+                                    slider_frac: 0.0,
+                                    swatch_colors: None,
+                                    visual: ControlVisual::Default,
+                                    action: InspectorControlAction::SelectFalLipsyncMode(
+                                        mode_id.to_owned(),
+                                    ),
+                                });
+                            }
+                            y += 40.0;
+                        }
 
                         if !state.settings_status_line.is_empty() {
                             body_ctrls.push(PanelControl {

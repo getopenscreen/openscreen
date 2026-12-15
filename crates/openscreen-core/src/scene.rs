@@ -1157,11 +1157,12 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                 });
             } else {
                 for (clip_idx, clip) in visible.iter().enumerate() {
-                    let ov_s = sp.start_sec.max(clip.timeline_start_sec);
-                    let ov_e = sp.end_sec.min(clip.timeline_end_sec);
+                    let seg_raw = crate::timeline::segment_raw_span_sec(clip, &doc.timeline.clips);
+                    let ov_s = sp.start_sec.max(seg_raw.start_sec);
+                    let ov_e = sp.end_sec.min(seg_raw.end_sec);
                     if ov_e > ov_s + 1e-6 {
-                        let src_s = clip.source_start_sec + (ov_s - clip.timeline_start_sec);
-                        let src_e = clip.source_start_sec + (ov_e - clip.timeline_start_sec);
+                        let src_s = clip.source_start_sec + (ov_s - seg_raw.start_sec);
+                        let src_e = clip.source_start_sec + (ov_e - seg_raw.start_sec);
                         out.push(SceneSpeedRegion {
                             clip_index: Some(clip_idx),
                             start_sec: src_s,
@@ -1174,38 +1175,58 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         }
         out
     } else {
-        legacy
+        let mut out = Vec::new();
+        if let Some(arr) = legacy
             .and_then(|m| m.get("speedRegions"))
             .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        let start_ms = item.get("startMs")?.as_f64()?;
-                        let end_ms = item.get("endMs")?.as_f64()?;
-                        let speed = item.get("speed")?.as_f64()?.clamp(0.25, 8.0);
-                        if end_ms <= start_ms {
-                            return None;
+        {
+            for item in arr {
+                let (Some(start_ms), Some(end_ms), Some(raw_speed)) = (
+                    item.get("startMs").and_then(Value::as_f64),
+                    item.get("endMs").and_then(Value::as_f64),
+                    item.get("speed").and_then(Value::as_f64),
+                ) else {
+                    continue;
+                };
+                if !start_ms.is_finite() || !end_ms.is_finite() || end_ms <= start_ms || !raw_speed.is_finite() || raw_speed <= 0.0 {
+                    continue;
+                }
+                let speed = raw_speed.clamp(0.25, 8.0);
+                let sp_start = start_ms / 1000.0;
+                let sp_end = end_ms / 1000.0;
+                if visible.is_empty() {
+                    out.push(SceneSpeedRegion {
+                        clip_index: None,
+                        start_sec: item
+                            .get("sourceStartSec")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(sp_start),
+                        end_sec: item
+                            .get("sourceEndSec")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(sp_end),
+                        speed,
+                    });
+                } else {
+                    for (clip_idx, clip) in visible.iter().enumerate() {
+                        let seg_raw = crate::timeline::segment_raw_span_sec(clip, &doc.timeline.clips);
+                        let ov_s = sp_start.max(seg_raw.start_sec);
+                        let ov_e = sp_end.min(seg_raw.end_sec);
+                        if ov_e > ov_s + 1e-6 {
+                            let src_s = clip.source_start_sec + (ov_s - seg_raw.start_sec);
+                            let src_e = clip.source_start_sec + (ov_e - seg_raw.start_sec);
+                            out.push(SceneSpeedRegion {
+                                clip_index: Some(clip_idx),
+                                start_sec: src_s,
+                                end_sec: src_e,
+                                speed,
+                            });
                         }
-                        let clip_index = item
-                            .get("clipId")
-                            .and_then(Value::as_str)
-                            .and_then(|cid| visible.iter().position(|c| c.id == cid));
-                        Some(SceneSpeedRegion {
-                            clip_index,
-                            start_sec: item
-                                .get("sourceStartSec")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(start_ms / 1000.0),
-                            end_sec: item
-                                .get("sourceEndSec")
-                                .and_then(Value::as_f64)
-                                .unwrap_or(end_ms / 1000.0),
-                            speed,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+                    }
+                }
+            }
+        }
+        out
     };
 
     let mute_recording = legacy
@@ -1236,9 +1257,13 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .filter(|t| !t.muted)
         .filter_map(|t| {
             let asset = assets_by_id.get(t.asset_id.as_str())?;
+            let prog_start = crate::audio_live::project_doc_raw_to_programme_sec(
+                doc,
+                (t.start_ms / 1000.0).max(0.0),
+            );
             Some(SceneAudioTrack {
                 path: asset.original_path.clone(),
-                start_sec: (t.start_ms / 1000.0).max(0.0),
+                start_sec: prog_start.max(0.0),
                 gain_db: t.gain_db as f32,
                 trim_start_sec: t.source_start_sec.unwrap_or(0.0).max(0.0),
                 trim_end_sec: t.source_end_sec,
@@ -1429,7 +1454,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .into_iter()
         .filter_map(|proj| {
             let clip_index = proj.clip_index?;
-            if clip_index >= visible.len() || visible[clip_index].is_synth_speech() {
+            if clip_index >= visible.len() || visible[clip_index].forced_layout_preset().is_some() {
                 return None;
             }
             let has_cam = clip_geom[clip_index].has_cam;
@@ -1520,11 +1545,12 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         })
         .collect();
 
-    // Compile forced internal layouts for atomic inserted-speech clips directly into the
-    // scene (`NoWebcam` for HideWebcam/SubtitleOnly, `PictureInPicture` for AnimatePip)
-    // with smooth 0.2s entry/exit transitions — NEVER mutating `doc.layout_regions` / `LayoutLane`.
-    let has_synth_clips = visible.iter().any(AxcutClip::is_synth_speech);
-    if has_synth_clips {
+    // Compile forced internal layouts ONLY for inserted-speech clips that explicitly hide the
+    // webcam (`HideWebcam` / `SubtitleOnly` -> `NoWebcam`) with smooth 0.2s entry/exit transitions,
+    // without mutating `doc.layout_regions` / `LayoutLane`. Animated inserted clips are layout-
+    // agnostic SSOT clips and receive the document's layout overlay identically to original footage.
+    let has_forced_synth_clips = visible.iter().any(|c| c.forced_layout_preset().is_some());
+    if has_forced_synth_clips {
         let outgoing_preset_for = |clip_idx: usize, regions: &[SceneLayoutRegion]| -> LayoutPreset {
             if let Some(forced) = visible[clip_idx].forced_layout_preset() {
                 return resolve_webcam_layout_preset(forced, clip_geom[clip_idx].has_cam);
@@ -1588,7 +1614,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
 
             // Smoothly transition back into the following clip's layout when it differs.
             let next_idx = idx + 1;
-            if next_idx < visible.len() && !visible[next_idx].is_synth_speech() {
+            if next_idx < visible.len() && visible[next_idx].forced_layout_preset().is_none() {
                 let next_start = visible[next_idx].source_start_sec.max(0.0);
                 let next_end = visible[next_idx]
                     .resolved_source_end_sec()
@@ -1664,7 +1690,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .into_iter()
         .filter(|p| {
             p.clip_index
-                .is_none_or(|ci| ci < visible.len() && !visible[ci].is_synth_speech())
+                .is_none_or(|ci| ci < visible.len() && visible[ci].forced_layout_preset().is_none())
         })
         .map(|p| SceneCameraFullscreenRegion {
             clip_index: p.clip_index,
@@ -3242,8 +3268,9 @@ mod tests {
         assert_eq!(reg2.from_preset.as_deref(), Some("no-webcam"));
         assert!((reg2.transition_sec - 0.2).abs() < 1e-3);
 
-        // 2. AnimatePip mode: forces `picture-in-picture` (NEVER fullscreen camera-only!)
-        //    even though host layout was `camera-only`, still with ZERO `doc.layout_regions`!
+        // 2. AnimatePip mode: layout-agnostic SSOT clip! Under host `camera-only` (fullscreen),
+        //    the animated clip stays fullscreen (`camera-only`) — NEVER forces `picture-in-picture` —
+        //    with ZERO `doc.layout_regions` pollution!
         doc.timeline.clips[1].inserted_speech.as_mut().unwrap().webcam_mode =
             InsertedWebcamMode::AnimatePip;
         doc.timeline.clips[1]
@@ -3251,7 +3278,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .animated_webcam_path = Some("cam_bridge.mp4".into());
-        let scene_pip = build_scene_description(
+        let scene_anim = build_scene_description(
             &doc,
             SceneOutput {
                 width: 1920,
@@ -3260,22 +3287,64 @@ mod tests {
             },
         );
         assert!(doc.layout_regions.is_none());
-        assert_eq!(scene_pip.clips[1].webcam_path, "cam_bridge.mp4");
-        assert!(
-            scene_pip.layout.layout_by_clip[1]
-                .as_ref()
-                .unwrap()
-                .webcam_rect
-                .is_some(),
-            "AnimatePip synth clip must expose PiP webcam rect"
+        assert_eq!(scene_anim.clips[1].webcam_path, "cam_bridge.mp4");
+        assert_eq!(
+            scene_anim.layout.layout_by_clip[1], scene_anim.layout.layout_by_clip[0],
+            "Animated inserted clip must be layout-agnostic and match host camera-only layout"
         );
-        let pip_reg1 = scene_pip
+        assert!(
+            scene_anim.layout_regions.iter().all(|r| r.clip_index != 1),
+            "No forced picture-in-picture override should be injected for animated inserted clip"
+        );
+
+        // 3. Stored `layout_regions` overlay cleanly across an animated inserted clip:
+        //    even if default preset is `picture-in-picture`, a `CameraOnly` region before the
+        //    insertion point flows straight through the animated inserted clip without polluting
+        //    `doc.layout_regions`.
+        doc.legacy_editor
+            .as_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("webcamLayoutPreset".into(), serde_json::json!("picture-in-picture"));
+        doc.layout_regions = Some(vec![
+            crate::document::LayoutRegion {
+                id: "lr_left".into(),
+                start_ms: 0.0,
+                end_ms: 4000.0,
+                clip_id: Some("c1a".into()),
+                source_start_sec: Some(0.0),
+                source_end_sec: Some(4.0),
+                preset: LayoutPreset::CameraOnly,
+                legacy_camera: None,
+            },
+            crate::document::LayoutRegion {
+                id: "lr_right".into(),
+                start_ms: 7000.0,
+                end_ms: 13000.0,
+                clip_id: Some("c1b".into()),
+                source_start_sec: Some(4.0),
+                source_end_sec: Some(10.0),
+                preset: LayoutPreset::CameraOnly,
+                legacy_camera: None,
+            },
+        ]);
+        let scene_overlay = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(30.0),
+            },
+        );
+        let synth_reg = scene_overlay
             .layout_regions
             .iter()
             .find(|r| r.clip_index == 1)
-            .expect("forced PiP layout region for synth clip");
-        assert_eq!(pip_reg1.preset, "picture-in-picture");
-        assert_eq!(pip_reg1.from_preset.as_deref(), Some("camera-only"));
-        assert!((pip_reg1.transition_sec - 0.2).abs() < 1e-3);
+            .expect("materialized layout overlay for animated inserted clip");
+        assert_eq!(
+            synth_reg.preset, "camera-only",
+            "Animated inserted clip must receive the surrounding CameraOnly layout overlay"
+        );
     }
 }

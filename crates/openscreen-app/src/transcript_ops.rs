@@ -1284,21 +1284,23 @@ pub fn replace_inserted_speech_clip(
             sample_rate: 48_000,
             channels: 2,
         });
-        asset.camera_track = if webcam_mode == InsertedWebcamMode::AnimatePip {
-            effective_webcam_path
-                .as_deref()
-                .filter(|p| !p.trim().is_empty())
-                .map(|p| AxcutCameraTrack {
-                    source_path: p.to_owned(),
-                    start_ms: 0.0,
-                    offset_ms: 0,
-                    visible: true,
-                    width: host_cam_dims.and_then(|d| d.0),
-                    height: host_cam_dims.and_then(|d| d.1),
+        asset.camera_track = effective_webcam_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| AxcutCameraTrack {
+                source_path: p.to_owned(),
+                start_ms: 0.0,
+                offset_ms: 0,
+                visible: webcam_mode == InsertedWebcamMode::AnimatePip,
+                width: host_cam_dims.and_then(|d| d.0),
+                height: host_cam_dims.and_then(|d| d.1),
+            })
+            .or_else(|| {
+                asset.camera_track.take().map(|mut ct| {
+                    ct.visible = webcam_mode == InsertedWebcamMode::AnimatePip;
+                    ct
                 })
-        } else {
-            None
-        };
+            });
     }
 
     let lang = doc

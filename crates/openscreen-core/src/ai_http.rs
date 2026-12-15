@@ -618,7 +618,7 @@ mod tests {
 
         let fal_def = get_provider_definition("fal").expect("fal provider definition");
         assert_eq!(fal_def.label, "fal.ai (All-in-One)");
-        assert_eq!(fal_def.default_model, "google/gemini-3.8-flash");
+        assert_eq!(fal_def.default_model, "google/gemini-4-hydrogen");
         assert!(fal_def.supports_reasoning_effort);
         assert_eq!(fal_def.env_keys, &["FAL_KEY", "FAL_API_KEY"]);
 

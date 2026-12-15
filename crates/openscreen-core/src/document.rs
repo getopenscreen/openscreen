@@ -299,13 +299,18 @@ impl AxcutClip {
     }
 
     /// Forced internal webcam layout override for an atomic inserted-speech clip.
-    /// Compiled directly into `SceneDescription` by `scene.rs` without mutating `doc.layout_regions`.
+    /// - `HideWebcam` (`Cam Off` / subtitle-only) has no webcam stream and compiles as `NoWebcam`
+    ///   without mutating `doc.layout_regions`.
+    /// - `AnimatePip` has an animated webcam stream and is **layout-agnostic** (`None`): it lives on
+    ///   the SSOT like original footage, so the document's layout layer (`webcamLayoutPreset` +
+    ///   `layout_regions`, including fullscreen `camera-only`, `dual-frame`, `vertical-stack`, or PiP)
+    ///   overlays directly on top of it.
     pub fn forced_layout_preset(&self) -> Option<LayoutPreset> {
         let meta = self.inserted_speech.as_ref()?;
-        Some(match meta.webcam_mode {
-            InsertedWebcamMode::HideWebcam => LayoutPreset::NoWebcam,
-            InsertedWebcamMode::AnimatePip => LayoutPreset::PictureInPicture,
-        })
+        match meta.webcam_mode {
+            InsertedWebcamMode::HideWebcam => Some(LayoutPreset::NoWebcam),
+            InsertedWebcamMode::AnimatePip => None,
+        }
     }
 }
 

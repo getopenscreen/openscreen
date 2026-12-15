@@ -6,25 +6,18 @@ use crate::ui_model::*;
 
 /// Proportional glyph width estimator for 13px UI prose typography (`#230` Fix 3.10).
 pub(crate) fn estimate_prose_word_width(text: &str, editing: bool, max_w: f32) -> f32 {
-    let mut sum = 0.0_f32;
-    for ch in text.chars() {
-        let adv = match ch {
-            'i' | 'l' | 'I' | '!' | '.' | ',' | ';' | ':' | '\'' | '|' | '`' => 3.6,
-            't' | 'f' | 'r' | 'j' | '(' | ')' | '[' | ']' | '-' | '/' => 4.8,
-            'm' | 'w' | 'M' | 'W' | '@' => 10.2,
-            'A'..='Z' => 8.2,
-            '0'..='9' => 7.2,
-            ' ' => 4.0,
-            c if (c as u32) >= 0x2E80 => 13.0,
-            _ => 6.9,
-        };
-        sum += adv;
-    }
+    let sum: f32 = text.chars().map(crate::ui_model::prose_char_advance).sum();
     if editing {
         crate::ui_model::safe_clamp_size(sum + 18.0, 34.0, max_w)
     } else {
         crate::ui_model::safe_clamp_size(sum + 5.0, 12.0, max_w)
     }
+}
+
+/// Proportional width estimator for airy flowing `InlineInsertDraft` segments (Round 19).
+pub(crate) fn estimate_inline_draft_width(text: &str, max_w: f32) -> f32 {
+    let sum: f32 = text.chars().map(crate::ui_model::prose_char_advance).sum();
+    crate::ui_model::safe_clamp_size(sum + 10.0, 16.0, max_w)
 }
 
 pub(crate) fn estimate_wrapped_notice_height(text: &str, width_px: f32, font_px: f32) -> f32 {
@@ -105,7 +98,7 @@ fn push_inline_transcript_banner(
                 height: 24.0,
             },
             kind: PanelControlKind::PillButton,
-            label: "Open AI Settings".into(),
+            label: "AI Settings".into(),
             value_label: String::new(),
             active: false,
             slider_frac: 0.0,
@@ -218,19 +211,20 @@ fn push_inserted_speech_mini_bar(
                 .is_some_and(|ct| ct.visible && !ct.source_path.is_empty())
         });
     let is_anim = meta.webcam_mode == openscreen_core::document::InsertedWebcamMode::AnimatePip;
+    let has_generated_cam = state.inserted_clip_existing_webcam_path(&sel_cid).is_some();
 
     let del_w = 28.0_f32;
     let regen_w = 28.0_f32;
-    let pip_w = if parent_has_cam { 64.0_f32 } else { 0.0_f32 };
+    let cam_w = if parent_has_cam { 70.0_f32 } else { 0.0_f32 };
     let gap = 5.0_f32;
-    let right_w = del_w + gap + regen_w + if parent_has_cam { gap + pip_w } else { 0.0 };
+    let right_w = del_w + gap + regen_w + if parent_has_cam { gap + cam_w } else { 0.0 };
     let badge_w = (iw - right_w - gap).max(60.0);
     let row_h = 28.0_f32;
 
     let badge_lbl = if state.transcript_insert_busy {
         "✨ Updating…".to_owned()
     } else if state.inserted_clip_animate_busy {
-        "✨ PiP…".to_owned()
+        "✨ Cam…".to_owned()
     } else {
         format!("✨ {clip_dur:.1}s")
     };
@@ -254,22 +248,25 @@ fn push_inserted_speech_mini_bar(
 
     let mut bx = ix + badge_w + gap;
     if parent_has_cam {
+        let cam_label = if state.inserted_clip_animate_busy {
+            "Cam…"
+        } else if is_anim {
+            "Cam On"
+        } else if has_generated_cam {
+            "Cam Off"
+        } else {
+            "+ Cam AI"
+        };
         controls.push(PanelControl {
             id: "tr.synthBar.pip".into(),
             rect: RectF {
                 x: bx,
                 y: *y,
-                width: pip_w,
+                width: cam_w,
                 height: row_h,
             },
             kind: PanelControlKind::PillButton,
-            label: if state.inserted_clip_animate_busy {
-                "PiP…".into()
-            } else if is_anim {
-                "PiP On".into()
-            } else {
-                "PiP Off".into()
-            },
+            label: cam_label.into(),
             value_label: String::new(),
             active: is_anim,
             slider_frac: 0.0,
@@ -283,7 +280,7 @@ fn push_inserted_speech_mini_bar(
                 InspectorControlAction::AnimateInsertedSpeechWebcam(sel_cid.clone())
             },
         });
-        bx += pip_w + gap;
+        bx += cam_w + gap;
     }
 
     controls.push(PanelControl {
@@ -332,17 +329,18 @@ fn push_inserted_speech_mini_bar(
 
 /// Split an inline Descript draft string into wrapped prose line segments starting at the
 /// current flow `(cx, cy)` so subsequent transcript words reflow naturally right after it.
-fn wrap_inline_draft_segments(
+/// Returns `(segment_text, pill_width, starts_on_new_line, char_start, char_end)` mapping 1-to-1
+/// to exact UTF-8 character offsets in `text`.
+pub(crate) fn wrap_inline_draft_segments(
     text: &str,
     first_avail: f32,
     full_w: f32,
-) -> Vec<(String, f32, bool)> {
-    // Returns `(segment_text, pill_width, starts_on_new_line)`.
+) -> Vec<(String, f32, bool, usize, usize)> {
     if text.is_empty() {
         let ph = "Type to insert…";
-        let pw = estimate_prose_word_width(ph, true, full_w).min(full_w);
+        let pw = estimate_inline_draft_width(ph, full_w).min(full_w);
         let new_line = first_avail < pw && first_avail < full_w - 2.0;
-        return vec![(ph.to_owned(), pw, new_line)];
+        return vec![(ph.to_owned(), pw, new_line, 0, 0)];
     }
 
     // Tokenize keeping trailing spaces attached to each word so spaces remain visible while typing.
@@ -358,10 +356,23 @@ fn wrap_inline_draft_segments(
         tokens.push(cur);
     }
 
-    let mut out: Vec<(String, f32, bool)> = Vec::new();
+    let mut out: Vec<(String, f32, bool, usize, usize)> = Vec::new();
     let mut line = String::new();
     let mut cur_avail = first_avail.max(44.0);
     let mut need_nl = false;
+    let mut char_cursor = 0usize;
+
+    let push_seg = |out: &mut Vec<(String, f32, bool, usize, usize)>,
+                    char_cursor: &mut usize,
+                    seg: String,
+                    nl: bool| {
+        let seg_chars = seg.chars().count();
+        let cs = *char_cursor;
+        let ce = cs + seg_chars;
+        let lw = estimate_inline_draft_width(&seg, full_w).min(full_w);
+        out.push((seg, lw, nl, cs, ce));
+        *char_cursor = ce;
+    };
 
     for tok in tokens {
         let candidate = if line.is_empty() {
@@ -369,45 +380,39 @@ fn wrap_inline_draft_segments(
         } else {
             format!("{line}{tok}")
         };
-        let cw = estimate_prose_word_width(&candidate, true, full_w);
+        let cw = estimate_inline_draft_width(&candidate, full_w);
         if cw <= cur_avail {
             line = candidate;
-        } else if !line.is_empty() {
-            let lw = estimate_prose_word_width(&line, true, full_w).min(full_w);
-            out.push((std::mem::take(&mut line), lw, need_nl));
+            continue;
+        }
+        if !line.is_empty() {
+            let finished = std::mem::take(&mut line);
+            push_seg(&mut out, &mut char_cursor, finished, need_nl);
             need_nl = true;
             cur_avail = full_w;
+        } else if cur_avail < full_w - 2.0 {
+            need_nl = true;
+            cur_avail = full_w;
+        }
+        if estimate_inline_draft_width(&tok, full_w) <= full_w - 2.0 {
             line = tok;
         } else {
-            // Single token wider than remaining space on line 0: wrap to fresh line first!
-            if cur_avail < full_w - 2.0 {
-                need_nl = true;
-                cur_avail = full_w;
-            }
-            // If even a single word exceeds full_w, hard-chunk it cleanly by chars.
-            if estimate_prose_word_width(&tok, true, full_w) <= full_w - 2.0 {
-                line = tok;
-            } else {
-                let mut chunk = String::new();
-                for ch in tok.chars() {
-                    let mut next = chunk.clone();
-                    next.push(ch);
-                    if estimate_prose_word_width(&next, true, full_w) > full_w - 2.0
-                        && !chunk.is_empty()
-                    {
-                        let lw = estimate_prose_word_width(&chunk, true, full_w).min(full_w);
-                        out.push((std::mem::take(&mut chunk), lw, need_nl));
-                        need_nl = true;
-                    }
-                    chunk.push(ch);
+            let mut chunk = String::new();
+            for ch in tok.chars() {
+                let mut next = chunk.clone();
+                next.push(ch);
+                if estimate_inline_draft_width(&next, full_w) > full_w - 2.0 && !chunk.is_empty() {
+                    let finished = std::mem::take(&mut chunk);
+                    push_seg(&mut out, &mut char_cursor, finished, need_nl);
+                    need_nl = true;
                 }
-                line = chunk;
+                chunk.push(ch);
             }
+            line = chunk;
         }
     }
     if !line.is_empty() {
-        let lw = estimate_prose_word_width(&line, true, full_w).min(full_w);
-        out.push((line, lw, need_nl));
+        push_seg(&mut out, &mut char_cursor, line, need_nl);
     }
     out
 }
@@ -432,12 +437,14 @@ fn push_inline_draft_flow(
             "✨ Cloning voice…"
         } else if state.transcript_insert_status.contains("3/")
             || state.transcript_insert_status.to_ascii_lowercase().contains("avatar")
+            || state.transcript_insert_status.to_ascii_lowercase().contains("lip-sync")
         {
-            "✨ Animating PiP…"
+            "✨ Animating webcam…"
         } else {
             "✨ Generating…"
         };
-        let bw = estimate_prose_word_width(busy_lbl, true, iw - 28.0).min((iw - 28.0).max(80.0));
+        let bw = estimate_inline_draft_width(busy_lbl, (iw - 28.0).max(80.0))
+            .min((iw - 28.0).max(80.0));
         if *cx > ix + 1.0 && *cx + bw + 26.0 > ix + iw {
             *cx = ix;
             *cy += line_h;
@@ -448,7 +455,7 @@ fn push_inline_draft_flow(
                 x: *cx,
                 y: *cy,
                 width: bw,
-                height: 22.0,
+                height: 24.0,
             },
             kind: PanelControlKind::WordChip,
             label: busy_lbl.into(),
@@ -462,6 +469,8 @@ fn push_inline_draft_flow(
                 is_placeholder: false,
                 busy: true,
                 editing_existing,
+                char_start: 0,
+                char_end: 0,
             },
             action: InspectorControlAction::None,
         });
@@ -472,7 +481,7 @@ fn push_inline_draft_flow(
                 x: *cx,
                 y: *cy + 1.0,
                 width: 22.0,
-                height: 20.0,
+                height: 22.0,
             },
             kind: PanelControlKind::PillButton,
             label: "×".into(),
@@ -483,7 +492,7 @@ fn push_inline_draft_flow(
             visual: ControlVisual::Default,
             action: InspectorControlAction::CancelTranscriptInsert,
         });
-        *cx += 22.0 + 5.0;
+        *cx += 22.0 + 5.5;
         return;
     }
 
@@ -501,7 +510,7 @@ fn push_inline_draft_flow(
     let first_avail = (ix + iw - *cx).max(40.0);
     let segs = wrap_inline_draft_segments(draft_text, first_avail, iw);
     let total_segs = segs.len();
-    for (si, (seg_txt, seg_w, nl)) in segs.into_iter().enumerate() {
+    for (si, (seg_txt, seg_w, nl, char_start, char_end)) in segs.into_iter().enumerate() {
         if (nl && *cx > ix + 1.0) || si > 0 {
             *cx = ix;
             *cy += line_h;
@@ -523,7 +532,7 @@ fn push_inline_draft_flow(
                 x: *cx,
                 y: *cy,
                 width: seg_w,
-                height: 22.0,
+                height: 24.0,
             },
             kind: PanelControlKind::WordChip,
             label: seg_txt,
@@ -537,13 +546,15 @@ fn push_inline_draft_flow(
                 is_placeholder,
                 busy: false,
                 editing_existing,
+                char_start,
+                char_end,
             },
             action: InspectorControlAction::FocusSettingsField(focus_target),
         });
         *cx += seg_w + 4.0;
     }
 
-    // Compact inline commit (`↵`) & cancel (`×`) pills right at the end of the inline draft
+    // Compact inline commit (`↵`) & cancel (`×`) pills (`22x22`) subtly centered right after last segment
     if *cx > ix + 1.0 && *cx + 47.0 > ix + iw {
         *cx = ix;
         *cy += line_h;
@@ -565,8 +576,8 @@ fn push_inline_draft_flow(
         rect: RectF {
             x: *cx,
             y: *cy + 1.0,
-            width: 24.0,
-            height: 20.0,
+            width: 22.0,
+            height: 22.0,
         },
         kind: PanelControlKind::ActionButton,
         label: "↵".into(),
@@ -581,14 +592,14 @@ fn push_inline_draft_flow(
             commit_action
         },
     });
-    *cx += 27.0;
+    *cx += 25.0;
     controls.push(PanelControl {
         id: "tr.inline.cancel".into(),
         rect: RectF {
             x: *cx,
             y: *cy + 1.0,
-            width: 20.0,
-            height: 20.0,
+            width: 22.0,
+            height: 22.0,
         },
         kind: PanelControlKind::PillButton,
         label: "×".into(),
@@ -599,7 +610,7 @@ fn push_inline_draft_flow(
         visual: ControlVisual::Default,
         action: cancel_action,
     });
-    *cx += 25.0;
+    *cx += 27.5;
 }
 
 pub(crate) fn build_inspector_controls(
@@ -3106,12 +3117,12 @@ pub(crate) fn build_inspector_controls(
                                 None,
                                 ix,
                                 iw,
-                                24.0,
+                                30.0,
                                 &mut cx,
                                 &mut cy,
                                 &mut controls,
                             );
-                            y = cy + 32.0;
+                            y = cy + 36.0;
                         }
                         y += 31.0;
                         controls.push(PanelControl {
@@ -3168,12 +3179,12 @@ pub(crate) fn build_inspector_controls(
                         });
                         y += 54.0;
                     } else {
-                        // Calm, Descript-clean prose hint (`#295`)
+                        // Calm, Descript-clean editorial prose hint (Round 19)
                         controls.push(PanelControl {
                             id: "tr.hint".into(),
                             rect: RectF { x: ix, y, width: iw, height: 30.0 },
                             kind: PanelControlKind::SectionHeader,
-                            label: "Click between words and type to insert · Double-click to fix · Backspace cuts".into(),
+                            label: "Click anywhere to place cursor & type · Double-click to fix spelling · Backspace cuts".into(),
                             value_label: String::new(),
                             active: false,
                             slider_frac: 0.0,
@@ -3256,7 +3267,7 @@ pub(crate) fn build_inspector_controls(
                             }
                         }
 
-                        let line_h = 24.0_f32;
+                        let line_h = 30.0_f32;
                         let mut overlay_badges: Vec<PanelControl> = Vec::new();
                         let trim_covers = |s0: f64, s1: f64| -> bool {
                             let mid = (s0 + s1) * 0.5;
@@ -3301,7 +3312,7 @@ pub(crate) fn build_inspector_controls(
                                 visual: ControlVisual::ClipBlockHead(block_num),
                                 action: InspectorControlAction::None,
                             });
-                            y += 40.0;
+                            y += 44.0;
 
                             let mut cx = ix;
                             let mut cy = y;
@@ -3325,7 +3336,7 @@ pub(crate) fn build_inspector_controls(
                                 }
                                 controls.push(PanelControl {
                                     id: sid,
-                                    rect: RectF { x: *cx, y: *cy + 2.0, width: pw, height: 19.0 },
+                                    rect: RectF { x: *cx, y: *cy + 1.5, width: pw, height: 21.0 },
                                     kind: PanelControlKind::WordChip,
                                     label: lbl,
                                     value_label: String::new(),
@@ -3337,7 +3348,7 @@ pub(crate) fn build_inspector_controls(
                                     },
                                     action: InspectorControlAction::ToggleTrimSilence(s0, s1),
                                 });
-                                *cx += pw + 5.0;
+                                *cx += pw + 5.5;
                             };
 
                             for (wi, w) in block.words.iter().enumerate() {
@@ -3424,7 +3435,7 @@ pub(crate) fn build_inspector_controls(
                                     x: cx,
                                     y: cy,
                                     width: ww,
-                                    height: 22.0,
+                                    height: 24.0,
                                 };
                                 let synth_clip_id_opt = if w.is_synth {
                                     w.clip_id.as_deref().and_then(|cid| {
@@ -3479,7 +3490,7 @@ pub(crate) fn build_inspector_controls(
                                         id: format!("tr.delSynth.{block_num}.{}", w.word_id),
                                         rect: RectF {
                                             x: bx,
-                                            y: word_rect.y + 2.0,
+                                            y: word_rect.y + 3.0,
                                             width: 18.0,
                                             height: 18.0,
                                         },
@@ -3501,7 +3512,7 @@ pub(crate) fn build_inspector_controls(
                                         id: format!("tr.restore.{block_num}.{}", w.word_id),
                                         rect: RectF {
                                             x: bx,
-                                            y: word_rect.y + 2.0,
+                                            y: word_rect.y + 3.0,
                                             width: 18.0,
                                             height: 18.0,
                                         },
@@ -3525,7 +3536,7 @@ pub(crate) fn build_inspector_controls(
                                         id: format!("tr.revert.{block_num}.{}", w.word_id),
                                         rect: RectF {
                                             x: bx,
-                                            y: word_rect.y + 2.0,
+                                            y: word_rect.y + 3.0,
                                             width: 18.0,
                                             height: 18.0,
                                         },
@@ -3544,7 +3555,7 @@ pub(crate) fn build_inspector_controls(
                                     });
                                 }
 
-                                cx += ww + 4.0;
+                                cx += ww + 5.5;
                                 if !w.is_synth {
                                     prev_end = w.end_sec.max(prev_end);
                                 }

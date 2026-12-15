@@ -29,11 +29,13 @@ use openscreen_compositor::scene::Scene;
 use openscreen_compositor::surface_target::{
     LiveSurfaceTarget, SurfacePresentOutcome, SwapChainTarget,
 };
-use openscreen_core::audio_live::{AudioMixerPlan, MasterAvClock};
+use openscreen_core::audio_live::{
+    project_doc_raw_to_programme_sec, AudioMixerPlan, MasterAvClock,
+};
 use openscreen_core::document::AxcutDocument;
-use openscreen_core::scene::{build_scene_description, SceneOutput};
+use openscreen_core::scene::{build_scene_description, resolve_visible_clips, SceneOutput};
 use openscreen_core::surface::ViewportRect;
-use openscreen_core::timeline::{resolve_native_position, resolve_playback_segments};
+use openscreen_core::timeline::resolve_native_position;
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 use windows::Win32::Graphics::Direct3D11::{
@@ -83,40 +85,24 @@ pub struct CompositorLiveSession {
 }
 
 /// Resolve the active `Scene` clip index and source window `(clip_index, source_start_sec, source_end_sec)`
-/// matching `build_scene_description`'s `resolve_visible_clips(doc)` ordering (`DEF-2`).
-fn resolve_scene_clip_window(
-    doc: &AxcutDocument,
-    timeline_sec: f64,
-    active_clip: &openscreen_core::document::AxcutClip,
+/// directly from `NativePosition` (`resolve_native_position` over `resolve_visible_clips(doc)`),
+/// keeping RAW ruler timestamps strictly separate from compressed `seg.timeline_start_sec` (`R20`).
+fn scene_clip_window_from_position(
+    pos: Option<&openscreen_core::timeline::NativePosition>,
+    fallback_clip: &openscreen_core::document::AxcutClip,
 ) -> (usize, f64, f64) {
-    let visible = openscreen_core::scene::resolve_visible_clips(doc);
-    if !visible.is_empty() {
-        if let Some((idx, seg)) = visible.iter().enumerate().find(|(_, seg)| {
-            timeline_sec >= seg.timeline_start_sec - 1e-6
-                && timeline_sec <= seg.timeline_end_sec + 1e-6
-        }) {
-            let s0 = seg.source_start_sec;
-            let s1 = seg
-                .source_end_sec
-                .unwrap_or(s0 + (seg.timeline_end_sec - seg.timeline_start_sec).max(0.1));
-            return (idx, s0, s1);
-        }
-        if let Some((idx, seg)) = visible
-            .iter()
-            .enumerate()
-            .find(|(_, seg)| seg.id == active_clip.id)
-        {
-            let s0 = seg.source_start_sec;
-            let s1 = seg
-                .source_end_sec
-                .unwrap_or(s0 + (seg.timeline_end_sec - seg.timeline_start_sec).max(0.1));
-            return (idx, s0, s1);
-        }
+    if let Some(p) = pos {
+        let s0 = p.clip.source_start_sec;
+        let s1 = p
+            .clip
+            .source_end_sec
+            .unwrap_or(s0 + (p.clip.timeline_end_sec - p.clip.timeline_start_sec).max(0.1));
+        return (p.clip_index, s0, s1);
     }
-    let s0 = active_clip.source_start_sec;
-    let s1 = active_clip
+    let s0 = fallback_clip.source_start_sec;
+    let s1 = fallback_clip
         .source_end_sec
-        .unwrap_or(s0 + (active_clip.timeline_end_sec - active_clip.timeline_start_sec).max(0.1));
+        .unwrap_or(s0 + (fallback_clip.timeline_end_sec - fallback_clip.timeline_start_sec).max(0.1));
     (0, s0, s1)
 }
 
@@ -285,10 +271,10 @@ impl CompositorLiveSession {
     }
 
     fn compose_active_frame(&mut self, doc: &AxcutDocument) -> Result<bool> {
-        let visible = resolve_playback_segments(&doc.timeline.clips, &doc.timeline.trim_ranges);
+        let visible = resolve_visible_clips(doc);
         let pos = resolve_native_position(self.clock.timeline_sec, &visible, &doc.timeline.clips);
-        let (clip, source_time_sec) = match pos {
-            Some(p) => (p.clip, p.source_time_sec),
+        let (clip, source_time_sec) = match pos.as_ref() {
+            Some(p) => (p.clip.clone(), p.source_time_sec),
             None => match doc.timeline.clips.first() {
                 Some(c) => (c.clone(), c.source_start_sec),
                 None => {
@@ -297,8 +283,7 @@ impl CompositorLiveSession {
                 }
             },
         };
-        let (clip_idx, win_s0, win_s1) =
-            resolve_scene_clip_window(doc, self.clock.timeline_sec, &clip);
+        let (clip_idx, win_s0, win_s1) = scene_clip_window_from_position(pos.as_ref(), &clip);
         if self.synced_clip_idx != Some(clip_idx) {
             if let (Some(comp), Some(full)) = (self.compositor.as_ref(), self.full_scene.as_ref()) {
                 comp.set_scene(Some(full.for_clip_window(clip_idx, win_s0, win_s1)));
@@ -430,10 +415,12 @@ impl CompositorLiveSession {
             return;
         };
         let t = self.clock.timeline_sec;
-        let visible = resolve_playback_segments(&doc.timeline.clips, &doc.timeline.trim_ranges);
+        let visible = resolve_visible_clips(doc);
         let source_t = resolve_native_position(t, &visible, &doc.timeline.clips)
             .map(|p| p.source_time_sec as f32);
-        let programme_t = self.anim_time_override_sec.unwrap_or(t);
+        let programme_t = self
+            .anim_time_override_sec
+            .unwrap_or_else(|| project_doc_raw_to_programme_sec(doc, t));
         comp.set_timeline_time(source_t.or(Some(t as f32)));
         comp.set_programme_time(Some(programme_t as f32));
         comp.set_cursor_time(source_t.or(Some(t as f32)));
@@ -1384,17 +1371,17 @@ impl AsyncVideoWorker {
                 (s.worker_tex.clone(), s.worker_rtv.clone())
             };
 
-            let visible = resolve_playback_segments(&doc.timeline.clips, &doc.timeline.trim_ranges);
+            let visible = resolve_visible_clips(doc);
             let pos = resolve_native_position(req.timeline_sec, &visible, &doc.timeline.clips);
-            let (clip, source_time_sec) = match pos {
-                Some(p) => (p.clip, p.source_time_sec),
+            let (clip, source_time_sec) = match pos.as_ref() {
+                Some(p) => (p.clip.clone(), p.source_time_sec),
                 None => match doc.timeline.clips.first() {
                     Some(c) => (c.clone(), c.source_start_sec),
                     None => continue,
                 },
             };
             let (active_clip_idx, win_s0, win_s1) =
-                resolve_scene_clip_window(doc, req.timeline_sec, &clip);
+                scene_clip_window_from_position(pos.as_ref(), &clip);
             if synced_clip_idx != Some(active_clip_idx) {
                 if let Some(ref full) = full_scene {
                     comp.set_scene(Some(full.for_clip_window(active_clip_idx, win_s0, win_s1)));
@@ -1543,7 +1530,9 @@ impl AsyncVideoWorker {
                 (false, sf)
             };
 
-            let programme_t = req.anim_override_sec.unwrap_or(req.timeline_sec);
+            let programme_t = req
+                .anim_override_sec
+                .unwrap_or_else(|| project_doc_raw_to_programme_sec(doc, req.timeline_sec));
             comp.set_timeline_time(Some(source_time_sec as f32));
             comp.set_programme_time(Some(programme_t as f32));
             comp.set_cursor_time(Some(source_time_sec as f32));

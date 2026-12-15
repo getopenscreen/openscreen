@@ -191,6 +191,7 @@ fn create_opt_in_demo_document() -> AxcutDocument {
         reason: "Demo Clip".into(),
         crop_region: None,
         rotation: None,
+        inserted_speech: None,
     });
     doc
 }

@@ -490,6 +490,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
 
         let mp4 = build_export_plan(
@@ -583,6 +584,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         // 4 seconds at 2x speed -> 2s output + 6s at 1x -> 8.0s total!
         doc.timeline.speed_ranges.push(crate::document::AxcutRange {

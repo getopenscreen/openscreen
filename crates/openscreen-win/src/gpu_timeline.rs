@@ -811,7 +811,12 @@ impl ZeroCopyGpuPipeline {
         let total_doc_dur = raw_timeline_duration_sec(&state.doc).max(0.001);
 
         for pill in &layout.pills {
+            let synth_violet = match tokens.mode {
+                ThemeMode::Dark => RgbaColor::from_hex(0x8b5cf6, 1.0),
+                ThemeMode::Light => RgbaColor::from_hex(0x7c3aed, 1.0),
+            };
             let base_col = match pill.kind {
+                TimelinePillKind::Clip if pill.is_synth_speech => synth_violet,
                 TimelinePillKind::Clip => tokens.brand,
                 TimelinePillKind::Zoom => tokens.zoom,
                 TimelinePillKind::Trim => tokens.danger,
@@ -820,7 +825,12 @@ impl ZeroCopyGpuPipeline {
                 TimelinePillKind::Audio => audio_pink,
                 TimelinePillKind::Layout => tokens.brand,
             };
-            let top_col = if pill.kind == TimelinePillKind::Clip {
+            let top_col = if pill.kind == TimelinePillKind::Clip && pill.is_synth_speech {
+                match tokens.mode {
+                    ThemeMode::Dark => RgbaColor::from_hex(0xc084fc, 1.0),
+                    ThemeMode::Light => RgbaColor::from_hex(0xa78bfa, 1.0),
+                }
+            } else if pill.kind == TimelinePillKind::Clip {
                 match tokens.mode {
                     ThemeMode::Dark => RgbaColor::from_hex(0x64c99c, 1.0),
                     ThemeMode::Light => RgbaColor::from_hex(0x6ee0ad, 1.0),
@@ -828,7 +838,12 @@ impl ZeroCopyGpuPipeline {
             } else {
                 candy_top_color(base_col, 0.28)
             };
-            let bot_col = if pill.kind == TimelinePillKind::Clip {
+            let bot_col = if pill.kind == TimelinePillKind::Clip && pill.is_synth_speech {
+                match tokens.mode {
+                    ThemeMode::Dark => RgbaColor::from_hex(0x7c3aed, 1.0),
+                    ThemeMode::Light => RgbaColor::from_hex(0x6d28d9, 1.0),
+                }
+            } else if pill.kind == TimelinePillKind::Clip {
                 match tokens.mode {
                     ThemeMode::Dark => RgbaColor::from_hex(0x1db982, 1.0),
                     ThemeMode::Light => RgbaColor::from_hex(0x16b37d, 1.0),
@@ -1009,22 +1024,31 @@ impl ZeroCopyGpuPipeline {
                         None,
                     );
                     self.draw_vec_icon(
-                        VectorIcon::Pencil,
+                        if pill.is_synth_speech {
+                            VectorIcon::Sparkles
+                        } else {
+                            VectorIcon::Pencil
+                        },
                         badge_cx,
                         badge_cy,
                         13.0,
-                        if badge_hov {
+                        if pill.is_synth_speech {
+                            RgbaColor::from_hex(0xf59e0b, 1.0)
+                        } else if badge_hov {
                             tokens.brand
                         } else {
                             tokens.fg
                         },
                     );
                     if pill.rect.width >= 88.0 {
-                        let del_reserve = if clip_delete_badge_rect(pill.rect, pill.selected).is_some() {
-                            42.0
-                        } else {
-                            0.0
-                        };
+                        let del_reserve =
+                            if clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
+                                .is_some()
+                            {
+                                42.0
+                            } else {
+                                0.0
+                            };
                         self.draw_text(
                             &pill.label,
                             RectF {
@@ -1037,13 +1061,19 @@ impl ZeroCopyGpuPipeline {
                             DWRITE_FONT_WEIGHT_MEDIUM,
                             FontFamilyKind::UiTabular,
                             TextAlignKind::Natural,
-                            dark_ink,
+                            if pill.is_synth_speech {
+                                RgbaColor::from_hex(0xf8fafc, 1.0)
+                            } else {
+                                dark_ink
+                            },
                             &state.locale,
                         )?;
                     }
                 }
-                // 30x30 circular raised Trash2 badge on selected clip card (top-right, C-2)
-                if let Some(del_rect) = clip_delete_badge_rect(pill.rect, pill.selected) {
+                // 30x30 circular raised Trash2 badge on selected clip card or atomic synth speech clip
+                if let Some(del_rect) =
+                    clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
+                {
                     let del_cx = del_rect.x + del_rect.width * 0.5;
                     let del_cy = del_rect.y + del_rect.height * 0.5;
                     let del_r = del_rect.width * 0.5;
@@ -1815,6 +1845,7 @@ mod tests {
             reason: "clip".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         let mut state =
             crate::ui_model::EditorPilotState::new(doc, crate::theme::ThemeMode::Dark, "en");

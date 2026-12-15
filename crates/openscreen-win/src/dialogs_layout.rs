@@ -465,26 +465,24 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             DialogLayoutResult::simple(Some(panel), ctrls)
         }
         ActiveDialog::Settings => {
-            // Exact v2.5.0 `21_dialog_ai_settings.png`: 720×825 single-scroll modal at y=52 (NO tab bar!)
-            // Above the fold: 8 BYOK provider cards (2-col) + Transcription + MCP server.
-            // Below the fold (scrolled): T-002 Voice & TTS (Gemini, ElevenLabs, Kokoro, Piper, HeyGen)
-            // + Whisper STT + Electron Vault Migration.
-            let pw = 720.0_f32.min((w - 40.0).max(540.0));
-            let ph = 825.0_f32.min((h - 32.0).max(480.0));
+            // Round 15.5 (`#271`): Clean, spacious 4-tab compartmentalized AI Settings modal
+            // (`Chat AI | Voice & Avatar | Transcription | MCP Server`), ~652×660 px centered.
+            let pw = 652.0_f32.min((w - 40.0).max(540.0));
+            let ph = 660.0_f32.min((h - 40.0).max(500.0));
             let panel = RectF {
                 x: ((w - pw) * 0.5).round(),
-                y: 52.0_f32.min((h - ph - 12.0).max(12.0)).round(),
+                y: ((h - ph) * 0.5).round().max(16.0),
                 width: pw,
                 height: ph,
             };
-            let ix = panel.x + 28.0;
-            let iw = panel.width - 56.0;
-            let body_rect = RectF {
-                x: panel.x + 1.0,
-                y: panel.y + 84.0,
-                width: panel.width - 2.0,
-                height: (panel.height - 96.0).max(120.0),
-            };
+            let track_x = panel.x + 24.0;
+            let track_w = panel.width - 48.0;
+            let tab_y = panel.y + 84.0;
+            let tab_h = 30.0_f32;
+            let tab_pad = 4.0_f32;
+            let tab_gap = 4.0_f32;
+            let tab_w = ((track_w - tab_pad * 2.0 - tab_gap * 3.0) / 4.0).max(80.0);
+
             ctrls.push(PanelControl {
                 id: "dlg.closeX".into(),
                 rect: RectF {
@@ -503,480 +501,1174 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 action: InspectorControlAction::DialogCancel,
             });
 
+            // Fixed 4-tab segmented bar right below modal header
+            let active_tab = match state.settings_tab {
+                SettingsTab::SafeStorageMigration => SettingsTab::Llm,
+                other => other,
+            };
+            for (ti, (tab_id, tab_lbl, tab_kind)) in [
+                ("dlg.set.tab.chat", "Chat AI", SettingsTab::Llm),
+                ("dlg.set.tab.voice", "Voice & Avatar", SettingsTab::TtsHeygen),
+                ("dlg.set.tab.transcription", "Transcription", SettingsTab::AudioStt),
+                ("dlg.set.tab.mcp", "MCP Server", SettingsTab::Mcp),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ctrls.push(PanelControl {
+                    id: tab_id.into(),
+                    rect: RectF {
+                        x: track_x + tab_pad + (ti as f32) * (tab_w + tab_gap),
+                        y: tab_y,
+                        width: tab_w,
+                        height: tab_h,
+                    },
+                    kind: PanelControlKind::SegmentedTab,
+                    label: tab_lbl.into(),
+                    value_label: String::new(),
+                    active: active_tab == tab_kind,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::DialogSettingsTab(tab_kind),
+                });
+            }
+
+            let body_rect = RectF {
+                x: panel.x + 20.0,
+                y: panel.y + 132.0,
+                width: panel.width - 40.0,
+                height: (panel.height - 150.0).max(160.0),
+            };
+            // Generous 16px internal card padding
+            let ix = body_rect.x + 16.0;
+            let iw = (body_rect.width - 32.0).max(200.0);
+
             let mut body_ctrls = Vec::new();
-            let start_y = body_rect.y + 4.0;
+            let start_y = body_rect.y + 14.0;
             let mut y = start_y;
 
-            if state.settings_provider_detail_open {
-                // Provider Detail Form (`S10/step_02..03`) with `← Back` to 8-card list
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.back".into(),
-                    rect: RectF { x: ix, y, width: 88.0, height: 30.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "← Back".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::SettingsBackToProviders,
-                });
-                let prov_title = openscreen_core::ai::get_provider_definition(&state.provider_id)
-                    .map(|d| d.label)
-                    .unwrap_or(&state.provider_id);
-                let connected = state.settings_api_key_status != "Not set";
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.provTitle".into(),
-                    rect: RectF { x: ix + 100.0, y: y + 4.0, width: iw - 100.0, height: 22.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: prov_title.to_string(),
-                    value_label: if connected { "Connected".into() } else { "Not set".into() },
-                    active: connected,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 44.0;
+            match active_tab {
+                SettingsTab::Llm | SettingsTab::SafeStorageMigration => {
+                    if state.settings_provider_detail_open {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.back".into(),
+                            rect: RectF { x: ix, y, width: 88.0, height: 30.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "← Back".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SettingsBackToProviders,
+                        });
+                        let prov_title =
+                            openscreen_core::ai::get_provider_definition(&state.provider_id)
+                                .map(|d| d.label)
+                                .unwrap_or(&state.provider_id);
+                        let connected = state.settings_api_key_status != "Not set";
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.provTitle".into(),
+                            rect: RectF {
+                                x: ix + 100.0,
+                                y: y + 4.0,
+                                width: iw - 100.0,
+                                height: 22.0,
+                            },
+                            kind: PanelControlKind::SectionHeader,
+                            label: prov_title.to_string(),
+                            value_label: if connected {
+                                "Connected ✓".into()
+                            } else {
+                                "Not set".into()
+                            },
+                            active: connected,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 44.0;
 
-                let key_preview = if state.settings_api_key_draft.is_empty() {
-                    format!("{} (click & type/paste key)", state.settings_api_key_status)
-                } else {
-                    let n = state.settings_api_key_draft.chars().count();
-                    if n > 8 {
-                        let head: String = state.settings_api_key_draft.chars().take(4).collect();
-                        let tail: String = state.settings_api_key_draft.chars().skip(n - 4).collect();
-                        format!("{head}...{tail} (unsaved)")
+                        let key_preview = if state.settings_api_key_draft.is_empty() {
+                            format!("{} (click & type/paste key)", state.settings_api_key_status)
+                        } else {
+                            let n = state.settings_api_key_draft.chars().count();
+                            if n > 8 {
+                                let head: String =
+                                    state.settings_api_key_draft.chars().take(4).collect();
+                                let tail: String =
+                                    state.settings_api_key_draft.chars().skip(n - 4).collect();
+                                format!("{head}...{tail} (unsaved)")
+                            } else {
+                                format!("{} (unsaved)", "*".repeat(n))
+                            }
+                        };
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.apiKey".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                            kind: PanelControlKind::TextInput,
+                            label: "API Key".into(),
+                            value_label: key_preview,
+                            active: state.focused_input == Some(InputFocusTarget::SettingsApiKey),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::FocusSettingsField(
+                                InputFocusTarget::SettingsApiKey,
+                            ),
+                        });
+                        y += 48.0;
+
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.llmBaseUrl".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                            kind: PanelControlKind::TextInput,
+                            label: "Base URL".into(),
+                            value_label: if state.llm_base_url.is_empty() {
+                                openscreen_core::ai::get_provider_definition(&state.provider_id)
+                                    .and_then(|d| d.base_url)
+                                    .unwrap_or("http://127.0.0.1:11434/v1")
+                                    .to_string()
+                            } else {
+                                state.llm_base_url.clone()
+                            },
+                            active: state.focused_input == Some(InputFocusTarget::SettingsBaseUrl),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::FocusSettingsField(
+                                InputFocusTarget::SettingsBaseUrl,
+                            ),
+                        });
+                        y += 48.0;
+
+                        let has_model_list = !state.available_llm_models.is_empty();
+                        let pick_w = if has_model_list { 76.0 } else { 0.0 };
+                        let refresh_w = 88.0;
+                        let model_input_w = (iw
+                            - refresh_w
+                            - pick_w
+                            - if has_model_list { 14.0 } else { 8.0 })
+                        .max(140.0);
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.llmModel".into(),
+                            rect: RectF { x: ix, y, width: model_input_w, height: 36.0 },
+                            kind: PanelControlKind::TextInput,
+                            label: "Model".into(),
+                            value_label: state.model_id.clone(),
+                            active: state.focused_input == Some(InputFocusTarget::SettingsModel),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::FocusSettingsField(
+                                InputFocusTarget::SettingsModel,
+                            ),
+                        });
+                        if has_model_list {
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.llmModelMenu".into(),
+                                rect: RectF {
+                                    x: ix + model_input_w + 6.0,
+                                    y,
+                                    width: pick_w,
+                                    height: 36.0,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: "List".into(),
+                                value_label: "▾".into(),
+                                active: state
+                                    .open_dropdown
+                                    .as_ref()
+                                    .is_some_and(|d| d.kind == DropdownKind::LlmModel),
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::OpenDropdown(DropdownKind::LlmModel),
+                            });
+                        }
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.refreshModels".into(),
+                            rect: RectF { x: ix + iw - refresh_w, y, width: refresh_w, height: 36.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: if state.settings_loading_models {
+                                "Loading…".into()
+                            } else {
+                                "Models ↻".into()
+                            },
+                            value_label: String::new(),
+                            active: state.settings_loading_models,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if state.settings_loading_models {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::RefreshLlmModels
+                            },
+                        });
+                        y += 48.0;
+
+                        if crate::settings_store::provider_supports_reasoning(&state.provider_id) {
+                            let eff_lbl = crate::settings_store::REASONING_EFFORTS
+                                .iter()
+                                .find(|(k, _)| k.eq_ignore_ascii_case(&state.reasoning_effort))
+                                .map(|(_, l)| *l)
+                                .unwrap_or("Medium");
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.reasoningEffort".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: "Reasoning effort".into(),
+                                value_label: format!("{eff_lbl} ▾"),
+                                active: state
+                                    .open_dropdown
+                                    .as_ref()
+                                    .is_some_and(|d| d.kind == DropdownKind::ReasoningEffort),
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::OpenDropdown(
+                                    DropdownKind::ReasoningEffort,
+                                ),
+                            });
+                            y += 46.0;
+                        }
+
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.edits".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::ToggleRow,
+                            label: state
+                                .tr("editor.providerSettings.allowAgentEdits", "Allow agent edits")
+                                .to_string(),
+                            value_label: if state.allow_agent_edits { "On" } else { "Off" }.into(),
+                            active: state.allow_agent_edits,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::DialogToggleAgentEdits,
+                        });
+                        y += 48.0;
+
+                        let bw = (iw - 18.0) / 4.0;
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.testLlm".into(),
+                            rect: RectF { x: ix, y, width: bw, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: if state.settings_testing_llm {
+                                "Testing…".into()
+                            } else {
+                                "Test Connection".into()
+                            },
+                            value_label: String::new(),
+                            active: state.settings_testing_llm,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if state.settings_testing_llm {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::TestLlmConnection
+                            },
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.clearKey".into(),
+                            rect: RectF { x: ix + bw + 6.0, y, width: bw, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Clear Key".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ClearLlmApiKey,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.detailCancel".into(),
+                            rect: RectF { x: ix + (bw + 6.0) * 2.0, y, width: bw, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Cancel".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SettingsBackToProviders,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.saveKey".into(),
+                            rect: RectF { x: ix + (bw + 6.0) * 3.0, y, width: bw, height: 34.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: "Save".into(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SaveLlmApiKey,
+                        });
+                        y += 48.0;
+
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.llmStatus".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: if state.settings_status_line.is_empty() {
+                                format!(
+                                    "Vault: Windows Credential Manager · {}",
+                                    state.settings_api_key_status
+                                )
+                            } else {
+                                state.settings_status_line.clone()
+                            },
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 28.0;
                     } else {
-                        format!("{} (unsaved)", "*".repeat(n))
+                        // Clean 2-col × 4-row grid of 8 BYOK LLM provider cards
+                        const LEGACY_PROVIDER_ORDER: &[&str] = &[
+                            "anthropic",
+                            "openai",
+                            "google",
+                            "mistral",
+                            "openrouter",
+                            "minimax",
+                            "minimax-token-plan",
+                            "openai-compatible",
+                        ];
+                        let vault = crate::vault::open_native_vault();
+                        let card_gap = 12.0_f32;
+                        let card_w = (iw - card_gap) * 0.5;
+                        let card_h = 58.0_f32;
+                        for (gi, &pid) in LEGACY_PROVIDER_ORDER.iter().enumerate() {
+                            let col = gi % 2;
+                            let row = gi / 2;
+                            let def = openscreen_core::ai::get_provider_definition(pid);
+                            let plabel = def.map(|d| d.label).unwrap_or(pid);
+                            let def_model = def
+                                .map(|d| {
+                                    if d.default_model.is_empty() {
+                                        "—"
+                                    } else {
+                                        d.default_model
+                                    }
+                                })
+                                .unwrap_or("—");
+                            let shown_model =
+                                if state.provider_id == pid && !state.model_id.is_empty() {
+                                    state.model_id.clone()
+                                } else {
+                                    def_model.to_string()
+                                };
+                            let env_keys = def.map(|d| d.env_keys).unwrap_or(&[]);
+                            let connected = openscreen_core::secrets::resolve_provider_api_key(
+                                vault.as_ref(),
+                                pid,
+                                env_keys,
+                            )
+                            .ok()
+                            .and_then(|(s, _)| s)
+                            .is_some();
+                            let spec_idx = crate::settings_store::LLM_PROVIDER_SPECS
+                                .iter()
+                                .position(|(id, _)| *id == pid)
+                                .unwrap_or(0);
+                            body_ctrls.push(PanelControl {
+                                id: format!("dlg.set.llm.prov.{pid}"),
+                                rect: RectF {
+                                    x: ix + (col as f32) * (card_w + card_gap),
+                                    y: y + (row as f32) * (card_h + card_gap),
+                                    width: card_w,
+                                    height: card_h,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: plabel.to_string(),
+                                value_label: if connected { "Connected ✓" } else { "API key" }.into(),
+                                active: state.provider_id == pid && connected,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::ProviderCard {
+                                    model: shown_model,
+                                    connected,
+                                },
+                                action: InspectorControlAction::SettingsOpenProvider(spec_idx),
+                            });
+                        }
+                        y += 4.0 * card_h + 3.0 * card_gap + 20.0;
+
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.div.chat".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 1.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: String::new(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DividerLine,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 16.0;
+
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.edits".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::ToggleRow,
+                            label: state
+                                .tr("editor.providerSettings.allowAgentEdits", "Allow agent edits")
+                                .to_string(),
+                            value_label: if state.allow_agent_edits { "On" } else { "Off" }.into(),
+                            active: state.allow_agent_edits,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::DialogToggleAgentEdits,
+                        });
+                        y += 44.0;
+
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.mig.apply".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Migrate Legacy Electron Keys".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::RunMigrationApply,
+                        });
+                        y += 42.0;
                     }
-                };
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.apiKey".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 36.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: "API Key".into(),
-                    value_label: key_preview,
-                    active: state.focused_input == Some(InputFocusTarget::SettingsApiKey),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SettingsApiKey),
-                });
-                y += 46.0;
+                }
 
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.llmBaseUrl".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 36.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: "Base URL".into(),
-                    value_label: if state.llm_base_url.is_empty() {
-                        openscreen_core::ai::get_provider_definition(&state.provider_id)
-                            .and_then(|d| d.base_url)
-                            .unwrap_or("http://127.0.0.1:11434/v1")
-                            .to_string()
-                    } else {
-                        state.llm_base_url.clone()
-                    },
-                    active: state.focused_input == Some(InputFocusTarget::SettingsBaseUrl),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SettingsBaseUrl),
-                });
-                y += 46.0;
+                SettingsTab::TtsHeygen => {
+                    // Tab 2 — Clean ElevenLabs-first Voice & Avatar compartment (Gemini & HeyGen hidden!)
+                    let active_tts_id = crate::settings_store::TTS_PROVIDER_SPECS
+                        [state.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()]
+                        .0;
+                    let active_tts_lbl = crate::settings_store::TTS_PROVIDER_SPECS
+                        [state.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()]
+                        .1;
+                    let is_elevenlabs = active_tts_id == "elevenlabs";
+                    let tts_connected = state.settings_tts_key_status != "Not set"
+                        && !state.settings_tts_key_status.starts_with("Missing");
 
-                let has_model_list = !state.available_llm_models.is_empty();
-                let pick_w = if has_model_list { 76.0 } else { 0.0 };
-                let refresh_w = 88.0;
-                let model_input_w = (iw - refresh_w - pick_w - if has_model_list { 14.0 } else { 8.0 }).max(140.0);
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.llmModel".into(),
-                    rect: RectF { x: ix, y, width: model_input_w, height: 36.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: "Model".into(),
-                    value_label: state.model_id.clone(),
-                    active: state.focused_input == Some(InputFocusTarget::SettingsModel),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SettingsModel),
-                });
-                if has_model_list {
                     body_ctrls.push(PanelControl {
-                        id: "dlg.set.llmModelMenu".into(),
-                        rect: RectF { x: ix + model_input_w + 6.0, y, width: pick_w, height: 36.0 },
+                        id: "dlg.set.tts.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 24.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: active_tts_lbl.into(),
+                        value_label: if tts_connected {
+                            "Connected ✓".into()
+                        } else {
+                            "Not configured".into()
+                        },
+                        active: tts_connected,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 32.0;
+
+                    if is_elevenlabs {
+                        let tts_preview = if state.settings_tts_key_draft.is_empty() {
+                            format!("{} (click & paste API key)", state.settings_tts_key_status)
+                        } else {
+                            let n = state.settings_tts_key_draft.chars().count();
+                            if n > 8 {
+                                let head: String =
+                                    state.settings_tts_key_draft.chars().take(4).collect();
+                                let tail: String =
+                                    state.settings_tts_key_draft.chars().skip(n - 4).collect();
+                                format!("{head}...{tail} (unsaved)")
+                            } else {
+                                format!("{} (unsaved)", "*".repeat(n))
+                            }
+                        };
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.key".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                            kind: PanelControlKind::TextInput,
+                            label: "API Key".into(),
+                            value_label: tts_preview,
+                            active: state.focused_input
+                                == Some(InputFocusTarget::SettingsTtsApiKey),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::FocusSettingsField(
+                                InputFocusTarget::SettingsTtsApiKey,
+                            ),
+                        });
+                        y += 46.0;
+
+                        let bw3 = (iw - 16.0) / 3.0;
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.saveKey".into(),
+                            rect: RectF { x: ix, y, width: bw3, height: 32.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: "Save Key".into(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SaveTtsApiKey,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.clearKey".into(),
+                            rect: RectF { x: ix + bw3 + 8.0, y, width: bw3, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Clear Key".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ClearTtsApiKey,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.test".into(),
+                            rect: RectF { x: ix + (bw3 + 8.0) * 2.0, y, width: bw3, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: if state.settings_testing_tts {
+                                "Testing…".into()
+                            } else {
+                                "Test Voice".into()
+                            },
+                            value_label: String::new(),
+                            active: state.settings_testing_tts,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if state.settings_testing_tts {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::TestTtsVoice
+                            },
+                        });
+                        y += 46.0;
+
+                        // Model selector (`eleven_v4_turbo` default + verified live models)
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.modelPick".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "TTS Model".into(),
+                            value_label: format!(
+                                "{} ▾",
+                                crate::settings_store::elevenlabs_model_label(
+                                    &state.elevenlabs_model_id
+                                )
+                            ),
+                            active: state
+                                .open_dropdown
+                                .as_ref()
+                                .is_some_and(|d| d.kind == DropdownKind::SettingsElevenLabsModel),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::OpenDropdown(
+                                DropdownKind::SettingsElevenLabsModel,
+                            ),
+                        });
+                        y += 46.0;
+
+                        // Default Voice dropdown (`Auto-clone from recording` + real GET /v1/voices + Refresh ↻)
+                        let ref_w = 104.0_f32;
+                        let pick_w = (iw - ref_w - 8.0).max(160.0);
+                        let voice_lbl = state.voice_display_label("elevenlabs", &state.tts_voice);
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.voicePick".into(),
+                            rect: RectF { x: ix, y, width: pick_w, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: if state.elevenlabs_voices_loading {
+                                "Loading ElevenLabs voices…".into()
+                            } else {
+                                "Default Voice".into()
+                            },
+                            value_label: if state.elevenlabs_voices_loading {
+                                String::new()
+                            } else {
+                                format!("{voice_lbl} ▾")
+                            },
+                            active: state
+                                .open_dropdown
+                                .as_ref()
+                                .is_some_and(|d| d.kind == DropdownKind::SettingsTtsVoice),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::OpenDropdown(
+                                DropdownKind::SettingsTtsVoice,
+                            ),
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.refreshVoices".into(),
+                            rect: RectF { x: ix + pick_w + 8.0, y, width: ref_w, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: if state.elevenlabs_voices_loading {
+                                "Syncing…".into()
+                            } else {
+                                "Refresh ↻".into()
+                            },
+                            value_label: String::new(),
+                            active: state.elevenlabs_voices_loading,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if state.elevenlabs_voices_loading {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::RefreshElevenLabsVoices
+                            },
+                        });
+                        y += 46.0;
+
+                        // Honest auto-clone disclosure card
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.disclosure".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 38.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: "Auto-clones speaker voice from your recording when inserting speech (cached per project).".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DashedNotice,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 48.0;
+
+                        // Clone voice from recording + conditional Reset project clone
+                        let has_cached_clone = state.cached_auto_cloned_voice_id().is_some();
+                        if has_cached_clone {
+                            let half = (iw - 10.0) * 0.5;
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.cloneVoice".into(),
+                                rect: RectF { x: ix, y, width: half, height: 32.0 },
+                                kind: PanelControlKind::ActionButton,
+                                label: if state.voice_clone_busy {
+                                    "Cloning voice…".into()
+                                } else {
+                                    "Clone voice from recording".into()
+                                },
+                                value_label: String::new(),
+                                active: !state.voice_clone_busy && !state.doc.assets.is_empty(),
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::PrimaryIconButton(
+                                    crate::lucide_data::VectorIcon::Mic,
+                                ),
+                                action: if state.voice_clone_busy {
+                                    InspectorControlAction::None
+                                } else {
+                                    InspectorControlAction::CloneVoiceFromRecording
+                                },
+                            });
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.resetClone".into(),
+                                rect: RectF { x: ix + half + 10.0, y, width: half, height: 32.0 },
+                                kind: PanelControlKind::ActionButton,
+                                label: "Reset project clone".into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::DangerOutline,
+                                action: InspectorControlAction::ResetProjectVoiceClone,
+                            });
+                        } else {
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.cloneVoice".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                                kind: PanelControlKind::ActionButton,
+                                label: if state.voice_clone_busy {
+                                    "Cloning voice from recording…".into()
+                                } else {
+                                    "Clone voice from recording".into()
+                                },
+                                value_label: String::new(),
+                                active: !state.voice_clone_busy && !state.doc.assets.is_empty(),
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::PrimaryIconButton(
+                                    crate::lucide_data::VectorIcon::Mic,
+                                ),
+                                action: if state.voice_clone_busy {
+                                    InspectorControlAction::None
+                                } else {
+                                    InspectorControlAction::CloneVoiceFromRecording
+                                },
+                            });
+                        }
+                        y += 44.0;
+
+                        // Compact Avatar / Webcam continuity summary row
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.avatarInfo".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: "Webcam continuity".into(),
+                            value_label: "creatify-aurora-2 (PiP · 720p)".into(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 32.0;
+
+                        // Custom Voice ID input (for power users pasting a voice ID directly)
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.voice".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::TextInput,
+                            label: "Voice ID".into(),
+                            value_label: state.tts_voice.clone(),
+                            active: state.focused_input == Some(InputFocusTarget::SettingsTtsVoice),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::FocusSettingsField(
+                                InputFocusTarget::SettingsTtsVoice,
+                            ),
+                        });
+                        y += 46.0;
+                    } else {
+                        // Local offline engine (Kokoro / Piper) configuration
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.voice".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                            kind: PanelControlKind::TextInput,
+                            label: "Local Voice / Model ID".into(),
+                            value_label: state.tts_voice.clone(),
+                            active: state.focused_input == Some(InputFocusTarget::SettingsTtsVoice),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::FocusSettingsField(
+                                InputFocusTarget::SettingsTtsVoice,
+                            ),
+                        });
+                        y += 48.0;
+
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.test".into(),
+                            rect: RectF { x: ix, y, width: 160.0, height: 32.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: if state.settings_testing_tts {
+                                "Testing…".into()
+                            } else {
+                                "Test Local Voice".into()
+                            },
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if state.settings_testing_tts {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::TestTtsVoice
+                            },
+                        });
+                        y += 46.0;
+                    }
+
+                    // Neatly separated Engine selector (ElevenLabs + Local Offline Engines; Gemini & HeyGen hidden!)
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.div.ttsEngines".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 1.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: String::new(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DividerLine,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 16.0;
+
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.tts.enginesHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "Voice engine (cloud & local offline)".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 28.0;
+
+                    let enabled_tts = crate::settings_store::enabled_tts_provider_specs();
+                    let cols_tts = enabled_tts.len().clamp(1, 3);
+                    let pw3 = (iw - 10.0 * ((cols_tts - 1) as f32)) / (cols_tts as f32);
+                    for (slot, (canon_idx, _pid, pname, _, _)) in enabled_tts.iter().enumerate() {
+                        let col = slot % 3;
+                        let row = slot / 3;
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.set.tts.prov.{canon_idx}"),
+                            rect: RectF {
+                                x: ix + (col as f32) * (pw3 + 10.0),
+                                y: y + (row as f32) * 38.0,
+                                width: pw3,
+                                height: 32.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: (*pname).into(),
+                            value_label: String::new(),
+                            active: state.tts_provider_idx == *canon_idx,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SelectTtsProvider(*canon_idx),
+                        });
+                    }
+                    let tts_rows = enabled_tts.len().div_ceil(3).max(1);
+                    y += (tts_rows as f32) * 38.0 + 10.0;
+                }
+
+                SettingsTab::AudioStt => {
+                    // Tab 3 — Clean Local Whisper Transcription compartment
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.tr.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "Local Whisper".into(),
+                        value_label: state.stt_backend_label.clone(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 32.0;
+
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.autotranscribe".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                        kind: PanelControlKind::ToggleRow,
+                        label: "Automatic transcription".into(),
+                        value_label: if state.auto_transcribe_import { "On" } else { "Off" }.into(),
+                        active: state.auto_transcribe_import,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ToggleAutoTranscribe,
+                    });
+                    y += 48.0;
+
+                    let (w_name, _, w_size) = crate::settings_store::WHISPER_MODEL_SPECS
+                        [state.whisper_model_idx % crate::settings_store::WHISPER_MODEL_SPECS.len()];
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.whisper".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
                         kind: PanelControlKind::PillButton,
-                        label: "List".into(),
+                        label: format!("Active Model: {w_name} ({w_size})"),
                         value_label: "▾".into(),
                         active: state
                             .open_dropdown
                             .as_ref()
-                            .is_some_and(|d| d.kind == DropdownKind::LlmModel),
+                            .is_some_and(|d| d.kind == DropdownKind::WhisperModel),
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::OpenDropdown(DropdownKind::LlmModel),
+                        action: InspectorControlAction::OpenDropdown(DropdownKind::WhisperModel),
                     });
-                }
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.refreshModels".into(),
-                    rect: RectF { x: ix + iw - refresh_w, y, width: refresh_w, height: 36.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: if state.settings_loading_models {
-                        "Loading…".into()
-                    } else {
-                        "Models ↻".into()
-                    },
-                    value_label: String::new(),
-                    active: state.settings_loading_models,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: if state.settings_loading_models {
-                        InspectorControlAction::None
-                    } else {
-                        InspectorControlAction::RefreshLlmModels
-                    },
-                });
-                y += 44.0;
-                if crate::settings_store::provider_supports_reasoning(&state.provider_id) {
-                    let eff_lbl = crate::settings_store::REASONING_EFFORTS
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(&state.reasoning_effort))
-                        .map(|(_, l)| *l)
-                        .unwrap_or("Medium");
+                    y += 44.0;
+
+                    for (wi, &(mname, hint, msize)) in
+                        crate::settings_store::WHISPER_MODEL_SPECS.iter().enumerate()
+                    {
+                        let installed = crate::settings_store::resolve_installed_whisper_model(
+                            &state.settings_dir,
+                            Some(&format!("{hint}.bin")),
+                        )
+                        .is_some_and(|p| {
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|n| n.to_ascii_lowercase().contains(hint))
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.set.whisper.row.{wi}"),
+                            rect: RectF { x: ix, y, width: iw - 102.0, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: format!("{mname} · {msize}"),
+                            value_label: if installed {
+                                "✓ Installed"
+                            } else {
+                                "Not installed"
+                            }
+                            .into(),
+                            active: state.whisper_model_idx == wi,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SelectWhisperModel(wi),
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.set.whisper.act.{wi}"),
+                            rect: RectF { x: ix + iw - 94.0, y, width: 94.0, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: if installed { "Delete" } else { "Download" }.into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: if installed {
+                                ControlVisual::DangerOutline
+                            } else {
+                                ControlVisual::Default
+                            },
+                            action: if installed {
+                                InspectorControlAction::DeleteWhisperModel(wi)
+                            } else {
+                                InspectorControlAction::DownloadWhisperModel(wi)
+                            },
+                        });
+                        y += 38.0;
+                    }
+                    y += 8.0;
+
                     body_ctrls.push(PanelControl {
-                        id: "dlg.set.reasoningEffort".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Reasoning effort".into(),
-                        value_label: format!("{eff_lbl} ▾"),
-                        active: state
-                            .open_dropdown
-                            .as_ref()
-                            .is_some_and(|d| d.kind == DropdownKind::ReasoningEffort),
+                        id: "dlg.set.stt.langHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "Default transcription language".into(),
+                        value_label: String::new(),
+                        active: false,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::OpenDropdown(DropdownKind::ReasoningEffort),
+                        action: InspectorControlAction::None,
+                    });
+                    y += 26.0;
+
+                    let lw = (iw - 36.0) / 7.0;
+                    for (li, &lang) in crate::settings_store::STT_LANGUAGE_CODES.iter().enumerate() {
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.set.stt.lang.{lang}"),
+                            rect: RectF {
+                                x: ix + (li as f32) * (lw + 6.0),
+                                y,
+                                width: lw,
+                                height: 28.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: lang.to_ascii_uppercase(),
+                            value_label: String::new(),
+                            active: state.stt_language.eq_ignore_ascii_case(lang),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SelectSttLanguage(lang),
+                        });
+                    }
+                    y += 40.0;
+
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.stt.vocab".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                        kind: PanelControlKind::TextInput,
+                        label: "Names and terms".into(),
+                        value_label: if state.stt_vocabulary.is_empty() {
+                            "Comma-separated names, acronyms, product terms…".into()
+                        } else {
+                            state.stt_vocabulary.clone()
+                        },
+                        active: state.focused_input == Some(InputFocusTarget::SttVocabulary),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::FocusSettingsField(
+                            InputFocusTarget::SttVocabulary,
+                        ),
+                    });
+                    y += 46.0;
+
+                    let disk_mb = (state.stt_models_disk_bytes as f64) / (1024.0 * 1024.0);
+                    let stt_info = if state.stt_phase != SttPhase::Idle {
+                        format!(
+                            "{} ({:.0}%)",
+                            if state.stt_progress_label.is_empty() {
+                                "Transcribing…"
+                            } else {
+                                &state.stt_progress_label
+                            },
+                            state.stt_progress_pct.clamp(0.0, 100.0)
+                        )
+                    } else if state.stt_models_disk_bytes > 0 {
+                        format!("{} · {:.0} MB on disk", state.stt_status, disk_mb)
+                    } else {
+                        state.stt_status.clone()
+                    };
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.stt.status".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: stt_info,
+                        value_label: String::new(),
+                        active: state.stt_phase != SttPhase::Idle,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 28.0;
+
+                    let bw3 = (iw - 16.0) / 3.0;
+                    if state.stt_phase != SttPhase::Idle {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.stt.cancel".into(),
+                            rect: RectF { x: ix, y, width: bw3, height: 32.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: "Cancel STT".into(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DangerOutline,
+                            action: InspectorControlAction::CancelSttTranscription,
+                        });
+                    } else {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.stt.download".into(),
+                            rect: RectF { x: ix, y, width: bw3, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Download models".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::DownloadSttModels,
+                        });
+                    }
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.stt.delete".into(),
+                        rect: RectF { x: ix + bw3 + 8.0, y, width: bw3, height: 32.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Delete models".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DangerOutline,
+                        action: InspectorControlAction::DeleteSttModels,
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.stt.probe".into(),
+                        rect: RectF { x: ix + (bw3 + 8.0) * 2.0, y, width: bw3, height: 32.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Check Runtime".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ProbeSttRuntime,
                     });
                     y += 42.0;
                 }
 
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.edits".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::ToggleRow,
-                    label: state
-                        .tr("editor.providerSettings.allowAgentEdits", "Allow agent edits")
-                        .to_string(),
-                    value_label: if state.allow_agent_edits { "On" } else { "Off" }.into(),
-                    active: state.allow_agent_edits,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::DialogToggleAgentEdits,
-                });
-                y += 46.0;
-
-                let bw = (iw - 18.0) / 4.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.testLlm".into(),
-                    rect: RectF { x: ix, y, width: bw, height: 34.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: if state.settings_testing_llm {
-                        "Testing…".into()
-                    } else {
-                        "Test Connection".into()
-                    },
-                    value_label: String::new(),
-                    active: state.settings_testing_llm,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: if state.settings_testing_llm {
-                        InspectorControlAction::None
-                    } else {
-                        InspectorControlAction::TestLlmConnection
-                    },
-                });
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.clearKey".into(),
-                    rect: RectF { x: ix + bw + 6.0, y, width: bw, height: 34.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "Clear Key".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::ClearLlmApiKey,
-                });
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.detailCancel".into(),
-                    rect: RectF { x: ix + (bw + 6.0) * 2.0, y, width: bw, height: 34.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "Cancel".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::SettingsBackToProviders,
-                });
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.saveKey".into(),
-                    rect: RectF { x: ix + (bw + 6.0) * 3.0, y, width: bw, height: 34.0 },
-                    kind: PanelControlKind::ActionButton,
-                    label: "Save".into(),
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::SaveLlmApiKey,
-                });
-                y += 46.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.llmStatus".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 22.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: if state.settings_status_line.is_empty() {
-                        format!("Vault: Windows Credential Manager · {}", state.settings_api_key_status)
-                    } else {
-                        state.settings_status_line.clone()
-                    },
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 30.0;
-            } else {
-                // ── ABOVE THE FOLD (exact `21_dialog_ai_settings.png`) ──────────
-                // 1. 2-col × 4-row grid of 8 BYOK LLM provider cards
-                const LEGACY_PROVIDER_ORDER: &[&str] = &[
-                    "anthropic",
-                    "openai",
-                    "google",
-                    "mistral",
-                    "openrouter",
-                    "minimax",
-                    "minimax-token-plan",
-                    "openai-compatible",
-                ];
-                let vault = crate::vault::open_native_vault();
-                let card_gap = 12.0_f32;
-                let card_w = (iw - card_gap) * 0.5;
-                let card_h = 62.0_f32;
-                for (gi, &pid) in LEGACY_PROVIDER_ORDER.iter().enumerate() {
-                    let col = gi % 2;
-                    let row = gi / 2;
-                    let def = openscreen_core::ai::get_provider_definition(pid);
-                    let plabel = def.map(|d| d.label).unwrap_or(pid);
-                    let def_model = def
-                        .map(|d| if d.default_model.is_empty() { "—" } else { d.default_model })
-                        .unwrap_or("—");
-                    let shown_model = if state.provider_id == pid && !state.model_id.is_empty() {
-                        state.model_id.clone()
-                    } else {
-                        def_model.to_string()
-                    };
-                    let env_keys = def.map(|d| d.env_keys).unwrap_or(&[]);
-                    let connected = openscreen_core::secrets::resolve_provider_api_key(
-                        vault.as_ref(),
-                        pid,
-                        env_keys,
-                    )
-                    .ok()
-                    .and_then(|(s, _)| s)
-                    .is_some();
-                    let spec_idx = crate::settings_store::LLM_PROVIDER_SPECS
-                        .iter()
-                        .position(|(id, _)| *id == pid)
-                        .unwrap_or(0);
+                SettingsTab::Mcp => {
+                    // Tab 4 — Clean MCP HTTP Server compartment
+                    let st = &state.mcp_status;
+                    let mcp_port = state
+                        .mcp_port_draft
+                        .trim()
+                        .parse::<u16>()
+                        .unwrap_or(st.port);
                     body_ctrls.push(PanelControl {
-                        id: format!("dlg.set.llm.prov.{pid}"),
-                        rect: RectF {
-                            x: ix + (col as f32) * (card_w + card_gap),
-                            y: y + (row as f32) * (card_h + card_gap),
-                            width: card_w,
-                            height: card_h,
+                        id: "dlg.set.mcp.hdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 24.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "MCP HTTP Server".into(),
+                        value_label: if st.running {
+                            format!("Running · 127.0.0.1:{}", st.port)
+                        } else if st.error.is_some() {
+                            "Error".into()
+                        } else {
+                            "Stopped".into()
                         },
-                        kind: PanelControlKind::PillButton,
-                        label: plabel.to_string(),
-                        value_label: if connected { "Connected" } else { "API key" }.into(),
-                        active: state.provider_id == pid && connected,
+                        active: st.running,
                         slider_frac: 0.0,
                         swatch_colors: None,
-                        visual: ControlVisual::ProviderCard {
-                            model: shown_model,
-                            connected,
-                        },
-                        action: InspectorControlAction::SettingsOpenProvider(spec_idx),
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
                     });
-                }
-                y += 4.0 * card_h + 3.0 * card_gap + 42.0;
+                    y += 32.0;
 
-                // 2. Divider + Transcription section (exact Legacy y=502 / toggle y=542)
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.div1".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 1.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: String::new(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::DividerLine,
-                    action: InspectorControlAction::None,
-                });
-                y += 32.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.tr.hdr".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 22.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: "Transcription".into(),
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 38.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.autotranscribe".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 38.0 },
-                    kind: PanelControlKind::ToggleRow,
-                    label: "Automatic\ntranscription".into(),
-                    value_label: if state.auto_transcribe_import { "On" } else { "Off" }.into(),
-                    active: state.auto_transcribe_import,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::SettingsToggleRow {
-                        side_label: "Transcribe new media automatically".into(),
-                        note: None,
-                    },
-                    action: InspectorControlAction::ToggleAutoTranscribe,
-                });
-                y += 66.0;
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.enable".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                        kind: PanelControlKind::ToggleRow,
+                        label: "Enable MCP server (127.0.0.1 loopback)".into(),
+                        value_label: if st.enabled { "On" } else { "Off" }.into(),
+                        active: st.enabled,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ToggleMcpServer,
+                    });
+                    y += 46.0;
 
-                // 3. Divider + MCP server section (exact Legacy y=646)
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.div2".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 1.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: String::new(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::DividerLine,
-                    action: InspectorControlAction::None,
-                });
-                y += 28.0;
-                let st = &state.mcp_status;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.hdr".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 24.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: "MCP server".into(),
-                    value_label: if st.running {
-                        "Running"
-                    } else if st.error.is_some() {
-                        "Error"
-                    } else {
-                        "Off"
-                    }
-                    .into(),
-                    active: st.running,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 30.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.desc".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 38.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: "Lets Claude Code, Codex and other MCP clients inspect and edit your projects on this computer. Binds to 127.0.0.1 only, protected by an access token.".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 48.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.enable".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::ToggleRow,
-                    label: "Server".into(),
-                    value_label: if st.enabled { "On" } else { "Off" }.into(),
-                    active: st.enabled,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::SettingsToggleRow {
-                        side_label: "Enable MCP server".into(),
-                        note: None,
-                    },
-                    action: InspectorControlAction::ToggleMcpServer,
-                });
-                y += 44.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.edits".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 68.0 },
-                    kind: PanelControlKind::ToggleRow,
-                    label: "MCP edits".into(),
-                    value_label: if st.allow_edits { "Allowed" } else { "Read-only" }.into(),
-                    active: st.allow_edits,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::SettingsToggleRow {
-                        side_label: "Allow MCP clients to edit your projects, record and export".into(),
-                        note: Some("Off by default: MCP clients can only read projects, recordings, transcripts and captures until you turn this on.".into()),
-                    },
-                    action: InspectorControlAction::ToggleMcpAllowEdits,
-                });
-                y += 78.0;
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.edits".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                        kind: PanelControlKind::ToggleRow,
+                        label: "Allow MCP clients to edit projects, record and export".into(),
+                        value_label: if st.allow_edits { "Allowed" } else { "Read-only" }.into(),
+                        active: st.allow_edits,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ToggleMcpAllowEdits,
+                    });
+                    y += 48.0;
 
-                // Always keep Port & CLI setup snippets accessible below the fold (even when MCP is off, `F9-3`),
-                // while preserving exact above-the-fold `21_dialog_ai_settings.png` framing!
-                if !(st.enabled || st.running) {
-                    y = y.max(body_rect.y + body_rect.height + 16.0);
-                }
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.port".into(),
-                    rect: RectF { x: ix, y, width: iw - 94.0, height: 32.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: "Port".into(),
-                    value_label: state.mcp_port_draft.clone(),
-                    active: state.focused_input == Some(InputFocusTarget::McpPortInput),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::McpPortInput),
-                });
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.portApply".into(),
-                    rect: RectF { x: ix + iw - 88.0, y, width: 88.0, height: 32.0 },
-                    kind: PanelControlKind::ActionButton,
-                    label: "Apply".into(),
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::ApplyMcpPort,
-                });
-                y += 40.0;
-                if st.enabled || st.running {
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.port".into(),
+                        rect: RectF { x: ix, y, width: iw - 96.0, height: 34.0 },
+                        kind: PanelControlKind::TextInput,
+                        label: "Port".into(),
+                        value_label: state.mcp_port_draft.clone(),
+                        active: state.focused_input == Some(InputFocusTarget::McpPortInput),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::FocusSettingsField(
+                            InputFocusTarget::McpPortInput,
+                        ),
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.portApply".into(),
+                        rect: RectF { x: ix + iw - 88.0, y, width: 88.0, height: 34.0 },
+                        kind: PanelControlKind::ActionButton,
+                        label: "Apply".into(),
+                        value_label: String::new(),
+                        active: true,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::ApplyMcpPort,
+                    });
+                    y += 46.0;
+
                     let tok_disp = if state.mcp_show_token && !st.token.is_empty() {
                         st.token.clone()
                     } else {
@@ -984,9 +1676,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     };
                     body_ctrls.push(PanelControl {
                         id: "dlg.set.mcp.tok".into(),
-                        rect: RectF { x: ix, y, width: iw - 196.0, height: 30.0 },
+                        rect: RectF { x: ix, y, width: iw - 196.0, height: 34.0 },
                         kind: PanelControlKind::TextInput,
-                        label: "Token".into(),
+                        label: "Access Token".into(),
                         value_label: tok_disp,
                         active: false,
                         slider_frac: 0.0,
@@ -995,7 +1687,11 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         action: InspectorControlAction::ToggleMcpShowToken,
                     });
                     for (bi, (bid, blbl, act)) in [
-                        ("show", if state.mcp_show_token { "Hide" } else { "Show" }, InspectorControlAction::ToggleMcpShowToken),
+                        (
+                            "show",
+                            if state.mcp_show_token { "Hide" } else { "Show" },
+                            InspectorControlAction::ToggleMcpShowToken,
+                        ),
                         ("copy", "Copy", InspectorControlAction::CopyMcpToken),
                         ("regen", "Regen", InspectorControlAction::RegenerateMcpToken),
                     ]
@@ -1008,7 +1704,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 x: ix + iw - 190.0 + (bi as f32) * 64.0,
                                 y,
                                 width: 60.0,
-                                height: 30.0,
+                                height: 34.0,
                             },
                             kind: PanelControlKind::PillButton,
                             label: blbl.into(),
@@ -1020,406 +1716,83 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             action: act,
                         });
                     }
-                    y += 38.0;
-                }
-                let mcp_port = state
-                    .mcp_port_draft
-                    .trim()
-                    .parse::<u16>()
-                    .unwrap_or(st.port);
-                let claude_snippet = format!(
-                    "claude mcp add --transport http openscreen http://127.0.0.1:{mcp_port}/mcp"
-                );
-                let codex_snippet = format!(
-                    "codex mcp add openscreen --url http://127.0.0.1:{mcp_port}/mcp"
-                );
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.claudeSnippet".into(),
-                    rect: RectF { x: ix, y, width: iw - 134.0, height: 30.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: "Claude Code".into(),
-                    value_label: claude_snippet,
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::CopyMcpClaudeCmd,
-                });
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.copyClaude".into(),
-                    rect: RectF { x: ix + iw - 128.0, y, width: 128.0, height: 30.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "Copy Claude cmd".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::CopyMcpClaudeCmd,
-                });
-                y += 36.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.codexSnippet".into(),
-                    rect: RectF { x: ix, y, width: iw - 134.0, height: 30.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: "Codex CLI".into(),
-                    value_label: codex_snippet,
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::CopyMcpCodexCmd,
-                });
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mcp.copyCodex".into(),
-                    rect: RectF { x: ix + iw - 128.0, y, width: 128.0, height: 30.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "Copy Codex cmd".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::CopyMcpCodexCmd,
-                });
-                y += 42.0;
+                    y += 48.0;
 
-                // ── BELOW THE FOLD: T-002 Voice & TTS (Coordinator #10) ─────────
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.div3".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 1.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: String::new(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::DividerLine,
-                    action: InspectorControlAction::None,
-                });
-                y += 20.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.tts.hdr".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 22.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: "Voice & TTS".into(),
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 30.0;
-                let pw3 = (iw - 20.0) / 3.0;
-                for (pi, &pname) in TTS_PROVIDERS.iter().enumerate() {
-                    let col = pi % 3;
-                    let row = pi / 3;
                     body_ctrls.push(PanelControl {
-                        id: format!("dlg.set.tts.prov.{pi}"),
-                        rect: RectF {
-                            x: ix + (col as f32) * (pw3 + 10.0),
-                            y: y + (row as f32) * 38.0,
-                            width: pw3,
-                            height: 32.0,
-                        },
-                        kind: PanelControlKind::PillButton,
-                        label: pname.into(),
-                        value_label: String::new(),
-                        active: state.tts_provider_idx == pi,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::SelectTtsProvider(pi),
-                    });
-                }
-                y += 84.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.tts.voice".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: "Voice / Avatar ID".into(),
-                    value_label: state.tts_voice.clone(),
-                    active: state.focused_input == Some(InputFocusTarget::SettingsTtsVoice),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SettingsTtsVoice),
-                });
-                y += 42.0;
-                let tts_preview = if state.settings_tts_key_draft.is_empty() {
-                    format!("{} (click & type/paste key)", state.settings_tts_key_status)
-                } else {
-                    let n = state.settings_tts_key_draft.chars().count();
-                    if n > 8 {
-                        let head: String = state.settings_tts_key_draft.chars().take(4).collect();
-                        let tail: String = state.settings_tts_key_draft.chars().skip(n - 4).collect();
-                        format!("{head}...{tail} (unsaved)")
-                    } else {
-                        format!("{} (unsaved)", "*".repeat(n))
-                    }
-                };
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.tts.key".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: "Provider API Key".into(),
-                    value_label: tts_preview,
-                    active: state.focused_input == Some(InputFocusTarget::SettingsTtsApiKey),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SettingsTtsApiKey),
-                });
-                y += 42.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.tts.saveKey".into(),
-                    rect: RectF { x: ix, y, width: pw3, height: 32.0 },
-                    kind: PanelControlKind::ActionButton,
-                    label: "Save Key".into(),
-                    value_label: String::new(),
-                    active: true,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::SaveTtsApiKey,
-                });
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.tts.clearKey".into(),
-                    rect: RectF { x: ix + pw3 + 10.0, y, width: pw3, height: 32.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "Clear Key".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::ClearTtsApiKey,
-                });
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.tts.test".into(),
-                    rect: RectF { x: ix + (pw3 + 10.0) * 2.0, y, width: pw3, height: 32.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: if state.settings_testing_tts {
-                        "Testing…".into()
-                    } else {
-                        "Test Voiceover".into()
-                    },
-                    value_label: String::new(),
-                    active: state.settings_testing_tts,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: if state.settings_testing_tts {
-                        InspectorControlAction::None
-                    } else {
-                        InspectorControlAction::TestTtsVoice
-                    },
-                });
-                y += 46.0;
-
-                // Whisper STT Models catalog with size + installed badge + Download/Delete (`STT-5`, `F9-3`)
-                let (w_name, _, w_size) = crate::settings_store::WHISPER_MODEL_SPECS
-                    [state.whisper_model_idx % crate::settings_store::WHISPER_MODEL_SPECS.len()];
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.whisper".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 32.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: format!("Whisper STT Model: {w_name} ({w_size})"),
-                    value_label: "▾".into(),
-                    active: state
-                        .open_dropdown
-                        .as_ref()
-                        .is_some_and(|d| d.kind == DropdownKind::WhisperModel),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::OpenDropdown(DropdownKind::WhisperModel),
-                });
-                y += 38.0;
-                for (wi, &(mname, hint, msize)) in
-                    crate::settings_store::WHISPER_MODEL_SPECS.iter().enumerate()
-                {
-                    let installed = crate::settings_store::resolve_installed_whisper_model(
-                        &state.settings_dir,
-                        Some(&format!("{hint}.bin")),
-                    )
-                    .is_some_and(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.to_ascii_lowercase().contains(hint))
-                    });
-                    body_ctrls.push(PanelControl {
-                        id: format!("dlg.set.whisper.row.{wi}"),
-                        rect: RectF { x: ix, y, width: iw - 96.0, height: 28.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: format!("{mname} · {msize}"),
-                        value_label: if installed { "✓ Installed" } else { "Not installed" }.into(),
-                        active: state.whisper_model_idx == wi,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::SelectWhisperModel(wi),
-                    });
-                    body_ctrls.push(PanelControl {
-                        id: format!("dlg.set.whisper.act.{wi}"),
-                        rect: RectF { x: ix + iw - 90.0, y, width: 90.0, height: 28.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: if installed { "Delete" } else { "Download" }.into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: if installed {
-                            ControlVisual::DangerOutline
-                        } else {
-                            ControlVisual::Default
-                        },
-                        action: if installed {
-                            InspectorControlAction::DeleteWhisperModel(wi)
-                        } else {
-                            InspectorControlAction::DownloadWhisperModel(wi)
-                        },
-                    });
-                    y += 32.0;
-                }
-                y += 4.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.stt.vocab".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: "Names and terms".into(),
-                    value_label: if state.stt_vocabulary.is_empty() {
-                        "Comma-separated names, acronyms, product terms…".into()
-                    } else {
-                        state.stt_vocabulary.clone()
-                    },
-                    active: state.focused_input == Some(InputFocusTarget::SttVocabulary),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::SttVocabulary),
-                });
-                y += 40.0;
-                let lw = (iw - 30.0) / 7.0;
-                for (li, &lang) in crate::settings_store::STT_LANGUAGE_CODES.iter().enumerate() {
-                    body_ctrls.push(PanelControl {
-                        id: format!("dlg.set.stt.lang.{lang}"),
-                        rect: RectF {
-                            x: ix + (li as f32) * (lw + 5.0),
-                            y,
-                            width: lw,
-                            height: 26.0,
-                        },
-                        kind: PanelControlKind::PillButton,
-                        label: lang.to_ascii_uppercase(),
-                        value_label: String::new(),
-                        active: state.stt_language.eq_ignore_ascii_case(lang),
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::SelectSttLanguage(lang),
-                    });
-                }
-                y += 34.0;
-                let disk_mb = (state.stt_models_disk_bytes as f64) / (1024.0 * 1024.0);
-                let stt_info = if state.stt_phase != SttPhase::Idle {
-                    format!(
-                        "{} ({:.0}%)",
-                        if state.stt_progress_label.is_empty() {
-                            "Transcribing…"
-                        } else {
-                            &state.stt_progress_label
-                        },
-                        state.stt_progress_pct.clamp(0.0, 100.0)
-                    )
-                } else if state.stt_models_disk_bytes > 0 {
-                    format!("{} · {:.0} MB on disk", state.stt_status, disk_mb)
-                } else {
-                    state.stt_status.clone()
-                };
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.stt.status".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 20.0 },
-                    kind: PanelControlKind::SectionHeader,
-                    label: stt_info,
-                    value_label: state.stt_backend_label.clone(),
-                    active: state.stt_phase != SttPhase::Idle,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::None,
-                });
-                y += 26.0;
-                let bw3 = (iw - 16.0) / 3.0;
-                if state.stt_phase != SttPhase::Idle {
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.stt.cancel".into(),
-                        rect: RectF { x: ix, y, width: bw3, height: 32.0 },
-                        kind: PanelControlKind::ActionButton,
-                        label: "Cancel STT".into(),
-                        value_label: String::new(),
-                        active: true,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::DangerOutline,
-                        action: InspectorControlAction::CancelSttTranscription,
-                    });
-                } else {
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.stt.download".into(),
-                        rect: RectF { x: ix, y, width: bw3, height: 32.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Download models".into(),
+                        id: "dlg.set.mcp.cliHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "Quick Connect Commands".into(),
                         value_label: String::new(),
                         active: false,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: InspectorControlAction::DownloadSttModels,
+                        action: InspectorControlAction::None,
                     });
+                    y += 28.0;
+
+                    let claude_snippet = format!(
+                        "claude mcp add --transport http openscreen http://127.0.0.1:{mcp_port}/mcp"
+                    );
+                    let codex_snippet = format!(
+                        "codex mcp add openscreen --url http://127.0.0.1:{mcp_port}/mcp"
+                    );
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.claudeSnippet".into(),
+                        rect: RectF { x: ix, y, width: iw - 122.0, height: 36.0 },
+                        kind: PanelControlKind::TextInput,
+                        label: "Claude Code".into(),
+                        value_label: claude_snippet,
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CopyMcpClaudeCmd,
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.copyClaude".into(),
+                        rect: RectF { x: ix + iw - 114.0, y, width: 114.0, height: 36.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Copy".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CopyMcpClaudeCmd,
+                    });
+                    y += 46.0;
+
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.codexSnippet".into(),
+                        rect: RectF { x: ix, y, width: iw - 122.0, height: 36.0 },
+                        kind: PanelControlKind::TextInput,
+                        label: "Codex CLI".into(),
+                        value_label: codex_snippet,
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CopyMcpCodexCmd,
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.mcp.copyCodex".into(),
+                        rect: RectF { x: ix + iw - 114.0, y, width: 114.0, height: 36.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Copy".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::CopyMcpCodexCmd,
+                    });
+                    y += 46.0;
                 }
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.stt.delete".into(),
-                    rect: RectF { x: ix + bw3 + 8.0, y, width: bw3, height: 32.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "Delete models".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::DangerOutline,
-                    action: InspectorControlAction::DeleteSttModels,
-                });
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.stt.probe".into(),
-                    rect: RectF { x: ix + (bw3 + 8.0) * 2.0, y, width: bw3, height: 32.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "Check Runtime".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::ProbeSttRuntime,
-                });
-                y += 38.0;
-                body_ctrls.push(PanelControl {
-                    id: "dlg.set.mig.apply".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 32.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: "Migrate Electron Keys".into(),
-                    value_label: String::new(),
-                    active: false,
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::RunMigrationApply,
-                });
-                y += 48.0;
             }
 
-            let content_h = (y - start_y + 12.0).max(0.0);
+            let content_h = (y - start_y + 18.0).max(0.0);
             let max_scroll = (content_h - body_rect.height).max(0.0);
             let scroll = state.dialog_scroll_y.clamp(0.0, max_scroll);
             if scroll > 0.0 {

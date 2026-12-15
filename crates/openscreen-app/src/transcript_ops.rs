@@ -15,12 +15,15 @@ use serde::{Deserialize, Serialize};
 use openscreen_core::ai::{build_wire_request, AgentTransport, ChatMessage, ChatRole};
 use openscreen_core::ai_http::{HttpsSseTransport, HttpsTransportConfig};
 use openscreen_core::document::{
-    AudioTrackKind, AxcutDocument, AxcutTranscript, AxcutTranscriptSegment, AxcutTrimRange,
-    AxcutWord, RegionOrigin, TranscriptSegmentKind, WordSource,
+    AssetKind, AudioTrackKind, AxcutAsset, AxcutAssetAudio, AxcutAudioTrack, AxcutCameraTrack,
+    AxcutClip, AxcutDocument, AxcutTranscript, AxcutTranscriptSegment, AxcutTrimRange, AxcutWord,
+    InsertedSpeechMeta, InsertedSpeechMode, InsertedWebcamMode, RegionOrigin,
+    TranscriptSegmentKind, WordSource,
 };
 use openscreen_core::secrets::SecretString;
 use openscreen_core::store::next_unique_id;
 use openscreen_core::stt::WhisperServerConfig;
+use openscreen_core::timeline::resequence_clips;
 
 use crate::settings_store::{
     probe_stt_runtime, resolve_installed_vad_model, resolve_installed_whisper_model,
@@ -596,6 +599,850 @@ pub fn insert_synth_word(
     None
 }
 
+/// Side relative to an anchor word where new inserted speech should be spliced.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InsertSpeechSide {
+    Before,
+    #[default]
+    After,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpliceInsertedSpeechInput {
+    pub text: String,
+    pub provider: String,
+    pub voice_id: String,
+    pub mode: InsertedSpeechMode,
+    pub webcam_mode: InsertedWebcamMode,
+    pub clip_media_path: String,
+    pub audio_path: Option<String>,
+    pub animated_webcam_path: Option<String>,
+    pub duration_sec: f64,
+    pub host_asset_id: Option<String>,
+    pub anchor_word_id: Option<String>,
+    pub side: InsertSpeechSide,
+    pub caption_lane: String,
+    pub language: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpliceInsertedSpeechOutcome {
+    pub clip_id: String,
+    pub asset_id: String,
+    pub word_ids: Vec<String>,
+    pub timeline_start_sec: f64,
+    pub duration_sec: f64,
+    pub split_source_sec: f64,
+    pub host_asset_id: String,
+}
+
+fn short_speech_label(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= 36 {
+        trimmed.to_owned()
+    } else {
+        let prefix: String = trimmed.chars().take(35).collect();
+        format!("{prefix}…")
+    }
+}
+
+fn build_synth_transcript(
+    asset_id: &str,
+    text: &str,
+    duration_sec: f64,
+    language: &str,
+) -> (AxcutTranscript, Vec<String>) {
+    let dur = duration_sec.max(0.2);
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let seg_id = next_unique_id("seg_synth");
+    let mut words = Vec::with_capacity(tokens.len());
+    let mut word_ids = Vec::with_capacity(tokens.len());
+
+    if !tokens.is_empty() {
+        let weights: Vec<f64> = tokens
+            .iter()
+            .map(|t| (t.chars().count().max(1)) as f64)
+            .collect();
+        let total_w: f64 = weights.iter().sum::<f64>().max(1.0);
+        let mut cursor = 0.0_f64;
+        for (tok, w) in tokens.iter().zip(weights.iter()) {
+            let span = dur * (*w / total_w);
+            let s0 = cursor;
+            let s1 = (cursor + span).min(dur);
+            cursor = s1;
+            let wid = next_unique_id("word_synth");
+            word_ids.push(wid.clone());
+            words.push(AxcutWord {
+                id: wid,
+                segment_id: seg_id.clone(),
+                start_sec: s0,
+                end_sec: s1.max(s0 + 0.02),
+                text: (*tok).to_owned(),
+                original_text: None,
+                source: Some(WordSource::Synth),
+            });
+        }
+    }
+
+    let transcript = AxcutTranscript {
+        asset_id: asset_id.to_owned(),
+        language: if language.trim().is_empty() {
+            "en".to_owned()
+        } else {
+            language.trim().to_owned()
+        },
+        source_dsl_path: None,
+        source_json_path: None,
+        segments: vec![AxcutTranscriptSegment {
+            id: seg_id,
+            kind: TranscriptSegmentKind::Speech,
+            start_sec: 0.0,
+            end_sec: dur,
+            text: text.trim().to_owned(),
+            word_ids: word_ids.clone(),
+        }],
+        words,
+    };
+    (transcript, word_ids)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rederive_anchored_span_ms(
+    clips: &[AxcutClip],
+    clip_id: Option<&str>,
+    src_start: Option<f64>,
+    src_end: Option<f64>,
+    fallback_start_ms: f64,
+    fallback_end_ms: f64,
+    insert_ruler_sec: f64,
+    delta_sec: f64,
+) -> (f64, f64) {
+    if let (Some(cid), Some(ss), Some(se)) = (clip_id, src_start, src_end) {
+        if let Some(c) = clips.iter().find(|c| c.id == cid) {
+            let c_s0 = c.source_start_sec;
+            let c_s1 = c.resolved_source_end_sec();
+            let clamped_s = ss.clamp(c_s0, c_s1);
+            let clamped_e = se.clamp(clamped_s, c_s1);
+            let ns = (c.timeline_start_sec + (clamped_s - c_s0)) * 1000.0;
+            let ne = (c.timeline_start_sec + (clamped_e - c_s0)) * 1000.0;
+            return (ns.max(0.0), ne.max(ns + 10.0));
+        }
+    }
+    let split_ms = insert_ruler_sec * 1000.0;
+    let delta_ms = delta_sec * 1000.0;
+    if fallback_start_ms >= split_ms - 1.0 {
+        let ns = (fallback_start_ms + delta_ms).max(0.0);
+        let ne = (fallback_end_ms + delta_ms).max(ns + 10.0);
+        (ns, ne)
+    } else if fallback_end_ms > split_ms + 1.0 {
+        (fallback_start_ms, (fallback_end_ms + delta_ms).max(fallback_start_ms + 10.0))
+    } else {
+        (fallback_start_ms, fallback_end_ms)
+    }
+}
+
+/// Fan out clip-anchored regions across a split (`left_id` -> `left_id` + `right_id`)
+/// and re-derive ruler timestamps after a timeline shift of `delta_sec` at `insert_ruler_sec`.
+fn fan_out_and_rederive_regions(
+    doc: &mut AxcutDocument,
+    split_ids: Option<(&str, &str, f64)>,
+    insert_ruler_sec: f64,
+    delta_sec: f64,
+) {
+    if let Some((left_id, right_id, split_src)) = split_ids {
+        // Fan out trims anchored to `left_id`.
+        let mut extra_trims = Vec::new();
+        for t in &mut doc.timeline.trim_ranges {
+            if t.clip_id.as_deref() == Some(left_id) {
+                if t.start_sec >= split_src - 1e-4 {
+                    t.clip_id = Some(right_id.to_owned());
+                } else if t.end_sec > split_src + 1e-4 {
+                    let mut right_t = t.clone();
+                    right_t.id = next_unique_id("trim");
+                    right_t.clip_id = Some(right_id.to_owned());
+                    right_t.start_sec = split_src;
+                    t.end_sec = split_src;
+                    extra_trims.push(right_t);
+                }
+            }
+        }
+        doc.timeline.trim_ranges.extend(extra_trims);
+
+        // Fan out zooms anchored to `left_id`.
+        let mut extra_zooms = Vec::new();
+        for z in &mut doc.zoom_ranges {
+            if z.clip_id.as_deref() == Some(left_id) {
+                if let (Some(ss), Some(se)) = (z.source_start_sec, z.source_end_sec) {
+                    if ss >= split_src - 1e-4 {
+                        z.clip_id = Some(right_id.to_owned());
+                    } else if se > split_src + 1e-4 {
+                        let mut rz = z.clone();
+                        rz.id = next_unique_id("zoom");
+                        rz.clip_id = Some(right_id.to_owned());
+                        rz.source_start_sec = Some(split_src);
+                        z.source_end_sec = Some(split_src);
+                        extra_zooms.push(rz);
+                    }
+                }
+            }
+        }
+        doc.zoom_ranges.extend(extra_zooms);
+
+        // Fan out annotations anchored to `left_id`.
+        let mut extra_ann = Vec::new();
+        for a in &mut doc.annotations {
+            if a.clip_id.as_deref() == Some(left_id) {
+                if let (Some(ss), Some(se)) = (a.source_start_sec, a.source_end_sec) {
+                    if ss >= split_src - 1e-4 {
+                        a.clip_id = Some(right_id.to_owned());
+                    } else if se > split_src + 1e-4 {
+                        let mut ra = a.clone();
+                        ra.id = next_unique_id("ann");
+                        ra.clip_id = Some(right_id.to_owned());
+                        ra.source_start_sec = Some(split_src);
+                        a.source_end_sec = Some(split_src);
+                        extra_ann.push(ra);
+                    }
+                }
+            }
+        }
+        doc.annotations.extend(extra_ann);
+
+        // Fan out existing user layout regions (NEVER inserting new LayoutLane pills!).
+        if let Some(lrs) = doc.layout_regions.as_mut() {
+            let mut extra_lr = Vec::new();
+            for lr in lrs.iter_mut() {
+                if lr.clip_id.as_deref() == Some(left_id) {
+                    if let (Some(ss), Some(se)) = (lr.source_start_sec, lr.source_end_sec) {
+                        if ss >= split_src - 1e-4 {
+                            lr.clip_id = Some(right_id.to_owned());
+                        } else if se > split_src + 1e-4 {
+                            let mut rlr = lr.clone();
+                            rlr.id = next_unique_id("layout");
+                            rlr.clip_id = Some(right_id.to_owned());
+                            rlr.source_start_sec = Some(split_src);
+                            lr.source_end_sec = Some(split_src);
+                            extra_lr.push(rlr);
+                        }
+                    }
+                }
+            }
+            lrs.extend(extra_lr);
+        }
+    }
+
+    let clips_snapshot = doc.timeline.clips.clone();
+    for z in &mut doc.zoom_ranges {
+        let (ns, ne) = rederive_anchored_span_ms(
+            &clips_snapshot,
+            z.clip_id.as_deref(),
+            z.source_start_sec,
+            z.source_end_sec,
+            z.start_ms,
+            z.end_ms,
+            insert_ruler_sec,
+            delta_sec,
+        );
+        z.start_ms = ns;
+        z.end_ms = ne;
+    }
+    for a in &mut doc.annotations {
+        let (ns, ne) = rederive_anchored_span_ms(
+            &clips_snapshot,
+            a.clip_id.as_deref(),
+            a.source_start_sec,
+            a.source_end_sec,
+            a.start_ms,
+            a.end_ms,
+            insert_ruler_sec,
+            delta_sec,
+        );
+        a.start_ms = ns;
+        a.end_ms = ne;
+    }
+    if let Some(lrs) = doc.layout_regions.as_mut() {
+        for lr in lrs.iter_mut() {
+            let (ns, ne) = rederive_anchored_span_ms(
+                &clips_snapshot,
+                lr.clip_id.as_deref(),
+                lr.source_start_sec,
+                lr.source_end_sec,
+                lr.start_ms,
+                lr.end_ms,
+                insert_ruler_sec,
+                delta_sec,
+            );
+            lr.start_ms = ns;
+            lr.end_ms = ne;
+        }
+    }
+    for r in &mut doc.timeline.speed_ranges {
+        if r.start_sec >= insert_ruler_sec - 1e-4 {
+            r.start_sec = (r.start_sec + delta_sec).max(0.0);
+            r.end_sec = (r.end_sec + delta_sec).max(r.start_sec + 0.05);
+        } else if r.end_sec > insert_ruler_sec + 1e-4 {
+            r.end_sec = (r.end_sec + delta_sec).max(r.start_sec + 0.05);
+        }
+    }
+    for r in &mut doc.timeline.mute_ranges {
+        if r.start_sec >= insert_ruler_sec - 1e-4 {
+            r.start_sec = (r.start_sec + delta_sec).max(0.0);
+            r.end_sec = (r.end_sec + delta_sec).max(r.start_sec + 0.05);
+        } else if r.end_sec > insert_ruler_sec + 1e-4 {
+            r.end_sec = (r.end_sec + delta_sec).max(r.start_sec + 0.05);
+        }
+    }
+}
+
+/// Splice ONE atomic inserted-speech clip into the Main Clip Track (`[Clip A] [✨ AI Speech] [Clip B]`)
+/// — or split & shift a voiceover take when `caption_lane == "voiceover"`.
+/// Never creates a new timeline lane and never mutates `doc.layout_regions` (`LayoutLane`);
+/// `openscreen_core::scene::build_scene_description` compiles the forced internal layout
+/// (`NoWebcam` or `PictureInPicture`) directly from `clip.inserted_speech`.
+pub fn splice_inserted_speech_clip(
+    doc: &mut AxcutDocument,
+    input: SpliceInsertedSpeechInput,
+) -> Result<SpliceInsertedSpeechOutcome> {
+    let clean_text = input.text.trim().to_owned();
+    if clean_text.is_empty() {
+        bail!("inserted speech text cannot be empty");
+    }
+    let dur = input.duration_sec.max(0.25);
+
+    if input.caption_lane == "voiceover" {
+        let synth_asset_id = format!("ext:{}", next_unique_id("synth"));
+        let audio_file = input
+            .audio_path
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| input.clip_media_path.clone());
+        doc.assets.push(AxcutAsset {
+            id: synth_asset_id.clone(),
+            kind: AssetKind::Audio,
+            label: short_speech_label(&clean_text),
+            original_path: audio_file,
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(dur),
+            size_bytes: None,
+            video: None,
+            audio: Some(AxcutAssetAudio {
+                codec: "pcm_s16le".into(),
+                sample_rate: 48_000,
+                channels: 2,
+            }),
+            transcription_failure: None,
+            camera_track: None,
+        });
+        let (tr, word_ids) =
+            build_synth_transcript(&synth_asset_id, &clean_text, dur, &input.language);
+        doc.transcripts.push(tr);
+
+        let vo_words = build_transcript_words(doc, "voiceover");
+        let anchor = input
+            .anchor_word_id
+            .as_deref()
+            .and_then(|aid| vo_words.iter().find(|w| w.word_id == aid));
+        let (insert_ms, host_asset_id, split_src) = if let Some(w) = anchor {
+            let ms = match input.side {
+                InsertSpeechSide::Before => w.timeline_start_sec * 1000.0,
+                InsertSpeechSide::After => w.timeline_end_sec * 1000.0,
+            };
+            let s = match input.side {
+                InsertSpeechSide::Before => w.start_sec,
+                InsertSpeechSide::After => w.end_sec,
+            };
+            (ms, w.asset_id.clone(), s)
+        } else {
+            let end_ms = doc
+                .audio_tracks
+                .iter()
+                .filter(|t| t.kind == AudioTrackKind::Voiceover)
+                .map(|t| t.end_ms)
+                .fold(0.0_f64, f64::max);
+            (
+                end_ms,
+                input.host_asset_id.clone().unwrap_or_default(),
+                end_ms / 1000.0,
+            )
+        };
+
+        let dur_ms = dur * 1000.0;
+        // Split any overlapping voiceover track at `insert_ms` and shift downstream takes right.
+        let mut split_right: Vec<AxcutAudioTrack> = Vec::new();
+        for t in &mut doc.audio_tracks {
+            if t.kind != AudioTrackKind::Voiceover {
+                continue;
+            }
+            if t.start_ms >= insert_ms - 1.0 {
+                t.start_ms += dur_ms;
+                t.end_ms += dur_ms;
+            } else if t.end_ms > insert_ms + 20.0 {
+                let cut_offset_sec = ((insert_ms - t.start_ms) / 1000.0).max(0.0);
+                let orig_src_start = t.source_start_sec.unwrap_or(0.0);
+                let orig_src_end = t.source_end_sec.unwrap_or(t.duration_sec);
+                let split_at = (orig_src_start + cut_offset_sec).min(orig_src_end);
+                let mut right = t.clone();
+                right.id = next_unique_id("voiceover");
+                right.start_ms = insert_ms + dur_ms;
+                right.end_ms = t.end_ms + dur_ms;
+                right.source_start_sec = Some(split_at);
+                right.source_end_sec = Some(orig_src_end);
+                t.end_ms = insert_ms;
+                t.source_end_sec = Some(split_at);
+                split_right.push(right);
+            }
+        }
+        let track_id = next_unique_id("voiceover_synth");
+        doc.audio_tracks.push(AxcutAudioTrack {
+            id: track_id.clone(),
+            track_id: Some("voiceover".into()),
+            start_ms: insert_ms,
+            end_ms: insert_ms + dur_ms,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(dur),
+            asset_id: synth_asset_id.clone(),
+            kind: AudioTrackKind::Voiceover,
+            duration_sec: dur,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 30,
+            fade_out_ms: 40,
+            end_overflow_ms: None,
+            muted: false,
+            label: format!("AI Speech: {}", short_speech_label(&clean_text)),
+            origin: RegionOrigin::User,
+        });
+        doc.audio_tracks.extend(split_right);
+        doc.audio_tracks
+            .sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms));
+
+        return Ok(SpliceInsertedSpeechOutcome {
+            clip_id: track_id,
+            asset_id: synth_asset_id,
+            word_ids,
+            timeline_start_sec: insert_ms / 1000.0,
+            duration_sec: dur,
+            split_source_sec: split_src,
+            host_asset_id,
+        });
+    }
+
+    // Recording lane: resolve host clip and cut source time.
+    if doc.timeline.clips.is_empty() {
+        bail!("project has no timeline clips to splice inserted speech into");
+    }
+    let rec_words = build_transcript_words(doc, "recording");
+    let anchor = input
+        .anchor_word_id
+        .as_deref()
+        .and_then(|aid| rec_words.iter().find(|w| w.word_id == aid));
+
+    let (host_clip_idx, t_src) = if let Some(w) = anchor {
+        let cut = match input.side {
+            InsertSpeechSide::Before => w.start_sec,
+            InsertSpeechSide::After => w.end_sec,
+        };
+        let idx = w
+            .clip_id
+            .as_deref()
+            .and_then(|cid| doc.timeline.clips.iter().position(|c| c.id == cid))
+            .or_else(|| {
+                doc.timeline.clips.iter().position(|c| {
+                    c.asset_id == w.asset_id
+                        && cut >= c.source_start_sec - 0.05
+                        && cut <= c.resolved_source_end_sec() + 0.05
+                })
+            })
+            .unwrap_or_else(|| doc.timeline.clips.len() - 1);
+        (idx, cut)
+    } else if let Some(aid) = input.host_asset_id.as_deref() {
+        let idx = doc
+            .timeline
+            .clips
+            .iter()
+            .rposition(|c| c.asset_id == aid && !c.is_synth_speech())
+            .unwrap_or_else(|| doc.timeline.clips.len() - 1);
+        let end_src = doc.timeline.clips[idx].resolved_source_end_sec();
+        (idx, end_src)
+    } else {
+        let idx = doc
+            .timeline
+            .clips
+            .iter()
+            .rposition(|c| !c.is_synth_speech())
+            .unwrap_or_else(|| doc.timeline.clips.len() - 1);
+        let end_src = doc.timeline.clips[idx].resolved_source_end_sec();
+        (idx, end_src)
+    };
+
+    let host_clip = doc.timeline.clips[host_clip_idx].clone();
+    let host_asset = doc.assets.iter().find(|a| a.id == host_clip.asset_id).cloned();
+    let host_video = host_asset.as_ref().and_then(|a| a.video.clone());
+    let host_cam_dims = host_asset
+        .as_ref()
+        .and_then(|a| a.camera_track.as_ref())
+        .map(|ct| (ct.width, ct.height));
+
+    let synth_asset_id = format!("ext:{}", next_unique_id("synth"));
+    let camera_track = if input.webcam_mode == InsertedWebcamMode::AnimatePip {
+        input
+            .animated_webcam_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| AxcutCameraTrack {
+                source_path: p.to_owned(),
+                start_ms: 0.0,
+                offset_ms: 0,
+                visible: true,
+                width: host_cam_dims.and_then(|d| d.0),
+                height: host_cam_dims.and_then(|d| d.1),
+            })
+    } else {
+        None
+    };
+
+    doc.assets.push(AxcutAsset {
+        id: synth_asset_id.clone(),
+        kind: AssetKind::Video,
+        label: short_speech_label(&clean_text),
+        original_path: input.clip_media_path,
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(dur),
+        size_bytes: None,
+        video: host_video,
+        audio: (input.mode == InsertedSpeechMode::Voice).then(|| AxcutAssetAudio {
+            codec: "aac".into(),
+            sample_rate: 48_000,
+            channels: 2,
+        }),
+        transcription_failure: None,
+        camera_track,
+    });
+
+    let (synth_tr, word_ids) =
+        build_synth_transcript(&synth_asset_id, &clean_text, dur, &input.language);
+    doc.transcripts.push(synth_tr);
+
+    let synth_clip_id = next_unique_id("clip_synth");
+    let synth_clip = AxcutClip {
+        id: synth_clip_id.clone(),
+        asset_id: synth_asset_id.clone(),
+        source_start_sec: 0.0,
+        source_end_sec: Some(dur),
+        timeline_start_sec: 0.0,
+        timeline_end_sec: dur,
+        word_refs: word_ids.clone(),
+        origin: RegionOrigin::User,
+        reason: format!("AI Speech ({})", input.provider),
+        crop_region: None,
+        rotation: None,
+        inserted_speech: Some(InsertedSpeechMeta {
+            text: clean_text,
+            provider: input.provider,
+            voice_id: input.voice_id,
+            mode: input.mode,
+            webcam_mode: input.webcam_mode,
+            parent_source_asset_id: host_clip.asset_id.clone(),
+            split_source_sec: t_src,
+            animated_webcam_path: input.animated_webcam_path,
+        }),
+    };
+
+    let c_s0 = host_clip.source_start_sec;
+    let c_s1 = host_clip.resolved_source_end_sec();
+    let clamped_cut = t_src.clamp(c_s0, c_s1);
+
+    let split_ids: Option<(String, String, f64)> = if host_clip.is_synth_speech() {
+        // Insert adjacent to an existing synth clip without splitting it.
+        let insert_idx = match input.side {
+            InsertSpeechSide::Before => host_clip_idx,
+            InsertSpeechSide::After => host_clip_idx + 1,
+        };
+        doc.timeline.clips.insert(insert_idx, synth_clip);
+        None
+    } else if clamped_cut <= c_s0 + 0.02 {
+        doc.timeline.clips.insert(host_clip_idx, synth_clip);
+        None
+    } else if clamped_cut >= c_s1 - 0.02 {
+        doc.timeline.clips.insert(host_clip_idx + 1, synth_clip);
+        None
+    } else {
+        let right_id = next_unique_id("clip");
+        let left_len = (clamped_cut - c_s0).max(0.001);
+        let right_len = (c_s1 - clamped_cut).max(0.001);
+        let left = AxcutClip {
+            source_end_sec: Some(clamped_cut),
+            timeline_start_sec: host_clip.timeline_start_sec,
+            timeline_end_sec: host_clip.timeline_start_sec + left_len,
+            ..host_clip.clone()
+        };
+        let right = AxcutClip {
+            id: right_id.clone(),
+            source_start_sec: clamped_cut,
+            source_end_sec: Some(c_s1),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: right_len,
+            word_refs: Vec::new(),
+            ..host_clip.clone()
+        };
+        let left_id = left.id.clone();
+        doc.timeline
+            .clips
+            .splice(host_clip_idx..=host_clip_idx, [left, synth_clip, right]);
+        Some((left_id, right_id, clamped_cut))
+    };
+
+    doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+    let timeline_start_sec = doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| c.id == synth_clip_id)
+        .map(|c| c.timeline_start_sec)
+        .unwrap_or(0.0);
+
+    let split_ref = split_ids
+        .as_ref()
+        .map(|(l, r, s)| (l.as_str(), r.as_str(), *s));
+    fan_out_and_rederive_regions(doc, split_ref, timeline_start_sec, dur);
+
+    Ok(SpliceInsertedSpeechOutcome {
+        clip_id: synth_clip_id,
+        asset_id: synth_asset_id,
+        word_ids,
+        timeline_start_sec,
+        duration_sec: dur,
+        split_source_sec: clamped_cut,
+        host_asset_id: host_clip.asset_id,
+    })
+}
+
+/// Update an existing atomic inserted-speech clip in place (re-generated voice, updated text,
+/// subtitle-only switch, or attaching an opt-in `AnimatePip` continuity webcam clip).
+#[allow(clippy::too_many_arguments)]
+pub fn replace_inserted_speech_clip(
+    doc: &mut AxcutDocument,
+    clip_id: &str,
+    new_text: &str,
+    provider: &str,
+    voice_id: &str,
+    mode: InsertedSpeechMode,
+    webcam_mode: InsertedWebcamMode,
+    clip_media_path: Option<&str>,
+    animated_webcam_path: Option<String>,
+    new_duration_sec: f64,
+) -> Result<SpliceInsertedSpeechOutcome> {
+    let clean_text = new_text.trim().to_owned();
+    if clean_text.is_empty() {
+        bail!("inserted speech text cannot be empty");
+    }
+    let dur = new_duration_sec.max(0.25);
+    let idx = doc
+        .timeline
+        .clips
+        .iter()
+        .position(|c| c.id == clip_id && c.is_synth_speech())
+        .ok_or_else(|| anyhow::anyhow!("inserted speech clip `{clip_id}` not found"))?;
+
+    let old_dur = (doc.timeline.clips[idx].timeline_end_sec
+        - doc.timeline.clips[idx].timeline_start_sec)
+        .max(0.0);
+    let old_start = doc.timeline.clips[idx].timeline_start_sec;
+    let synth_asset_id = doc.timeline.clips[idx].asset_id.clone();
+    let old_meta = doc.timeline.clips[idx]
+        .inserted_speech
+        .clone()
+        .expect("is_synth_speech checked");
+    let host_cam_dims = doc
+        .assets
+        .iter()
+        .find(|a| a.id == old_meta.parent_source_asset_id)
+        .and_then(|a| a.camera_track.as_ref())
+        .map(|ct| (ct.width, ct.height));
+
+    let effective_webcam_path = animated_webcam_path.or(old_meta.animated_webcam_path);
+    if let Some(asset) = doc.assets.iter_mut().find(|a| a.id == synth_asset_id) {
+        asset.label = short_speech_label(&clean_text);
+        if let Some(mp) = clip_media_path.filter(|s| !s.trim().is_empty()) {
+            asset.original_path = mp.to_owned();
+        }
+        asset.duration_sec = Some(dur);
+        asset.audio = (mode == InsertedSpeechMode::Voice).then(|| AxcutAssetAudio {
+            codec: "aac".into(),
+            sample_rate: 48_000,
+            channels: 2,
+        });
+        asset.camera_track = if webcam_mode == InsertedWebcamMode::AnimatePip {
+            effective_webcam_path
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+                .map(|p| AxcutCameraTrack {
+                    source_path: p.to_owned(),
+                    start_ms: 0.0,
+                    offset_ms: 0,
+                    visible: true,
+                    width: host_cam_dims.and_then(|d| d.0),
+                    height: host_cam_dims.and_then(|d| d.1),
+                })
+        } else {
+            None
+        };
+    }
+
+    let lang = doc
+        .transcripts
+        .iter()
+        .find(|t| t.asset_id == synth_asset_id)
+        .map(|t| t.language.clone())
+        .unwrap_or_else(|| "en".into());
+    let (new_tr, word_ids) = build_synth_transcript(&synth_asset_id, &clean_text, dur, &lang);
+    if let Some(existing) = doc
+        .transcripts
+        .iter_mut()
+        .find(|t| t.asset_id == synth_asset_id)
+    {
+        *existing = new_tr;
+    } else {
+        doc.transcripts.push(new_tr);
+    }
+
+    let clip = &mut doc.timeline.clips[idx];
+    clip.source_start_sec = 0.0;
+    clip.source_end_sec = Some(dur);
+    clip.timeline_end_sec = clip.timeline_start_sec + dur;
+    clip.word_refs = word_ids.clone();
+    clip.reason = format!("AI Speech ({provider})");
+    clip.inserted_speech = Some(InsertedSpeechMeta {
+        text: clean_text,
+        provider: provider.to_owned(),
+        voice_id: voice_id.to_owned(),
+        mode,
+        webcam_mode,
+        parent_source_asset_id: old_meta.parent_source_asset_id.clone(),
+        split_source_sec: old_meta.split_source_sec,
+        animated_webcam_path: effective_webcam_path,
+    });
+
+    doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+    let delta = dur - old_dur;
+    if delta.abs() > 1e-4 {
+        fan_out_and_rederive_regions(doc, None, old_start + old_dur, delta);
+    }
+
+    let timeline_start_sec = doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| c.id == clip_id)
+        .map(|c| c.timeline_start_sec)
+        .unwrap_or(old_start);
+    Ok(SpliceInsertedSpeechOutcome {
+        clip_id: clip_id.to_owned(),
+        asset_id: synth_asset_id,
+        word_ids,
+        timeline_start_sec,
+        duration_sec: dur,
+        split_source_sec: old_meta.split_source_sec,
+        host_asset_id: old_meta.parent_source_asset_id,
+    })
+}
+
+/// Remove an atomic inserted-speech clip (by clip id or its synthetic asset id), prune its
+/// synthetic asset/transcript, ripple downstream regions left, and cleanly rejoin contiguous
+/// `Clip A + Clip B` back into one uninterrupted clip.
+pub fn remove_inserted_speech_clip(doc: &mut AxcutDocument, clip_or_asset_id: &str) -> bool {
+    let Some(removed_idx) = doc.timeline.clips.iter().position(|c| {
+        c.is_synth_speech()
+            && (c.id == clip_or_asset_id || c.asset_id == clip_or_asset_id)
+    }) else {
+        return false;
+    };
+    let removed = doc.timeline.clips.remove(removed_idx);
+    let rem_start = removed.timeline_start_sec;
+    let rem_dur = (removed.timeline_end_sec - removed.timeline_start_sec).max(0.0);
+    let synth_asset_id = removed.asset_id.clone();
+
+    if !doc.timeline.clips.iter().any(|c| c.asset_id == synth_asset_id) {
+        doc.assets.retain(|a| a.id != synth_asset_id);
+        doc.transcripts.retain(|t| t.asset_id != synth_asset_id);
+        if doc
+            .transcript
+            .as_ref()
+            .is_some_and(|t| t.asset_id == synth_asset_id)
+        {
+            doc.transcript = None;
+        }
+    }
+
+    doc.timeline
+        .trim_ranges
+        .retain(|t| t.clip_id.as_deref() != Some(removed.id.as_str()));
+    doc.zoom_ranges
+        .retain(|z| z.clip_id.as_deref() != Some(removed.id.as_str()));
+    doc.annotations
+        .retain(|a| a.clip_id.as_deref() != Some(removed.id.as_str()));
+    if let Some(lrs) = doc.layout_regions.as_mut() {
+        lrs.retain(|lr| lr.clip_id.as_deref() != Some(removed.id.as_str()));
+    }
+
+    // Rejoin contiguous `Clip A + Clip B` into one uninterrupted clip.
+    if removed_idx > 0 && removed_idx < doc.timeline.clips.len() {
+        let left_idx = removed_idx - 1;
+        let right_idx = removed_idx;
+        let can_rejoin = {
+            let left = &doc.timeline.clips[left_idx];
+            let right = &doc.timeline.clips[right_idx];
+            !left.is_synth_speech()
+                && !right.is_synth_speech()
+                && left.asset_id == right.asset_id
+                && (left.resolved_source_end_sec() - right.source_start_sec).abs() <= 0.05
+                && left.crop_region == right.crop_region
+                && left.rotation == right.rotation
+        };
+        if can_rejoin {
+            let right = doc.timeline.clips.remove(right_idx);
+            let left_id = doc.timeline.clips[left_idx].id.clone();
+            doc.timeline.clips[left_idx].source_end_sec = right.source_end_sec;
+            let joined_len = (right.resolved_source_end_sec()
+                - doc.timeline.clips[left_idx].source_start_sec)
+                .max(0.001);
+            doc.timeline.clips[left_idx].timeline_end_sec =
+                doc.timeline.clips[left_idx].timeline_start_sec + joined_len;
+            for t in &mut doc.timeline.trim_ranges {
+                if t.clip_id.as_deref() == Some(right.id.as_str()) {
+                    t.clip_id = Some(left_id.clone());
+                }
+            }
+            for z in &mut doc.zoom_ranges {
+                if z.clip_id.as_deref() == Some(right.id.as_str()) {
+                    z.clip_id = Some(left_id.clone());
+                }
+            }
+            for a in &mut doc.annotations {
+                if a.clip_id.as_deref() == Some(right.id.as_str()) {
+                    a.clip_id = Some(left_id.clone());
+                }
+            }
+            if let Some(lrs) = doc.layout_regions.as_mut() {
+                for lr in lrs {
+                    if lr.clip_id.as_deref() == Some(right.id.as_str()) {
+                        lr.clip_id = Some(left_id.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+    fan_out_and_rederive_regions(doc, None, rem_start + rem_dur, -rem_dur);
+    true
+}
+
 /// Add non-destructive `AxcutTrimRange` entries for speech gaps >= `min_gap_sec`.
 pub fn cut_silences(doc: &mut AxcutDocument, min_gap_sec: f64) -> usize {
     let words = build_transcript_words(doc, "recording");
@@ -938,6 +1785,7 @@ mod tests {
             reason: "Take".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.transcripts.push(AxcutTranscript {
             asset_id: "a1".into(),
@@ -1014,5 +1862,147 @@ mod tests {
         assert_eq!(cut_fillers(&mut doc), 1);
         assert_eq!(cut_silences(&mut doc, 1.0), 1);
         assert_eq!(doc.timeline.trim_ranges.len(), 2);
+    }
+
+    #[test]
+    fn round15_splice_replace_remove_inserted_speech_clip_and_voiceover_lane() {
+        let mut doc = sample_doc();
+        // Add a clip-anchored zoom after word w2 (at 3.0..5.0s) so we verify fan-out + shift!
+        doc.zoom_ranges.push(openscreen_core::document::AxcutZoomRegion {
+            id: "z1".into(),
+            start_ms: 3000.0,
+            end_ms: 5000.0,
+            clip_id: Some("c1".into()),
+            source_start_sec: Some(3.0),
+            source_end_sec: Some(5.0),
+            depth: 2,
+            focus: openscreen_core::document::ZoomFocus { cx: 0.5, cy: 0.5 },
+            focus_mode: Some(openscreen_core::document::ZoomFocusMode::Manual),
+            rotation_preset: None,
+            custom_scale: None,
+            source: Some(openscreen_core::document::ZoomSource::Manual),
+            hide_cursor: None,
+        });
+
+        // 1. Splice inserted speech after w2 (`end_sec = 1.3s`)
+        let outcome = splice_inserted_speech_clip(
+            &mut doc,
+            SpliceInsertedSpeechInput {
+                text: "Let me show export presets".into(),
+                provider: "gemini".into(),
+                voice_id: "Kore".into(),
+                mode: InsertedSpeechMode::Voice,
+                webcam_mode: InsertedWebcamMode::HideWebcam,
+                clip_media_path: "synth_1.mp4".into(),
+                audio_path: Some("synth_1.wav".into()),
+                animated_webcam_path: None,
+                duration_sec: 3.0,
+                host_asset_id: None,
+                anchor_word_id: Some("w2".into()),
+                side: InsertSpeechSide::After,
+                caption_lane: "recording".into(),
+                language: "en".into(),
+            },
+        )
+        .unwrap();
+
+        // Must produce 3 clips: [c1 (0..1.3), c_synth (1.3..4.3), c_right (4.3..13.0)]
+        assert_eq!(doc.timeline.clips.len(), 3);
+        assert!(!doc.timeline.clips[0].is_synth_speech());
+        assert!(doc.timeline.clips[1].is_synth_speech());
+        assert!(!doc.timeline.clips[2].is_synth_speech());
+        assert!((doc.timeline.clips[1].timeline_start_sec - 1.3).abs() < 1e-4);
+        assert!((doc.timeline.clips[1].timeline_end_sec - 4.3).abs() < 1e-4);
+        assert!((doc.timeline.clips[2].timeline_end_sec - 13.0).abs() < 1e-4);
+        assert!(doc.layout_regions.is_none(), "ZERO LayoutLane pollution allowed!");
+        assert!(doc.audio_tracks.is_empty(), "ZERO AudioLane pill allowed for Main Clip insert!");
+        assert_eq!(outcome.word_ids.len(), 5);
+        // Downstream zoom z1 must now anchor to right clip and start at 3.0 + 3.0 = 6.0s (6000ms)!
+        assert_eq!(
+            doc.zoom_ranges[0].clip_id.as_deref(),
+            Some(doc.timeline.clips[2].id.as_str())
+        );
+        assert!((doc.zoom_ranges[0].start_ms - 6000.0).abs() < 5.0);
+
+        // 2. Replace inserted speech with longer duration (5.0s) + AnimatePip
+        let rep = replace_inserted_speech_clip(
+            &mut doc,
+            &outcome.clip_id,
+            "A noticeably longer spoken sentence here now",
+            "elevenlabs",
+            "JBFqnCBsd6RMkjVDRZzb",
+            InsertedSpeechMode::Voice,
+            InsertedWebcamMode::AnimatePip,
+            Some("synth_2.mp4"),
+            Some("bridge.mp4".into()),
+            5.0,
+        )
+        .unwrap();
+        assert!((rep.duration_sec - 5.0).abs() < 1e-4);
+        assert!((doc.timeline.clips[2].timeline_end_sec - 15.0).abs() < 1e-4);
+        assert!((doc.zoom_ranges[0].start_ms - 8000.0).abs() < 5.0);
+        assert_eq!(
+            doc.timeline.clips[1]
+                .inserted_speech
+                .as_ref()
+                .unwrap()
+                .webcam_mode,
+            InsertedWebcamMode::AnimatePip
+        );
+
+        // 3. Remove inserted speech clip -> rejoins c1 + right half cleanly back to 10.0s!
+        assert!(remove_inserted_speech_clip(&mut doc, &outcome.clip_id));
+        assert_eq!(doc.timeline.clips.len(), 1);
+        assert!((doc.timeline.clips[0].timeline_end_sec - 10.0).abs() < 1e-4);
+        assert_eq!(doc.zoom_ranges[0].clip_id.as_deref(), Some("c1"));
+        assert!((doc.zoom_ranges[0].start_ms - 3000.0).abs() < 5.0);
+        assert!(!doc.assets.iter().any(|a| a.id == outcome.asset_id));
+
+        // 4. Voiceover lane splice does NOT lengthen video clips!
+        doc.audio_tracks.push(AxcutAudioTrack {
+            id: "vo1".into(),
+            track_id: Some("voiceover".into()),
+            start_ms: 0.0,
+            end_ms: 4000.0,
+            clip_id: None,
+            source_start_sec: Some(0.0),
+            source_end_sec: Some(4.0),
+            asset_id: "vo_a1".into(),
+            kind: AudioTrackKind::Voiceover,
+            duration_sec: 4.0,
+            offset_ms: 0,
+            gain_db: 0.0,
+            loop_enabled: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            end_overflow_ms: None,
+            muted: false,
+            label: "Voiceover 1".into(),
+            origin: RegionOrigin::User,
+        });
+        let vo_out = splice_inserted_speech_clip(
+            &mut doc,
+            SpliceInsertedSpeechInput {
+                text: "Extra voiceover note".into(),
+                provider: "gemini".into(),
+                voice_id: "Kore".into(),
+                mode: InsertedSpeechMode::Voice,
+                webcam_mode: InsertedWebcamMode::HideWebcam,
+                clip_media_path: "vo_synth.wav".into(),
+                audio_path: Some("vo_synth.wav".into()),
+                animated_webcam_path: None,
+                duration_sec: 2.0,
+                host_asset_id: Some("vo_a1".into()),
+                anchor_word_id: None,
+                side: InsertSpeechSide::After,
+                caption_lane: "voiceover".into(),
+                language: "en".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.timeline.clips.len(), 1);
+        assert!((doc.timeline.clips[0].timeline_end_sec - 10.0).abs() < 1e-4);
+        assert_eq!(doc.audio_tracks.len(), 2);
+        assert!((vo_out.timeline_start_sec - 4.0).abs() < 1e-4);
     }
 }

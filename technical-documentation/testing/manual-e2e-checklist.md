@@ -517,6 +517,75 @@ must be visible, and at the insertion point rather than at the end of the clip.
 - [ ] Ask the assistant to correct a misheard name and confirm it does; ask it to rewrite an **inserted** word and confirm it refuses with a reason rather than resizing generated media.
 - [ ] **Against a packaged build**: confirm typing between two words does nothing, that double-clicking an amber word does not open an editor, and that the transcript hint does not advertise adding words. Correcting an ordinary word must still work — that one ships.
 
+### Transcript text insertion with AI voice synthesis & webcam continuity (ElevenLabs active; Gemini/HeyGen gated) — post-2.5.0
+
+Inserting a forgotten spoken passage inside the Transcript pane splices **one single atomic clip**
+directly into the **Main Clip Track** (`[Clip 1A] [✨ "Inserted text…" · 3.2s] [Clip 1B]`) — with
+**zero new timeline lanes, zero separate `AudioLane` pills, and zero `LayoutLane` pollution**.
+Video, synthesized audio (or silent subtitle-only clip), transcript words, and forced webcam layout
+override (`NoWebcam` by default, or opt-in `PictureInPicture` when animated) are welded onto that
+single non-draggable clip and compiled directly inside `openscreen-core/src/scene.rs`.
+
+**Active provider scope**: **ElevenLabs** is the active cloud TTS & video-continuity provider
+(`CLOUD_TTS_GEMINI_ENABLED = false`, `CLOUD_TTS_HEYGEN_ENABLED = false`). Gemini TTS and HeyGen
+checks below are gated and apply whenever those switches are flipped back to `true`. Store keys
+safely in the OS vault using `scripts/set-openscreen-tts-keys.ps1` (or env var
+`ELEVENLABS_API_KEY`; optional `GEMINI_API_KEY` / `HEYGEN_API_KEY` when re-enabled). If a key or
+paid video tier is absent on the test machine, record only those checks as `skipped: <reason>`,
+never as passed.
+
+**AI Settings 4-Tab Compartmentalization, Security, Provider Gating & Live Voices (`GET /v1/voices` + `POST /v1/voices/add`)**
+
+- [ ] Open *AI settings* and verify the clean 4-tab layout (**`Chat AI`** | **`Voice & Avatar`** | **`Transcription`** | **`MCP Server`**) with generous spacing, zero overlapping text, fixed tab bar on scroll, and scroll reset on tab switch.
+- [ ] On **`Voice & Avatar`**, verify **ElevenLabs** is selected by default with **`TTS Model: Eleven v4 Turbo`** (`eleven_v4_turbo`) and all 6 live models selectable (`eleven_v4_turbo`, `eleven_v4`, `eleven_v3`, `eleven_multilingual_v2`, `eleven_flash_v2_5`, `eleven_turbo_v2_5`), and confirm **Gemini TTS** and **HeyGen** are hidden while gated off (and hidden from Audio Inspector and Transcript Insertion Card provider dropdowns).
+- [ ] Verify ElevenLabs displays `Vault (xxxx…yyyy)` or `Env (xxxx…yyyy)` and **never** renders or logs the raw API key in inputs, UIA nodes, screenshots, or `main.log`.
+- [ ] Confirm live account voices populate asynchronously via `GET https://api.elevenlabs.io/v1/voices` with **`Auto-clone from recording`** (`Auto`) at index 0 in the insertion card Voice dropdown, followed by personal/cloned voices (`Pro Clone`, `Cloned`) sorted **first** ahead of premade voices.
+- [ ] Confirm the honest auto-clone disclosure note is visible in both **`AI settings → Voice & Avatar`** and the **Transcript Insertion Card**.
+- [ ] Attempt to synthesize with an unconfigured provider and confirm an actionable inline error message appears with zero crash and zero document corruption.
+
+**ElevenLabs Transparent Single-Pass Auto-Clone & TTS Insertion — Atomic Clip Default (`NoWebcam` Auto-Hide, Zero Lane Pollution)**
+
+- [ ] On a webcam recording with a transcript, open **Transcript**, click a word mid-sentence (between two adjacent spoken words), and activate **`+ Insert speech`** (or press `I`).
+- [ ] Verify Voice defaults to **`Auto-clone from recording`** and the inline **`Animate webcam (PiP)`** toggle defaults to **OFF** (`NoWebcam`).
+- [ ] Type a 1-sentence forgotten passage (e.g. `"Let me also show you the export presets here."`) and activate **`Insert`** (single click, single pass!).
+- [ ] Confirm the UI stays 100% responsive with clear step progress (`Step 1/2: Cloning speaker voice from recording…` -> `Step 2/2: Generating cloned speech (Eleven v4 Turbo)…` + `Cancel`), caches the cloned `voice_id` on `doc.legacy_editor["autoClonedVoiceId"]` so a second insertion skips Step 1 in `0s`, and finishes cleanly (`eleven_v4_turbo`, `mp3_44100_128 -> 48 kHz WAV`).
+- [ ] Confirm **`Reset project clone`** appears once cached, and clicking it cleanly removes the temporary cloned voice via `DELETE /v1/voices/{voice_id}` and clears `autoClonedVoiceId`.
+- [ ] Confirm the Transcript displays the inserted words as highlighted **`✨`** pills immediately after the anchor word, and clicking words *after* the insertion still seeks to their exact original frames (shifted right by the exact synthesized duration).
+- [ ] Confirm the Timeline splits the host clip into three clips (`[Clip 1A] [✨ "Let me also…" · Xs] [Clip 1B]`) with a distinct violet/amber `Sparkles` clip card, real non-flat waveform peaks, and inline `Trash2` badge — and confirm **zero new `LayoutLane` pills** and **zero separate `AudioLane` pills** were added!
+- [ ] Attempt to drag-reorder the `✨` inserted speech clip on the Main Clip Track and confirm it stays locked (non-draggable) so voice, transcript, and layout can never slide out of sync.
+- [ ] Play across `[t_insert - 1.5s .. t_insert + dur_tts + 1.5s]` in live preview and confirm:
+  - original speech stops cleanly at `t_insert` with zero overlap against the ElevenLabs voice;
+  - ElevenLabs TTS audio plays cleanly through WASAPI/CoreAudio/PipeWire with exact measured clip duration (no clipped final syllable and no >0.5 s trailing dead silence);
+  - screen holds the crisp cut frame while the webcam **smoothly hides** (`0.2 s` transition to `NoWebcam`, even if prior layout was PiP, Side-by-side, or fullscreen Camera-only) at `t_insert` and **smoothly reappears** as `Clip 1B` resumes;
+  - captions render the inserted text over the inserted clip and resume exact sync on `Clip 1B`.
+- [ ] Click the inserted `✨` span (or its Main Clip Track card) to open the contextual **Inserted Speech Inspector**, switch ElevenLabs voice in the Voice dropdown, click **`Regenerate voice`**, and confirm the voice audibly changes.
+- [ ] Insert a passage in **`Subtitle only`** mode and confirm it splices an atomic silent clip with captions and automatic `NoWebcam` transition without requiring any API key.
+
+**Opt-In Single-Key PiP Webcam Continuity (`Animate webcam (PiP)`)**
+
+- [ ] **[active — ElevenLabs `creatify-aurora-2` via `inline_base64`]** Either enable the inline **`Animate webcam (PiP)`** toggle directly inside the Transcript Insertion Card (single-pass `Step 1/3` Auto-clone -> `Step 2/3` Cloned TTS -> `Step 3/3` Animate PiP) **or** select an existing ElevenLabs inserted-speech clip and click **`Animate webcam (PiP)`**: confirm `POST /v1/flows/video` (`model_id: "creatify-aurora-2"`, `inline_base64` JPEG + WAV, `720p`, zero orphan `/v1/assets`) either produces a real animated PiP clip composited in `PictureInPicture` with a smooth `~150 ms` end-frame crossfade (and clicking **`Hide webcam (Screen only)`** switches back cleanly), **OR** on a `402` / `paid_plan_required` / `insufficient_credits` plan response keeps the newly generated cloned speech clip and falls back gracefully to `Hide webcam` with a clear notice and zero crash or audio loss.
+- [ ] **[gated — when `CLOUD_TTS_GEMINI_ENABLED = true` + billed Gemini Veo access]** Select a Gemini inserted-speech clip and click **`Animate webcam (PiP)`**: confirm async Veo 3.1 progress (`start_frame` + `end_frame`) transitions smoothly into `PictureInPicture` or falls back cleanly to `Hide webcam` on billing/tier/safety error.
+- [ ] **[gated — when `CLOUD_TTS_HEYGEN_ENABLED = true` + `HEYGEN_API_KEY`]** Select a HeyGen inserted-speech clip and click **`Animate webcam (PiP)`**: confirm HeyGen v3 upload/render/poll completes into `PictureInPicture` and falls back cleanly on error.
+
+**Edit, Regenerate, Delete-Rejoins-Halves, Voiceover Lane & Undo**
+
+- [ ] Select an inserted `✨` clip, edit its text in the contextual **Inserted Speech Inspector** to a noticeably **longer** sentence, click **`Regenerate voice`**, and confirm the clip and downstream timeline shift grow cleanly; repeat with a **shorter** sentence and confirm they shrink back.
+- [ ] Press `Ctrl/Cmd+Z` once after an insertion and confirm `Clip 1A + Clip 1B` rejoin into the original single clip, `✨` pills disappear, and timeline duration restores in one step; `Ctrl/Cmd+Shift+Z` redoes cleanly.
+- [ ] Delete an inserted clip from **either** the Transcript hover `Trash2` chip **or** the Timeline clip card `Trash2` badge (or Inspector `Delete & rejoin clip`), and confirm `Clip 1A + Clip 1B` cleanly rejoin into one continuous clip with zero gap in one Undoable step.
+- [ ] Switch Transcript to the **Voiceover** lane, insert text inside a voiceover take, and confirm the take splits and shifts without lengthening the video timeline.
+
+**MP4 Export Verification (`ffprobe` + `ebur128` + Frame Check)**
+
+- [ ] Export a project containing a real **ElevenLabs TTS** (`NoWebcam` default) insertion to 1080p MP4 and verify programmatically:
+  - `ffprobe -v error -show_entries stream=codec_type,duration -of default=nw=1 <export.mp4>`: audio and video durations agree within 1 frame (`<= 1/fps`);
+  - `ffmpeg -i <export.mp4> -af ebur128=peak=true -f null -`: integrated loudness near `-16 LUFS`, true peak `<= -1.0 dBTP` (no clipping on synthesized speech);
+  - `ffmpeg -i <export.mp4> -af silencedetect=noise=-45dB:d=0.6 -f null -`: synthesized speech spans contain real vocal energy (not silent placeholders);
+  - `ffmpeg -ss <t_insert + dur/2> -i <export.mp4> -frames:v 1 mid_insert.png`: inspect exported frame at 100% and verify webcam is hidden in default `HideWebcam` mode (or in `PictureInPicture` when `AnimatePip` was opted in) and captions show the inserted words.
+
+**MCP Invocation**
+
+- [ ] With MCP server enabled and `allowEdits` ON, call `getAudioProviders` (verify `defaultProvider: "elevenlabs"`, `elevenlabs.enabled: true`, `gemini.enabled: false`, `heygen.enabled: false`, redacted `configured` and `supportsVideoContinuity` flags with zero secret leakage), confirm calling `insertTranscriptSpeech` with disabled `provider: "gemini"` returns `"Temporarily disabled; use elevenlabs"`, then call `createCheckpoint` and `insertTranscriptSpeech` with default `provider: "elevenlabs"` + `webcamMode: "hide-webcam"`: confirm atomic clip splice + real audio + zero `LayoutLane` pollution persist cleanly, `restoreCheckpoint` rolls back cleanly, and with `allowEdits` OFF the call returns `consent_required`.
+
 ### Names and terms, transcript undo — post-2.0.0
 
 - [ ] In the Media tab, select a source and confirm its transcript card has a *Names and terms* field above *Regenerate as*, empty by default.

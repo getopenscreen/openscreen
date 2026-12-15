@@ -1964,6 +1964,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.zoom_ranges.push(AxcutZoomRegion {
             id: "z1".into(),

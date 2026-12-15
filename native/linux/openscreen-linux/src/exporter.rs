@@ -88,6 +88,7 @@ mod tests {
             reason: "Main".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
 
         let mp4_state = ExportDialogState::default();

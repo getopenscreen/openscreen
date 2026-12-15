@@ -55,10 +55,24 @@ impl ZeroCopyGpuPipeline {
                         None,
                     ),
                     ActiveDialog::Settings => (
-                        "AI settings",
+                        "AI Settings",
                         Some(
-                            "Choose a provider. Your keys are stored securely on this computer."
-                                .to_string(),
+                            match state.settings_tab {
+                                crate::ui_model::SettingsTab::Llm
+                                | crate::ui_model::SettingsTab::SafeStorageMigration => {
+                                    "Choose your AI chat provider and model. Keys stay encrypted on this device."
+                                }
+                                crate::ui_model::SettingsTab::TtsHeygen => {
+                                    "ElevenLabs voice synthesis, automatic speaker cloning, and PiP avatar continuity."
+                                }
+                                crate::ui_model::SettingsTab::AudioStt => {
+                                    "Local Whisper speech-to-text models, default language, and custom terms."
+                                }
+                                crate::ui_model::SettingsTab::Mcp => {
+                                    "Connect Claude Code, Codex, and local MCP clients over loopback HTTP."
+                                }
+                            }
+                            .to_string(),
                         ),
                         None,
                     ),
@@ -163,15 +177,40 @@ impl ZeroCopyGpuPipeline {
                 self.draw_edit_clip_canvas(state, layout)?;
             } else if state.dialog == ActiveDialog::Export {
                 self.draw_export_dialog_extras(state, dialog_rect)?;
+            } else if state.dialog == ActiveDialog::Settings {
+                // Sleek segmented 4-tab bar track behind `dlg.set.tab.*`
+                let track_r = RectF {
+                    x: dialog_rect.x + 24.0,
+                    y: dialog_rect.y + 80.0,
+                    width: (dialog_rect.width - 48.0).max(200.0),
+                    height: 38.0,
+                };
+                let track_bg = self.make_brush(tokens.surface_2)?;
+                let track_bd = self.make_brush(tokens.border)?;
+                self.fill_round(track_r, 11.0, &track_bg);
+                self.stroke_round(track_r, 11.0, &track_bd, 1.0);
+                // Subtle framed content compartment card behind scrollable tab body
+                if let Some(body_r) = layout.dialog_body_rect {
+                    let card_r = RectF {
+                        x: dialog_rect.x + 20.0,
+                        y: body_r.y - 2.0,
+                        width: (dialog_rect.width - 40.0).max(200.0),
+                        height: (body_r.height + 4.0).max(120.0),
+                    };
+                    let card_bg = self.make_brush(tokens.surface_2.with_alpha(0.32))?;
+                    self.fill_round(card_r, 12.0, &card_bg);
+                    self.stroke_round(card_r, 12.0, &track_bd, 1.0);
+                }
             }
 
             if let Some(body_r) = layout.dialog_body_rect {
-                // Separate fixed chrome (close button + footer) from clipped scrollable body controls
+                // Separate fixed chrome (close button + tab bar + footer) from clipped scrollable body controls
                 let mut fixed_ctrls = Vec::new();
                 let mut body_ctrls = Vec::new();
                 for ctrl in &layout.dialog_controls {
                     let is_fixed = ctrl.id == "dlg.closeX"
                         || ctrl.id == "dlg.set.back"
+                        || ctrl.id.starts_with("dlg.set.tab.")
                         || ctrl.id.starts_with("dlg.sc.reset")
                         || ctrl.id.starts_with("dlg.sc.cancel")
                         || ctrl.id.starts_with("dlg.sc.save")

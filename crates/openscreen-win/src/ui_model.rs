@@ -483,6 +483,8 @@ pub struct TimelinePillRect {
     pub kind: TimelinePillKind,
     pub label: String,
     pub selected: bool,
+    #[serde(default)]
+    pub is_synth_speech: bool,
     pub rect: RectF,
 }
 
@@ -659,6 +661,12 @@ pub enum DropdownKind {
     MediaTranscriptLang,
     TimelineContext,
     MediaCardContext,
+    TranscriptInsertProvider,
+    TranscriptInsertVoice,
+    InsertedClipProvider,
+    InsertedClipVoice,
+    SettingsTtsVoice,
+    SettingsElevenLabsModel,
 }
 
 /// Action executed when a row inside `OpenDropdownState` is activated via click or `Enter`.
@@ -680,6 +688,12 @@ pub enum DropdownOptionAction {
     ContextEditClip(String),
     ContextRevealInExplorer(String),
     ContextAddMediaToTimeline(String),
+    SelectTranscriptInsertProvider(String),
+    SelectTranscriptInsertVoice(String),
+    SelectInsertedClipProvider(String),
+    SelectInsertedClipVoice(String),
+    SelectSettingsTtsVoice(String),
+    SelectElevenLabsModel(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -842,6 +856,7 @@ pub enum ControlVisual {
         edited: bool,
         editing: bool,
         blanked: bool,
+        synth: bool,
     },
     SilencePill {
         trimmed: bool,
@@ -976,6 +991,33 @@ pub enum InspectorControlAction {
     StartEditSelectedWord,
     CommitEditSelectedWord,
     InsertSynthWord,
+    OpenTranscriptInsertCard,
+    CloseTranscriptInsertCard,
+    SetTranscriptInsertSide(bool),
+    SetTranscriptInsertSubtitleOnly(bool),
+    CycleTranscriptInsertProvider,
+    CycleTranscriptInsertVoice,
+    SelectTranscriptInsertProvider(String),
+    SelectTranscriptInsertVoice(String),
+    SelectSettingsTtsVoice(String),
+    SelectElevenLabsModel(String),
+    RefreshElevenLabsVoices,
+    CloneVoiceFromRecording,
+    ToggleTranscriptInsertAnimatePip,
+    ResetProjectVoiceClone,
+    SubmitTranscriptInsert,
+    CancelTranscriptInsert,
+    SelectInsertedSpeechClip(String),
+    CloseInsertedSpeechInspector,
+    CycleInsertedClipProvider,
+    CycleInsertedClipVoice,
+    SelectInsertedClipProvider(String),
+    SelectInsertedClipVoice(String),
+    SetInsertedClipSubtitleOnly(bool),
+    RegenerateInsertedSpeechClip(String),
+    AnimateInsertedSpeechWebcam(String),
+    SetInsertedSpeechHideWebcam(String),
+    DeleteInsertedSpeechClip(String),
     CutTranscriptSilences,
     CutTranscriptFillers,
     SetZoomDepth(u8),
@@ -3081,6 +3123,8 @@ pub enum InputFocusTarget {
     McpPortInput,
     PresetNameInput,
     TranscriptWordEdit,
+    TranscriptInsertText,
+    InsertedClipEditText,
     SttVocabulary,
     TtsScriptInput,
     EditClipCropField(EditClipCropField),
@@ -3371,6 +3415,34 @@ pub struct EditorPilotState {
     pub hover_tooltip_since: Option<std::time::Instant>,
     pub hover_tooltip_visible: bool,
     pub hover_tooltip_last_closed_at: Option<std::time::Instant>,
+    // Round 15 — Atomic Inserted-Speech Clip composer & contextual inspector
+    pub transcript_insert_open: bool,
+    pub transcript_insert_text: String,
+    pub transcript_insert_anchor_word_id: Option<String>,
+    pub transcript_insert_anchor_label: String,
+    pub transcript_insert_side_after: bool,
+    pub transcript_insert_subtitle_only: bool,
+    pub transcript_insert_provider: String,
+    pub transcript_insert_voice: String,
+    pub transcript_insert_animate_pip: bool,
+    pub transcript_insert_busy: bool,
+    pub transcript_insert_status: String,
+    pub transcript_insert_error: Option<String>,
+    pub selected_inserted_clip_id: Option<String>,
+    pub inserted_clip_edit_text: String,
+    pub inserted_clip_edit_provider: String,
+    pub inserted_clip_edit_voice: String,
+    pub inserted_clip_edit_subtitle_only: bool,
+    pub inserted_clip_animate_busy: bool,
+    pub inserted_clip_status: String,
+    // Round 15.5 — Live ElevenLabs voice catalog (`GET /v1/voices`) & Instant Voice Cloning
+    pub elevenlabs_voices: Vec<crate::settings_store::TtsVoiceOption>,
+    pub elevenlabs_voices_loading: bool,
+    pub elevenlabs_voices_loaded: bool,
+    pub elevenlabs_voices_status: String,
+    pub elevenlabs_model_id: String,
+    pub voice_clone_busy: bool,
+    pub voice_clone_status: String,
 }
 
 /// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
@@ -3755,7 +3827,7 @@ impl EditorPilotState {
             onnx_ready,
             output_gain_pct: 100.0,
             voice_enhance_enabled,
-            tts_provider_idx: 0,
+            tts_provider_idx: crate::settings_store::default_tts_provider_index(),
             status_banner: None,
             cursor_visible,
             cursor_auto_hide,
@@ -3863,7 +3935,7 @@ impl EditorPilotState {
             settings_api_key_status: "Not set".into(),
             stt_language: "auto".into(),
             stt_status: "Not checked".into(),
-            tts_voice: "Kore".into(),
+            tts_voice: crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID.into(),
             settings_tts_key_draft: String::new(),
             settings_tts_key_status: "Not set".into(),
             migration_status: "Ready".into(),
@@ -3949,7 +4021,206 @@ impl EditorPilotState {
             hover_tooltip_since: None,
             hover_tooltip_visible: false,
             hover_tooltip_last_closed_at: None,
+            transcript_insert_open: false,
+            transcript_insert_text: String::new(),
+            transcript_insert_anchor_word_id: None,
+            transcript_insert_anchor_label: String::new(),
+            transcript_insert_side_after: true,
+            transcript_insert_subtitle_only: false,
+            transcript_insert_provider: crate::settings_store::DEFAULT_TTS_PROVIDER_ID.into(),
+            transcript_insert_voice: crate::settings_store::AUTO_CLONE_VOICE_ID.into(),
+            transcript_insert_animate_pip: false,
+            transcript_insert_busy: false,
+            transcript_insert_status: String::new(),
+            transcript_insert_error: None,
+            selected_inserted_clip_id: None,
+            inserted_clip_edit_text: String::new(),
+            inserted_clip_edit_provider: crate::settings_store::DEFAULT_TTS_PROVIDER_ID.into(),
+            inserted_clip_edit_voice: crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID.into(),
+            inserted_clip_edit_subtitle_only: false,
+            inserted_clip_animate_busy: false,
+            inserted_clip_status: String::new(),
+            elevenlabs_voices: Vec::new(),
+            elevenlabs_voices_loading: false,
+            elevenlabs_voices_loaded: false,
+            elevenlabs_voices_status: String::new(),
+            elevenlabs_model_id: crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID.into(),
+            voice_clone_busy: false,
+            voice_clone_status: String::new(),
         }
+    }
+
+    /// Project-cached ElevenLabs voice ID created by transparent Auto-Clone (`doc.legacy_editor["autoClonedVoiceId"]`).
+    pub fn cached_auto_cloned_voice_id(&self) -> Option<String> {
+        self.doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("autoClonedVoiceId"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn set_cached_auto_cloned_voice_id(&mut self, voice_id: Option<&str>) {
+        match voice_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => {
+                set_legacy_editor_field(&mut self.doc, "autoClonedVoiceId", serde_json::json!(id));
+                self.dirty = true;
+            }
+            None => {
+                if let Some(obj) = self
+                    .doc
+                    .legacy_editor
+                    .as_mut()
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    if obj.remove("autoClonedVoiceId").is_some() {
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Live ElevenLabs voices when fetched, falling back cleanly to curated provider defaults.
+    pub fn voices_for_provider(&self, provider_id: &str) -> Vec<crate::settings_store::TtsVoiceOption> {
+        if provider_id == "elevenlabs" && !self.elevenlabs_voices.is_empty() {
+            return self.elevenlabs_voices.clone();
+        }
+        crate::settings_store::voices_for_tts_provider(provider_id)
+            .iter()
+            .map(|&(id, name)| crate::settings_store::TtsVoiceOption {
+                voice_id: id.to_owned(),
+                name: name.to_owned(),
+                category: "premade".into(),
+                badge: None,
+            })
+            .collect()
+    }
+
+    /// Voice options for the Transcript Insertion Card: prepends `"Auto-clone from recording"`
+    /// at index 0 for ElevenLabs ahead of real account voices from `GET /v1/voices`.
+    pub fn insert_card_voices_for_provider(
+        &self,
+        provider_id: &str,
+    ) -> Vec<crate::settings_store::TtsVoiceOption> {
+        let mut list = Vec::new();
+        if provider_id == "elevenlabs" {
+            let cached = self.cached_auto_cloned_voice_id().is_some();
+            list.push(crate::settings_store::TtsVoiceOption {
+                voice_id: crate::settings_store::AUTO_CLONE_VOICE_ID.to_owned(),
+                name: "Auto-clone from recording".to_owned(),
+                category: "auto".into(),
+                badge: Some(if cached { "Cached" } else { "Auto" }.into()),
+            });
+        }
+        list.extend(self.voices_for_provider(provider_id));
+        list
+    }
+
+    pub fn voice_display_label(&self, provider_id: &str, voice_id: &str) -> String {
+        if voice_id == crate::settings_store::AUTO_CLONE_VOICE_ID {
+            return if self.cached_auto_cloned_voice_id().is_some() {
+                "Auto-clone (Cached)".to_owned()
+            } else {
+                "Auto-clone from recording".to_owned()
+            };
+        }
+        let voices = self.voices_for_provider(provider_id);
+        if let Some(found) = voices.iter().find(|v| v.voice_id == voice_id) {
+            return found.display_label();
+        }
+        if voice_id.trim().is_empty() {
+            let def_id = crate::settings_store::default_voice_for_tts_provider(provider_id);
+            if let Some(found) = voices.iter().find(|v| v.voice_id == def_id) {
+                return found.display_label();
+            }
+            def_id.to_owned()
+        } else {
+            voice_id.to_owned()
+        }
+    }
+
+    /// Apply freshly fetched ElevenLabs account voices (sorted personal/cloned first).
+    /// Keeps `AUTO_CLONE_VOICE_ID` untouched as the Transcript Insertion Card default while
+    /// promoting the user's top personal/cloned voice for AI Settings when still on stock Rachel.
+    pub fn apply_fetched_elevenlabs_voices(
+        &mut self,
+        voices: Vec<crate::settings_store::TtsVoiceOption>,
+    ) {
+        self.elevenlabs_voices_loading = false;
+        self.elevenlabs_voices_loaded = true;
+        let count = voices.len();
+        let top_personal = voices
+            .first()
+            .filter(|v| v.badge.is_some())
+            .map(|v| v.voice_id.clone());
+        self.elevenlabs_voices = voices;
+        if let Some(personal_id) = top_personal {
+            if self.inserted_clip_edit_provider == "elevenlabs"
+                && (self.inserted_clip_edit_voice.trim().is_empty()
+                    || self.inserted_clip_edit_voice == crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID)
+            {
+                self.inserted_clip_edit_voice = personal_id.clone();
+            }
+            let active_id = crate::settings_store::TTS_PROVIDER_SPECS
+                [self.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()]
+                .0;
+            if active_id == "elevenlabs"
+                && (self.tts_voice.trim().is_empty()
+                    || self.tts_voice == crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID)
+            {
+                self.tts_voice = personal_id;
+            }
+        }
+        self.elevenlabs_voices_status = if count == 0 {
+            "No ElevenLabs voices returned".into()
+        } else {
+            format!("{count} ElevenLabs voices loaded")
+        };
+    }
+
+    pub fn select_inserted_speech_clip(&mut self, clip_id: &str) -> bool {
+        let Some(clip) = self
+            .doc
+            .timeline
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id && c.is_synth_speech())
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(meta) = clip.inserted_speech else {
+            return false;
+        };
+        self.selected_id = Some(clip.id.clone());
+        self.selected_inserted_clip_id = Some(clip.id);
+        self.inserted_clip_edit_text = meta.text;
+        self.inserted_clip_edit_provider = if meta.provider.trim().is_empty()
+            || !crate::settings_store::is_tts_provider_enabled(&meta.provider)
+        {
+            crate::settings_store::DEFAULT_TTS_PROVIDER_ID.into()
+        } else {
+            meta.provider
+        };
+        self.inserted_clip_edit_voice = if meta.voice_id.trim().is_empty()
+            || (self.inserted_clip_edit_provider == "elevenlabs" && meta.voice_id == "Kore")
+        {
+            crate::settings_store::default_voice_for_tts_provider(&self.inserted_clip_edit_provider)
+                .to_owned()
+        } else {
+            meta.voice_id
+        };
+        self.inserted_clip_edit_subtitle_only =
+            meta.mode == openscreen_core::document::InsertedSpeechMode::SubtitleOnly;
+        self.inserted_clip_status.clear();
+        self.transcript_insert_open = false;
+        self.facet = InspectorFacet::Transcript;
+        self.transcript_subtab = TranscriptSubtab::Transcript;
+        self.inspector_open = true;
+        true
     }
 
     pub fn has_clearable_timeline_regions(&self) -> bool {
@@ -4243,16 +4514,36 @@ impl EditorPilotState {
         }
         // `mute_recording` is strictly per-project (`legacyEditor.recordingMuted`, default false);
         // never let global `tts-config.json` overwrite an open project's mute state.
-        self.tts_provider_idx = crate::settings_store::TTS_PROVIDER_SPECS
-            .iter()
-            .position(|(id, _, _, _)| *id == loaded.tts_audio_config.tts_provider)
-            .unwrap_or(0);
-        self.tts_voice = if loaded.tts_audio_config.tts_voice.trim().is_empty() {
-            crate::settings_store::TTS_PROVIDER_SPECS[self.tts_provider_idx]
-                .2
-                .to_string()
+        let saved_tts_enabled =
+            crate::settings_store::is_tts_provider_enabled(&loaded.tts_audio_config.tts_provider);
+        self.tts_provider_idx = if saved_tts_enabled {
+            crate::settings_store::TTS_PROVIDER_SPECS
+                .iter()
+                .position(|(id, _, _, _)| *id == loaded.tts_audio_config.tts_provider)
+                .unwrap_or_else(crate::settings_store::default_tts_provider_index)
+        } else {
+            crate::settings_store::default_tts_provider_index()
+        };
+        let (hydrated_tts_id, _, hydrated_def_voice, _) =
+            crate::settings_store::TTS_PROVIDER_SPECS[self.tts_provider_idx];
+        self.tts_voice = if !saved_tts_enabled || loaded.tts_audio_config.tts_voice.trim().is_empty()
+        {
+            hydrated_def_voice.to_string()
         } else {
             loaded.tts_audio_config.tts_voice.clone()
+        };
+        self.transcript_insert_provider = hydrated_tts_id.to_owned();
+        self.transcript_insert_voice = if hydrated_tts_id == "elevenlabs" {
+            crate::settings_store::AUTO_CLONE_VOICE_ID.to_owned()
+        } else {
+            self.tts_voice.clone()
+        };
+        self.inserted_clip_edit_provider = hydrated_tts_id.to_owned();
+        self.inserted_clip_edit_voice = self.tts_voice.clone();
+        self.elevenlabs_model_id = if loaded.tts_audio_config.elevenlabs_model_id.trim().is_empty() {
+            crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID.to_owned()
+        } else {
+            loaded.tts_audio_config.elevenlabs_model_id.clone()
         };
 
         let models_dir = config_dir.join("models");
@@ -4401,6 +4692,7 @@ impl EditorPilotState {
             tts_audio_config: crate::settings_store::NativeTtsAudioConfig {
                 tts_provider: tts_id.to_string(),
                 tts_voice: self.tts_voice.clone(),
+                elevenlabs_model_id: self.elevenlabs_model_id.clone(),
                 whisper_model: WHISPER_MODELS[self.whisper_model_idx % WHISPER_MODELS.len()]
                     .to_string(),
                 stt_language: self.stt_language.clone(),
@@ -5884,10 +6176,32 @@ impl EditorPilotState {
                 self.scene_dirty = true;
             }
             InspectorControlAction::SelectTtsProvider(idx) => {
-                let next = idx % crate::settings_store::TTS_PROVIDER_SPECS.len();
+                let cand = idx % crate::settings_store::TTS_PROVIDER_SPECS.len();
+                let next = if crate::settings_store::is_tts_provider_enabled(
+                    crate::settings_store::TTS_PROVIDER_SPECS[cand].0,
+                ) {
+                    cand
+                } else {
+                    crate::settings_store::default_tts_provider_index()
+                };
                 self.tts_provider_idx = next;
                 let (id, _, default_voice, _) = crate::settings_store::TTS_PROVIDER_SPECS[next];
-                self.tts_voice = default_voice.to_string();
+                let picked_voice = if id == "elevenlabs" {
+                    self.elevenlabs_voices
+                        .first()
+                        .filter(|v| v.badge.is_some())
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| default_voice.to_string())
+                } else {
+                    default_voice.to_string()
+                };
+                self.tts_voice = picked_voice.clone();
+                self.transcript_insert_provider = id.to_owned();
+                self.transcript_insert_voice = if id == "elevenlabs" {
+                    crate::settings_store::AUTO_CLONE_VOICE_ID.to_owned()
+                } else {
+                    picked_voice
+                };
                 set_legacy_editor_field(&mut self.doc, "ttsProvider", serde_json::json!(id));
             }
             InspectorControlAction::GenerateVoiceover => {
@@ -6289,6 +6603,243 @@ impl EditorPilotState {
                     self.focused_input = None;
                 }
             }
+            InspectorControlAction::OpenTranscriptInsertCard => {
+                self.facet = InspectorFacet::Transcript;
+                self.transcript_subtab = TranscriptSubtab::Transcript;
+                self.inspector_open = true;
+                self.selected_id = None;
+                self.selected_inserted_clip_id = None;
+                self.transcript_insert_open = true;
+                self.transcript_insert_error = None;
+                self.transcript_insert_status.clear();
+                let lane = self.caption_settings.caption_lane.clone();
+                let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                let anchor = self
+                    .selected_transcript_word_id
+                    .as_deref()
+                    .and_then(|wid| words.iter().find(|w| w.word_id == wid));
+                if let Some(w) = anchor {
+                    self.transcript_insert_anchor_word_id = Some(w.word_id.clone());
+                    let at_sec = if self.transcript_insert_side_after {
+                        w.timeline_end_sec
+                    } else {
+                        w.timeline_start_sec
+                    };
+                    self.transcript_insert_anchor_label =
+                        format!("\"{}\" ({})", w.text, format_timecode(at_sec));
+                } else {
+                    self.transcript_insert_anchor_word_id = None;
+                    let end_s = raw_timeline_duration_sec(&self.doc);
+                    self.transcript_insert_anchor_label =
+                        format!("end ({})", format_timecode(end_s));
+                }
+                self.focused_input = Some(InputFocusTarget::TranscriptInsertText);
+            }
+            InspectorControlAction::CloseTranscriptInsertCard => {
+                self.transcript_insert_open = false;
+                self.transcript_insert_error = None;
+                if self.focused_input == Some(InputFocusTarget::TranscriptInsertText) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::SetTranscriptInsertSide(after) => {
+                self.transcript_insert_side_after = after;
+                if let Some(wid) = self.transcript_insert_anchor_word_id.clone() {
+                    let lane = self.caption_settings.caption_lane.clone();
+                    let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+                    if let Some(w) = words.iter().find(|item| item.word_id == wid) {
+                        let at_sec = if after {
+                            w.timeline_end_sec
+                        } else {
+                            w.timeline_start_sec
+                        };
+                        self.transcript_insert_anchor_label =
+                            format!("\"{}\" ({})", w.text, format_timecode(at_sec));
+                    }
+                }
+            }
+            InspectorControlAction::SetTranscriptInsertSubtitleOnly(sub_only) => {
+                self.transcript_insert_subtitle_only = sub_only;
+            }
+            InspectorControlAction::CycleTranscriptInsertProvider => {
+                let enabled = crate::settings_store::enabled_tts_provider_specs();
+                if !enabled.is_empty() {
+                    let idx = enabled
+                        .iter()
+                        .position(|(_, id, _, _, _)| *id == self.transcript_insert_provider.as_str())
+                        .unwrap_or(0);
+                    let (_, next, _, _, _) = enabled[(idx + 1) % enabled.len()];
+                    self.transcript_insert_provider = next.to_owned();
+                    self.transcript_insert_voice = self
+                        .insert_card_voices_for_provider(next)
+                        .first()
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| {
+                            crate::settings_store::default_voice_for_tts_provider(next).to_owned()
+                        });
+                }
+            }
+            InspectorControlAction::CycleTranscriptInsertVoice => {
+                let voices = self.insert_card_voices_for_provider(&self.transcript_insert_provider);
+                if !voices.is_empty() {
+                    let idx = voices
+                        .iter()
+                        .position(|v| v.voice_id == self.transcript_insert_voice)
+                        .unwrap_or(0);
+                    self.transcript_insert_voice =
+                        voices[(idx + 1) % voices.len()].voice_id.clone();
+                }
+            }
+            InspectorControlAction::SelectTranscriptInsertProvider(pid) => {
+                if crate::settings_store::is_tts_provider_enabled(&pid) {
+                    self.transcript_insert_provider = pid.clone();
+                    self.transcript_insert_voice = self
+                        .insert_card_voices_for_provider(&pid)
+                        .first()
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| {
+                            crate::settings_store::default_voice_for_tts_provider(&pid).to_owned()
+                        });
+                }
+            }
+            InspectorControlAction::SelectTranscriptInsertVoice(vid) => {
+                if !vid.trim().is_empty() {
+                    self.transcript_insert_voice = vid;
+                }
+            }
+            InspectorControlAction::ToggleTranscriptInsertAnimatePip => {
+                self.transcript_insert_animate_pip = !self.transcript_insert_animate_pip;
+            }
+            InspectorControlAction::SelectSettingsTtsVoice(vid) => {
+                if !vid.trim().is_empty() {
+                    self.tts_voice = vid;
+                }
+            }
+            InspectorControlAction::SelectElevenLabsModel(mid) => {
+                if !mid.trim().is_empty() {
+                    self.elevenlabs_model_id = mid;
+                }
+            }
+            InspectorControlAction::RefreshElevenLabsVoices
+            | InspectorControlAction::CloneVoiceFromRecording
+            | InspectorControlAction::ResetProjectVoiceClone
+            | InspectorControlAction::SubmitTranscriptInsert
+            | InspectorControlAction::CancelTranscriptInsert
+            | InspectorControlAction::RegenerateInsertedSpeechClip(_)
+            | InspectorControlAction::AnimateInsertedSpeechWebcam(_) => {
+                // Async off-thread voice fetch/cloning/synthesis/ffmpeg/continuity handled in `win_shell.rs`.
+            }
+            InspectorControlAction::SelectInsertedSpeechClip(clip_id) => {
+                self.select_inserted_speech_clip(&clip_id);
+            }
+            InspectorControlAction::CloseInsertedSpeechInspector => {
+                if self.selected_id == self.selected_inserted_clip_id {
+                    self.selected_id = None;
+                }
+                self.selected_inserted_clip_id = None;
+                if self.focused_input == Some(InputFocusTarget::InsertedClipEditText) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::CycleInsertedClipProvider => {
+                let enabled = crate::settings_store::enabled_tts_provider_specs();
+                if !enabled.is_empty() {
+                    let idx = enabled
+                        .iter()
+                        .position(|(_, id, _, _, _)| *id == self.inserted_clip_edit_provider.as_str())
+                        .unwrap_or(0);
+                    let (_, next, _, _, _) = enabled[(idx + 1) % enabled.len()];
+                    self.inserted_clip_edit_provider = next.to_owned();
+                    self.inserted_clip_edit_voice = self
+                        .voices_for_provider(next)
+                        .first()
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| {
+                            crate::settings_store::default_voice_for_tts_provider(next).to_owned()
+                        });
+                }
+            }
+            InspectorControlAction::CycleInsertedClipVoice => {
+                let voices = self.voices_for_provider(&self.inserted_clip_edit_provider);
+                if !voices.is_empty() {
+                    let idx = voices
+                        .iter()
+                        .position(|v| v.voice_id == self.inserted_clip_edit_voice)
+                        .unwrap_or(0);
+                    self.inserted_clip_edit_voice =
+                        voices[(idx + 1) % voices.len()].voice_id.clone();
+                }
+            }
+            InspectorControlAction::SelectInsertedClipProvider(pid) => {
+                if crate::settings_store::is_tts_provider_enabled(&pid) {
+                    self.inserted_clip_edit_provider = pid.clone();
+                    self.inserted_clip_edit_voice = self
+                        .voices_for_provider(&pid)
+                        .first()
+                        .map(|v| v.voice_id.clone())
+                        .unwrap_or_else(|| {
+                            crate::settings_store::default_voice_for_tts_provider(&pid).to_owned()
+                        });
+                }
+            }
+            InspectorControlAction::SelectInsertedClipVoice(vid) => {
+                if !vid.trim().is_empty() {
+                    self.inserted_clip_edit_voice = vid;
+                }
+            }
+            InspectorControlAction::SetInsertedClipSubtitleOnly(sub_only) => {
+                self.inserted_clip_edit_subtitle_only = sub_only;
+            }
+            InspectorControlAction::SetInsertedSpeechHideWebcam(clip_id) => {
+                let prev = self.doc.clone();
+                if let Some(clip) = self
+                    .doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .find(|c| c.id == clip_id && c.is_synth_speech())
+                    .cloned()
+                {
+                    if let Some(meta) = clip.inserted_speech {
+                        let dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.25);
+                        if crate::transcript_ops::replace_inserted_speech_clip(
+                            &mut self.doc,
+                            &clip_id,
+                            &meta.text,
+                            &meta.provider,
+                            &meta.voice_id,
+                            meta.mode,
+                            openscreen_core::document::InsertedWebcamMode::HideWebcam,
+                            None,
+                            None,
+                            dur,
+                        )
+                        .is_ok()
+                        {
+                            self.history.push_snapshot("Hide webcam on inserted speech", prev);
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                            self.inserted_clip_status =
+                                "Webcam hidden during inserted clip (Screen only)".into();
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::DeleteInsertedSpeechClip(clip_id) => {
+                let prev = self.doc.clone();
+                if crate::transcript_ops::remove_inserted_speech_clip(&mut self.doc, &clip_id) {
+                    self.history.push_snapshot("Delete inserted speech", prev);
+                    if self.selected_inserted_clip_id.as_deref() == Some(clip_id.as_str()) {
+                        self.selected_inserted_clip_id = None;
+                    }
+                    if self.selected_id.as_deref() == Some(clip_id.as_str()) {
+                        self.selected_id = None;
+                    }
+                    self.dirty = true;
+                    self.scene_dirty = true;
+                    self.status_banner = Some("Deleted inserted speech & rejoined clip".into());
+                }
+            }
             InspectorControlAction::InsertSynthWord => {
                 let asset_id = self
                     .active_clip_for_edit()
@@ -6675,6 +7226,10 @@ impl EditorPilotState {
             | InspectorControlAction::CancelTtsSynthesis => {}
             InspectorControlAction::DialogSettingsTab(tab) => {
                 self.settings_tab = tab;
+                self.dialog_scroll_y = 0.0;
+                self.settings_provider_detail_open = false;
+                self.focused_input = None;
+                self.open_dropdown = None;
             }
             InspectorControlAction::SettingsOpenProvider(idx) => {
                 self.apply_llm_provider_selection(idx);
@@ -7710,8 +8265,8 @@ impl EditorPilotState {
             DropdownKind::TtsProvider => {
                 min_width = anchor.width.max(230.0);
                 let vault = crate::vault::open_native_vault();
-                for (idx, &(id, label, _, is_local)) in
-                    crate::settings_store::TTS_PROVIDER_SPECS.iter().enumerate()
+                for (idx, id, label, _, is_local) in
+                    crate::settings_store::enabled_tts_provider_specs()
                 {
                     let badge = if is_local {
                         if crate::settings_store::probe_local_tts_runtime(id).0 {
@@ -7735,6 +8290,110 @@ impl EditorPilotState {
                         checked: idx == self.tts_provider_idx,
                         danger: false,
                         action: DropdownOptionAction::SelectTtsProvider(idx),
+                    });
+                }
+            }
+            DropdownKind::TranscriptInsertProvider | DropdownKind::InsertedClipProvider => {
+                min_width = anchor.width.max(210.0);
+                let is_edit = kind == DropdownKind::InsertedClipProvider;
+                let current = if is_edit {
+                    self.inserted_clip_edit_provider.as_str()
+                } else {
+                    self.transcript_insert_provider.as_str()
+                };
+                let vault = crate::vault::open_native_vault();
+                for (_, id, label, _, is_local) in
+                    crate::settings_store::enabled_tts_provider_specs()
+                {
+                    let badge = if is_local {
+                        if crate::settings_store::probe_local_tts_runtime(id).0 {
+                            Some("Ready".into())
+                        } else {
+                            Some("Local".into())
+                        }
+                    } else if crate::settings_store::resolve_tts_api_key(vault.as_ref(), id)
+                        .ok()
+                        .and_then(|(s, _)| s)
+                        .is_some()
+                    {
+                        Some("Ready".into())
+                    } else {
+                        Some("API key".into())
+                    };
+                    items.push(DropdownOption {
+                        id: format!("dd.insProv.{id}"),
+                        label: label.to_string(),
+                        badge,
+                        checked: current == id,
+                        danger: false,
+                        action: if is_edit {
+                            DropdownOptionAction::SelectInsertedClipProvider(id.to_owned())
+                        } else {
+                            DropdownOptionAction::SelectTranscriptInsertProvider(id.to_owned())
+                        },
+                    });
+                }
+            }
+            DropdownKind::TranscriptInsertVoice
+            | DropdownKind::InsertedClipVoice
+            | DropdownKind::SettingsTtsVoice => {
+                min_width = anchor.width.max(250.0);
+                let (provider_id, current_voice) = match kind {
+                    DropdownKind::TranscriptInsertVoice => (
+                        self.transcript_insert_provider.as_str(),
+                        self.transcript_insert_voice.as_str(),
+                    ),
+                    DropdownKind::InsertedClipVoice => (
+                        self.inserted_clip_edit_provider.as_str(),
+                        self.inserted_clip_edit_voice.as_str(),
+                    ),
+                    _ => (
+                        crate::settings_store::TTS_PROVIDER_SPECS
+                            [self.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()]
+                            .0,
+                        self.tts_voice.as_str(),
+                    ),
+                };
+                let voice_list = if matches!(
+                    kind,
+                    DropdownKind::TranscriptInsertVoice | DropdownKind::SettingsTtsVoice
+                ) {
+                    self.insert_card_voices_for_provider(provider_id)
+                } else {
+                    self.voices_for_provider(provider_id)
+                };
+                for v in voice_list {
+                    let checked = v.voice_id == current_voice;
+                    let vid = v.voice_id.clone();
+                    items.push(DropdownOption {
+                        id: format!("dd.voice.{vid}"),
+                        label: v.name,
+                        badge: v.badge,
+                        checked,
+                        danger: false,
+                        action: match kind {
+                            DropdownKind::TranscriptInsertVoice => {
+                                DropdownOptionAction::SelectTranscriptInsertVoice(vid)
+                            }
+                            DropdownKind::InsertedClipVoice => {
+                                DropdownOptionAction::SelectInsertedClipVoice(vid)
+                            }
+                            _ => DropdownOptionAction::SelectSettingsTtsVoice(vid),
+                        },
+                    });
+                }
+            }
+            DropdownKind::SettingsElevenLabsModel => {
+                min_width = anchor.width.max(250.0);
+                for &(mid, label) in crate::settings_store::ELEVENLABS_TTS_MODELS {
+                    items.push(DropdownOption {
+                        id: format!("dd.elModel.{mid}"),
+                        label: label.to_string(),
+                        badge: (mid == crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID)
+                            .then(|| "Default".into()),
+                        checked: self.elevenlabs_model_id == mid,
+                        danger: false,
+                        action: DropdownOptionAction::SelectElevenLabsModel(mid.to_owned()),
                     });
                 }
             }
@@ -8559,6 +9218,7 @@ pub fn create_demo_project_document() -> AxcutDocument {
         reason: "openscreen-demo.mp4".into(),
         crop_region: None,
         rotation: None,
+        inserted_speech: None,
     });
     doc.zoom_ranges.push(AxcutZoomRegion {
         id: "zoom_1".into(),
@@ -10032,12 +10692,23 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 px += 6.0;
             }
         }
-        let dur_lbl = format_timecode(clip.timeline_end_sec - clip.timeline_start_sec);
+        let dur_sec = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.0);
+        let dur_lbl = if let Some(meta) = &clip.inserted_speech {
+            let preview: String = if meta.text.chars().count() <= 20 {
+                meta.text.clone()
+            } else {
+                format!("{}…", meta.text.chars().take(19).collect::<String>())
+            };
+            format!("✨ \"{preview}\" · {dur_sec:.1}s")
+        } else {
+            format_timecode(dur_sec)
+        };
         pills.push(TimelinePillRect {
             id: clip.id.clone(),
             kind: TimelinePillKind::Clip,
             label: dur_lbl,
             selected: state.selected_id.as_deref() == Some(clip.id.as_str()),
+            is_synth_speech: clip.is_synth_speech(),
             rect: RectF {
                 x: px,
                 y: lane_clip_rect.y,
@@ -10157,6 +10828,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 kind: TimelinePillKind::Zoom,
                 label: format!("{scale:.2}×"),
                 selected: state.selected_id.as_deref() == Some(zoom.id.as_str()),
+                is_synth_speech: false,
                 rect: RectF {
                     x: px,
                     y: lane_zoom_rect.y + 1.0,
@@ -10172,6 +10844,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 kind: TimelinePillKind::Annotation,
                 label: ann.content.clone(),
                 selected: state.selected_id.as_deref() == Some(ann.id.as_str()),
+                is_synth_speech: false,
                 rect: RectF {
                     x: px,
                     y: lane_ann_rect.y + 1.0,
@@ -10196,6 +10869,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 id,
                 kind: TimelinePillKind::Speed,
                 label,
+                is_synth_speech: false,
                 rect: RectF {
                     x: px,
                     y: lane_speed_rect.y + 1.0,
@@ -10212,6 +10886,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 kind: TimelinePillKind::Trim,
                 label: format_timecode(trim_dur),
                 selected: state.selected_id.as_deref() == Some(tr.id.as_str()),
+                is_synth_speech: false,
                 rect: RectF {
                     x: px,
                     y: lane_trim_rect.y + 1.0,
@@ -10239,6 +10914,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                 kind: TimelinePillKind::Audio,
                 label: lbl,
                 selected: state.selected_id.as_deref() == Some(aud.id.as_str()),
+                is_synth_speech: false,
                 rect: RectF {
                     x: px,
                     y: pill_y,
@@ -11611,6 +12287,7 @@ pub fn inspector_help_popover_rect(inspector: RectF) -> RectF {
 pub fn is_dialog_control_clipped(ctrl_id: &str, body_rect: Option<RectF>, px: f32, py: f32) -> bool {
     let is_fixed = ctrl_id == "dlg.closeX"
         || ctrl_id == "dlg.set.back"
+        || ctrl_id.starts_with("dlg.set.tab.")
         || ctrl_id.starts_with("dlg.sc.")
         || ctrl_id.starts_with("dlg.ch.")
         || ctrl_id.starts_with("dlg.unsaved.")
@@ -12063,12 +12740,14 @@ pub fn hit_test_editor_ui(
     }
     for pill in layout.pills.iter().rev() {
         if pill.kind == TimelinePillKind::Clip {
-            if clip_delete_badge_rect(pill.rect, pill.selected)
+            if clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
                 .is_some_and(|b| b.contains(px, py))
             {
                 return Some(UiControlHit::DeleteClip(pill.id.clone()));
             }
-            if clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(px, py)) {
+            if !pill.is_synth_speech
+                && clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(px, py))
+            {
                 return Some(UiControlHit::OpenEditClip(Some(pill.id.clone())));
             }
         }
@@ -13219,7 +13898,9 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 locale: state.locale.clone(),
                 rtl: layout.rtl,
                 bounds: ctrl.rect,
-                value: if ctrl.active {
+                value: if !ctrl.value_label.is_empty() {
+                    Some(ctrl.value_label.clone())
+                } else if ctrl.active {
                     Some("active".into())
                 } else {
                     None
@@ -13746,16 +14427,26 @@ pub fn resolve_editor_tooltip(
             ));
         }
 
-        // Clip card pencil / trash badges
+        // Clip card pencil/sparkles & trash badges
         for pill in layout.pills.iter().rev() {
             if pill.kind == TimelinePillKind::Clip {
-                if let Some(del_r) = clip_delete_badge_rect(pill.rect, pill.selected) {
+                if let Some(del_r) =
+                    clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
+                {
                     if del_r.contains(px, py) {
                         return Some(tip(
                             &format!("clip.del.{}", pill.id),
-                            state
-                                .tr_bi("timeline.toolbar.deleteClip", "Delete clip", "Supprimer le clip")
-                                .to_string(),
+                            if pill.is_synth_speech {
+                                "Delete inserted speech & rejoin clip".to_string()
+                            } else {
+                                state
+                                    .tr_bi(
+                                        "timeline.toolbar.deleteClip",
+                                        "Delete clip",
+                                        "Supprimer le clip",
+                                    )
+                                    .to_string()
+                            },
                             None,
                             del_r,
                             TooltipSide::Top,
@@ -13766,13 +14457,17 @@ pub fn resolve_editor_tooltip(
                     if edit_r.contains(px, py) {
                         return Some(tip(
                             &format!("clip.edit.{}", pill.id),
-                            state
-                                .tr_bi(
-                                    "timeline.toolbar.editInOutPoints",
-                                    "Edit start and end",
-                                    "Modifier le début et la fin",
-                                )
-                                .to_string(),
+                            if pill.is_synth_speech {
+                                "Inspect inserted speech".to_string()
+                            } else {
+                                state
+                                    .tr_bi(
+                                        "timeline.toolbar.editInOutPoints",
+                                        "Edit start and end",
+                                        "Modifier le début et la fin",
+                                    )
+                                    .to_string()
+                            },
                             None,
                             edit_r,
                             TooltipSide::Top,

@@ -661,6 +661,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
 
         let streamed = Arc::new(Mutex::new(String::new()));

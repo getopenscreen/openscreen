@@ -34,14 +34,112 @@ pub const LLM_PROVIDER_SPECS: &[(&str, &str)] = &[
     ("openai-compatible", "OpenAI Compatible"),
 ];
 
+/// Temporary UI & default-routing feature gates for cloud TTS providers.
+/// Flip either switch back to `true` to re-enable Gemini TTS / HeyGen without modifying
+/// their underlying provider implementations.
+pub const CLOUD_TTS_GEMINI_ENABLED: bool = false;
+pub const CLOUD_TTS_HEYGEN_ENABLED: bool = false;
+pub const DEFAULT_TTS_PROVIDER_ID: &str = "elevenlabs";
+pub const DEFAULT_ELEVENLABS_VOICE_ID: &str = "21m00Tcm4TlvDq8ikWAM";
+pub const DEFAULT_ELEVENLABS_TTS_MODEL_ID: &str = "eleven_v4_turbo";
+/// Verified live ElevenLabs TTS models (`GET /v1/models`), with `eleven_v4_turbo` as default.
+pub const ELEVENLABS_TTS_MODELS: &[(&str, &str)] = &[
+    ("eleven_v4_turbo", "Eleven v4 Turbo"),
+    ("eleven_v4", "Eleven v4"),
+    ("eleven_v3", "Eleven v3"),
+    ("eleven_multilingual_v2", "Eleven Multilingual v2"),
+    ("eleven_flash_v2_5", "Eleven Flash v2.5"),
+    ("eleven_turbo_v2_5", "Eleven Turbo v2.5"),
+];
+/// Sentinel voice ID instructing OpenScreen to transparently auto-clone the speaker's voice
+/// from the active recording (`POST /v1/voices/add`), cache it per project (`autoClonedVoiceId`),
+/// and synthesize the inserted passage in one seamless pass.
+pub const AUTO_CLONE_VOICE_ID: &str = "__auto_clone__";
+
+pub fn elevenlabs_model_label(model_id: &str) -> &'static str {
+    ELEVENLABS_TTS_MODELS
+        .iter()
+        .find(|(id, _)| *id == model_id)
+        .map(|(_, lbl)| *lbl)
+        .unwrap_or("Eleven v4 Turbo")
+}
+
+fn default_elevenlabs_model_id() -> String {
+    DEFAULT_ELEVENLABS_TTS_MODEL_ID.to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TtsProviderKind {
+    ElevenLabs,
+    Gemini,
+    HeyGen,
+    Kokoro,
+    Piper,
+}
+
+impl TtsProviderKind {
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "elevenlabs" => Some(Self::ElevenLabs),
+            "gemini" => Some(Self::Gemini),
+            "heygen" => Some(Self::HeyGen),
+            "kokoro" => Some(Self::Kokoro),
+            "piper" => Some(Self::Piper),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ElevenLabs => "elevenlabs",
+            Self::Gemini => "gemini",
+            Self::HeyGen => "heygen",
+            Self::Kokoro => "kokoro",
+            Self::Piper => "piper",
+        }
+    }
+
+    pub fn is_enabled_in_ui(self) -> bool {
+        match self {
+            Self::Gemini => CLOUD_TTS_GEMINI_ENABLED,
+            Self::HeyGen => CLOUD_TTS_HEYGEN_ENABLED,
+            Self::ElevenLabs | Self::Kokoro | Self::Piper => true,
+        }
+    }
+}
+
+pub fn is_tts_provider_enabled(provider_id: &str) -> bool {
+    TtsProviderKind::from_id(provider_id)
+        .map(TtsProviderKind::is_enabled_in_ui)
+        .unwrap_or(false)
+}
+
 /// Canonical TTS & HeyGen specs `(id, display_label, default_voice, is_local)`.
+/// Indices stay stable across feature-flag flips; UI surfaces iterate `enabled_tts_provider_specs()`.
 pub const TTS_PROVIDER_SPECS: &[(&str, &str, &str, bool)] = &[
     ("gemini", "Gemini TTS", "Kore", false),
-    ("elevenlabs", "ElevenLabs", "21m00Tcm4TlvDq8ikWAM", false),
+    ("elevenlabs", "ElevenLabs", DEFAULT_ELEVENLABS_VOICE_ID, false),
     ("kokoro", "Kokoro (Local)", "af_heart", true),
     ("piper", "Piper (Local)", "fr_FR-upmc-medium", true),
     ("heygen", "HeyGen", "default", false),
 ];
+
+pub fn default_tts_provider_index() -> usize {
+    TTS_PROVIDER_SPECS
+        .iter()
+        .position(|(id, _, _, _)| *id == DEFAULT_TTS_PROVIDER_ID)
+        .unwrap_or(1)
+}
+
+/// Enabled TTS providers as `(canonical_index, id, display_label, default_voice, is_local)`.
+pub fn enabled_tts_provider_specs() -> Vec<(usize, &'static str, &'static str, &'static str, bool)> {
+    TTS_PROVIDER_SPECS
+        .iter()
+        .enumerate()
+        .filter(|(_, (id, _, _, _))| is_tts_provider_enabled(id))
+        .map(|(idx, &(id, label, voice, is_local))| (idx, id, label, voice, is_local))
+        .collect()
+}
 
 pub const STT_LANGUAGE_CODES: &[&str] = &["auto", "en", "fr", "es", "de", "ja", "ar"];
 
@@ -191,6 +289,8 @@ pub const fn platform_bin_dir() -> &'static str {
 pub struct NativeTtsAudioConfig {
     pub tts_provider: String,
     pub tts_voice: String,
+    #[serde(default = "default_elevenlabs_model_id", alias = "modelId")]
+    pub elevenlabs_model_id: String,
     pub whisper_model: String,
     pub stt_language: String,
     pub auto_transcribe_import: bool,
@@ -201,8 +301,9 @@ pub struct NativeTtsAudioConfig {
 impl Default for NativeTtsAudioConfig {
     fn default() -> Self {
         Self {
-            tts_provider: "gemini".to_string(),
-            tts_voice: "Kore".to_string(),
+            tts_provider: DEFAULT_TTS_PROVIDER_ID.to_string(),
+            tts_voice: DEFAULT_ELEVENLABS_VOICE_ID.to_string(),
+            elevenlabs_model_id: DEFAULT_ELEVENLABS_TTS_MODEL_ID.to_string(),
             whisper_model: "Base".to_string(),
             stt_language: "auto".to_string(),
             auto_transcribe_import: true,
@@ -1532,7 +1633,7 @@ pub fn winhttp_request_bytes(
     if session.0.is_null() {
         bail!("WinHttpOpen failed: {}", std::io::Error::last_os_error());
     }
-    let ms = timeout.as_millis().min(60_000) as i32;
+    let ms = timeout.as_millis().min(180_000) as i32;
     unsafe {
         WinHttpSetTimeouts(session.0, ms, ms, ms, ms);
     }
@@ -1660,6 +1761,7 @@ fn http_request_bytes_unix(
     let mut cmd = Command::new("curl");
     cmd.args([
         "-sS",
+        "-L",
         "-X",
         method,
         "--max-time",
@@ -1765,12 +1867,1333 @@ fn wrap_pcm16_as_wav(pcm: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
     wav
 }
 
+pub const GEMINI_TTS_VOICES: &[(&str, &str)] = &[
+    ("Kore", "Kore (Warm)"),
+    ("Puck", "Puck (Upbeat)"),
+    ("Charon", "Charon (Informative)"),
+    ("Fenrir", "Fenrir (Excitable)"),
+    ("Aoede", "Aoede (Breezy)"),
+    ("Leda", "Leda (Youthful)"),
+    ("Orus", "Orus (Firm)"),
+    ("Zephyr", "Zephyr (Bright)"),
+];
+
+pub const ELEVENLABS_TTS_VOICES: &[(&str, &str)] = &[
+    ("21m00Tcm4TlvDq8ikWAM", "Rachel"),
+    ("JBFqnCBsd6RMkjVDRZzb", "George"),
+    ("EXAVITQu4vr4xnSDxMaL", "Sarah"),
+    ("pNInz6obpgDQGcFmaJgB", "Adam"),
+    ("ErXwobaYiN019PkySvjV", "Antoni"),
+];
+
+pub const HEYGEN_TTS_VOICES: &[(&str, &str)] = &[
+    ("1bd001e7e50f421d891986aad5158bc8", "Default Voice"),
+];
+
+pub fn voices_for_tts_provider(provider_id: &str) -> &'static [(&'static str, &'static str)] {
+    match provider_id {
+        "gemini" => GEMINI_TTS_VOICES,
+        "elevenlabs" => ELEVENLABS_TTS_VOICES,
+        "heygen" => HEYGEN_TTS_VOICES,
+        _ => &[],
+    }
+}
+
+pub fn default_voice_for_tts_provider(provider_id: &str) -> &'static str {
+    match provider_id {
+        "gemini" => "Kore",
+        "elevenlabs" => DEFAULT_ELEVENLABS_VOICE_ID,
+        "heygen" => "1bd001e7e50f421d891986aad5158bc8",
+        "kokoro" => "af_bella",
+        "piper" => "en_US-lessac-medium.onnx",
+        _ => DEFAULT_ELEVENLABS_VOICE_ID,
+    }
+}
+
+/// Live or curated TTS voice option returned by `GET /v1/voices` or static provider lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsVoiceOption {
+    pub voice_id: String,
+    pub name: String,
+    pub category: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+}
+
+impl TtsVoiceOption {
+    pub fn display_label(&self) -> String {
+        match self.badge.as_deref().filter(|b| !b.trim().is_empty()) {
+            Some(badge) => format!("{} ({badge})", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+fn elevenlabs_category_rank_and_badge(category: &str) -> (u8, Option<&'static str>) {
+    match category.trim().to_ascii_lowercase().as_str() {
+        "professional" => (0, Some("Pro Clone")),
+        "cloned" => (1, Some("Cloned")),
+        "generated" | "high_quality" => (2, Some("Custom")),
+        "premade" | "" => (3, None),
+        _ => (2, Some("Custom")),
+    }
+}
+
+/// Parse an ElevenLabs `GET /v1/voices` JSON response, sorting the user's personal / cloned /
+/// professional voices FIRST ahead of premade stock voices.
+pub fn parse_elevenlabs_voices_payload(body: &[u8]) -> Result<Vec<TtsVoiceOption>> {
+    let val: serde_json::Value = serde_json::from_slice(body)
+        .context("ElevenLabs /v1/voices response was not valid JSON")?;
+    let arr = val["voices"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("ElevenLabs /v1/voices response missing `voices` array"))?;
+    let mut items: Vec<(u8, TtsVoiceOption)> = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(voice_id) = entry["voice_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let name = entry["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(voice_id);
+        let category = entry["category"].as_str().unwrap_or("premade").trim();
+        let (rank, badge) = elevenlabs_category_rank_and_badge(category);
+        items.push((
+            rank,
+            TtsVoiceOption {
+                voice_id: voice_id.to_owned(),
+                name: name.to_owned(),
+                category: category.to_owned(),
+                badge: badge.map(ToOwned::to_owned),
+            },
+        ));
+    }
+    items.sort_by(|(ra, a), (rb, b)| {
+        ra.cmp(rb).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
+    });
+    Ok(items.into_iter().map(|(_, v)| v).collect())
+}
+
+/// Fetch the user's real ElevenLabs account voices (`GET https://api.elevenlabs.io/v1/voices`),
+/// sorted with Professional/Instant Clones first so personal voices appear at the top of the UI.
+pub fn fetch_elevenlabs_voices(api_key: &str) -> Result<Vec<TtsVoiceOption>> {
+    if api_key.trim().is_empty() {
+        anyhow::bail!("ElevenLabs API key is not configured");
+    }
+    let (status, resp) = http_request_bytes(
+        "GET",
+        "https://api.elevenlabs.io/v1/voices",
+        &[("xi-api-key", api_key), ("Accept", "application/json")],
+        None,
+        std::time::Duration::from_secs(20),
+    )?;
+    if !(200..300).contains(&status) {
+        anyhow::bail!(
+            "ElevenLabs /v1/voices HTTP {status}: {}",
+            String::from_utf8_lossy(&resp).trim()
+        );
+    }
+    parse_elevenlabs_voices_payload(&resp)
+}
+
+/// Extract up to `max_duration_sec` (e.g. 30–45s) of clean 44.1 kHz mono PCM16 WAV speech audio
+/// starting at `start_sec` from a recording file for ElevenLabs Instant Voice Cloning (`POST /v1/voices/add`).
+pub fn extract_voice_clone_sample_wav(
+    source_media: &Path,
+    out_wav: &Path,
+    start_sec: f64,
+    max_duration_sec: f64,
+) -> Result<f64> {
+    if !source_media.is_file() {
+        anyhow::bail!(
+            "recording source file does not exist: {}",
+            source_media.display()
+        );
+    }
+    let ffmpeg = find_ffmpeg_binary()
+        .ok_or_else(|| anyhow::anyhow!("bundled `ffmpeg` binary not found for voice clone sample"))?;
+    if let Some(parent) = out_wav.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let dur_limit = max_duration_sec.clamp(5.0, 60.0);
+    let seek_start = start_sec.max(0.0);
+
+    // First attempt trims leading silence gently; if that removes too much audio (e.g. quiet mic),
+    // fall back cleanly to raw slice extraction from `seek_start`.
+    let run_extract = |strip_silence: bool| -> Result<f64> {
+        let mut cmd = std::process::Command::new(&ffmpeg);
+        configure_hidden_command(&mut cmd);
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+        if seek_start > 0.05 {
+            cmd.args(["-ss", &format!("{seek_start:.3}")]);
+        }
+        cmd.arg("-i").arg(source_media);
+        if strip_silence {
+            cmd.args([
+                "-af",
+                "silenceremove=start_periods=1:start_silence=0.15:start_threshold=-42dB",
+            ]);
+        }
+        let out = cmd
+            .args([
+                "-t",
+                &format!("{dur_limit:.2}"),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "44100",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(out_wav)
+            .output()
+            .with_context(|| format!("failed to spawn {}", ffmpeg.display()))?;
+        if !out.status.success() || !out_wav.is_file() {
+            anyhow::bail!(
+                "ffmpeg voice clone sample extract failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let bytes = fs::read(out_wav)?;
+        let dur = measure_wav_duration_sec(&bytes)
+            .ok_or_else(|| anyhow::anyhow!("extracted voice sample WAV has no audio stream"))?;
+        if dur < 1.0 {
+            anyhow::bail!("extracted sample too short ({dur:.2}s)");
+        }
+        Ok(dur)
+    };
+
+    run_extract(true).or_else(|_| run_extract(false))
+}
+
+/// Delete a temporary or project-cached cloned voice from ElevenLabs (`DELETE /v1/voices/{voice_id}`).
+/// Treats HTTP 2xx and 404 (already deleted) as success so cleanup is cleanly idempotent.
+pub fn delete_elevenlabs_voice(api_key: &str, voice_id: &str) -> Result<()> {
+    if api_key.trim().is_empty() {
+        anyhow::bail!("ElevenLabs API key is not configured");
+    }
+    let clean_id = voice_id.trim();
+    if clean_id.is_empty() || clean_id == AUTO_CLONE_VOICE_ID {
+        anyhow::bail!("invalid ElevenLabs voice_id for deletion");
+    }
+    let url = format!("https://api.elevenlabs.io/v1/voices/{clean_id}");
+    let (status, resp) = http_request_bytes(
+        "DELETE",
+        &url,
+        &[("xi-api-key", api_key), ("Accept", "application/json")],
+        None,
+        std::time::Duration::from_secs(20),
+    )?;
+    if (200..300).contains(&status) || status == 404 {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "ElevenLabs DELETE /v1/voices/{clean_id} HTTP {status}: {}",
+        String::from_utf8_lossy(&resp).trim()
+    );
+}
+
+/// Create an Instant Voice Clone on ElevenLabs (`POST https://api.elevenlabs.io/v1/voices/add`)
+/// from a clean WAV sample (`multipart/form-data`: `name`, `remove_background_noise=true`, `files`).
+pub fn clone_elevenlabs_voice(
+    api_key: &str,
+    name: &str,
+    wav_path: &Path,
+) -> Result<TtsVoiceOption> {
+    if api_key.trim().is_empty() {
+        anyhow::bail!("ElevenLabs API key is not configured");
+    }
+    if !wav_path.is_file() {
+        anyhow::bail!("voice sample WAV not found: {}", wav_path.display());
+    }
+    let clean_name = {
+        let t = name.trim();
+        if t.is_empty() {
+            "OpenScreen Recording Voice"
+        } else {
+            t
+        }
+    };
+    let wav_bytes = fs::read(wav_path)?;
+    if wav_bytes.len() < 1024 {
+        anyhow::bail!("voice sample WAV is empty or invalid");
+    }
+    let boundary = format!(
+        "----OpenScreenVoiceClone{}",
+        openscreen_core::store::next_unique_id("ivc")
+    );
+    let ctype_hdr = format!("multipart/form-data; boundary={boundary}");
+    let body = build_multipart_body(
+        &boundary,
+        &[("name", clean_name), ("remove_background_noise", "true")],
+        "files",
+        "recording_sample.wav",
+        "audio/wav",
+        &wav_bytes,
+    );
+    let (status, resp) = http_request_bytes(
+        "POST",
+        "https://api.elevenlabs.io/v1/voices/add",
+        &[
+            ("xi-api-key", api_key),
+            ("Content-Type", &ctype_hdr),
+            ("Accept", "application/json"),
+        ],
+        Some(&body),
+        std::time::Duration::from_secs(90),
+    )?;
+    if !(200..300).contains(&status) {
+        anyhow::bail!(
+            "ElevenLabs /v1/voices/add HTTP {status}: {}",
+            String::from_utf8_lossy(&resp).trim()
+        );
+    }
+    let val: serde_json::Value = serde_json::from_slice(&resp)
+        .context("ElevenLabs /v1/voices/add response was not valid JSON")?;
+    let voice_id = val["voice_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("ElevenLabs /v1/voices/add response missing `voice_id`"))?;
+    Ok(TtsVoiceOption {
+        voice_id: voice_id.to_owned(),
+        name: clean_name.to_owned(),
+        category: "cloned".into(),
+        badge: Some("Cloned".into()),
+    })
+}
+
+fn encode_base64_simple(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let mut i = 0;
+    while i < input.len() {
+        let b0 = input[i] as u32;
+        let b1 = if i + 1 < input.len() { input[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < input.len() { input[i + 2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if i + 1 < input.len() {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < input.len() {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+fn build_multipart_body(
+    boundary: &str,
+    fields: &[(&str, &str)],
+    file_field: &str,
+    filename: &str,
+    content_type: &str,
+    data: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 512);
+    for (k, v) in fields {
+        out.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                .as_bytes(),
+        );
+    }
+    out.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(data);
+    out.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    out
+}
+
+/// Locate a usable `ffmpeg` binary (env override, bundled next to exe, repo thirdparty, or PATH).
+pub fn find_ffmpeg_binary() -> Option<PathBuf> {
+    if let Ok(env_bin) = std::env::var("OPENSCREEN_FFMPEG_BIN") {
+        let p = PathBuf::from(env_bin.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["ffmpeg.exe", "ffmpeg"]
+    } else {
+        &["ffmpeg"]
+    };
+    if let Some(found) = find_binary_candidate(names) {
+        return Some(found);
+    }
+    // Check dev repo thirdparty FFmpeg directories relative to exe and cwd.
+    let mut roots = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        for anc in exe.ancestors().take(6) {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for anc in cwd.ancestors().take(4) {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    for root in roots {
+        for rel in [
+            "thirdparty/ffmpeg-n8.1.2-win64-lgpl-shared/bin/ffmpeg.exe",
+            "crates/thirdparty/ffmpeg-n8.1.2-win64-lgpl-shared/bin/ffmpeg.exe",
+            "thirdparty/ffmpeg/bin/ffmpeg.exe",
+            "electron/native/bin/win32-x64/ffmpeg.exe",
+            "electron/native/bin/darwin-arm64/ffmpeg",
+            "electron/native/bin/linux-x64/ffmpeg",
+        ] {
+            let cand = root.join(rel);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn configure_hidden_command(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Parse PCM sample rate from a Gemini `inlineData.mimeType` string
+/// (e.g. `"audio/L16;codec=pcm;rate=24000"`), falling back to `24_000`.
+pub fn parse_pcm_sample_rate_from_mime(mime: &str) -> u32 {
+    for part in mime.split(';') {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("rate=")
+            .or_else(|| trimmed.strip_prefix("RATE="))
+        {
+            if let Ok(rate) = rest.trim().parse::<u32>() {
+                if (8_000..=192_000).contains(&rate) {
+                    return rate;
+                }
+            }
+        }
+    }
+    24_000
+}
+
+/// Measure exact audio duration (in seconds) from a RIFF/WAVE header + `data` chunk.
+pub fn measure_wav_duration_sec(wav: &[u8]) -> Option<f64> {
+    if wav.len() < 44 || &wav[0..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut byte_rate: u32 = 0;
+    let mut data_bytes: u32 = 0;
+    let mut off = 12usize;
+    while off + 8 <= wav.len() {
+        let id = &wav[off..off + 4];
+        let sz = u32::from_le_bytes([wav[off + 4], wav[off + 5], wav[off + 6], wav[off + 7]])
+            as usize;
+        let payload_start = off + 8;
+        let payload_end = payload_start.saturating_add(sz).min(wav.len());
+        if id == b"fmt " && payload_end >= payload_start + 16 {
+            let channels = u16::from_le_bytes([wav[payload_start + 2], wav[payload_start + 3]]) as u32;
+            let sample_rate = u32::from_le_bytes([
+                wav[payload_start + 4],
+                wav[payload_start + 5],
+                wav[payload_start + 6],
+                wav[payload_start + 7],
+            ]);
+            let parsed_br = u32::from_le_bytes([
+                wav[payload_start + 8],
+                wav[payload_start + 9],
+                wav[payload_start + 10],
+                wav[payload_start + 11],
+            ]);
+            let bits = u16::from_le_bytes([wav[payload_start + 14], wav[payload_start + 15]]) as u32;
+            byte_rate = if parsed_br > 0 {
+                parsed_br
+            } else {
+                sample_rate.saturating_mul(channels).saturating_mul(bits / 8)
+            };
+        } else if id == b"data" {
+            data_bytes = (payload_end - payload_start) as u32;
+            if byte_rate > 0 {
+                break;
+            }
+        }
+        let step = sz + (sz & 1);
+        off = payload_start.saturating_add(step);
+    }
+    if byte_rate == 0 || data_bytes == 0 {
+        return None;
+    }
+    Some(data_bytes as f64 / byte_rate as f64)
+}
+
+/// Scan a Gemini `:generateContent` JSON payload for the first `inlineData` audio part,
+/// honor `mimeType` sample rate (or already-wrapped RIFF/WAVE), and return `(wav_bytes, duration_sec)`.
+pub fn parse_gemini_inline_audio(val: &serde_json::Value) -> Result<(Vec<u8>, f64)> {
+    let parts = val["candidates"][0]["content"]["parts"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Gemini TTS response missing candidates[0].content.parts"))?;
+    let inline = parts
+        .iter()
+        .find_map(|p| {
+            let data = p["inlineData"]["data"].as_str()?;
+            if data.trim().is_empty() {
+                return None;
+            }
+            let mime = p["inlineData"]["mimeType"].as_str().unwrap_or("");
+            Some((data, mime))
+        })
+        .ok_or_else(|| anyhow::anyhow!("Gemini TTS response missing inlineData audio part"))?;
+
+    let raw = decode_base64_simple(inline.0)?;
+    if raw.len() >= 44 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WAVE" {
+        let dur = measure_wav_duration_sec(&raw).unwrap_or(1.0).max(0.25);
+        return Ok((raw, dur));
+    }
+    let sample_rate = parse_pcm_sample_rate_from_mime(inline.1);
+    let dur = (raw.len() as f64 / (sample_rate as f64 * 2.0)).max(0.25);
+    let wav = wrap_pcm16_as_wav(&raw, sample_rate, 1);
+    Ok((wav, dur))
+}
+
+/// Transcode any FFmpeg-readable audio file (e.g. ElevenLabs `mp3_44100_128`) into a normalized
+/// 48 kHz stereo PCM16 `.wav` and return its exact measured duration from the WAV header.
+pub fn transcode_audio_to_wav_48k(input_path: &Path, out_wav: &Path) -> Result<f64> {
+    let ffmpeg = find_ffmpeg_binary()
+        .ok_or_else(|| anyhow::anyhow!("bundled `ffmpeg` binary not found for audio transcode"))?;
+    let mut cmd = std::process::Command::new(&ffmpeg);
+    configure_hidden_command(&mut cmd);
+    let out = cmd
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(input_path)
+        .args(["-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le"])
+        .arg(out_wav)
+        .output()
+        .with_context(|| format!("failed to spawn {}", ffmpeg.display()))?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "ffmpeg audio transcode failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let wav_bytes = fs::read(out_wav)?;
+    let dur = measure_wav_duration_sec(&wav_bytes)
+        .ok_or_else(|| anyhow::anyhow!("transcoded WAV missing valid RIFF/data header"))?;
+    Ok(dur.max(0.25))
+}
+
+/// Detect paid-plan / quota / billing errors on opt-in video continuity calls (e.g. ElevenLabs
+/// HTTP `402 paid_plan_required` or Gemini Veo unbilled/tier errors) so callers can gracefully
+/// fall back to Audio-only + `HideWebcam`.
+pub fn is_paid_plan_error(status: u16, body: &str) -> bool {
+    if matches!(status, 402 | 403 | 429) {
+        return true;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("paid_plan_required")
+        || lower.contains("insufficient_credits")
+        || lower.contains("not enough credits")
+        || lower.contains("billing")
+        || lower.contains("quota")
+        || lower.contains("subscription")
+        || lower.contains("upgrade")
+}
+
+/// Build an LGPL-compliant freeze-frame `.mp4` clip (`ext:synth_N.mp4`) holding the cut frame of
+/// `host_video_path` at `cut_source_sec` for `duration_sec`, muxed with `audio_wav_path` (or
+/// video-only when `audio_wav_path` is `None` for `SubtitleOnly` mode).
+#[allow(clippy::too_many_arguments)]
+pub fn build_freeze_frame_extension_clip(
+    host_video_path: Option<&Path>,
+    cut_source_sec: f64,
+    audio_wav_path: Option<&Path>,
+    duration_sec: f64,
+    width: u32,
+    height: u32,
+    fps: f64,
+    out_mp4_path: &Path,
+) -> Result<()> {
+    let ffmpeg = find_ffmpeg_binary()
+        .ok_or_else(|| anyhow::anyhow!("bundled `ffmpeg` binary not found to build speech clip"))?;
+    if let Some(parent) = out_mp4_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let w = (width.max(320) / 2) * 2;
+    let h = (height.max(180) / 2) * 2;
+    let eff_fps = fps.clamp(15.0, 60.0);
+    let dur = duration_sec.max(0.25);
+    let dur_str = format!("{dur:.3}");
+    let fps_str = format!("{eff_fps:.3}");
+
+    let mut cmd = std::process::Command::new(&ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+
+    let has_host = host_video_path.is_some_and(Path::is_file);
+    if let Some(host) = host_video_path.filter(|p| p.is_file()) {
+        cmd.args(["-ss", &format!("{:.3}", cut_source_sec.max(0.0)), "-i"])
+            .arg(host);
+    } else {
+        cmd.args([
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color=c=0x111318:s={w}x{h}:r={fps_str}:d={dur_str}"),
+        ]);
+    }
+    if let Some(wav) = audio_wav_path.filter(|p| p.is_file()) {
+        cmd.arg("-i").arg(wav);
+    }
+
+    if has_host {
+        let vf = format!(
+            "[0:v]trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={fps_str},tpad=stop_mode=clone:stop_duration={dur_str},format=yuv420p[v]"
+        );
+        cmd.args(["-filter_complex", &vf, "-map", "[v]"]);
+    } else {
+        cmd.args(["-map", "0:v"]);
+    }
+    if audio_wav_path.is_some_and(Path::is_file) {
+        cmd.args(["-map", "1:a"]);
+    }
+
+    if cfg!(target_os = "macos") {
+        cmd.args(["-c:v", "h264_videotoolbox", "-allow_sw", "1"]);
+    } else {
+        cmd.args(["-c:v", "libopenh264"]);
+    }
+    cmd.args(["-pix_fmt", "yuv420p"]);
+    if audio_wav_path.is_some_and(Path::is_file) {
+        cmd.args(["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"]);
+    } else {
+        cmd.arg("-an");
+    }
+    cmd.args(["-movflags", "+faststart", "-t", &dur_str])
+        .arg(out_mp4_path);
+
+    let out = cmd
+        .output()
+        .with_context(|| format!("failed to invoke {}", ffmpeg.display()))?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "ffmpeg freeze-frame clip build failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub enum ContinuityVideoOutcome {
+    Ready {
+        webcam_mp4_path: PathBuf,
+        summary: String,
+    },
+    FallbackToHideWebcam {
+        reason: String,
+    },
+}
+
+fn extract_video_frame_jpg(
+    ffmpeg: &Path,
+    video_path: &Path,
+    at_sec: f64,
+    out_jpg: &Path,
+) -> Result<()> {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    configure_hidden_command(&mut cmd);
+    let out = cmd
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{:.3}", at_sec.max(0.0)),
+            "-i",
+        ])
+        .arg(video_path)
+        .args(["-frames:v", "1", "-q:v", "3"])
+        .arg(out_jpg)
+        .output()?;
+    if !out.status.success() || !out_jpg.is_file() {
+        anyhow::bail!(
+            "failed to extract webcam JPEG frame at {:.2}s: {}",
+            at_sec,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Build the exact OpenAPI 3.1.0 request body for ElevenLabs `POST /v1/flows/video`
+/// (`creatify-aurora-2` + `inline_base64` JPEG & WAV — zero orphan `/v1/assets` uploads).
+pub fn build_elevenlabs_aurora2_request(
+    model_id: &str,
+    jpeg_bytes: &[u8],
+    wav_bytes: &[u8],
+) -> serde_json::Value {
+    serde_json::json!({
+        "model_id": model_id,
+        "image": {
+            "type": "inline_base64",
+            "content_base64": encode_base64_simple(jpeg_bytes),
+            "mime_type": "image/jpeg"
+        },
+        "audio": {
+            "type": "inline_base64",
+            "content_base64": encode_base64_simple(wav_bytes),
+            "mime_type": "audio/wav"
+        },
+        "resolution": "720p"
+    })
+}
+
+fn extract_video_frame_png(
+    ffmpeg: &Path,
+    video_path: &Path,
+    at_sec: f64,
+    out_png: &Path,
+) -> Result<()> {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    configure_hidden_command(&mut cmd);
+    let out = cmd
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{:.3}", at_sec.max(0.0)),
+            "-i",
+        ])
+        .arg(video_path)
+        .args(["-frames:v", "1"])
+        .arg(out_png)
+        .output()?;
+    if !out.status.success() || !out_png.is_file() {
+        anyhow::bail!(
+            "failed to extract webcam frame at {:.2}s: {}",
+            at_sec,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn conform_continuity_webcam_clip(
+    ffmpeg: &Path,
+    raw_video: &Path,
+    end_frame_png: Option<&Path>,
+    duration_sec: f64,
+    cam_w: u32,
+    cam_h: u32,
+    fps: f64,
+    out_mp4: &Path,
+) -> Result<()> {
+    let w = (cam_w.max(320) / 2) * 2;
+    let h = (cam_h.max(240) / 2) * 2;
+    let dur = duration_sec.max(0.35);
+    let fps_str = format!("{:.3}", fps.clamp(15.0, 60.0));
+    let dur_str = format!("{dur:.3}");
+
+    let mut cmd = std::process::Command::new(ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(raw_video);
+
+    if let Some(end_png) = end_frame_png.filter(|p| p.is_file() && dur > 0.40) {
+        let fade_dur = 0.15_f64;
+        let offset = (dur - fade_dur).max(0.1);
+        cmd.args(["-loop", "1", "-t", &format!("{fade_dur:.3}"), "-i"])
+            .arg(end_png);
+        let vf = format!(
+            "[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps_str},tpad=stop_mode=clone:stop_duration={dur_str},trim=0:{dur_str},setpts=PTS-STARTPTS,format=yuv420p[v0];\
+             [1:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps_str},format=yuv420p[v1];\
+             [v0][v1]xfade=transition=fade:duration={fade_dur:.3}:offset={offset:.3},format=yuv420p[v]"
+        );
+        cmd.args(["-filter_complex", &vf, "-map", "[v]"]);
+    } else {
+        let vf = format!(
+            "scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},fps={fps_str},tpad=stop_mode=clone:stop_duration={dur_str},format=yuv420p"
+        );
+        cmd.args(["-vf", &vf]);
+    }
+
+    if cfg!(target_os = "macos") {
+        cmd.args(["-c:v", "h264_videotoolbox", "-allow_sw", "1"]);
+    } else {
+        cmd.args(["-c:v", "libopenh264"]);
+    }
+    cmd.args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", "-t", &dur_str])
+        .arg(out_mp4);
+
+    let out = cmd.output()?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "ffmpeg continuity webcam conform failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+fn sleep_cancellable(cancel: &std::sync::atomic::AtomicBool, total: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < total {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    cancel.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Opt-in 2nd-step single-key zero-shot webcam continuity generator (`AnimatePip`):
+/// - `gemini`: Veo 3.1 `start_frame` + `end_frame` interpolation (`veo-3.1-generate-preview:predictLongRunning`)
+/// - `elevenlabs`: `creatify-aurora` zero-shot portrait lip-sync (`/v1/assets` + `/v1/flows/video`, catching `402 paid_plan_required`)
+/// - `heygen` (optional): HeyGen v3 (`/v3/assets` + `/v3/videos`) talking-photo bridge
+///
+/// Any tier/plan/quota/safety error gracefully returns `FallbackToHideWebcam` so the synthesized
+/// voice clip is never lost.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_webcam_continuity_clip(
+    config_dir: &Path,
+    provider_id: &str,
+    api_key: &str,
+    spoken_text: &str,
+    host_webcam_path: &Path,
+    cut_source_sec: f64,
+    audio_wav_path: Option<&Path>,
+    duration_sec: f64,
+    cam_w: u32,
+    cam_h: u32,
+    fps: f64,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<ContinuityVideoOutcome> {
+    use std::time::Duration;
+
+    if !is_tts_provider_enabled(provider_id) {
+        return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+            reason: format!(
+                "Provider `{provider_id}` is temporarily disabled; use `elevenlabs` — kept audio with webcam hidden"
+            ),
+        });
+    }
+    if api_key.trim().is_empty() {
+        return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+            reason: format!("No API key configured for `{provider_id}` — kept audio with webcam hidden"),
+        });
+    }
+    let Some(ffmpeg) = find_ffmpeg_binary() else {
+        return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+            reason: "Bundled ffmpeg not available for webcam continuity — kept audio with webcam hidden".into(),
+        });
+    };
+    if !host_webcam_path.is_file() {
+        return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+            reason: "Host clip has no webcam recording file — kept audio with webcam hidden".into(),
+        });
+    }
+
+    let out_dir = config_dir.join("tts_cache");
+    fs::create_dir_all(&out_dir)?;
+    let job_id = openscreen_core::store::next_unique_id("cam_bridge");
+    let start_png = out_dir.join(format!("{job_id}_start.png"));
+    let end_png = out_dir.join(format!("{job_id}_end.png"));
+    extract_video_frame_png(&ffmpeg, host_webcam_path, (cut_source_sec - 0.04).max(0.0), &start_png)?;
+    let _ = extract_video_frame_png(&ffmpeg, host_webcam_path, cut_source_sec + 0.04, &end_png);
+    let start_bytes = fs::read(&start_png)?;
+    let end_bytes = fs::read(&end_png).unwrap_or_else(|_| start_bytes.clone());
+
+    let raw_mp4 = out_dir.join(format!("{job_id}_raw.mp4"));
+    let final_mp4 = out_dir.join(format!("{job_id}.mp4"));
+    let req_timeout = Duration::from_secs(120);
+
+    match provider_id {
+        "gemini" => {
+            let veo_dur = if duration_sec <= 4.0 {
+                4
+            } else if duration_sec <= 6.0 {
+                6
+            } else {
+                8
+            };
+            let aspect = if cam_h > cam_w { "9:16" } else { "16:9" };
+            let prompt = format!(
+                "Natural subtle talking-head webcam shot of the same person speaking calmly to camera in the exact same room and lighting, smoothly connecting the first frame to the last frame while speaking: \"{}\"",
+                spoken_text.trim()
+            );
+            let body = serde_json::json!({
+                "instances": [{
+                    "prompt": prompt,
+                    "image": {
+                        "bytesBase64Encoded": encode_base64_simple(&start_bytes),
+                        "mimeType": "image/png"
+                    },
+                    "lastFrame": {
+                        "bytesBase64Encoded": encode_base64_simple(&end_bytes),
+                        "mimeType": "image/png"
+                    }
+                }],
+                "parameters": {
+                    "aspectRatio": aspect,
+                    "resolution": "720p",
+                    "durationSeconds": veo_dur,
+                    "sampleCount": 1
+                }
+            });
+            let body_bytes = serde_json::to_vec(&body)?;
+            let (status, resp) = http_request_bytes(
+                "POST",
+                "https://generativelanguage.googleapis.com/v1beta/models/veo-3.1-generate-preview:predictLongRunning",
+                &[
+                    ("x-goog-api-key", api_key),
+                    ("Content-Type", "application/json"),
+                ],
+                Some(&body_bytes),
+                req_timeout,
+            )?;
+            let resp_text = String::from_utf8_lossy(&resp);
+            if !(200..300).contains(&status) {
+                let reason = if is_paid_plan_error(status, &resp_text) {
+                    format!("Gemini Veo 3.1 requires billed video access (HTTP {status}) — kept Gemini audio with webcam hidden")
+                } else {
+                    format!("Gemini Veo 3.1 failed (HTTP {status}) — kept Gemini audio with webcam hidden")
+                };
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam { reason });
+            }
+            let val: serde_json::Value = serde_json::from_slice(&resp)?;
+            let Some(op_name) = val["name"].as_str().filter(|s| !s.is_empty()) else {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: "Gemini Veo response missing operation name — kept audio with webcam hidden".into(),
+                });
+            };
+            let poll_url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/{}",
+                op_name.trim_start_matches('/')
+            );
+            let deadline = std::time::Instant::now() + Duration::from_secs(300);
+            let video_uri = loop {
+                if sleep_cancellable(cancel, Duration::from_secs(3)) {
+                    anyhow::bail!("Webcam continuity generation cancelled");
+                }
+                if std::time::Instant::now() > deadline {
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: "Gemini Veo timed out — kept audio with webcam hidden".into(),
+                    });
+                }
+                let (pst, presp) = http_request_bytes(
+                    "GET",
+                    &poll_url,
+                    &[("x-goog-api-key", api_key)],
+                    None,
+                    Duration::from_secs(30),
+                )?;
+                if !(200..300).contains(&pst) {
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: format!("Gemini Veo poll HTTP {pst} — kept audio with webcam hidden"),
+                    });
+                }
+                let pv: serde_json::Value = serde_json::from_slice(&presp)?;
+                if pv["done"].as_bool().unwrap_or(false) {
+                    if let Some(err) = pv.get("error").filter(|e| !e.is_null()) {
+                        let msg = err["message"].as_str().unwrap_or("generation refused");
+                        return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                            reason: format!("Gemini Veo declined ({msg}) — kept audio with webcam hidden"),
+                        });
+                    }
+                    if let Some(uri) = pv["response"]["generateVideoResponse"]["generatedSamples"][0]
+                        ["video"]["uri"]
+                        .as_str()
+                    {
+                        break uri.to_owned();
+                    }
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: "Gemini Veo completed without video URI — kept audio with webcam hidden".into(),
+                    });
+                }
+            };
+            let (dl_st, dl_bytes) = http_request_bytes(
+                "GET",
+                &video_uri,
+                &[("x-goog-api-key", api_key)],
+                None,
+                Duration::from_secs(120),
+            )?;
+            if !(200..300).contains(&dl_st) || dl_bytes.is_empty() {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: format!("Gemini Veo download failed (HTTP {dl_st}) — kept audio with webcam hidden"),
+                });
+            }
+            fs::write(&raw_mp4, &dl_bytes)?;
+            conform_continuity_webcam_clip(&ffmpeg, &raw_mp4, None, duration_sec, cam_w, cam_h, fps, &final_mp4)?;
+            let _ = fs::remove_file(&raw_mp4);
+            let _ = fs::remove_file(&start_png);
+            let _ = fs::remove_file(&end_png);
+            Ok(ContinuityVideoOutcome::Ready {
+                webcam_mp4_path: final_mp4,
+                summary: "Gemini Veo 3.1 PiP webcam continuity ready".into(),
+            })
+        }
+        "elevenlabs" => {
+            let Some(wav_path) = audio_wav_path.filter(|p| p.is_file()) else {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: "ElevenLabs lip-sync requires generated voice audio — kept webcam hidden".into(),
+                });
+            };
+            let start_jpg = out_dir.join(format!("{job_id}_start.jpg"));
+            extract_video_frame_jpg(
+                &ffmpeg,
+                host_webcam_path,
+                (cut_source_sec - 0.04).max(0.0),
+                &start_jpg,
+            )?;
+            let jpeg_bytes = fs::read(&start_jpg)?;
+            let audio_bytes = fs::read(wav_path)?;
+
+            // Exact ElevenLabs OpenAPI 3.1.0 `POST /v1/flows/video` (`creatify-aurora-2` + `inline_base64`,
+            // zero orphan workspace assets). Falls back to `creatify-aurora` only if model_id is rejected.
+            let mut used_model = "creatify-aurora-2";
+            let flow_body = build_elevenlabs_aurora2_request(used_model, &jpeg_bytes, &audio_bytes);
+            let flow_bytes = serde_json::to_vec(&flow_body)?;
+            let (mut st3, mut r3) = http_request_bytes(
+                "POST",
+                "https://api.elevenlabs.io/v1/flows/video",
+                &[
+                    ("xi-api-key", api_key),
+                    ("Content-Type", "application/json"),
+                    ("Accept", "application/json"),
+                ],
+                Some(&flow_bytes),
+                req_timeout,
+            )?;
+            let mut r3_str = String::from_utf8_lossy(&r3).into_owned();
+            if matches!(st3, 400 | 404 | 422)
+                && r3_str.to_ascii_lowercase().contains("model")
+            {
+                used_model = "creatify-aurora";
+                let fb_body =
+                    build_elevenlabs_aurora2_request(used_model, &jpeg_bytes, &audio_bytes);
+                let fb_bytes = serde_json::to_vec(&fb_body)?;
+                let (st_fb, r_fb) = http_request_bytes(
+                    "POST",
+                    "https://api.elevenlabs.io/v1/flows/video",
+                    &[
+                        ("xi-api-key", api_key),
+                        ("Content-Type", "application/json"),
+                        ("Accept", "application/json"),
+                    ],
+                    Some(&fb_bytes),
+                    req_timeout,
+                )?;
+                st3 = st_fb;
+                r3 = r_fb;
+                r3_str = String::from_utf8_lossy(&r3).into_owned();
+            }
+            let _ = fs::remove_file(&start_jpg);
+            if !(200..300).contains(&st3) {
+                let _ = fs::remove_file(&start_png);
+                let _ = fs::remove_file(&end_png);
+                let reason = if is_paid_plan_error(st3, &r3_str) {
+                    format!("ElevenLabs {used_model} requires a paid plan or credits (HTTP {st3}) — kept ElevenLabs audio with webcam hidden")
+                } else {
+                    format!("ElevenLabs {used_model} HTTP {st3} — kept audio with webcam hidden")
+                };
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam { reason });
+            }
+            let v3: serde_json::Value = serde_json::from_slice(&r3)?;
+            let Some(gen_id) = v3["generation_id"]
+                .as_str()
+                .or_else(|| v3["id"].as_str())
+                .or_else(|| v3["flow_id"].as_str())
+            else {
+                let _ = fs::remove_file(&start_png);
+                let _ = fs::remove_file(&end_png);
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: "ElevenLabs video flow missing generation id — kept audio with webcam hidden".into(),
+                });
+            };
+            let poll_url = format!("https://api.elevenlabs.io/v1/flows/video/{gen_id}");
+            let deadline = std::time::Instant::now() + Duration::from_secs(300);
+            let out_url = loop {
+                if sleep_cancellable(cancel, Duration::from_secs(3)) {
+                    let _ = fs::remove_file(&start_png);
+                    let _ = fs::remove_file(&end_png);
+                    anyhow::bail!("Webcam continuity generation cancelled");
+                }
+                if std::time::Instant::now() > deadline {
+                    let _ = fs::remove_file(&start_png);
+                    let _ = fs::remove_file(&end_png);
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: "ElevenLabs video continuity timed out — kept audio with webcam hidden".into(),
+                    });
+                }
+                let (pst, presp) = http_request_bytes(
+                    "GET",
+                    &poll_url,
+                    &[("xi-api-key", api_key), ("Accept", "application/json")],
+                    None,
+                    Duration::from_secs(30),
+                )?;
+                if !(200..300).contains(&pst) {
+                    let _ = fs::remove_file(&start_png);
+                    let _ = fs::remove_file(&end_png);
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: format!("ElevenLabs video poll HTTP {pst} — kept audio with webcam hidden"),
+                    });
+                }
+                let pv: serde_json::Value = serde_json::from_slice(&presp)?;
+                let status_str = pv["status"].as_str().unwrap_or("");
+                if status_str.eq_ignore_ascii_case("completed") {
+                    if let Some(u) = pv["content_url"]
+                        .as_str()
+                        .or_else(|| pv["video_url"].as_str())
+                        .or_else(|| pv["output"]["url"].as_str())
+                    {
+                        break u.to_owned();
+                    }
+                    let _ = fs::remove_file(&start_png);
+                    let _ = fs::remove_file(&end_png);
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: "ElevenLabs video flow missing content_url — kept audio with webcam hidden".into(),
+                    });
+                }
+                if status_str.eq_ignore_ascii_case("failed") || status_str.eq_ignore_ascii_case("error") {
+                    let _ = fs::remove_file(&start_png);
+                    let _ = fs::remove_file(&end_png);
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: "ElevenLabs video flow failed — kept audio with webcam hidden".into(),
+                    });
+                }
+            };
+            let (dl_st, dl_bytes) = http_request_bytes("GET", &out_url, &[], None, Duration::from_secs(120))?;
+            if !(200..300).contains(&dl_st) || dl_bytes.is_empty() {
+                let _ = fs::remove_file(&start_png);
+                let _ = fs::remove_file(&end_png);
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: format!("ElevenLabs video download HTTP {dl_st} — kept audio with webcam hidden"),
+                });
+            }
+            fs::write(&raw_mp4, &dl_bytes)?;
+            conform_continuity_webcam_clip(
+                &ffmpeg,
+                &raw_mp4,
+                Some(&end_png),
+                duration_sec,
+                cam_w,
+                cam_h,
+                fps,
+                &final_mp4,
+            )?;
+            let _ = fs::remove_file(&raw_mp4);
+            let _ = fs::remove_file(&start_png);
+            let _ = fs::remove_file(&end_png);
+            Ok(ContinuityVideoOutcome::Ready {
+                webcam_mp4_path: final_mp4,
+                summary: format!("ElevenLabs {used_model} PiP webcam continuity ready"),
+            })
+        }
+        "heygen" => {
+            let Some(wav_path) = audio_wav_path.filter(|p| p.is_file()) else {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: "HeyGen v3 avatar bridge requires generated voice audio — kept webcam hidden".into(),
+                });
+            };
+            let audio_bytes = fs::read(wav_path)?;
+            let boundary = format!("----OpenScreenHeyGen{}", job_id);
+            let ctype_hdr = format!("multipart/form-data; boundary={boundary}");
+
+            let img_body = build_multipart_body(&boundary, &[], "file", "start_frame.png", "image/png", &start_bytes);
+            let (st1, r1) = http_request_bytes(
+                "POST",
+                "https://api.heygen.com/v3/assets",
+                &[("x-api-key", api_key), ("Content-Type", &ctype_hdr)],
+                Some(&img_body),
+                req_timeout,
+            )?;
+            if !(200..300).contains(&st1) {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: format!("HeyGen v3 image upload HTTP {st1} — kept audio with webcam hidden"),
+                });
+            }
+            let v1: serde_json::Value = serde_json::from_slice(&r1)?;
+            let Some(img_id) = v1["data"]["asset_id"].as_str().or_else(|| v1["asset_id"].as_str()) else {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: "HeyGen v3 image upload missing asset_id — kept audio with webcam hidden".into(),
+                });
+            };
+
+            let aud_body = build_multipart_body(&boundary, &[], "file", "speech.wav", "audio/wav", &audio_bytes);
+            let (st2, r2) = http_request_bytes(
+                "POST",
+                "https://api.heygen.com/v3/assets",
+                &[("x-api-key", api_key), ("Content-Type", &ctype_hdr)],
+                Some(&aud_body),
+                req_timeout,
+            )?;
+            if !(200..300).contains(&st2) {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: format!("HeyGen v3 audio upload HTTP {st2} — kept audio with webcam hidden"),
+                });
+            }
+            let v2: serde_json::Value = serde_json::from_slice(&r2)?;
+            let Some(aud_id) = v2["data"]["asset_id"].as_str().or_else(|| v2["asset_id"].as_str()) else {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: "HeyGen v3 audio upload missing asset_id — kept audio with webcam hidden".into(),
+                });
+            };
+
+            let vid_req = serde_json::json!({
+                "type": "image",
+                "image": { "type": "asset_id", "asset_id": img_id },
+                "audio_asset_id": aud_id,
+                "resolution": "1080p",
+                "aspect_ratio": "auto"
+            });
+            let vid_bytes = serde_json::to_vec(&vid_req)?;
+            let (st3, r3) = http_request_bytes(
+                "POST",
+                "https://api.heygen.com/v3/videos",
+                &[("x-api-key", api_key), ("Content-Type", "application/json")],
+                Some(&vid_bytes),
+                req_timeout,
+            )?;
+            if !(200..300).contains(&st3) {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: format!("HeyGen v3 video submit HTTP {st3} — kept audio with webcam hidden"),
+                });
+            }
+            let v3: serde_json::Value = serde_json::from_slice(&r3)?;
+            let Some(video_id) = v3["data"]["video_id"].as_str().or_else(|| v3["video_id"].as_str()) else {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: "HeyGen v3 submit missing video_id — kept audio with webcam hidden".into(),
+                });
+            };
+            let poll_url = format!("https://api.heygen.com/v3/videos/{video_id}");
+            let deadline = std::time::Instant::now() + Duration::from_secs(300);
+            let video_url = loop {
+                if sleep_cancellable(cancel, Duration::from_secs(3)) {
+                    anyhow::bail!("Webcam continuity generation cancelled");
+                }
+                if std::time::Instant::now() > deadline {
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: "HeyGen v3 render timed out — kept audio with webcam hidden".into(),
+                    });
+                }
+                let (pst, presp) = http_request_bytes(
+                    "GET",
+                    &poll_url,
+                    &[("x-api-key", api_key)],
+                    None,
+                    Duration::from_secs(30),
+                )?;
+                if !(200..300).contains(&pst) {
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: format!("HeyGen v3 poll HTTP {pst} — kept audio with webcam hidden"),
+                    });
+                }
+                let pv: serde_json::Value = serde_json::from_slice(&presp)?;
+                let status_str = pv["data"]["status"]
+                    .as_str()
+                    .or_else(|| pv["status"].as_str())
+                    .unwrap_or("");
+                if status_str.eq_ignore_ascii_case("completed") {
+                    if let Some(u) = pv["data"]["video_url"]
+                        .as_str()
+                        .or_else(|| pv["video_url"].as_str())
+                    {
+                        break u.to_owned();
+                    }
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: "HeyGen v3 completed without video_url — kept audio with webcam hidden".into(),
+                    });
+                }
+                if status_str.eq_ignore_ascii_case("failed") {
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: "HeyGen v3 render failed — kept audio with webcam hidden".into(),
+                    });
+                }
+            };
+            let (dl_st, dl_bytes) = http_request_bytes("GET", &video_url, &[], None, Duration::from_secs(120))?;
+            if !(200..300).contains(&dl_st) || dl_bytes.is_empty() {
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: format!("HeyGen v3 download HTTP {dl_st} — kept audio with webcam hidden"),
+                });
+            }
+            fs::write(&raw_mp4, &dl_bytes)?;
+            conform_continuity_webcam_clip(
+                &ffmpeg,
+                &raw_mp4,
+                Some(&end_png),
+                duration_sec,
+                cam_w,
+                cam_h,
+                fps,
+                &final_mp4,
+            )?;
+            let _ = fs::remove_file(&raw_mp4);
+            let _ = fs::remove_file(&start_png);
+            let _ = fs::remove_file(&end_png);
+            Ok(ContinuityVideoOutcome::Ready {
+                webcam_mp4_path: final_mp4,
+                summary: "HeyGen v3 PiP webcam continuity ready".into(),
+            })
+        }
+        other => Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+            reason: format!("Provider `{other}` does not support webcam continuity video — kept audio with webcam hidden"),
+        }),
+    }
+}
+
 pub fn synthesize_tts_take(
     config_dir: &Path,
     tts_id: &str,
     voice: &str,
     text: &str,
     api_key: &str,
+) -> Result<TtsSynthesisResult> {
+    synthesize_tts_take_with_model(config_dir, tts_id, voice, text, api_key, None)
+}
+
+pub fn synthesize_tts_take_with_model(
+    config_dir: &Path,
+    tts_id: &str,
+    voice: &str,
+    text: &str,
+    api_key: &str,
+    model_id_override: Option<&str>,
 ) -> Result<TtsSynthesisResult> {
     use anyhow::bail;
     use std::io::Write;
@@ -1780,19 +3203,33 @@ pub fn synthesize_tts_take(
     let out_dir = config_dir.join("tts_cache");
     fs::create_dir_all(&out_dir)?;
     let take_id = openscreen_core::store::next_unique_id("tts");
-    let timeout = Duration::from_secs(45);
+    let timeout = Duration::from_secs(90);
+
+    if !is_tts_provider_enabled(tts_id) {
+        bail!("Temporarily disabled; use elevenlabs (provider `{tts_id}` is currently gated off)");
+    }
 
     match tts_id {
         "elevenlabs" => {
+            if api_key.trim().is_empty() {
+                bail!("ElevenLabs API key is not configured (open AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
+            }
             let voice_id = if voice.trim().is_empty() {
                 "21m00Tcm4TlvDq8ikWAM"
             } else {
                 voice.trim()
             };
-            let url = format!("https://api.elevenlabs.io/v1/text-to-speech/{voice_id}");
+            // `mp3_44100_128` works on ALL ElevenLabs tiers (Free + Paid); `pcm_24000` fails on Free.
+            let url = format!(
+                "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}?output_format=mp3_44100_128"
+            );
+            let model_id = model_id_override
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_ELEVENLABS_TTS_MODEL_ID);
             let body = serde_json::json!({
                 "text": text,
-                "model_id": "eleven_multilingual_v2"
+                "model_id": model_id
             });
             let body_bytes = serde_json::to_vec(&body)?;
             let (status, resp) = http_request_bytes(
@@ -1809,23 +3246,36 @@ pub fn synthesize_tts_take(
             if !(200..300).contains(&status) {
                 bail!("ElevenLabs HTTP {status}: {}", String::from_utf8_lossy(&resp));
             }
-            let out_path = out_dir.join(format!("{take_id}.mp3"));
-            fs::write(&out_path, &resp)?;
-            Ok(TtsSynthesisResult {
-                file_path: out_path,
-                duration_sec: ((text.split_whitespace().count() as f64) * 0.42).max(1.5),
-                summary: format!("ElevenLabs synthesized ({} KB)", resp.len() / 1024),
-            })
+            let tmp_mp3 = out_dir.join(format!("{take_id}.mp3"));
+            let out_wav = out_dir.join(format!("{take_id}.wav"));
+            fs::write(&tmp_mp3, &resp)?;
+            if let Ok(exact_dur) = transcode_audio_to_wav_48k(&tmp_mp3, &out_wav) {
+                let _ = fs::remove_file(&tmp_mp3);
+                Ok(TtsSynthesisResult {
+                    file_path: out_wav,
+                    duration_sec: exact_dur,
+                    summary: format!("ElevenLabs synthesized ({exact_dur:.2}s, 48kHz WAV)"),
+                })
+            } else {
+                let fallback_dur = ((text.split_whitespace().count() as f64) * 0.42).max(1.2);
+                Ok(TtsSynthesisResult {
+                    file_path: tmp_mp3,
+                    duration_sec: fallback_dur,
+                    summary: format!("ElevenLabs synthesized ({} KB MP3)", resp.len() / 1024),
+                })
+            }
         }
         "gemini" => {
+            if api_key.trim().is_empty() {
+                bail!("Gemini API key is not configured (open AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
+            }
             let vname = if voice.trim().is_empty() {
                 "Kore"
             } else {
                 voice.trim()
             };
-            let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
-            );
+            // Send `x-goog-api-key` header instead of `?key=` query string so keys never leak in URLs/logs.
+            let url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent";
             let body = serde_json::json!({
                 "contents": [{ "parts": [{ "text": text }] }],
                 "generationConfig": {
@@ -1840,8 +3290,11 @@ pub fn synthesize_tts_take(
             let body_bytes = serde_json::to_vec(&body)?;
             let (status, resp) = http_request_bytes(
                 "POST",
-                &url,
-                &[("Content-Type", "application/json")],
+                url,
+                &[
+                    ("x-goog-api-key", api_key),
+                    ("Content-Type", "application/json"),
+                ],
                 Some(&body_bytes),
                 timeout,
             )?;
@@ -1849,21 +3302,19 @@ pub fn synthesize_tts_take(
                 bail!("Gemini TTS HTTP {status}: {}", String::from_utf8_lossy(&resp));
             }
             let val: serde_json::Value = serde_json::from_slice(&resp)?;
-            let b64 = val["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Gemini TTS response missing inlineData audio"))?;
-            let pcm = decode_base64_simple(b64)?;
-            let dur = ((pcm.len() as f64) / (24_000.0 * 2.0)).max(0.8);
-            let wav = wrap_pcm16_as_wav(&pcm, 24_000, 1);
+            let (wav, dur) = parse_gemini_inline_audio(&val)?;
             let out_path = out_dir.join(format!("{take_id}.wav"));
             fs::write(&out_path, &wav)?;
             Ok(TtsSynthesisResult {
                 file_path: out_path,
                 duration_sec: dur,
-                summary: format!("Gemini TTS synthesized ({dur:.1}s)"),
+                summary: format!("Gemini TTS synthesized ({dur:.2}s)"),
             })
         }
         "heygen" => {
+            if api_key.trim().is_empty() {
+                bail!("HeyGen API key is not configured (open AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
+            }
             let vid = if voice.trim().is_empty() || voice.trim() == "default" {
                 "1bd001e7e50f421d891986aad5158bc8"
             } else {
@@ -1894,13 +3345,23 @@ pub fn synthesize_tts_take(
             if !(200..300).contains(&dl_status) {
                 bail!("HeyGen audio download HTTP {dl_status}");
             }
-            let out_path = out_dir.join(format!("{take_id}.mp3"));
-            fs::write(&out_path, &audio_bytes)?;
-            Ok(TtsSynthesisResult {
-                file_path: out_path,
-                duration_sec: ((text.split_whitespace().count() as f64) * 0.42).max(1.5),
-                summary: format!("HeyGen TTS synthesized ({} KB)", audio_bytes.len() / 1024),
-            })
+            let tmp_mp3 = out_dir.join(format!("{take_id}.mp3"));
+            let out_wav = out_dir.join(format!("{take_id}.wav"));
+            fs::write(&tmp_mp3, &audio_bytes)?;
+            if let Ok(exact_dur) = transcode_audio_to_wav_48k(&tmp_mp3, &out_wav) {
+                let _ = fs::remove_file(&tmp_mp3);
+                Ok(TtsSynthesisResult {
+                    file_path: out_wav,
+                    duration_sec: exact_dur,
+                    summary: format!("HeyGen TTS synthesized ({exact_dur:.2}s, 48kHz WAV)"),
+                })
+            } else {
+                Ok(TtsSynthesisResult {
+                    file_path: tmp_mp3,
+                    duration_sec: ((text.split_whitespace().count() as f64) * 0.42).max(1.2),
+                    summary: format!("HeyGen TTS synthesized ({} KB)", audio_bytes.len() / 1024),
+                })
+            }
         }
         "piper" => {
             let Some(bin) = find_binary_candidate(&["piper.exe", "piper"]) else {
@@ -1925,10 +3386,14 @@ pub fn synthesize_tts_take(
                     String::from_utf8_lossy(&out.stderr)
                 );
             }
+            let dur = fs::read(&out_path)
+                .ok()
+                .and_then(|b| measure_wav_duration_sec(&b))
+                .unwrap_or_else(|| ((text.split_whitespace().count() as f64) * 0.42).max(1.2));
             Ok(TtsSynthesisResult {
                 file_path: out_path,
-                duration_sec: ((text.split_whitespace().count() as f64) * 0.42).max(1.5),
-                summary: "Piper local TTS synthesized".into(),
+                duration_sec: dur,
+                summary: format!("Piper local TTS synthesized ({dur:.2}s)"),
             })
         }
         "kokoro" => {
@@ -1952,10 +3417,14 @@ pub fn synthesize_tts_take(
                     String::from_utf8_lossy(&out.stderr)
                 );
             }
+            let dur = fs::read(&out_path)
+                .ok()
+                .and_then(|b| measure_wav_duration_sec(&b))
+                .unwrap_or_else(|| ((text.split_whitespace().count() as f64) * 0.42).max(1.2));
             Ok(TtsSynthesisResult {
                 file_path: out_path,
-                duration_sec: ((text.split_whitespace().count() as f64) * 0.42).max(1.5),
-                summary: "Kokoro local TTS synthesized".into(),
+                duration_sec: dur,
+                summary: format!("Kokoro local TTS synthesized ({dur:.2}s)"),
             })
         }
         other => bail!("unsupported TTS provider `{other}`"),
@@ -2517,5 +3986,159 @@ mod tests {
         assert!(!dir.join(RECORDINGS_LOCATION_FILE).exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round15_gemini_inline_wav_parser_wav_duration_and_paid_plan_fallback() {
+        // 1. Sample rate parsing from mimeType
+        assert_eq!(parse_pcm_sample_rate_from_mime("audio/L16;codec=pcm;rate=48000"), 48_000);
+        assert_eq!(parse_pcm_sample_rate_from_mime("audio/L16; rate=24000"), 24_000);
+        assert_eq!(parse_pcm_sample_rate_from_mime("audio/pcm"), 24_000);
+
+        // 2. Gemini inlineData scanner finds audio in parts[1] (non-zero index!) & wraps PCM16 as WAV
+        let pcm_1s_48k = vec![0u8; 48_000 * 2]; // 1.0s mono 48kHz PCM16
+        let b64 = encode_base64_simple(&pcm_1s_48k);
+        let payload = serde_json::json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "text": "metadata note" },
+                        {
+                            "inlineData": {
+                                "mimeType": "audio/L16;codec=pcm;rate=48000",
+                                "data": b64
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+        let (wav, dur) = parse_gemini_inline_audio(&payload).unwrap();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert!((dur - 1.0).abs() < 1e-4, "expected 1.0s, got {dur}");
+        let measured = measure_wav_duration_sec(&wav).unwrap();
+        assert!((measured - 1.0).abs() < 1e-4);
+
+        // 3. WAV duration parser skips non-data chunks (e.g. LIST) cleanly
+        let mut wav_with_list = Vec::new();
+        wav_with_list.extend_from_slice(&wav[0..36]);
+        wav_with_list.extend_from_slice(b"LIST");
+        wav_with_list.extend_from_slice(&4u32.to_le_bytes());
+        wav_with_list.extend_from_slice(b"INFO");
+        wav_with_list.extend_from_slice(&wav[36..]);
+        let measured_list = measure_wav_duration_sec(&wav_with_list).unwrap();
+        assert!((measured_list - 1.0).abs() < 1e-4);
+
+        // 4. Paid-plan / 402 fallback detection (ElevenLabs 402 paid_plan_required, Veo billing)
+        assert!(is_paid_plan_error(402, r#"{"detail":{"status":"paid_plan_required"}}"#));
+        assert!(is_paid_plan_error(403, "Forbidden"));
+        assert!(is_paid_plan_error(429, "Quota exceeded"));
+        assert!(is_paid_plan_error(400, "Billing account required for Veo"));
+        assert!(!is_paid_plan_error(200, "ok"));
+
+        // 5. If bundled ffmpeg is available, verify WAV transcode & freeze-frame clip build work end-to-end
+        if find_ffmpeg_binary().is_some() {
+            let dir = std::env::temp_dir().join(format!(
+                "os_r15_ffmpeg_{}",
+                openscreen_core::store::next_unique_id("t")
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let in_wav = dir.join("in.wav");
+            let out_wav = dir.join("out_48k.wav");
+            let out_mp4 = dir.join("synth.mp4");
+            fs::write(&in_wav, &wav).unwrap();
+            let transcoded_dur = transcode_audio_to_wav_48k(&in_wav, &out_wav).unwrap();
+            assert!((transcoded_dur - 1.0).abs() < 0.08, "got {transcoded_dur}");
+            build_freeze_frame_extension_clip(
+                None,
+                0.0,
+                Some(&out_wav),
+                transcoded_dur,
+                640,
+                360,
+                30.0,
+                &out_mp4,
+            )
+            .unwrap();
+            assert!(out_mp4.is_file() && fs::metadata(&out_mp4).unwrap().len() > 1024);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn round15_5_elevenlabs_focus_voices_sort_and_aurora2_inline_base64_schema() {
+        // 1. Feature flags gate Gemini & HeyGen cleanly while defaulting to ElevenLabs
+        assert!(!CLOUD_TTS_GEMINI_ENABLED);
+        assert!(!CLOUD_TTS_HEYGEN_ENABLED);
+        assert!(!TtsProviderKind::Gemini.is_enabled_in_ui());
+        assert!(!TtsProviderKind::HeyGen.is_enabled_in_ui());
+        assert!(TtsProviderKind::ElevenLabs.is_enabled_in_ui());
+        assert!(TtsProviderKind::Kokoro.is_enabled_in_ui());
+        assert!(TtsProviderKind::Piper.is_enabled_in_ui());
+        assert_eq!(NativeTtsAudioConfig::default().tts_provider, "elevenlabs");
+        assert_eq!(
+            TTS_PROVIDER_SPECS[default_tts_provider_index()].0,
+            "elevenlabs"
+        );
+        let enabled_ids: Vec<&str> = enabled_tts_provider_specs()
+            .into_iter()
+            .map(|(_, id, _, _, _)| id)
+            .collect();
+        assert_eq!(enabled_ids, vec!["elevenlabs", "kokoro", "piper"]);
+
+        // Disabled providers reject synthesis cleanly
+        let err_gem = synthesize_tts_take(&std::env::temp_dir(), "gemini", "Kore", "hi", "key")
+            .unwrap_err()
+            .to_string();
+        assert!(err_gem.contains("Temporarily disabled; use elevenlabs"), "{err_gem}");
+        let err_hg = synthesize_tts_take(&std::env::temp_dir(), "heygen", "default", "hi", "key")
+            .unwrap_err()
+            .to_string();
+        assert!(err_hg.contains("Temporarily disabled; use elevenlabs"), "{err_hg}");
+
+        // 2. GET /v1/voices parser sorts Pro Clone -> Cloned -> Custom -> Premade
+        let payload = serde_json::json!({
+            "voices": [
+                { "voice_id": "v_pre_z", "name": "Zoe", "category": "premade" },
+                { "voice_id": "v_clone", "name": "My Instant Voice", "category": "cloned" },
+                { "voice_id": "v_pre_a", "name": "Adam", "category": "premade" },
+                { "voice_id": "v_pro", "name": "Etienne Studio", "category": "professional" },
+                { "voice_id": "v_gen", "name": "Narrator Design", "category": "generated" }
+            ]
+        });
+        let parsed = parse_elevenlabs_voices_payload(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        assert_eq!(parsed.len(), 5);
+        assert_eq!(parsed[0].voice_id, "v_pro");
+        assert_eq!(parsed[0].badge.as_deref(), Some("Pro Clone"));
+        assert_eq!(parsed[0].display_label(), "Etienne Studio (Pro Clone)");
+        assert_eq!(parsed[1].voice_id, "v_clone");
+        assert_eq!(parsed[1].badge.as_deref(), Some("Cloned"));
+        assert_eq!(parsed[2].voice_id, "v_gen");
+        assert_eq!(parsed[2].badge.as_deref(), Some("Custom"));
+        assert_eq!(parsed[3].voice_id, "v_pre_a");
+        assert_eq!(parsed[3].badge, None);
+        assert_eq!(parsed[4].voice_id, "v_pre_z");
+
+        // 3. Exact OpenAPI 3.1.0 `creatify-aurora-2` + `inline_base64` schema (zero /v1/assets!)
+        let req = build_elevenlabs_aurora2_request("creatify-aurora-2", b"JPEG", b"RIFF");
+        assert_eq!(req["model_id"], "creatify-aurora-2");
+        assert_eq!(req["image"]["type"], "inline_base64");
+        assert_eq!(req["image"]["mime_type"], "image/jpeg");
+        assert_eq!(req["image"]["content_base64"], "SlBFRw==");
+        assert_eq!(req["audio"]["type"], "inline_base64");
+        assert_eq!(req["audio"]["mime_type"], "audio/wav");
+        assert_eq!(req["audio"]["content_base64"], "UklGRg==");
+        assert_eq!(req["resolution"], "720p");
+        assert!(is_paid_plan_error(402, r#"{"detail":{"status":"insufficient_credits"}}"#));
+
+        // 4. Auto-clone sentinel, default ElevenLabs model (`eleven_v4_turbo`), & delete validation
+        assert_eq!(AUTO_CLONE_VOICE_ID, "__auto_clone__");
+        assert_eq!(DEFAULT_ELEVENLABS_TTS_MODEL_ID, "eleven_v4_turbo");
+        assert_eq!(NativeTtsAudioConfig::default().elevenlabs_model_id, "eleven_v4_turbo");
+        assert_eq!(ELEVENLABS_TTS_MODELS.len(), 6);
+        assert_eq!(ELEVENLABS_TTS_MODELS[0], ("eleven_v4_turbo", "Eleven v4 Turbo"));
+        assert!(delete_elevenlabs_voice("", "v_123").is_err());
+        assert!(delete_elevenlabs_voice("sk_test", AUTO_CLONE_VOICE_ID).is_err());
     }
 }

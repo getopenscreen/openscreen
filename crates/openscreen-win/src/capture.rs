@@ -1606,6 +1606,7 @@ pub fn import_capture_into_store(
         reason: "Captured recording".into(),
         crop_region: None,
         rotation: None,
+        inserted_speech: None,
     });
     store.save_project(updated)
 }
@@ -1685,6 +1686,7 @@ pub fn append_capture_to_document(
         reason: label,
         crop_region: None,
         rotation: None,
+        inserted_speech: None,
     });
     (asset_id, clip_id)
 }

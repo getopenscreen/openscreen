@@ -55,6 +55,7 @@ fn make_clip(
         reason: "test".to_owned(),
         crop_region: None,
         rotation: None,
+        inserted_speech: None,
     }
 }
 

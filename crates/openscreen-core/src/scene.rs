@@ -13,11 +13,12 @@ use crate::captions::{
 };
 use crate::document::{
     AnnotationType, ArrowDirection, AudioTrackKind, AxcutAnnotationRegion, AxcutAsset, AxcutClip,
-    AxcutDocument, BlurColor, BlurShape, BlurType, FontStyleKind, FontWeightKind, LayoutPreset,
-    Rotation3DPreset, TextAlignKind, TextAnimationKind, TextDecorationKind, ZoomFocusMode,
+    AxcutDocument, BlurColor, BlurShape, BlurType, FontStyleKind, FontWeightKind,
+    InsertedSpeechMode, InsertedWebcamMode, LayoutPreset, Rotation3DPreset, TextAlignKind,
+    TextAnimationKind, TextDecorationKind, ZoomFocusMode,
 };
 use crate::layout_regions::{
-    is_webcam_block_layout, legacy_camera_envelopes, materialize_layouts,
+    is_webcam_block_layout, legacy_camera_envelopes, materialize_layouts, parse_layout_preset,
     resolve_webcam_layout_preset, resolve_webcam_reactive_zoom, LAYOUT_TRANSITION_SECONDS,
 };
 use crate::store::next_unique_id;
@@ -637,11 +638,41 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
         .into_iter()
         .filter_map(|clip| {
             let asset = assets.get(clip.asset_id.as_str())?;
-            let (webcam_path, webcam_offset_sec) = match &asset.camera_track {
-                Some(cam) if cam.visible && !cam.source_path.is_empty() => {
-                    (cam.source_path.clone(), cam.offset_ms as f64 / 1000.0)
+            let (webcam_path, webcam_offset_sec) = if let Some(meta) = &clip.inserted_speech {
+                match meta.webcam_mode {
+                    InsertedWebcamMode::HideWebcam => (String::new(), 0.0),
+                    InsertedWebcamMode::AnimatePip => {
+                        if let Some(p) = meta
+                            .animated_webcam_path
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            (p.to_owned(), 0.0)
+                        } else if let Some(cam) =
+                            asset.camera_track.as_ref().filter(|c| c.visible && !c.source_path.is_empty())
+                        {
+                            (cam.source_path.clone(), cam.offset_ms as f64 / 1000.0)
+                        } else {
+                            (String::new(), 0.0)
+                        }
+                    }
                 }
-                _ => (String::new(), 0.0),
+            } else {
+                match &asset.camera_track {
+                    Some(cam) if cam.visible && !cam.source_path.is_empty() => {
+                        (cam.source_path.clone(), cam.offset_ms as f64 / 1000.0)
+                    }
+                    _ => (String::new(), 0.0),
+                }
+            };
+            let clip_has_audio = if clip
+                .inserted_speech
+                .as_ref()
+                .is_some_and(|m| m.mode == InsertedSpeechMode::SubtitleOnly)
+            {
+                false
+            } else {
+                has_audio
             };
             let source_end_sec = clip
                 .source_end_sec
@@ -653,7 +684,7 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
                 source_start_sec: clip.source_start_sec,
                 source_end_sec,
                 webcam_offset_sec,
-                has_audio,
+                has_audio: clip_has_audio,
             })
         })
         .collect()
@@ -1290,12 +1321,34 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             let cam_track = asset
                 .and_then(|a| a.camera_track.as_ref())
                 .filter(|ct| ct.visible && !ct.source_path.trim().is_empty());
-            let has_cam = cam_track.is_some();
-            let cam_dims = cam_track.map(|ct| {
-                let cw = ct.width.unwrap_or(960).max(1) as f32 * webcam_crop_box.0;
-                let ch = ct.height.unwrap_or(720).max(1) as f32 * webcam_crop_box.1;
-                (cw.round().max(1.0), ch.round().max(1.0))
-            });
+            let has_cam = if let Some(meta) = &clip.inserted_speech {
+                match meta.webcam_mode {
+                    InsertedWebcamMode::HideWebcam => false,
+                    InsertedWebcamMode::AnimatePip => {
+                        meta.animated_webcam_path
+                            .as_deref()
+                            .is_some_and(|p| !p.trim().is_empty())
+                            || cam_track.is_some()
+                    }
+                }
+            } else {
+                cam_track.is_some()
+            };
+            let cam_dims = if has_cam {
+                Some(cam_track.map_or(
+                    (
+                        (960.0 * webcam_crop_box.0).round().max(1.0),
+                        (720.0 * webcam_crop_box.1).round().max(1.0),
+                    ),
+                    |ct| {
+                        let cw = ct.width.unwrap_or(960).max(1) as f32 * webcam_crop_box.0;
+                        let ch = ct.height.unwrap_or(720).max(1) as f32 * webcam_crop_box.1;
+                        (cw.round().max(1.0), ch.round().max(1.0))
+                    },
+                ))
+            } else {
+                None
+            };
             ClipGeom {
                 sw,
                 sh,
@@ -1343,8 +1396,16 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         )
     };
 
+    let base_preset_enum =
+        parse_layout_preset(preset.as_str()).unwrap_or(LayoutPreset::PictureInPicture);
     let layout_by_clip: Vec<Option<ResolvedClipLayout>> = (0..visible.len())
-        .map(|idx| Some(resolve_clip_layout(idx, preset.as_str())))
+        .map(|idx| {
+            let clip_preset = visible[idx]
+                .forced_layout_preset()
+                .map(|p| resolve_webcam_layout_preset(p, clip_geom[idx].has_cam).as_str())
+                .unwrap_or(preset.as_str());
+            Some(resolve_clip_layout(idx, clip_preset))
+        })
         .collect();
 
     // Source-anchored layout region changes (`src/native/sceneDescription.ts:1390-1465`)
@@ -1364,11 +1425,11 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
     } else {
         Vec::new()
     };
-    let layout_regions: Vec<SceneLayoutRegion> = projected_layouts
+    let mut layout_regions: Vec<SceneLayoutRegion> = projected_layouts
         .into_iter()
         .filter_map(|proj| {
             let clip_index = proj.clip_index?;
-            if clip_index >= visible.len() {
+            if clip_index >= visible.len() || visible[clip_index].is_synth_speech() {
                 return None;
             }
             let has_cam = clip_geom[clip_index].has_cam;
@@ -1459,6 +1520,136 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         })
         .collect();
 
+    // Compile forced internal layouts for atomic inserted-speech clips directly into the
+    // scene (`NoWebcam` for HideWebcam/SubtitleOnly, `PictureInPicture` for AnimatePip)
+    // with smooth 0.2s entry/exit transitions — NEVER mutating `doc.layout_regions` / `LayoutLane`.
+    let has_synth_clips = visible.iter().any(AxcutClip::is_synth_speech);
+    if has_synth_clips {
+        let outgoing_preset_for = |clip_idx: usize, regions: &[SceneLayoutRegion]| -> LayoutPreset {
+            if let Some(forced) = visible[clip_idx].forced_layout_preset() {
+                return resolve_webcam_layout_preset(forced, clip_geom[clip_idx].has_cam);
+            }
+            if let Some(last_reg) = regions
+                .iter()
+                .filter(|r| r.clip_index == clip_idx)
+                .max_by(|a, b| a.end_sec.total_cmp(&b.end_sec))
+            {
+                if let Some(p) = parse_layout_preset(&last_reg.preset) {
+                    return p;
+                }
+            }
+            resolve_webcam_layout_preset(base_preset_enum, clip_geom[clip_idx].has_cam)
+        };
+
+        for idx in 0..visible.len() {
+            let Some(forced_raw) = visible[idx].forced_layout_preset() else {
+                continue;
+            };
+            let forced_preset = resolve_webcam_layout_preset(forced_raw, clip_geom[idx].has_cam);
+            let forced_layout = resolve_clip_layout(idx, forced_preset.as_str());
+            let clip_start = visible[idx].source_start_sec.max(0.0);
+            let clip_end = visible[idx].resolved_source_end_sec().max(clip_start + 0.05);
+            let clip_dur = (clip_end - clip_start).max(0.0);
+
+            let (from_layout, from_preset, from_rz, transition_sec) = if idx > 0 {
+                let prev_preset = outgoing_preset_for(idx - 1, &layout_regions);
+                if prev_preset != forced_preset {
+                    let prev_layout = resolve_clip_layout(idx - 1, prev_preset.as_str());
+                    (
+                        Some(prev_layout),
+                        Some(prev_preset.as_str().to_owned()),
+                        Some(resolve_webcam_reactive_zoom(prev_preset, webcam_reactive_zoom)),
+                        LAYOUT_TRANSITION_SECONDS.min(clip_dur * 0.5) as f32,
+                    )
+                } else {
+                    (None, None, None, 0.0)
+                }
+            } else {
+                (None, None, None, 0.0)
+            };
+
+            layout_regions.push(SceneLayoutRegion {
+                clip_index: idx,
+                start_sec: clip_start as f32,
+                end_sec: clip_end as f32,
+                preset: forced_preset.as_str().to_owned(),
+                layout: forced_layout.clone(),
+                webcam_reactive_zoom: resolve_webcam_reactive_zoom(
+                    forced_preset,
+                    webcam_reactive_zoom,
+                ),
+                from_layout,
+                from_preset,
+                from_webcam_reactive_zoom: from_rz,
+                keep_screen_clip_from_sec: None,
+                transition_start_sec: clip_start as f32,
+                transition_sec,
+            });
+
+            // Smoothly transition back into the following clip's layout when it differs.
+            let next_idx = idx + 1;
+            if next_idx < visible.len() && !visible[next_idx].is_synth_speech() {
+                let next_start = visible[next_idx].source_start_sec.max(0.0);
+                let next_end = visible[next_idx]
+                    .resolved_source_end_sec()
+                    .max(next_start + 0.05);
+                let next_dur = (next_end - next_start).max(0.0);
+                if let Some(first_reg) = layout_regions
+                    .iter_mut()
+                    .filter(|r| r.clip_index == next_idx)
+                    .min_by(|a, b| a.start_sec.total_cmp(&b.start_sec))
+                {
+                    if first_reg.preset != forced_preset.as_str() && first_reg.from_layout.is_none()
+                    {
+                        let reg_dur = (first_reg.end_sec - first_reg.start_sec).max(0.0) as f64;
+                        first_reg.from_layout = Some(forced_layout);
+                        first_reg.from_preset = Some(forced_preset.as_str().to_owned());
+                        first_reg.from_webcam_reactive_zoom = Some(resolve_webcam_reactive_zoom(
+                            forced_preset,
+                            webcam_reactive_zoom,
+                        ));
+                        first_reg.transition_start_sec = first_reg.start_sec;
+                        first_reg.transition_sec =
+                            LAYOUT_TRANSITION_SECONDS.min(reg_dur * 0.5) as f32;
+                    }
+                } else {
+                    let next_preset = resolve_webcam_layout_preset(
+                        base_preset_enum,
+                        clip_geom[next_idx].has_cam,
+                    );
+                    if next_preset != forced_preset {
+                        let next_layout = resolve_clip_layout(next_idx, next_preset.as_str());
+                        layout_regions.push(SceneLayoutRegion {
+                            clip_index: next_idx,
+                            start_sec: next_start as f32,
+                            end_sec: next_end as f32,
+                            preset: next_preset.as_str().to_owned(),
+                            layout: next_layout,
+                            webcam_reactive_zoom: resolve_webcam_reactive_zoom(
+                                next_preset,
+                                webcam_reactive_zoom,
+                            ),
+                            from_layout: Some(forced_layout),
+                            from_preset: Some(forced_preset.as_str().to_owned()),
+                            from_webcam_reactive_zoom: Some(resolve_webcam_reactive_zoom(
+                                forced_preset,
+                                webcam_reactive_zoom,
+                            )),
+                            keep_screen_clip_from_sec: None,
+                            transition_start_sec: next_start as f32,
+                            transition_sec: LAYOUT_TRANSITION_SECONDS.min(next_dur * 0.5) as f32,
+                        });
+                    }
+                }
+            }
+        }
+        layout_regions.sort_by(|a, b| {
+            a.clip_index
+                .cmp(&b.clip_index)
+                .then_with(|| a.start_sec.total_cmp(&b.start_sec))
+        });
+    }
+
     let legacy_cam_raw = legacy_camera_envelopes(doc);
     let camera_fullscreen_regions: Vec<SceneCameraFullscreenRegion> = if legacy_cam_raw.is_empty() {
         Vec::new()
@@ -1471,6 +1662,10 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             &mut make_cf_id,
         )
         .into_iter()
+        .filter(|p| {
+            p.clip_index
+                .is_none_or(|ci| ci < visible.len() && !visible[ci].is_synth_speech())
+        })
         .map(|p| SceneCameraFullscreenRegion {
             clip_index: p.clip_index,
             start_sec: p.start_ms / 1000.0,
@@ -2513,6 +2708,7 @@ mod tests {
             reason: "Main".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.annotations.push(AxcutAnnotationRegion {
             id: "ann1".into(),
@@ -2654,6 +2850,7 @@ mod tests {
             reason: "Clip 1".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.legacy_editor = Some(serde_json::json!({
             "aspectRatio": "auto",
@@ -2769,6 +2966,7 @@ mod tests {
             reason: "clip".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         for frame_name in ["none", "window", "laptop", "monitor", "phone"] {
             doc.legacy_editor = Some(serde_json::json!({
@@ -2819,6 +3017,7 @@ mod tests {
             reason: "clip".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.timeline.speed_ranges.push(crate::document::AxcutRange {
             start_sec: 2.0,
@@ -2891,5 +3090,192 @@ mod tests {
             }
             other => panic!("expected Gradient, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn round15_atomic_inserted_speech_clip_forces_internal_layout_without_mutating_doc_layout_regions() {
+        use crate::document::{
+            create_empty_document, AssetKind, AxcutAsset, AxcutAssetVideo, AxcutCameraTrack,
+            AxcutClip, InsertedSpeechMeta, InsertedSpeechMode, InsertedWebcamMode, RegionOrigin,
+        };
+
+        let mut doc = create_empty_document("r15_scene", "Round 15 Scene", "2026-12-14T00:00:00Z");
+        doc.legacy_editor = Some(serde_json::json!({
+            "showWebcam": true,
+            "webcamLayoutPreset": "camera-only",
+            "aspectRatio": "16:9",
+            "padding": 40
+        }));
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: Some(AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: Some(AxcutCameraTrack {
+                source_path: "webcam.mp4".into(),
+                start_ms: 0.0,
+                offset_ms: 0,
+                visible: true,
+                width: Some(1280),
+                height: Some(720),
+            }),
+        });
+        doc.assets.push(AxcutAsset {
+            id: "ext:synth_1".into(),
+            kind: AssetKind::Video,
+            label: "Inserted".into(),
+            original_path: "synth_1.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(3.0),
+            size_bytes: None,
+            video: Some(AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips = vec![
+            AxcutClip {
+                id: "c1a".into(),
+                asset_id: "a1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(4.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 4.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "Left".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+            AxcutClip {
+                id: "c_synth".into(),
+                asset_id: "ext:synth_1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(3.0),
+                timeline_start_sec: 4.0,
+                timeline_end_sec: 7.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "AI Speech (gemini)".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: Some(InsertedSpeechMeta {
+                    text: "Forgotten sentence here.".into(),
+                    provider: "gemini".into(),
+                    voice_id: "Kore".into(),
+                    mode: InsertedSpeechMode::Voice,
+                    webcam_mode: InsertedWebcamMode::HideWebcam,
+                    parent_source_asset_id: "a1".into(),
+                    split_source_sec: 4.0,
+                    animated_webcam_path: None,
+                }),
+            },
+            AxcutClip {
+                id: "c1b".into(),
+                asset_id: "a1".into(),
+                source_start_sec: 4.0,
+                source_end_sec: Some(10.0),
+                timeline_start_sec: 7.0,
+                timeline_end_sec: 13.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "Right".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+        ];
+
+        // 1. HideWebcam mode: doc.layout_regions stays None, scene forces clip 1 to `no-webcam`
+        //    with smooth 0.2s transition from `camera-only` and back to `camera-only` on clip 2.
+        assert!(doc.layout_regions.is_none());
+        let scene_hide = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(30.0),
+            },
+        );
+        assert!(doc.layout_regions.is_none(), "scene build must never mutate doc.layout_regions");
+        assert!(
+            scene_hide.layout.layout_by_clip[1]
+                .as_ref()
+                .unwrap()
+                .webcam_rect
+                .is_none(),
+            "HideWebcam synth clip must hide webcam"
+        );
+        let reg1 = scene_hide
+            .layout_regions
+            .iter()
+            .find(|r| r.clip_index == 1)
+            .expect("forced layout region for synth clip");
+        assert_eq!(reg1.preset, "no-webcam");
+        assert_eq!(reg1.from_preset.as_deref(), Some("camera-only"));
+        assert!((reg1.transition_sec - 0.2).abs() < 1e-3);
+        let reg2 = scene_hide
+            .layout_regions
+            .iter()
+            .find(|r| r.clip_index == 2)
+            .expect("return layout transition on following clip");
+        assert_eq!(reg2.preset, "camera-only");
+        assert_eq!(reg2.from_preset.as_deref(), Some("no-webcam"));
+        assert!((reg2.transition_sec - 0.2).abs() < 1e-3);
+
+        // 2. AnimatePip mode: forces `picture-in-picture` (NEVER fullscreen camera-only!)
+        //    even though host layout was `camera-only`, still with ZERO `doc.layout_regions`!
+        doc.timeline.clips[1].inserted_speech.as_mut().unwrap().webcam_mode =
+            InsertedWebcamMode::AnimatePip;
+        doc.timeline.clips[1]
+            .inserted_speech
+            .as_mut()
+            .unwrap()
+            .animated_webcam_path = Some("cam_bridge.mp4".into());
+        let scene_pip = build_scene_description(
+            &doc,
+            SceneOutput {
+                width: 1920,
+                height: 1080,
+                fps: Some(30.0),
+            },
+        );
+        assert!(doc.layout_regions.is_none());
+        assert_eq!(scene_pip.clips[1].webcam_path, "cam_bridge.mp4");
+        assert!(
+            scene_pip.layout.layout_by_clip[1]
+                .as_ref()
+                .unwrap()
+                .webcam_rect
+                .is_some(),
+            "AnimatePip synth clip must expose PiP webcam rect"
+        );
+        let pip_reg1 = scene_pip
+            .layout_regions
+            .iter()
+            .find(|r| r.clip_index == 1)
+            .expect("forced PiP layout region for synth clip");
+        assert_eq!(pip_reg1.preset, "picture-in-picture");
+        assert_eq!(pip_reg1.from_preset.as_deref(), Some("camera-only"));
+        assert!((pip_reg1.transition_sec - 0.2).abs() < 1e-3);
     }
 }

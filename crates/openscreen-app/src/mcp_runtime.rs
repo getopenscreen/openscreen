@@ -9,11 +9,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use openscreen_core::document::{
+    AxcutDocument, InsertedSpeechMode, InsertedWebcamMode,
+};
 use openscreen_core::secrets::{
     McpSettings, SecretStore, SecretString, DEFAULT_MCP_PORT, MCP_TOKEN_FILE,
 };
-use openscreen_core::store::ProjectStore;
+use openscreen_core::store::{next_unique_id, ProjectStore};
 use openscreen_mcp::http::McpHttpServer;
+use openscreen_mcp::tools::{McpInsertSpeechOutcome, McpInsertSpeechRequest, McpSpeechBackend};
 use openscreen_mcp::McpServer;
 
 const VAULT_MCP_TOKEN_ACCOUNT: &str = "openscreen.mcp.token";
@@ -156,8 +160,309 @@ fn store_mcp_token(vault: &dyn SecretStore, config_dir: &Path, token: &str) {
     }
 }
 
+struct AppMcpSpeechBackend {
+    config_dir: PathBuf,
+    vault: Option<Arc<dyn SecretStore + Send + Sync>>,
+}
+
+impl AppMcpSpeechBackend {
+    fn resolve_key(&self, provider_id: &str) -> Option<String> {
+        if let Some(v) = self.vault.as_ref() {
+            if let Ok((Some(sec), _)) =
+                crate::settings_store::resolve_tts_api_key(v.as_ref(), provider_id)
+            {
+                return Some(sec.expose().to_owned());
+            }
+            return None;
+        }
+        let env_keys: &[&str] = match provider_id {
+            "elevenlabs" => &["ELEVENLABS_API_KEY"],
+            "heygen" => &["HEYGEN_API_KEY"],
+            "gemini" => &[
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GOOGLE_GENERATIVE_AI_API_KEY",
+            ],
+            _ => &[],
+        };
+        for k in env_keys {
+            if let Ok(v) = std::env::var(k) {
+                if !v.trim().is_empty() {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+}
+
+impl McpSpeechBackend for AppMcpSpeechBackend {
+    fn provider_configured(&self, provider_id: &str) -> bool {
+        match provider_id {
+            "kokoro" | "piper" => crate::settings_store::probe_local_tts_runtime(provider_id).0,
+            _ => self.resolve_key(provider_id).is_some(),
+        }
+    }
+
+    fn provider_enabled(&self, provider_id: &str) -> bool {
+        crate::settings_store::is_tts_provider_enabled(provider_id)
+    }
+
+    fn insert_speech_into_doc(
+        &self,
+        doc: &mut AxcutDocument,
+        req: &McpInsertSpeechRequest,
+    ) -> anyhow::Result<McpInsertSpeechOutcome> {
+        let mode = if req.subtitle_only {
+            InsertedSpeechMode::SubtitleOnly
+        } else {
+            InsertedSpeechMode::Voice
+        };
+        let side = if req.side == "before" {
+            crate::transcript_ops::InsertSpeechSide::Before
+        } else {
+            crate::transcript_ops::InsertSpeechSide::After
+        };
+        let words = crate::transcript_ops::build_transcript_words(doc, "recording");
+        let anchor = req
+            .anchor_word_id
+            .as_deref()
+            .and_then(|wid| words.iter().find(|w| w.word_id == wid));
+        let (host_asset_id, cut_src) = if let Some(w) = anchor {
+            let s = match side {
+                crate::transcript_ops::InsertSpeechSide::Before => w.start_sec,
+                crate::transcript_ops::InsertSpeechSide::After => w.end_sec,
+            };
+            (Some(w.asset_id.clone()), s)
+        } else if let Some(c) = doc.timeline.clips.iter().rev().find(|c| !c.is_synth_speech()) {
+            (Some(c.asset_id.clone()), c.resolved_source_end_sec())
+        } else {
+            (req.asset_id.clone(), 0.0)
+        };
+
+        let host_asset = host_asset_id
+            .as_deref()
+            .and_then(|aid| doc.assets.iter().find(|a| a.id == aid))
+            .cloned();
+        let host_path = host_asset
+            .as_ref()
+            .map(|a| PathBuf::from(&a.original_path));
+
+        let requested_voice = req.voice.clone().unwrap_or_else(|| {
+            crate::settings_store::default_voice_for_tts_provider(&req.provider).to_owned()
+        });
+        let mut voice_id = requested_voice.clone();
+        let (audio_wav, dur_sec) = if req.subtitle_only {
+            let est = ((req.text.split_whitespace().count() as f64) * 0.42).clamp(1.2, 12.0);
+            (None, est)
+        } else {
+            let api_key = match req.provider.as_str() {
+                "kokoro" | "piper" => String::new(),
+                p => self.resolve_key(p).ok_or_else(|| {
+                    anyhow::anyhow!("API key for `{p}` is not configured in env or OS vault")
+                })?,
+            };
+            if req.provider == "elevenlabs"
+                && voice_id == crate::settings_store::AUTO_CLONE_VOICE_ID
+            {
+                let cached = doc
+                    .legacy_editor
+                    .as_ref()
+                    .and_then(|v| v.get("autoClonedVoiceId"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                if let Some(cid) = cached {
+                    voice_id = cid;
+                } else {
+                    let media = host_path
+                        .as_deref()
+                        .filter(|p| p.is_file())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "auto-clone requires a recording media file on disk"
+                            )
+                        })?;
+                    let first_speech_sec = words
+                        .iter()
+                        .find(|w| !w.trimmed)
+                        .map(|w| w.start_sec)
+                        .unwrap_or(0.0);
+                    let tmp_wav = self
+                        .config_dir
+                        .join("tts_cache")
+                        .join(format!("{}.wav", next_unique_id("mcp_clone_sample")));
+                    let clone_name = format!(
+                        "OpenScreen — {}",
+                        if doc.project.title.trim().is_empty() {
+                            "Recording"
+                        } else {
+                            doc.project.title.trim()
+                        }
+                    );
+                    let cloned = crate::settings_store::extract_voice_clone_sample_wav(
+                        media,
+                        &tmp_wav,
+                        first_speech_sec,
+                        40.0,
+                    )
+                    .and_then(|_| {
+                        crate::settings_store::clone_elevenlabs_voice(
+                            &api_key,
+                            &clone_name,
+                            &tmp_wav,
+                        )
+                    });
+                    let _ = fs::remove_file(&tmp_wav);
+                    let cloned_opt = cloned?;
+                    voice_id = cloned_opt.voice_id.clone();
+                    if !doc
+                        .legacy_editor
+                        .as_ref()
+                        .is_some_and(serde_json::Value::is_object)
+                    {
+                        doc.legacy_editor = Some(serde_json::json!({}));
+                    }
+                    if let Some(obj) = doc
+                        .legacy_editor
+                        .as_mut()
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        obj.insert(
+                            "autoClonedVoiceId".into(),
+                            serde_json::Value::String(voice_id.clone()),
+                        );
+                    }
+                }
+            }
+            let persisted_model = crate::settings_store::load_persisted_settings(&self.config_dir)
+                .tts_audio_config
+                .elevenlabs_model_id;
+            let out = crate::settings_store::synthesize_tts_take_with_model(
+                &self.config_dir,
+                &req.provider,
+                &voice_id,
+                &req.text,
+                &api_key,
+                Some(&persisted_model),
+            )?;
+            (Some(out.file_path), out.duration_sec.max(0.35))
+        };
+        let (w, h, fps) = host_asset
+            .as_ref()
+            .and_then(|a| a.video.as_ref())
+            .map(|v| (v.width.max(320), v.height.max(180), v.fps.clamp(15.0, 60.0)))
+            .unwrap_or((1920, 1080, 30.0));
+
+        let clip_mp4 = self
+            .config_dir
+            .join("tts_cache")
+            .join(format!("{}.mp4", next_unique_id("mcp_synth")));
+        let clip_media_path = if crate::settings_store::build_freeze_frame_extension_clip(
+            host_path.as_deref(),
+            cut_src,
+            audio_wav.as_deref(),
+            dur_sec,
+            w,
+            h,
+            fps,
+            &clip_mp4,
+        )
+        .is_ok()
+        {
+            Some(clip_mp4.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+
+        let mut webcam_mode = InsertedWebcamMode::HideWebcam;
+        let mut animated_webcam_path: Option<String> = None;
+        let mut fallback_notice: Option<String> = None;
+
+        if req.animate_webcam_pip {
+            if let Some(cam) = host_asset
+                .as_ref()
+                .and_then(|a| a.camera_track.as_ref())
+                .filter(|c| c.visible && !c.source_path.is_empty())
+            {
+                let api_key = self.resolve_key(&req.provider).unwrap_or_default();
+                let cancel = AtomicBool::new(false);
+                match crate::settings_store::generate_webcam_continuity_clip(
+                    &self.config_dir,
+                    &req.provider,
+                    &api_key,
+                    &req.text,
+                    Path::new(&cam.source_path),
+                    cut_src,
+                    audio_wav.as_deref(),
+                    dur_sec,
+                    cam.width.unwrap_or(1280),
+                    cam.height.unwrap_or(720),
+                    fps,
+                    &cancel,
+                )? {
+                    crate::settings_store::ContinuityVideoOutcome::Ready {
+                        webcam_mp4_path,
+                        ..
+                    } => {
+                        webcam_mode = InsertedWebcamMode::AnimatePip;
+                        animated_webcam_path =
+                            Some(webcam_mp4_path.to_string_lossy().into_owned());
+                    }
+                    crate::settings_store::ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason,
+                    } => {
+                        fallback_notice = Some(reason);
+                    }
+                }
+            } else {
+                fallback_notice = Some("Host clip has no webcam track — using HideWebcam".into());
+            }
+        }
+
+        let audio_str = audio_wav.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let outcome = crate::transcript_ops::splice_inserted_speech_clip(
+            doc,
+            crate::transcript_ops::SpliceInsertedSpeechInput {
+                text: req.text.clone(),
+                provider: req.provider.clone(),
+                voice_id,
+                mode,
+                webcam_mode,
+                clip_media_path: clip_media_path.clone().unwrap_or_default(),
+                audio_path: audio_str.clone(),
+                animated_webcam_path,
+                duration_sec: dur_sec,
+                host_asset_id,
+                anchor_word_id: req.anchor_word_id.clone(),
+                side,
+                caption_lane: "recording".into(),
+                language: "en".into(),
+            },
+        )?;
+
+        Ok(McpInsertSpeechOutcome {
+            clip_id: outcome.clip_id,
+            asset_id: outcome.asset_id,
+            word_ids: outcome.word_ids,
+            audio_path: audio_str,
+            video_path: clip_media_path,
+            duration_sec: outcome.duration_sec,
+            provider: req.provider.clone(),
+            webcam_mode: match webcam_mode {
+                InsertedWebcamMode::HideWebcam => "hide-webcam".into(),
+                InsertedWebcamMode::AnimatePip => "animate-pip".into(),
+            },
+            fallback_notice,
+        })
+    }
+}
+
 pub struct McpRuntimeController {
     projects_dir: PathBuf,
+    config_dir: PathBuf,
+    vault: Option<Arc<dyn SecretStore + Send + Sync>>,
     shutdown: Option<Arc<AtomicBool>>,
     thread: Option<JoinHandle<()>>,
     status: McpRuntimeStatus,
@@ -167,10 +472,21 @@ impl McpRuntimeController {
     pub fn new(projects_dir: PathBuf) -> Self {
         Self {
             projects_dir,
+            config_dir: crate::settings_store::default_app_config_dir(),
+            vault: None,
             shutdown: None,
             thread: None,
             status: McpRuntimeStatus::default(),
         }
+    }
+
+    pub fn set_speech_runtime(
+        &mut self,
+        config_dir: PathBuf,
+        vault: Arc<dyn SecretStore + Send + Sync>,
+    ) {
+        self.config_dir = config_dir;
+        self.vault = Some(vault);
     }
 
     pub fn set_projects_dir(&mut self, projects_dir: PathBuf) {
@@ -215,7 +531,12 @@ impl McpRuntimeController {
         }
 
         let store = ProjectStore::new(&self.projects_dir);
-        let server = Arc::new(McpServer::new(store, settings.allow_edits));
+        let mut srv = McpServer::new(store, settings.allow_edits);
+        srv.ctx.speech_backend = Some(Arc::new(AppMcpSpeechBackend {
+            config_dir: self.config_dir.clone(),
+            vault: self.vault.clone(),
+        }));
+        let server = Arc::new(srv);
         match McpHttpServer::bind(requested_port, active_token, server) {
             Ok(http) => {
                 let bound_port = http.port();

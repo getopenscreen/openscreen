@@ -866,6 +866,7 @@ pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecor
         reason: format!("Recording ({})", rec.source_label),
         crop_region: None,
         rotation: None,
+        inserted_speech: None,
     });
 
     if rec.auto_zoom {
@@ -1184,6 +1185,7 @@ mod tests {
             reason: "Take 1".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
 
         let rec = FinishedRecording {

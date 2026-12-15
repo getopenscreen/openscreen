@@ -227,6 +227,45 @@ pub struct AxcutClipCropRegion {
     pub height: f64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InsertedSpeechMode {
+    #[default]
+    Voice,
+    SubtitleOnly,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InsertedWebcamMode {
+    #[default]
+    HideWebcam,
+    AnimatePip,
+}
+
+/// Metadata welded onto an atomic inserted-speech clip in the Main Clip Track.
+/// Controls forced internal layout compilation (`NoWebcam` vs `PictureInPicture`)
+/// without polluting `doc.layout_regions` / `LayoutLane`, locks clip drag-reorder,
+/// and enables clean `Clip A + Clip B` rejoin on deletion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InsertedSpeechMeta {
+    pub text: String,
+    pub provider: String,
+    #[serde(default)]
+    pub voice_id: String,
+    #[serde(default)]
+    pub mode: InsertedSpeechMode,
+    #[serde(default)]
+    pub webcam_mode: InsertedWebcamMode,
+    #[serde(default)]
+    pub parent_source_asset_id: String,
+    #[serde(default)]
+    pub split_source_sec: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animated_webcam_path: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxcutClip {
@@ -246,11 +285,27 @@ pub struct AxcutClip {
     pub crop_region: Option<AxcutClipCropRegion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inserted_speech: Option<InsertedSpeechMeta>,
 }
 
 impl AxcutClip {
     pub fn resolved_source_end_sec(&self) -> f64 {
         self.source_end_sec.unwrap_or(self.source_start_sec)
+    }
+
+    pub fn is_synth_speech(&self) -> bool {
+        self.inserted_speech.is_some()
+    }
+
+    /// Forced internal webcam layout override for an atomic inserted-speech clip.
+    /// Compiled directly into `SceneDescription` by `scene.rs` without mutating `doc.layout_regions`.
+    pub fn forced_layout_preset(&self) -> Option<LayoutPreset> {
+        let meta = self.inserted_speech.as_ref()?;
+        Some(match meta.webcam_mode {
+            InsertedWebcamMode::HideWebcam => LayoutPreset::NoWebcam,
+            InsertedWebcamMode::AnimatePip => LayoutPreset::PictureInPicture,
+        })
     }
 }
 

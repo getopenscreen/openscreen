@@ -1931,6 +1931,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.timeline.mute_ranges.push(AxcutRange {
             start_sec: 1.0,
@@ -2005,6 +2006,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
 
         // Build deterministic decoded PCM where sample[i] == i / 48000.0 so we can prove
@@ -2104,6 +2106,7 @@ mod tests {
             reason: "take1".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.timeline.clips.push(AxcutClip {
             id: "clip2".into(),
@@ -2117,6 +2120,7 @@ mod tests {
             reason: "take2".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.audio_tracks.push(AxcutAudioTrack {
             id: "vo1".into(),
@@ -2229,6 +2233,7 @@ mod tests {
             reason: "speech".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         // 1 kHz sine tone at 0.25 amplitude
         let sr = 48_000usize;
@@ -2331,6 +2336,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.audio_tracks.push(openscreen_core::document::AxcutAudioTrack {
             id: "aud_music".into(),

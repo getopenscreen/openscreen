@@ -14,12 +14,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use openscreen_core::document::{
-    parse_document_file, validate_document, AudioTrackKind, AxcutAudioTrack, AxcutDocument,
-    AxcutTrimRange, AxcutZoomRegion, RegionOrigin, WordSource, ZoomFocus, ZoomFocusMode,
-    ZoomSource,
+    parse_document_file, validate_document, AssetKind, AudioTrackKind, AxcutAsset, AxcutAudioTrack,
+    AxcutClip, AxcutDocument, AxcutTranscript, AxcutTranscriptSegment, AxcutTrimRange, AxcutWord,
+    AxcutZoomRegion, InsertedSpeechMeta, InsertedSpeechMode, InsertedWebcamMode, RegionOrigin,
+    TranscriptSegmentKind, WordSource, ZoomFocus, ZoomFocusMode, ZoomSource,
 };
 use openscreen_core::scene::{build_scene_description, SceneOutput};
 use openscreen_core::store::{next_unique_id, ProjectStore, SaveIfUnchangedOutcome};
+use openscreen_core::timeline::resequence_clips;
 
 pub const MCP_EDITS_SETTING: &str = "mcpEditsEnabled";
 
@@ -87,10 +89,53 @@ impl McpCallToolResult {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpInsertSpeechRequest {
+    pub text: String,
+    pub provider: String,
+    pub voice: Option<String>,
+    pub subtitle_only: bool,
+    pub asset_id: Option<String>,
+    pub anchor_word_id: Option<String>,
+    pub side: String,
+    pub animate_webcam_pip: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpInsertSpeechOutcome {
+    pub clip_id: String,
+    pub asset_id: String,
+    pub word_ids: Vec<String>,
+    pub audio_path: Option<String>,
+    pub video_path: Option<String>,
+    pub duration_sec: f64,
+    pub provider: String,
+    pub webcam_mode: String,
+    pub fallback_notice: Option<String>,
+}
+
+/// Optional host-runtime backend injected by `openscreen-app` so MCP tools can inspect
+/// redacted vault status and invoke real TTS synthesis + FFmpeg clip building without
+/// introducing a circular crate dependency.
+pub trait McpSpeechBackend: Send + Sync {
+    fn provider_configured(&self, provider_id: &str) -> bool;
+    fn provider_enabled(&self, provider_id: &str) -> bool {
+        !matches!(provider_id, "gemini" | "heygen")
+    }
+    fn insert_speech_into_doc(
+        &self,
+        doc: &mut AxcutDocument,
+        req: &McpInsertSpeechRequest,
+    ) -> Result<McpInsertSpeechOutcome>;
+}
+
 pub struct McpCoreContext {
     pub store: ProjectStore,
     pub mcp_edits_enabled: Arc<AtomicBool>,
     pub require_checkpoint_for_closed: bool,
+    pub speech_backend: Option<Arc<dyn McpSpeechBackend>>,
 }
 
 impl McpCoreContext {
@@ -99,7 +144,13 @@ impl McpCoreContext {
             store,
             mcp_edits_enabled: Arc::new(AtomicBool::new(edits_enabled)),
             require_checkpoint_for_closed: true,
+            speech_backend: None,
         }
+    }
+
+    pub fn with_speech_backend(mut self, backend: Arc<dyn McpSpeechBackend>) -> Self {
+        self.speech_backend = Some(backend);
+        self
     }
 
     pub fn edits_enabled(&self) -> bool {
@@ -383,12 +434,12 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "generateTranscriptVoice",
-            description: "Generate or schedule a transcript-driven TTS voiceover track on a project timeline using Gemini, ElevenLabs, Kokoro, Piper, or HeyGen.",
+            description: "Generate or schedule a transcript-driven TTS voiceover track on a project timeline (active default: ElevenLabs; local: Kokoro/Piper).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "projectId": { "type": "string" },
-                    "provider": { "type": "string", "enum": ["gemini", "elevenlabs", "kokoro", "piper", "heygen"], "default": "gemini" },
+                    "provider": { "type": "string", "enum": ["elevenlabs", "kokoro", "piper", "gemini", "heygen"], "default": "elevenlabs" },
                     "text": { "type": "string" },
                     "startMs": { "type": "number", "minimum": 0, "default": 0 },
                     "endMs": { "type": "number", "exclusiveMinimum": 0 }
@@ -399,6 +450,30 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                 read_only_hint: false,
                 destructive_hint: false,
                 open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "insertTranscriptSpeech",
+            description: "Splice one atomic inserted-speech clip (voice via ElevenLabs/Kokoro/Piper or subtitle-only) directly into the Main Clip Track with automatic forced NoWebcam or opt-in PictureInPicture webcam continuity (zero LayoutLane pollution).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "text": { "type": "string" },
+                    "provider": { "type": "string", "enum": ["elevenlabs", "kokoro", "piper", "gemini", "heygen"], "default": "elevenlabs" },
+                    "voice": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["voice", "subtitle-only"], "default": "voice" },
+                    "assetId": { "type": "string" },
+                    "anchorWordId": { "type": "string" },
+                    "side": { "type": "string", "enum": ["before", "after"], "default": "after" },
+                    "webcamMode": { "type": "string", "enum": ["hide-webcam", "animate-pip"], "default": "hide-webcam" }
+                },
+                "required": ["projectId", "text"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: true,
             },
         },
     ]
@@ -840,19 +915,49 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             })
         }
 
-        "getAudioProviders" => McpCallToolResult::ok_json(&json!({
-            "providers": [
-                { "id": "gemini", "name": "Gemini TTS", "local": false },
-                { "id": "elevenlabs", "name": "ElevenLabs", "local": false },
-                { "id": "kokoro", "name": "Kokoro ONNX", "local": true },
-                { "id": "piper", "name": "Piper ONNX", "local": true },
-                { "id": "heygen", "name": "HeyGen", "local": false }
-            ],
-            "voiceEnhance": {
-                "supported": true,
-                "presets": ["studio", "podcast", "clear-voice"]
-            }
-        })),
+        "getAudioProviders" => {
+            let env_has = |keys: &[&str]| -> bool {
+                keys.iter()
+                    .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+            };
+            let is_configured = |id: &str| -> bool {
+                if let Some(backend) = ctx.speech_backend.as_ref() {
+                    backend.provider_configured(id)
+                } else {
+                    match id {
+                        "gemini" => env_has(&[
+                            "GEMINI_API_KEY",
+                            "GOOGLE_API_KEY",
+                            "GOOGLE_GENERATIVE_AI_API_KEY",
+                        ]),
+                        "elevenlabs" => env_has(&["ELEVENLABS_API_KEY"]),
+                        "heygen" => env_has(&["HEYGEN_API_KEY"]),
+                        _ => false,
+                    }
+                }
+            };
+            let is_enabled = |id: &str| -> bool {
+                if let Some(backend) = ctx.speech_backend.as_ref() {
+                    backend.provider_enabled(id)
+                } else {
+                    !matches!(id, "gemini" | "heygen")
+                }
+            };
+            McpCallToolResult::ok_json(&json!({
+                "defaultProvider": "elevenlabs",
+                "providers": [
+                    { "id": "elevenlabs", "name": "ElevenLabs", "local": false, "enabled": is_enabled("elevenlabs"), "configured": is_configured("elevenlabs"), "supportsVideoContinuity": true },
+                    { "id": "kokoro", "name": "Kokoro ONNX", "local": true, "enabled": is_enabled("kokoro"), "configured": is_configured("kokoro"), "supportsVideoContinuity": false },
+                    { "id": "piper", "name": "Piper ONNX", "local": true, "enabled": is_enabled("piper"), "configured": is_configured("piper"), "supportsVideoContinuity": false },
+                    { "id": "gemini", "name": "Gemini TTS", "local": false, "enabled": is_enabled("gemini"), "configured": is_configured("gemini"), "supportsVideoContinuity": true },
+                    { "id": "heygen", "name": "HeyGen", "local": false, "enabled": is_enabled("heygen"), "configured": is_configured("heygen"), "supportsVideoContinuity": true }
+                ],
+                "voiceEnhance": {
+                    "supported": true,
+                    "presets": ["studio", "podcast", "clear-voice"]
+                }
+            }))
+        }
 
         "setAudioSettings" => {
             let project_id = require_str(args, "projectId")?;
@@ -893,10 +998,18 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let provider = args
                 .get("provider")
                 .and_then(Value::as_str)
-                .unwrap_or("gemini")
+                .unwrap_or("elevenlabs")
                 .to_ascii_lowercase();
             if !["gemini", "elevenlabs", "kokoro", "piper", "heygen"].contains(&provider.as_str()) {
                 bail!("unsupported TTS provider `{provider}`");
+            }
+            let provider_enabled = ctx
+                .speech_backend
+                .as_ref()
+                .map(|b| b.provider_enabled(&provider))
+                .unwrap_or_else(|| !matches!(provider.as_str(), "gemini" | "heygen"));
+            if !provider_enabled {
+                bail!("Temporarily disabled; use elevenlabs (provider `{provider}`)");
             }
             let explicit_text = args
                 .get("text")
@@ -961,6 +1074,188 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             })
         }
 
+        "insertTranscriptSpeech" => {
+            let project_id = require_str(args, "projectId")?;
+            let text = require_str(args, "text")?.trim().to_owned();
+            if text.is_empty() {
+                bail!("`text` must not be empty");
+            }
+            let provider = args
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("elevenlabs")
+                .to_ascii_lowercase();
+            if !["gemini", "elevenlabs", "heygen", "kokoro", "piper"].contains(&provider.as_str()) {
+                bail!("unsupported TTS provider `{provider}`");
+            }
+            let mode_str = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("voice")
+                .to_ascii_lowercase();
+            let subtitle_only = matches!(mode_str.as_str(), "subtitle-only" | "subtitle");
+            let provider_enabled = ctx
+                .speech_backend
+                .as_ref()
+                .map(|b| b.provider_enabled(&provider))
+                .unwrap_or_else(|| !matches!(provider.as_str(), "gemini" | "heygen"));
+            if !subtitle_only && !provider_enabled {
+                bail!("Temporarily disabled; use elevenlabs (provider `{provider}`)");
+            }
+            let voice = args
+                .get("voice")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let asset_id = args
+                .get("assetId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let anchor_word_id = args
+                .get("anchorWordId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let side = match args
+                .get("side")
+                .and_then(Value::as_str)
+                .unwrap_or("after")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "before" => "before".to_owned(),
+                _ => "after".to_owned(),
+            };
+            let webcam_mode_str = args
+                .get("webcamMode")
+                .and_then(Value::as_str)
+                .unwrap_or("hide-webcam")
+                .to_ascii_lowercase();
+            let animate_webcam_pip =
+                matches!(webcam_mode_str.as_str(), "animate-pip" | "video" | "pip");
+
+            let req = McpInsertSpeechRequest {
+                text: text.clone(),
+                provider: provider.clone(),
+                voice: voice.clone(),
+                subtitle_only,
+                asset_id: asset_id.clone(),
+                anchor_word_id: anchor_word_id.clone(),
+                side: side.clone(),
+                animate_webcam_pip,
+            };
+
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                if let Some(backend) = ctx.speech_backend.as_ref() {
+                    let out = backend.insert_speech_into_doc(doc, &req)?;
+                    return Ok(serde_json::to_value(out)?);
+                }
+                if !subtitle_only {
+                    bail!("no live TTS backend attached to MCP context (pass mode='subtitle-only' or run through OpenScreen's built-in MCP server)");
+                }
+                // Standalone subtitle-only atomic clip fallback using pure openscreen-core types.
+                let dur = ((text.split_whitespace().count() as f64) * 0.42).clamp(1.2, 12.0);
+                let synth_asset_id = format!("ext:{}", next_unique_id("synth"));
+                let synth_clip_id = next_unique_id("clip_synth");
+                let parent_asset_id = asset_id
+                    .clone()
+                    .or_else(|| doc.timeline.clips.last().map(|c| c.asset_id.clone()))
+                    .unwrap_or_default();
+                let split_src = doc
+                    .timeline
+                    .clips
+                    .last()
+                    .map(|c| c.resolved_source_end_sec())
+                    .unwrap_or(0.0);
+                let seg_id = next_unique_id("seg_synth");
+                let tokens: Vec<&str> = text.split_whitespace().collect();
+                let step = dur / (tokens.len().max(1) as f64);
+                let mut words = Vec::with_capacity(tokens.len());
+                let mut word_ids = Vec::with_capacity(tokens.len());
+                for (i, tok) in tokens.into_iter().enumerate() {
+                    let wid = next_unique_id("word_synth");
+                    word_ids.push(wid.clone());
+                    words.push(AxcutWord {
+                        id: wid,
+                        segment_id: seg_id.clone(),
+                        start_sec: i as f64 * step,
+                        end_sec: ((i + 1) as f64 * step).min(dur),
+                        text: tok.to_owned(),
+                        original_text: None,
+                        source: Some(WordSource::Synth),
+                    });
+                }
+                doc.assets.push(AxcutAsset {
+                    id: synth_asset_id.clone(),
+                    kind: AssetKind::Video,
+                    label: text.chars().take(36).collect(),
+                    original_path: String::new(),
+                    proxy_path: None,
+                    waveform_path: None,
+                    duration_sec: Some(dur),
+                    size_bytes: None,
+                    video: None,
+                    audio: None,
+                    transcription_failure: None,
+                    camera_track: None,
+                });
+                doc.transcripts.push(AxcutTranscript {
+                    asset_id: synth_asset_id.clone(),
+                    language: "en".into(),
+                    source_dsl_path: None,
+                    source_json_path: None,
+                    segments: vec![AxcutTranscriptSegment {
+                        id: seg_id,
+                        kind: TranscriptSegmentKind::Speech,
+                        start_sec: 0.0,
+                        end_sec: dur,
+                        text: text.clone(),
+                        word_ids: word_ids.clone(),
+                    }],
+                    words,
+                });
+                doc.timeline.clips.push(AxcutClip {
+                    id: synth_clip_id.clone(),
+                    asset_id: synth_asset_id.clone(),
+                    source_start_sec: 0.0,
+                    source_end_sec: Some(dur),
+                    timeline_start_sec: 0.0,
+                    timeline_end_sec: dur,
+                    word_refs: word_ids.clone(),
+                    origin: RegionOrigin::Agent,
+                    reason: "AI Speech (subtitle-only)".into(),
+                    crop_region: None,
+                    rotation: None,
+                    inserted_speech: Some(InsertedSpeechMeta {
+                        text: text.clone(),
+                        provider: "subtitle".into(),
+                        voice_id: String::new(),
+                        mode: InsertedSpeechMode::SubtitleOnly,
+                        webcam_mode: InsertedWebcamMode::HideWebcam,
+                        parent_source_asset_id: parent_asset_id,
+                        split_source_sec: split_src,
+                        animated_webcam_path: None,
+                    }),
+                });
+                doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+                Ok(serde_json::to_value(McpInsertSpeechOutcome {
+                    clip_id: synth_clip_id,
+                    asset_id: synth_asset_id,
+                    word_ids,
+                    audio_path: None,
+                    video_path: None,
+                    duration_sec: dur,
+                    provider: "subtitle".into(),
+                    webcam_mode: "hide-webcam".into(),
+                    fallback_notice: None,
+                })?)
+            })
+        }
+
         _ => Ok(McpCallToolResult::err(format!("Unknown MCP tool `{name}`"))),
     }
 }
@@ -994,12 +1289,12 @@ mod tests {
         assert!(denied.is_error);
         assert!(denied.content[0].text.contains("consent_required"));
 
-        // Enable edits without checkpoint -> checkpoint_required
+        // Enable edits without checkpoint -> checkpoint_required (with active provider `elevenlabs`)
         ctx.set_edits_enabled(true);
         let no_ckpt = call_tool(
             &ctx,
             "generateTranscriptVoice",
-            &json!({ "projectId": "p1", "provider": "heygen", "text": "Bonjour" }),
+            &json!({ "projectId": "p1", "provider": "elevenlabs", "text": "Bonjour" }),
         );
         assert!(no_ckpt.is_error);
         assert!(no_ckpt.content[0].text.contains("checkpoint_required"));
@@ -1018,13 +1313,22 @@ mod tests {
         );
         assert!(!upd.is_error, "{}", upd.content[0].text);
 
+        // Disabled provider (`heygen`) returns clear message
+        let disabled_hg = call_tool(
+            &ctx,
+            "generateTranscriptVoice",
+            &json!({ "projectId": "p1", "provider": "heygen", "text": "Hello from HeyGen" }),
+        );
+        assert!(disabled_hg.is_error);
+        assert!(disabled_hg.content[0].text.contains("Temporarily disabled; use elevenlabs"));
+
         let gen = call_tool(
             &ctx,
             "generateTranscriptVoice",
             &json!({
                 "projectId": "p1",
-                "provider": "heygen",
-                "text": "Hello from HeyGen",
+                "provider": "elevenlabs",
+                "text": "Hello from ElevenLabs",
                 "startMs": 500,
                 "endMs": 2500
             }),
@@ -1033,11 +1337,136 @@ mod tests {
         let saved = store.get_project("p1").unwrap();
         assert_eq!(saved.audio_tracks.len(), 1);
         assert_eq!(saved.audio_tracks[0].kind, AudioTrackKind::Voiceover);
-        assert!(saved.audio_tracks[0].label.contains("heygen"));
+        assert!(saved.audio_tracks[0].label.contains("elevenlabs"));
         assert_eq!(
             saved.legacy_editor.as_ref().unwrap()["muteRecording"],
             Value::Bool(true)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round15_mcp_get_audio_providers_redacted_and_insert_transcript_speech() {
+        struct MockSpeechBackend;
+        impl McpSpeechBackend for MockSpeechBackend {
+            fn provider_configured(&self, provider_id: &str) -> bool {
+                provider_id == "elevenlabs"
+            }
+            fn insert_speech_into_doc(
+                &self,
+                doc: &mut AxcutDocument,
+                req: &McpInsertSpeechRequest,
+            ) -> Result<McpInsertSpeechOutcome> {
+                let cid = "clip_mock_synth".to_owned();
+                let aid = "ext:synth_mock".to_owned();
+                doc.timeline.clips.push(AxcutClip {
+                    id: cid.clone(),
+                    asset_id: aid.clone(),
+                    source_start_sec: 0.0,
+                    source_end_sec: Some(2.4),
+                    timeline_start_sec: 0.0,
+                    timeline_end_sec: 2.4,
+                    word_refs: vec!["w_mock_1".into()],
+                    origin: RegionOrigin::Agent,
+                    reason: format!("AI Speech ({})", req.provider),
+                    crop_region: None,
+                    rotation: None,
+                    inserted_speech: Some(InsertedSpeechMeta {
+                        text: req.text.clone(),
+                        provider: req.provider.clone(),
+                        voice_id: req.voice.clone().unwrap_or_else(|| "Kore".into()),
+                        mode: InsertedSpeechMode::Voice,
+                        webcam_mode: InsertedWebcamMode::HideWebcam,
+                        parent_source_asset_id: "a1".into(),
+                        split_source_sec: 0.0,
+                        animated_webcam_path: None,
+                    }),
+                });
+                Ok(McpInsertSpeechOutcome {
+                    clip_id: cid,
+                    asset_id: aid,
+                    word_ids: vec!["w_mock_1".into()],
+                    audio_path: Some("mock.wav".into()),
+                    video_path: Some("mock.mp4".into()),
+                    duration_sec: 2.4,
+                    provider: req.provider.clone(),
+                    webcam_mode: "hide-webcam".into(),
+                    fallback_notice: None,
+                })
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("os_mcp_r15_{}", next_unique_id("t")));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ProjectStore::new(&dir);
+        let doc = create_empty_document("p_r15", "R15 MCP", "2026-12-14T00:00:00Z");
+        store.save_project(doc).unwrap();
+
+        // 1. getAudioProviders returns redacted `configured`, `enabled`, & `supportsVideoContinuity`
+        let ctx = McpCoreContext::new(ProjectStore::new(&dir), false)
+            .with_speech_backend(Arc::new(MockSpeechBackend));
+        let provs = call_tool(&ctx, "getAudioProviders", &json!({}));
+        assert!(!provs.is_error);
+        let prov_json: Value = serde_json::from_str(&provs.content[0].text).unwrap();
+        assert_eq!(prov_json["defaultProvider"], "elevenlabs");
+        let list = prov_json["providers"].as_array().unwrap();
+        let el = list.iter().find(|p| p["id"] == "elevenlabs").unwrap();
+        assert_eq!(el["enabled"], Value::Bool(true));
+        assert_eq!(el["configured"], Value::Bool(true));
+        assert_eq!(el["supportsVideoContinuity"], Value::Bool(true));
+        let gem = list.iter().find(|p| p["id"] == "gemini").unwrap();
+        assert_eq!(gem["enabled"], Value::Bool(false));
+        assert_eq!(gem["configured"], Value::Bool(false));
+        let hg = list.iter().find(|p| p["id"] == "heygen").unwrap();
+        assert_eq!(hg["enabled"], Value::Bool(false));
+        assert!(!provs.content[0].text.contains("sk_"));
+
+        // 2. Consent gate enforced when allowEdits is OFF
+        let blocked = call_tool(
+            &ctx,
+            "insertTranscriptSpeech",
+            &json!({ "projectId": "p_r15", "text": "Missed sentence" }),
+        );
+        assert!(blocked.is_error);
+        assert!(blocked.content[0].text.contains("consent_required"));
+
+        // 3. Disabled Gemini/HeyGen rejected cleanly while enabled ElevenLabs succeeds with ZERO layout_regions
+        ctx.set_edits_enabled(true);
+        let cp = call_tool(&ctx, "createCheckpoint", &json!({ "projectId": "p_r15" }));
+        assert!(!cp.is_error);
+        let gem_denied = call_tool(
+            &ctx,
+            "insertTranscriptSpeech",
+            &json!({
+                "projectId": "p_r15",
+                "text": "Should reject disabled Gemini",
+                "provider": "gemini"
+            }),
+        );
+        assert!(gem_denied.is_error);
+        assert!(gem_denied.content[0].text.contains("Temporarily disabled; use elevenlabs"));
+        let ins = call_tool(
+            &ctx,
+            "insertTranscriptSpeech",
+            &json!({
+                "projectId": "p_r15",
+                "text": "Let me show export presets",
+                "webcamMode": "hide-webcam"
+            }),
+        );
+        assert!(!ins.is_error, "{}", ins.content[0].text);
+        let saved = store.get_project("p_r15").unwrap();
+        assert_eq!(saved.timeline.clips.len(), 1);
+        assert!(saved.timeline.clips[0].is_synth_speech());
+        assert_eq!(
+            saved.timeline.clips[0]
+                .inserted_speech
+                .as_ref()
+                .unwrap()
+                .provider,
+            "elevenlabs"
+        );
+        assert!(saved.layout_regions.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -578,6 +578,7 @@ mod tests {
             reason: "Main".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.timeline.mute_ranges.push(AxcutRange {
             start_sec: 2.0,
@@ -635,6 +636,7 @@ mod tests {
             reason: "Main".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
 
         let worker = LiveAudioWorker::spawn(doc, false);

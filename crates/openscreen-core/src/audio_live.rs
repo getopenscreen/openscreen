@@ -480,6 +480,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.timeline.trim_ranges.push(AxcutTrimRange {
             id: "tr1".into(),
@@ -559,6 +560,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
 
         let atomic = AtomicPlaybackClock::new();

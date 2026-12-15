@@ -47,8 +47,8 @@ mod tests {
     use crate::theme::{is_rtl_locale, LocaleBundle, ThemeMode, ThemeTokens, SUPPORTED_LOCALES};
     use crate::ui_model::{
         build_uia_tree, compute_editor_layout, hit_test_editor_ui, ActiveDialog, EditorPilotState,
-        EditorWorkspaceMode, HudPilotState, ImeCompositionState, InspectorFacet, UiControlHit,
-        UiaRole,
+        EditorWorkspaceMode, HudPilotState, ImeCompositionState, InputFocusTarget,
+        InspectorControlAction, InspectorFacet, TimelinePillKind, UiControlHit, UiaRole,
     };
 
     fn pilot_sample_doc() -> openscreen_core::document::AxcutDocument {
@@ -79,6 +79,7 @@ mod tests {
             reason: "Main Clip".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.zoom_ranges.push(AxcutZoomRegion {
             id: "zoom_1".into(),
@@ -598,6 +599,7 @@ mod tests {
             NativeCursorKind::ResizeEw
         );
         state.dialog = ActiveDialog::Settings;
+        state.settings_provider_detail_open = true;
         let set_layout_unscrolled = compute_editor_layout(&state, 1440.0, 900.0);
         let input_unscrolled = set_layout_unscrolled
             .dialog_controls
@@ -756,20 +758,20 @@ mod tests {
         state.apply_panel_action(InspectorControlAction::SelectLlmProvider(0));
         state.model_id = "gemini-3-flash-preview".into();
         state.apply_panel_action(InspectorControlAction::SelectSttLanguage("fr"));
-        state.apply_panel_action(InspectorControlAction::SelectTtsProvider(4)); // HeyGen
+        state.apply_panel_action(InspectorControlAction::SelectTtsProvider(1)); // ElevenLabs
         state.tts_voice = "voice_fr_studio".into();
         vault
             .set_secret(&llm_secret_account("google"), &SecretString::new("AIza-roundtrip-key"))
             .unwrap();
         vault
-            .set_secret(&tts_secret_account("heygen"), &SecretString::new("hg-roundtrip-key"))
+            .set_secret(&tts_secret_account("elevenlabs"), &SecretString::new("sk-roundtrip-key"))
             .unwrap();
         save_persisted_settings(&temp_dir, &state.to_persisted_settings()).unwrap();
 
         let loaded = load_persisted_settings(&temp_dir);
         assert_eq!(loaded.llm_config.provider, "google");
         assert_eq!(loaded.llm_config.model, "gemini-3-flash-preview");
-        assert_eq!(loaded.tts_audio_config.tts_provider, "heygen");
+        assert_eq!(loaded.tts_audio_config.tts_provider, "elevenlabs");
         assert_eq!(loaded.tts_audio_config.tts_voice, "voice_fr_studio");
         assert_eq!(loaded.tts_audio_config.stt_language, "fr");
 
@@ -780,8 +782,12 @@ mod tests {
         assert_eq!(reloaded.stt_language, "fr");
         let (llm_key, _) = resolve_provider_api_key(&vault, "google", &[]).unwrap();
         assert_eq!(llm_key.unwrap().expose(), "AIza-roundtrip-key");
-        let (tts_key, _) = resolve_tts_api_key(&vault, "heygen").unwrap();
-        assert_eq!(tts_key.unwrap().expose(), "hg-roundtrip-key");
+        let (tts_key, _) = resolve_tts_api_key(&vault, "elevenlabs").unwrap();
+        assert_eq!(tts_key.unwrap().expose(), "sk-roundtrip-key");
+        assert_eq!(
+            reloaded.elevenlabs_model_id,
+            crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID
+        );
 
         reloaded.dialog = ActiveDialog::Settings;
         reloaded.settings_tab = SettingsTab::TtsHeygen;
@@ -1425,28 +1431,35 @@ mod tests {
         assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.20"));
         assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.30"));
 
-        // 3. AI Settings modal: 720×825 single-scroll (8 providers above fold, T-002 below fold, click -> detail w/ Back)
+        // 3. Round 15.5 (`#271`): Clean 4-tab compartmentalized AI Settings modal (~652×660 centered)
+        // (`Chat AI | Voice & Avatar | Transcription | MCP Server`), scroll reset on tab change.
         state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
         state.settings_provider_detail_open = false;
         state.dialog_scroll_y = 0.0;
         let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
         let sp = set_lay.dialog_panel.expect("settings panel");
-        assert!((sp.width - 720.0).abs() <= 1.0 && (sp.height - 825.0).abs() <= 1.0);
+        assert!((sp.width - 652.0).abs() <= 1.0 && (sp.height - 660.0).abs() <= 1.0);
+        for tab_id in [
+            "dlg.set.tab.chat",
+            "dlg.set.tab.voice",
+            "dlg.set.tab.transcription",
+            "dlg.set.tab.mcp",
+        ] {
+            assert!(
+                set_lay.dialog_controls.iter().any(|c| c.id == tab_id),
+                "AI settings must render fixed tab `{tab_id}`"
+            );
+        }
         let prov_cards = set_lay
             .dialog_controls
             .iter()
             .filter(|c| matches!(c.visual, ControlVisual::ProviderCard { .. }))
             .count();
-        assert_eq!(prov_cards, 8, "AI settings must display all 8 v2.5.0 BYOK provider cards");
-        let body_r = set_lay.dialog_body_rect.expect("settings body rect");
-        let tts_hdr = set_lay
-            .dialog_controls
-            .iter()
-            .find(|c| c.id == "dlg.set.tts.hdr")
-            .expect("T-002 Voice & TTS header");
+        assert_eq!(prov_cards, 8, "Chat AI tab must display all 8 BYOK provider cards");
         assert!(
-            tts_hdr.rect.y >= body_r.y + body_r.height,
-            "T-002 Voice & TTS must start cleanly below the fold at scroll=0"
+            !set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.hdr"),
+            "Voice & Avatar controls must stay compartmentalized off the Chat AI tab"
         );
         state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(2));
         assert!(state.settings_provider_detail_open);
@@ -1454,6 +1467,34 @@ mod tests {
         assert!(det_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.back"));
         state.apply_panel_action(InspectorControlAction::SettingsBackToProviders);
         assert!(!state.settings_provider_detail_open);
+
+        // Switching tabs resets scroll and shows each compartment cleanly
+        state.dialog_scroll_y = 120.0;
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::TtsHeygen,
+        ));
+        assert_eq!(state.dialog_scroll_y, 0.0);
+        let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.hdr"));
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.modelPick"));
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.voicePick"));
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.disclosure"));
+
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::AudioStt,
+        ));
+        let stt_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(stt_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tr.hdr"));
+        assert!(stt_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.whisper"));
+
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::Mcp,
+        ));
+        let mcp_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(mcp_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.mcp.hdr"));
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::Llm,
+        ));
 
         // 4. Shortcuts modal: 420×815 + exact Legacy bindings (C=Change layout, A=Add Annotation, M=Add Audio, Ctrl+D=Duplicate)
         let sc_map = ShortcutMap::default_bindings();
@@ -1538,22 +1579,25 @@ mod tests {
         let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
         state.padding_pct = 45.0;
 
-        // 1. P1 Fix: AI Settings sits at y=52 (not clamped to 36) & `← Back` hit-test returns cleanly to providers
+        // 1. Centered 4-tab AI Settings (`652×660` -> y=119 at 898h) & `← Back` hit-test returns cleanly to providers
         state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
         state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(1));
         assert!(state.settings_provider_detail_open);
         let det_lay = compute_editor_layout(&state, 1438.0, 898.0);
         let sp = det_lay.dialog_panel.expect("settings panel");
-        assert!((sp.y - 52.0).abs() <= 0.5, "AI settings panel.y={}", sp.y);
+        assert!((sp.y - 119.0).abs() <= 1.0, "centered AI settings panel.y={}", sp.y);
+        let body_r = det_lay.dialog_body_rect.expect("settings body rect");
         let back_btn = det_lay
             .dialog_controls
             .iter()
             .find(|c| c.id == "dlg.set.back")
             .expect("dlg.set.back control");
         assert!(
-            back_btn.rect.y >= 136.0 && back_btn.rect.y <= 146.0,
-            "dlg.set.back should align with Legacy y=140: {:?}",
-            back_btn.rect
+            back_btn.rect.y >= body_r.y && back_btn.rect.y + back_btn.rect.height <= body_r.y + body_r.height,
+            "dlg.set.back should sit cleanly inside body_rect: {:?} vs {:?}",
+            back_btn.rect,
+            body_r
         );
         let hit = hit_test_editor_ui(
             &state,
@@ -2764,6 +2808,7 @@ mod tests {
             reason: "Clip 2".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.zoom_ranges.clear();
         let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
@@ -3043,6 +3088,7 @@ mod tests {
                 reason: String::new(),
                 crop_region: None,
                 rotation: None,
+                inserted_speech: None,
             });
             mdoc.timeline.clips.push(AxcutClip {
                 id: "c1".into(),
@@ -3056,6 +3102,7 @@ mod tests {
                 reason: String::new(),
                 crop_region: None,
                 rotation: None,
+                inserted_speech: None,
             });
             mdoc.transcripts.push(AxcutTranscript {
                 asset_id: "a_fr".into(),
@@ -3871,6 +3918,12 @@ mod tests {
             dlg_body.x + 20.0,
             dlg_body.y - 25.0
         ));
+        assert!(!is_dialog_control_clipped(
+            "dlg.set.tab.voice",
+            Some(dlg_body),
+            dlg_body.x + 20.0,
+            dlg_body.y - 25.0
+        ));
 
         // Chat message buttons (`chat.copy.*`) clip to `chat_messages_rect`; footer buttons don't.
         let msg_rect = RectF {
@@ -4267,5 +4320,295 @@ mod tests {
             count >= 5,
             "official icon.ico must contain multi-resolution entries (got {count})"
         );
+    }
+
+    #[test]
+    fn round15_ui_transcript_insert_card_synth_timeline_card_and_inspector() {
+        let mut doc = pilot_sample_doc();
+        doc.transcripts.push(openscreen_core::document::AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![openscreen_core::document::AxcutTranscriptSegment {
+                id: "seg1".into(),
+                kind: openscreen_core::document::TranscriptSegmentKind::Speech,
+                start_sec: 0.5,
+                end_sec: 4.0,
+                text: "Hello world".into(),
+                word_ids: vec!["w1".into(), "w2".into()],
+            }],
+            words: vec![
+                openscreen_core::document::AxcutWord {
+                    id: "w1".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 0.5,
+                    end_sec: 1.5,
+                    text: "Hello".into(),
+                    original_text: None,
+                    source: Some(openscreen_core::document::WordSource::Asr),
+                },
+                openscreen_core::document::AxcutWord {
+                    id: "w2".into(),
+                    segment_id: "seg1".into(),
+                    start_sec: 2.0,
+                    end_sec: 3.0,
+                    text: "world".into(),
+                    original_text: None,
+                    source: Some(openscreen_core::document::WordSource::Asr),
+                },
+            ],
+        });
+
+        let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
+        // Round 15.5 (`#268`, `#269`, `#270`): ElevenLabs + `eleven_v4_turbo` + Auto-clone defaults everywhere;
+        // Gemini & HeyGen hidden from all TTS UI.
+        assert_eq!(state.transcript_insert_provider, "elevenlabs");
+        assert_eq!(state.transcript_insert_voice, crate::settings_store::AUTO_CLONE_VOICE_ID);
+        assert_eq!(state.inserted_clip_edit_provider, "elevenlabs");
+        assert_eq!(
+            state.elevenlabs_model_id,
+            crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID
+        );
+        assert!(!state.transcript_insert_animate_pip);
+        assert_eq!(
+            crate::settings_store::TTS_PROVIDER_SPECS[state.tts_provider_idx].0,
+            "elevenlabs"
+        );
+        // Live ElevenLabs voice catalog sorts personal clones first & auto-promotes top Pro Clone for `tts_voice`,
+        // while preserving transparent Auto-clone sentinel on `transcript_insert_voice`.
+        state.apply_fetched_elevenlabs_voices(vec![
+            crate::settings_store::TtsVoiceOption {
+                voice_id: "v_pro_user".into(),
+                name: "User Pro Clone".into(),
+                category: "professional".into(),
+                badge: Some("Pro Clone".into()),
+            },
+            crate::settings_store::TtsVoiceOption {
+                voice_id: "21m00Tcm4TlvDq8ikWAM".into(),
+                name: "Rachel".into(),
+                category: "premade".into(),
+                badge: None,
+            },
+        ]);
+        assert_eq!(state.transcript_insert_voice, crate::settings_store::AUTO_CLONE_VOICE_ID);
+        assert_eq!(state.tts_voice, "v_pro_user");
+
+        // Verify AI Settings 4-tab pixel hit-testing + UIA exposure (`DEF-R15_5-1` / `DEF-R15_5-2`)
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
+        let lay_chat = compute_editor_layout(&state, 1440.0, 900.0);
+        let tab_voice_ctrl = lay_chat
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.set.tab.voice")
+            .expect("dlg.set.tab.voice tab button");
+        assert_eq!(
+            crate::ui_model::hit_test_editor_ui(
+                &state,
+                &lay_chat,
+                tab_voice_ctrl.rect.x + tab_voice_ctrl.rect.width * 0.5,
+                tab_voice_ctrl.rect.y + tab_voice_ctrl.rect.height * 0.5,
+            ),
+            Some(crate::ui_model::UiControlHit::PanelControl(
+                InspectorControlAction::DialogSettingsTab(crate::ui_model::SettingsTab::TtsHeygen)
+            ))
+        );
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::TtsHeygen,
+        ));
+        let lay_set = compute_editor_layout(&state, 1440.0, 900.0);
+        let uia_set = crate::ui_model::build_uia_tree(&state, &lay_set);
+        let dlg_node = uia_set
+            .children
+            .iter()
+            .find(|n| n.automation_id == "openscreen.dialog")
+            .expect("openscreen.dialog UIA pane");
+        assert!(dlg_node
+            .children
+            .iter()
+            .any(|n| n.automation_id == "ctrl.dlg.set.tts.modelPick"
+                && n.value.as_deref().is_some_and(|v| v.contains("Eleven v4 Turbo"))));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.prov.1"));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.prov.0"));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.prov.4"));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.key" && c.label == "API Key"));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.modelPick" && c.value_label.contains("Eleven v4 Turbo")));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.voicePick"));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.disclosure"));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.cloneVoice"));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.resetClone"));
+        state.apply_panel_action(InspectorControlAction::SelectElevenLabsModel("eleven_v4".into()));
+        assert_eq!(state.elevenlabs_model_id, "eleven_v4");
+        state.apply_panel_action(InspectorControlAction::SelectElevenLabsModel(
+            crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID.into(),
+        ));
+        state.set_cached_auto_cloned_voice_id(Some("v_cached_proj_clone"));
+        assert_eq!(state.cached_auto_cloned_voice_id().as_deref(), Some("v_cached_proj_clone"));
+        let lay_set_cached = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_set_cached.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.resetClone"));
+        state.dialog = ActiveDialog::None;
+
+        // Verify clicking `+ Insert speech (I)` hit-tests cleanly and opens card even if a pill was selected
+        state.facet = crate::ui_model::InspectorFacet::Transcript;
+        state.selected_id = None;
+        let lay_tr = compute_editor_layout(&state, 1440.0, 900.0);
+        let ins_btn = lay_tr
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.insertSpeechBtn")
+            .expect("tr.insertSpeechBtn");
+        assert_eq!(
+            crate::ui_model::hit_test_editor_ui(
+                &state,
+                &lay_tr,
+                ins_btn.rect.x + ins_btn.rect.width * 0.5,
+                ins_btn.rect.y + ins_btn.rect.height * 0.5,
+            ),
+            Some(crate::ui_model::UiControlHit::PanelControl(
+                InspectorControlAction::OpenTranscriptInsertCard
+            ))
+        );
+
+        // Verify model, provider & voice dropdowns (`eleven_v4_turbo` default, Gemini/HeyGen excluded,
+        // `Auto-clone from recording` at index 0 ahead of `Pro Clone`)
+        let dd_model = state
+            .build_dropdown_for_kind(
+                crate::ui_model::DropdownKind::SettingsElevenLabsModel,
+                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 220.0, height: 28.0 },
+            )
+            .unwrap();
+        assert_eq!(dd_model.items.len(), crate::settings_store::ELEVENLABS_TTS_MODELS.len());
+        assert_eq!(dd_model.items[0].id, "dd.elModel.eleven_v4_turbo");
+        assert!(dd_model.items[0].checked);
+
+        let dd_prov = state
+            .build_dropdown_for_kind(
+                crate::ui_model::DropdownKind::TranscriptInsertProvider,
+                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 200.0, height: 28.0 },
+            )
+            .unwrap();
+        let prov_ids: Vec<&str> = dd_prov.items.iter().map(|i| i.id.as_str()).collect();
+        assert!(prov_ids.contains(&"dd.insProv.elevenlabs"));
+        assert!(!prov_ids.contains(&"dd.insProv.gemini"));
+        assert!(!prov_ids.contains(&"dd.insProv.heygen"));
+        let dd_voice = state
+            .build_dropdown_for_kind(
+                crate::ui_model::DropdownKind::TranscriptInsertVoice,
+                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 200.0, height: 28.0 },
+            )
+            .unwrap();
+        assert_eq!(dd_voice.items[0].label, "Auto-clone from recording");
+        assert_eq!(dd_voice.items[0].badge.as_deref(), Some("Cached"));
+        assert_eq!(dd_voice.items[1].label, "User Pro Clone");
+        assert_eq!(dd_voice.items[1].badge.as_deref(), Some("Pro Clone"));
+
+        state.selected_transcript_word_id = Some("w1".into());
+        state.apply_panel_action(InspectorControlAction::OpenTranscriptInsertCard);
+        assert!(state.transcript_insert_open);
+        assert_eq!(state.focused_input, Some(InputFocusTarget::TranscriptInsertText));
+        let layout_open = compute_editor_layout(&state, 1440.0, 900.0);
+        for id in [
+            "tr.insertSpeechBtn",
+            "tr.insertCard.text",
+            "tr.insertCard.modeVoice",
+            "tr.insertCard.modeSub",
+            "tr.insertCard.provider",
+            "tr.insertCard.voice",
+            "tr.insertCard.animatePip",
+            "tr.insertCard.disclosure",
+            "tr.insertCard.resetClone",
+            "tr.insertCard.submit",
+        ] {
+            assert!(
+                layout_open.inspector_controls.iter().any(|c| c.id == id),
+                "missing expected Round 15/15.5 insert card control `{id}`"
+            );
+        }
+        // Verify DEF-R15_5-4: right-aligned chevron on narrow dropdowns & multi-line disclosure height
+        let prov_c = layout_open
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.insertCard.provider")
+            .unwrap();
+        let voice_c = layout_open
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.insertCard.voice")
+            .unwrap();
+        assert_eq!(prov_c.value_label, "▾");
+        assert_eq!(voice_c.value_label, "▾");
+        assert!(voice_c.rect.width > prov_c.rect.width);
+        let disc_c = layout_open
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.insertCard.disclosure")
+            .unwrap();
+        assert!(
+            disc_c.rect.height >= 44.0,
+            "multi-line disclosure must allocate >= 44px height (got {})",
+            disc_c.rect.height
+        );
+        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
+        assert!(state.transcript_insert_animate_pip);
+        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
+        assert!(!state.transcript_insert_animate_pip);
+        state.set_cached_auto_cloned_voice_id(None);
+        assert!(state.cached_auto_cloned_voice_id().is_none());
+        let dd_voice_uncached = state
+            .build_dropdown_for_kind(
+                crate::ui_model::DropdownKind::TranscriptInsertVoice,
+                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 200.0, height: 28.0 },
+            )
+            .unwrap();
+        assert_eq!(dd_voice_uncached.items[0].badge.as_deref(), Some("Auto"));
+
+        // Splice an atomic inserted-speech clip and verify Main Clip Track card + Inspector + Delete rejoin!
+        let outcome = crate::transcript_ops::splice_inserted_speech_clip(
+            &mut state.doc,
+            crate::transcript_ops::SpliceInsertedSpeechInput {
+                text: "Inserted forgotten passage".into(),
+                provider: "elevenlabs".into(),
+                voice_id: "v_pro_user".into(),
+                mode: openscreen_core::document::InsertedSpeechMode::Voice,
+                webcam_mode: openscreen_core::document::InsertedWebcamMode::HideWebcam,
+                clip_media_path: "synth_ui.mp4".into(),
+                audio_path: Some("synth_ui.wav".into()),
+                animated_webcam_path: None,
+                duration_sec: 3.2,
+                host_asset_id: None,
+                anchor_word_id: Some("w1".into()),
+                side: crate::transcript_ops::InsertSpeechSide::After,
+                caption_lane: "recording".into(),
+                language: "en".into(),
+            },
+        )
+        .unwrap();
+        assert!(state.select_inserted_speech_clip(&outcome.clip_id));
+        let lay_sel = compute_editor_layout(&state, 1440.0, 900.0);
+        let synth_pill = lay_sel
+            .pills
+            .iter()
+            .find(|p| p.id == outcome.clip_id && p.kind == TimelinePillKind::Clip)
+            .expect("atomic synth clip must appear in Main Clip Track");
+        assert!(synth_pill.is_synth_speech);
+        assert!(synth_pill.label.starts_with('✨'), "got {}", synth_pill.label);
+        assert!(
+            lay_sel
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "tr.synthInspector.regen"),
+            "selecting synth clip must open contextual Inserted Speech Inspector"
+        );
+        assert!(state.doc.layout_regions.is_none());
+
+        // Delete via Inspector action cleanly rejoins Clip 1A + Clip 1B in 1 Undo snapshot!
+        state.apply_panel_action(InspectorControlAction::DeleteInsertedSpeechClip(
+            outcome.clip_id.clone(),
+        ));
+        assert_eq!(state.doc.timeline.clips.len(), 1);
+        assert!(state.selected_inserted_clip_id.is_none());
+        assert!(state.undo().is_some());
+        assert_eq!(state.doc.timeline.clips.len(), 3);
     }
 }

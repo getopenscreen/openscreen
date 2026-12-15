@@ -46,6 +46,7 @@ pub fn doc_single_clip(project_id: &str, duration_sec: f64) -> AxcutDocument {
         reason: "primary".into(),
         crop_region: None,
         rotation: None,
+        inserted_speech: None,
     });
     doc
 }
@@ -94,6 +95,7 @@ pub fn doc_two_clips_with_trim() -> AxcutDocument {
             reason: "intro".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         },
         AxcutClip {
             id: "clip_2".into(),
@@ -107,6 +109,7 @@ pub fn doc_two_clips_with_trim() -> AxcutDocument {
             reason: "demo".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         },
     ];
     doc.timeline.trim_ranges.push(AxcutTrimRange {

@@ -18,7 +18,8 @@ use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 pub const TTS_PROVIDER_SECRET_PREFIX: &str = "openscreen.tts.";
-pub const HEYGEN_SECRET_ACCOUNT: &str = "openscreen.avatar.heygen";
+pub const HEYGEN_SECRET_ACCOUNT: &str = "openscreen.tts.heygen";
+pub const LEGACY_HEYGEN_SECRET_ACCOUNT: &str = "openscreen.avatar.heygen";
 pub const LINUX_MEDIA_PROVIDERS_FILE: &str = "media-providers.json";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +153,20 @@ impl LinuxSecretServiceStore {
         Ok(())
     }
 
+    fn get_secret_exact(&self, account: &str) -> Result<Option<SecretString>> {
+        if matches!(self.vault_mode(), SecretVaultMode::FreedesktopDbus) {
+            if let Ok(Some(val)) = self.dbus_get(account) {
+                return Ok(Some(SecretString::new(val)));
+            }
+        }
+        Ok(self
+            .cache
+            .lock()
+            .expect("secret cache mutex")
+            .get(account)
+            .cloned())
+    }
+
     fn dbus_get(&self, account: &str) -> Result<Option<String>> {
         let conn = Connection::session()?;
         let proxy = zbus::blocking::Proxy::new(
@@ -263,17 +278,13 @@ impl SecretStore for LinuxSecretServiceStore {
     }
 
     fn get_secret(&self, account: &str) -> Result<Option<SecretString>> {
-        if matches!(self.vault_mode(), SecretVaultMode::FreedesktopDbus) {
-            if let Ok(Some(val)) = self.dbus_get(account) {
-                return Ok(Some(SecretString::new(val)));
-            }
+        if let Some(val) = self.get_secret_exact(account)? {
+            return Ok(Some(val));
         }
-        Ok(self
-            .cache
-            .lock()
-            .expect("secret cache mutex")
-            .get(account)
-            .cloned())
+        if account == HEYGEN_SECRET_ACCOUNT {
+            return self.get_secret_exact(LEGACY_HEYGEN_SECRET_ACCOUNT);
+        }
+        Ok(None)
     }
 
     fn set_secret(&self, account: &str, value: &SecretString) -> Result<()> {

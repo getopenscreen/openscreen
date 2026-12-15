@@ -411,6 +411,71 @@ pub fn apply_command_raw(
             ripple_ranges(&mut doc.timeline.speed_ranges, empty_clips);
             ripple_ranges(&mut doc.timeline.mute_ranges, empty_clips);
 
+            // If we deleted an atomic inserted-speech clip, prune its synthetic asset/transcript
+            // and cleanly rejoin contiguous left/right halves back into one uninterrupted clip.
+            if removed.is_synth_speech() {
+                let synth_asset_id = removed.asset_id.clone();
+                if !doc.timeline.clips.iter().any(|c| c.asset_id == synth_asset_id) {
+                    doc.assets.retain(|a| a.id != synth_asset_id);
+                    doc.transcripts.retain(|t| t.asset_id != synth_asset_id);
+                    if doc
+                        .transcript
+                        .as_ref()
+                        .is_some_and(|t| t.asset_id == synth_asset_id)
+                    {
+                        doc.transcript = None;
+                    }
+                }
+                if removed_idx > 0 && removed_idx < doc.timeline.clips.len() {
+                    let left_idx = removed_idx - 1;
+                    let right_idx = removed_idx;
+                    let can_rejoin = {
+                        let left = &doc.timeline.clips[left_idx];
+                        let right = &doc.timeline.clips[right_idx];
+                        !left.is_synth_speech()
+                            && !right.is_synth_speech()
+                            && left.asset_id == right.asset_id
+                            && (left.resolved_source_end_sec() - right.source_start_sec).abs()
+                                <= 0.05
+                            && left.crop_region == right.crop_region
+                            && left.rotation == right.rotation
+                    };
+                    if can_rejoin {
+                        let right = doc.timeline.clips.remove(right_idx);
+                        let left_id = doc.timeline.clips[left_idx].id.clone();
+                        doc.timeline.clips[left_idx].source_end_sec = right.source_end_sec;
+                        let joined_len = (right.resolved_source_end_sec()
+                            - doc.timeline.clips[left_idx].source_start_sec)
+                            .max(0.001);
+                        doc.timeline.clips[left_idx].timeline_end_sec =
+                            doc.timeline.clips[left_idx].timeline_start_sec + joined_len;
+                        // Re-anchor clip-scoped regions from `right.id` back onto `left_id`.
+                        for t in &mut doc.timeline.trim_ranges {
+                            if t.clip_id.as_deref() == Some(right.id.as_str()) {
+                                t.clip_id = Some(left_id.clone());
+                            }
+                        }
+                        for z in &mut doc.zoom_ranges {
+                            if z.clip_id.as_deref() == Some(right.id.as_str()) {
+                                z.clip_id = Some(left_id.clone());
+                            }
+                        }
+                        for a in &mut doc.annotations {
+                            if a.clip_id.as_deref() == Some(right.id.as_str()) {
+                                a.clip_id = Some(left_id.clone());
+                            }
+                        }
+                        if let Some(lrs) = doc.layout_regions.as_mut() {
+                            for lr in lrs {
+                                if lr.clip_id.as_deref() == Some(right.id.as_str()) {
+                                    lr.clip_id = Some(left_id.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Ripple-pack surviving clips contiguously on the timeline.
             doc.timeline.clips = resequence_clips(&doc.timeline.clips);
             Ok(("Delete clip".to_string(), None))
@@ -420,6 +485,9 @@ pub fn apply_command_raw(
             let Some(from_idx) = doc.timeline.clips.iter().position(|c| c.id == clip_id) else {
                 bail!("clip `{clip_id}` not found");
             };
+            if doc.timeline.clips[from_idx].is_synth_speech() {
+                bail!("inserted speech clip `{clip_id}` is locked to its transcript anchor and cannot be reordered");
+            }
             let target = to_index.min(doc.timeline.clips.len().saturating_sub(1));
             if from_idx == target {
                 return Ok(("Reorder clip".to_string(), Some(clip_id)));
@@ -803,6 +871,7 @@ mod tests {
             reason: "primary".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         let tr = AxcutTranscript {
             asset_id: "a1".into(),
@@ -965,6 +1034,7 @@ mod tests {
                 reason: format!("clip {i}"),
                 crop_region: None,
                 rotation: None,
+                inserted_speech: None,
             });
         }
         doc.timeline.trim_ranges.push(AxcutTrimRange {
@@ -1083,6 +1153,7 @@ mod tests {
                 reason: format!("clip {i}"),
                 crop_region: None,
                 rotation: None,
+                inserted_speech: None,
             });
         }
 
@@ -1112,5 +1183,127 @@ mod tests {
         assert!(hist.redo(&mut doc).is_some());
         let ids_redo: Vec<&str> = doc.timeline.clips.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids_redo, vec!["c3", "c1", "c2"]);
+    }
+
+    #[test]
+    fn round15_inserted_speech_clip_is_non_draggable_and_delete_rejoins_halves() {
+        use crate::document::{
+            AxcutAsset, InsertedSpeechMeta, InsertedSpeechMode, InsertedWebcamMode,
+        };
+        let mut doc = create_empty_document("r15_cmd", "Synth Guard", "2026-12-14T00:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: crate::document::AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.assets.push(AxcutAsset {
+            id: "ext:synth_1".into(),
+            kind: crate::document::AssetKind::Video,
+            label: "Synth".into(),
+            original_path: "synth.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(2.5),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips = vec![
+            AxcutClip {
+                id: "c1a".into(),
+                asset_id: "a1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(4.0),
+                timeline_start_sec: 0.0,
+                timeline_end_sec: 4.0,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "Left".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+            AxcutClip {
+                id: "c_synth".into(),
+                asset_id: "ext:synth_1".into(),
+                source_start_sec: 0.0,
+                source_end_sec: Some(2.5),
+                timeline_start_sec: 4.0,
+                timeline_end_sec: 6.5,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "AI Speech".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: Some(InsertedSpeechMeta {
+                    text: "Inserted line".into(),
+                    provider: "gemini".into(),
+                    voice_id: "Kore".into(),
+                    mode: InsertedSpeechMode::Voice,
+                    webcam_mode: InsertedWebcamMode::HideWebcam,
+                    parent_source_asset_id: "a1".into(),
+                    split_source_sec: 4.0,
+                    animated_webcam_path: None,
+                }),
+            },
+            AxcutClip {
+                id: "c1b".into(),
+                asset_id: "a1".into(),
+                source_start_sec: 4.0,
+                source_end_sec: Some(10.0),
+                timeline_start_sec: 6.5,
+                timeline_end_sec: 12.5,
+                word_refs: Vec::new(),
+                origin: RegionOrigin::User,
+                reason: "Right".into(),
+                crop_region: None,
+                rotation: None,
+                inserted_speech: None,
+            },
+        ];
+
+        let mut hist = CommandHistory::default();
+        // 1. ReorderClip MUST reject atomic inserted-speech clip!
+        let err = hist
+            .apply(
+                &mut doc,
+                DocumentCommand::ReorderClip {
+                    clip_id: "c_synth".into(),
+                    to_index: 0,
+                },
+            )
+            .expect_err("inserted speech clips must not be reorderable");
+        assert!(err.to_string().contains("cannot be reordered"));
+
+        // 2. DeleteClip removes synth clip + ext asset AND rejoins c1a + c1b in ONE Undo step!
+        hist.apply(
+            &mut doc,
+            DocumentCommand::DeleteClip {
+                clip_id: "c_synth".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.timeline.clips.len(), 1);
+        assert_eq!(doc.timeline.clips[0].id, "c1a");
+        assert!((doc.timeline.clips[0].source_start_sec - 0.0).abs() < 1e-6);
+        assert!((doc.timeline.clips[0].resolved_source_end_sec() - 10.0).abs() < 1e-6);
+        assert!((doc.timeline.clips[0].timeline_end_sec - 10.0).abs() < 1e-6);
+        assert!(!doc.assets.iter().any(|a| a.id == "ext:synth_1"));
+
+        // Undo restores all 3 clips cleanly in one step!
+        assert!(hist.undo(&mut doc).is_some());
+        assert_eq!(doc.timeline.clips.len(), 3);
+        assert!(doc.timeline.clips[1].is_synth_speech());
     }
 }

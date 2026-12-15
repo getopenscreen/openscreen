@@ -110,7 +110,7 @@ use crate::capture::{
 use crate::perf_telemetry::PerfTelemetry;
 use crate::settings_store::{
     default_app_config_dir, default_electron_user_data_dir, probe_local_tts_runtime,
-    probe_stt_runtime, resolve_tts_api_key, save_persisted_settings, synthesize_tts_take,
+    probe_stt_runtime, resolve_tts_api_key, save_persisted_settings,
     tts_secret_account, TTS_PROVIDER_SPECS,
 };
 use crate::theme::ThemeMode;
@@ -606,6 +606,36 @@ struct AsyncAiJobState {
     pending_llm_models: Option<Vec<String>>,
     pending_update_url: Option<String>,
     pending_update_version: Option<String>,
+    pending_inserted_speech: Option<InsertedSpeechJobResult>,
+    pending_inserted_speech_error: Option<String>,
+    pending_inserted_webcam: Option<InsertedWebcamJobResult>,
+    pending_elevenlabs_voices: Option<Result<Vec<crate::settings_store::TtsVoiceOption>, String>>,
+    pending_voice_clone: Option<Result<crate::settings_store::TtsVoiceOption, String>>,
+    inserted_speech_progress: Option<String>,
+    pending_auto_cloned_voice: Option<crate::settings_store::TtsVoiceOption>,
+    pending_reset_clone_done: Option<Result<String, String>>,
+}
+
+enum InsertedSpeechJobResult {
+    Splice {
+        input: crate::transcript_ops::SpliceInsertedSpeechInput,
+        completion_notice: Option<String>,
+    },
+    Replace {
+        clip_id: String,
+        text: String,
+        provider: String,
+        voice_id: String,
+        mode: openscreen_core::document::InsertedSpeechMode,
+        clip_media_path: String,
+        duration_sec: f64,
+    },
+}
+
+struct InsertedWebcamJobResult {
+    clip_id: String,
+    webcam_mp4_path: Option<String>,
+    status_message: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1435,6 +1465,10 @@ impl Win32PilotSession {
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| default_app_config_dir()));
         let mut mcp_runtime = crate::mcp_runtime::McpRuntimeController::new(projects_dir);
+        mcp_runtime.set_speech_runtime(
+            state.settings_dir.clone(),
+            Arc::new(crate::vault::credman::WindowsCredentialVault::new()),
+        );
         let initial_mcp = state.to_persisted_settings().mcp_settings;
         state.mcp_status = mcp_runtime.apply_settings(&initial_mcp, &state.mcp_status.token);
         let hinstance = unsafe { GetModuleHandleW(None)? };
@@ -1868,6 +1902,9 @@ impl Win32PilotSession {
             paint_hud_window(hud_hwnd, &ctx.gpu, &ctx.hud_presenter, &ctx.hud, None);
             let _ = RegisterHotKey(editor_hwnd, HOTKEY_TOGGLE_ID, MOD_CONTROL | MOD_SHIFT, 0x4F);
             register_tray_icon(editor_hwnd, ctx.tray_icon_idle, "OpenScreen");
+            // Round 15.5: Pre-fetch live ElevenLabs voices off-thread when configured so the user's
+            // personal / Professional Voice Clone is ready immediately on first interaction.
+            spawn_fetch_elevenlabs_voices(&mut ctx, false);
             if start_hud_only {
                 let _ = ShowWindow(hud_hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hud_hwnd);
@@ -2275,10 +2312,278 @@ impl Win32PilotSession {
                 spawn_decode_audio_for_doc_opts(&self.ctx.state.doc, &self.ctx.audio, false);
                 sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
             }
+            if let Some(err) = ai.pending_inserted_speech_error.take() {
+                self.ctx.state.transcript_insert_busy = false;
+                self.ctx.state.transcript_insert_error = Some(err.clone());
+                self.ctx.state.inserted_clip_status = err.clone();
+                self.ctx.state.status_banner = Some(err);
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(progress) = ai.inserted_speech_progress.take() {
+                self.ctx.state.transcript_insert_status = progress.clone();
+                self.ctx.state.inserted_clip_status = progress.clone();
+                self.ctx.state.status_banner = Some(progress);
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(cloned_voice) = ai.pending_auto_cloned_voice.take() {
+                let vid = cloned_voice.voice_id.clone();
+                self.ctx.state.set_cached_auto_cloned_voice_id(Some(&vid));
+                self.ctx
+                    .state
+                    .elevenlabs_voices
+                    .retain(|v| v.voice_id != vid);
+                self.ctx.state.elevenlabs_voices.insert(0, cloned_voice);
+                self.ctx.state.elevenlabs_voices_loaded = true;
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(reset_res) = ai.pending_reset_clone_done.take() {
+                let msg = match reset_res {
+                    Ok(m) => m,
+                    Err(e) => format!("Cleared local clone cache (remote delete note: {e})"),
+                };
+                self.ctx.state.voice_clone_status = msg.clone();
+                self.ctx.state.settings_status_line = msg.clone();
+                self.ctx.state.status_banner = Some(msg);
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(done) = ai.pending_inserted_speech.take() {
+                self.ctx.state.transcript_insert_busy = false;
+                self.ctx.state.transcript_insert_error = None;
+                let prev = self.ctx.state.doc.clone();
+                match done {
+                    InsertedSpeechJobResult::Splice {
+                        input,
+                        completion_notice,
+                    } => {
+                        match crate::transcript_ops::splice_inserted_speech_clip(
+                            &mut self.ctx.state.doc,
+                            input,
+                        ) {
+                            Ok(outcome) => {
+                                self.ctx
+                                    .state
+                                    .history
+                                    .push_snapshot("Insert AI speech", prev);
+                                self.ctx.state.transcript_insert_open = false;
+                                self.ctx.state.transcript_insert_text.clear();
+                                self.ctx.state.transcript_insert_status.clear();
+                                self.ctx.state.dirty = true;
+                                self.ctx.state.scene_dirty = true;
+                                self.ctx
+                                    .state
+                                    .select_inserted_speech_clip(&outcome.clip_id);
+                                self.ctx.state.timeline_sec = outcome.timeline_start_sec;
+                                self.ctx.gpu.reset_compositor_session();
+                                spawn_decode_audio_for_doc_opts(
+                                    &self.ctx.state.doc,
+                                    &self.ctx.audio,
+                                    false,
+                                );
+                                sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
+                                self.ctx.audio_clock.request_seek(outcome.timeline_start_sec);
+                                let banner = completion_notice.unwrap_or_else(|| {
+                                    format!("Inserted speech clip ({:.1}s)", outcome.duration_sec)
+                                });
+                                self.ctx.state.inserted_clip_status = banner.clone();
+                                self.ctx.state.status_banner = Some(banner);
+                            }
+                            Err(err) => {
+                                let msg = format!("Insert speech failed: {err:#}");
+                                self.ctx.state.transcript_insert_error = Some(msg.clone());
+                                self.ctx.state.status_banner = Some(msg);
+                            }
+                        }
+                    }
+                    InsertedSpeechJobResult::Replace {
+                        clip_id,
+                        text,
+                        provider,
+                        voice_id,
+                        mode,
+                        clip_media_path,
+                        duration_sec,
+                    } => {
+                        let cur_webcam_mode = self
+                            .ctx
+                            .state
+                            .doc
+                            .timeline
+                            .clips
+                            .iter()
+                            .find(|c| c.id == clip_id)
+                            .and_then(|c| c.inserted_speech.as_ref())
+                            .map(|m| m.webcam_mode)
+                            .unwrap_or_default();
+                        match crate::transcript_ops::replace_inserted_speech_clip(
+                            &mut self.ctx.state.doc,
+                            &clip_id,
+                            &text,
+                            &provider,
+                            &voice_id,
+                            mode,
+                            cur_webcam_mode,
+                            Some(&clip_media_path),
+                            None,
+                            duration_sec,
+                        ) {
+                            Ok(outcome) => {
+                                self.ctx
+                                    .state
+                                    .history
+                                    .push_snapshot("Regenerate AI speech", prev);
+                                self.ctx.state.dirty = true;
+                                self.ctx.state.scene_dirty = true;
+                                self.ctx.gpu.reset_compositor_session();
+                                spawn_decode_audio_for_doc_opts(
+                                    &self.ctx.state.doc,
+                                    &self.ctx.audio,
+                                    false,
+                                );
+                                sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
+                                let msg = format!("Regenerated speech ({:.1}s)", outcome.duration_sec);
+                                self.ctx.state.inserted_clip_status = msg.clone();
+                                self.ctx.state.status_banner = Some(msg);
+                            }
+                            Err(err) => {
+                                let msg = format!("Regenerate speech failed: {err:#}");
+                                self.ctx.state.inserted_clip_status = msg.clone();
+                                self.ctx.state.status_banner = Some(msg);
+                            }
+                        }
+                    }
+                }
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(cam_done) = ai.pending_inserted_webcam.take() {
+                self.ctx.state.inserted_clip_animate_busy = false;
+                if let Some(mp4) = cam_done.webcam_mp4_path {
+                    let prev = self.ctx.state.doc.clone();
+                    if let Some(clip) = self
+                        .ctx
+                        .state
+                        .doc
+                        .timeline
+                        .clips
+                        .iter()
+                        .find(|c| c.id == cam_done.clip_id && c.is_synth_speech())
+                        .cloned()
+                    {
+                        if let Some(meta) = clip.inserted_speech {
+                            let dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.25);
+                            if crate::transcript_ops::replace_inserted_speech_clip(
+                                &mut self.ctx.state.doc,
+                                &cam_done.clip_id,
+                                &meta.text,
+                                &meta.provider,
+                                &meta.voice_id,
+                                meta.mode,
+                                openscreen_core::document::InsertedWebcamMode::AnimatePip,
+                                None,
+                                Some(mp4),
+                                dur,
+                            )
+                            .is_ok()
+                            {
+                                self.ctx
+                                    .state
+                                    .history
+                                    .push_snapshot("Animate inserted speech webcam (PiP)", prev);
+                                self.ctx.state.dirty = true;
+                                self.ctx.state.scene_dirty = true;
+                                self.ctx.gpu.reset_compositor_session();
+                            }
+                        }
+                    }
+                }
+                self.ctx.state.inserted_clip_status = cam_done.status_message.clone();
+                self.ctx.state.status_banner = Some(cam_done.status_message);
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(voices_res) = ai.pending_elevenlabs_voices.take() {
+                match voices_res {
+                    Ok(voices) => {
+                        self.ctx.state.apply_fetched_elevenlabs_voices(voices);
+                        if let Some(dd) = self.ctx.state.open_dropdown.as_ref() {
+                            if matches!(
+                                dd.kind,
+                                DropdownKind::SettingsTtsVoice
+                                    | DropdownKind::TranscriptInsertVoice
+                                    | DropdownKind::InsertedClipVoice
+                            ) {
+                                let (k, a) = (dd.kind, dd.anchor);
+                                self.ctx.state.open_dropdown =
+                                    self.ctx.state.build_dropdown_for_kind(k, a);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.ctx.state.elevenlabs_voices_loading = false;
+                        self.ctx.state.elevenlabs_voices_status = err;
+                    }
+                }
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(clone_res) = ai.pending_voice_clone.take() {
+                self.ctx.state.voice_clone_busy = false;
+                match clone_res {
+                    Ok(voice_opt) => {
+                        let lbl = voice_opt.display_label();
+                        let vid = voice_opt.voice_id.clone();
+                        self.ctx
+                            .state
+                            .elevenlabs_voices
+                            .retain(|v| v.voice_id != vid);
+                        self.ctx.state.elevenlabs_voices.insert(0, voice_opt);
+                        self.ctx.state.elevenlabs_voices_loaded = true;
+                        self.ctx.state.set_cached_auto_cloned_voice_id(Some(&vid));
+                        self.ctx.state.tts_voice = vid.clone();
+                        self.ctx.state.transcript_insert_provider = "elevenlabs".into();
+                        self.ctx.state.transcript_insert_voice = vid.clone();
+                        self.ctx.state.inserted_clip_edit_provider = "elevenlabs".into();
+                        self.ctx.state.inserted_clip_edit_voice = vid;
+                        if let Err(err) = save_persisted_settings(
+                            &self.ctx.state.settings_dir,
+                            &self.ctx.state.to_persisted_settings(),
+                        ) {
+                            eprintln!("[win_shell] save cloned voice settings failed: {err:#}");
+                        }
+                        let msg = format!("Cloned ElevenLabs voice ready: {lbl}");
+                        self.ctx.state.voice_clone_status = msg.clone();
+                        self.ctx.state.transcript_insert_status = msg.clone();
+                        self.ctx.state.settings_status_line = msg.clone();
+                        self.ctx.state.status_banner = Some(msg);
+                    }
+                    Err(err) => {
+                        let msg = format!("Voice clone failed: {err}");
+                        self.ctx.state.voice_clone_status = msg.clone();
+                        self.ctx.state.transcript_insert_error = Some(msg.clone());
+                        self.ctx.state.settings_status_line = msg.clone();
+                        self.ctx.state.status_banner = Some(msg);
+                    }
+                }
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
             if !ai.running && self.ctx.state.tts_running {
                 self.ctx.state.tts_running = false;
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
             }
         }
 
@@ -3112,6 +3417,7 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
                         reason: asset.label,
                         crop_region: None,
                         rotation: None,
+                        inserted_speech: None,
                     });
                     ctx.state.history.push_snapshot("Add clip to timeline", prev);
                     ctx.state.dirty = true;
@@ -3768,6 +4074,46 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.state.tts_script_draft.push(ch);
                             }
                         }
+                        Some(InputFocusTarget::TranscriptInsertText) => {
+                            if ch == '\x08' {
+                                if ctx.input_all_selected {
+                                    ctx.state.transcript_insert_text.clear();
+                                    ctx.input_all_selected = false;
+                                } else {
+                                    ctx.state.transcript_insert_text.pop();
+                                }
+                            } else if ch == '\r' || ch == '\n' {
+                                ctx.input_all_selected = false;
+                                spawn_inserted_speech_job(ctx, None);
+                            } else if !ch.is_control() {
+                                if ctx.input_all_selected {
+                                    ctx.state.transcript_insert_text.clear();
+                                    ctx.input_all_selected = false;
+                                }
+                                ctx.state.transcript_insert_text.push(ch);
+                            }
+                        }
+                        Some(InputFocusTarget::InsertedClipEditText) => {
+                            if ch == '\x08' {
+                                if ctx.input_all_selected {
+                                    ctx.state.inserted_clip_edit_text.clear();
+                                    ctx.input_all_selected = false;
+                                } else {
+                                    ctx.state.inserted_clip_edit_text.pop();
+                                }
+                            } else if ch == '\r' || ch == '\n' {
+                                ctx.input_all_selected = false;
+                                if let Some(cid) = ctx.state.selected_inserted_clip_id.clone() {
+                                    spawn_inserted_speech_job(ctx, Some(cid));
+                                }
+                            } else if !ch.is_control() {
+                                if ctx.input_all_selected {
+                                    ctx.state.inserted_clip_edit_text.clear();
+                                    ctx.input_all_selected = false;
+                                }
+                                ctx.state.inserted_clip_edit_text.push(ch);
+                            }
+                        }
                         Some(InputFocusTarget::EditClipCropField(field)) => {
                             let buf = match field {
                                 EditClipCropField::X => &mut ctx.state.edit_clip_crop_x_draft,
@@ -4129,6 +4475,18 @@ unsafe extern "system" fn editor_wnd_proc(
                                     }
                                     ctx.state.tts_script_draft.push_str(&pasted);
                                 }
+                                Some(InputFocusTarget::TranscriptInsertText) => {
+                                    if replace_all {
+                                        ctx.state.transcript_insert_text.clear();
+                                    }
+                                    ctx.state.transcript_insert_text.push_str(&pasted);
+                                }
+                                Some(InputFocusTarget::InsertedClipEditText) => {
+                                    if replace_all {
+                                        ctx.state.inserted_clip_edit_text.clear();
+                                    }
+                                    ctx.state.inserted_clip_edit_text.push_str(&pasted);
+                                }
                                 Some(InputFocusTarget::EditClipCropField(field)) => {
                                     let digits: String = clean.chars().filter(|c| c.is_ascii_digit()).take(5).collect();
                                     let buf = match field {
@@ -4217,6 +4575,12 @@ unsafe extern "system" fn editor_wnd_proc(
                             }
                             Some(InputFocusTarget::TtsScriptInput) => {
                                 ctx.state.tts_script_draft.clone()
+                            }
+                            Some(InputFocusTarget::TranscriptInsertText) => {
+                                ctx.state.transcript_insert_text.clone()
+                            }
+                            Some(InputFocusTarget::InsertedClipEditText) => {
+                                ctx.state.inserted_clip_edit_text.clone()
                             }
                             Some(InputFocusTarget::EditClipCropField(field)) => match field {
                                 EditClipCropField::X => ctx.state.edit_clip_crop_x_draft.clone(),
@@ -4357,6 +4721,25 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                     }
                 }
+                // Shortcut `I` in Transcript pane opens the inline speech insertion composer.
+                if !text_editing_active
+                    && !ctrl
+                    && !alt
+                    && !shift
+                    && vk == 0x49 /* I */
+                    && ctx.state.dialog == ActiveDialog::None
+                    && ctx.state.facet == InspectorFacet::Transcript
+                    && !ctx.state.doc.timeline.clips.is_empty()
+                {
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::OpenTranscriptInsertCard);
+                    spawn_fetch_elevenlabs_voices(ctx, false);
+                    ctx.input_all_selected = false;
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                    return LRESULT(0);
+                }
                 if ctrl && vk == 0x53 /* S save / Ctrl+Shift+S save as */ {
                     let _ = save_project_atomic(ctx, shift);
                     return LRESULT(0);
@@ -4375,13 +4758,12 @@ unsafe extern "system" fn editor_wnd_proc(
                     if ctx.state.doc.timeline.clips.len() != clips_before
                         || ctx.state.doc.audio_tracks.len() != tracks_before
                     {
-                        if ctx.state.doc.timeline.clips.is_empty() {
-                            ctx.gpu.reset_compositor_session();
-                        }
+                        ctx.gpu.reset_compositor_session();
                         spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
                     }
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
+                    ctx.uia_deferred = true;
                     return LRESULT(0);
                 } else if ctrl && vk == 0x59 /* Y */ {
                     let clips_before = ctx.state.doc.timeline.clips.len();
@@ -4391,13 +4773,12 @@ unsafe extern "system" fn editor_wnd_proc(
                     if ctx.state.doc.timeline.clips.len() != clips_before
                         || ctx.state.doc.audio_tracks.len() != tracks_before
                     {
-                        if ctx.state.doc.timeline.clips.is_empty() {
-                            ctx.gpu.reset_compositor_session();
-                        }
+                        ctx.gpu.reset_compositor_session();
                         spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
                     }
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
+                    ctx.uia_deferred = true;
                     return LRESULT(0);
                 } else if vk == VK_ESCAPE.0 {
                     let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
@@ -4425,6 +4806,13 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     if ctx.state.voiceover_bar_open {
                         ctx.state.voiceover_bar_open = false;
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    }
+                    if ctx.state.transcript_insert_open {
+                        ctx.state
+                            .apply_panel_action(InspectorControlAction::CloseTranscriptInsertCard);
+                        ctx.layout_dirty = true;
                         ctx.needs_render = true;
                         return LRESULT(0);
                     }
@@ -5279,14 +5667,23 @@ unsafe extern "system" fn editor_wnd_proc(
                             }
                         }
                     }
-                    // 2. Timeline Clip pill double-click (outside delete badge) -> Open Edit Clip modal.
+                    // 2. Timeline Clip pill double-click (outside delete badge) -> Open Edit Clip modal
+                    //    (or Inserted Speech Inspector for atomic inserted-speech clips).
                     if let Some(pill) = layout.pills.iter().rev().find(|p| {
                         p.kind == TimelinePillKind::Clip
                             && pill_expanded_hit(p.rect, p.kind, x, y)
-                            && !clip_delete_badge_rect(p.rect, p.selected)
+                            && !clip_delete_badge_rect(p.rect, p.selected || p.is_synth_speech)
                                 .is_some_and(|b| b.contains(x, y))
                     }) {
-                        handle_ui_hit(hwnd, ctx, UiControlHit::OpenEditClip(Some(pill.id.clone())));
+                        if pill.is_synth_speech {
+                            ctx.state.select_inserted_speech_clip(&pill.id);
+                        } else {
+                            handle_ui_hit(
+                                hwnd,
+                                ctx,
+                                UiControlHit::OpenEditClip(Some(pill.id.clone())),
+                            );
+                        }
                         ctx.layout_dirty = true;
                         ctx.needs_render = true;
                         return LRESULT(0);
@@ -5733,11 +6130,18 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 .find(|p| pill_expanded_hit(p.rect, p.kind, x, y))
             {
                 let on_clip_badge = pill.kind == TimelinePillKind::Clip
-                    && (clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y))
-                        || clip_delete_badge_rect(pill.rect, pill.selected)
+                    && ((!pill.is_synth_speech
+                        && clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y)))
+                        || clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
                             .is_some_and(|b| b.contains(x, y)));
                 if !on_clip_badge && pill.kind == TimelinePillKind::Clip {
-                    if ctx.state.doc.timeline.clips.len() > 1 {
+                    if pill.is_synth_speech {
+                        // Atomic inserted-speech clips are non-draggable so voice/text/layout
+                        // can never slide out of sync — clicking selects & opens their inspector!
+                        ctx.state.select_inserted_speech_clip(&pill.id);
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                    } else if ctx.state.doc.timeline.clips.len() > 1 {
                         if let Some(orig_index) = ctx
                             .state
                             .doc
@@ -6079,6 +6483,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.dialog_scroll_y = 0.0;
                     ctx.state.settings_provider_detail_open = false;
                     ctx.state.clip_picker_open = false;
+                    spawn_fetch_elevenlabs_voices(ctx, false);
                 }
                 AppMenuAction::ToggleNotes => {
                     toggle_notes_window(hwnd, ctx);
@@ -6133,6 +6538,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 AppMenuAction::CloseMenu => {}
             }
+            ctx.uia_deferred = true;
         }
         UiControlHit::SetMode(m) => {
             ctx.state.commit_and_close_color_picker();
@@ -6155,6 +6561,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ctx.gpu.reset_compositor_session();
                 spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
                 sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                ctx.uia_deferred = true;
             }
         }
         UiControlHit::Redo => {
@@ -6162,6 +6569,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ctx.gpu.reset_compositor_session();
                 spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
                 sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                ctx.uia_deferred = true;
             }
         }
         UiControlHit::DropdownOption(idx) => {
@@ -6348,6 +6756,27 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 let probe = probe_stt_runtime(&ctx.state.settings_dir);
                 ctx.state.stt_status = probe.summary;
                 ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
+                // Smart contextual default tab when opening AI Settings from Chat/Audio/Transcript/Captions.
+                if ctx.state.chat_open && ctx.state.focused_input == Some(InputFocusTarget::ChatInput) {
+                    ctx.state.settings_tab = SettingsTab::Llm;
+                } else if ctx.state.inspector_open {
+                    match ctx.state.facet {
+                        InspectorFacet::Audio => {
+                            ctx.state.settings_tab = SettingsTab::TtsHeygen;
+                        }
+                        InspectorFacet::Transcript => {
+                            if ctx.state.transcript_subtab == crate::ui_model::TranscriptSubtab::Captions {
+                                ctx.state.settings_tab = SettingsTab::AudioStt;
+                            } else if ctx.state.transcript_insert_open
+                                || ctx.state.selected_inserted_clip_id.is_some()
+                            {
+                                ctx.state.settings_tab = SettingsTab::TtsHeygen;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                spawn_fetch_elevenlabs_voices(ctx, false);
             }
             ctx.state.dialog = dlg;
             ctx.state.dialog_scroll_y = 0.0;
@@ -6356,6 +6785,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
             ctx.state.audio_popover_open = false;
             ctx.state.app_menu_open = false;
             ctx.state.presets_menu_open = false;
+            ctx.uia_deferred = true;
         }
         UiControlHit::WindowCaption(act) => match act {
             WindowCaptionAction::Minimize => {
@@ -6386,6 +6816,12 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 ctx.state.facet = f;
                 ctx.state.inspector_open = true;
             }
+            if ctx.state.inspector_open
+                && matches!(f, InspectorFacet::Transcript | InspectorFacet::Audio)
+            {
+                spawn_fetch_elevenlabs_voices(ctx, false);
+            }
+            ctx.uia_deferred = true;
         }
         UiControlHit::ToggleInspectorHelp => {
             ctx.state.help_popover_open = !ctx.state.help_popover_open;
@@ -7023,6 +7459,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             Ok(()) => {
                                 ctx.state.settings_tts_key_draft.clear();
                                 ctx.state.refresh_credential_statuses(vault.as_ref());
+                                if tts_id == "elevenlabs" {
+                                    ctx.state.elevenlabs_voices_loaded = false;
+                                    spawn_fetch_elevenlabs_voices(ctx, true);
+                                }
                                 let msg = format!("Saved {label} key in Windows Vault");
                                 ctx.state.settings_status_line = msg.clone();
                                 ctx.state.status_banner = Some(msg);
@@ -7055,6 +7495,98 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 }
                 InspectorControlAction::GenerateVoiceover => {
                     spawn_tts_synthesis(ctx);
+                }
+                InspectorControlAction::DialogSettingsTab(tab) => {
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::DialogSettingsTab(tab));
+                    if tab == SettingsTab::TtsHeygen {
+                        spawn_fetch_elevenlabs_voices(ctx, false);
+                    }
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::OpenTranscriptInsertCard => {
+                    ctx.input_all_selected = false;
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::OpenTranscriptInsertCard);
+                    spawn_fetch_elevenlabs_voices(ctx, false);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::RefreshElevenLabsVoices => {
+                    spawn_fetch_elevenlabs_voices(ctx, true);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::CloneVoiceFromRecording => {
+                    spawn_clone_voice_from_recording(ctx);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::ResetProjectVoiceClone => {
+                    spawn_reset_project_voice_clone(ctx);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::SelectSettingsTtsVoice(_)
+                | InspectorControlAction::SelectElevenLabsModel(_) => {
+                    ctx.state.apply_panel_action(act);
+                    if let Err(err) = save_persisted_settings(
+                        &ctx.state.settings_dir,
+                        &ctx.state.to_persisted_settings(),
+                    ) {
+                        eprintln!("[win_shell] save selected TTS settings failed: {err:#}");
+                    }
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::SubmitTranscriptInsert => {
+                    spawn_inserted_speech_job(ctx, None);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::CancelTranscriptInsert => {
+                    ctx.tts_cancel.store(true, Ordering::Relaxed);
+                    ctx.state.transcript_insert_busy = false;
+                    ctx.state.inserted_clip_animate_busy = false;
+                    ctx.state.transcript_insert_status = "Cancelled".into();
+                    ctx.state.status_banner = Some("Cancelled inserted speech generation".into());
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::RegenerateInsertedSpeechClip(cid) => {
+                    spawn_inserted_speech_job(ctx, Some(cid));
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::AnimateInsertedSpeechWebcam(cid) => {
+                    spawn_animate_inserted_webcam_job(ctx, cid);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::SetInsertedSpeechHideWebcam(_)
+                | InspectorControlAction::DeleteInsertedSpeechClip(_) => {
+                    ctx.state.apply_panel_action(act);
+                    let max_t = edited_timeline_duration_sec(&ctx.state.doc).max(0.0);
+                    ctx.state.timeline_sec = ctx.state.timeline_sec.clamp(0.0, max_t);
+                    ctx.state.sync_legacy_speed_regions();
+                    ctx.gpu.reset_compositor_session();
+                    spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
+                    sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                    ctx.audio_clock.request_seek(ctx.state.timeline_sec);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
                 }
                 InspectorControlAction::CancelTtsSynthesis => {
                     ctx.tts_cancel.store(true, Ordering::Relaxed);
@@ -7106,6 +7638,14 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
                 InspectorControlAction::OpenDropdown(kind) => {
+                    if matches!(
+                        kind,
+                        DropdownKind::SettingsTtsVoice
+                            | DropdownKind::TranscriptInsertVoice
+                            | DropdownKind::InsertedClipVoice
+                    ) {
+                        spawn_fetch_elevenlabs_voices(ctx, false);
+                    }
                     let layout = current_layout(ctx, hwnd);
                     let anchor = layout
                         .dialog_controls
@@ -7960,6 +8500,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     }
                 }
             }
+            ctx.uia_deferred = true;
         }
         UiControlHit::MediaImport => {
             if let Some(path) = rfd::FileDialog::new()
@@ -8298,24 +8839,43 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         UiControlHit::DeleteClip(clip_id) => {
             if ctx
                 .state
-                .apply_command(DocumentCommand::DeleteClip { clip_id })
+                .apply_command(DocumentCommand::DeleteClip { clip_id: clip_id.clone() })
                 .is_ok()
             {
                 ctx.state.selected_id = None;
+                if ctx.state.selected_inserted_clip_id.as_deref() == Some(clip_id.as_str()) {
+                    ctx.state.selected_inserted_clip_id = None;
+                }
                 let max_t = edited_timeline_duration_sec(&ctx.state.doc).max(0.0);
                 ctx.state.timeline_sec = ctx.state.timeline_sec.clamp(0.0, max_t);
                 ctx.state.sync_legacy_speed_regions();
-                if ctx.state.doc.timeline.clips.is_empty() {
-                    ctx.gpu.reset_compositor_session();
-                }
+                ctx.gpu.reset_compositor_session();
                 sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                 spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
                 ctx.audio_clock.request_seek(ctx.state.timeline_sec);
                 ctx.layout_dirty = true;
                 ctx.needs_render = true;
+                ctx.uia_deferred = true;
             }
         }
-        UiControlHit::TimelinePill { id, .. } | UiControlHit::Overlay(id) => {
+        UiControlHit::TimelinePill { id, kind } => {
+            if kind == TimelinePillKind::Clip
+                && ctx
+                    .state
+                    .doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .any(|c| c.id == id && c.is_synth_speech())
+            {
+                ctx.state.select_inserted_speech_clip(&id);
+            } else {
+                ctx.state.selected_id = Some(id);
+                ctx.state.inspector_open = true;
+            }
+            ctx.uia_deferred = true;
+        }
+        UiControlHit::Overlay(id) => {
             ctx.state.selected_id = Some(id);
             ctx.state.inspector_open = true;
         }
@@ -8480,6 +9040,7 @@ fn execute_dropdown_action(
                     reason: asset.label,
                     crop_region: None,
                     rotation: None,
+                    inserted_speech: None,
                 });
                 ctx.state.history.push_snapshot("Add clip to timeline", prev);
                 ctx.state.dirty = true;
@@ -8491,7 +9052,197 @@ fn execute_dropdown_action(
                 ctx.state.status_banner = Some("Added media clip to timeline".into());
             }
         }
+        DropdownOptionAction::SelectTranscriptInsertProvider(pid) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectTranscriptInsertProvider(
+                    pid,
+                )),
+            );
+        }
+        DropdownOptionAction::SelectTranscriptInsertVoice(vid) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectTranscriptInsertVoice(
+                    vid,
+                )),
+            );
+        }
+        DropdownOptionAction::SelectInsertedClipProvider(pid) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectInsertedClipProvider(pid)),
+            );
+        }
+        DropdownOptionAction::SelectInsertedClipVoice(vid) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectInsertedClipVoice(vid)),
+            );
+        }
+        DropdownOptionAction::SelectSettingsTtsVoice(vid) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectSettingsTtsVoice(vid)),
+            );
+        }
+        DropdownOptionAction::SelectElevenLabsModel(mid) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectElevenLabsModel(mid)),
+            );
+        }
     }
+}
+
+fn spawn_fetch_elevenlabs_voices(ctx: &mut EditorWindowCtx, force: bool) {
+    if ctx.state.elevenlabs_voices_loading {
+        return;
+    }
+    if !force && ctx.state.elevenlabs_voices_loaded {
+        return;
+    }
+    let vault = open_native_vault();
+    let Ok((Some(sec), _)) = resolve_tts_api_key(vault.as_ref(), "elevenlabs") else {
+        return;
+    };
+    let api_key = sec.expose().to_owned();
+    ctx.state.elevenlabs_voices_loading = true;
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    std::thread::spawn(move || {
+        let res = crate::settings_store::fetch_elevenlabs_voices(&api_key)
+            .map_err(|e| format!("{e:#}"));
+        if let Ok(mut j) = ai_arc.lock() {
+            j.pending_elevenlabs_voices = Some(res);
+        }
+    });
+}
+
+fn spawn_clone_voice_from_recording(ctx: &mut EditorWindowCtx) {
+    if ctx.state.voice_clone_busy {
+        return;
+    }
+    let vault = open_native_vault();
+    let api_key = match resolve_tts_api_key(vault.as_ref(), "elevenlabs") {
+        Ok((Some(sec), _)) => sec.expose().to_owned(),
+        _ => {
+            let msg = "Configure your ElevenLabs API key first (AI Settings → Voice & TTS)".to_owned();
+            ctx.state.voice_clone_status = msg.clone();
+            ctx.state.transcript_insert_error = Some(msg.clone());
+            ctx.state.settings_status_line = msg.clone();
+            ctx.state.status_banner = Some(msg);
+            return;
+        }
+    };
+
+    let source_path = ctx
+        .state
+        .doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| !c.is_synth_speech())
+        .and_then(|c| ctx.state.doc.assets.iter().find(|a| a.id == c.asset_id))
+        .or_else(|| {
+            ctx.state
+                .doc
+                .assets
+                .iter()
+                .find(|a| std::path::Path::new(&a.original_path).is_file())
+        })
+        .map(|a| PathBuf::from(&a.original_path))
+        .filter(|p| p.is_file());
+
+    let Some(media_path) = source_path else {
+        let msg = "No recording media file found on disk to clone voice from".to_owned();
+        ctx.state.voice_clone_status = msg.clone();
+        ctx.state.transcript_insert_error = Some(msg.clone());
+        ctx.state.settings_status_line = msg.clone();
+        ctx.state.status_banner = Some(msg);
+        return;
+    };
+
+    let clone_name = {
+        let title = ctx.state.doc.project.title.trim();
+        if title.is_empty() {
+            "OpenScreen — Recording".to_owned()
+        } else {
+            format!("OpenScreen — {title}")
+        }
+    };
+    let first_speech_sec = crate::transcript_ops::build_transcript_words(&ctx.state.doc, "recording")
+        .into_iter()
+        .find(|w| !w.trimmed)
+        .map(|w| w.start_sec)
+        .unwrap_or(0.0);
+    ctx.state.voice_clone_busy = true;
+    let status = "Extracting 40s speech sample and cloning voice on ElevenLabs…".to_owned();
+    ctx.state.voice_clone_status = status.clone();
+    ctx.state.transcript_insert_status = status.clone();
+    ctx.state.settings_status_line = status.clone();
+    ctx.state.status_banner = Some(status);
+
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    let config_dir = ctx.state.settings_dir.clone();
+    std::thread::spawn(move || {
+        let tmp_wav = config_dir
+            .join("tts_cache")
+            .join(format!("{}.wav", next_unique_id("voice_clone_sample")));
+        let res = crate::settings_store::extract_voice_clone_sample_wav(
+            &media_path,
+            &tmp_wav,
+            first_speech_sec,
+            40.0,
+        )
+        .and_then(|_| {
+            crate::settings_store::clone_elevenlabs_voice(&api_key, &clone_name, &tmp_wav)
+        })
+        .map_err(|e| format!("{e:#}"));
+        let _ = std::fs::remove_file(&tmp_wav);
+        if let Ok(mut j) = ai_arc.lock() {
+            j.pending_voice_clone = Some(res);
+        }
+    });
+}
+
+fn spawn_reset_project_voice_clone(ctx: &mut EditorWindowCtx) {
+    let Some(cached_id) = ctx.state.cached_auto_cloned_voice_id() else {
+        ctx.state.status_banner = Some("No cached project voice clone to reset".into());
+        return;
+    };
+    ctx.state.set_cached_auto_cloned_voice_id(None);
+    ctx.state
+        .elevenlabs_voices
+        .retain(|v| v.voice_id != cached_id);
+    if ctx.state.tts_voice == cached_id {
+        ctx.state.tts_voice = crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID.into();
+    }
+    if ctx.state.inserted_clip_edit_voice == cached_id {
+        ctx.state.inserted_clip_edit_voice =
+            crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID.into();
+    }
+    ctx.state.status_banner = Some("Resetting project voice clone on ElevenLabs…".into());
+    let vault = open_native_vault();
+    let Ok((Some(sec), _)) = resolve_tts_api_key(vault.as_ref(), "elevenlabs") else {
+        ctx.state.status_banner = Some("Cleared project voice clone cache".into());
+        return;
+    };
+    let api_key = sec.expose().to_owned();
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    std::thread::spawn(move || {
+        let res = crate::settings_store::delete_elevenlabs_voice(&api_key, &cached_id)
+            .map(|()| "Project voice clone reset and deleted from ElevenLabs".to_owned())
+            .map_err(|e| format!("{e:#}"));
+        if let Ok(mut j) = ai_arc.lock() {
+            j.pending_reset_clone_done = Some(res);
+        }
+    });
 }
 
 fn run_vault_migration_into_ui(ctx: &mut EditorWindowCtx, dry_run: bool) {
@@ -8517,6 +9268,570 @@ fn run_vault_migration_into_ui(ctx: &mut EditorWindowCtx, dry_run: bool) {
             ctx.state.settings_status_line = msg;
         }
     }
+}
+
+fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Option<String>) {
+    if ctx.state.transcript_insert_busy {
+        return;
+    }
+    let (spoken_text, provider, voice, subtitle_only) = if regenerate_clip_id.is_some() {
+        (
+            ctx.state.inserted_clip_edit_text.trim().to_owned(),
+            ctx.state.inserted_clip_edit_provider.clone(),
+            ctx.state.inserted_clip_edit_voice.clone(),
+            ctx.state.inserted_clip_edit_subtitle_only,
+        )
+    } else {
+        (
+            ctx.state.transcript_insert_text.trim().to_owned(),
+            ctx.state.transcript_insert_provider.clone(),
+            ctx.state.transcript_insert_voice.clone(),
+            ctx.state.transcript_insert_subtitle_only,
+        )
+    };
+    if spoken_text.is_empty() {
+        let msg = "Enter the spoken text to insert first".to_owned();
+        ctx.state.transcript_insert_error = Some(msg.clone());
+        ctx.state.inserted_clip_status = msg;
+        return;
+    }
+
+    let is_local = matches!(provider.as_str(), "kokoro" | "piper");
+    let api_key = if subtitle_only {
+        String::new()
+    } else if is_local {
+        let (ok, msg) = probe_local_tts_runtime(&provider);
+        if !ok {
+            ctx.state.transcript_insert_error = Some(msg.clone());
+            ctx.state.inserted_clip_status = msg.clone();
+            ctx.state.status_banner = Some(msg);
+            return;
+        }
+        String::new()
+    } else {
+        let vault = open_native_vault();
+        match resolve_tts_api_key(vault.as_ref(), &provider) {
+            Ok((Some(sec), _)) => sec.expose().to_owned(),
+            _ => {
+                let msg = format!(
+                    "Missing API key for {provider} — configure in AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1"
+                );
+                ctx.state.transcript_insert_error = Some(msg.clone());
+                ctx.state.inserted_clip_status = msg.clone();
+                ctx.state.status_banner = Some(msg);
+                return;
+            }
+        }
+    };
+
+    // Resolve host clip geometry and cut source timestamp for freeze-frame MP4 construction.
+    let caption_lane = ctx.state.caption_settings.caption_lane.clone();
+    let anchor_word_id = ctx.state.transcript_insert_anchor_word_id.clone();
+    let side = if ctx.state.transcript_insert_side_after {
+        crate::transcript_ops::InsertSpeechSide::After
+    } else {
+        crate::transcript_ops::InsertSpeechSide::Before
+    };
+
+    let (host_asset_id, host_video_path, host_webcam_info, cut_source_sec, vid_w, vid_h, vid_fps) =
+        if let Some(cid) = regenerate_clip_id.as_deref() {
+            let meta = ctx
+                .state
+                .doc
+                .timeline
+                .clips
+                .iter()
+                .find(|c| c.id == cid)
+                .and_then(|c| c.inserted_speech.as_ref());
+            let parent_id = meta.map(|m| m.parent_source_asset_id.clone()).unwrap_or_default();
+            let cut_sec = meta.map(|m| m.split_source_sec).unwrap_or(0.0);
+            let parent_asset = ctx.state.doc.assets.iter().find(|a| a.id == parent_id);
+            let path = parent_asset.map(|a| PathBuf::from(&a.original_path));
+            let cam_info = parent_asset.and_then(|a| a.camera_track.as_ref()).and_then(|ct| {
+                (ct.visible && !ct.source_path.trim().is_empty()).then(|| {
+                    (
+                        PathBuf::from(&ct.source_path),
+                        ct.width.unwrap_or(1280),
+                        ct.height.unwrap_or(720),
+                    )
+                })
+            });
+            let (w, h, fps) = parent_asset
+                .and_then(|a| a.video.as_ref())
+                .map(|v| (v.width.max(320), v.height.max(180), v.fps.clamp(15.0, 60.0)))
+                .unwrap_or((1920, 1080, 30.0));
+            (Some(parent_id), path, cam_info, cut_sec, w, h, fps)
+        } else {
+            let words = crate::transcript_ops::build_transcript_words(&ctx.state.doc, &caption_lane);
+            let anchor = anchor_word_id
+                .as_deref()
+                .and_then(|wid| words.iter().find(|w| w.word_id == wid));
+            let (aid, cut_sec) = if let Some(w) = anchor {
+                let s = if ctx.state.transcript_insert_side_after {
+                    w.end_sec
+                } else {
+                    w.start_sec
+                };
+                (Some(w.asset_id.clone()), s)
+            } else if let Some(c) = ctx
+                .state
+                .doc
+                .timeline
+                .clips
+                .iter()
+                .rev()
+                .find(|c| !c.is_synth_speech())
+                .or_else(|| ctx.state.doc.timeline.clips.last())
+            {
+                (Some(c.asset_id.clone()), c.resolved_source_end_sec())
+            } else {
+                (None, 0.0)
+            };
+            let asset = aid
+                .as_deref()
+                .and_then(|id| ctx.state.doc.assets.iter().find(|a| a.id == id));
+            let path = asset.map(|a| PathBuf::from(&a.original_path));
+            let cam_info = asset.and_then(|a| a.camera_track.as_ref()).and_then(|ct| {
+                (ct.visible && !ct.source_path.trim().is_empty()).then(|| {
+                    (
+                        PathBuf::from(&ct.source_path),
+                        ct.width.unwrap_or(1280),
+                        ct.height.unwrap_or(720),
+                    )
+                })
+            });
+            let (w, h, fps) = asset
+                .and_then(|a| a.video.as_ref())
+                .map(|v| (v.width.max(320), v.height.max(180), v.fps.clamp(15.0, 60.0)))
+                .unwrap_or((1920, 1080, 30.0));
+            (aid, path, cam_info, cut_sec, w, h, fps)
+        };
+
+    let cached_clone_id = ctx.state.cached_auto_cloned_voice_id();
+    let wants_auto_clone = !subtitle_only
+        && provider == "elevenlabs"
+        && voice == crate::settings_store::AUTO_CLONE_VOICE_ID;
+    let need_clone_now = wants_auto_clone && cached_clone_id.is_none();
+    let wants_animate_pip = !subtitle_only
+        && regenerate_clip_id.is_none()
+        && caption_lane != "voiceover"
+        && provider == "elevenlabs"
+        && ctx.state.transcript_insert_animate_pip
+        && host_webcam_info.as_ref().is_some_and(|(p, _, _)| p.is_file());
+    let total_steps: u8 = match (need_clone_now, wants_animate_pip) {
+        (true, true) => 3,
+        (true, false) | (false, true) => 2,
+        (false, false) => 1,
+    };
+
+    let first_speech_sec = crate::transcript_ops::build_transcript_words(&ctx.state.doc, &caption_lane)
+        .into_iter()
+        .find(|w| !w.trimmed)
+        .map(|w| w.start_sec)
+        .unwrap_or(0.0);
+    let project_title = {
+        let t = ctx.state.doc.project.title.trim();
+        if t.is_empty() {
+            "Recording".to_owned()
+        } else {
+            t.to_owned()
+        }
+    };
+    let el_model_id = ctx.state.elevenlabs_model_id.clone();
+
+    ctx.tts_cancel.store(false, Ordering::Relaxed);
+    let cancel_flag = Arc::clone(&ctx.tts_cancel);
+    ctx.state.transcript_insert_busy = true;
+    ctx.state.transcript_insert_error = None;
+    let status_msg = if subtitle_only {
+        "Building subtitle-only clip…".to_owned()
+    } else if need_clone_now {
+        format!("Step 1/{total_steps} · Cloning speaker voice from recording…")
+    } else if wants_animate_pip {
+        "Step 1/2 · Generating speech…".to_owned()
+    } else {
+        format!("Generating {provider} speech…")
+    };
+    ctx.state.transcript_insert_status = status_msg.clone();
+    ctx.state.inserted_clip_status = status_msg.clone();
+    ctx.state.status_banner = Some(status_msg);
+
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    let config_dir = ctx.state.settings_dir.clone();
+    let language = ctx.state.stt_language.clone();
+
+    std::thread::spawn(move || {
+        let push_progress = |msg: String| {
+            if let Ok(mut j) = ai_arc.lock() {
+                j.inserted_speech_progress = Some(msg);
+            }
+        };
+
+        let mode = if subtitle_only {
+            openscreen_core::document::InsertedSpeechMode::SubtitleOnly
+        } else {
+            openscreen_core::document::InsertedSpeechMode::Voice
+        };
+
+        // Step 1 (transparent single-pass Auto-Clone when selected and not yet cached on project)
+        let mut effective_voice = voice.clone();
+        if wants_auto_clone {
+            if let Some(cid) = cached_clone_id {
+                effective_voice = cid;
+            } else {
+                push_progress(format!(
+                    "Step 1/{total_steps} · Cloning speaker voice from recording…"
+                ));
+                let Some(media_path) = host_video_path.as_deref().filter(|p| p.is_file()) else {
+                    if let Ok(mut j) = ai_arc.lock() {
+                        j.pending_inserted_speech_error = Some(
+                            "Auto-clone needs a recording file on disk — pick an existing ElevenLabs voice instead".into(),
+                        );
+                    }
+                    return;
+                };
+                let sample_wav = config_dir
+                    .join("tts_cache")
+                    .join(format!("{}.wav", next_unique_id("auto_clone_sample")));
+                let clone_name = format!("OpenScreen — {project_title}");
+                let clone_res = crate::settings_store::extract_voice_clone_sample_wav(
+                    media_path,
+                    &sample_wav,
+                    first_speech_sec,
+                    40.0,
+                )
+                .and_then(|_| {
+                    crate::settings_store::clone_elevenlabs_voice(
+                        &api_key,
+                        &clone_name,
+                        &sample_wav,
+                    )
+                });
+                let _ = std::fs::remove_file(&sample_wav);
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                match clone_res {
+                    Ok(cloned_opt) => {
+                        effective_voice = cloned_opt.voice_id.clone();
+                        if let Ok(mut j) = ai_arc.lock() {
+                            j.pending_auto_cloned_voice = Some(cloned_opt);
+                        }
+                    }
+                    Err(err) => {
+                        if let Ok(mut j) = ai_arc.lock() {
+                            j.pending_inserted_speech_error =
+                                Some(format!("ElevenLabs auto-clone error: {err:#}"));
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+
+        if cancel_flag.load(Ordering::Relaxed) {
+            return;
+        }
+
+        // Step 2: Generate speech (or silent subtitle-only duration)
+        let (audio_wav, dur_sec) = if subtitle_only {
+            let est = ((spoken_text.split_whitespace().count() as f64) * 0.42).clamp(1.2, 12.0);
+            (None, est)
+        } else {
+            let step_msg = if total_steps == 3 {
+                "Step 2/3 · Generating speech with cloned voice…".to_owned()
+            } else if total_steps == 2 && need_clone_now {
+                "Step 2/2 · Generating speech with cloned voice…".to_owned()
+            } else if total_steps == 2 {
+                "Step 1/2 · Generating speech…".to_owned()
+            } else if wants_auto_clone {
+                "Generating speech with project cloned voice…".to_owned()
+            } else {
+                format!("Generating {provider} speech…")
+            };
+            push_progress(step_msg);
+            match crate::settings_store::synthesize_tts_take_with_model(
+                &config_dir,
+                &provider,
+                &effective_voice,
+                &spoken_text,
+                &api_key,
+                Some(&el_model_id),
+            ) {
+                Ok(out) => (Some(out.file_path), out.duration_sec.max(0.35)),
+                Err(err) => {
+                    if let Ok(mut j) = ai_arc.lock() {
+                        j.pending_inserted_speech_error =
+                            Some(format!("{provider} TTS error: {err:#}"));
+                    }
+                    return;
+                }
+            }
+        };
+
+        if cancel_flag.load(Ordering::Relaxed) {
+            return;
+        }
+
+        let clip_mp4 = config_dir
+            .join("tts_cache")
+            .join(format!("{}.mp4", next_unique_id("synth_clip")));
+        if caption_lane != "voiceover" {
+            if let Err(err) = crate::settings_store::build_freeze_frame_extension_clip(
+                host_video_path.as_deref(),
+                cut_source_sec,
+                audio_wav.as_deref(),
+                dur_sec,
+                vid_w,
+                vid_h,
+                vid_fps,
+                &clip_mp4,
+            ) {
+                if let Ok(mut j) = ai_arc.lock() {
+                    j.pending_inserted_speech_error =
+                        Some(format!("Failed to build speech video clip: {err:#}"));
+                }
+                return;
+            }
+        }
+
+        if cancel_flag.load(Ordering::Relaxed) {
+            return;
+        }
+
+        // Step 3 (optional single-pass PiP webcam avatar via `creatify-aurora-2` `inline_base64`)
+        let mut final_webcam_mode = openscreen_core::document::InsertedWebcamMode::HideWebcam;
+        let mut final_animated_webcam_path: Option<String> = None;
+        let mut completion_notice: Option<String> = None;
+
+        if wants_animate_pip {
+            if let Some((cam_path, cam_w, cam_h)) = host_webcam_info.as_ref() {
+                push_progress(format!(
+                    "Step {total_steps}/{total_steps} · Generating webcam avatar (PiP)…"
+                ));
+                match crate::settings_store::generate_webcam_continuity_clip(
+                    &config_dir,
+                    &provider,
+                    &api_key,
+                    &spoken_text,
+                    cam_path,
+                    cut_source_sec,
+                    audio_wav.as_deref(),
+                    dur_sec,
+                    *cam_w,
+                    *cam_h,
+                    vid_fps,
+                    &cancel_flag,
+                ) {
+                    Ok(crate::settings_store::ContinuityVideoOutcome::Ready {
+                        webcam_mp4_path,
+                        summary,
+                    }) => {
+                        final_webcam_mode =
+                            openscreen_core::document::InsertedWebcamMode::AnimatePip;
+                        final_animated_webcam_path =
+                            Some(webcam_mp4_path.to_string_lossy().into_owned());
+                        completion_notice = Some(summary);
+                    }
+                    Ok(crate::settings_store::ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason,
+                    }) => {
+                        // Keep the generated voice cleanly with webcam hidden (`NoWebcam`)!
+                        completion_notice = Some(reason);
+                    }
+                    Err(err) => {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        completion_notice =
+                            Some(format!("Webcam avatar skipped ({err:#}) — kept voice clip"));
+                    }
+                }
+            }
+        }
+
+        if cancel_flag.load(Ordering::Relaxed) {
+            return;
+        }
+
+        let clip_media_str = if caption_lane == "voiceover" {
+            audio_wav
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            clip_mp4.to_string_lossy().into_owned()
+        };
+        let audio_path_str = audio_wav.as_ref().map(|p| p.to_string_lossy().into_owned());
+
+        if let Ok(mut j) = ai_arc.lock() {
+            if let Some(cid) = regenerate_clip_id {
+                j.pending_inserted_speech = Some(InsertedSpeechJobResult::Replace {
+                    clip_id: cid,
+                    text: spoken_text,
+                    provider,
+                    voice_id: effective_voice,
+                    mode,
+                    clip_media_path: clip_media_str,
+                    duration_sec: dur_sec,
+                });
+            } else {
+                j.pending_inserted_speech = Some(InsertedSpeechJobResult::Splice {
+                    input: crate::transcript_ops::SpliceInsertedSpeechInput {
+                        text: spoken_text,
+                        provider,
+                        voice_id: effective_voice,
+                        mode,
+                        webcam_mode: final_webcam_mode,
+                        clip_media_path: clip_media_str,
+                        audio_path: audio_path_str,
+                        animated_webcam_path: final_animated_webcam_path,
+                        duration_sec: dur_sec,
+                        host_asset_id,
+                        anchor_word_id,
+                        side,
+                        caption_lane,
+                        language,
+                    },
+                    completion_notice,
+                });
+            }
+        }
+    });
+}
+
+fn spawn_animate_inserted_webcam_job(ctx: &mut EditorWindowCtx, clip_id: String) {
+    if ctx.state.inserted_clip_animate_busy {
+        return;
+    }
+    let Some(clip) = ctx
+        .state
+        .doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| c.id == clip_id && c.is_synth_speech())
+        .cloned()
+    else {
+        return;
+    };
+    let Some(meta) = clip.inserted_speech else {
+        return;
+    };
+    let parent_asset = ctx
+        .state
+        .doc
+        .assets
+        .iter()
+        .find(|a| a.id == meta.parent_source_asset_id);
+    let Some(cam) = parent_asset
+        .and_then(|a| a.camera_track.as_ref())
+        .filter(|c| c.visible && !c.source_path.is_empty())
+    else {
+        let msg = "Host clip has no webcam recording to animate".to_owned();
+        ctx.state.inserted_clip_status = msg.clone();
+        ctx.state.status_banner = Some(msg);
+        return;
+    };
+
+    let vault = open_native_vault();
+    let provider = meta.provider.clone();
+    let api_key = match resolve_tts_api_key(vault.as_ref(), &provider) {
+        Ok((Some(sec), _)) => sec.expose().to_owned(),
+        _ => {
+            let msg = format!(
+                "No API key configured for {provider} — kept audio with webcam hidden"
+            );
+            ctx.state.inserted_clip_status = msg.clone();
+            ctx.state.status_banner = Some(msg);
+            return;
+        }
+    };
+
+    let synth_asset_path = ctx
+        .state
+        .doc
+        .assets
+        .iter()
+        .find(|a| a.id == clip.asset_id)
+        .map(|a| PathBuf::from(&a.original_path));
+    let host_cam_path = PathBuf::from(&cam.source_path);
+    let cam_w = cam.width.unwrap_or(1280);
+    let cam_h = cam.height.unwrap_or(720);
+    let fps = parent_asset
+        .and_then(|a| a.video.as_ref())
+        .map(|v| v.fps.clamp(15.0, 60.0))
+        .unwrap_or(30.0);
+    let dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.35);
+
+    ctx.tts_cancel.store(false, Ordering::Relaxed);
+    let cancel_flag = Arc::clone(&ctx.tts_cancel);
+    ctx.state.inserted_clip_animate_busy = true;
+    let msg = format!("Animating PiP webcam continuity via {provider}…");
+    ctx.state.inserted_clip_status = msg.clone();
+    ctx.state.status_banner = Some(msg);
+
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    let config_dir = ctx.state.settings_dir.clone();
+    let text = meta.text;
+    let cut_sec = meta.split_source_sec;
+
+    std::thread::spawn(move || {
+        // Extract temporary 48kHz WAV from the clip MP4 if needed for lip-sync providers.
+        let extracted_wav = config_dir
+            .join("tts_cache")
+            .join(format!("{}.wav", next_unique_id("lip_audio")));
+        let audio_wav = synth_asset_path.as_deref().and_then(|p| {
+            crate::settings_store::transcode_audio_to_wav_48k(p, &extracted_wav)
+                .ok()
+                .map(|_| extracted_wav.clone())
+        });
+        let outcome = crate::settings_store::generate_webcam_continuity_clip(
+            &config_dir,
+            &provider,
+            &api_key,
+            &text,
+            &host_cam_path,
+            cut_sec,
+            audio_wav.as_deref(),
+            dur,
+            cam_w,
+            cam_h,
+            fps,
+            &cancel_flag,
+        );
+        let _ = std::fs::remove_file(&extracted_wav);
+        if let Ok(mut j) = ai_arc.lock() {
+            match outcome {
+                Ok(crate::settings_store::ContinuityVideoOutcome::Ready {
+                    webcam_mp4_path,
+                    summary,
+                }) => {
+                    j.pending_inserted_webcam = Some(InsertedWebcamJobResult {
+                        clip_id,
+                        webcam_mp4_path: Some(webcam_mp4_path.to_string_lossy().into_owned()),
+                        status_message: summary,
+                    });
+                }
+                Ok(crate::settings_store::ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason,
+                }) => {
+                    j.pending_inserted_webcam = Some(InsertedWebcamJobResult {
+                        clip_id,
+                        webcam_mp4_path: None,
+                        status_message: reason,
+                    });
+                }
+                Err(err) => {
+                    j.pending_inserted_webcam = Some(InsertedWebcamJobResult {
+                        clip_id,
+                        webcam_mp4_path: None,
+                        status_message: format!("Webcam continuity skipped: {err:#}"),
+                    });
+                }
+            }
+        }
+    });
 }
 
 fn spawn_tts_synthesis(ctx: &mut EditorWindowCtx) {
@@ -8583,13 +9898,21 @@ fn spawn_tts_synthesis(ctx: &mut EditorWindowCtx) {
     let tts_id_owned = tts_id.to_string();
     let label_owned = label.to_string();
     let voice = ctx.state.tts_voice.clone();
+    let el_model_id = ctx.state.elevenlabs_model_id.clone();
     let start_sec = ctx.state.timeline_sec.max(0.0);
     let clip_id = ctx.state.active_clip_for_edit().map(|c| c.id.clone());
     ctx.state.settings_status_line = format!("Generating {label_owned} AI Speech…");
     ctx.state.status_banner = Some(format!("Generating {label_owned} AI Speech…"));
 
     std::thread::spawn(move || {
-        let res = synthesize_tts_take(&config_dir, &tts_id_owned, &voice, &spoken_text, &api_key);
+        let res = crate::settings_store::synthesize_tts_take_with_model(
+            &config_dir,
+            &tts_id_owned,
+            &voice,
+            &spoken_text,
+            &api_key,
+            Some(&el_model_id),
+        );
         if cancel_flag.load(Ordering::Relaxed) {
             if let Ok(mut j) = ai_arc.lock() {
                 j.running = false;
@@ -10887,6 +12210,7 @@ fn import_media_file_path(ctx: &mut EditorWindowCtx, path: PathBuf) {
             reason: label.clone(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         ctx.state.selected_id = Some(clip_id);
     }

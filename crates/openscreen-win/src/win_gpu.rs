@@ -54,8 +54,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
@@ -4273,6 +4273,21 @@ impl ZeroCopyGpuPipeline {
                     (VectorIcon::Scissors, state.tr("timeline.tools.trim", "Trim"))
                 } else if sel.starts_with("speed_") {
                     (VectorIcon::Clock, state.tr("timeline.tools.speed", "Speed"))
+                } else if state
+                    .doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .any(|c| c.id == sel && c.is_synth_speech())
+                {
+                    (
+                        VectorIcon::Sparkles,
+                        state.tr_bi(
+                            "settings.transcript.insertedSpeechTitle",
+                            "Inserted speech",
+                            "Parole insérée",
+                        ),
+                    )
                 } else {
                     (VectorIcon::Film, state.tr("settings.clip.title", "Clip"))
                 }
@@ -4724,29 +4739,74 @@ impl ZeroCopyGpuPipeline {
                         );
                     }
                     ControlVisual::DashedNotice => {
+                        let is_err = ctrl.id == "tr.insertCard.err";
+                        let stroke_b = if is_err {
+                            self.make_brush(tokens.danger.with_alpha(0.65))?
+                        } else {
+                            border_hi_b.clone()
+                        };
+                        if is_err {
+                            let bg_b = self.make_brush(tokens.danger_soft)?;
+                            self.fill_round(ctrl.rect, 10.0, &bg_b);
+                        }
                         self.d2d_context.DrawRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: d2d_rect(ctrl.rect),
                                 radiusX: 10.0,
                                 radiusY: 10.0,
                             },
-                            &border_hi_b,
+                            &stroke_b,
                             1.0,
                             self.dashed_stroke_style.as_ref(),
                         );
-                        self.draw_text_wrapped_center(
+                        let inner = RectF {
+                            x: ctrl.rect.x + 10.0,
+                            y: ctrl.rect.y + 6.0,
+                            width: (ctrl.rect.width - 20.0).max(40.0),
+                            height: (ctrl.rect.height - 12.0).max(16.0),
+                        };
+                        let txt_col = if is_err { tokens.danger } else { tokens.muted };
+                        let tl_top = self.create_styled_text_layout(
                             &ctrl.label,
-                            RectF {
-                                x: ctrl.rect.x + 14.0,
-                                y: ctrl.rect.y + 6.0,
-                                width: (ctrl.rect.width - 28.0).max(40.0),
-                                height: (ctrl.rect.height - 12.0).max(16.0),
-                            },
-                            12.0,
-                            DWRITE_FONT_WEIGHT_NORMAL,
-                            tokens.muted,
                             &state.locale,
+                            11.0,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            TextWrapMode::WrapTop,
+                            inner.width,
+                            inner.height,
                         )?;
+                        let mut m = DWRITE_TEXT_METRICS::default();
+                        let fits_vert = tl_top.GetMetrics(&mut m).is_ok()
+                            && m.lineCount <= 1
+                            && m.height <= inner.height;
+                        let tl = if fits_vert {
+                            self.create_styled_text_layout(
+                                &ctrl.label,
+                                &state.locale,
+                                11.0,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                TextWrapMode::WrapCenter,
+                                inner.width,
+                                inner.height,
+                            )?
+                        } else {
+                            tl_top
+                        };
+                        let mb = self.make_brush(txt_col)?;
+                        self.d2d_context.DrawTextLayout(
+                            D2D_POINT_2F {
+                                x: inner.x,
+                                y: inner.y,
+                            },
+                            &tl,
+                            &mb,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP
+                                | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                        );
                     }
                     ControlVisual::DividerLine | ControlVisual::PresetDivider => {
                         let dy = ctrl.rect.y + 0.5;
@@ -4804,9 +4864,31 @@ impl ZeroCopyGpuPipeline {
                             || ctrl.id == "dlg.set.mcp.hdr"
                             || ctrl.id == "dlg.set.tts.hdr";
                         if is_major_hdr {
+                            let badge_pw = if !ctrl.value_label.is_empty() {
+                                let vw = self.measure_text_width(
+                                    &ctrl.value_label,
+                                    11.0,
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    FontFamilyKind::Ui,
+                                    &state.locale,
+                                );
+                                (vw + 22.0).clamp(56.0, (ctrl.rect.width * 0.58).max(80.0))
+                            } else {
+                                0.0
+                            };
+                            let title_r = RectF {
+                                x: ctrl.rect.x,
+                                y: ctrl.rect.y,
+                                width: if badge_pw > 0.0 {
+                                    (ctrl.rect.width - badge_pw - 10.0).max(80.0)
+                                } else {
+                                    ctrl.rect.width
+                                },
+                                height: ctrl.rect.height,
+                            };
                             self.draw_text(
                                 &ctrl.label,
-                                ctrl.rect,
+                                title_r,
                                 14.5,
                                 DWRITE_FONT_WEIGHT_BOLD,
                                 FontFamilyKind::Ui,
@@ -4814,12 +4896,11 @@ impl ZeroCopyGpuPipeline {
                                 tokens.fg_emphasis,
                                 &state.locale,
                             )?;
-                            if !ctrl.value_label.is_empty() {
-                                let pw = if ctrl.active { 74.0 } else { 42.0 };
+                            if badge_pw > 0.0 {
                                 let pill_r = RectF {
-                                    x: ctrl.rect.x + ctrl.rect.width - pw,
+                                    x: ctrl.rect.x + ctrl.rect.width - badge_pw,
                                     y: ctrl.rect.y + 1.0,
-                                    width: pw,
+                                    width: badge_pw,
                                     height: 22.0,
                                 };
                                 self.fill_round(
@@ -5731,13 +5812,66 @@ impl ZeroCopyGpuPipeline {
                             if ctrl.active { tokens.fg_emphasis } else { tokens.fg_2 },
                             &state.locale,
                         )?;
-                    } else if !ctrl.value_label.is_empty() {
-                        self.draw_text(
+                    } else if ctrl.value_label == "▾" {
+                        self.draw_text_ellipsized(
                             &ctrl.label,
                             RectF {
                                 x: ctrl.rect.x + 10.0,
                                 y: ctrl.rect.y,
-                                width: (ctrl.rect.width * 0.56).max(32.0),
+                                width: (ctrl.rect.width - 26.0).max(20.0),
+                                height: ctrl.rect.height,
+                            },
+                            11.5,
+                            if ctrl.active {
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_MEDIUM
+                            },
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            if ctrl.active {
+                                tokens.fg_emphasis
+                            } else {
+                                tokens.fg_2
+                            },
+                            &state.locale,
+                        )?;
+                        self.draw_text(
+                            "▾",
+                            RectF {
+                                x: ctrl.rect.x + ctrl.rect.width - 18.0,
+                                y: ctrl.rect.y,
+                                width: 14.0,
+                                height: ctrl.rect.height,
+                            },
+                            10.5,
+                            DWRITE_FONT_WEIGHT_MEDIUM,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Center,
+                            tokens.muted,
+                            &state.locale,
+                        )?;
+                    } else if !ctrl.value_label.is_empty() {
+                        let lbl_w = self
+                            .measure_text_width(
+                                &ctrl.label,
+                                11.5,
+                                if ctrl.active {
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD
+                                } else {
+                                    DWRITE_FONT_WEIGHT_MEDIUM
+                                },
+                                FontFamilyKind::Ui,
+                                &state.locale,
+                            )
+                            .min(ctrl.rect.width * 0.52)
+                            .max(32.0);
+                        self.draw_text_ellipsized(
+                            &ctrl.label,
+                            RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y,
+                                width: lbl_w + 4.0,
                                 height: ctrl.rect.height,
                             },
                             11.5,
@@ -5760,12 +5894,14 @@ impl ZeroCopyGpuPipeline {
                         } else {
                             tokens.muted
                         };
-                        self.draw_text(
+                        let val_x = ctrl.rect.x + 10.0 + lbl_w + 10.0;
+                        let val_w = (ctrl.rect.x + ctrl.rect.width - 10.0 - val_x).max(24.0);
+                        self.draw_text_ellipsized(
                             &ctrl.value_label,
                             RectF {
-                                x: ctrl.rect.x + 10.0,
+                                x: val_x,
                                 y: ctrl.rect.y,
-                                width: (ctrl.rect.width - 20.0).max(20.0),
+                                width: val_w,
                                 height: ctrl.rect.height,
                             },
                             10.5,
@@ -6323,6 +6459,7 @@ impl ZeroCopyGpuPipeline {
                         edited,
                         editing,
                         blanked,
+                        synth,
                     } => {
                         let hov = is_hov(ctrl.rect);
                         if editing {
@@ -6384,7 +6521,16 @@ impl ZeroCopyGpuPipeline {
                                 None,
                             );
                         } else {
-                            if ctrl.active && !multi_prose_sel {
+                            if synth {
+                                let synth_fill = self.make_brush(
+                                    RgbaColor::from_hex(0xa855f7, if ctrl.active { 0.28 } else { 0.16 }),
+                                )?;
+                                let synth_stroke = self.make_brush(
+                                    RgbaColor::from_hex(0xc084fc, if ctrl.active { 0.92 } else { 0.58 }),
+                                )?;
+                                self.fill_round(ctrl.rect, 5.0, &synth_fill);
+                                self.stroke_round(ctrl.rect, 5.0, &synth_stroke, 1.0);
+                            } else if ctrl.active && !multi_prose_sel {
                                 let sel_b = self.make_brush(tokens.brand.with_alpha(0.18))?;
                                 self.fill_round(ctrl.rect, 4.0, &sel_b);
                             } else if hov && !ctrl.active {
@@ -6407,6 +6553,12 @@ impl ZeroCopyGpuPipeline {
                                 tokens.danger.with_alpha(0.90)
                             } else if blanked {
                                 tokens.muted
+                            } else if synth {
+                                if tokens.mode == ThemeMode::Dark {
+                                    RgbaColor::from_hex(0xf3e8ff, 1.0)
+                                } else {
+                                    RgbaColor::from_hex(0x6b21a8, 1.0)
+                                }
                             } else if ctrl.active {
                                 tokens.fg_emphasis
                             } else {
@@ -6674,7 +6826,54 @@ impl ZeroCopyGpuPipeline {
                     } else {
                         ctrl.value_label.clone()
                     };
-                    if ctrl.label.is_empty() {
+                    let is_placeholder_composer = ctrl.id == "tr.insertCard.text"
+                        || ctrl.id == "tr.synthInspector.text";
+                    if is_placeholder_composer {
+                        let inner = RectF {
+                            x: ctrl.rect.x + 10.0,
+                            y: ctrl.rect.y + 6.0,
+                            width: (ctrl.rect.width - 20.0).max(24.0),
+                            height: (ctrl.rect.height - 12.0).max(18.0),
+                        };
+                        let (display_txt, txt_col) = if ctrl.value_label.is_empty() {
+                            if ctrl.active {
+                                (format!("| {}", ctrl.label), tokens.muted)
+                            } else {
+                                (ctrl.label.clone(), tokens.muted)
+                            }
+                        } else {
+                            (
+                                val_txt,
+                                if ctrl.active {
+                                    tokens.fg_emphasis
+                                } else {
+                                    tokens.fg
+                                },
+                            )
+                        };
+                        let tl = self.create_styled_text_layout(
+                            &display_txt,
+                            &state.locale,
+                            12.0,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            TextWrapMode::WrapTop,
+                            inner.width,
+                            inner.height,
+                        )?;
+                        let brush = self.make_brush(txt_col)?;
+                        self.d2d_context.DrawTextLayout(
+                            D2D_POINT_2F {
+                                x: inner.x,
+                                y: inner.y,
+                            },
+                            &tl,
+                            &brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP
+                                | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                        );
+                    } else if ctrl.label.is_empty() {
                         self.draw_text(
                             &val_txt,
                             RectF {
@@ -6691,17 +6890,24 @@ impl ZeroCopyGpuPipeline {
                             &state.locale,
                         )?;
                     } else {
+                        let measured_lbl = self.measure_text_width(
+                            &ctrl.label,
+                            11.0,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::Ui,
+                            &state.locale,
+                        );
                         let lbl_w = if ctrl.rect.width < 180.0 {
                             (ctrl.rect.width * 0.58).max(46.0)
                         } else {
-                            112.0_f32.min(ctrl.rect.width * 0.36)
+                            (measured_lbl + 22.0).clamp(84.0, ctrl.rect.width * 0.44)
                         };
-                        self.draw_text(
+                        self.draw_text_ellipsized(
                             &ctrl.label,
                             RectF {
                                 x: ctrl.rect.x + 10.0,
                                 y: ctrl.rect.y,
-                                width: lbl_w - 8.0,
+                                width: (lbl_w - 16.0).max(24.0),
                                 height: ctrl.rect.height,
                             },
                             11.0,
@@ -6711,7 +6917,7 @@ impl ZeroCopyGpuPipeline {
                             tokens.muted,
                             &state.locale,
                         )?;
-                        self.draw_text(
+                        self.draw_text_ellipsized(
                             &val_txt,
                             RectF {
                                 x: ctrl.rect.x + lbl_w,
@@ -8585,6 +8791,54 @@ impl ZeroCopyGpuPipeline {
             1.0,
             None,
         );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn draw_text_ellipsized(
+        &self,
+        text: &str,
+        rect: RectF,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        family: FontFamilyKind,
+        align: TextAlignKind,
+        color: RgbaColor,
+        locale: &str,
+    ) -> Result<()> {
+        if rect.width <= 2.0 || rect.height <= 2.0 {
+            return Ok(());
+        }
+        let (format, _, _) = self.get_or_create_text_format(locale, font_size, weight, family)?;
+        let layout = self.create_styled_text_layout(
+            text,
+            locale,
+            font_size,
+            weight,
+            family,
+            align,
+            TextWrapMode::SingleLineCenter,
+            rect.width,
+            rect.height,
+        )?;
+        let trimming = DWRITE_TRIMMING {
+            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            delimiter: 0,
+            delimiterCount: 0,
+        };
+        if let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(&format) {
+            let _ = layout.SetTrimming(&trimming, &sign);
+        }
+        let brush = self.make_brush(color)?;
+        self.d2d_context.DrawTextLayout(
+            D2D_POINT_2F {
+                x: rect.x,
+                y: rect.y,
+            },
+            &layout,
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+        );
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

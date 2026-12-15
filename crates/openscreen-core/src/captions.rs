@@ -850,6 +850,7 @@ mod tests {
             reason: "Take".into(),
             crop_region: None,
             rotation: None,
+            inserted_speech: None,
         });
         doc.transcripts.push(AxcutTranscript {
             asset_id: "a1".into(),

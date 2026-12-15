@@ -1557,6 +1557,59 @@ void runResampleContinuityFixedTests() {
             sameQueue == sameColdExpect,
             "queue=" + std::to_string(sameQueue.size()) + " cold=" +
                 std::to_string(sameColdExpect.size()));
+
+        // Preceding gap handling on pushSystem / pushMicrophone:
+        // 1. When a source already starved (e.g. WASAPI loopback resuming after
+        //    a 2 s idle pause), mixLoop already filled the idle span on its
+        //    clock; the 96,000-frame precedingGapFrames must be dropped so the
+        //    resumed packet does not play 2 s late.
+        AudioMixer starvedGapMixer(
+            sameMixFmt, sameSrcFmt, sameSrcFmt, true, false, 1.0,
+            [](const BYTE*, DWORD, int64_t, int64_t) { return true; });
+        starvedGapMixer.pushSystem(preGap.data(), static_cast<DWORD>(preGap.size()));
+        AudioMixerTestAccess::setSystemStarved(starvedGapMixer, true);
+        starvedGapMixer.pushSystem(
+            resumed.data(), static_cast<DWORD>(resumed.size()), 96000);
+        expect(
+            "mixer-starved-drops-preceding-gap-silence",
+            AudioMixerTestAccess::systemQueue(starvedGapMixer) == sameColdExpect,
+            "queue=" + std::to_string(AudioMixerTestAccess::systemQueue(starvedGapMixer).size()) +
+                " want=" + std::to_string(sameColdExpect.size()));
+
+        // 2. When unstarved (dropout shorter than the mixer cushion), the exact
+        //    gap silence precedes the packet in the queue.
+        AudioMixer shortGapMixer(
+            sameMixFmt, sameSrcFmt, sameSrcFmt, true, false, 1.0,
+            [](const BYTE*, DWORD, int64_t, int64_t) { return true; });
+        shortGapMixer.pushSystem(resumed.data(), static_cast<DWORD>(resumed.size()), 2400);
+        const std::vector<BYTE>& shortGapQueue = AudioMixerTestAccess::systemQueue(shortGapMixer);
+        const size_t expectedGapBytes = 2400 * sameMixFmt.blockAlign;
+        bool leadingSilenceOk = shortGapQueue.size() == expectedGapBytes + sameColdExpect.size();
+        for (size_t i = 0; leadingSilenceOk && i < expectedGapBytes; i += 1) {
+            leadingSilenceOk = shortGapQueue[i] == 0;
+        }
+        expect(
+            "mixer-unstarved-fills-short-preceding-gap",
+            leadingSilenceOk &&
+                std::equal(
+                    sameColdExpect.begin(), sameColdExpect.end(),
+                    shortGapQueue.begin() + static_cast<std::ptrdiff_t>(expectedGapBytes)),
+            "queue=" + std::to_string(shortGapQueue.size()) + " want=" +
+                std::to_string(expectedGapBytes + sameColdExpect.size()));
+
+        // 3. Even while unstarved, a huge bogus gap (e.g. 20 s) is clamped to
+        //    2 * MixerCushionMs (200 ms = 9600 frames at 48 kHz).
+        AudioMixer clampGapMixer(
+            sameMixFmt, sameSrcFmt, sameSrcFmt, true, false, 1.0,
+            [](const BYTE*, DWORD, int64_t, int64_t) { return true; });
+        clampGapMixer.pushSystem(resumed.data(), static_cast<DWORD>(resumed.size()), 960000);
+        const size_t maxGapBytes = 9600 * sameMixFmt.blockAlign;
+        expect(
+            "mixer-unstarved-clamps-oversized-preceding-gap",
+            AudioMixerTestAccess::systemQueue(clampGapMixer).size() ==
+                maxGapBytes + sameColdExpect.size(),
+            "queue=" + std::to_string(AudioMixerTestAccess::systemQueue(clampGapMixer).size()) +
+                " want=" + std::to_string(maxGapBytes + sameColdExpect.size()));
     }
 }
 #endif  // !OS920_PRISTINE_REGRESSION

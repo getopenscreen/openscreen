@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mf_encoder.h"
+#include "wasapi_packet_gap.h"
 
 #include <Windows.h>
 #include <audioclient.h>
@@ -21,7 +22,12 @@ enum class WasapiCaptureEndpoint {
 
 class WasapiLoopbackCapture {
 public:
-    using AudioCallback = std::function<void(const BYTE* data, DWORD byteCount, int64_t timestampHns, int64_t durationHns)>;
+    using AudioCallback = std::function<void(
+        const BYTE* data,
+        DWORD byteCount,
+        int64_t timestampHns,
+        int64_t durationHns,
+        uint64_t precedingGapFrames)>;
 
     WasapiLoopbackCapture() = default;
     ~WasapiLoopbackCapture();
@@ -55,6 +61,5 @@ private:
     std::atomic<bool> stopRequested_ = false;
     std::vector<BYTE> silenceBuffer_;
     uint64_t writtenFrames_ = 0;
-    uint64_t lastDevicePositionEnd_ = 0;
-    bool hasLastDevicePosition_ = false;
+    WasapiPacketGapTracker packetGapTracker_;
 };

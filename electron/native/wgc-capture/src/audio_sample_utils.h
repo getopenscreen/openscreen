@@ -240,10 +240,16 @@ public:
     void beginTimeline();
     void setPaused(bool paused);
     void stop();
-    void pushSystem(const BYTE* data, DWORD byteCount);
-    void pushMicrophone(const BYTE* data, DWORD byteCount);
+    void pushSystem(const BYTE* data, DWORD byteCount, uint64_t precedingGapFrames = 0);
+    void pushMicrophone(const BYTE* data, DWORD byteCount, uint64_t precedingGapFrames = 0);
 
 private:
+    void appendGap(
+        std::vector<BYTE>& queue,
+        bool& starved,
+        uint64_t gapFrames,
+        const AudioInputFormat& sourceFormat,
+        AudioDecimatorState& decimator);
     void append(
         std::vector<BYTE>& queue,
         bool& starved,
@@ -273,6 +279,7 @@ private:
     bool systemStarved_ = false;
     bool microphoneStarved_ = false;
     std::vector<BYTE> gainBuffer_;
+    std::vector<BYTE> gapSilenceBuffer_;
     std::thread thread_;
     std::atomic<bool> stopRequested_ = false;
     bool timelineStarted_ = false;

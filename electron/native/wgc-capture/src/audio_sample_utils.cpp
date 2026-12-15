@@ -988,7 +988,7 @@ void AudioMixer::stop() {
     }
 }
 
-void AudioMixer::pushSystem(const BYTE* data, DWORD byteCount) {
+void AudioMixer::pushSystem(const BYTE* data, DWORD byteCount, uint64_t precedingGapFrames) {
     if (!includeSystem_ || stopRequested_) {
         return;
     }
@@ -998,12 +998,13 @@ void AudioMixer::pushSystem(const BYTE* data, DWORD byteCount) {
         if (paused_) {
             return;
         }
+        appendGap(systemQueue_, systemStarved_, precedingGapFrames, systemFormat_, systemDecimator_);
         append(systemQueue_, systemStarved_, data, byteCount, systemFormat_, 1.0, systemDecimator_);
     }
     cv_.notify_all();
 }
 
-void AudioMixer::pushMicrophone(const BYTE* data, DWORD byteCount) {
+void AudioMixer::pushMicrophone(const BYTE* data, DWORD byteCount, uint64_t precedingGapFrames) {
     if (!includeMicrophone_ || stopRequested_) {
         return;
     }
@@ -1019,11 +1020,48 @@ void AudioMixer::pushMicrophone(const BYTE* data, DWORD byteCount) {
         // in: the queue would hold a flat-topped signal and the mix would add
         // further distortion on top of it, with whatever headroom the opposite
         // polarity of the system stream offered already destroyed.
+        appendGap(
+            microphoneQueue_, microphoneStarved_, precedingGapFrames, microphoneFormat_,
+            microphoneDecimator_);
         append(
             microphoneQueue_, microphoneStarved_, data, byteCount, microphoneFormat_, 1.0,
             microphoneDecimator_);
     }
     cv_.notify_all();
+}
+
+void AudioMixer::appendGap(
+    std::vector<BYTE>& queue,
+    bool& starved,
+    uint64_t gapFrames,
+    const AudioInputFormat& sourceFormat,
+    AudioDecimatorState& decimator) {
+    // Once a source has starved, mixLoop has already emitted the idle span as
+    // silence on its own clock and append() is about to re-anchor the resumed
+    // packet to now. Queuing gap silence here as well would delay the resumed
+    // audio by the full gap (e.g. system loopback resuming after idle).
+    if (gapFrames == 0 || starved || sourceFormat.sampleRate == 0 || sourceFormat.blockAlign == 0) {
+        return;
+    }
+
+    // While unstarved, the queue outlasted the gap so any genuine dropout is
+    // bounded by the mixer cushion; clamp larger values against bad timestamps.
+    const uint64_t maxGapFrames =
+        (static_cast<uint64_t>(sourceFormat.sampleRate) * (2 * MixerCushionMs)) / 1000;
+    const uint64_t clampedFrames = std::min(gapFrames, maxGapFrames);
+    if (clampedFrames == 0) {
+        return;
+    }
+
+    const uint64_t byteCount = clampedFrames * sourceFormat.blockAlign;
+    if (byteCount > std::numeric_limits<DWORD>::max()) {
+        return;
+    }
+
+    gapSilenceBuffer_.assign(static_cast<size_t>(byteCount), 0);
+    append(
+        queue, starved, gapSilenceBuffer_.data(), static_cast<DWORD>(byteCount),
+        sourceFormat, 1.0, decimator);
 }
 
 void AudioMixer::append(

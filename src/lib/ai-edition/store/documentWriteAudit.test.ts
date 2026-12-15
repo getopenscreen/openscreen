@@ -157,7 +157,7 @@ const DECLARED: WritePath[] = [
 	// onto the write chain in #560: they read the document inside it, so a word edit landing
 	// between the read and the save can no longer overwrite the cut.
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleRemoveTrimRanges", "save", "gesture"),
-	w("src/components/ai-edition/NewEditorShell.tsx", "handleTrimTimelineSpan", "save", "gesture"),
+	w("src/components/ai-edition/NewEditorShell.tsx", "handleTrimTimelineSpans", "save", "gesture"),
 	// A word rewritten in the transcript pane. A correction, not a cut: it writes
 	// `transcript.words[].text` and leaves the timeline alone.
 	w("src/components/ai-edition/NewEditorShell.tsx", "handleSetWordText", "save", "gesture"),

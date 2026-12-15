@@ -182,6 +182,8 @@
 		"editorAria": "متن گفتار فایل {{filename}}",
 		"transcribeNow": "تبدیل گفتار به متن",
 		"transcribing": "در حال تبدیل گفتار به متن…",
+		"removeAllSilences": "حذف همه سکوت‌ها ({{n}})",
+		"removeAllSilencesHint": "همه بخش‌های [سکوت] را با یک کلیک از فیلم حذف می‌کند. Ctrl+Z آن‌ها را برمی‌گرداند.",
 		"trimSilence": "برش سکوت ({{duration}} ثانیه)",
 		"removeInserted": "حذف «{{word}}»",
 		"laneLabel": "منبع متن گفتار",

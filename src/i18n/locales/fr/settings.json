@@ -182,6 +182,8 @@
 		"editorAria": "Transcription de {{filename}}",
 		"transcribeNow": "Transcrire maintenant",
 		"transcribing": "Transcription…",
+		"removeAllSilences": "Supprimer tous les silences ({{n}})",
+		"removeAllSilencesHint": "Coupe tous les [silences] du film en une fois. Ctrl+Z les rétablit.",
 		"trimSilence": "Couper le silence ({{duration}} s)",
 		"removeInserted": "Supprimer « {{word}} »",
 		"laneLabel": "Lire la transcription depuis",

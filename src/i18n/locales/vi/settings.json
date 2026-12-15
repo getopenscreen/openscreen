@@ -182,6 +182,8 @@
 		"editorAria": "Bản chép lời của {{filename}}",
 		"transcribeNow": "Chép lời ngay",
 		"transcribing": "Đang chép lời…",
+		"removeAllSilences": "Xóa tất cả khoảng lặng ({{n}})",
+		"removeAllSilencesHint": "Cắt mọi [khoảng lặng] khỏi video trong một bước. Ctrl+Z để khôi phục.",
 		"trimSilence": "Cắt khoảng lặng ({{duration}} giây)",
 		"removeInserted": "Xoá \"{{word}}\"",
 		"laneLabel": "Đọc bản chép lời từ",

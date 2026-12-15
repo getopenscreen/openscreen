@@ -182,6 +182,8 @@
 		"editorAria": "{{filename}} 的转录",
 		"transcribeNow": "立即转录",
 		"transcribing": "转录中…",
+		"removeAllSilences": "删除所有静音 ({{n}})",
+		"removeAllSilencesHint": "一次性从视频中剪掉所有[静音]片段。按 Ctrl+Z 可恢复。",
 		"trimSilence": "修剪静音（{{duration}} 秒）",
 		"removeInserted": "删除“{{word}}”",
 		"laneLabel": "转写文本读取自",

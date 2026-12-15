@@ -182,6 +182,8 @@
 		"editorAria": "{{filename}} 的逐字稿",
 		"transcribeNow": "立即產生逐字稿",
 		"transcribing": "轉錄中…",
+		"removeAllSilences": "刪除所有靜音 ({{n}})",
+		"removeAllSilencesHint": "一次從影片中剪掉所有[靜音]片段。按 Ctrl+Z 可復原。",
 		"trimSilence": "修剪靜音（{{duration}} 秒）",
 		"removeInserted": "刪除「{{word}}」",
 		"laneLabel": "轉錄文字讀取自",

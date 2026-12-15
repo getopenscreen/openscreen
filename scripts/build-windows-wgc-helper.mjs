@@ -164,6 +164,16 @@ if (!fs.existsSync(frameSlotClockTestPath)) {
 await run(frameSlotClockTestPath, [], { cwd: BUILD_DIR });
 console.log(`Passed ${frameSlotClockTestPath}`);
 
+const wasapiPacketGapTestPath = path.join(BUILD_DIR, "wasapi_packet_gap_test.exe");
+if (!fs.existsSync(wasapiPacketGapTestPath)) {
+	throw new Error(`WGC helper build completed but ${wasapiPacketGapTestPath} was not found.`);
+}
+// Guards WASAPI gap detection against drivers whose devicePosition ticks at the
+// hardware sample rate (e.g. 192 kHz) while shared-mode capture delivers 48 kHz
+// mix-format packets.
+await run(wasapiPacketGapTestPath, [], { cwd: BUILD_DIR });
+console.log(`Passed ${wasapiPacketGapTestPath}`);
+
 const webcamPreviewTestPath = path.join(BUILD_DIR, "webcam_preview_bitmap_test.exe");
 if (!fs.existsSync(webcamPreviewTestPath)) {
 	throw new Error(`WGC helper build completed but ${webcamPreviewTestPath} was not found.`);

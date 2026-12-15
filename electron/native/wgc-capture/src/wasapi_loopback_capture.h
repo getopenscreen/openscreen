@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mf_encoder.h"
+#include "wasapi_packet_gap.h"
 
 #include <Windows.h>
 #include <audioclient.h>
@@ -57,6 +58,5 @@ private:
     std::atomic<bool> stopRequested_ = false;
     std::vector<BYTE> silenceBuffer_;
     uint64_t writtenFrames_ = 0;
-    uint64_t lastDevicePositionEnd_ = 0;
-    bool hasLastDevicePosition_ = false;
+    WasapiPacketGapTracker packetGapTracker_;
 };

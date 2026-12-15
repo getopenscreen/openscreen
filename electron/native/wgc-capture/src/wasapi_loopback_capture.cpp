@@ -395,8 +395,7 @@ bool WasapiLoopbackCapture::start(AudioCallback callback) {
     callback_ = std::move(callback);
     stopRequested_ = false;
     writtenFrames_ = 0;
-    lastDevicePositionEnd_ = 0;
-    hasLastDevicePosition_ = false;
+    packetGapTracker_.reset(inputFormat_.sampleRate);
 
     HRESULT hr = audioClient_->Start();
     if (!succeeded(hr, "IAudioClient::Start")) {
@@ -471,19 +470,22 @@ void WasapiLoopbackCapture::captureLoop() {
                 break;
             }
 
-            (void)qpcPosition;
-            if (hasLastDevicePosition_ && devicePosition > lastDevicePositionEnd_) {
-                const uint64_t gapFrames = devicePosition - lastDevicePositionEnd_;
-                if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0 || gapFrames > framesAvailable) {
-                    const int64_t gapTimestampHns =
-                        static_cast<int64_t>((lastDevicePositionEnd_ * HnsPerSecond) / inputFormat_.sampleRate);
-                    emitSilenceFrames(gapFrames, gapTimestampHns);
-                }
+            const uint64_t gapFrames = packetGapTracker_.advance(
+                framesAvailable,
+                devicePosition,
+                qpcPosition,
+                (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0,
+                (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) != 0);
+            if (gapFrames > 0) {
+                const int64_t gapTimestampHns =
+                    static_cast<int64_t>((writtenFrames_ * HnsPerSecond) / inputFormat_.sampleRate);
+                emitSilenceFrames(gapFrames, gapTimestampHns);
+                writtenFrames_ += gapFrames;
             }
 
             const DWORD byteCount = framesAvailable * inputFormat_.blockAlign;
             const int64_t timestampHns =
-                static_cast<int64_t>((devicePosition * HnsPerSecond) / inputFormat_.sampleRate);
+                static_cast<int64_t>((writtenFrames_ * HnsPerSecond) / inputFormat_.sampleRate);
             const int64_t durationHns =
                 static_cast<int64_t>((static_cast<uint64_t>(framesAvailable) * HnsPerSecond) /
                                      inputFormat_.sampleRate);
@@ -498,8 +500,6 @@ void WasapiLoopbackCapture::captureLoop() {
             }
 
             writtenFrames_ += framesAvailable;
-            lastDevicePositionEnd_ = devicePosition + framesAvailable;
-            hasLastDevicePosition_ = true;
             captureClient_->ReleaseBuffer(framesAvailable);
 
             hr = captureClient_->GetNextPacketSize(&packetFrames);

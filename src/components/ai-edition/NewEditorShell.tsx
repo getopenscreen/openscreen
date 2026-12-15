@@ -73,6 +73,7 @@ import {
 	type UnsavedChoice,
 } from "./Modals";
 import { Preview } from "./Preview";
+import type { TimelineSpanCut } from "./RightPanes";
 import {
 	importPendingRecording,
 	isSeedingNativeRecording,
@@ -777,47 +778,60 @@ export function NewEditorShell() {
 	// the latter reads `useProjectStore.getState().document` unqueued, so correcting a word
 	// and immediately cutting the next one would let the word edit overwrite the cut. That
 	// is exactly the failure this chain exists to prevent.
-	const handleTrimTimelineSpan = useCallback(
-		(startSec: number, endSec: number, reason: string) => {
+	//
+	// Takes a LIST of spans so "Remove all silences" lands as one save and one Ctrl+Z, not
+	// one undo step per pause. A single cut is just a list of one.
+	const handleTrimTimelineSpans = useCallback(
+		(spans: readonly TimelineSpanCut[]) => {
+			if (spans.length === 0) return;
 			void enqueueTimelineWrite(async () => {
 				const doc = useProjectStore.getState().document;
 				if (!doc) return;
-				const ranges = ventilateTimelineSpanToTrims(startSec, endSec, doc.timeline.clips);
-				if (ranges.length === 0) {
+				// Rows already written in this batch count as neighbours for the next span, so
+				// two silences a frame apart do not flash that frame between them.
+				const trimRanges = [...doc.timeline.trimRanges];
+				let added = 0;
+				for (const { startSec, endSec, reason } of spans) {
+					const ranges = ventilateTimelineSpanToTrims(startSec, endSec, doc.timeline.clips);
+					for (const range of ranges) {
+						// No one-frame flash between this cut and one already on the same clip.
+						const merged = mergeCloseCuts(
+							{ startSec: range.sourceStartSec, endSec: range.sourceEndSec },
+							trimRanges.filter((t) =>
+								trimAppliesToClip(t, { id: range.clipId, assetId: range.assetId }),
+							),
+							doc.assets.find((a) => a.id === range.assetId)?.video?.fps,
+						);
+						trimRanges.push({
+							id: createId("trim"),
+							assetId: range.assetId,
+							clipId: range.clipId,
+							...merged,
+							reason,
+							origin: "user" as const,
+						});
+						added++;
+					}
+				}
+				if (added === 0) {
 					// No nearest-clip fallback. A span over a gap, or past the last clip, names
 					// no film — cutting the closest thing instead would remove something the
 					// user never pointed at.
 					toast.error(te("errors.trimNoFilm"));
 					return;
 				}
-				const rows = ranges.map((range) => {
-					// No one-frame flash between this cut and one already on the same clip.
-					const merged = mergeCloseCuts(
-						{ startSec: range.sourceStartSec, endSec: range.sourceEndSec },
-						doc.timeline.trimRanges.filter((t) =>
-							trimAppliesToClip(t, { id: range.clipId, assetId: range.assetId }),
-						),
-						doc.assets.find((a) => a.id === range.assetId)?.video?.fps,
-					);
-					return {
-						id: createId("trim"),
-						assetId: range.assetId,
-						clipId: range.clipId,
-						...merged,
-						reason,
-						origin: "user" as const,
-					};
-				});
 				await saveDocument(
-					{
-						...doc,
-						timeline: { ...doc.timeline, trimRanges: [...doc.timeline.trimRanges, ...rows] },
-					},
+					{ ...doc, timeline: { ...doc.timeline, trimRanges } },
 					{ history: true },
 				);
 			});
 		},
 		[enqueueTimelineWrite, saveDocument, te],
+	);
+	const handleTrimTimelineSpan = useCallback(
+		(startSec: number, endSec: number, reason: string) =>
+			handleTrimTimelineSpans([{ startSec, endSec, reason }]),
+		[handleTrimTimelineSpans],
 	);
 
 	// Every row of the pill at once: a cut ventilated across a clip boundary is several
@@ -1714,6 +1728,7 @@ export function NewEditorShell() {
 		busyView: timelineBusyView,
 		onSeek: handleSeek,
 		onTrimTimelineSpan: handleTrimTimelineSpan,
+		onTrimTimelineSpans: handleTrimTimelineSpans,
 		onRemoveTrimRanges: handleRemoveTrimRanges,
 		onSetWordText: handleSetWordText,
 		onInsertWord: handleInsertWord,

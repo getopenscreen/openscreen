@@ -182,6 +182,8 @@
 		"editorAria": "Transcriptie voor {{filename}}",
 		"transcribeNow": "Nu transcriberen",
 		"transcribing": "Transcriberen…",
+		"removeAllSilences": "Alle stiltes verwijderen ({{n}})",
+		"removeAllSilencesHint": "Knipt alle [stilte]-stukken in één keer uit de film. Ctrl+Z zet ze terug.",
 		"trimSilence": "Stilte inkorten ({{duration}}s)",
 		"removeInserted": "“{{word}}” verwijderen",
 		"laneLabel": "Transcriptie lezen uit",

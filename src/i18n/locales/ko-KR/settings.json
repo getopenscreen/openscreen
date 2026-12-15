@@ -182,6 +182,8 @@
 		"editorAria": "{{filename}}의 전사",
 		"transcribeNow": "지금 전사하기",
 		"transcribing": "전사 중…",
+		"removeAllSilences": "모든 무음 제거 ({{n}})",
+		"removeAllSilencesHint": "모든 [무음] 구간을 한 번에 영상에서 잘라냅니다. Ctrl+Z로 되돌릴 수 있습니다.",
 		"trimSilence": "무음 자르기 ({{duration}}초)",
 		"removeInserted": "\"{{word}}\" 삭제",
 		"laneLabel": "전사본을 읽어올 소스",

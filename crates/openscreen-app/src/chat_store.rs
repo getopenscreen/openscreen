@@ -247,6 +247,10 @@ pub fn curated_models_for_provider(provider_id: &str) -> Vec<String> {
             "anthropic/claude-3.5-sonnet".to_owned(),
             "google/gemini-2.5-flash".to_owned(),
         ],
+        "fal" => crate::settings_store::FAL_LLM_DEFAULT_MODELS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
         _ => get_provider_definition(provider_id)
             .map(|d| vec![d.default_model.to_owned()])
             .unwrap_or_else(|| vec!["default-model".to_owned()]),
@@ -275,6 +279,8 @@ pub fn list_provider_models(
                         ("x-api-key".to_owned(), key.to_owned()),
                         ("anthropic-version".to_owned(), "2023-06-01".to_owned()),
                     ]
+                } else if provider_id == "fal" || base_url.contains("fal.run") {
+                    vec![("Authorization".to_owned(), format!("Key {key}"))]
                 } else {
                     vec![("Authorization".to_owned(), format!("Bearer {key}"))]
                 };

@@ -22,7 +22,8 @@ pub const TTS_CONFIG_FILE: &str = "tts-config.json";
 pub const RECORDINGS_LOCATION_FILE: &str = "recordings-location.json";
 
 /// Canonical LLM provider specs matching `openscreen_core::ai::PROVIDER_DEFINITIONS`.
-/// Index 0 remains `"google"` for persisted-settings compatibility; UI displays all 8 in v2.5.0 order.
+/// Index 0 remains `"google"` for persisted-settings compatibility; `"fal"` is appended at index 8
+/// and highlighted first in the Chat AI UI while preserving all 8 existing BYOK providers.
 pub const LLM_PROVIDER_SPECS: &[(&str, &str)] = &[
     ("google", "Gemini API"),
     ("openai", "OpenAI API"),
@@ -32,18 +33,51 @@ pub const LLM_PROVIDER_SPECS: &[(&str, &str)] = &[
     ("minimax", "MiniMax API"),
     ("minimax-token-plan", "MiniMax Token Plan"),
     ("openai-compatible", "OpenAI Compatible"),
+    ("fal", "fal.ai (All-in-One)"),
 ];
 
-/// Temporary UI & default-routing feature gates for non-ElevenLabs TTS providers.
-/// Flip any switch back to `true` to re-enable Gemini TTS, HeyGen, Kokoro, or Piper
-/// without modifying their underlying provider implementations.
+/// Feature flags for voice/TTS providers.
+/// Active unified provider: `fal.ai` (`CLOUD_TTS_FAL_ENABLED = true`).
+/// ElevenLabs, Gemini TTS, HeyGen, Kokoro, and Piper are gated off cleanly while keeping
+/// their underlying implementations intact behind 1-line feature switches.
+pub const CLOUD_TTS_FAL_ENABLED: bool = true;
+pub const CLOUD_TTS_ELEVENLABS_ENABLED: bool = false;
 pub const CLOUD_TTS_GEMINI_ENABLED: bool = false;
 pub const CLOUD_TTS_HEYGEN_ENABLED: bool = false;
 pub const LOCAL_TTS_KOKORO_ENABLED: bool = false;
 pub const LOCAL_TTS_PIPER_ENABLED: bool = false;
-pub const DEFAULT_TTS_PROVIDER_ID: &str = "elevenlabs";
+pub const DEFAULT_TTS_PROVIDER_ID: &str = "fal";
+pub const DEFAULT_FAL_VOICE_MODEL_ID: &str = "minimax-2.8-hd";
+pub const DEFAULT_FAL_VIDEO_MODEL_ID: &str = "sync-lipsync-v2";
 pub const DEFAULT_ELEVENLABS_VOICE_ID: &str = "21m00Tcm4TlvDq8ikWAM";
 pub const DEFAULT_ELEVENLABS_TTS_MODEL_ID: &str = "eleven_v4_turbo";
+
+/// Curated `fal.ai` voice cloning & speech synthesis models.
+pub const FAL_VOICE_MODELS: &[(&str, &str)] = &[
+    ("minimax-2.8-hd", "MiniMax Speech 2.8 HD (Studio)"),
+    ("chatterbox-multilingual", "Chatterbox Multilingual (Fast)"),
+    ("qwen3-tts-1.7b", "Qwen3-TTS 1.7B (Natural)"),
+];
+
+/// Curated `fal.ai` webcam PiP continuity video models.
+pub const FAL_VIDEO_MODELS: &[(&str, &str)] = &[
+    ("sync-lipsync-v2", "Sync Lipsync v2 (Real webcam)"),
+    ("sync-lipsync-v2-pro", "Sync Lipsync v2 Pro (Webcam HD)"),
+    ("sync-lipsync-1.9", "Sync Lipsync 1.9 (Budget)"),
+    ("omnihuman-v1.5", "OmniHuman v1.5 (Photo Avatar)"),
+    ("creatify-aurora", "Creatify Aurora (Photo Avatar)"),
+];
+
+/// Default curated Chat AI models routed through `fal.ai`'s OpenRouter endpoint.
+pub const FAL_LLM_DEFAULT_MODELS: &[&str] = &[
+    "google/gemini-3.8-flash",
+    "anthropic/claude-sonnet-5.5",
+    "anthropic/claude-haiku-5.5",
+    "openai/gpt-5.5",
+    "openai/gpt-5.4-mini",
+    "deepseek/deepseek-v4.1-flash",
+];
+
 /// Verified live ElevenLabs TTS models (`GET /v1/models`), with `eleven_v4_turbo` as default.
 pub const ELEVENLABS_TTS_MODELS: &[(&str, &str)] = &[
     ("eleven_v4_turbo", "Eleven v4 Turbo"),
@@ -54,9 +88,32 @@ pub const ELEVENLABS_TTS_MODELS: &[(&str, &str)] = &[
     ("eleven_turbo_v2_5", "Eleven Turbo v2.5"),
 ];
 /// Sentinel voice ID instructing OpenScreen to transparently auto-clone the speaker's voice
-/// from the active recording (`POST /v1/voices/add`), cache it per project (`autoClonedVoiceId`),
-/// and synthesize the inserted passage in one seamless pass.
+/// from the active recording, cache it, and synthesize the inserted passage in one seamless pass.
 pub const AUTO_CLONE_VOICE_ID: &str = "__auto_clone__";
+
+pub fn fal_voice_model_label(model_id: &str) -> &'static str {
+    FAL_VOICE_MODELS
+        .iter()
+        .find(|(id, _)| *id == model_id)
+        .map(|(_, lbl)| *lbl)
+        .unwrap_or("MiniMax Speech 2.8 HD (Studio)")
+}
+
+pub fn fal_video_model_label(model_id: &str) -> &'static str {
+    FAL_VIDEO_MODELS
+        .iter()
+        .find(|(id, _)| *id == model_id)
+        .map(|(_, lbl)| *lbl)
+        .unwrap_or("Sync Lipsync v2 (Real webcam)")
+}
+
+fn default_fal_voice_model_id() -> String {
+    DEFAULT_FAL_VOICE_MODEL_ID.to_string()
+}
+
+fn default_fal_video_model_id() -> String {
+    DEFAULT_FAL_VIDEO_MODEL_ID.to_string()
+}
 
 pub fn elevenlabs_model_label(model_id: &str) -> &'static str {
     ELEVENLABS_TTS_MODELS
@@ -72,6 +129,7 @@ fn default_elevenlabs_model_id() -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TtsProviderKind {
+    Fal,
     ElevenLabs,
     Gemini,
     HeyGen,
@@ -82,6 +140,7 @@ pub enum TtsProviderKind {
 impl TtsProviderKind {
     pub fn from_id(id: &str) -> Option<Self> {
         match id.trim().to_ascii_lowercase().as_str() {
+            "fal" | "fal.ai" | "fal-ai" => Some(Self::Fal),
             "elevenlabs" => Some(Self::ElevenLabs),
             "gemini" => Some(Self::Gemini),
             "heygen" => Some(Self::HeyGen),
@@ -93,6 +152,7 @@ impl TtsProviderKind {
 
     pub fn id(self) -> &'static str {
         match self {
+            Self::Fal => "fal",
             Self::ElevenLabs => "elevenlabs",
             Self::Gemini => "gemini",
             Self::HeyGen => "heygen",
@@ -103,7 +163,8 @@ impl TtsProviderKind {
 
     pub fn is_enabled_in_ui(self) -> bool {
         match self {
-            Self::ElevenLabs => true,
+            Self::Fal => CLOUD_TTS_FAL_ENABLED,
+            Self::ElevenLabs => CLOUD_TTS_ELEVENLABS_ENABLED,
             Self::Gemini => CLOUD_TTS_GEMINI_ENABLED,
             Self::HeyGen => CLOUD_TTS_HEYGEN_ENABLED,
             Self::Kokoro => LOCAL_TTS_KOKORO_ENABLED,
@@ -118,7 +179,7 @@ pub fn is_tts_provider_enabled(provider_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Canonical TTS & HeyGen specs `(id, display_label, default_voice, is_local)`.
+/// Canonical TTS & Avatar specs `(id, display_label, default_voice, is_local)`.
 /// Indices stay stable across feature-flag flips; UI surfaces iterate `enabled_tts_provider_specs()`.
 pub const TTS_PROVIDER_SPECS: &[(&str, &str, &str, bool)] = &[
     ("gemini", "Gemini TTS", "Kore", false),
@@ -126,13 +187,14 @@ pub const TTS_PROVIDER_SPECS: &[(&str, &str, &str, bool)] = &[
     ("kokoro", "Kokoro (Local)", "af_heart", true),
     ("piper", "Piper (Local)", "fr_FR-upmc-medium", true),
     ("heygen", "HeyGen", "default", false),
+    ("fal", "fal.ai", AUTO_CLONE_VOICE_ID, false),
 ];
 
 pub fn default_tts_provider_index() -> usize {
     TTS_PROVIDER_SPECS
         .iter()
         .position(|(id, _, _, _)| *id == DEFAULT_TTS_PROVIDER_ID)
-        .unwrap_or(1)
+        .unwrap_or(5)
 }
 
 /// Enabled TTS providers as `(canonical_index, id, display_label, default_voice, is_local)`.
@@ -185,7 +247,10 @@ pub const REASONING_EFFORTS: &[(&str, &str)] = &[
 ];
 
 pub fn provider_supports_reasoning(provider_id: &str) -> bool {
-    matches!(provider_id, "openai" | "anthropic" | "google" | "openrouter")
+    matches!(
+        provider_id,
+        "openai" | "anthropic" | "google" | "openrouter" | "fal"
+    )
 }
 
 /// Compare two semver strings such as `"2.5.0"` and `"v2.6.1"`.
@@ -295,12 +360,18 @@ pub struct NativeTtsAudioConfig {
     pub tts_voice: String,
     #[serde(default = "default_elevenlabs_model_id", alias = "modelId")]
     pub elevenlabs_model_id: String,
+    #[serde(default = "default_fal_voice_model_id")]
+    pub fal_voice_model: String,
+    #[serde(default = "default_fal_video_model_id")]
+    pub fal_video_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fal_minimax_voice_id: Option<String>,
     pub whisper_model: String,
     pub stt_language: String,
     pub auto_transcribe_import: bool,
     pub voice_enhance_enabled: bool,
     pub mute_recording: bool,
-    /// Opt-in PiP webcam animation (`creatify-aurora-2 · 720p`) when inserting transcript speech (`#295`).
+    /// Opt-in PiP webcam animation when inserting transcript speech (`#295`).
     #[serde(default)]
     pub animate_webcam_on_insert: bool,
 }
@@ -309,8 +380,11 @@ impl Default for NativeTtsAudioConfig {
     fn default() -> Self {
         Self {
             tts_provider: DEFAULT_TTS_PROVIDER_ID.to_string(),
-            tts_voice: DEFAULT_ELEVENLABS_VOICE_ID.to_string(),
+            tts_voice: AUTO_CLONE_VOICE_ID.to_string(),
             elevenlabs_model_id: DEFAULT_ELEVENLABS_TTS_MODEL_ID.to_string(),
+            fal_voice_model: DEFAULT_FAL_VOICE_MODEL_ID.to_string(),
+            fal_video_model: DEFAULT_FAL_VIDEO_MODEL_ID.to_string(),
+            fal_minimax_voice_id: None,
             whisper_model: "Base".to_string(),
             stt_language: "auto".to_string(),
             auto_transcribe_import: true,
@@ -552,6 +626,7 @@ pub struct SttProbeStatus {
 
 pub fn normalize_llm_provider_id(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "fal" | "fal.ai" | "fal-ai" => "fal",
         "gemini" | "google" => "google",
         "openai" => "openai",
         "anthropic" | "claude" => "anthropic",
@@ -633,7 +708,11 @@ pub fn default_electron_user_data_dir() -> PathBuf {
 }
 
 pub fn tts_secret_account(tts_id: &str) -> String {
-    format!("openscreen.tts.{tts_id}")
+    if tts_id.eq_ignore_ascii_case("fal") {
+        openscreen_core::secrets::llm_secret_account("fal")
+    } else {
+        format!("openscreen.tts.{tts_id}")
+    }
 }
 
 pub fn resolve_tts_api_key(
@@ -641,6 +720,7 @@ pub fn resolve_tts_api_key(
     tts_id: &str,
 ) -> Result<(Option<SecretString>, CredentialSource)> {
     let env_keys: &[&str] = match tts_id {
+        "fal" => &["FAL_KEY", "FAL_API_KEY"],
         "elevenlabs" => &["ELEVENLABS_API_KEY"],
         "heygen" => &["HEYGEN_API_KEY"],
         "gemini" => &[
@@ -660,6 +740,13 @@ pub fn resolve_tts_api_key(
     if let Some(secret) = vault.get_secret(&tts_secret_account(tts_id))? {
         if !secret.is_empty() {
             return Ok((Some(secret), CredentialSource::Vault));
+        }
+    }
+    if tts_id == "fal" {
+        if let Some(secret) = vault.get_secret("openscreen.tts.fal")? {
+            if !secret.is_empty() {
+                return Ok((Some(secret), CredentialSource::Vault));
+            }
         }
     }
     if tts_id == "gemini" {
@@ -1909,12 +1996,13 @@ pub fn voices_for_tts_provider(provider_id: &str) -> &'static [(&'static str, &'
 
 pub fn default_voice_for_tts_provider(provider_id: &str) -> &'static str {
     match provider_id {
+        "fal" => AUTO_CLONE_VOICE_ID,
         "gemini" => "Kore",
         "elevenlabs" => DEFAULT_ELEVENLABS_VOICE_ID,
         "heygen" => "1bd001e7e50f421d891986aad5158bc8",
         "kokoro" => "af_bella",
         "piper" => "en_US-lessac-medium.onnx",
-        _ => DEFAULT_ELEVENLABS_VOICE_ID,
+        _ => AUTO_CLONE_VOICE_ID,
     }
 }
 
@@ -1990,6 +2078,656 @@ pub fn parse_elevenlabs_voices_payload(body: &[u8]) -> Result<Vec<TtsVoiceOption
         })
     });
     Ok(items.into_iter().map(|(_, v)| v).collect())
+}
+
+/// Format a `fal.ai` HTTP error response into a clean, human-readable message with zero
+/// raw JSON braces or `"detail"` wrappers.
+pub fn format_fal_http_error(operation: &str, status: u16, body: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(body);
+    let trimmed = raw.trim();
+    let mut extracted = String::new();
+
+    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
+        if let Some(arr) = val.get("detail").and_then(|d| d.as_array()) {
+            for item in arr {
+                if let Some(m) = item
+                    .get("msg")
+                    .or_else(|| item.get("message"))
+                    .and_then(|v| v.as_str())
+                    .or_else(|| item.as_str())
+                {
+                    let t = m.trim();
+                    if !t.is_empty() {
+                        extracted = t.to_owned();
+                        break;
+                    }
+                }
+            }
+        } else if let Some(s) = val.get("detail").and_then(|d| d.as_str()) {
+            extracted = s.trim().to_owned();
+        } else if let Some(obj) = val.get("detail").and_then(|d| d.as_object()) {
+            if let Some(m) = obj
+                .get("msg")
+                .or_else(|| obj.get("message"))
+                .and_then(|v| v.as_str())
+            {
+                extracted = m.trim().to_owned();
+            }
+        }
+        if extracted.is_empty() {
+            if let Some(m) = val
+                .get("message")
+                .and_then(|v| v.as_str())
+                .or_else(|| val.get("error").and_then(|v| v.as_str()))
+                .or_else(|| {
+                    val.get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(|v| v.as_str())
+                })
+            {
+                extracted = m.trim().to_owned();
+            }
+        }
+    }
+
+    let combined_lower = format!("{extracted} {trimmed}").to_ascii_lowercase();
+
+    if status == 402
+        || combined_lower.contains("exhausted")
+        || combined_lower.contains("balance")
+        || combined_lower.contains("credit")
+        || combined_lower.contains("billing")
+        || combined_lower.contains("insufficient")
+        || combined_lower.contains("payment_required")
+    {
+        return format!(
+            "fal.ai balance exhausted (HTTP {status}). Add credits at fal.ai/dashboard/billing."
+        );
+    }
+    if status == 401 || status == 403 {
+        return format!(
+            "fal.ai rejected your API key (HTTP {status}). Check your key in AI Settings -> Voice & Avatar."
+        );
+    }
+    if status == 429 {
+        return "fal.ai rate limit reached (HTTP 429). Please retry in a few seconds.".to_owned();
+    }
+
+    let candidate = if !extracted.is_empty() {
+        extracted
+    } else if trimmed.is_empty() || trimmed.starts_with('{') || trimmed.starts_with('<') {
+        format!("Request failed (HTTP {status})")
+    } else {
+        trimmed.to_owned()
+    };
+
+    let mut cleaned = candidate
+        .replace(['{', '}', '"', '[', ']'], " ")
+        .split_whitespace()
+        .filter(|tok| !tok.to_ascii_lowercase().contains("request_id"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        cleaned = format!("Request failed (HTTP {status})");
+    }
+
+    let op = operation.trim();
+    let full = if op.is_empty() {
+        cleaned
+    } else {
+        format!("{op}: {cleaned}")
+    };
+    if full.chars().count() <= 160 {
+        full
+    } else {
+        let mut out: String = full.chars().take(159).collect();
+        while out.ends_with(' ') {
+            out.pop();
+        }
+        out.push('…');
+        out
+    }
+}
+
+/// Upload binary bytes to `fal.ai` CDN storage (`POST /storage/upload/initiate?storage_type=fal-cdn-v3`
+/// followed by `PUT <upload_url>`), returning `file_url`. Falls back cleanly to a `data:` URI when
+/// `bytes.len() <= 4 MiB` and storage initiation fails.
+pub fn fal_upload_bytes(
+    api_key: &str,
+    file_name: &str,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<String> {
+    if api_key.trim().is_empty() {
+        anyhow::bail!("fal.ai API key is not configured");
+    }
+    let auth_hdr = format!("Key {}", api_key.trim());
+    let init_payload = serde_json::json!({
+        "file_name": file_name,
+        "content_type": content_type,
+    });
+    let init_bytes = serde_json::to_vec(&init_payload)?;
+    let init_res = http_request_bytes(
+        "POST",
+        "https://rest.alpha.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3",
+        &[
+            ("Authorization", auth_hdr.as_str()),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        Some(&init_bytes),
+        std::time::Duration::from_secs(30),
+    );
+
+    let fallback_data_uri = || -> Option<String> {
+        if bytes.len() <= 4 * 1024 * 1024 {
+            Some(format!(
+                "data:{content_type};base64,{}",
+                encode_base64_simple(bytes)
+            ))
+        } else {
+            None
+        }
+    };
+
+    match init_res {
+        Ok((status, resp)) if (200..300).contains(&status) => {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&resp) {
+                let upload_url = val["upload_url"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let file_url = val["file_url"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                if let (Some(up_url), Some(f_url)) = (upload_url, file_url) {
+                    let put_res = http_request_bytes(
+                        "PUT",
+                        up_url,
+                        &[("Content-Type", content_type)],
+                        Some(bytes),
+                        std::time::Duration::from_secs(120),
+                    );
+                    match put_res {
+                        Ok((pst, _)) if (200..300).contains(&pst) => return Ok(f_url.to_owned()),
+                        Ok((pst, pbody)) => {
+                            if let Some(uri) = fallback_data_uri() {
+                                return Ok(uri);
+                            }
+                            anyhow::bail!("{}", format_fal_http_error("fal.ai upload", pst, &pbody));
+                        }
+                        Err(err) => {
+                            if let Some(uri) = fallback_data_uri() {
+                                return Ok(uri);
+                            }
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+            if let Some(uri) = fallback_data_uri() {
+                return Ok(uri);
+            }
+            anyhow::bail!("fal.ai storage initiate response missing upload_url/file_url");
+        }
+        Ok((status, resp)) => {
+            if matches!(status, 401..=403) {
+                anyhow::bail!("{}", format_fal_http_error("fal.ai upload", status, &resp));
+            }
+            if let Some(uri) = fallback_data_uri() {
+                return Ok(uri);
+            }
+            anyhow::bail!("{}", format_fal_http_error("fal.ai upload", status, &resp));
+        }
+        Err(err) => {
+            if let Some(uri) = fallback_data_uri() {
+                return Ok(uri);
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Submit a request to `https://queue.fal.run/{model_path}`, poll `status_url` every 1.5 s
+/// (cancellable) until `COMPLETED`, and return the final JSON result from `response_url` (or
+/// return immediately if `fal.ai` responds synchronously).
+pub fn fal_queue_run(
+    api_key: &str,
+    model_path: &str,
+    payload: &serde_json::Value,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<serde_json::Value> {
+    fal_queue_run_with_base(
+        "https://queue.fal.run",
+        api_key,
+        model_path,
+        payload,
+        cancel,
+        on_progress,
+    )
+}
+
+fn fal_queue_run_with_base(
+    queue_base_url: &str,
+    api_key: &str,
+    model_path: &str,
+    payload: &serde_json::Value,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<serde_json::Value> {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    if api_key.trim().is_empty() {
+        anyhow::bail!("fal.ai API key is not configured");
+    }
+    if cancel.load(Ordering::Relaxed) {
+        anyhow::bail!("fal.ai request cancelled");
+    }
+    let clean_base = queue_base_url.trim_end_matches('/');
+    let clean_path = model_path.trim().trim_start_matches('/');
+    let submit_url = format!("{clean_base}/{clean_path}");
+    let auth_hdr = format!("Key {}", api_key.trim());
+    let body_bytes = serde_json::to_vec(payload)?;
+
+    let (status, resp) = http_request_bytes(
+        "POST",
+        &submit_url,
+        &[
+            ("Authorization", auth_hdr.as_str()),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        Some(&body_bytes),
+        Duration::from_secs(120),
+    )?;
+    if !(200..300).contains(&status) {
+        anyhow::bail!("{}", format_fal_http_error(clean_path, status, &resp));
+    }
+    let val: serde_json::Value = serde_json::from_slice(&resp)
+        .with_context(|| format!("fal.ai `{clean_path}` response was not valid JSON"))?;
+
+    let status_url_opt = val["status_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let response_url_opt = val["response_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let req_id_opt = val["request_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let initial_status = val["status"].as_str().unwrap_or("");
+
+    let is_queued = status_url_opt.is_some()
+        || response_url_opt.is_some()
+        || (req_id_opt.is_some()
+            && (initial_status.eq_ignore_ascii_case("IN_QUEUE")
+                || initial_status.eq_ignore_ascii_case("IN_PROGRESS")));
+
+    if !is_queued {
+        return Ok(val);
+    }
+
+    let status_url = status_url_opt.unwrap_or_else(|| {
+        let rid = req_id_opt.as_deref().unwrap_or_default();
+        format!("{clean_base}/{clean_path}/requests/{rid}/status")
+    });
+    let response_url = response_url_opt.unwrap_or_else(|| {
+        let rid = req_id_opt.as_deref().unwrap_or_default();
+        format!("{clean_base}/{clean_path}/requests/{rid}")
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            anyhow::bail!("fal.ai request cancelled");
+        }
+        if std::time::Instant::now() > deadline {
+            anyhow::bail!("fal.ai `{clean_path}` timed out");
+        }
+        let (pst, presp) = http_request_bytes(
+            "GET",
+            &status_url,
+            &[
+                ("Authorization", auth_hdr.as_str()),
+                ("Accept", "application/json"),
+            ],
+            None,
+            Duration::from_secs(30),
+        )?;
+        if !(200..300).contains(&pst) {
+            anyhow::bail!("{}", format_fal_http_error(clean_path, pst, &presp));
+        }
+        let sv: serde_json::Value = serde_json::from_slice(&presp)
+            .with_context(|| format!("fal.ai `{clean_path}` status was not valid JSON"))?;
+        let st_str = sv["status"].as_str().unwrap_or("");
+        if st_str.eq_ignore_ascii_case("COMPLETED") {
+            break;
+        }
+        if st_str.eq_ignore_ascii_case("FAILED")
+            || st_str.eq_ignore_ascii_case("CANCELLED")
+            || st_str.eq_ignore_ascii_case("ERROR")
+        {
+            let detail = sv["error"]
+                .as_str()
+                .or_else(|| sv["detail"].as_str())
+                .unwrap_or(st_str);
+            anyhow::bail!("fal.ai `{clean_path}` failed: {detail}");
+        }
+        if let Some(pos) = sv["queue_position"].as_u64() {
+            on_progress(&format!("Queued on fal.ai (#{pos})…"));
+        } else {
+            on_progress("Processing on fal.ai…");
+        }
+        if sleep_cancellable(cancel, Duration::from_millis(1500)) {
+            anyhow::bail!("fal.ai request cancelled");
+        }
+    }
+
+    let (rst, rbody) = http_request_bytes(
+        "GET",
+        &response_url,
+        &[
+            ("Authorization", auth_hdr.as_str()),
+            ("Accept", "application/json"),
+        ],
+        None,
+        Duration::from_secs(60),
+    )?;
+    if !(200..300).contains(&rst) {
+        anyhow::bail!("{}", format_fal_http_error(clean_path, rst, &rbody));
+    }
+    let result_val: serde_json::Value = serde_json::from_slice(&rbody)
+        .with_context(|| format!("fal.ai `{clean_path}` final payload was not valid JSON"))?;
+    Ok(result_val)
+}
+
+/// Extract a clean H.264 720p (max height 720, even dimensions) real webcam segment right
+/// before/around `cut_source_sec` (`target_dur_sec.clamp(2.5, 8.0)` s) for `fal.ai` Sync Lipsync.
+pub fn extract_webcam_segment_mp4(
+    ffmpeg: &Path,
+    webcam_path: &Path,
+    cut_source_sec: f64,
+    target_dur_sec: f64,
+    out_mp4: &Path,
+) -> Result<()> {
+    if !webcam_path.is_file() {
+        anyhow::bail!(
+            "webcam recording file does not exist: {}",
+            webcam_path.display()
+        );
+    }
+    if let Some(parent) = out_mp4.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let seg_dur = target_dur_sec.clamp(2.5, 8.0);
+    let start_sec = (cut_source_sec - seg_dur).max(0.0);
+    let mut cmd = std::process::Command::new(ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    if start_sec > 0.02 {
+        cmd.args(["-ss", &format!("{start_sec:.3}")]);
+    }
+    cmd.arg("-i").arg(webcam_path);
+    cmd.args([
+        "-t",
+        &format!("{seg_dur:.3}"),
+        "-vf",
+        "scale=-2:'min(720,trunc(ih/2)*2)',format=yuv420p",
+    ]);
+    cmd.args(select_h264_encoder_args(ffmpeg));
+    cmd.args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"])
+        .arg(out_mp4);
+    let out = cmd
+        .output()
+        .with_context(|| format!("failed to invoke {}", ffmpeg.display()))?;
+    if !out.status.success() || !out_mp4.is_file() {
+        anyhow::bail!(
+            "ffmpeg webcam segment extract failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+fn fal_normalize_chatterbox_lang(lang_hint: Option<&str>, text: &str) -> &'static str {
+    match lang_hint.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+        "fr" | "french" => "french",
+        "en" | "english" => "english",
+        "es" | "spanish" => "spanish",
+        "de" | "german" => "german",
+        "ja" | "japanese" => "japanese",
+        "ar" | "arabic" => "arabic",
+        "it" | "italian" => "italian",
+        "pt" | "portuguese" => "portuguese",
+        "nl" | "dutch" => "dutch",
+        "pl" | "polish" => "polish",
+        "ru" | "russian" => "russian",
+        "ko" | "korean" => "korean",
+        "zh" | "chinese" => "chinese",
+        "tr" | "turkish" => "turkish",
+        "hi" | "hindi" => "hindi",
+        "sv" | "swedish" => "swedish",
+        _ => {
+            let has_fr_accents = text.chars().any(|c| {
+                matches!(
+                    c,
+                    'é' | 'è' | 'ê' | 'ë' | 'à' | 'â' | 'ç' | 'ô' | 'ù' | 'û' | 'î' | 'ï' | 'œ'
+                )
+            });
+            if has_fr_accents {
+                "french"
+            } else {
+                "english"
+            }
+        }
+    }
+}
+
+fn fal_normalize_qwen_lang(lang_hint: Option<&str>) -> &'static str {
+    match lang_hint.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+        "fr" | "french" => "French",
+        "en" | "english" => "English",
+        "es" | "spanish" => "Spanish",
+        "de" | "german" => "German",
+        "ja" | "japanese" => "Japanese",
+        "zh" | "chinese" => "Chinese",
+        "ko" | "korean" => "Korean",
+        "it" | "italian" => "Italian",
+        "pt" | "portuguese" => "Portuguese",
+        "ru" | "russian" => "Russian",
+        _ => "Auto",
+    }
+}
+
+fn is_url_or_data_uri(s: &str) -> bool {
+    let t = s.trim();
+    t.starts_with("https://") || t.starts_with("http://") || t.starts_with("data:")
+}
+
+/// Build the `fal-ai/minimax/speech-2.8-hd` request JSON (`Wise_Woman` fallback if no cloned voice).
+pub fn build_fal_minimax_tts_payload(text: &str, voice_id: &str) -> serde_json::Value {
+    let trimmed = voice_id.trim();
+    let eff_voice = if trimmed.is_empty()
+        || trimmed == AUTO_CLONE_VOICE_ID
+        || is_url_or_data_uri(trimmed)
+    {
+        "Wise_Woman"
+    } else {
+        trimmed
+    };
+    serde_json::json!({
+        "prompt": text,
+        "voice_setting": {
+            "voice_id": eff_voice,
+            "emotion": "neutral"
+        },
+        "audio_setting": {
+            "sample_rate": 32000,
+            "format": "mp3",
+            "channel": 1
+        },
+        "language_boost": "auto"
+    })
+}
+
+/// Build the `fal-ai/chatterbox/text-to-speech/multilingual` request JSON.
+pub fn build_fal_chatterbox_tts_payload(
+    text: &str,
+    voice_or_url: &str,
+    language_hint: Option<&str>,
+) -> serde_json::Value {
+    let trimmed = voice_or_url.trim();
+    if is_url_or_data_uri(trimmed) {
+        let lang = fal_normalize_chatterbox_lang(language_hint, text);
+        serde_json::json!({
+            "text": text,
+            "voice": trimmed,
+            "custom_audio_language": lang
+        })
+    } else {
+        let preset_voice = if trimmed.eq_ignore_ascii_case("fr")
+            || trimmed.eq_ignore_ascii_case("french")
+        {
+            "french"
+        } else if trimmed.eq_ignore_ascii_case("en") || trimmed.eq_ignore_ascii_case("english") {
+            "english"
+        } else {
+            fal_normalize_chatterbox_lang(language_hint, text)
+        };
+        serde_json::json!({
+            "text": text,
+            "voice": preset_voice
+        })
+    }
+}
+
+/// Build the `fal-ai/qwen-3-tts/text-to-speech/1.7b` request JSON.
+pub fn build_fal_qwen3_tts_payload(
+    text: &str,
+    voice_or_embedding_url: &str,
+    language_hint: Option<&str>,
+) -> serde_json::Value {
+    let trimmed = voice_or_embedding_url.trim();
+    let language = fal_normalize_qwen_lang(language_hint);
+    if is_url_or_data_uri(trimmed) {
+        serde_json::json!({
+            "text": text,
+            "speaker_voice_embedding_file_url": trimmed,
+            "language": language
+        })
+    } else {
+        serde_json::json!({
+            "text": text,
+            "voice": "Vivian",
+            "language": language
+        })
+    }
+}
+
+/// Resolve `(fal_endpoint_path, uses_real_webcam_video)` for curated `fal.ai` PiP video models.
+pub fn fal_video_model_endpoint(video_model: &str) -> (&'static str, bool) {
+    match video_model.trim() {
+        "sync-lipsync-v2-pro" => ("fal-ai/sync-lipsync/v2/pro", true),
+        "sync-lipsync-1.9" => ("fal-ai/sync-lipsync", true),
+        "omnihuman-v1.5" => ("fal-ai/bytedance/omnihuman/v1.5", false),
+        "creatify-aurora" => ("fal-ai/creatify/aurora", false),
+        _ => ("fal-ai/sync-lipsync/v2", true),
+    }
+}
+
+/// Build the `fal-ai/sync-lipsync/*` request JSON (`sync_mode: "bounce"`).
+pub fn build_fal_lipsync_video_payload(video_url: &str, audio_url: &str) -> serde_json::Value {
+    serde_json::json!({
+        "video_url": video_url,
+        "audio_url": audio_url,
+        "sync_mode": "bounce"
+    })
+}
+
+/// Build the `fal-ai/bytedance/omnihuman/v1.5` & `fal-ai/creatify/aurora` request JSON (`720p`).
+pub fn build_fal_avatar_video_payload(image_url: &str, audio_url: &str) -> serde_json::Value {
+    serde_json::json!({
+        "image_url": image_url,
+        "audio_url": audio_url,
+        "resolution": "720p"
+    })
+}
+
+/// Clone a speaker's voice from an extracted recording WAV on `fal.ai`:
+/// - `"minimax-2.8-hd"` -> returns reusable `custom_voice_id`
+/// - `"qwen3-tts-1.7b"` -> returns `speaker_embedding.url` (`.safetensors`)
+/// - `"chatterbox-multilingual"` -> returns uploaded reference `audio_url`
+pub fn fal_clone_voice_from_recording(
+    api_key: &str,
+    voice_model: &str,
+    wav_path: &Path,
+    reference_text: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<String> {
+    if api_key.trim().is_empty() {
+        anyhow::bail!("fal.ai API key is not configured");
+    }
+    if !wav_path.is_file() {
+        anyhow::bail!("voice sample WAV not found: {}", wav_path.display());
+    }
+    let wav_bytes = fs::read(wav_path)?;
+    if wav_bytes.len() < 1024 {
+        anyhow::bail!("voice sample WAV is empty or invalid");
+    }
+    on_progress("Uploading speaker sample to fal.ai…");
+    let audio_url = fal_upload_bytes(api_key, "recording_sample.wav", "audio/wav", &wav_bytes)?;
+
+    match voice_model.trim() {
+        "chatterbox-multilingual" => Ok(audio_url),
+        "qwen3-tts-1.7b" => {
+            on_progress("Extracting Qwen3-TTS speaker embedding on fal.ai…");
+            let mut payload = serde_json::json!({ "audio_url": audio_url });
+            if let Some(ref_txt) = reference_text.map(str::trim).filter(|s| !s.is_empty()) {
+                payload["reference_text"] = serde_json::Value::String(ref_txt.to_owned());
+            }
+            let res = fal_queue_run(
+                api_key,
+                "fal-ai/qwen-3-tts/clone-voice/1.7b",
+                &payload,
+                cancel,
+                on_progress,
+            )?;
+            let emb_url = res["speaker_embedding"]["url"]
+                .as_str()
+                .or_else(|| res["speaker_embedding_url"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("fal.ai Qwen3-TTS voice clone response missing speaker_embedding.url")
+                })?;
+            Ok(emb_url.to_owned())
+        }
+        _ => {
+            on_progress("Cloning MiniMax speaker voice on fal.ai…");
+            let payload = serde_json::json!({ "audio_url": audio_url });
+            let res = fal_queue_run(
+                api_key,
+                "fal-ai/minimax/voice-clone",
+                &payload,
+                cancel,
+                on_progress,
+            )?;
+            let voice_id = res["custom_voice_id"]
+                .as_str()
+                .or_else(|| res["voice_id"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("fal.ai MiniMax voice clone response missing custom_voice_id")
+                })?;
+            Ok(voice_id.to_owned())
+        }
+    }
 }
 
 /// Format an ElevenLabs HTTP error response into a clean, human-readable message with zero
@@ -3035,8 +3773,9 @@ fn sleep_cancellable(cancel: &std::sync::atomic::AtomicBool, total: std::time::D
 }
 
 /// Opt-in 2nd-step single-key zero-shot webcam continuity generator (`AnimatePip`):
+/// - `fal`: Sync Lipsync v2 / v2 Pro / 1.9 on real webcam segment, or OmniHuman v1.5 / Creatify Aurora photo avatar
 /// - `gemini`: Veo 3.1 `start_frame` + `end_frame` interpolation (`veo-3.1-generate-preview:predictLongRunning`)
-/// - `elevenlabs`: `creatify-aurora` zero-shot portrait lip-sync (`/v1/assets` + `/v1/flows/video`, catching `402 paid_plan_required`)
+/// - `elevenlabs`: `creatify-aurora` zero-shot portrait lip-sync (`/v1/flows/video`, catching `402 paid_plan_required`)
 /// - `heygen` (optional): HeyGen v3 (`/v3/assets` + `/v3/videos`) talking-photo bridge
 ///
 /// Any tier/plan/quota/safety error gracefully returns `FallbackToHideWebcam` so the synthesized
@@ -3056,12 +3795,46 @@ pub fn generate_webcam_continuity_clip(
     fps: f64,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<ContinuityVideoOutcome> {
+    generate_webcam_continuity_clip_with_model(
+        config_dir,
+        provider_id,
+        api_key,
+        spoken_text,
+        host_webcam_path,
+        cut_source_sec,
+        audio_wav_path,
+        duration_sec,
+        cam_w,
+        cam_h,
+        fps,
+        None,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn generate_webcam_continuity_clip_with_model(
+    config_dir: &Path,
+    provider_id: &str,
+    api_key: &str,
+    spoken_text: &str,
+    host_webcam_path: &Path,
+    cut_source_sec: f64,
+    audio_wav_path: Option<&Path>,
+    duration_sec: f64,
+    cam_w: u32,
+    cam_h: u32,
+    fps: f64,
+    video_model: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<ContinuityVideoOutcome> {
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     if !is_tts_provider_enabled(provider_id) {
         return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
             reason: format!(
-                "Provider `{provider_id}` is temporarily disabled; use `elevenlabs` — kept audio with webcam hidden"
+                "Provider `{provider_id}` is temporarily disabled; use `{DEFAULT_TTS_PROVIDER_ID}` — kept audio with webcam hidden"
             ),
         });
     }
@@ -3096,6 +3869,147 @@ pub fn generate_webcam_continuity_clip(
     let req_timeout = Duration::from_secs(120);
 
     match provider_id {
+        "fal" => {
+            let Some(wav_path) = audio_wav_path.filter(|p| p.is_file()) else {
+                let _ = fs::remove_file(&start_png);
+                let _ = fs::remove_file(&end_png);
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: "fal.ai PiP lip-sync requires generated voice audio — kept webcam hidden".into(),
+                });
+            };
+            let chosen_model = video_model
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_FAL_VIDEO_MODEL_ID);
+            let (endpoint, is_real_webcam) = fal_video_model_endpoint(chosen_model);
+            let audio_bytes = fs::read(wav_path)?;
+            let audio_url = match fal_upload_bytes(api_key, "speech.wav", "audio/wav", &audio_bytes) {
+                Ok(u) => u,
+                Err(err) => {
+                    let _ = fs::remove_file(&start_png);
+                    let _ = fs::remove_file(&end_png);
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: format!("{err:#} — kept audio with webcam hidden."),
+                    });
+                }
+            };
+
+            let payload = if is_real_webcam {
+                let seg_mp4 = out_dir.join(format!("{job_id}_webcam_seg.mp4"));
+                if let Err(err) = extract_webcam_segment_mp4(
+                    &ffmpeg,
+                    host_webcam_path,
+                    cut_source_sec,
+                    duration_sec,
+                    &seg_mp4,
+                ) {
+                    let _ = fs::remove_file(&seg_mp4);
+                    let _ = fs::remove_file(&start_png);
+                    let _ = fs::remove_file(&end_png);
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: format!("Webcam segment extract failed ({err:#}) — kept audio with webcam hidden."),
+                    });
+                }
+                let seg_bytes = fs::read(&seg_mp4)?;
+                let _ = fs::remove_file(&seg_mp4);
+                let video_url = match fal_upload_bytes(api_key, "webcam_segment.mp4", "video/mp4", &seg_bytes) {
+                    Ok(u) => u,
+                    Err(err) => {
+                        let _ = fs::remove_file(&start_png);
+                        let _ = fs::remove_file(&end_png);
+                        return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                            reason: format!("{err:#} — kept audio with webcam hidden."),
+                        });
+                    }
+                };
+                build_fal_lipsync_video_payload(&video_url, &audio_url)
+            } else {
+                let start_jpg = out_dir.join(format!("{job_id}_start.jpg"));
+                if let Err(err) = extract_video_frame_jpg(
+                    &ffmpeg,
+                    host_webcam_path,
+                    (cut_source_sec - 0.04).max(0.0),
+                    &start_jpg,
+                ) {
+                    let _ = fs::remove_file(&start_jpg);
+                    let _ = fs::remove_file(&start_png);
+                    let _ = fs::remove_file(&end_png);
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: format!("Webcam frame extract failed ({err:#}) — kept audio with webcam hidden."),
+                    });
+                }
+                let jpg_bytes = fs::read(&start_jpg)?;
+                let _ = fs::remove_file(&start_jpg);
+                let image_url = match fal_upload_bytes(api_key, "start.jpg", "image/jpeg", &jpg_bytes) {
+                    Ok(u) => u,
+                    Err(err) => {
+                        let _ = fs::remove_file(&start_png);
+                        let _ = fs::remove_file(&end_png);
+                        return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                            reason: format!("{err:#} — kept audio with webcam hidden."),
+                        });
+                    }
+                };
+                build_fal_avatar_video_payload(&image_url, &audio_url)
+            };
+
+            let run_res = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |_| {});
+            let val = match run_res {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = fs::remove_file(&start_png);
+                    let _ = fs::remove_file(&end_png);
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(err);
+                    }
+                    return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                        reason: format!("{err:#} — kept audio with webcam hidden."),
+                    });
+                }
+            };
+            let Some(out_url) = val["video"]["url"]
+                .as_str()
+                .or_else(|| val["video_url"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                let _ = fs::remove_file(&start_png);
+                let _ = fs::remove_file(&end_png);
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: "fal.ai PiP video response missing video.url — kept audio with webcam hidden.".into(),
+                });
+            };
+            let (dl_st, dl_bytes) =
+                http_request_bytes("GET", out_url, &[], None, Duration::from_secs(120))?;
+            if !(200..300).contains(&dl_st) || dl_bytes.is_empty() {
+                let _ = fs::remove_file(&start_png);
+                let _ = fs::remove_file(&end_png);
+                return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
+                    reason: format!(
+                        "{} — kept audio with webcam hidden.",
+                        format_fal_http_error("fal.ai video download", dl_st, &dl_bytes)
+                    ),
+                });
+            }
+            fs::write(&raw_mp4, &dl_bytes)?;
+            conform_continuity_webcam_clip(
+                &ffmpeg,
+                &raw_mp4,
+                Some(&end_png),
+                duration_sec,
+                cam_w,
+                cam_h,
+                fps,
+                &final_mp4,
+            )?;
+            let _ = fs::remove_file(&raw_mp4);
+            let _ = fs::remove_file(&start_png);
+            let _ = fs::remove_file(&end_png);
+            Ok(ContinuityVideoOutcome::Ready {
+                webcam_mp4_path: final_mp4,
+                summary: format!("fal.ai {} PiP webcam ready", fal_video_model_label(chosen_model)),
+            })
+        }
         "gemini" => {
             let veo_dur = if duration_sec <= 4.0 {
                 4
@@ -3552,6 +4466,30 @@ pub fn synthesize_tts_take_with_model(
     api_key: &str,
     model_id_override: Option<&str>,
 ) -> Result<TtsSynthesisResult> {
+    let never_cancel = std::sync::atomic::AtomicBool::new(false);
+    synthesize_tts_take_with_options(
+        config_dir,
+        tts_id,
+        voice,
+        text,
+        api_key,
+        model_id_override,
+        None,
+        &never_cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_tts_take_with_options(
+    config_dir: &Path,
+    tts_id: &str,
+    voice: &str,
+    text: &str,
+    api_key: &str,
+    model_id_override: Option<&str>,
+    language_hint: Option<&str>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<TtsSynthesisResult> {
     use anyhow::bail;
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -3563,10 +4501,94 @@ pub fn synthesize_tts_take_with_model(
     let timeout = Duration::from_secs(90);
 
     if !is_tts_provider_enabled(tts_id) {
-        bail!("Temporarily disabled; use elevenlabs (provider `{tts_id}` is currently gated off)");
+        bail!("Temporarily disabled; use {DEFAULT_TTS_PROVIDER_ID} (provider `{tts_id}` is currently gated off)");
     }
 
     match tts_id {
+        "fal" => {
+            if api_key.trim().is_empty() {
+                bail!("fal.ai API key is not configured (open AI Settings -> Voice & Avatar or run scripts/set-openscreen-tts-keys.ps1)");
+            }
+            let model_id = model_id_override
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_FAL_VOICE_MODEL_ID);
+            let (endpoint, payload, ext) = match model_id {
+                "chatterbox-multilingual" => (
+                    "fal-ai/chatterbox/text-to-speech/multilingual",
+                    build_fal_chatterbox_tts_payload(text, voice, language_hint),
+                    "wav",
+                ),
+                "qwen3-tts-1.7b" => (
+                    "fal-ai/qwen-3-tts/text-to-speech/1.7b",
+                    build_fal_qwen3_tts_payload(text, voice, language_hint),
+                    "wav",
+                ),
+                _ => (
+                    "fal-ai/minimax/speech-2.8-hd",
+                    build_fal_minimax_tts_payload(text, voice),
+                    "mp3",
+                ),
+            };
+            let val = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |_| {})?;
+            let audio_url = val["audio"]["url"]
+                .as_str()
+                .or_else(|| val["audio_url"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("fal.ai `{endpoint}` response missing audio.url"))?;
+            let (dl_status, audio_bytes) =
+                http_request_bytes("GET", audio_url, &[], None, Duration::from_secs(120))?;
+            if !(200..300).contains(&dl_status) || audio_bytes.is_empty() {
+                bail!(
+                    "{}",
+                    format_fal_http_error("fal.ai audio download", dl_status, &audio_bytes)
+                );
+            }
+            let tmp_raw = out_dir.join(format!("{take_id}.{ext}"));
+            let out_wav = out_dir.join(format!("{take_id}.wav"));
+            fs::write(&tmp_raw, &audio_bytes)?;
+            if tmp_raw == out_wav {
+                let tmp_in = out_dir.join(format!("{take_id}_in.wav"));
+                fs::rename(&tmp_raw, &tmp_in)?;
+                if let Ok(exact_dur) = transcode_audio_to_wav_48k(&tmp_in, &out_wav) {
+                    let _ = fs::remove_file(&tmp_in);
+                    Ok(TtsSynthesisResult {
+                        file_path: out_wav,
+                        duration_sec: exact_dur,
+                        summary: format!(
+                            "fal.ai ({}) synthesized ({exact_dur:.2}s, 48kHz WAV)",
+                            fal_voice_model_label(model_id)
+                        ),
+                    })
+                } else {
+                    let dur = measure_wav_duration_sec(&audio_bytes)
+                        .unwrap_or_else(|| ((text.split_whitespace().count() as f64) * 0.42).max(1.2));
+                    Ok(TtsSynthesisResult {
+                        file_path: tmp_in,
+                        duration_sec: dur,
+                        summary: format!("fal.ai synthesized ({dur:.2}s)"),
+                    })
+                }
+            } else if let Ok(exact_dur) = transcode_audio_to_wav_48k(&tmp_raw, &out_wav) {
+                let _ = fs::remove_file(&tmp_raw);
+                Ok(TtsSynthesisResult {
+                    file_path: out_wav,
+                    duration_sec: exact_dur,
+                    summary: format!(
+                        "fal.ai ({}) synthesized ({exact_dur:.2}s, 48kHz WAV)",
+                        fal_voice_model_label(model_id)
+                    ),
+                })
+            } else {
+                let fallback_dur = ((text.split_whitespace().count() as f64) * 0.42).max(1.2);
+                Ok(TtsSynthesisResult {
+                    file_path: tmp_raw,
+                    duration_sec: fallback_dur,
+                    summary: format!("fal.ai synthesized ({} KB)", audio_bytes.len() / 1024),
+                })
+            }
+        }
         "elevenlabs" => {
             if api_key.trim().is_empty() {
                 bail!("ElevenLabs API key is not configured (open AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1)");
@@ -4427,34 +5449,34 @@ mod tests {
 
     #[test]
     fn round15_5_elevenlabs_focus_voices_sort_and_aurora2_inline_base64_schema() {
-        // 1. Feature flags gate Gemini, HeyGen, Kokoro, & Piper cleanly while focusing on ElevenLabs
+        // 1. Feature flags gate ElevenLabs, Gemini, HeyGen, Kokoro, & Piper cleanly while focusing on fal.ai
+        const { assert!(CLOUD_TTS_FAL_ENABLED) };
+        const { assert!(!CLOUD_TTS_ELEVENLABS_ENABLED) };
         const { assert!(!CLOUD_TTS_GEMINI_ENABLED) };
         const { assert!(!CLOUD_TTS_HEYGEN_ENABLED) };
         const { assert!(!LOCAL_TTS_KOKORO_ENABLED) };
         const { assert!(!LOCAL_TTS_PIPER_ENABLED) };
+        assert!(TtsProviderKind::Fal.is_enabled_in_ui());
+        assert!(!TtsProviderKind::ElevenLabs.is_enabled_in_ui());
         assert!(!TtsProviderKind::Gemini.is_enabled_in_ui());
         assert!(!TtsProviderKind::HeyGen.is_enabled_in_ui());
         assert!(!TtsProviderKind::Kokoro.is_enabled_in_ui());
         assert!(!TtsProviderKind::Piper.is_enabled_in_ui());
-        assert!(TtsProviderKind::ElevenLabs.is_enabled_in_ui());
-        assert_eq!(NativeTtsAudioConfig::default().tts_provider, "elevenlabs");
-        assert_eq!(
-            TTS_PROVIDER_SPECS[default_tts_provider_index()].0,
-            "elevenlabs"
-        );
+        assert_eq!(NativeTtsAudioConfig::default().tts_provider, "fal");
+        assert_eq!(TTS_PROVIDER_SPECS[default_tts_provider_index()].0, "fal");
         let enabled_ids: Vec<&str> = enabled_tts_provider_specs()
             .into_iter()
             .map(|(_, id, _, _, _)| id)
             .collect();
-        assert_eq!(enabled_ids, vec!["elevenlabs"]);
+        assert_eq!(enabled_ids, vec!["fal"]);
 
         // Disabled providers reject synthesis cleanly
-        for disabled_id in ["gemini", "heygen", "kokoro", "piper"] {
+        for disabled_id in ["elevenlabs", "gemini", "heygen", "kokoro", "piper"] {
             let err = synthesize_tts_take(&std::env::temp_dir(), disabled_id, "Kore", "hi", "key")
                 .unwrap_err()
                 .to_string();
             assert!(
-                err.contains("Temporarily disabled; use elevenlabs"),
+                err.contains("Temporarily disabled; use fal"),
                 "{disabled_id}: {err}"
             );
         }
@@ -4656,5 +5678,145 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let back: NativeTtsAudioConfig = serde_json::from_str(&json).unwrap();
         assert!(back.animate_webcam_on_insert);
+    }
+
+    #[test]
+    fn round18_fal_unified_provider_shared_vault_errors_and_payloads() {
+        use openscreen_core::secrets::{llm_secret_account, InMemorySecretStore};
+
+        // 1. Shared vault account (`openscreen.llm.fal`) + fallback (`openscreen.tts.fal`)
+        assert_eq!(tts_secret_account("fal"), llm_secret_account("fal"));
+        assert_eq!(tts_secret_account("fal"), "openscreen.llm.fal");
+        assert_eq!(normalize_llm_provider_id("fal.ai"), "fal");
+        assert_eq!(normalize_llm_provider_id("fal-ai"), "fal");
+        assert!(provider_supports_reasoning("fal"));
+
+        let vault = InMemorySecretStore::new();
+        vault
+            .set_secret(&llm_secret_account("fal"), &SecretString::new("fal-shared-key-01"))
+            .unwrap();
+        let (resolved, src) = resolve_tts_api_key(&vault, "fal").unwrap();
+        assert_eq!(src, CredentialSource::Vault);
+        assert_eq!(resolved.unwrap().expose(), "fal-shared-key-01");
+
+        // Fallback to legacy `openscreen.tts.fal` when `openscreen.llm.fal` is empty
+        vault.delete_secret(&llm_secret_account("fal")).unwrap();
+        vault
+            .set_secret("openscreen.tts.fal", &SecretString::new("fal-legacy-tts-key"))
+            .unwrap();
+        let (fb, fb_src) = resolve_tts_api_key(&vault, "fal").unwrap();
+        assert_eq!(fb_src, CredentialSource::Vault);
+        assert_eq!(fb.unwrap().expose(), "fal-legacy-tts-key");
+
+        // 2. Curated model lists & persisted NativeTtsAudioConfig defaults/round-trip
+        assert_eq!(FAL_VOICE_MODELS.len(), 3);
+        assert_eq!(FAL_VOICE_MODELS[0].0, DEFAULT_FAL_VOICE_MODEL_ID);
+        assert_eq!(FAL_VIDEO_MODELS.len(), 5);
+        assert_eq!(FAL_VIDEO_MODELS[0].0, DEFAULT_FAL_VIDEO_MODEL_ID);
+        assert_eq!(FAL_LLM_DEFAULT_MODELS[0], "google/gemini-3.8-flash");
+
+        let mut cfg = NativeTtsAudioConfig::default();
+        assert_eq!(cfg.tts_provider, "fal");
+        assert_eq!(cfg.fal_voice_model, "minimax-2.8-hd");
+        assert_eq!(cfg.fal_video_model, "sync-lipsync-v2");
+        assert_eq!(cfg.fal_minimax_voice_id, None);
+        cfg.fal_minimax_voice_id = Some("voice_mm_cached_123".into());
+        cfg.fal_voice_model = "qwen3-tts-1.7b".into();
+        cfg.fal_video_model = "omnihuman-v1.5".into();
+        let rt: NativeTtsAudioConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(rt.fal_minimax_voice_id.as_deref(), Some("voice_mm_cached_123"));
+        assert_eq!(rt.fal_voice_model, "qwen3-tts-1.7b");
+        assert_eq!(rt.fal_video_model, "omnihuman-v1.5");
+
+        // 3. `format_fal_http_error` — clean human-readable messages with zero raw JSON
+        let e401 = format_fal_http_error(
+            "fal.ai speech",
+            401,
+            br#"{"detail":"Invalid API key","request_id":"req_abc"}"#,
+        );
+        assert!(e401.contains("HTTP 401") && e401.contains("Voice & Avatar"), "got: {e401}");
+        assert!(!e401.contains('{') && !e401.contains("detail") && !e401.contains("request_id"));
+
+        let e402 = format_fal_http_error(
+            "fal.ai speech",
+            402,
+            br#"{"detail":"Exhausted balance. Top up your credits."}"#,
+        );
+        assert!(e402.contains("fal.ai/dashboard/billing"), "got: {e402}");
+        assert!(!e402.contains('{'));
+
+        let e403_bal = format_fal_http_error(
+            "fal.ai speech",
+            403,
+            br#"{"detail":"User is locked. Reason: Exhausted balance."}"#,
+        );
+        assert!(e403_bal.contains("fal.ai/dashboard/billing"), "got: {e403_bal}");
+
+        let e422 = format_fal_http_error(
+            "MiniMax Speech",
+            422,
+            br#"{"detail":[{"loc":["body","prompt"],"msg":"Field required","type":"missing"}]}"#,
+        );
+        assert!(e422.contains("MiniMax Speech") && e422.contains("Field required"), "got: {e422}");
+        assert!(!e422.contains('{') && !e422.contains('[') && !e422.contains("detail"));
+
+        let e429 = format_fal_http_error("fal.ai speech", 429, br#"{"detail":"Too many requests"}"#);
+        assert!(e429.contains("HTTP 429") && e429.contains("rate limit"), "got: {e429}");
+
+        // 4. All `fal.ai` voice & video payload builders
+        let mm_default = build_fal_minimax_tts_payload("Bonjour tout le monde", "");
+        assert_eq!(mm_default["prompt"], "Bonjour tout le monde");
+        assert_eq!(mm_default["voice_setting"]["voice_id"], "Wise_Woman");
+        assert_eq!(mm_default["voice_setting"]["emotion"], "neutral");
+        assert_eq!(mm_default["audio_setting"]["sample_rate"], 32000);
+        assert_eq!(mm_default["audio_setting"]["format"], "mp3");
+        assert_eq!(mm_default["audio_setting"]["channel"], 1);
+        assert_eq!(mm_default["language_boost"], "auto");
+
+        let mm_cloned = build_fal_minimax_tts_payload("Hello", "custom_mm_42");
+        assert_eq!(mm_cloned["voice_setting"]["voice_id"], "custom_mm_42");
+
+        let cb_url = build_fal_chatterbox_tts_payload(
+            "Salut l'équipe",
+            "https://v3.fal.media/files/ref.wav",
+            Some("fr"),
+        );
+        assert_eq!(cb_url["text"], "Salut l'équipe");
+        assert_eq!(cb_url["voice"], "https://v3.fal.media/files/ref.wav");
+        assert_eq!(cb_url["custom_audio_language"], "french");
+
+        let cb_preset = build_fal_chatterbox_tts_payload("Hello world", "", Some("en"));
+        assert_eq!(cb_preset["voice"], "english");
+        assert!(cb_preset.get("custom_audio_language").is_none());
+
+        let qw_emb = build_fal_qwen3_tts_payload(
+            "Bonjour",
+            "https://v3.fal.media/files/spk.safetensors",
+            Some("fr"),
+        );
+        assert_eq!(qw_emb["speaker_voice_embedding_file_url"], "https://v3.fal.media/files/spk.safetensors");
+        assert_eq!(qw_emb["language"], "French");
+        assert!(qw_emb.get("voice").is_none());
+
+        let qw_preset = build_fal_qwen3_tts_payload("Hello", "", Some("auto"));
+        assert_eq!(qw_preset["voice"], "Vivian");
+        assert_eq!(qw_preset["language"], "Auto");
+
+        assert_eq!(fal_video_model_endpoint("sync-lipsync-v2"), ("fal-ai/sync-lipsync/v2", true));
+        assert_eq!(fal_video_model_endpoint("sync-lipsync-v2-pro"), ("fal-ai/sync-lipsync/v2/pro", true));
+        assert_eq!(fal_video_model_endpoint("sync-lipsync-1.9"), ("fal-ai/sync-lipsync", true));
+        assert_eq!(fal_video_model_endpoint("omnihuman-v1.5"), ("fal-ai/bytedance/omnihuman/v1.5", false));
+        assert_eq!(fal_video_model_endpoint("creatify-aurora"), ("fal-ai/creatify/aurora", false));
+
+        let lip = build_fal_lipsync_video_payload("https://fal.media/cam.mp4", "https://fal.media/a.wav");
+        assert_eq!(lip["video_url"], "https://fal.media/cam.mp4");
+        assert_eq!(lip["audio_url"], "https://fal.media/a.wav");
+        assert_eq!(lip["sync_mode"], "bounce");
+
+        let av = build_fal_avatar_video_payload("https://fal.media/face.jpg", "https://fal.media/a.wav");
+        assert_eq!(av["image_url"], "https://fal.media/face.jpg");
+        assert_eq!(av["audio_url"], "https://fal.media/a.wav");
+        assert_eq!(av["resolution"], "720p");
     }
 }

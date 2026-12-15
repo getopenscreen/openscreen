@@ -3920,6 +3920,9 @@ impl ZeroCopyGpuPipeline {
             let user_brd = self.make_brush(tokens.brand.with_alpha(0.35))?;
             let text_brush = self.make_brush(tokens.fg)?;
             let muted_b = self.make_brush(tokens.muted)?;
+            let effective_chat_scroll = state
+                .chat_scroll_y
+                .clamp(0.0, (layout.chat_content_height - feed_r.height).max(0.0));
             let mut cy = 4.0_f32;
 
             for (idx, msg) in state.chat_messages.iter().enumerate() {
@@ -3940,7 +3943,7 @@ impl ZeroCopyGpuPipeline {
                     && state.chat_checkpoints.iter().any(|(ci, _)| *ci == idx);
                 let footer_h = if is_asst || has_checkpoint { 22.0 } else { 0.0 };
                 let bh = 16.0 + (lines as f32) * 16.5 + footer_h;
-                let screen_y = feed_r.y + cy - state.chat_scroll_y;
+                let screen_y = feed_r.y + cy - effective_chat_scroll;
                 if screen_y + bh >= feed_r.y - 4.0 && screen_y <= feed_r.y + feed_r.height + 4.0 {
                     let bubble_x = if is_user { feed_r.x + 14.0 } else { feed_r.x };
                     let bubble_w = if is_user { (msg_w - 14.0).max(100.0) } else { msg_w };
@@ -3993,7 +3996,7 @@ impl ZeroCopyGpuPipeline {
                     .clamp(1, 10);
                 let steps_h = (state.chat_active_steps.len().min(4) as f32) * 20.0;
                 let bh = 28.0 + (stream_lines as f32) * 16.5 + steps_h;
-                let screen_y = feed_r.y + cy - state.chat_scroll_y;
+                let screen_y = feed_r.y + cy - effective_chat_scroll;
                 if screen_y + bh >= feed_r.y - 4.0 && screen_y <= feed_r.y + feed_r.height + 4.0 {
                     let bubble = RectF { x: feed_r.x, y: screen_y, width: msg_w, height: bh };
                     self.fill_round(bubble, 10.0, &card_b);
@@ -4049,7 +4052,7 @@ impl ZeroCopyGpuPipeline {
                     28.0,
                     feed_r.height,
                 );
-                let frac = (state.chat_scroll_y / max_s).clamp(0.0, 1.0);
+                let frac = (effective_chat_scroll / max_s).clamp(0.0, 1.0);
                 let thumb_y = feed_r.y + frac * (feed_r.height - thumb_h);
                 let sb_b = self.make_brush(tokens.border_hi.with_alpha(0.65))?;
                 self.fill_round(

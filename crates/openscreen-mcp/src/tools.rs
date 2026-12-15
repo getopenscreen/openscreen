@@ -122,7 +122,7 @@ pub struct McpInsertSpeechOutcome {
 pub trait McpSpeechBackend: Send + Sync {
     fn provider_configured(&self, provider_id: &str) -> bool;
     fn provider_enabled(&self, provider_id: &str) -> bool {
-        !matches!(provider_id, "gemini" | "heygen")
+        provider_id == "fal"
     }
     fn insert_speech_into_doc(
         &self,
@@ -398,7 +398,7 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "getAudioProviders",
-            description: "List available TTS/voiceover providers (Gemini, ElevenLabs, Kokoro, Piper, HeyGen) and Studio AI voice enhancement capabilities.",
+            description: "List available TTS/voiceover providers (fal.ai active; ElevenLabs, Gemini, Kokoro, Piper, HeyGen gated) and Studio AI voice enhancement capabilities.",
             input_schema: json!({ "type": "object", "properties": {} }),
             annotations: McpToolAnnotations {
                 read_only_hint: true,
@@ -434,12 +434,12 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "generateTranscriptVoice",
-            description: "Generate or schedule a transcript-driven TTS voiceover track on a project timeline (active default: ElevenLabs; local: Kokoro/Piper).",
+            description: "Generate or schedule a transcript-driven TTS voiceover track on a project timeline (active default: fal.ai).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "projectId": { "type": "string" },
-                    "provider": { "type": "string", "enum": ["elevenlabs", "kokoro", "piper", "gemini", "heygen"], "default": "elevenlabs" },
+                    "provider": { "type": "string", "enum": ["fal", "elevenlabs", "kokoro", "piper", "gemini", "heygen"], "default": "fal" },
                     "text": { "type": "string" },
                     "startMs": { "type": "number", "minimum": 0, "default": 0 },
                     "endMs": { "type": "number", "exclusiveMinimum": 0 }
@@ -454,13 +454,13 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "insertTranscriptSpeech",
-            description: "Splice one atomic inserted-speech clip (voice via ElevenLabs/Kokoro/Piper or subtitle-only) directly into the Main Clip Track with automatic forced NoWebcam or opt-in PictureInPicture webcam continuity (zero LayoutLane pollution).",
+            description: "Splice one atomic inserted-speech clip (voice via fal.ai or subtitle-only) directly into the Main Clip Track with automatic forced NoWebcam or opt-in PictureInPicture webcam continuity (zero LayoutLane pollution).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "projectId": { "type": "string" },
                     "text": { "type": "string" },
-                    "provider": { "type": "string", "enum": ["elevenlabs", "kokoro", "piper", "gemini", "heygen"], "default": "elevenlabs" },
+                    "provider": { "type": "string", "enum": ["fal", "elevenlabs", "kokoro", "piper", "gemini", "heygen"], "default": "fal" },
                     "voice": { "type": "string" },
                     "mode": { "type": "string", "enum": ["voice", "subtitle-only"], "default": "voice" },
                     "assetId": { "type": "string" },
@@ -925,6 +925,7 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     backend.provider_configured(id)
                 } else {
                     match id {
+                        "fal" => env_has(&["FAL_KEY", "FAL_API_KEY"]),
                         "gemini" => env_has(&[
                             "GEMINI_API_KEY",
                             "GOOGLE_API_KEY",
@@ -940,12 +941,13 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 if let Some(backend) = ctx.speech_backend.as_ref() {
                     backend.provider_enabled(id)
                 } else {
-                    !matches!(id, "gemini" | "heygen")
+                    id == "fal"
                 }
             };
             McpCallToolResult::ok_json(&json!({
-                "defaultProvider": "elevenlabs",
+                "defaultProvider": "fal",
                 "providers": [
+                    { "id": "fal", "name": "fal.ai", "local": false, "enabled": is_enabled("fal"), "configured": is_configured("fal"), "supportsVideoContinuity": true },
                     { "id": "elevenlabs", "name": "ElevenLabs", "local": false, "enabled": is_enabled("elevenlabs"), "configured": is_configured("elevenlabs"), "supportsVideoContinuity": true },
                     { "id": "kokoro", "name": "Kokoro ONNX", "local": true, "enabled": is_enabled("kokoro"), "configured": is_configured("kokoro"), "supportsVideoContinuity": false },
                     { "id": "piper", "name": "Piper ONNX", "local": true, "enabled": is_enabled("piper"), "configured": is_configured("piper"), "supportsVideoContinuity": false },
@@ -998,18 +1000,20 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let provider = args
                 .get("provider")
                 .and_then(Value::as_str)
-                .unwrap_or("elevenlabs")
+                .unwrap_or("fal")
                 .to_ascii_lowercase();
-            if !["gemini", "elevenlabs", "kokoro", "piper", "heygen"].contains(&provider.as_str()) {
+            if !["fal", "gemini", "elevenlabs", "kokoro", "piper", "heygen"]
+                .contains(&provider.as_str())
+            {
                 bail!("unsupported TTS provider `{provider}`");
             }
             let provider_enabled = ctx
                 .speech_backend
                 .as_ref()
                 .map(|b| b.provider_enabled(&provider))
-                .unwrap_or_else(|| !matches!(provider.as_str(), "gemini" | "heygen"));
+                .unwrap_or_else(|| provider == "fal");
             if !provider_enabled {
-                bail!("Temporarily disabled; use elevenlabs (provider `{provider}`)");
+                bail!("Temporarily disabled; use fal (provider `{provider}`)");
             }
             let explicit_text = args
                 .get("text")
@@ -1083,9 +1087,11 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             let provider = args
                 .get("provider")
                 .and_then(Value::as_str)
-                .unwrap_or("elevenlabs")
+                .unwrap_or("fal")
                 .to_ascii_lowercase();
-            if !["gemini", "elevenlabs", "heygen", "kokoro", "piper"].contains(&provider.as_str()) {
+            if !["fal", "gemini", "elevenlabs", "heygen", "kokoro", "piper"]
+                .contains(&provider.as_str())
+            {
                 bail!("unsupported TTS provider `{provider}`");
             }
             let mode_str = args
@@ -1098,9 +1104,9 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                 .speech_backend
                 .as_ref()
                 .map(|b| b.provider_enabled(&provider))
-                .unwrap_or_else(|| !matches!(provider.as_str(), "gemini" | "heygen"));
+                .unwrap_or_else(|| provider == "fal");
             if !subtitle_only && !provider_enabled {
-                bail!("Temporarily disabled; use elevenlabs (provider `{provider}`)");
+                bail!("Temporarily disabled; use fal (provider `{provider}`)");
             }
             let voice = args
                 .get("voice")
@@ -1289,12 +1295,12 @@ mod tests {
         assert!(denied.is_error);
         assert!(denied.content[0].text.contains("consent_required"));
 
-        // Enable edits without checkpoint -> checkpoint_required (with active provider `elevenlabs`)
+        // Enable edits without checkpoint -> checkpoint_required (with active provider `fal`)
         ctx.set_edits_enabled(true);
         let no_ckpt = call_tool(
             &ctx,
             "generateTranscriptVoice",
-            &json!({ "projectId": "p1", "provider": "elevenlabs", "text": "Bonjour" }),
+            &json!({ "projectId": "p1", "provider": "fal", "text": "Bonjour" }),
         );
         assert!(no_ckpt.is_error);
         assert!(no_ckpt.content[0].text.contains("checkpoint_required"));
@@ -1313,22 +1319,30 @@ mod tests {
         );
         assert!(!upd.is_error, "{}", upd.content[0].text);
 
-        // Disabled provider (`heygen`) returns clear message
+        // Disabled providers (`elevenlabs`, `heygen`) return clear message
+        let disabled_el = call_tool(
+            &ctx,
+            "generateTranscriptVoice",
+            &json!({ "projectId": "p1", "provider": "elevenlabs", "text": "Hello from ElevenLabs" }),
+        );
+        assert!(disabled_el.is_error);
+        assert!(disabled_el.content[0].text.contains("Temporarily disabled; use fal"));
+
         let disabled_hg = call_tool(
             &ctx,
             "generateTranscriptVoice",
             &json!({ "projectId": "p1", "provider": "heygen", "text": "Hello from HeyGen" }),
         );
         assert!(disabled_hg.is_error);
-        assert!(disabled_hg.content[0].text.contains("Temporarily disabled; use elevenlabs"));
+        assert!(disabled_hg.content[0].text.contains("Temporarily disabled; use fal"));
 
         let gen = call_tool(
             &ctx,
             "generateTranscriptVoice",
             &json!({
                 "projectId": "p1",
-                "provider": "elevenlabs",
-                "text": "Hello from ElevenLabs",
+                "provider": "fal",
+                "text": "Hello from fal.ai",
                 "startMs": 500,
                 "endMs": 2500
             }),
@@ -1337,7 +1351,7 @@ mod tests {
         let saved = store.get_project("p1").unwrap();
         assert_eq!(saved.audio_tracks.len(), 1);
         assert_eq!(saved.audio_tracks[0].kind, AudioTrackKind::Voiceover);
-        assert!(saved.audio_tracks[0].label.contains("elevenlabs"));
+        assert!(saved.audio_tracks[0].label.contains("fal"));
         assert_eq!(
             saved.legacy_editor.as_ref().unwrap()["muteRecording"],
             Value::Bool(true)
@@ -1350,7 +1364,7 @@ mod tests {
         struct MockSpeechBackend;
         impl McpSpeechBackend for MockSpeechBackend {
             fn provider_configured(&self, provider_id: &str) -> bool {
-                provider_id == "elevenlabs"
+                provider_id == "fal"
             }
             fn insert_speech_into_doc(
                 &self,
@@ -1408,12 +1422,15 @@ mod tests {
         let provs = call_tool(&ctx, "getAudioProviders", &json!({}));
         assert!(!provs.is_error);
         let prov_json: Value = serde_json::from_str(&provs.content[0].text).unwrap();
-        assert_eq!(prov_json["defaultProvider"], "elevenlabs");
+        assert_eq!(prov_json["defaultProvider"], "fal");
         let list = prov_json["providers"].as_array().unwrap();
+        let fal = list.iter().find(|p| p["id"] == "fal").unwrap();
+        assert_eq!(fal["enabled"], Value::Bool(true));
+        assert_eq!(fal["configured"], Value::Bool(true));
+        assert_eq!(fal["supportsVideoContinuity"], Value::Bool(true));
         let el = list.iter().find(|p| p["id"] == "elevenlabs").unwrap();
-        assert_eq!(el["enabled"], Value::Bool(true));
-        assert_eq!(el["configured"], Value::Bool(true));
-        assert_eq!(el["supportsVideoContinuity"], Value::Bool(true));
+        assert_eq!(el["enabled"], Value::Bool(false));
+        assert_eq!(el["configured"], Value::Bool(false));
         let gem = list.iter().find(|p| p["id"] == "gemini").unwrap();
         assert_eq!(gem["enabled"], Value::Bool(false));
         assert_eq!(gem["configured"], Value::Bool(false));
@@ -1430,7 +1447,7 @@ mod tests {
         assert!(blocked.is_error);
         assert!(blocked.content[0].text.contains("consent_required"));
 
-        // 3. Disabled Gemini/HeyGen rejected cleanly while enabled ElevenLabs succeeds with ZERO layout_regions
+        // 3. Disabled ElevenLabs/Gemini rejected cleanly while enabled `fal` succeeds with ZERO layout_regions
         ctx.set_edits_enabled(true);
         let cp = call_tool(&ctx, "createCheckpoint", &json!({ "projectId": "p_r15" }));
         assert!(!cp.is_error);
@@ -1444,7 +1461,18 @@ mod tests {
             }),
         );
         assert!(gem_denied.is_error);
-        assert!(gem_denied.content[0].text.contains("Temporarily disabled; use elevenlabs"));
+        assert!(gem_denied.content[0].text.contains("Temporarily disabled; use fal"));
+        let el_denied = call_tool(
+            &ctx,
+            "insertTranscriptSpeech",
+            &json!({
+                "projectId": "p_r15",
+                "text": "Should reject disabled ElevenLabs",
+                "provider": "elevenlabs"
+            }),
+        );
+        assert!(el_denied.is_error);
+        assert!(el_denied.content[0].text.contains("Temporarily disabled; use fal"));
         let ins = call_tool(
             &ctx,
             "insertTranscriptSpeech",
@@ -1464,7 +1492,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .provider,
-            "elevenlabs"
+            "fal"
         );
         assert!(saved.layout_regions.is_none());
         let _ = std::fs::remove_dir_all(&dir);

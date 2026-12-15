@@ -90,7 +90,7 @@ impl fmt::Debug for HttpsTransportConfig {
 
 impl HttpsTransportConfig {
     /// Resolve the wire endpoint & headers from a registered provider ID (`openai`, `anthropic`,
-    /// `google`, `minimax`, `openrouter`, `mistral`, `openai-compatible`).
+    /// `google`, `minimax`, `openrouter`, `mistral`, `openai-compatible`, `fal`).
     pub fn for_provider(
         provider_id: &str,
         api_key: SecretString,
@@ -169,10 +169,14 @@ impl HttpsSseTransport {
                     headers.push(("anthropic-version".to_string(), "2023-06-01".to_string()));
                 }
                 WireProtocol::OpenAi => {
-                    headers.push((
-                        "Authorization".to_string(),
-                        format!("Bearer {}", self.config.api_key.expose()),
-                    ));
+                    let auth_value = if self.config.provider_id == "fal"
+                        || self.config.endpoint_url.contains("fal.run")
+                    {
+                        format!("Key {}", self.config.api_key.expose())
+                    } else {
+                        format!("Bearer {}", self.config.api_key.expose())
+                    };
+                    headers.push(("Authorization".to_string(), auth_value));
                 }
             }
         }
@@ -587,6 +591,67 @@ mod tests {
         assert_eq!(cfg.protocol, WireProtocol::Anthropic);
         assert_eq!(cfg.endpoint_url, "https://api.minimax.io/anthropic/v1/messages");
         assert!(!format!("{cfg:?}").contains("sk-minimax-secret-999"));
+    }
+
+    #[test]
+    fn fal_provider_resolves_openrouter_endpoint_and_uses_key_auth_header() {
+        use crate::ai::{normalize_provider_id, PROVIDER_DEFINITIONS};
+
+        // All 8 existing BYOK LLM providers remain intact alongside `fal`
+        for existing in [
+            "anthropic",
+            "openai",
+            "google",
+            "mistral",
+            "openrouter",
+            "minimax",
+            "minimax-token-plan",
+            "openai-compatible",
+        ] {
+            assert!(
+                PROVIDER_DEFINITIONS.iter().any(|p| p.id == existing),
+                "existing provider `{existing}` must remain intact"
+            );
+        }
+        assert_eq!(normalize_provider_id("fal.ai"), Some("fal"));
+        assert_eq!(normalize_provider_id("fal-ai"), Some("fal"));
+
+        let fal_def = get_provider_definition("fal").expect("fal provider definition");
+        assert_eq!(fal_def.label, "fal.ai (All-in-One)");
+        assert_eq!(fal_def.default_model, "google/gemini-3.8-flash");
+        assert!(fal_def.supports_reasoning_effort);
+        assert_eq!(fal_def.env_keys, &["FAL_KEY", "FAL_API_KEY"]);
+
+        let cfg = HttpsTransportConfig::for_provider(
+            "fal",
+            SecretString::new("fal-secret-xyz-123"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cfg.protocol, WireProtocol::OpenAi);
+        assert_eq!(
+            cfg.endpoint_url,
+            "https://fal.run/openrouter/router/openai/v1/chat/completions"
+        );
+        assert!(!format!("{cfg:?}").contains("fal-secret-xyz-123"));
+
+        let transport = HttpsSseTransport::new(cfg);
+        let headers = transport.build_headers();
+        assert!(headers.iter().any(|(k, v)| {
+            k == "Authorization" && v == "Key fal-secret-xyz-123"
+        }));
+
+        // Other OpenAI-compatible providers keep standard `Bearer` auth
+        let oa_cfg = HttpsTransportConfig::for_provider(
+            "openai",
+            SecretString::new("sk-openai-secret"),
+            None,
+        )
+        .unwrap();
+        let oa_headers = HttpsSseTransport::new(oa_cfg).build_headers();
+        assert!(oa_headers.iter().any(|(k, v)| {
+            k == "Authorization" && v == "Bearer sk-openai-secret"
+        }));
     }
 
     #[test]

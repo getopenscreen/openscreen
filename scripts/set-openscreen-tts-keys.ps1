@@ -1,13 +1,15 @@
 # Safe Interactive Key Injection for OpenScreen Native (Windows Credential Manager, UTF-8)
-# Active provider: ElevenLabs (TTS + Voice Cloning + creatify-aurora-2 Video)
-# Optional / currently disabled: Gemini (TTS + Chat + Veo 3.1), HeyGen (Avatar v3)
+# Active unified provider: fal.ai (Chat AI LLM + Voice Cloning/TTS + PiP Webcam Lip-Sync)
+# Optional / currently disabled: ElevenLabs, Gemini, HeyGen
 #
 # Usage:
-#   .\scripts\set-openscreen-tts-keys.ps1              # Interactive secure prompt (Enter to skip)
+#   .\scripts\set-openscreen-tts-keys.ps1              # Interactive secure prompt for fal.ai key
+#   .\scripts\set-openscreen-tts-keys.ps1 -All         # Prompt for all providers (incl. disabled)
 #   .\scripts\set-openscreen-tts-keys.ps1 -VerifyOnly  # Print redacted Vault & Env status only
 #   .\scripts\set-openscreen-tts-keys.ps1 -Clear       # Delete OpenScreen keys from Credential Manager
 [CmdletBinding()]
 param(
+    [switch]$All,
     [switch]$VerifyOnly,
     [switch]$Clear
 )
@@ -115,13 +117,15 @@ function Read-SecretPlain([string]$Prompt) {
 }
 
 $Targets = @(
-    @{ Label = "[Active]                        ElevenLabs API Key (TTS + Cloning + Video)"; Accounts = @("openscreen.tts.elevenlabs");                      EnvHint = "ELEVENLABS_API_KEY" },
-    @{ Label = "[Optional / Currently disabled] Gemini API Key (TTS + Chat + Veo 3.1)";    Accounts = @("openscreen.tts.gemini", "openscreen.llm.google"); EnvHint = "GEMINI_API_KEY" },
-    @{ Label = "[Optional / Currently disabled] HeyGen API Key (Avatar v3)";               Accounts = @("openscreen.tts.heygen");                          EnvHint = "HEYGEN_API_KEY" }
+    @{ Active = $true;  Label = "[Active]   fal.ai API Key (Chat AI + Voice Clone + PiP Lip-Sync)"; Accounts = @("openscreen.llm.fal");                          EnvHint = "FAL_KEY" },
+    @{ Active = $false; Label = "[Disabled] ElevenLabs API Key";                                     Accounts = @("openscreen.tts.elevenlabs");                   EnvHint = "ELEVENLABS_API_KEY" },
+    @{ Active = $false; Label = "[Disabled] Gemini API Key";                                         Accounts = @("openscreen.tts.gemini", "openscreen.llm.google"); EnvHint = "GEMINI_API_KEY" },
+    @{ Active = $false; Label = "[Disabled] HeyGen API Key";                                         Accounts = @("openscreen.tts.heygen");                       EnvHint = "HEYGEN_API_KEY" }
 )
 
 if ($Clear) {
     foreach ($t in $Targets) {
+        if (-not $All -and -not $t.Active) { continue }
         foreach ($acct in $t.Accounts) {
             $ok = [OpenScreenCredMan]::Delete($acct)
             Write-Host ("  Cleared OpenScreen/{0} (existed={1})" -f $acct, $ok)
@@ -134,6 +138,7 @@ if (-not $VerifyOnly) {
     Write-Host "OpenScreen Native Vault Setup (Windows Credential Manager - UTF-8)" -ForegroundColor Cyan
     Write-Host "Input is masked, never echoed, and never stored in plaintext. Press Enter to skip.`n"
     foreach ($t in $Targets) {
+        if (-not $All -and -not $t.Active) { continue }
         $val = Read-SecretPlain ("Enter {0} (Enter to skip)" -f $t.Label)
         if ($null -ne $val) {
             foreach ($acct in $t.Accounts) {

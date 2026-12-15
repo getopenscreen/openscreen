@@ -568,12 +568,19 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 .map(|d| d.label)
                                 .unwrap_or(&state.provider_id);
                         let connected = state.settings_api_key_status != "Not set";
+                        let is_fal_detail = state.provider_id == "fal";
+                        let get_fal_w = if is_fal_detail { 130.0_f32 } else { 0.0_f32 };
+                        let title_w = if is_fal_detail {
+                            (iw - 100.0 - get_fal_w - 8.0).max(150.0)
+                        } else {
+                            iw - 100.0
+                        };
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.provTitle".into(),
                             rect: RectF {
                                 x: ix + 100.0,
                                 y: y + 4.0,
-                                width: iw - 100.0,
+                                width: title_w,
                                 height: 22.0,
                             },
                             kind: PanelControlKind::SectionHeader,
@@ -589,6 +596,27 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             visual: ControlVisual::Default,
                             action: InspectorControlAction::None,
                         });
+                        if is_fal_detail {
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.getFalKey".into(),
+                                rect: RectF {
+                                    x: ix + iw - get_fal_w,
+                                    y,
+                                    width: get_fal_w,
+                                    height: 30.0,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: "Get fal.ai key ↗".into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::OpenExternalUrl(
+                                    "https://fal.ai/dashboard/keys",
+                                ),
+                            });
+                        }
                         y += 44.0;
 
                         let key_preview = if state.settings_api_key_draft.is_empty() {
@@ -832,7 +860,64 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         });
                         y += 28.0;
                     } else {
-                        // Clean 2-col × 4-row grid of 8 BYOK LLM provider cards
+                        // Featured unified `fal.ai (All-in-One)` card first + 2-col × 4-row grid of all 8 BYOK LLM providers
+                        let vault = crate::vault::open_native_vault();
+                        let card_gap = 12.0_f32;
+                        let card_w = (iw - card_gap) * 0.5;
+                        let card_h = 58.0_f32;
+                        {
+                            let pid = "fal";
+                            let def = openscreen_core::ai::get_provider_definition(pid);
+                            let plabel = def.map(|d| d.label).unwrap_or("fal.ai (All-in-One)");
+                            let def_model = def
+                                .map(|d| d.default_model)
+                                .unwrap_or("google/gemini-3.8-flash");
+                            let shown_model =
+                                if state.provider_id == pid && !state.model_id.is_empty() {
+                                    state.model_id.clone()
+                                } else {
+                                    def_model.to_string()
+                                };
+                            let env_keys = def.map(|d| d.env_keys).unwrap_or(&["FAL_KEY", "FAL_API_KEY"]);
+                            let connected = openscreen_core::secrets::resolve_provider_api_key(
+                                vault.as_ref(),
+                                pid,
+                                env_keys,
+                            )
+                            .ok()
+                            .and_then(|(s, _)| s)
+                            .is_some();
+                            let spec_idx = crate::settings_store::LLM_PROVIDER_SPECS
+                                .iter()
+                                .position(|(id, _)| *id == pid)
+                                .unwrap_or(0);
+                            let subtitle = if connected {
+                                format!("{shown_model} · Shared with Voice & Avatar")
+                            } else {
+                                format!("{shown_model} · Chat AI + Voice Clone + PiP Lip-Sync")
+                            };
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.llm.prov.fal".into(),
+                                rect: RectF {
+                                    x: ix,
+                                    y,
+                                    width: iw,
+                                    height: card_h,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: plabel.to_string(),
+                                value_label: if connected { "Connected ✓" } else { "API key" }.into(),
+                                active: state.provider_id == pid && connected,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::ProviderCard {
+                                    model: subtitle,
+                                    connected,
+                                },
+                                action: InspectorControlAction::SettingsOpenProvider(spec_idx),
+                            });
+                            y += card_h + card_gap;
+                        }
                         const LEGACY_PROVIDER_ORDER: &[&str] = &[
                             "anthropic",
                             "openai",
@@ -843,10 +928,6 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             "minimax-token-plan",
                             "openai-compatible",
                         ];
-                        let vault = crate::vault::open_native_vault();
-                        let card_gap = 12.0_f32;
-                        let card_w = (iw - card_gap) * 0.5;
-                        let card_h = 58.0_f32;
                         for (gi, &pid) in LEGACY_PROVIDER_ORDER.iter().enumerate() {
                             let col = gi % 2;
                             let row = gi / 2;
@@ -950,20 +1031,21 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 }
 
                 SettingsTab::TtsHeygen => {
-                    // Tab 2 — Clean ElevenLabs-first Voice & Avatar compartment (Gemini & HeyGen hidden!)
+                    // Tab 2 — Clean, independent `fal.ai` Voice & Avatar compartment (ElevenLabs/Kokoro/Piper hidden!)
                     let active_tts_id = crate::settings_store::TTS_PROVIDER_SPECS
                         [state.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()]
                         .0;
                     let active_tts_lbl = crate::settings_store::TTS_PROVIDER_SPECS
                         [state.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len()]
                         .1;
+                    let is_fal = active_tts_id == "fal";
                     let is_elevenlabs = active_tts_id == "elevenlabs";
                     let tts_connected = state.settings_tts_key_status != "Not set"
                         && !state.settings_tts_key_status.starts_with("Missing");
 
-                    let guide_btn_w = if is_elevenlabs { 114.0 } else { 0.0 };
-                    let hdr_w = if is_elevenlabs {
-                        (iw - guide_btn_w - 8.0).max(160.0)
+                    let docs_btn_w = if is_fal || is_elevenlabs { 114.0 } else { 0.0 };
+                    let hdr_w = if docs_btn_w > 0.0 {
+                        (iw - docs_btn_w - 8.0).max(160.0)
                     } else {
                         iw
                     };
@@ -975,7 +1057,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         value_label: if tts_connected {
                             "Connected ✓".into()
                         } else {
-                            "Not configured".into()
+                            "Not set".into()
                         },
                         active: tts_connected,
                         slider_frac: 0.0,
@@ -983,28 +1065,272 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         visual: ControlVisual::Default,
                         action: InspectorControlAction::None,
                     });
-                    if is_elevenlabs {
+                    if is_fal {
                         body_ctrls.push(PanelControl {
-                            id: "dlg.set.tts.setupGuide".into(),
+                            id: "dlg.set.tts.docs".into(),
                             rect: RectF {
-                                x: ix + iw - guide_btn_w,
+                                x: ix + iw - docs_btn_w,
                                 y,
-                                width: guide_btn_w,
+                                width: docs_btn_w,
                                 height: 26.0,
                             },
                             kind: PanelControlKind::PillButton,
-                            label: "Setup Guide ?".into(),
+                            label: "fal.ai Docs ↗".into(),
                             value_label: String::new(),
                             active: false,
                             slider_frac: 0.0,
                             swatch_colors: None,
                             visual: ControlVisual::Default,
-                            action: InspectorControlAction::OpenElevenLabsSetupGuide,
+                            action: InspectorControlAction::OpenExternalUrl("https://docs.fal.ai"),
+                        });
+                    } else if is_elevenlabs {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.docs".into(),
+                            rect: RectF {
+                                x: ix + iw - docs_btn_w,
+                                y,
+                                width: docs_btn_w,
+                                height: 26.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: "Get key ↗".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::OpenExternalUrl(
+                                "https://elevenlabs.io/app/developers/api-keys",
+                            ),
                         });
                     }
-                    y += 34.0;
+                    y += 38.0;
 
-                    if is_elevenlabs {
+                    if is_fal {
+                        let tts_preview = if state.settings_tts_key_draft.is_empty() {
+                            if tts_connected {
+                                format!("{} · synced with Chat AI", state.settings_tts_key_status)
+                            } else {
+                                "Not set (click & paste fal.ai API key)".to_owned()
+                            }
+                        } else {
+                            let n = state.settings_tts_key_draft.chars().count();
+                            if n > 8 {
+                                let head: String =
+                                    state.settings_tts_key_draft.chars().take(4).collect();
+                                let tail: String =
+                                    state.settings_tts_key_draft.chars().skip(n - 4).collect();
+                                format!("{head}...{tail} (unsaved)")
+                            } else {
+                                format!("{} (unsaved)", "*".repeat(n))
+                            }
+                        };
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.key".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                            kind: PanelControlKind::TextInput,
+                            label: "API Key".into(),
+                            value_label: tts_preview,
+                            active: state.focused_input
+                                == Some(InputFocusTarget::SettingsTtsApiKey),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::FocusSettingsField(
+                                InputFocusTarget::SettingsTtsApiKey,
+                            ),
+                        });
+                        y += 46.0;
+
+                        let bw4 = (iw - 18.0) / 4.0;
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.saveKey".into(),
+                            rect: RectF { x: ix, y, width: bw4, height: 32.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: "Save Key".into(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SaveTtsApiKey,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.clearKey".into(),
+                            rect: RectF { x: ix + bw4 + 6.0, y, width: bw4, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Clear Key".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ClearTtsApiKey,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.test".into(),
+                            rect: RectF { x: ix + (bw4 + 6.0) * 2.0, y, width: bw4, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: if state.settings_testing_tts {
+                                "Testing…".into()
+                            } else {
+                                "Test Voice".into()
+                            },
+                            value_label: String::new(),
+                            active: state.settings_testing_tts,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if state.settings_testing_tts {
+                                InspectorControlAction::None
+                            } else {
+                                InspectorControlAction::TestTtsVoice
+                            },
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.getKey".into(),
+                            rect: RectF { x: ix + (bw4 + 6.0) * 3.0, y, width: bw4, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Get key ↗".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::OpenExternalUrl(
+                                "https://fal.ai/dashboard/keys",
+                            ),
+                        });
+                        y += 46.0;
+
+                        // Voice Model dropdown (`MiniMax Speech 2.8 HD (Studio)` default)
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.falVoiceModel".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Voice Model".into(),
+                            value_label: format!(
+                                "{} ▾",
+                                crate::settings_store::fal_voice_model_label(
+                                    &state.fal_voice_model
+                                )
+                            ),
+                            active: state
+                                .open_dropdown
+                                .as_ref()
+                                .is_some_and(|d| d.kind == DropdownKind::SettingsFalVoiceModel),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::OpenDropdown(
+                                DropdownKind::SettingsFalVoiceModel,
+                            ),
+                        });
+                        y += 44.0;
+
+                        // Concise 1-line note explaining voice cloning behavior
+                        let clone_note = match state.fal_voice_model.as_str() {
+                            "chatterbox-multilingual" => {
+                                "Zero-fee instant voice cloning from your recording on each speech insert."
+                            }
+                            "qwen3-tts-1.7b" => {
+                                "Zero-fee speaker embedding extracted from your recording and cached per project."
+                            }
+                            _ => {
+                                "Auto-clones your voice once and reuses it across projects (switch to Chatterbox/Qwen3 for zero-fee cloning)."
+                            }
+                        };
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.disclosure".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 40.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: clone_note.into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DashedNotice,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 48.0;
+
+                        if state.has_any_cached_fal_voice_clone() {
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.resetClone".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                                kind: PanelControlKind::ActionButton,
+                                label: "Reset cloned voice".into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::DangerOutline,
+                                action: InspectorControlAction::ResetProjectVoiceClone,
+                            });
+                            y += 42.0;
+                        }
+
+                        // Persisted opt-in PiP webcam animation toggle
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.animatePip".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::ToggleRow,
+                            label: "Animate webcam on insert (PiP)".into(),
+                            value_label: if state.transcript_insert_animate_pip {
+                                "On · animates PiP"
+                            } else {
+                                "Off · hides webcam"
+                            }
+                            .into(),
+                            active: state.transcript_insert_animate_pip,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::ToggleTranscriptInsertAnimatePip,
+                        });
+                        y += 44.0;
+
+                        // PiP Video Model dropdown (`Sync Lipsync v2 (Real webcam)` default)
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.falVideoModel".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "PiP Video Model".into(),
+                            value_label: format!(
+                                "{} ▾",
+                                crate::settings_store::fal_video_model_label(
+                                    &state.fal_video_model
+                                )
+                            ),
+                            active: state
+                                .open_dropdown
+                                .as_ref()
+                                .is_some_and(|d| d.kind == DropdownKind::SettingsFalVideoModel),
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::OpenDropdown(
+                                DropdownKind::SettingsFalVideoModel,
+                            ),
+                        });
+                        y += 44.0;
+
+                        if !state.settings_status_line.is_empty() {
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.status".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                                kind: PanelControlKind::SectionHeader,
+                                label: state.settings_status_line.clone(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::None,
+                            });
+                            y += 28.0;
+                        }
+                    } else if is_elevenlabs {
                         let tts_preview = if state.settings_tts_key_draft.is_empty() {
                             format!("{} (click & paste API key)", state.settings_tts_key_status)
                         } else {

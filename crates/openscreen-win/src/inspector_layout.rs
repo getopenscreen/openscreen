@@ -65,83 +65,131 @@ fn push_inline_transcript_banner(
     y: &mut f32,
     controls: &mut Vec<PanelControl>,
 ) {
-    let notice_h = estimate_wrapped_notice_height(msg, iw, 11.5);
-    controls.push(PanelControl {
-        id: "tr.inlineErr.box".into(),
-        rect: RectF {
-            x: ix,
-            y: *y,
-            width: iw,
-            height: notice_h,
-        },
-        kind: PanelControlKind::SectionHeader,
-        label: msg.to_owned(),
-        value_label: String::new(),
-        active: is_error,
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::DashedNotice,
-        action: InspectorControlAction::None,
-    });
-    *y += notice_h + 6.0;
+    let show_settings_actions = is_error
+        || msg.contains("AI Settings")
+        || msg.contains("fal.ai key")
+        || msg.contains("billing")
+        || msg.contains("HTTP ");
+    if show_settings_actions {
+        let notice_h = estimate_wrapped_notice_height(msg, iw, 11.5);
+        controls.push(PanelControl {
+            id: "tr.inlineErr.box".into(),
+            rect: RectF {
+                x: ix,
+                y: *y,
+                width: iw,
+                height: notice_h,
+            },
+            kind: PanelControlKind::SectionHeader,
+            label: msg.to_owned(),
+            value_label: String::new(),
+            active: is_error,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::DashedNotice,
+            action: InspectorControlAction::None,
+        });
+        *y += notice_h + 6.0;
 
-    let dismiss_w = 28.0_f32;
-    let gap = 5.0_f32;
-    let avail = (iw - dismiss_w - gap * 2.0).max(160.0);
-    let settings_w = (avail * 0.54).round().max(90.0);
-    let guide_w = (avail - settings_w).max(70.0);
-    controls.push(PanelControl {
-        id: "tr.inlineErr.settings".into(),
-        rect: RectF {
-            x: ix,
-            y: *y,
-            width: settings_w,
-            height: 24.0,
-        },
-        kind: PanelControlKind::PillButton,
-        label: "Open AI Settings".into(),
-        value_label: String::new(),
-        active: false,
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::Default,
-        action: InspectorControlAction::OpenVoiceSettings,
-    });
-    controls.push(PanelControl {
-        id: "tr.inlineErr.guide".into(),
-        rect: RectF {
-            x: ix + settings_w + gap,
-            y: *y,
-            width: guide_w,
-            height: 24.0,
-        },
-        kind: PanelControlKind::PillButton,
-        label: "Setup Guide".into(),
-        value_label: String::new(),
-        active: false,
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::Default,
-        action: InspectorControlAction::OpenElevenLabsSetupGuide,
-    });
-    controls.push(PanelControl {
-        id: "tr.inlineErr.dismiss".into(),
-        rect: RectF {
-            x: ix + settings_w + gap + guide_w + gap,
-            y: *y,
-            width: dismiss_w,
-            height: 24.0,
-        },
-        kind: PanelControlKind::PillButton,
-        label: "×".into(),
-        value_label: String::new(),
-        active: false,
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::Default,
-        action: InspectorControlAction::DismissTranscriptInsertBanner,
-    });
-    *y += 30.0;
+        let dismiss_w = 28.0_f32;
+        let gap = 5.0_f32;
+        let avail = (iw - dismiss_w - gap * 2.0).max(160.0);
+        let settings_w = (avail * 0.54).round().max(90.0);
+        let guide_w = (avail - settings_w).max(70.0);
+        controls.push(PanelControl {
+            id: "tr.inlineErr.settings".into(),
+            rect: RectF {
+                x: ix,
+                y: *y,
+                width: settings_w,
+                height: 24.0,
+            },
+            kind: PanelControlKind::PillButton,
+            label: "Open AI Settings".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::OpenVoiceSettings,
+        });
+        controls.push(PanelControl {
+            id: "tr.inlineErr.guide".into(),
+            rect: RectF {
+                x: ix + settings_w + gap,
+                y: *y,
+                width: guide_w,
+                height: 24.0,
+            },
+            kind: PanelControlKind::PillButton,
+            label: "fal.ai Docs ↗".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys"),
+        });
+        controls.push(PanelControl {
+            id: "tr.inlineErr.dismiss".into(),
+            rect: RectF {
+                x: ix + settings_w + gap + guide_w + gap,
+                y: *y,
+                width: dismiss_w,
+                height: 24.0,
+            },
+            kind: PanelControlKind::PillButton,
+            label: "×".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::DismissTranscriptInsertBanner,
+        });
+        *y += 30.0;
+    } else {
+        // Clean compact success notice with inline `×` dismiss only (no Settings/Docs noise)
+        let dismiss_w = 24.0_f32;
+        let gap = 5.0_f32;
+        let box_w = (iw - dismiss_w - gap).max(140.0);
+        let notice_h = estimate_wrapped_notice_height(msg, box_w, 11.5);
+        controls.push(PanelControl {
+            id: "tr.inlineErr.box".into(),
+            rect: RectF {
+                x: ix,
+                y: *y,
+                width: box_w,
+                height: notice_h,
+            },
+            kind: PanelControlKind::SectionHeader,
+            label: msg.to_owned(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::DashedNotice,
+            action: InspectorControlAction::None,
+        });
+        controls.push(PanelControl {
+            id: "tr.inlineErr.dismiss".into(),
+            rect: RectF {
+                x: ix + box_w + gap,
+                y: *y + ((notice_h - 24.0) * 0.5).max(0.0),
+                width: dismiss_w,
+                height: 24.0,
+            },
+            kind: PanelControlKind::PillButton,
+            label: "×".into(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::DismissTranscriptInsertBanner,
+        });
+        *y += notice_h + 8.0;
+    }
 }
 
 /// Compact single-row contextual mini-bar (`~30 px` tall) for a selected inserted speech clip:

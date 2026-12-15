@@ -668,6 +668,8 @@ pub enum DropdownKind {
     InsertedClipVoice,
     SettingsTtsVoice,
     SettingsElevenLabsModel,
+    SettingsFalVoiceModel,
+    SettingsFalVideoModel,
 }
 
 /// Action executed when a row inside `OpenDropdownState` is activated via click or `Enter`.
@@ -695,6 +697,8 @@ pub enum DropdownOptionAction {
     SelectInsertedClipVoice(String),
     SelectSettingsTtsVoice(String),
     SelectElevenLabsModel(String),
+    SelectFalVoiceModel(String),
+    SelectFalVideoModel(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1010,6 +1014,8 @@ pub enum InspectorControlAction {
     SelectTranscriptInsertVoice(String),
     SelectSettingsTtsVoice(String),
     SelectElevenLabsModel(String),
+    SelectFalVoiceModel(String),
+    SelectFalVideoModel(String),
     RefreshElevenLabsVoices,
     CloneVoiceFromRecording,
     ToggleTranscriptInsertAnimatePip,
@@ -3087,7 +3093,7 @@ pub const LLM_PROVIDERS: &[&str] = &[
 ];
 pub const WHISPER_MODELS: &[&str] = &["Tiny", "Base", "Small", "Medium"];
 pub const TTS_PROVIDERS: &[&str] =
-    &["Gemini", "ElevenLabs", "Kokoro (Local)", "Piper (Local)", "HeyGen"];
+    &["Gemini", "ElevenLabs", "Kokoro (Local)", "Piper (Local)", "HeyGen", "fal.ai"];
 pub const CAPTION_STYLES: &[&str] = &["Classic", "Bold", "Minimal", "Light"];
 
 fn default_display_source_type() -> String {
@@ -3462,6 +3468,10 @@ pub struct EditorPilotState {
     pub elevenlabs_key_caps: Option<crate::settings_store::ElevenLabsKeyCapabilities>,
     pub elevenlabs_key_caps_loading: bool,
     pub elevenlabs_key_caps_probed: bool,
+    // Round 18 — Unified `fal.ai` voice model, PiP video model, & cached MiniMax cloned voice ID
+    pub fal_voice_model: String,
+    pub fal_video_model: String,
+    pub fal_minimax_voice_id: Option<String>,
 }
 
 /// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
@@ -3954,7 +3964,7 @@ impl EditorPilotState {
             settings_api_key_status: "Not set".into(),
             stt_language: "auto".into(),
             stt_status: "Not checked".into(),
-            tts_voice: crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID.into(),
+            tts_voice: crate::settings_store::AUTO_CLONE_VOICE_ID.into(),
             settings_tts_key_draft: String::new(),
             settings_tts_key_status: "Not set".into(),
             migration_status: "Ready".into(),
@@ -4056,7 +4066,7 @@ impl EditorPilotState {
             selected_inserted_clip_id: None,
             inserted_clip_edit_text: String::new(),
             inserted_clip_edit_provider: crate::settings_store::DEFAULT_TTS_PROVIDER_ID.into(),
-            inserted_clip_edit_voice: crate::settings_store::DEFAULT_ELEVENLABS_VOICE_ID.into(),
+            inserted_clip_edit_voice: crate::settings_store::AUTO_CLONE_VOICE_ID.into(),
             inserted_clip_edit_subtitle_only: false,
             inserted_clip_animate_busy: false,
             inserted_clip_status: String::new(),
@@ -4070,7 +4080,94 @@ impl EditorPilotState {
             elevenlabs_key_caps: None,
             elevenlabs_key_caps_loading: false,
             elevenlabs_key_caps_probed: false,
+            fal_voice_model: crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID.into(),
+            fal_video_model: crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID.into(),
+            fal_minimax_voice_id: None,
         }
+    }
+
+    /// Project-cached Qwen3-TTS `.safetensors` speaker embedding URL (`doc.legacy_editor["falQwenSpeakerEmbeddingUrl"]`).
+    pub fn cached_fal_qwen_embedding_url(&self) -> Option<String> {
+        self.doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("falQwenSpeakerEmbeddingUrl"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn set_cached_fal_qwen_embedding_url(&mut self, url: Option<&str>) {
+        match url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => {
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "falQwenSpeakerEmbeddingUrl",
+                    serde_json::json!(u),
+                );
+                self.dirty = true;
+            }
+            None => {
+                if let Some(obj) = self
+                    .doc
+                    .legacy_editor
+                    .as_mut()
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    if obj.remove("falQwenSpeakerEmbeddingUrl").is_some() {
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Project-cached Chatterbox uploaded reference audio URL (`doc.legacy_editor["falChatterboxRefAudioUrl"]`).
+    pub fn cached_fal_chatterbox_ref_url(&self) -> Option<String> {
+        self.doc
+            .legacy_editor
+            .as_ref()
+            .and_then(|v| v.get("falChatterboxRefAudioUrl"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn set_cached_fal_chatterbox_ref_url(&mut self, url: Option<&str>) {
+        match url.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(u) => {
+                set_legacy_editor_field(
+                    &mut self.doc,
+                    "falChatterboxRefAudioUrl",
+                    serde_json::json!(u),
+                );
+                self.dirty = true;
+            }
+            None => {
+                if let Some(obj) = self
+                    .doc
+                    .legacy_editor
+                    .as_mut()
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    if obj.remove("falChatterboxRefAudioUrl").is_some() {
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether any user-level (`fal_minimax_voice_id`) or project-level cloned voice cache exists.
+    pub fn has_any_cached_fal_voice_clone(&self) -> bool {
+        self.fal_minimax_voice_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || self.cached_fal_qwen_embedding_url().is_some()
+            || self.cached_fal_chatterbox_ref_url().is_some()
+            || self.cached_auto_cloned_voice_id().is_some()
     }
 
     /// Project-cached ElevenLabs voice ID created by transparent Auto-Clone (`doc.legacy_editor["autoClonedVoiceId"]`).
@@ -4662,6 +4759,23 @@ impl EditorPilotState {
         } else {
             loaded.tts_audio_config.elevenlabs_model_id.clone()
         };
+        self.fal_voice_model = if loaded.tts_audio_config.fal_voice_model.trim().is_empty() {
+            crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID.to_owned()
+        } else {
+            loaded.tts_audio_config.fal_voice_model.clone()
+        };
+        self.fal_video_model = if loaded.tts_audio_config.fal_video_model.trim().is_empty() {
+            crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID.to_owned()
+        } else {
+            loaded.tts_audio_config.fal_video_model.clone()
+        };
+        self.fal_minimax_voice_id = loaded
+            .tts_audio_config
+            .fal_minimax_voice_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
 
         let models_dir = config_dir.join("models");
         self.stt_status = crate::settings_store::probe_stt_runtime(&models_dir).summary;
@@ -4810,6 +4924,9 @@ impl EditorPilotState {
                 tts_provider: tts_id.to_string(),
                 tts_voice: self.tts_voice.clone(),
                 elevenlabs_model_id: self.elevenlabs_model_id.clone(),
+                fal_voice_model: self.fal_voice_model.clone(),
+                fal_video_model: self.fal_video_model.clone(),
+                fal_minimax_voice_id: self.fal_minimax_voice_id.clone(),
                 whisper_model: WHISPER_MODELS[self.whisper_model_idx % WHISPER_MODELS.len()]
                     .to_string(),
                 stt_language: self.stt_language.clone(),
@@ -6315,7 +6432,7 @@ impl EditorPilotState {
                 };
                 self.tts_voice = picked_voice.clone();
                 self.transcript_insert_provider = id.to_owned();
-                self.transcript_insert_voice = if id == "elevenlabs" {
+                self.transcript_insert_voice = if id == "elevenlabs" || id == "fal" {
                     crate::settings_store::AUTO_CLONE_VOICE_ID.to_owned()
                 } else {
                     picked_voice
@@ -6814,6 +6931,16 @@ impl EditorPilotState {
             InspectorControlAction::SelectElevenLabsModel(mid) => {
                 if !mid.trim().is_empty() {
                     self.elevenlabs_model_id = mid;
+                }
+            }
+            InspectorControlAction::SelectFalVoiceModel(mid) => {
+                if !mid.trim().is_empty() {
+                    self.fal_voice_model = mid;
+                }
+            }
+            InspectorControlAction::SelectFalVideoModel(mid) => {
+                if !mid.trim().is_empty() {
+                    self.fal_video_model = mid;
                 }
             }
             InspectorControlAction::RefreshElevenLabsVoices
@@ -7352,6 +7479,7 @@ impl EditorPilotState {
                 self.settings_tab = tab;
                 self.dialog_scroll_y = 0.0;
                 self.settings_provider_detail_open = false;
+                self.settings_status_line.clear();
                 self.focused_input = None;
                 self.open_dropdown = None;
             }
@@ -8518,6 +8646,34 @@ impl EditorPilotState {
                         checked: self.elevenlabs_model_id == mid,
                         danger: false,
                         action: DropdownOptionAction::SelectElevenLabsModel(mid.to_owned()),
+                    });
+                }
+            }
+            DropdownKind::SettingsFalVoiceModel => {
+                min_width = anchor.width.max(280.0);
+                for &(mid, label) in crate::settings_store::FAL_VOICE_MODELS {
+                    items.push(DropdownOption {
+                        id: format!("dd.falVoice.{mid}"),
+                        label: label.to_string(),
+                        badge: (mid == crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID)
+                            .then(|| "Default".into()),
+                        checked: self.fal_voice_model == mid,
+                        danger: false,
+                        action: DropdownOptionAction::SelectFalVoiceModel(mid.to_owned()),
+                    });
+                }
+            }
+            DropdownKind::SettingsFalVideoModel => {
+                min_width = anchor.width.max(280.0);
+                for &(mid, label) in crate::settings_store::FAL_VIDEO_MODELS {
+                    items.push(DropdownOption {
+                        id: format!("dd.falVideo.{mid}"),
+                        label: label.to_string(),
+                        badge: (mid == crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID)
+                            .then(|| "Default".into()),
+                        checked: self.fal_video_model == mid,
+                        danger: false,
+                        action: DropdownOptionAction::SelectFalVideoModel(mid.to_owned()),
                     });
                 }
             }
@@ -9999,6 +10155,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     if state.chat_open && chat_panel_rect.width > 120.0 {
         let msg_w = (chat_messages_rect.width - 14.0).max(120.0);
         let chars_per_line = ((msg_w - 28.0) / 6.7).floor().max(18.0) as usize;
+        let mut msg_rows: Vec<(usize, f32, f32, bool, bool)> = Vec::with_capacity(state.chat_messages.len());
         let mut cy = 4.0_f32;
         for (idx, msg) in state.chat_messages.iter().enumerate() {
             let body = msg
@@ -10021,7 +10178,29 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                     .any(|(ci, _)| *ci == idx);
             let footer_h = if is_asst || has_checkpoint { 22.0 } else { 0.0 };
             let bh = 16.0 + (lines as f32) * 16.5 + footer_h;
-            let screen_y = chat_messages_rect.y + cy - state.chat_scroll_y;
+            msg_rows.push((idx, cy, bh, is_asst, has_checkpoint));
+            cy += bh + 8.0;
+        }
+        if state.chat_running {
+            let stream_lines = if state.chat_stream_partial.trim().is_empty() {
+                1usize
+            } else {
+                state
+                    .chat_stream_partial
+                    .chars()
+                    .count()
+                    .div_ceil(chars_per_line)
+                    .clamp(1, 10)
+            };
+            let steps_h = (state.chat_active_steps.len().min(4) as f32) * 20.0;
+            cy += 28.0 + (stream_lines as f32) * 16.5 + steps_h + 10.0;
+        }
+        chat_content_height = cy;
+        let effective_chat_scroll = state
+            .chat_scroll_y
+            .clamp(0.0, (chat_content_height - chat_messages_rect.height).max(0.0));
+        for (idx, row_cy, bh, is_asst, has_checkpoint) in msg_rows {
+            let screen_y = chat_messages_rect.y + row_cy - effective_chat_scroll;
             if screen_y + bh >= chat_messages_rect.y - 2.0
                 && screen_y <= chat_messages_rect.y + chat_messages_rect.height + 2.0
             {
@@ -10064,23 +10243,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
                     });
                 }
             }
-            cy += bh + 8.0;
         }
-        if state.chat_running {
-            let stream_lines = if state.chat_stream_partial.trim().is_empty() {
-                1usize
-            } else {
-                state
-                    .chat_stream_partial
-                    .chars()
-                    .count()
-                    .div_ceil(chars_per_line)
-                    .clamp(1, 10)
-            };
-            let steps_h = (state.chat_active_steps.len().min(4) as f32) * 20.0;
-            cy += 28.0 + (stream_lines as f32) * 16.5 + steps_h + 10.0;
-        }
-        chat_content_height = cy;
 
         if state.chat_confirm_revert_idx.is_some() {
             let by = chat_panel_rect.y + (chat_panel_rect.height - 146.0).max(56.0);

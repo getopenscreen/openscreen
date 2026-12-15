@@ -156,6 +156,17 @@ pub const PROVIDER_DEFINITIONS: &[ProviderDefinition] = &[
         env_keys: &["OPENAI_COMPATIBLE_API_KEY"],
         setup_hint: "Use a custom OpenAI-compatible base URL.",
     },
+    ProviderDefinition {
+        id: "fal",
+        label: "fal.ai (All-in-One)",
+        default_model: "google/gemini-3.8-flash",
+        supports_reasoning_effort: true,
+        requires_base_url: false,
+        wire_protocol: WireProtocol::OpenAi,
+        base_url: Some("https://fal.run/openrouter/router/openai/v1"),
+        env_keys: &["FAL_KEY", "FAL_API_KEY"],
+        setup_hint: "One fal.ai API key powers Chat AI, Voice Cloning, and PiP Lip-Sync (pay-as-you-go).",
+    },
 ];
 
 pub fn normalize_provider_id(provider: &str) -> Option<&'static str> {
@@ -164,6 +175,7 @@ pub fn normalize_provider_id(provider: &str) -> Option<&'static str> {
         "" => None,
         "claude" | "anthropic-proxy" => Some("anthropic"),
         "gemini" => Some("google"),
+        "fal" | "fal.ai" | "fal-ai" => Some("fal"),
         other => PROVIDER_DEFINITIONS
             .iter()
             .find(|p| p.id == other)

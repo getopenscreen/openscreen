@@ -340,7 +340,8 @@ mod tests {
         assert!(aud_hint.contains('M') && aud_hint.contains('V'));
         assert!(!aud_hint.contains("{{"));
         assert!(crate::ui_model::TTS_PROVIDERS.contains(&"HeyGen"));
-        assert_eq!(crate::ui_model::TTS_PROVIDERS.len(), 5);
+        assert!(crate::ui_model::TTS_PROVIDERS.contains(&"fal.ai"));
+        assert_eq!(crate::ui_model::TTS_PROVIDERS.len(), 6);
 
         state.apply_panel_action(InspectorControlAction::ApplyStudioPreset(1));
         assert_eq!(state.wallpaper_value, "/wallpapers/wallpaper1.jpg");
@@ -758,36 +759,50 @@ mod tests {
         state.apply_panel_action(InspectorControlAction::SelectLlmProvider(0));
         state.model_id = "gemini-3-flash-preview".into();
         state.apply_panel_action(InspectorControlAction::SelectSttLanguage("fr"));
-        state.apply_panel_action(InspectorControlAction::SelectTtsProvider(1)); // ElevenLabs
-        state.tts_voice = "voice_fr_studio".into();
+        state.apply_panel_action(InspectorControlAction::SelectTtsProvider(5)); // fal.ai
+        state.apply_panel_action(InspectorControlAction::SelectFalVoiceModel(
+            "qwen3-tts-1.7b".into(),
+        ));
+        state.apply_panel_action(InspectorControlAction::SelectFalVideoModel(
+            "sync-lipsync-v2-pro".into(),
+        ));
+        state.fal_minimax_voice_id = Some("mm_voice_cached_99".into());
         vault
             .set_secret(&llm_secret_account("google"), &SecretString::new("AIza-roundtrip-key"))
             .unwrap();
         vault
-            .set_secret(&tts_secret_account("elevenlabs"), &SecretString::new("sk-roundtrip-key"))
+            .set_secret(&tts_secret_account("fal"), &SecretString::new("fal-roundtrip-key"))
             .unwrap();
         save_persisted_settings(&temp_dir, &state.to_persisted_settings()).unwrap();
 
         let loaded = load_persisted_settings(&temp_dir);
         assert_eq!(loaded.llm_config.provider, "google");
         assert_eq!(loaded.llm_config.model, "gemini-3-flash-preview");
-        assert_eq!(loaded.tts_audio_config.tts_provider, "elevenlabs");
-        assert_eq!(loaded.tts_audio_config.tts_voice, "voice_fr_studio");
+        assert_eq!(loaded.tts_audio_config.tts_provider, "fal");
+        assert_eq!(loaded.tts_audio_config.fal_voice_model, "qwen3-tts-1.7b");
+        assert_eq!(loaded.tts_audio_config.fal_video_model, "sync-lipsync-v2-pro");
+        assert_eq!(
+            loaded.tts_audio_config.fal_minimax_voice_id.as_deref(),
+            Some("mm_voice_cached_99")
+        );
         assert_eq!(loaded.tts_audio_config.stt_language, "fr");
 
         let mut reloaded = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "fr");
         reloaded.hydrate_settings(temp_dir.clone(), &vault);
         assert_eq!(reloaded.model_id, "gemini-3-flash-preview");
-        assert_eq!(reloaded.tts_voice, "voice_fr_studio");
+        assert_eq!(reloaded.fal_voice_model, "qwen3-tts-1.7b");
+        assert_eq!(reloaded.fal_video_model, "sync-lipsync-v2-pro");
+        assert_eq!(
+            reloaded.fal_minimax_voice_id.as_deref(),
+            Some("mm_voice_cached_99")
+        );
         assert_eq!(reloaded.stt_language, "fr");
         let (llm_key, _) = resolve_provider_api_key(&vault, "google", &[]).unwrap();
         assert_eq!(llm_key.unwrap().expose(), "AIza-roundtrip-key");
-        let (tts_key, _) = resolve_tts_api_key(&vault, "elevenlabs").unwrap();
-        assert_eq!(tts_key.unwrap().expose(), "sk-roundtrip-key");
-        assert_eq!(
-            reloaded.elevenlabs_model_id,
-            crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID
-        );
+        let (tts_key, _) = resolve_tts_api_key(&vault, "fal").unwrap();
+        assert_eq!(tts_key.unwrap().expose(), "fal-roundtrip-key");
+        let (fal_llm_key, _) = resolve_provider_api_key(&vault, "fal", &[]).unwrap();
+        assert_eq!(fal_llm_key.unwrap().expose(), "fal-roundtrip-key");
 
         reloaded.dialog = ActiveDialog::Settings;
         reloaded.settings_tab = SettingsTab::TtsHeygen;
@@ -795,7 +810,11 @@ mod tests {
         assert!(dlg_layout
             .dialog_controls
             .iter()
-            .any(|c| c.id == "dlg.set.tts.voice" && c.value_label == "voice_fr_studio"));
+            .any(|c| c.id == "dlg.set.tts.falVoiceModel" && c.value_label.contains("Qwen3-TTS")));
+        assert!(dlg_layout
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.falVideoModel" && c.value_label.contains("Sync Lipsync v2 Pro")));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1456,7 +1475,10 @@ mod tests {
             .iter()
             .filter(|c| matches!(c.visual, ControlVisual::ProviderCard { .. }))
             .count();
-        assert_eq!(prov_cards, 8, "Chat AI tab must display all 8 BYOK provider cards");
+        assert_eq!(
+            prov_cards, 9,
+            "Chat AI tab must display fal.ai (All-in-One) first + all 8 BYOK provider cards"
+        );
         assert!(
             !set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.hdr"),
             "Voice & Avatar controls must stay compartmentalized off the Chat AI tab"
@@ -1476,8 +1498,8 @@ mod tests {
         assert_eq!(state.dialog_scroll_y, 0.0);
         let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.hdr"));
-        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.modelPick"));
-        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.voicePick"));
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVoiceModel"));
+        assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVideoModel"));
         assert!(voice_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.disclosure"));
 
         state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
@@ -2341,12 +2363,11 @@ mod tests {
         state.dialog = ActiveDialog::Settings;
         state.settings_tab = crate::ui_model::SettingsTab::TtsHeygen;
         let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(voice_lay
-            .dialog_controls
-            .iter()
-            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::SettingsTtsVoice)));
         assert!(voice_lay.dialog_controls.iter().any(|c| {
-            c.action == InspectorControlAction::OpenDropdown(DropdownKind::SettingsElevenLabsModel)
+            c.action == InspectorControlAction::OpenDropdown(DropdownKind::SettingsFalVoiceModel)
+        }));
+        assert!(voice_lay.dialog_controls.iter().any(|c| {
+            c.action == InspectorControlAction::OpenDropdown(DropdownKind::SettingsFalVideoModel)
         }));
         state.settings_tab = crate::ui_model::SettingsTab::AudioStt;
         let stt_lay = compute_editor_layout(&state, 1440.0, 900.0);
@@ -4378,38 +4399,24 @@ mod tests {
         });
 
         let mut state = EditorPilotState::new(doc, ThemeMode::Dark, "en");
-        // Round 15.5 (`#268`, `#269`, `#270`): ElevenLabs + `eleven_v4_turbo` + Auto-clone defaults everywhere;
-        // Gemini & HeyGen hidden from all TTS UI.
-        assert_eq!(state.transcript_insert_provider, "elevenlabs");
+        // Round 18: Unified `fal.ai` defaults (`minimax-2.8-hd` + `sync-lipsync-v2` + Auto-clone);
+        // ElevenLabs, Gemini, HeyGen, Kokoro, & Piper gated off cleanly.
+        assert_eq!(state.transcript_insert_provider, "fal");
         assert_eq!(state.transcript_insert_voice, crate::settings_store::AUTO_CLONE_VOICE_ID);
-        assert_eq!(state.inserted_clip_edit_provider, "elevenlabs");
+        assert_eq!(state.inserted_clip_edit_provider, "fal");
         assert_eq!(
-            state.elevenlabs_model_id,
-            crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID
+            state.fal_voice_model,
+            crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID
+        );
+        assert_eq!(
+            state.fal_video_model,
+            crate::settings_store::DEFAULT_FAL_VIDEO_MODEL_ID
         );
         assert!(!state.transcript_insert_animate_pip);
         assert_eq!(
             crate::settings_store::TTS_PROVIDER_SPECS[state.tts_provider_idx].0,
-            "elevenlabs"
+            "fal"
         );
-        // Live ElevenLabs voice catalog sorts personal clones first & auto-promotes top Pro Clone for `tts_voice`,
-        // while preserving transparent Auto-clone sentinel on `transcript_insert_voice`.
-        state.apply_fetched_elevenlabs_voices(vec![
-            crate::settings_store::TtsVoiceOption {
-                voice_id: "v_pro_user".into(),
-                name: "User Pro Clone".into(),
-                category: "professional".into(),
-                badge: Some("Pro Clone".into()),
-            },
-            crate::settings_store::TtsVoiceOption {
-                voice_id: "21m00Tcm4TlvDq8ikWAM".into(),
-                name: "Rachel".into(),
-                category: "premade".into(),
-                badge: None,
-            },
-        ]);
-        assert_eq!(state.transcript_insert_voice, crate::settings_store::AUTO_CLONE_VOICE_ID);
-        assert_eq!(state.tts_voice, "v_pro_user");
 
         // Verify AI Settings 4-tab pixel hit-testing + UIA exposure (`DEF-R15_5-1` / `DEF-R15_5-2`)
         state.dialog = ActiveDialog::Settings;
@@ -4441,24 +4448,29 @@ mod tests {
             .iter()
             .find(|n| n.automation_id == "openscreen.dialog")
             .expect("openscreen.dialog UIA pane");
-        assert!(dlg_node
-            .children
-            .iter()
-            .any(|n| n.automation_id == "ctrl.dlg.set.tts.modelPick"
-                && n.value.as_deref().is_some_and(|v| v.contains("Eleven v4 Turbo"))));
-        // Round 17 (`#314`): ElevenLabs-only focus hides Kokoro/Piper & omits bottom engine strip completely
+        assert!(dlg_node.children.iter().any(|n| {
+            n.automation_id == "ctrl.dlg.set.tts.falVoiceModel"
+                && n.value.as_deref().is_some_and(|v| v.contains("MiniMax Speech 2.8 HD"))
+        }));
+        // Round 18: Clean `fal.ai`-only Voice & Avatar hides ElevenLabs/Kokoro/Piper & SetupGuide clutter
         assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.div.ttsEngines"));
         assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.enginesHdr"));
         assert!(!lay_set.dialog_controls.iter().any(|c| c.id.starts_with("dlg.set.tts.prov.")));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.setupGuide"));
         assert!(lay_set.dialog_controls.iter().any(|c| {
-            c.id == "dlg.set.tts.setupGuide"
-                && c.action == InspectorControlAction::OpenElevenLabsSetupGuide
+            c.id == "dlg.set.tts.docs"
+                && c.action == InspectorControlAction::OpenExternalUrl("https://docs.fal.ai")
         }));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.key" && c.label == "API Key"));
-        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.modelPick" && c.value_label.contains("Eleven v4 Turbo")));
-        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.voicePick"));
+        assert!(lay_set.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.falVoiceModel"
+                && c.value_label.contains("MiniMax Speech 2.8 HD")
+        }));
+        assert!(lay_set.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.falVideoModel"
+                && c.value_label.contains("Sync Lipsync v2 (Real webcam)")
+        }));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.disclosure"));
-        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.cloneVoice"));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip" && !c.active));
         assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.resetClone"));
         state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
@@ -4466,15 +4478,17 @@ mod tests {
         assert!(state.to_persisted_settings().tts_audio_config.animate_webcam_on_insert);
         state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
         assert!(!state.transcript_insert_animate_pip);
-        state.apply_panel_action(InspectorControlAction::SelectElevenLabsModel("eleven_v4".into()));
-        assert_eq!(state.elevenlabs_model_id, "eleven_v4");
-        state.apply_panel_action(InspectorControlAction::SelectElevenLabsModel(
-            crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID.into(),
+        state.apply_panel_action(InspectorControlAction::SelectFalVoiceModel(
+            "chatterbox-multilingual".into(),
         ));
-        state.set_cached_auto_cloned_voice_id(Some("v_cached_proj_clone"));
-        assert_eq!(state.cached_auto_cloned_voice_id().as_deref(), Some("v_cached_proj_clone"));
+        assert_eq!(state.fal_voice_model, "chatterbox-multilingual");
+        state.apply_panel_action(InspectorControlAction::SelectFalVoiceModel(
+            crate::settings_store::DEFAULT_FAL_VOICE_MODEL_ID.into(),
+        ));
+        state.fal_minimax_voice_id = Some("v_cached_fal_mm".into());
         let lay_set_cached = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_set_cached.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.resetClone"));
+        state.fal_minimax_voice_id = None;
         state.dialog = ActiveDialog::None;
 
         // Round 16 (`#295`): Transcript tab has 0 giant drawer controls (`tr.insertSpeechBtn`, `tr.insertCard.*`),
@@ -4492,36 +4506,26 @@ mod tests {
         assert!(!lay_aud.inspector_controls.iter().any(|c| c.id.starts_with("aud.tts.")));
         state.facet = crate::ui_model::InspectorFacet::Transcript;
 
-        // Verify model & voice dropdowns (`eleven_v4_turbo` default, Gemini/HeyGen excluded,
-        // `Auto-clone from recording` at index 0 ahead of `Pro Clone`)
-        let dd_model = state
+        // Verify `fal.ai` Voice Model & PiP Video Model dropdowns
+        let dd_voice_model = state
             .build_dropdown_for_kind(
-                crate::ui_model::DropdownKind::SettingsElevenLabsModel,
-                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 220.0, height: 28.0 },
+                crate::ui_model::DropdownKind::SettingsFalVoiceModel,
+                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 260.0, height: 28.0 },
             )
             .unwrap();
-        assert_eq!(dd_model.items.len(), crate::settings_store::ELEVENLABS_TTS_MODELS.len());
-        assert_eq!(dd_model.items[0].id, "dd.elModel.eleven_v4_turbo");
-        assert!(dd_model.items[0].checked);
+        assert_eq!(dd_voice_model.items.len(), crate::settings_store::FAL_VOICE_MODELS.len());
+        assert_eq!(dd_voice_model.items[0].id, "dd.falVoice.minimax-2.8-hd");
+        assert!(dd_voice_model.items[0].checked);
 
-        let dd_voice = state
+        let dd_video_model = state
             .build_dropdown_for_kind(
-                crate::ui_model::DropdownKind::SettingsTtsVoice,
-                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 200.0, height: 28.0 },
+                crate::ui_model::DropdownKind::SettingsFalVideoModel,
+                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 260.0, height: 28.0 },
             )
             .unwrap();
-        assert_eq!(dd_voice.items[0].label, "Auto-clone from recording");
-        assert_eq!(dd_voice.items[0].badge.as_deref(), Some("Cached"));
-        assert_eq!(dd_voice.items[1].label, "User Pro Clone");
-        assert_eq!(dd_voice.items[1].badge.as_deref(), Some("Pro Clone"));
-        state.set_cached_auto_cloned_voice_id(None);
-        let dd_voice_uncached = state
-            .build_dropdown_for_kind(
-                crate::ui_model::DropdownKind::SettingsTtsVoice,
-                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 200.0, height: 28.0 },
-            )
-            .unwrap();
-        assert_eq!(dd_voice_uncached.items[0].badge.as_deref(), Some("Auto"));
+        assert_eq!(dd_video_model.items.len(), crate::settings_store::FAL_VIDEO_MODELS.len());
+        assert_eq!(dd_video_model.items[0].id, "dd.falVideo.sync-lipsync-v2");
+        assert!(dd_video_model.items[0].checked);
 
         // Verify seamless ArrowLeft / ArrowRight caret stepping (`|w1` <-> `w1|` <-> `w2|`)
         // and single-key shortcut blocking (`C`, `S`, `Z`, `V`, `A`, `I`, `M` blocked; `Space` & `Ctrl+Z` allowed!)
@@ -4582,7 +4586,8 @@ mod tests {
         assert!(layout_err.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.settings"));
         assert!(layout_err.inspector_controls.iter().any(|c| {
             c.id == "tr.inlineErr.guide"
-                && c.action == InspectorControlAction::OpenElevenLabsSetupGuide
+                && c.label == "fal.ai Docs ↗"
+                && c.action == InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")
         }));
         assert!(layout_err.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.dismiss"));
         state.apply_panel_action(InspectorControlAction::DismissTranscriptInsertBanner);
@@ -4701,147 +4706,212 @@ mod tests {
     }
 
     #[test]
-    fn round17_elevenlabs_only_setup_guide_modal_caps_and_snug_notice() {
-        // 1. Both bundled 2x HiDPI guide PNGs have valid PNG magic headers
-        assert!(crate::bitmap_cache::ELEVENLABS_GUIDE_STEP1_PNG.starts_with(b"\x89PNG\r\n\x1a\n"));
-        assert!(crate::bitmap_cache::ELEVENLABS_GUIDE_STEP2_PNG.starts_with(b"\x89PNG\r\n\x1a\n"));
+    fn round18_fal_unified_ui_chat_ai_voice_avatar_and_snug_notice() {
+        use openscreen_core::secrets::{llm_secret_account, InMemorySecretStore, SecretStore, SecretString};
 
-        // 2. Voice & Avatar renders Setup Guide button, live Plan & Permissions row, and ZERO Kokoro/Piper strip
         let mut state = EditorPilotState::new(
             openscreen_core::document::create_empty_document(
-                "r17_guide",
-                "Round 17",
-                "2026-12-15T18:00:00Z",
+                "r18_fal_ui",
+                "Round 18",
+                "2026-12-15T19:30:00Z",
             ),
             ThemeMode::Dark,
             "en",
         );
+
+        // 1. Chat AI tab puts `fal.ai (All-in-One)` FIRST and preserves ALL 8 existing BYOK LLM providers
         state.dialog = ActiveDialog::Settings;
-        state.settings_tab = crate::ui_model::SettingsTab::TtsHeygen;
-        state.settings_tts_key_status = "Saved (sk_...1234)".into();
-        state.elevenlabs_key_caps = Some(crate::settings_store::ElevenLabsKeyCapabilities {
-            valid_key: true,
-            has_voices_read: true,
-            voice_count: Some(3),
-            has_user_read: true,
-            tier: Some("creator".into()),
-            character_count: Some(12000),
-            character_limit: Some(100000),
-            supports_pip_avatar: Some(false),
-            error_hint: None,
-        });
+        state.settings_tab = crate::ui_model::SettingsTab::Llm;
+        let chat_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let cards: Vec<_> = chat_lay
+            .dialog_controls
+            .iter()
+            .filter(|c| matches!(c.visual, crate::ui_model::ControlVisual::ProviderCard { .. }))
+            .collect();
+        assert_eq!(cards.len(), 9, "fal.ai + all 8 existing BYOK providers");
+        assert_eq!(cards[0].id, "dlg.set.llm.prov.fal");
+        assert_eq!(cards[0].label, "fal.ai (All-in-One)");
+        for pid in [
+            "anthropic",
+            "openai",
+            "google",
+            "mistral",
+            "openrouter",
+            "minimax",
+            "minimax-token-plan",
+            "openai-compatible",
+        ] {
+            assert!(
+                cards.iter().any(|c| c.id == format!("dlg.set.llm.prov.{pid}")),
+                "existing provider card `{pid}` must stay intact"
+            );
+        }
+        // Featured `fal.ai` card must not overlap the row below it
+        assert!(cards[0].rect.y + cards[0].rect.height < cards[1].rect.y);
+
+        // Opening `fal` detail view in Chat AI shows `Get fal.ai key ↗`, OpenRouter base URL, & curated models
+        let fal_idx = crate::settings_store::LLM_PROVIDER_SPECS
+            .iter()
+            .position(|(id, _)| *id == "fal")
+            .unwrap();
+        state.apply_panel_action(InspectorControlAction::SettingsOpenProvider(fal_idx));
+        assert_eq!(state.provider_id, "fal");
+        assert_eq!(state.model_id, "google/gemini-3.8-flash");
+        assert_eq!(
+            state.available_llm_models.len(),
+            crate::settings_store::FAL_LLM_DEFAULT_MODELS.len()
+        );
+        let fal_det = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(fal_det.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.getFalKey"
+                && c.action == InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")
+        }));
+        assert!(fal_det.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.llmBaseUrl"
+                && c.value_label == "https://fal.run/openrouter/router/openai/v1"
+        }));
+        assert!(fal_det.dialog_controls.iter().any(|c| c.id == "dlg.set.llmModelMenu"));
+        assert!(fal_det.dialog_controls.iter().any(|c| c.id == "dlg.set.reasoningEffort"));
+
+        // Saving fal key in shared vault updates BOTH Chat AI and Voice & Avatar statuses
+        let vault = InMemorySecretStore::new();
+        vault
+            .set_secret(&llm_secret_account("fal"), &SecretString::new("fal-live-demo-9999"))
+            .unwrap();
+        state.refresh_credential_statuses(&vault);
+        assert!(state.settings_api_key_status.starts_with("Vault ("));
+        assert!(state.settings_tts_key_status.starts_with("Vault ("));
+
+        // 2. Voice & Avatar tab renders clean `fal.ai` controls with ZERO ElevenLabs/Kokoro/Piper/SetupGuide clutter
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::TtsHeygen,
+        ));
         let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.div.ttsEngines"));
         assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.enginesHdr"));
         assert!(!set_lay.dialog_controls.iter().any(|c| c.id.starts_with("dlg.set.tts.prov.")));
-        assert!(set_lay.dialog_controls.iter().any(|c| {
-            c.id == "dlg.set.tts.caps"
-                && c.label.contains("Plan: Creator (PiP avatar requires Pro+)")
-                && !c.active
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.setupGuide"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.voicePick"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.refreshVoices"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.cloneVoice"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.caps"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| {
+            c.action == InspectorControlAction::OpenElevenLabsSetupGuide
         }));
+
         let hdr = set_lay.dialog_controls.iter().find(|c| c.id == "dlg.set.tts.hdr").unwrap();
-        let guide_btn = set_lay.dialog_controls.iter().find(|c| c.id == "dlg.set.tts.setupGuide").unwrap();
-        assert!(hdr.rect.x + hdr.rect.width < guide_btn.rect.x, "header and Setup Guide button must not overlap");
-
-        // 3. Clicking Setup Guide opens `ActiveDialog::ElevenLabsSetupGuide` with non-zero GuideImages & zero overlap
-        state.apply_panel_action(InspectorControlAction::OpenElevenLabsSetupGuide);
-        assert_eq!(state.dialog, ActiveDialog::ElevenLabsSetupGuide);
-        let guide_lay = compute_editor_layout(&state, 1440.0, 900.0);
-        let panel = guide_lay.dialog_panel.expect("Setup Guide panel rect");
-        assert!(panel.width >= 600.0 && panel.height >= 580.0);
-        assert!(guide_lay.dialog_body_rect.is_some());
-
-        let img1 = guide_lay
-            .dialog_controls
-            .iter()
-            .find(|c| c.id == "dlg.elg.img1" && matches!(c.visual, crate::ui_model::ControlVisual::GuideImage(0)))
-            .expect("GuideImage(0) must be present");
-        let img2 = guide_lay
-            .dialog_controls
-            .iter()
-            .find(|c| c.id == "dlg.elg.img2" && matches!(c.visual, crate::ui_model::ControlVisual::GuideImage(1)))
-            .expect("GuideImage(1) must be present");
-        assert!(img1.rect.width > 300.0 && img1.rect.height > 120.0);
-        assert!(img2.rect.width > 300.0 && img2.rect.height > 200.0);
-        assert!(img1.rect.y + img1.rect.height < img2.rect.y, "Step 1 and Step 2 images must not overlap");
-
-        assert!(guide_lay.dialog_controls.iter().any(|c| {
-            c.id == "dlg.elg.openUrl"
-                && c.action == InspectorControlAction::OpenExternalUrl("https://elevenlabs.io/app/developers/api-keys")
+        assert_eq!(hdr.label, "fal.ai");
+        assert_eq!(hdr.value_label, "Connected ✓");
+        let docs_btn = set_lay.dialog_controls.iter().find(|c| c.id == "dlg.set.tts.docs").unwrap();
+        assert_eq!(docs_btn.label, "fal.ai Docs ↗");
+        assert_eq!(
+            docs_btn.action,
+            InspectorControlAction::OpenExternalUrl("https://docs.fal.ai")
+        );
+        assert!(hdr.rect.x + hdr.rect.width < docs_btn.rect.x, "header and docs button must not overlap");
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.saveKey"));
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.clearKey"));
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.test"));
+        assert!(set_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.getKey"
+                && c.action == InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")
         }));
-        let back_btn = guide_lay
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVoiceModel"));
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.falVideoModel"));
+        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip"));
+
+        // Pairwise non-overlap across all Voice & Avatar body controls
+        let fal_body: Vec<_> = set_lay
             .dialog_controls
             .iter()
-            .find(|c| {
-                c.id == "dlg.elg.back" && c.action == InspectorControlAction::OpenVoiceSettings
-            })
-            .expect("dlg.elg.back fixed footer button");
-        let close_btn = guide_lay
-            .dialog_controls
-            .iter()
-            .find(|c| c.id == "dlg.elg.close" && c.action == InspectorControlAction::DialogCancel)
-            .expect("dlg.elg.close fixed footer button");
-        assert_eq!(
-            crate::ui_model::hit_test_editor_ui(
-                &state,
-                &guide_lay,
-                back_btn.rect.x + back_btn.rect.width * 0.5,
-                back_btn.rect.y + back_btn.rect.height * 0.5,
-            ),
-            Some(crate::ui_model::UiControlHit::PanelControl(
-                InspectorControlAction::OpenVoiceSettings
-            )),
-            "DEF-R17-1: fixed footer Back to Voice & Avatar must never be clipped from hit_test_editor_ui"
-        );
-        assert_eq!(
-            crate::ui_model::hit_test_editor_ui(
-                &state,
-                &guide_lay,
-                close_btn.rect.x + close_btn.rect.width * 0.5,
-                close_btn.rect.y + close_btn.rect.height * 0.5,
-            ),
-            Some(crate::ui_model::UiControlHit::PanelControl(
-                InspectorControlAction::DialogCancel
-            )),
-            "DEF-R17-1: fixed footer Close must never be clipped from hit_test_editor_ui"
-        );
-        // Pairwise non-overlap check across all scrolled body controls in ElevenLabsSetupGuide
-        let body_ctrls: Vec<_> = guide_lay
-            .dialog_controls
-            .iter()
-            .filter(|c| c.id.starts_with("dlg.elg.") && c.id != "dlg.elg.back" && c.id != "dlg.elg.close")
+            .filter(|c| c.id.starts_with("dlg.set.tts."))
             .collect();
-        for pair in body_ctrls.windows(2) {
-            assert!(
-                pair[0].rect.y + pair[0].rect.height <= pair[1].rect.y + 0.5,
-                "Setup Guide controls {} and {} must not overlap",
-                pair[0].id,
-                pair[1].id
-            );
+        for i in 0..fal_body.len() {
+            for j in (i + 1)..fal_body.len() {
+                let a = fal_body[i].rect;
+                let b = fal_body[j].rect;
+                let overlap_x = a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5;
+                let overlap_y = a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "Voice & Avatar controls {} and {} must not overlap: {:?} vs {:?}",
+                    fal_body[i].id,
+                    fal_body[j].id,
+                    a,
+                    b
+                );
+            }
         }
 
-        // Back to Voice & Avatar switches smoothly back to Settings -> TtsHeygen
-        state.apply_panel_action(InspectorControlAction::OpenVoiceSettings);
-        assert_eq!(state.dialog, ActiveDialog::Settings);
-        assert_eq!(state.settings_tab, crate::ui_model::SettingsTab::TtsHeygen);
+        // Selecting PiP video model & caching a clone shows `Reset cloned voice` cleanly
+        state.apply_panel_action(InspectorControlAction::SelectFalVideoModel(
+            "omnihuman-v1.5".into(),
+        ));
+        state.fal_minimax_voice_id = Some("mm_clone_1".into());
+        let cached_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(cached_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.falVideoModel" && c.value_label.contains("OmniHuman v1.5")
+        }));
+        assert!(cached_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.resetClone" && c.label == "Reset cloned voice"
+        }));
 
-        // 4. Transcript error banner has snug height (no 35px empty void!) and non-overlapping Settings + Guide + × buttons
+        // 3. Transcript error/notice banner has snug height & non-overlapping `Open AI Settings`, `fal.ai Docs ↗`, `×`
         state.dialog = ActiveDialog::None;
         state.facet = crate::ui_model::InspectorFacet::Transcript;
-        state.transcript_insert_error = Some(
-            "Auto-clone needs the 'Voices -> Write' permission on your ElevenLabs key. Open Setup Guide to see the exact toggles.".into(),
+        state.transcript_insert_notice = Some(
+            "Inserted as subtitle clip — add a fal.ai key in AI Settings to generate voice".into(),
         );
         let tr_lay = compute_editor_layout(&state, 1440.0, 900.0);
         let box_c = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.box").unwrap();
         assert!(
-            (54.0..=86.0).contains(&box_c.rect.height),
-            "3-line error notice height must be snug (54..=86px), got {}",
+            (40.0..=86.0).contains(&box_c.rect.height),
+            "notice height must be snug (40..=86px), got {}",
             box_c.rect.height
         );
         let b_set = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.settings").unwrap();
         let b_gd = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.guide").unwrap();
         let b_x = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.dismiss").unwrap();
+        assert_eq!(b_gd.label, "fal.ai Docs ↗");
+        assert_eq!(
+            b_gd.action,
+            InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")
+        );
         assert!(b_set.rect.x + b_set.rect.width < b_gd.rect.x);
         assert!(b_gd.rect.x + b_gd.rect.width < b_x.rect.x);
+
+        // 4. Clean success notice omits Settings/Docs clutter (compact dismiss only)
+        state.transcript_insert_notice = Some("fal.ai Sync Lipsync v2 (Real webcam) PiP webcam ready".into());
+        let ok_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.box"));
+        assert!(ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.dismiss"));
+        assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.settings"));
+        assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.guide"));
+
+        // 5. DEF-R18-2: Switching AI Settings tab clears stale status line
+        state.settings_status_line = "Type or paste an API key first".into();
+        state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
+            crate::ui_model::SettingsTab::TtsHeygen,
+        ));
+        assert!(state.settings_status_line.is_empty());
+
+        // 6. DEF-R18-1: Short chat with `chat_scroll_y = f32::MAX` clamps to 0.0 so bubbles & Copy stay visible
+        state.chat_open = true;
+        state.chat_messages = vec!["User: Say OK".into(), "Assistant: OK".into()];
+        state.chat_scroll_y = f32::MAX;
+        let chat_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let copy_btn = chat_lay
+            .chat_controls
+            .iter()
+            .find(|c| c.id == "chat.copy.1")
+            .expect("short chat Copy button must stay inside visible feed even when chat_scroll_y = f32::MAX");
+        assert!(
+            copy_btn.rect.y >= chat_lay.chat_messages_rect.y
+                && copy_btn.rect.y + copy_btn.rect.height
+                    <= chat_lay.chat_messages_rect.y + chat_lay.chat_messages_rect.height,
+            "copy_btn {:?} must sit inside {:?}",
+            copy_btn.rect,
+            chat_lay.chat_messages_rect
+        );
     }
 }

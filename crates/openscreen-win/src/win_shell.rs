@@ -614,6 +614,7 @@ struct AsyncAiJobState {
     pending_voice_clone: Option<Result<crate::settings_store::TtsVoiceOption, String>>,
     inserted_speech_progress: Option<String>,
     pending_auto_cloned_voice: Option<crate::settings_store::TtsVoiceOption>,
+    pending_fal_cloned_voice: Option<(String, String)>,
     pending_reset_clone_done: Option<Result<String, String>>,
 }
 
@@ -2348,6 +2349,28 @@ impl Win32PilotSession {
                     .retain(|v| v.voice_id != vid);
                 self.ctx.state.elevenlabs_voices.insert(0, cloned_voice);
                 self.ctx.state.elevenlabs_voices_loaded = true;
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some((fal_model, cloned_ref)) = ai.pending_fal_cloned_voice.take() {
+                match fal_model.as_str() {
+                    "minimax-2.8-hd" => {
+                        self.ctx.state.fal_minimax_voice_id = Some(cloned_ref);
+                        persist_editor_settings(&self.ctx.state);
+                    }
+                    "qwen3-tts-1.7b" => {
+                        self.ctx
+                            .state
+                            .set_cached_fal_qwen_embedding_url(Some(&cloned_ref));
+                    }
+                    "chatterbox-multilingual" => {
+                        self.ctx
+                            .state
+                            .set_cached_fal_chatterbox_ref_url(Some(&cloned_ref));
+                    }
+                    _ => {}
+                }
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
                 self.ctx.uia_deferred = true;
@@ -6965,7 +6988,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         _ => {}
                     }
                 }
-                spawn_fetch_elevenlabs_voices(ctx, false);
+                if crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED {
+                    spawn_fetch_elevenlabs_voices(ctx, false);
+                }
             }
             ctx.state.dialog = dlg;
             ctx.state.dialog_scroll_y = 0.0;
@@ -7529,9 +7554,18 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::SaveLlmApiKey => {
                     let draft = ctx.state.settings_api_key_draft.trim().to_string();
                     if draft.is_empty() {
-                        let msg = "Type or paste an API key first".to_string();
-                        ctx.state.settings_status_line = msg.clone();
-                        ctx.state.status_banner = Some(msg);
+                        if ctx.state.settings_api_key_status != "Not set" {
+                            let msg = format!(
+                                "Saved settings for `{}` (using existing key)",
+                                ctx.state.provider_id
+                            );
+                            ctx.state.settings_status_line = msg.clone();
+                            ctx.state.status_banner = Some(msg);
+                        } else {
+                            let msg = "Type or paste an API key first".to_string();
+                            ctx.state.settings_status_line = msg.clone();
+                            ctx.state.status_banner = Some(msg);
+                        }
                     } else {
                         let vault = open_native_vault();
                         let acct = llm_secret_account(&ctx.state.provider_id);
@@ -7554,6 +7588,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     let vault = open_native_vault();
                     if let Err(err) = vault.delete_secret(&llm_secret_account(&ctx.state.provider_id)) {
                         eprintln!("[win_shell] delete LLM secret failed: {err:#}");
+                    }
+                    if ctx.state.provider_id == "fal" {
+                        let _ = vault.delete_secret("openscreen.tts.fal");
                     }
                     ctx.state.settings_api_key_draft.clear();
                     ctx.state.refresh_credential_statuses(vault.as_ref());
@@ -7648,7 +7685,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             Ok(()) => {
                                 ctx.state.settings_tts_key_draft.clear();
                                 ctx.state.refresh_credential_statuses(vault.as_ref());
-                                if tts_id == "elevenlabs" {
+                                if tts_id == "elevenlabs"
+                                    && crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED
+                                {
                                     ctx.state.elevenlabs_voices_loaded = false;
                                     ctx.state.elevenlabs_key_caps_probed = false;
                                     spawn_fetch_elevenlabs_voices(ctx, true);
@@ -7671,6 +7710,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if let Err(err) = vault.delete_secret(&tts_secret_account(tts_id)) {
                         eprintln!("[win_shell] delete TTS secret failed: {err:#}");
                     }
+                    if tts_id == "fal" {
+                        let _ = vault.delete_secret("openscreen.tts.fal");
+                    }
                     ctx.state.settings_tts_key_draft.clear();
                     if tts_id == "elevenlabs" {
                         ctx.state.elevenlabs_key_caps = None;
@@ -7681,7 +7723,14 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.settings_status_line = format!("Cleared {label} key");
                 }
                 InspectorControlAction::TestTtsVoice => {
-                    spawn_probe_elevenlabs_caps(ctx, true);
+                    let active_tts_id = TTS_PROVIDER_SPECS
+                        [ctx.state.tts_provider_idx % TTS_PROVIDER_SPECS.len()]
+                        .0;
+                    if active_tts_id == "elevenlabs"
+                        && crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED
+                    {
+                        spawn_probe_elevenlabs_caps(ctx, true);
+                    }
                     if !ctx.state.settings_testing_tts && !ctx.state.tts_running {
                         ctx.state.settings_testing_tts = true;
                         spawn_tts_synthesis(ctx);
@@ -7696,8 +7745,10 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::OpenVoiceSettings => {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::OpenVoiceSettings);
-                    spawn_fetch_elevenlabs_voices(ctx, false);
-                    spawn_probe_elevenlabs_caps(ctx, false);
+                    if crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED {
+                        spawn_fetch_elevenlabs_voices(ctx, false);
+                        spawn_probe_elevenlabs_caps(ctx, false);
+                    }
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
@@ -7713,7 +7764,13 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     if url.starts_with("https://") {
                         let ok = open_url_in_browser(hwnd, url);
                         ctx.state.status_banner = Some(if ok {
-                            "Opened ElevenLabs API Keys in your browser".into()
+                            if url.contains("fal.ai") {
+                                "Opened fal.ai in your browser".into()
+                            } else if url.contains("elevenlabs.io") {
+                                "Opened ElevenLabs API Keys in your browser".into()
+                            } else {
+                                format!("Opened {url} in your browser")
+                            }
                         } else {
                             format!("Open in browser: {url}")
                         });
@@ -7723,7 +7780,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::DialogSettingsTab(tab) => {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::DialogSettingsTab(tab));
-                    if tab == SettingsTab::TtsHeygen {
+                    if tab == SettingsTab::TtsHeygen
+                        && crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED
+                    {
                         spawn_fetch_elevenlabs_voices(ctx, false);
                         spawn_probe_elevenlabs_caps(ctx, false);
                     }
@@ -7735,13 +7794,17 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.input_all_selected = false;
                     ctx.state
                         .apply_panel_action(InspectorControlAction::OpenTranscriptInsertCard);
-                    spawn_fetch_elevenlabs_voices(ctx, false);
+                    if crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED {
+                        spawn_fetch_elevenlabs_voices(ctx, false);
+                    }
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
                 }
                 InspectorControlAction::RefreshElevenLabsVoices => {
-                    spawn_fetch_elevenlabs_voices(ctx, true);
+                    if crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED {
+                        spawn_fetch_elevenlabs_voices(ctx, true);
+                    }
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
@@ -7759,7 +7822,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.uia_deferred = true;
                 }
                 InspectorControlAction::SelectSettingsTtsVoice(_)
-                | InspectorControlAction::SelectElevenLabsModel(_) => {
+                | InspectorControlAction::SelectElevenLabsModel(_)
+                | InspectorControlAction::SelectFalVoiceModel(_)
+                | InspectorControlAction::SelectFalVideoModel(_) => {
                     ctx.state.apply_panel_action(act);
                     if let Err(err) = save_persisted_settings(
                         &ctx.state.settings_dir,
@@ -7869,7 +7934,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         DropdownKind::SettingsTtsVoice
                             | DropdownKind::TranscriptInsertVoice
                             | DropdownKind::InsertedClipVoice
-                    ) {
+                    ) && crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED
+                    {
                         spawn_fetch_elevenlabs_voices(ctx, false);
                     }
                     let layout = current_layout(ctx, hwnd);
@@ -8967,6 +9033,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 };
 
                 ctx.state.ime.committed.clear();
+                let hist_clone = ctx.state.chat_history.clone();
                 let checkpoint_idx = ctx.state.chat_history.len();
                 ctx.state
                     .chat_checkpoints
@@ -9003,7 +9070,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 let model = ctx.state.model_id.clone();
                 let allow_agent_edits = ctx.state.allow_agent_edits;
                 let doc_clone = ctx.state.doc.clone();
-                let hist_clone = ctx.state.chat_history.clone();
                 let prompt_owned = prompt.clone();
                 std::thread::spawn(move || {
                     let mut transport = HttpsSseTransport::new(cfg);
@@ -9325,6 +9391,20 @@ fn execute_dropdown_action(
                 UiControlHit::PanelControl(InspectorControlAction::SelectElevenLabsModel(mid)),
             );
         }
+        DropdownOptionAction::SelectFalVoiceModel(mid) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectFalVoiceModel(mid)),
+            );
+        }
+        DropdownOptionAction::SelectFalVideoModel(mid) => {
+            handle_ui_hit(
+                hwnd,
+                ctx,
+                UiControlHit::PanelControl(InspectorControlAction::SelectFalVideoModel(mid)),
+            );
+        }
     }
 }
 
@@ -9463,6 +9543,21 @@ fn spawn_clone_voice_from_recording(ctx: &mut EditorWindowCtx) {
 }
 
 fn spawn_reset_project_voice_clone(ctx: &mut EditorWindowCtx) {
+    let active_tts_id = TTS_PROVIDER_SPECS
+        [ctx.state.tts_provider_idx % TTS_PROVIDER_SPECS.len()]
+        .0;
+    if active_tts_id == "fal" || !crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED {
+        ctx.state.fal_minimax_voice_id = None;
+        ctx.state.set_cached_fal_qwen_embedding_url(None);
+        ctx.state.set_cached_fal_chatterbox_ref_url(None);
+        ctx.state.set_cached_auto_cloned_voice_id(None);
+        persist_editor_settings(&ctx.state);
+        let msg = "Cleared cached fal.ai cloned voice".to_owned();
+        ctx.state.voice_clone_status = msg.clone();
+        ctx.state.settings_status_line = msg.clone();
+        ctx.state.status_banner = Some(msg);
+        return;
+    }
     let Some(cached_id) = ctx.state.cached_auto_cloned_voice_id() else {
         ctx.state.status_banner = Some("No cached project voice clone to reset".into());
         return;
@@ -9572,13 +9667,17 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
         match resolve_tts_api_key(vault.as_ref(), &provider) {
             Ok((Some(sec), _)) => sec.expose().to_owned(),
             _ => {
-                // Pure Descript graceful fallback (`#295`): when no ElevenLabs key is configured,
+                // Pure Descript graceful fallback (`#295`): when no API key is configured,
                 // immediately insert as a subtitle-only atomic freeze-frame clip + clean notice!
                 subtitle_only = true;
-                no_key_subtitle_notice = Some(
-                    "Inserted as subtitle clip — add an ElevenLabs key in AI Settings to generate voice"
-                        .to_owned(),
-                );
+                no_key_subtitle_notice = Some(if provider == "fal" {
+                    "Inserted as subtitle clip — add a fal.ai key in AI Settings to generate voice"
+                        .to_owned()
+                } else {
+                    format!(
+                        "Inserted as subtitle clip — add a {provider} key in AI Settings to generate voice"
+                    )
+                });
                 String::new()
             }
         }
@@ -9667,15 +9766,27 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             (aid, path, cam_info, cut_sec, w, h, fps)
         };
 
-    let cached_clone_id = ctx.state.cached_auto_cloned_voice_id();
+    let fal_voice_model = ctx.state.fal_voice_model.clone();
+    let fal_video_model = ctx.state.fal_video_model.clone();
+    let cached_clone_id = if provider == "fal" {
+        match fal_voice_model.as_str() {
+            "minimax-2.8-hd" => ctx.state.fal_minimax_voice_id.clone(),
+            "qwen3-tts-1.7b" => ctx.state.cached_fal_qwen_embedding_url(),
+            "chatterbox-multilingual" => ctx.state.cached_fal_chatterbox_ref_url(),
+            _ => None,
+        }
+    } else {
+        ctx.state.cached_auto_cloned_voice_id()
+    };
     let wants_auto_clone = !subtitle_only
-        && provider == "elevenlabs"
-        && voice == crate::settings_store::AUTO_CLONE_VOICE_ID;
+        && ((provider == "fal"
+            && (voice.trim().is_empty() || voice == crate::settings_store::AUTO_CLONE_VOICE_ID))
+            || (provider == "elevenlabs" && voice == crate::settings_store::AUTO_CLONE_VOICE_ID));
     let need_clone_now = wants_auto_clone && cached_clone_id.is_none();
     let wants_animate_pip = !subtitle_only
         && regenerate_clip_id.is_none()
         && caption_lane != "voiceover"
-        && provider == "elevenlabs"
+        && matches!(provider.as_str(), "fal" | "elevenlabs")
         && ctx.state.transcript_insert_animate_pip
         && host_webcam_info.as_ref().is_some_and(|(p, _, _)| p.is_file());
     let total_steps: u8 = match (need_clone_now, wants_animate_pip) {
@@ -9684,11 +9795,19 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
         (false, false) => 1,
     };
 
-    let first_speech_sec = crate::transcript_ops::build_transcript_words(&ctx.state.doc, &caption_lane)
-        .into_iter()
+    let transcript_words =
+        crate::transcript_ops::build_transcript_words(&ctx.state.doc, &caption_lane);
+    let first_speech_sec = transcript_words
+        .iter()
         .find(|w| !w.trimmed)
         .map(|w| w.start_sec)
         .unwrap_or(0.0);
+    let reference_sample_text: String = transcript_words
+        .iter()
+        .filter(|w| !w.trimmed && w.start_sec <= first_speech_sec + 35.0)
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
     let project_title = {
         let t = ctx.state.doc.project.title.trim();
         if t.is_empty() {
@@ -9734,11 +9853,64 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             openscreen_core::document::InsertedSpeechMode::Voice
         };
 
-        // Step 1 (transparent single-pass Auto-Clone when selected and not yet cached on project)
+        // Step 1 (transparent single-pass Auto-Clone when selected and not yet cached)
         let mut effective_voice = voice.clone();
         if wants_auto_clone {
             if let Some(cid) = cached_clone_id {
                 effective_voice = cid;
+            } else if provider == "fal" {
+                push_progress(format!(
+                    "Step 1/{total_steps} · Cloning speaker voice from recording…"
+                ));
+                let Some(media_path) = host_video_path.as_deref().filter(|p| p.is_file()) else {
+                    if let Ok(mut j) = ai_arc.lock() {
+                        j.pending_inserted_speech_error = Some(
+                            "Auto-clone needs a recording file on disk — check your project media."
+                                .into(),
+                        );
+                    }
+                    return;
+                };
+                let sample_wav = config_dir
+                    .join("tts_cache")
+                    .join(format!("{}.wav", next_unique_id("fal_clone_sample")));
+                let ref_txt_opt = (!reference_sample_text.trim().is_empty())
+                    .then_some(reference_sample_text.as_str());
+                let clone_res = crate::settings_store::extract_voice_clone_sample_wav(
+                    media_path,
+                    &sample_wav,
+                    first_speech_sec,
+                    35.0,
+                )
+                .and_then(|_| {
+                    crate::settings_store::fal_clone_voice_from_recording(
+                        &api_key,
+                        &fal_voice_model,
+                        &sample_wav,
+                        ref_txt_opt,
+                        &cancel_flag,
+                        &mut |p| push_progress(format!("Step 1/{total_steps} · {p}")),
+                    )
+                });
+                let _ = std::fs::remove_file(&sample_wav);
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                match clone_res {
+                    Ok(cloned_ref) => {
+                        effective_voice = cloned_ref.clone();
+                        if let Ok(mut j) = ai_arc.lock() {
+                            j.pending_fal_cloned_voice =
+                                Some((fal_voice_model.clone(), cloned_ref));
+                        }
+                    }
+                    Err(err) => {
+                        if let Ok(mut j) = ai_arc.lock() {
+                            j.pending_inserted_speech_error = Some(format!("{err:#}"));
+                        }
+                        return;
+                    }
+                }
             } else {
                 push_progress(format!(
                     "Step 1/{total_steps} · Cloning speaker voice from recording…"
@@ -9805,18 +9977,25 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             } else if total_steps == 2 {
                 "Step 1/2 · Generating speech…".to_owned()
             } else if wants_auto_clone {
-                "Generating speech with project cloned voice…".to_owned()
+                "Generating speech with cloned voice…".to_owned()
             } else {
                 format!("Generating {provider} speech…")
             };
             push_progress(step_msg);
-            match crate::settings_store::synthesize_tts_take_with_model(
+            let chosen_model_id = if provider == "fal" {
+                fal_voice_model.as_str()
+            } else {
+                el_model_id.as_str()
+            };
+            match crate::settings_store::synthesize_tts_take_with_options(
                 &config_dir,
                 &provider,
                 &effective_voice,
                 &spoken_text,
                 &api_key,
-                Some(&el_model_id),
+                Some(chosen_model_id),
+                Some(&language),
+                &cancel_flag,
             ) {
                 Ok(out) => (Some(out.file_path), out.duration_sec.max(0.35)),
                 Err(err) => {
@@ -9858,7 +10037,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             return;
         }
 
-        // Step 3 (optional single-pass PiP webcam avatar via `creatify-aurora-2` `inline_base64`)
+        // Step 3 (optional single-pass PiP webcam lip-sync / avatar)
         let mut final_webcam_mode = openscreen_core::document::InsertedWebcamMode::HideWebcam;
         let mut final_animated_webcam_path: Option<String> = None;
         let mut completion_notice: Option<String> = no_key_subtitle_notice;
@@ -9866,9 +10045,9 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
         if wants_animate_pip {
             if let Some((cam_path, cam_w, cam_h)) = host_webcam_info.as_ref() {
                 push_progress(format!(
-                    "Step {total_steps}/{total_steps} · Generating webcam avatar (PiP)…"
+                    "Step {total_steps}/{total_steps} · Generating webcam PiP lip-sync…"
                 ));
-                match crate::settings_store::generate_webcam_continuity_clip(
+                match crate::settings_store::generate_webcam_continuity_clip_with_model(
                     &config_dir,
                     &provider,
                     &api_key,
@@ -9880,6 +10059,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                     *cam_w,
                     *cam_h,
                     vid_fps,
+                    (provider == "fal").then_some(fal_video_model.as_str()),
                     &cancel_flag,
                 ) {
                     Ok(crate::settings_store::ContinuityVideoOutcome::Ready {
@@ -9994,7 +10174,12 @@ fn spawn_animate_inserted_webcam_job(ctx: &mut EditorWindowCtx, clip_id: String)
     };
 
     let vault = open_native_vault();
-    let provider = meta.provider.clone();
+    let provider = if crate::settings_store::is_tts_provider_enabled(&meta.provider) {
+        meta.provider.clone()
+    } else {
+        crate::settings_store::DEFAULT_TTS_PROVIDER_ID.to_owned()
+    };
+    let fal_video_model = ctx.state.fal_video_model.clone();
     let api_key = match resolve_tts_api_key(vault.as_ref(), &provider) {
         Ok((Some(sec), _)) => sec.expose().to_owned(),
         _ => {
@@ -10045,7 +10230,7 @@ fn spawn_animate_inserted_webcam_job(ctx: &mut EditorWindowCtx, clip_id: String)
                 .ok()
                 .map(|_| extracted_wav.clone())
         });
-        let outcome = crate::settings_store::generate_webcam_continuity_clip(
+        let outcome = crate::settings_store::generate_webcam_continuity_clip_with_model(
             &config_dir,
             &provider,
             &api_key,
@@ -10057,6 +10242,7 @@ fn spawn_animate_inserted_webcam_job(ctx: &mut EditorWindowCtx, clip_id: String)
             cam_w,
             cam_h,
             fps,
+            (provider == "fal").then_some(fal_video_model.as_str()),
             &cancel_flag,
         );
         let _ = std::fs::remove_file(&extracted_wav);
@@ -10156,21 +10342,36 @@ fn spawn_tts_synthesis(ctx: &mut EditorWindowCtx) {
     let config_dir = ctx.state.settings_dir.clone();
     let tts_id_owned = tts_id.to_string();
     let label_owned = label.to_string();
-    let voice = ctx.state.tts_voice.clone();
-    let el_model_id = ctx.state.elevenlabs_model_id.clone();
+    let voice = if tts_id == "fal" {
+        if ctx.state.fal_voice_model == "minimax-2.8-hd" {
+            ctx.state.fal_minimax_voice_id.clone().unwrap_or_default()
+        } else {
+            String::new()
+        }
+    } else {
+        ctx.state.tts_voice.clone()
+    };
+    let chosen_model_id = if tts_id == "fal" {
+        ctx.state.fal_voice_model.clone()
+    } else {
+        ctx.state.elevenlabs_model_id.clone()
+    };
+    let stt_language = ctx.state.stt_language.clone();
     let start_sec = ctx.state.timeline_sec.max(0.0);
     let clip_id = ctx.state.active_clip_for_edit().map(|c| c.id.clone());
     ctx.state.settings_status_line = format!("Generating {label_owned} AI Speech…");
     ctx.state.status_banner = Some(format!("Generating {label_owned} AI Speech…"));
 
     std::thread::spawn(move || {
-        let res = crate::settings_store::synthesize_tts_take_with_model(
+        let res = crate::settings_store::synthesize_tts_take_with_options(
             &config_dir,
             &tts_id_owned,
             &voice,
             &spoken_text,
             &api_key,
-            Some(&el_model_id),
+            Some(&chosen_model_id),
+            Some(&stt_language),
+            &cancel_flag,
         );
         if cancel_flag.load(Ordering::Relaxed) {
             if let Ok(mut j) = ai_arc.lock() {

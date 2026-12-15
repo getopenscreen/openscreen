@@ -176,6 +176,7 @@ impl AppMcpSpeechBackend {
             return None;
         }
         let env_keys: &[&str] = match provider_id {
+            "fal" => &["FAL_KEY", "FAL_API_KEY"],
             "elevenlabs" => &["ELEVENLABS_API_KEY"],
             "heygen" => &["HEYGEN_API_KEY"],
             "gemini" => &[
@@ -252,6 +253,10 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             crate::settings_store::default_voice_for_tts_provider(&req.provider).to_owned()
         });
         let mut voice_id = requested_voice.clone();
+        let mut persisted_settings =
+            crate::settings_store::load_persisted_settings(&self.config_dir);
+        let fal_voice_model = persisted_settings.tts_audio_config.fal_voice_model.clone();
+        let fal_video_model = persisted_settings.tts_audio_config.fal_video_model.clone();
         let (audio_wav, dur_sec) = if req.subtitle_only {
             let est = ((req.text.split_whitespace().count() as f64) * 0.42).clamp(1.2, 12.0);
             (None, est)
@@ -262,7 +267,122 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
                     anyhow::anyhow!("API key for `{p}` is not configured in env or OS vault")
                 })?,
             };
-            if req.provider == "elevenlabs"
+            if req.provider == "fal" && voice_id == crate::settings_store::AUTO_CLONE_VOICE_ID {
+                let cached_fal = match fal_voice_model.as_str() {
+                    "minimax-2.8-hd" => persisted_settings
+                        .tts_audio_config
+                        .fal_minimax_voice_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned),
+                    "qwen3-tts-1.7b" => doc
+                        .legacy_editor
+                        .as_ref()
+                        .and_then(|v| v.get("falQwenSpeakerEmbeddingUrl"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned),
+                    "chatterbox-multilingual" => doc
+                        .legacy_editor
+                        .as_ref()
+                        .and_then(|v| v.get("falChatterboxRefAudioUrl"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned),
+                    _ => None,
+                };
+                if let Some(cid) = cached_fal {
+                    voice_id = cid;
+                } else if let Some(media) = host_path.as_deref().filter(|p| p.is_file()) {
+                    let first_speech_sec = words
+                        .iter()
+                        .find(|w| !w.trimmed)
+                        .map(|w| w.start_sec)
+                        .unwrap_or(0.0);
+                    let ref_text: String = words
+                        .iter()
+                        .filter(|w| !w.trimmed && w.start_sec <= first_speech_sec + 35.0)
+                        .map(|w| w.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let tmp_wav = self
+                        .config_dir
+                        .join("tts_cache")
+                        .join(format!("{}.wav", next_unique_id("mcp_fal_clone")));
+                    let cancel = AtomicBool::new(false);
+                    let cloned = crate::settings_store::extract_voice_clone_sample_wav(
+                        media,
+                        &tmp_wav,
+                        first_speech_sec,
+                        35.0,
+                    )
+                    .and_then(|_| {
+                        crate::settings_store::fal_clone_voice_from_recording(
+                            &api_key,
+                            &fal_voice_model,
+                            &tmp_wav,
+                            (!ref_text.trim().is_empty()).then_some(ref_text.as_str()),
+                            &cancel,
+                            &mut |_| {},
+                        )
+                    });
+                    let _ = fs::remove_file(&tmp_wav);
+                    let cloned_ref = cloned?;
+                    voice_id = cloned_ref.clone();
+                    match fal_voice_model.as_str() {
+                        "minimax-2.8-hd" => {
+                            persisted_settings.tts_audio_config.fal_minimax_voice_id =
+                                Some(cloned_ref);
+                            let _ = crate::settings_store::save_persisted_settings(
+                                &self.config_dir,
+                                &persisted_settings,
+                            );
+                        }
+                        "qwen3-tts-1.7b" => {
+                            if !doc
+                                .legacy_editor
+                                .as_ref()
+                                .is_some_and(serde_json::Value::is_object)
+                            {
+                                doc.legacy_editor = Some(serde_json::json!({}));
+                            }
+                            if let Some(obj) = doc
+                                .legacy_editor
+                                .as_mut()
+                                .and_then(serde_json::Value::as_object_mut)
+                            {
+                                obj.insert(
+                                    "falQwenSpeakerEmbeddingUrl".into(),
+                                    serde_json::Value::String(cloned_ref),
+                                );
+                            }
+                        }
+                        "chatterbox-multilingual" => {
+                            if !doc
+                                .legacy_editor
+                                .as_ref()
+                                .is_some_and(serde_json::Value::is_object)
+                            {
+                                doc.legacy_editor = Some(serde_json::json!({}));
+                            }
+                            if let Some(obj) = doc
+                                .legacy_editor
+                                .as_mut()
+                                .and_then(serde_json::Value::as_object_mut)
+                            {
+                                obj.insert(
+                                    "falChatterboxRefAudioUrl".into(),
+                                    serde_json::Value::String(cloned_ref),
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            } else if req.provider == "elevenlabs"
                 && voice_id == crate::settings_store::AUTO_CLONE_VOICE_ID
             {
                 let cached = doc
@@ -336,16 +456,18 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
                     }
                 }
             }
-            let persisted_model = crate::settings_store::load_persisted_settings(&self.config_dir)
-                .tts_audio_config
-                .elevenlabs_model_id;
+            let persisted_model = if req.provider == "fal" {
+                fal_voice_model.as_str()
+            } else {
+                persisted_settings.tts_audio_config.elevenlabs_model_id.as_str()
+            };
             let out = crate::settings_store::synthesize_tts_take_with_model(
                 &self.config_dir,
                 &req.provider,
                 &voice_id,
                 &req.text,
                 &api_key,
-                Some(&persisted_model),
+                Some(persisted_model),
             )?;
             (Some(out.file_path), out.duration_sec.max(0.35))
         };
@@ -388,7 +510,7 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             {
                 let api_key = self.resolve_key(&req.provider).unwrap_or_default();
                 let cancel = AtomicBool::new(false);
-                match crate::settings_store::generate_webcam_continuity_clip(
+                match crate::settings_store::generate_webcam_continuity_clip_with_model(
                     &self.config_dir,
                     &req.provider,
                     &api_key,
@@ -400,6 +522,7 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
                     cam.width.unwrap_or(1280),
                     cam.height.unwrap_or(720),
                     fps,
+                    (req.provider == "fal").then_some(fal_video_model.as_str()),
                     &cancel,
                 )? {
                     crate::settings_store::ContinuityVideoOutcome::Ready {

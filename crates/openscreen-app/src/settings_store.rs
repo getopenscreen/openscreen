@@ -2427,6 +2427,64 @@ pub fn is_paid_plan_error(status: u16, body: &str) -> bool {
         || lower.contains("upgrade")
 }
 
+/// Select the best supported H.264/MP4 video encoder flags from `ffmpeg -encoders` output
+/// so Windows LGPL builds (`libopenh264`), macOS (`h264_videotoolbox`), and Linux system builds
+/// (`libx264` / `mpeg4`) all succeed without hardcoding an absent encoder.
+fn select_h264_encoder_args_from_list(
+    encoders_output: &str,
+    is_macos: bool,
+) -> &'static [&'static str] {
+    let has_encoder = |name: &str| -> bool {
+        encoders_output.lines().any(|line| {
+            let mut parts = line.split_whitespace();
+            matches!(
+                (parts.next(), parts.next()),
+                (Some(flags), Some(enc))
+                    if flags.len() == 6 && flags.starts_with('V') && enc == name
+            )
+        })
+    };
+
+    if is_macos {
+        if has_encoder("h264_videotoolbox") {
+            return &["-c:v", "h264_videotoolbox", "-allow_sw", "1"];
+        }
+        if has_encoder("libopenh264") {
+            return &["-c:v", "libopenh264"];
+        }
+        if has_encoder("libx264") {
+            return &["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"];
+        }
+    } else {
+        if has_encoder("libopenh264") {
+            return &["-c:v", "libopenh264"];
+        }
+        if has_encoder("libx264") {
+            return &["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"];
+        }
+        if has_encoder("h264_mf") {
+            return &["-c:v", "h264_mf"];
+        }
+    }
+    &["-c:v", "mpeg4", "-q:v", "3"]
+}
+
+fn select_h264_encoder_args(ffmpeg: &Path) -> &'static [&'static str] {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    configure_hidden_command(&mut cmd);
+    if let Ok(out) = cmd.args(["-hide_banner", "-encoders"]).output() {
+        if out.status.success() {
+            let list = String::from_utf8_lossy(&out.stdout);
+            return select_h264_encoder_args_from_list(&list, cfg!(target_os = "macos"));
+        }
+    }
+    if cfg!(target_os = "macos") {
+        &["-c:v", "h264_videotoolbox", "-allow_sw", "1"]
+    } else {
+        &["-c:v", "libopenh264"]
+    }
+}
+
 /// Build an LGPL-compliant freeze-frame `.mp4` clip (`ext:synth_N.mp4`) holding the cut frame of
 /// `host_video_path` at `cut_source_sec` for `duration_sec`, muxed with `audio_wav_path` (or
 /// video-only when `audio_wav_path` is `None` for `SubtitleOnly` mode).
@@ -2485,11 +2543,7 @@ pub fn build_freeze_frame_extension_clip(
         cmd.args(["-map", "1:a"]);
     }
 
-    if cfg!(target_os = "macos") {
-        cmd.args(["-c:v", "h264_videotoolbox", "-allow_sw", "1"]);
-    } else {
-        cmd.args(["-c:v", "libopenh264"]);
-    }
+    cmd.args(select_h264_encoder_args(&ffmpeg));
     cmd.args(["-pix_fmt", "yuv420p"]);
     if audio_wav_path.is_some_and(Path::is_file) {
         cmd.args(["-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"]);
@@ -2650,11 +2704,7 @@ fn conform_continuity_webcam_clip(
         cmd.args(["-vf", &vf]);
     }
 
-    if cfg!(target_os = "macos") {
-        cmd.args(["-c:v", "h264_videotoolbox", "-allow_sw", "1"]);
-    } else {
-        cmd.args(["-c:v", "libopenh264"]);
-    }
+    cmd.args(select_h264_encoder_args(ffmpeg));
     cmd.args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", "-t", &dur_str])
         .arg(out_mp4);
 
@@ -4140,5 +4190,32 @@ mod tests {
         assert_eq!(ELEVENLABS_TTS_MODELS[0], ("eleven_v4_turbo", "Eleven v4 Turbo"));
         assert!(delete_elevenlabs_voice("", "v_123").is_err());
         assert!(delete_elevenlabs_voice("sk_test", AUTO_CLONE_VOICE_ID).is_err());
+    }
+
+    #[test]
+    fn select_h264_encoder_args_handles_windows_linux_macos_and_fallback() {
+        let win_lgpl = " V..... libopenh264          OpenH264 H.264\n V.S... mpeg4                MPEG-4\n";
+        assert_eq!(
+            select_h264_encoder_args_from_list(win_lgpl, false),
+            &["-c:v", "libopenh264"]
+        );
+
+        let linux_sys = " V....D libx264              libx264 H.264 / AVC\n V.S... mpeg4                MPEG-4\n";
+        assert_eq!(
+            select_h264_encoder_args_from_list(linux_sys, false),
+            &["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+        );
+
+        let mac_vt = " V....D h264_videotoolbox    VideoToolbox H.264\n V....D libx264              libx264 H.264\n";
+        assert_eq!(
+            select_h264_encoder_args_from_list(mac_vt, true),
+            &["-c:v", "h264_videotoolbox", "-allow_sw", "1"]
+        );
+
+        let minimal = " A....D aac                  AAC\n";
+        assert_eq!(
+            select_h264_encoder_args_from_list(minimal, false),
+            &["-c:v", "mpeg4", "-q:v", "3"]
+        );
     }
 }

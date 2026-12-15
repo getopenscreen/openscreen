@@ -1554,14 +1554,19 @@ int wmain(int argc, wchar_t* argv[]) {
         }
 
         if (config.captureMic) {
-            if (!microphoneCapture.start([&](const BYTE* data, DWORD byteCount, int64_t timestampHns, int64_t durationHns) {
+            if (!microphoneCapture.start([&](
+                    const BYTE* data,
+                    DWORD byteCount,
+                    int64_t timestampHns,
+                    int64_t durationHns,
+                    uint64_t precedingGapFrames) {
                     (void)timestampHns;
                     (void)durationHns;
                     if (control.stopRequested || !audioMixer) {
                         return;
                     }
 
-                    audioMixer->pushMicrophone(data, byteCount);
+                    audioMixer->pushMicrophone(data, byteCount, precedingGapFrames);
                 })) {
                 std::cerr << "ERROR: Failed to start WASAPI microphone capture" << std::endl;
                 audioMixer->stop();
@@ -1570,14 +1575,19 @@ int wmain(int argc, wchar_t* argv[]) {
         }
 
         if (config.captureSystemAudio) {
-            if (!loopbackCapture.start([&](const BYTE* data, DWORD byteCount, int64_t timestampHns, int64_t durationHns) {
+            if (!loopbackCapture.start([&](
+                    const BYTE* data,
+                    DWORD byteCount,
+                    int64_t timestampHns,
+                    int64_t durationHns,
+                    uint64_t precedingGapFrames) {
                     (void)timestampHns;
                     (void)durationHns;
                     if (control.stopRequested || !audioMixer) {
                         return;
                     }
 
-                    audioMixer->pushSystem(data, byteCount);
+                    audioMixer->pushSystem(data, byteCount, precedingGapFrames);
                 })) {
                 std::cerr << "ERROR: Failed to start WASAPI loopback capture" << std::endl;
                 microphoneCapture.stop();

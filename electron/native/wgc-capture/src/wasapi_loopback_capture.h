@@ -22,7 +22,12 @@ enum class WasapiCaptureEndpoint {
 
 class WasapiLoopbackCapture {
 public:
-    using AudioCallback = std::function<void(const BYTE* data, DWORD byteCount, int64_t timestampHns, int64_t durationHns)>;
+    using AudioCallback = std::function<void(
+        const BYTE* data,
+        DWORD byteCount,
+        int64_t timestampHns,
+        int64_t durationHns,
+        uint64_t precedingGapFrames)>;
 
     WasapiLoopbackCapture() = default;
     ~WasapiLoopbackCapture();

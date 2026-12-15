@@ -13,7 +13,6 @@
 namespace {
 
 constexpr REFERENCE_TIME BufferDurationHns = 10'000'000;
-constexpr int64_t HnsPerSecond = 10'000'000;
 
 bool succeeded(HRESULT hr, const char* label) {
     if (SUCCEEDED(hr)) {
@@ -431,22 +430,6 @@ const std::wstring& WasapiLoopbackCapture::selectedDeviceName() const {
 }
 
 void WasapiLoopbackCapture::captureLoop() {
-    auto emitSilenceFrames = [&](uint64_t frames, int64_t timestampHns) {
-        constexpr uint64_t MaxSilenceChunkFrames = 4800;
-        uint64_t remainingFrames = frames;
-        int64_t currentTimestampHns = timestampHns;
-        while (remainingFrames > 0 && !stopRequested_) {
-            const uint64_t chunkFrames = std::min<uint64_t>(remainingFrames, MaxSilenceChunkFrames);
-            const DWORD chunkBytes = static_cast<DWORD>(chunkFrames * inputFormat_.blockAlign);
-            const int64_t chunkDurationHns =
-                static_cast<int64_t>((chunkFrames * HnsPerSecond) / inputFormat_.sampleRate);
-            silenceBuffer_.assign(chunkBytes, 0);
-            callback_(silenceBuffer_.data(), chunkBytes, currentTimestampHns, chunkDurationHns);
-            remainingFrames -= chunkFrames;
-            currentTimestampHns += chunkDurationHns;
-        }
-    };
-
     while (!stopRequested_) {
         UINT32 packetFrames = 0;
         HRESULT hr = captureClient_->GetNextPacketSize(&packetFrames);
@@ -476,27 +459,21 @@ void WasapiLoopbackCapture::captureLoop() {
                 qpcPosition,
                 (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0,
                 (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) != 0);
-            if (gapFrames > 0) {
-                const int64_t gapTimestampHns =
-                    static_cast<int64_t>((writtenFrames_ * HnsPerSecond) / inputFormat_.sampleRate);
-                emitSilenceFrames(gapFrames, gapTimestampHns);
-                writtenFrames_ += gapFrames;
-            }
+            writtenFrames_ += gapFrames;
 
             const DWORD byteCount = framesAvailable * inputFormat_.blockAlign;
             const int64_t timestampHns =
-                static_cast<int64_t>((writtenFrames_ * HnsPerSecond) / inputFormat_.sampleRate);
+                static_cast<int64_t>(WasapiPacketGapTracker::framesToHns(writtenFrames_, inputFormat_.sampleRate));
             const int64_t durationHns =
-                static_cast<int64_t>((static_cast<uint64_t>(framesAvailable) * HnsPerSecond) /
-                                     inputFormat_.sampleRate);
+                static_cast<int64_t>(WasapiPacketGapTracker::framesToHns(framesAvailable, inputFormat_.sampleRate));
 
             if (byteCount > 0) {
+                const BYTE* packetData = data;
                 if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || !data) {
                     silenceBuffer_.assign(byteCount, 0);
-                    callback_(silenceBuffer_.data(), byteCount, timestampHns, durationHns);
-                } else {
-                    callback_(data, byteCount, timestampHns, durationHns);
+                    packetData = silenceBuffer_.data();
                 }
+                callback_(packetData, byteCount, timestampHns, durationHns, gapFrames);
             }
 
             writtenFrames_ += framesAvailable;

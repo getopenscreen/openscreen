@@ -116,6 +116,11 @@ impl ZeroCopyGpuPipeline {
                     ActiveDialog::UnsavedChanges => ("Unsaved changes", None, None),
                     ActiveDialog::OpenProject => ("Open project", None, Some(VectorIcon::FolderOpen)),
                     ActiveDialog::NewProject => ("New project", None, None),
+                    ActiveDialog::ElevenLabsSetupGuide => (
+                        "ElevenLabs API Key Setup",
+                        Some("Create a scoped key with the exact permissions OpenScreen uses.".to_string()),
+                        None,
+                    ),
                     ActiveDialog::None => ("", None, None),
                 };
 
@@ -201,6 +206,16 @@ impl ZeroCopyGpuPipeline {
                     self.fill_round(card_r, 12.0, &card_bg);
                     self.stroke_round(card_r, 12.0, &track_bd, 1.0);
                 }
+            } else if state.dialog == ActiveDialog::ElevenLabsSetupGuide {
+                let div_y = dialog_rect.y + dialog_rect.height - 56.0;
+                let div_b = self.make_brush(tokens.border)?;
+                self.d2d_context.DrawLine(
+                    D2D_POINT_2F { x: dialog_rect.x + 20.0, y: div_y },
+                    D2D_POINT_2F { x: dialog_rect.x + dialog_rect.width - 20.0, y: div_y },
+                    &div_b,
+                    1.0,
+                    None,
+                );
             }
 
             if let Some(body_r) = layout.dialog_body_rect {
@@ -230,7 +245,9 @@ impl ZeroCopyGpuPipeline {
                         || ctrl.id.starts_with("dlg.mr.close")
                         || ctrl.id.starts_with("src.tab.")
                         || ctrl.id == "src.cancel"
-                        || ctrl.id == "src.refresh";
+                        || ctrl.id == "src.refresh"
+                        || ctrl.id == "dlg.elg.back"
+                        || ctrl.id == "dlg.elg.close";
                     if is_fixed {
                         fixed_ctrls.push(ctrl.clone());
                     } else {

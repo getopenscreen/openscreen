@@ -610,6 +610,7 @@ struct AsyncAiJobState {
     pending_inserted_speech_error: Option<String>,
     pending_inserted_webcam: Option<InsertedWebcamJobResult>,
     pending_elevenlabs_voices: Option<Result<Vec<crate::settings_store::TtsVoiceOption>, String>>,
+    pending_elevenlabs_caps: Option<crate::settings_store::ElevenLabsKeyCapabilities>,
     pending_voice_clone: Option<Result<crate::settings_store::TtsVoiceOption, String>>,
     inserted_speech_progress: Option<String>,
     pending_auto_cloned_voice: Option<crate::settings_store::TtsVoiceOption>,
@@ -2606,6 +2607,13 @@ impl Win32PilotSession {
                         self.ctx.state.status_banner = Some(msg);
                     }
                 }
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
+            if let Some(caps) = ai.pending_elevenlabs_caps.take() {
+                self.ctx.state.elevenlabs_key_caps_loading = false;
+                self.ctx.state.elevenlabs_key_caps = Some(caps);
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
                 self.ctx.uia_deferred = true;
@@ -6662,6 +6670,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.settings_provider_detail_open = false;
                     ctx.state.clip_picker_open = false;
                     spawn_fetch_elevenlabs_voices(ctx, false);
+                    if ctx.state.settings_tab == SettingsTab::TtsHeygen {
+                        spawn_probe_elevenlabs_caps(ctx, false);
+                    }
                 }
                 AppMenuAction::ToggleNotes => {
                     toggle_notes_window(hwnd, ctx);
@@ -7639,7 +7650,9 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                                 ctx.state.refresh_credential_statuses(vault.as_ref());
                                 if tts_id == "elevenlabs" {
                                     ctx.state.elevenlabs_voices_loaded = false;
+                                    ctx.state.elevenlabs_key_caps_probed = false;
                                     spawn_fetch_elevenlabs_voices(ctx, true);
+                                    spawn_probe_elevenlabs_caps(ctx, true);
                                 }
                                 let msg = format!("Saved {label} key in Windows Vault");
                                 ctx.state.settings_status_line = msg.clone();
@@ -7659,10 +7672,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                         eprintln!("[win_shell] delete TTS secret failed: {err:#}");
                     }
                     ctx.state.settings_tts_key_draft.clear();
+                    if tts_id == "elevenlabs" {
+                        ctx.state.elevenlabs_key_caps = None;
+                        ctx.state.elevenlabs_key_caps_loading = false;
+                        ctx.state.elevenlabs_key_caps_probed = false;
+                    }
                     ctx.state.refresh_credential_statuses(vault.as_ref());
                     ctx.state.settings_status_line = format!("Cleared {label} key");
                 }
                 InspectorControlAction::TestTtsVoice => {
+                    spawn_probe_elevenlabs_caps(ctx, true);
                     if !ctx.state.settings_testing_tts && !ctx.state.tts_running {
                         ctx.state.settings_testing_tts = true;
                         spawn_tts_synthesis(ctx);
@@ -7678,15 +7697,35 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::OpenVoiceSettings);
                     spawn_fetch_elevenlabs_voices(ctx, false);
+                    spawn_probe_elevenlabs_caps(ctx, false);
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
+                }
+                InspectorControlAction::OpenElevenLabsSetupGuide => {
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::OpenElevenLabsSetupGuide);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::OpenExternalUrl(url) => {
+                    if url.starts_with("https://") {
+                        let ok = open_url_in_browser(hwnd, url);
+                        ctx.state.status_banner = Some(if ok {
+                            "Opened ElevenLabs API Keys in your browser".into()
+                        } else {
+                            format!("Open in browser: {url}")
+                        });
+                    }
+                    ctx.needs_render = true;
                 }
                 InspectorControlAction::DialogSettingsTab(tab) => {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::DialogSettingsTab(tab));
                     if tab == SettingsTab::TtsHeygen {
                         spawn_fetch_elevenlabs_voices(ctx, false);
+                        spawn_probe_elevenlabs_caps(ctx, false);
                     }
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
@@ -9308,6 +9347,30 @@ fn spawn_fetch_elevenlabs_voices(ctx: &mut EditorWindowCtx, force: bool) {
             .map_err(|e| format!("{e:#}"));
         if let Ok(mut j) = ai_arc.lock() {
             j.pending_elevenlabs_voices = Some(res);
+        }
+    });
+}
+
+fn spawn_probe_elevenlabs_caps(ctx: &mut EditorWindowCtx, force: bool) {
+    if ctx.state.elevenlabs_key_caps_loading {
+        return;
+    }
+    if !force && ctx.state.elevenlabs_key_caps_probed {
+        return;
+    }
+    let vault = open_native_vault();
+    let Ok((Some(sec), _)) = resolve_tts_api_key(vault.as_ref(), "elevenlabs") else {
+        ctx.state.elevenlabs_key_caps = None;
+        return;
+    };
+    let api_key = sec.expose().to_owned();
+    ctx.state.elevenlabs_key_caps_loading = true;
+    ctx.state.elevenlabs_key_caps_probed = true;
+    let ai_arc = Arc::clone(&ctx.ai_job);
+    std::thread::spawn(move || {
+        let caps = crate::settings_store::probe_elevenlabs_key_capabilities(&api_key);
+        if let Ok(mut j) = ai_arc.lock() {
+            j.pending_elevenlabs_caps = Some(caps);
         }
     });
 }

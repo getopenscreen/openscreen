@@ -34,11 +34,13 @@ pub const LLM_PROVIDER_SPECS: &[(&str, &str)] = &[
     ("openai-compatible", "OpenAI Compatible"),
 ];
 
-/// Temporary UI & default-routing feature gates for cloud TTS providers.
-/// Flip either switch back to `true` to re-enable Gemini TTS / HeyGen without modifying
-/// their underlying provider implementations.
+/// Temporary UI & default-routing feature gates for non-ElevenLabs TTS providers.
+/// Flip any switch back to `true` to re-enable Gemini TTS, HeyGen, Kokoro, or Piper
+/// without modifying their underlying provider implementations.
 pub const CLOUD_TTS_GEMINI_ENABLED: bool = false;
 pub const CLOUD_TTS_HEYGEN_ENABLED: bool = false;
+pub const LOCAL_TTS_KOKORO_ENABLED: bool = false;
+pub const LOCAL_TTS_PIPER_ENABLED: bool = false;
 pub const DEFAULT_TTS_PROVIDER_ID: &str = "elevenlabs";
 pub const DEFAULT_ELEVENLABS_VOICE_ID: &str = "21m00Tcm4TlvDq8ikWAM";
 pub const DEFAULT_ELEVENLABS_TTS_MODEL_ID: &str = "eleven_v4_turbo";
@@ -101,9 +103,11 @@ impl TtsProviderKind {
 
     pub fn is_enabled_in_ui(self) -> bool {
         match self {
+            Self::ElevenLabs => true,
             Self::Gemini => CLOUD_TTS_GEMINI_ENABLED,
             Self::HeyGen => CLOUD_TTS_HEYGEN_ENABLED,
-            Self::ElevenLabs | Self::Kokoro | Self::Piper => true,
+            Self::Kokoro => LOCAL_TTS_KOKORO_ENABLED,
+            Self::Piper => LOCAL_TTS_PIPER_ENABLED,
         }
     }
 }
@@ -2048,21 +2052,48 @@ pub fn format_elevenlabs_http_error(operation: &str, status: u16, body: &[u8]) -
 
     if detail_status.eq_ignore_ascii_case("missing_permissions")
         || detail_code.eq_ignore_ascii_case("missing_permissions")
-        || combined_lower.contains("voices_write")
         || combined_lower.contains("missing_permissions")
+        || combined_lower.contains("missing the permission")
     {
-        return "Auto-clone needs the 'Voices -> Write' permission on your ElevenLabs key. Enable it in ElevenLabs or pick an existing voice in AI Settings.".to_owned();
+        if combined_lower.contains("voices_write") {
+            return "Auto-clone needs the 'Voices -> Write' permission on your ElevenLabs key. Open Setup Guide to see the exact toggles.".to_owned();
+        }
+        if combined_lower.contains("voices_read") {
+            return "Listing voices needs the 'Voices -> Read' permission on your ElevenLabs key. Open Setup Guide to see the exact toggles.".to_owned();
+        }
+        if combined_lower.contains("text_to_speech") {
+            return "Voice generation needs the 'Text to Speech -> Access' permission on your ElevenLabs key. Open Setup Guide to see the exact toggles.".to_owned();
+        }
+        if combined_lower.contains("user_read") {
+            return "Plan diagnostics need the 'User -> Read' permission on your ElevenLabs key. Open Setup Guide to see the exact toggles.".to_owned();
+        }
+        if combined_lower.contains("flows")
+            || combined_lower.contains("video")
+            || combined_lower.contains("image")
+        {
+            return "Webcam avatar animation needs the 'Image & Video -> Access' permission on your ElevenLabs key. Open Setup Guide to see the exact toggles.".to_owned();
+        }
+        return "Your ElevenLabs key is missing a required permission. Open Setup Guide to see the exact toggles.".to_owned();
+    }
+    if detail_code.eq_ignore_ascii_case("paid_plan_required")
+        || detail_status.eq_ignore_ascii_case("paid_plan_required")
+        || combined_lower.contains("paid_plan_required")
+        || combined_lower.contains("pro plan")
+    {
+        return "Webcam avatar animation requires an ElevenLabs Pro plan or above (your current plan doesn't include /v1/flows/video).".to_owned();
+    }
+    if detail_code.eq_ignore_ascii_case("quota_exceeded")
+        || detail_status.eq_ignore_ascii_case("quota_exceeded")
+        || combined_lower.contains("quota")
+        || combined_lower.contains("credit")
+    {
+        return "ElevenLabs credit balance exhausted (HTTP 402). Check your credits on elevenlabs.io.".to_owned();
     }
     if status == 401 {
-        return "ElevenLabs rejected your API key (HTTP 401). Check your key in AI Settings -> Voice & Avatar.".to_owned();
+        return "ElevenLabs rejected your API key (HTTP 401). Check your key in AI Settings -> Voice & Avatar, or open Setup Guide.".to_owned();
     }
-    if status == 402
-        || combined_lower.contains("paid_plan_required")
-        || combined_lower.contains("quota_exceeded")
-        || combined_lower.contains("insufficient_credits")
-        || combined_lower.contains("payment_required")
-    {
-        return "ElevenLabs plan or credits limit reached (HTTP 402). Check your balance or switch voice in AI Settings.".to_owned();
+    if status == 402 || combined_lower.contains("payment_required") {
+        return "ElevenLabs plan or billing limit reached (HTTP 402). Check your plan on elevenlabs.io.".to_owned();
     }
     if status == 429 {
         return "ElevenLabs rate limit reached (HTTP 429). Please retry in a few seconds.".to_owned();
@@ -2125,6 +2156,158 @@ pub fn fetch_elevenlabs_voices(api_key: &str) -> Result<Vec<TtsVoiceOption>> {
         );
     }
     parse_elevenlabs_voices_payload(&resp)
+}
+
+/// Live plan and permission diagnostic summary for a saved ElevenLabs API key (`#314`).
+/// Never stores or logs the API key.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ElevenLabsKeyCapabilities {
+    pub valid_key: bool,
+    pub has_voices_read: bool,
+    pub voice_count: Option<usize>,
+    pub has_user_read: bool,
+    pub tier: Option<String>,
+    pub character_count: Option<u64>,
+    pub character_limit: Option<u64>,
+    pub supports_pip_avatar: Option<bool>,
+    pub error_hint: Option<String>,
+}
+
+fn format_elevenlabs_tier_label(tier: &str) -> String {
+    tier.split(['_', '-'])
+        .filter(|s| !s.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut s = first.to_uppercase().to_string();
+                    s.push_str(&chars.as_str().to_ascii_lowercase());
+                    s
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Parse `GET https://api.elevenlabs.io/v1/user/subscription` JSON into
+/// `(tier, character_count, character_limit, supports_pip_avatar)`.
+pub fn parse_elevenlabs_subscription_payload(
+    body: &[u8],
+) -> Option<(String, Option<u64>, Option<u64>, bool)> {
+    let val: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let tier = val
+        .get("tier")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let character_count = val.get("character_count").and_then(|v| v.as_u64());
+    let character_limit = val.get("character_limit").and_then(|v| v.as_u64());
+    let supports_pip = matches!(
+        tier.to_ascii_lowercase().as_str(),
+        "pro" | "scale" | "business" | "enterprise" | "growing_business"
+    );
+    Some((tier, character_count, character_limit, supports_pip))
+}
+
+impl ElevenLabsKeyCapabilities {
+    /// Crisp 1-line status string displayed in `AI Settings -> Voice & Avatar`.
+    pub fn summary_line(&self) -> String {
+        if !self.valid_key {
+            return self
+                .error_hint
+                .clone()
+                .unwrap_or_else(|| "API key could not be verified — open Setup Guide".to_owned());
+        }
+        let mut parts = vec!["Key active".to_owned()];
+        if let Some(n) = self.voice_count {
+            parts.push(format!("{n} voice{}", if n == 1 { "" } else { "s" }));
+        } else if !self.has_voices_read {
+            parts.push("Enable Voices -> Read".to_owned());
+        }
+        if let Some(tier) = self.tier.as_deref() {
+            let label = format_elevenlabs_tier_label(tier);
+            if self.supports_pip_avatar == Some(true) {
+                parts.push(format!("Plan: {label} (PiP avatar ready)"));
+            } else {
+                parts.push(format!("Plan: {label} (PiP avatar requires Pro+)"));
+            }
+        } else if !self.has_user_read {
+            parts.push("Enable User -> Read for plan info".to_owned());
+        }
+        parts.join(" · ")
+    }
+}
+
+/// Probe `GET /v1/voices` and `GET /v1/user/subscription` with a short 8s timeout to verify key
+/// validity, voice access, and ElevenLabs plan tier for PiP avatar readiness. Never logs `api_key`.
+pub fn probe_elevenlabs_key_capabilities(api_key: &str) -> ElevenLabsKeyCapabilities {
+    let mut caps = ElevenLabsKeyCapabilities::default();
+    if api_key.trim().is_empty() {
+        caps.error_hint = Some("No ElevenLabs API key saved.".to_owned());
+        return caps;
+    }
+    let timeout = std::time::Duration::from_secs(8);
+    let headers = [("xi-api-key", api_key), ("Accept", "application/json")];
+
+    match http_request_bytes(
+        "GET",
+        "https://api.elevenlabs.io/v1/voices",
+        &headers,
+        None,
+        timeout,
+    ) {
+        Ok((status, resp)) if (200..300).contains(&status) => {
+            caps.valid_key = true;
+            caps.has_voices_read = true;
+            caps.voice_count = parse_elevenlabs_voices_payload(&resp).ok().map(|v| v.len());
+        }
+        Ok((status, resp)) => {
+            let lower = String::from_utf8_lossy(&resp).to_ascii_lowercase();
+            if status == 401 && lower.contains("missing_permissions") {
+                caps.valid_key = true;
+                caps.has_voices_read = false;
+                caps.error_hint = Some(format_elevenlabs_http_error("Voices", status, &resp));
+            } else {
+                caps.valid_key = false;
+                caps.error_hint = Some(format_elevenlabs_http_error("Key check", status, &resp));
+                return caps;
+            }
+        }
+        Err(_) => {
+            caps.valid_key = false;
+            caps.error_hint =
+                Some("Could not reach elevenlabs.io (check internet connection).".to_owned());
+            return caps;
+        }
+    }
+
+    if let Ok((status, resp)) = http_request_bytes(
+        "GET",
+        "https://api.elevenlabs.io/v1/user/subscription",
+        &headers,
+        None,
+        timeout,
+    ) {
+        if (200..300).contains(&status) {
+            caps.has_user_read = true;
+            if let Some((tier, char_count, char_limit, supports_pip)) =
+                parse_elevenlabs_subscription_payload(&resp)
+            {
+                caps.tier = Some(tier);
+                caps.character_count = char_count;
+                caps.character_limit = char_limit;
+                caps.supports_pip_avatar = Some(supports_pip);
+            }
+        } else {
+            // `401 missing_permissions user_read` or non-2xx cleanly leaves `has_user_read = false`
+            // without invalidating the key.
+            caps.has_user_read = false;
+        }
+    }
+    caps
 }
 
 /// Extract up to `max_duration_sec` (e.g. 30–45s) of clean 44.1 kHz mono PCM16 WAV speech audio
@@ -4244,14 +4427,16 @@ mod tests {
 
     #[test]
     fn round15_5_elevenlabs_focus_voices_sort_and_aurora2_inline_base64_schema() {
-        // 1. Feature flags gate Gemini & HeyGen cleanly while defaulting to ElevenLabs
+        // 1. Feature flags gate Gemini, HeyGen, Kokoro, & Piper cleanly while focusing on ElevenLabs
         const { assert!(!CLOUD_TTS_GEMINI_ENABLED) };
         const { assert!(!CLOUD_TTS_HEYGEN_ENABLED) };
+        const { assert!(!LOCAL_TTS_KOKORO_ENABLED) };
+        const { assert!(!LOCAL_TTS_PIPER_ENABLED) };
         assert!(!TtsProviderKind::Gemini.is_enabled_in_ui());
         assert!(!TtsProviderKind::HeyGen.is_enabled_in_ui());
+        assert!(!TtsProviderKind::Kokoro.is_enabled_in_ui());
+        assert!(!TtsProviderKind::Piper.is_enabled_in_ui());
         assert!(TtsProviderKind::ElevenLabs.is_enabled_in_ui());
-        assert!(TtsProviderKind::Kokoro.is_enabled_in_ui());
-        assert!(TtsProviderKind::Piper.is_enabled_in_ui());
         assert_eq!(NativeTtsAudioConfig::default().tts_provider, "elevenlabs");
         assert_eq!(
             TTS_PROVIDER_SPECS[default_tts_provider_index()].0,
@@ -4261,17 +4446,18 @@ mod tests {
             .into_iter()
             .map(|(_, id, _, _, _)| id)
             .collect();
-        assert_eq!(enabled_ids, vec!["elevenlabs", "kokoro", "piper"]);
+        assert_eq!(enabled_ids, vec!["elevenlabs"]);
 
         // Disabled providers reject synthesis cleanly
-        let err_gem = synthesize_tts_take(&std::env::temp_dir(), "gemini", "Kore", "hi", "key")
-            .unwrap_err()
-            .to_string();
-        assert!(err_gem.contains("Temporarily disabled; use elevenlabs"), "{err_gem}");
-        let err_hg = synthesize_tts_take(&std::env::temp_dir(), "heygen", "default", "hi", "key")
-            .unwrap_err()
-            .to_string();
-        assert!(err_hg.contains("Temporarily disabled; use elevenlabs"), "{err_hg}");
+        for disabled_id in ["gemini", "heygen", "kokoro", "piper"] {
+            let err = synthesize_tts_take(&std::env::temp_dir(), disabled_id, "Kore", "hi", "key")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("Temporarily disabled; use elevenlabs"),
+                "{disabled_id}: {err}"
+            );
+        }
 
         // 2. GET /v1/voices parser sorts Pro Clone -> Cloned -> Custom -> Premade
         let payload = serde_json::json!({
@@ -4363,10 +4549,92 @@ mod tests {
         let msg_402 = format_elevenlabs_http_error(
             "Webcam avatar",
             402,
-            br#"{"detail":{"status":"paid_plan_required","message":"Paid plan required","request_id":"xyz"}}"#,
+            br#"{"detail":{"type":"payment_required","code":"paid_plan_required","message":"This endpoint requires a Pro plan or above.","status":"paid_plan_required"}}"#,
         );
-        assert!(msg_402.contains("HTTP 402"), "got: {msg_402}");
+        assert!(
+            msg_402.contains("ElevenLabs Pro plan or above") && msg_402.contains("/v1/flows/video"),
+            "got: {msg_402}"
+        );
+        assert!(!msg_402.contains("switch voice"), "must never say switch voice: {msg_402}");
         assert!(!msg_402.contains('{') && !msg_402.contains("request_id"));
+
+        let msg_quota = format_elevenlabs_http_error(
+            "ElevenLabs speech",
+            402,
+            br#"{"detail":{"code":"quota_exceeded","message":"Not enough credits left","status":"quota_exceeded"}}"#,
+        );
+        assert!(
+            msg_quota.contains("credit balance exhausted") && msg_quota.contains("elevenlabs.io"),
+            "got: {msg_quota}"
+        );
+
+        let msg_tts_perm = format_elevenlabs_http_error(
+            "ElevenLabs speech",
+            401,
+            br#"{"detail":{"status":"missing_permissions","message":"The API key is missing the permission text_to_speech"}}"#,
+        );
+        assert!(
+            msg_tts_perm.contains("Text to Speech -> Access") && msg_tts_perm.contains("Setup Guide"),
+            "got: {msg_tts_perm}"
+        );
+
+        let msg_user_perm = format_elevenlabs_http_error(
+            "Subscription",
+            401,
+            br#"{"detail":{"status":"missing_permissions","message":"missing user_read"}}"#,
+        );
+        assert!(
+            msg_user_perm.contains("User -> Read") && msg_user_perm.contains("Setup Guide"),
+            "got: {msg_user_perm}"
+        );
+
+        let msg_vid_perm = format_elevenlabs_http_error(
+            "Webcam avatar",
+            401,
+            br#"{"detail":{"status":"missing_permissions","message":"missing flows permission"}}"#,
+        );
+        assert!(
+            msg_vid_perm.contains("Image & Video -> Access") && msg_vid_perm.contains("Setup Guide"),
+            "got: {msg_vid_perm}"
+        );
+
+        let sub_creator = parse_elevenlabs_subscription_payload(
+            br#"{"tier":"creator","character_count":12500,"character_limit":100000}"#,
+        )
+        .unwrap();
+        assert_eq!(sub_creator, ("creator".into(), Some(12500), Some(100000), false));
+        let sub_pro = parse_elevenlabs_subscription_payload(
+            br#"{"tier":"pro","character_count":500,"character_limit":500000}"#,
+        )
+        .unwrap();
+        assert_eq!(sub_pro, ("pro".into(), Some(500), Some(500000), true));
+
+        let caps_creator = ElevenLabsKeyCapabilities {
+            valid_key: true,
+            has_voices_read: true,
+            voice_count: Some(3),
+            has_user_read: true,
+            tier: Some("creator".into()),
+            character_count: Some(12500),
+            character_limit: Some(100000),
+            supports_pip_avatar: Some(false),
+            error_hint: None,
+        };
+        assert_eq!(
+            caps_creator.summary_line(),
+            "Key active · 3 voices · Plan: Creator (PiP avatar requires Pro+)"
+        );
+        let caps_no_user = ElevenLabsKeyCapabilities {
+            valid_key: true,
+            has_voices_read: true,
+            voice_count: Some(3),
+            has_user_read: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            caps_no_user.summary_line(),
+            "Key active · 3 voices · Enable User -> Read for plan info"
+        );
 
         let msg_429 = format_elevenlabs_http_error(
             "ElevenLabs speech",

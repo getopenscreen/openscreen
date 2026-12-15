@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 /// Real OpenScreen brand mark PNG bundled from Electron's `src/assets/openscreen-mark.png`.
 pub const OPENSCREEN_MARK_PNG: &[u8] = include_bytes!("../../../src/assets/openscreen-mark.png");
 
+/// Bundled 2x HiDPI annotated ElevenLabs API Key Setup Guide visuals (`#314`).
+pub const ELEVENLABS_GUIDE_STEP1_PNG: &[u8] =
+    include_bytes!("../../../public/guides/elevenlabs-api-step1.png");
+pub const ELEVENLABS_GUIDE_STEP2_PNG: &[u8] =
+    include_bytes!("../../../public/guides/elevenlabs-api-step2.png");
+
 /// Exact wallpaper picker order matching `src/lib/wallpaper.ts` (`WALLPAPER_ORDER`).
 pub const WALLPAPER_ORDER: [u8; 18] = [11, 1, 3, 4, 5, 6, 7, 8, 9, 10, 2, 12, 13, 14, 15, 16, 17, 18];
 
@@ -251,7 +257,7 @@ mod win_impl {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows_core::Interface;
 
-    use super::OPENSCREEN_MARK_PNG;
+    use super::{ELEVENLABS_GUIDE_STEP1_PNG, ELEVENLABS_GUIDE_STEP2_PNG, OPENSCREEN_MARK_PNG};
     use crate::ui_model::RectF;
 
     #[derive(Default)]
@@ -283,6 +289,26 @@ mod win_impl {
                 }
             }
             self.bitmaps.get(KEY)
+        }
+
+        pub fn get_guide_image(
+            &mut self,
+            d2d: &ID2D1DeviceContext,
+            idx: usize,
+        ) -> Option<&ID2D1Bitmap1> {
+            let (key, bytes): (&str, &[u8]) = match idx {
+                0 => ("__guide_el_step1__", ELEVENLABS_GUIDE_STEP1_PNG),
+                1 => ("__guide_el_step2__", ELEVENLABS_GUIDE_STEP2_PNG),
+                _ => return None,
+            };
+            if !self.bitmaps.contains_key(key) && !self.failed_keys.contains(key) {
+                if let Some(bmp) = decode_to_d2d_bitmap(d2d, bytes) {
+                    self.bitmaps.insert(key.to_string(), bmp);
+                } else {
+                    self.failed_keys.insert(key.to_string());
+                }
+            }
+            self.bitmaps.get(key)
         }
 
         pub fn set_memory_png_bitmap(

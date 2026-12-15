@@ -29,14 +29,31 @@ pub(crate) fn estimate_prose_word_width(text: &str, editing: bool, max_w: f32) -
 
 pub(crate) fn estimate_wrapped_notice_height(text: &str, width_px: f32, font_px: f32) -> f32 {
     let inner_w = (width_px - 22.0).max(80.0);
-    let eff_cpl = (inner_w / (font_px * 0.66)).max(12.0);
+    let max_cols = (inner_w / (font_px * 0.54)).max(16.0);
     let mut lines = 0.0_f32;
     for para in text.split('\n') {
-        let chars = para.chars().count().max(1) as f32;
-        lines += (chars / eff_cpl).ceil().max(1.0);
+        let mut cur = 0.0_f32;
+        let mut para_lines = 1.0_f32;
+        for word in para.split_whitespace() {
+            let wlen = word.chars().count() as f32;
+            if cur > 0.0 && cur + 1.0 + wlen > max_cols {
+                para_lines += 1.0;
+                cur = wlen;
+            } else if cur > 0.0 {
+                cur += 1.0 + wlen;
+            } else {
+                cur = wlen;
+            }
+            while cur > max_cols {
+                para_lines += 1.0;
+                cur -= max_cols;
+            }
+        }
+        lines += para_lines;
     }
     let lines = lines.clamp(1.0, 6.0);
-    (lines * (font_px * 1.48) + 18.0).clamp(36.0, 136.0)
+    // Snug vertical padding (~12–14 px total margin, zero clipping & zero empty void — `#314`)
+    (lines * (font_px * 1.40) + 16.0).clamp(34.0, 126.0)
 }
 
 /// Clean, human-readable, never-clipped error / info banner above the transcript prose (`#295`).
@@ -69,7 +86,10 @@ fn push_inline_transcript_banner(
     *y += notice_h + 6.0;
 
     let dismiss_w = 28.0_f32;
-    let settings_w = (iw - dismiss_w - 6.0).max(96.0);
+    let gap = 5.0_f32;
+    let avail = (iw - dismiss_w - gap * 2.0).max(160.0);
+    let settings_w = (avail * 0.54).round().max(90.0);
+    let guide_w = (avail - settings_w).max(70.0);
     controls.push(PanelControl {
         id: "tr.inlineErr.settings".into(),
         rect: RectF {
@@ -88,9 +108,26 @@ fn push_inline_transcript_banner(
         action: InspectorControlAction::OpenVoiceSettings,
     });
     controls.push(PanelControl {
+        id: "tr.inlineErr.guide".into(),
+        rect: RectF {
+            x: ix + settings_w + gap,
+            y: *y,
+            width: guide_w,
+            height: 24.0,
+        },
+        kind: PanelControlKind::PillButton,
+        label: "Setup Guide".into(),
+        value_label: String::new(),
+        active: false,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::OpenElevenLabsSetupGuide,
+    });
+    controls.push(PanelControl {
         id: "tr.inlineErr.dismiss".into(),
         rect: RectF {
-            x: ix + settings_w + 6.0,
+            x: ix + settings_w + gap + guide_w + gap,
             y: *y,
             width: dismiss_w,
             height: 24.0,

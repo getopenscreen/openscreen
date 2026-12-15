@@ -961,9 +961,15 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     let tts_connected = state.settings_tts_key_status != "Not set"
                         && !state.settings_tts_key_status.starts_with("Missing");
 
+                    let guide_btn_w = if is_elevenlabs { 114.0 } else { 0.0 };
+                    let hdr_w = if is_elevenlabs {
+                        (iw - guide_btn_w - 8.0).max(160.0)
+                    } else {
+                        iw
+                    };
                     body_ctrls.push(PanelControl {
                         id: "dlg.set.tts.hdr".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 24.0 },
+                        rect: RectF { x: ix, y, width: hdr_w, height: 26.0 },
                         kind: PanelControlKind::SectionHeader,
                         label: active_tts_lbl.into(),
                         value_label: if tts_connected {
@@ -977,7 +983,26 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         visual: ControlVisual::Default,
                         action: InspectorControlAction::None,
                     });
-                    y += 32.0;
+                    if is_elevenlabs {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.setupGuide".into(),
+                            rect: RectF {
+                                x: ix + iw - guide_btn_w,
+                                y,
+                                width: guide_btn_w,
+                                height: 26.0,
+                            },
+                            kind: PanelControlKind::PillButton,
+                            label: "Setup Guide ?".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::OpenElevenLabsSetupGuide,
+                        });
+                    }
+                    y += 34.0;
 
                     if is_elevenlabs {
                         let tts_preview = if state.settings_tts_key_draft.is_empty() {
@@ -1056,7 +1081,40 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 InspectorControlAction::TestTtsVoice
                             },
                         });
-                        y += 46.0;
+                        y += 42.0;
+
+                        // Crisp 1-line live Plan & Permissions diagnostic pill (`#314`)
+                        if state.elevenlabs_key_caps_loading
+                            || state.elevenlabs_key_caps.is_some()
+                            || tts_connected
+                        {
+                            let (caps_label, caps_is_err) = if state.elevenlabs_key_caps_loading {
+                                ("Checking ElevenLabs plan & permissions…".to_owned(), false)
+                            } else if let Some(caps) = state.elevenlabs_key_caps.as_ref() {
+                                (caps.summary_line(), !caps.valid_key)
+                            } else {
+                                (
+                                    "Key saved · Click Test Voice to check plan & permissions"
+                                        .to_owned(),
+                                    false,
+                                )
+                            };
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.caps".into(),
+                                rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                                kind: PanelControlKind::SectionHeader,
+                                label: caps_label,
+                                value_label: String::new(),
+                                active: caps_is_err,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::DashedNotice,
+                                action: InspectorControlAction::None,
+                            });
+                            y += 42.0;
+                        } else {
+                            y += 4.0;
+                        }
 
                         // Model selector (`eleven_v4_turbo` default + verified live models)
                         body_ctrls.push(PanelControl {
@@ -1290,61 +1348,63 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         y += 46.0;
                     }
 
-                    // Neatly separated Engine selector (ElevenLabs + Local Offline Engines; Gemini & HeyGen hidden!)
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.div.ttsEngines".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 1.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: String::new(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::DividerLine,
-                        action: InspectorControlAction::None,
-                    });
-                    y += 16.0;
-
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.tts.enginesHdr".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 20.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: "Voice engine (cloud & local offline)".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::None,
-                    });
-                    y += 28.0;
-
+                    // Only show engine selector when >1 TTS engine is enabled (`#314` ElevenLabs-only focus).
                     let enabled_tts = crate::settings_store::enabled_tts_provider_specs();
-                    let cols_tts = enabled_tts.len().clamp(1, 3);
-                    let pw3 = (iw - 10.0 * ((cols_tts - 1) as f32)) / (cols_tts as f32);
-                    for (slot, (canon_idx, _pid, pname, _, _)) in enabled_tts.iter().enumerate() {
-                        let col = slot % 3;
-                        let row = slot / 3;
+                    if enabled_tts.len() > 1 {
                         body_ctrls.push(PanelControl {
-                            id: format!("dlg.set.tts.prov.{canon_idx}"),
-                            rect: RectF {
-                                x: ix + (col as f32) * (pw3 + 10.0),
-                                y: y + (row as f32) * 38.0,
-                                width: pw3,
-                                height: 32.0,
-                            },
-                            kind: PanelControlKind::PillButton,
-                            label: (*pname).into(),
+                            id: "dlg.set.div.ttsEngines".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 1.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: String::new(),
                             value_label: String::new(),
-                            active: state.tts_provider_idx == *canon_idx,
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DividerLine,
+                            action: InspectorControlAction::None,
+                        });
+                        y += 16.0;
+
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.tts.enginesHdr".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 20.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: "Voice engine (cloud & local offline)".into(),
+                            value_label: String::new(),
+                            active: false,
                             slider_frac: 0.0,
                             swatch_colors: None,
                             visual: ControlVisual::Default,
-                            action: InspectorControlAction::SelectTtsProvider(*canon_idx),
+                            action: InspectorControlAction::None,
                         });
+                        y += 28.0;
+
+                        let cols_tts = enabled_tts.len().clamp(1, 3);
+                        let pw3 = (iw - 10.0 * ((cols_tts - 1) as f32)) / (cols_tts as f32);
+                        for (slot, (canon_idx, _pid, pname, _, _)) in enabled_tts.iter().enumerate() {
+                            let col = slot % 3;
+                            let row = slot / 3;
+                            body_ctrls.push(PanelControl {
+                                id: format!("dlg.set.tts.prov.{canon_idx}"),
+                                rect: RectF {
+                                    x: ix + (col as f32) * (pw3 + 10.0),
+                                    y: y + (row as f32) * 38.0,
+                                    width: pw3,
+                                    height: 32.0,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: (*pname).into(),
+                                value_label: String::new(),
+                                active: state.tts_provider_idx == *canon_idx,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::SelectTtsProvider(*canon_idx),
+                            });
+                        }
+                        let tts_rows = enabled_tts.len().div_ceil(3).max(1);
+                        y += (tts_rows as f32) * 38.0 + 10.0;
                     }
-                    let tts_rows = enabled_tts.len().div_ceil(3).max(1);
-                    y += (tts_rows as f32) * 38.0 + 10.0;
                 }
 
                 SettingsTab::AudioStt => {
@@ -3439,6 +3499,228 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 action: InspectorControlAction::DialogCancel,
             });
             DialogLayoutResult::simple(Some(panel), ctrls)
+        }
+        ActiveDialog::ElevenLabsSetupGuide => {
+            // Round 17 (`#314`): Dedicated visual ElevenLabs API Key Setup Guide modal (~660x640, scrollable)
+            let panel_w = 660.0_f32.min((w - 40.0).max(480.0));
+            let panel_h = 640.0_f32.min((h - 40.0).max(460.0));
+            let panel = RectF {
+                x: ((w - panel_w) * 0.5).round(),
+                y: ((h - panel_h) * 0.5).round(),
+                width: panel_w,
+                height: panel_h,
+            };
+            let ix = panel.x + 28.0;
+            let iw = panel.width - 56.0;
+            let gw = (iw - 12.0).max(320.0);
+
+            ctrls.push(PanelControl {
+                id: "dlg.closeX".into(),
+                rect: RectF {
+                    x: panel.x + panel.width - 44.0,
+                    y: panel.y + 18.0,
+                    width: 28.0,
+                    height: 28.0,
+                },
+                kind: PanelControlKind::PillButton,
+                label: "×".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::GhostButton,
+                action: InspectorControlAction::DialogCancel,
+            });
+
+            let body_top = panel.y + 82.0;
+            let footer_h = 56.0;
+            let body_rect = RectF {
+                x: panel.x + 18.0,
+                y: body_top,
+                width: panel.width - 36.0,
+                height: (panel.height - 82.0 - footer_h).max(180.0),
+            };
+
+            let mut body_ctrls: Vec<PanelControl> = Vec::new();
+            let start_y = body_top + 6.0;
+            let mut y = start_y;
+
+            // Step 1 — Open ElevenLabs API Keys
+            body_ctrls.push(PanelControl {
+                id: "dlg.elg.s1.hdr".into(),
+                rect: RectF { x: ix, y, width: gw, height: 22.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: "Step 1 — Open ElevenLabs API Keys".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 24.0;
+            body_ctrls.push(PanelControl {
+                id: "dlg.elg.s1.desc".into(),
+                rect: RectF { x: ix, y, width: gw, height: 20.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: "Sign in to ElevenLabs, go to Developers -> API Keys, and click + Create Key.".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 26.0;
+            body_ctrls.push(PanelControl {
+                id: "dlg.elg.openUrl".into(),
+                rect: RectF { x: ix, y, width: gw, height: 34.0 },
+                kind: PanelControlKind::ActionButton,
+                label: "Open elevenlabs.io/app/developers/api-keys ↗".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::OpenExternalUrl(
+                    "https://elevenlabs.io/app/developers/api-keys",
+                ),
+            });
+            y += 44.0;
+
+            let img1_h = (gw * (420.0 / 1120.0)).round().clamp(140.0, 240.0);
+            body_ctrls.push(PanelControl {
+                id: "dlg.elg.img1".into(),
+                rect: RectF { x: ix, y, width: gw, height: img1_h },
+                kind: PanelControlKind::SectionHeader,
+                label: "ElevenLabs Developers -> API Keys (+ Create Key)".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::GuideImage(0),
+                action: InspectorControlAction::None,
+            });
+            y += img1_h + 18.0;
+
+            // Step 2 — Enable required permissions
+            body_ctrls.push(PanelControl {
+                id: "dlg.elg.s2.hdr".into(),
+                rect: RectF { x: ix, y, width: gw, height: 22.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: "Step 2 — Enable these permissions".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 28.0;
+
+            let img2_h = (gw * (620.0 / 1120.0)).round().clamp(210.0, 350.0);
+            body_ctrls.push(PanelControl {
+                id: "dlg.elg.img2".into(),
+                rect: RectF { x: ix, y, width: gw, height: img2_h },
+                kind: PanelControlKind::SectionHeader,
+                label: "ElevenLabs Create API Key permissions checklist".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::GuideImage(1),
+                action: InspectorControlAction::None,
+            });
+            y += img2_h + 14.0;
+
+            let quick_refs: [(&str, &str, bool); 4] = [
+                ("Text to Speech", "Access · Required", true),
+                ("Voices", "Read & Write · Unlocks Auto-Clone", true),
+                ("User", "Read · Recommended (Plan & credits)", false),
+                ("Image & Video", "Access · Optional (Pro plan+ PiP Avatar)", false),
+            ];
+            for (ri, (perm, desc, req)) in quick_refs.iter().enumerate() {
+                body_ctrls.push(PanelControl {
+                    id: format!("dlg.elg.ref.{ri}"),
+                    rect: RectF { x: ix, y, width: gw, height: 26.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: (*perm).into(),
+                    value_label: (*desc).into(),
+                    active: *req,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::None,
+                });
+                y += 28.0;
+            }
+            y += 12.0;
+
+            // Step 3 — Paste & Save
+            body_ctrls.push(PanelControl {
+                id: "dlg.elg.s3.hdr".into(),
+                rect: RectF { x: ix, y, width: gw, height: 22.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: "Step 3 — Paste & Save".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::None,
+            });
+            y += 26.0;
+            body_ctrls.push(PanelControl {
+                id: "dlg.elg.s3.note".into(),
+                rect: RectF { x: ix, y, width: gw, height: 48.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: "Copy your sk_... key immediately (shown once), paste it in Voice & Avatar, and click Save Key.".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::DashedNotice,
+                action: InspectorControlAction::None,
+            });
+            y += 56.0;
+
+            let content_h = (y - start_y + 12.0).max(0.0);
+            let max_scroll = (content_h - body_rect.height).max(0.0);
+            let scroll = state.dialog_scroll_y.clamp(0.0, max_scroll);
+            if scroll > 0.0 {
+                for c in &mut body_ctrls {
+                    c.rect.y -= scroll;
+                }
+            }
+            ctrls.extend(body_ctrls);
+
+            // Fixed footer actions: Back to Voice & Avatar + Close
+            let fy = panel.y + panel.height - 46.0;
+            ctrls.push(PanelControl {
+                id: "dlg.elg.back".into(),
+                rect: RectF { x: ix, y: fy, width: 204.0, height: 34.0 },
+                kind: PanelControlKind::ActionButton,
+                label: "Back to Voice & Avatar".into(),
+                value_label: String::new(),
+                active: true,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::OpenVoiceSettings,
+            });
+            ctrls.push(PanelControl {
+                id: "dlg.elg.close".into(),
+                rect: RectF { x: ix + iw - 96.0, y: fy, width: 96.0, height: 34.0 },
+                kind: PanelControlKind::PillButton,
+                label: state.tr("common.actions.close", "Close").to_string(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::DialogCancel,
+            });
+            DialogLayoutResult::scrollable(panel, body_rect, content_h, ctrls)
         }
     }
 }

@@ -564,6 +564,7 @@ pub enum ActiveDialog {
     UnsavedChanges,
     OpenProject,
     NewProject,
+    ElevenLabsSetupGuide,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -870,6 +871,7 @@ pub enum ControlVisual {
     },
     ClipBlockHead(usize),
     DashedNotice,
+    GuideImage(usize),
     EmptyTranscriptHero,
     DisclosureRow {
         expanded: bool,
@@ -1028,6 +1030,8 @@ pub enum InspectorControlAction {
     BeginInlineEditInsertedClip(String),
     DismissTranscriptInsertBanner,
     OpenVoiceSettings,
+    OpenElevenLabsSetupGuide,
+    OpenExternalUrl(&'static str),
     CutTranscriptSilences,
     CutTranscriptFillers,
     SetZoomDepth(u8),
@@ -3454,6 +3458,10 @@ pub struct EditorPilotState {
     pub elevenlabs_model_id: String,
     pub voice_clone_busy: bool,
     pub voice_clone_status: String,
+    // Round 17 — Live ElevenLabs key plan & permission diagnostics (`#314`)
+    pub elevenlabs_key_caps: Option<crate::settings_store::ElevenLabsKeyCapabilities>,
+    pub elevenlabs_key_caps_loading: bool,
+    pub elevenlabs_key_caps_probed: bool,
 }
 
 /// Snapshot of a timeline item copied via `ShortcutActionId::Copy` (`Ctrl+C`) for `Paste` (`Ctrl+V`).
@@ -4059,6 +4067,9 @@ impl EditorPilotState {
             elevenlabs_model_id: crate::settings_store::DEFAULT_ELEVENLABS_TTS_MODEL_ID.into(),
             voice_clone_busy: false,
             voice_clone_status: String::new(),
+            elevenlabs_key_caps: None,
+            elevenlabs_key_caps_loading: false,
+            elevenlabs_key_caps_probed: false,
         }
     }
 
@@ -6943,6 +6954,15 @@ impl EditorPilotState {
                 self.settings_provider_detail_open = false;
                 self.open_dropdown = None;
                 self.focused_input = None;
+            }
+            InspectorControlAction::OpenElevenLabsSetupGuide => {
+                self.dialog = ActiveDialog::ElevenLabsSetupGuide;
+                self.dialog_scroll_y = 0.0;
+                self.open_dropdown = None;
+                self.focused_input = None;
+            }
+            InspectorControlAction::OpenExternalUrl(_) => {
+                // Handled in `win_shell.rs` via Win32 `ShellExecuteW`.
             }
             InspectorControlAction::InsertSynthWord => {
                 let asset_id = self
@@ -12447,7 +12467,9 @@ pub fn is_dialog_control_clipped(ctrl_id: &str, body_rect: Option<RectF>, px: f3
         || ctrl_id.starts_with("dlg.about.")
         || ctrl_id.starts_with("src.tab.")
         || ctrl_id == "src.cancel"
-        || ctrl_id == "src.refresh";
+        || ctrl_id == "src.refresh"
+        || ctrl_id == "dlg.elg.back"
+        || ctrl_id == "dlg.elg.close";
     if is_fixed {
         return false;
     }
@@ -14069,6 +14091,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 ActiveDialog::UnsavedChanges => "Unsaved changes".into(),
                 ActiveDialog::OpenProject => "Open project".into(),
                 ActiveDialog::NewProject => "New project".into(),
+                ActiveDialog::ElevenLabsSetupGuide => "ElevenLabs API Key Setup".into(),
                 ActiveDialog::None => "Dialog".into(),
             },
             locale: state.locale.clone(),

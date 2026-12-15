@@ -4739,8 +4739,11 @@ impl ZeroCopyGpuPipeline {
                         );
                     }
                     ControlVisual::DashedNotice => {
-                        let is_err = ctrl.id == "tr.inlineErr.box" && ctrl.active;
-                        let is_info_banner = ctrl.id == "tr.inlineErr.box" && !ctrl.active;
+                        let is_err = (ctrl.id == "tr.inlineErr.box" || ctrl.id == "dlg.set.tts.caps")
+                            && ctrl.active;
+                        let is_info_banner =
+                            (ctrl.id == "tr.inlineErr.box" || ctrl.id == "dlg.set.tts.caps")
+                                && !ctrl.active;
                         let stroke_b = if is_err {
                             self.make_brush(tokens.danger.with_alpha(0.68))?
                         } else if is_info_banner {
@@ -4820,6 +4823,22 @@ impl ZeroCopyGpuPipeline {
                                 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                         );
                     }
+                    ControlVisual::GuideImage(img_idx) => {
+                        let card_bg = self.make_brush(tokens.surface_2)?;
+                        self.fill_round(ctrl.rect, 10.0, &card_bg);
+                        {
+                            let mut cache = self.bitmap_cache.borrow_mut();
+                            if let Some(bmp) = cache.get_guide_image(&self.d2d_context, *img_idx) {
+                                draw_rounded_cover_bitmap(
+                                    &self.d2d_context,
+                                    bmp,
+                                    ctrl.rect,
+                                    10.0,
+                                );
+                            }
+                        }
+                        self.stroke_round(ctrl.rect, 10.0, &border_hi_b, 1.0);
+                    }
                     ControlVisual::DividerLine | ControlVisual::PresetDivider => {
                         let dy = ctrl.rect.y + 0.5;
                         self.d2d_context.DrawLine(
@@ -4874,7 +4893,8 @@ impl ZeroCopyGpuPipeline {
                     _ => {
                         let is_major_hdr = ctrl.id == "dlg.set.tr.hdr"
                             || ctrl.id == "dlg.set.mcp.hdr"
-                            || ctrl.id == "dlg.set.tts.hdr";
+                            || ctrl.id == "dlg.set.tts.hdr"
+                            || (ctrl.id.starts_with("dlg.elg.") && ctrl.id.ends_with(".hdr"));
                         if is_major_hdr {
                             let badge_pw = if !ctrl.value_label.is_empty() {
                                 let vw = self.measure_text_width(

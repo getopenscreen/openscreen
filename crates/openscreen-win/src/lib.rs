@@ -4446,9 +4446,14 @@ mod tests {
             .iter()
             .any(|n| n.automation_id == "ctrl.dlg.set.tts.modelPick"
                 && n.value.as_deref().is_some_and(|v| v.contains("Eleven v4 Turbo"))));
-        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.prov.1"));
-        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.prov.0"));
-        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.prov.4"));
+        // Round 17 (`#314`): ElevenLabs-only focus hides Kokoro/Piper & omits bottom engine strip completely
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.div.ttsEngines"));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.enginesHdr"));
+        assert!(!lay_set.dialog_controls.iter().any(|c| c.id.starts_with("dlg.set.tts.prov.")));
+        assert!(lay_set.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.setupGuide"
+                && c.action == InspectorControlAction::OpenElevenLabsSetupGuide
+        }));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.key" && c.label == "API Key"));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.modelPick" && c.value_label.contains("Eleven v4 Turbo")));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.voicePick"));
@@ -4575,6 +4580,10 @@ mod tests {
             err_box.rect.height
         );
         assert!(layout_err.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.settings"));
+        assert!(layout_err.inspector_controls.iter().any(|c| {
+            c.id == "tr.inlineErr.guide"
+                && c.action == InspectorControlAction::OpenElevenLabsSetupGuide
+        }));
         assert!(layout_err.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.dismiss"));
         state.apply_panel_action(InspectorControlAction::DismissTranscriptInsertBanner);
         assert!(state.transcript_insert_error.is_none());
@@ -4689,5 +4698,150 @@ mod tests {
         assert!(state.selected_inserted_clip_id.is_none());
         assert!(state.undo().is_some());
         assert_eq!(state.doc.timeline.clips.len(), 3);
+    }
+
+    #[test]
+    fn round17_elevenlabs_only_setup_guide_modal_caps_and_snug_notice() {
+        // 1. Both bundled 2x HiDPI guide PNGs have valid PNG magic headers
+        assert!(crate::bitmap_cache::ELEVENLABS_GUIDE_STEP1_PNG.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(crate::bitmap_cache::ELEVENLABS_GUIDE_STEP2_PNG.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // 2. Voice & Avatar renders Setup Guide button, live Plan & Permissions row, and ZERO Kokoro/Piper strip
+        let mut state = EditorPilotState::new(
+            openscreen_core::document::create_empty_document(
+                "r17_guide",
+                "Round 17",
+                "2026-12-15T18:00:00Z",
+            ),
+            ThemeMode::Dark,
+            "en",
+        );
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::TtsHeygen;
+        state.settings_tts_key_status = "Saved (sk_...1234)".into();
+        state.elevenlabs_key_caps = Some(crate::settings_store::ElevenLabsKeyCapabilities {
+            valid_key: true,
+            has_voices_read: true,
+            voice_count: Some(3),
+            has_user_read: true,
+            tier: Some("creator".into()),
+            character_count: Some(12000),
+            character_limit: Some(100000),
+            supports_pip_avatar: Some(false),
+            error_hint: None,
+        });
+        let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.div.ttsEngines"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.enginesHdr"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id.starts_with("dlg.set.tts.prov.")));
+        assert!(set_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.tts.caps"
+                && c.label.contains("Plan: Creator (PiP avatar requires Pro+)")
+                && !c.active
+        }));
+        let hdr = set_lay.dialog_controls.iter().find(|c| c.id == "dlg.set.tts.hdr").unwrap();
+        let guide_btn = set_lay.dialog_controls.iter().find(|c| c.id == "dlg.set.tts.setupGuide").unwrap();
+        assert!(hdr.rect.x + hdr.rect.width < guide_btn.rect.x, "header and Setup Guide button must not overlap");
+
+        // 3. Clicking Setup Guide opens `ActiveDialog::ElevenLabsSetupGuide` with non-zero GuideImages & zero overlap
+        state.apply_panel_action(InspectorControlAction::OpenElevenLabsSetupGuide);
+        assert_eq!(state.dialog, ActiveDialog::ElevenLabsSetupGuide);
+        let guide_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let panel = guide_lay.dialog_panel.expect("Setup Guide panel rect");
+        assert!(panel.width >= 600.0 && panel.height >= 580.0);
+        assert!(guide_lay.dialog_body_rect.is_some());
+
+        let img1 = guide_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.elg.img1" && matches!(c.visual, crate::ui_model::ControlVisual::GuideImage(0)))
+            .expect("GuideImage(0) must be present");
+        let img2 = guide_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.elg.img2" && matches!(c.visual, crate::ui_model::ControlVisual::GuideImage(1)))
+            .expect("GuideImage(1) must be present");
+        assert!(img1.rect.width > 300.0 && img1.rect.height > 120.0);
+        assert!(img2.rect.width > 300.0 && img2.rect.height > 200.0);
+        assert!(img1.rect.y + img1.rect.height < img2.rect.y, "Step 1 and Step 2 images must not overlap");
+
+        assert!(guide_lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.elg.openUrl"
+                && c.action == InspectorControlAction::OpenExternalUrl("https://elevenlabs.io/app/developers/api-keys")
+        }));
+        let back_btn = guide_lay
+            .dialog_controls
+            .iter()
+            .find(|c| {
+                c.id == "dlg.elg.back" && c.action == InspectorControlAction::OpenVoiceSettings
+            })
+            .expect("dlg.elg.back fixed footer button");
+        let close_btn = guide_lay
+            .dialog_controls
+            .iter()
+            .find(|c| c.id == "dlg.elg.close" && c.action == InspectorControlAction::DialogCancel)
+            .expect("dlg.elg.close fixed footer button");
+        assert_eq!(
+            crate::ui_model::hit_test_editor_ui(
+                &state,
+                &guide_lay,
+                back_btn.rect.x + back_btn.rect.width * 0.5,
+                back_btn.rect.y + back_btn.rect.height * 0.5,
+            ),
+            Some(crate::ui_model::UiControlHit::PanelControl(
+                InspectorControlAction::OpenVoiceSettings
+            )),
+            "DEF-R17-1: fixed footer Back to Voice & Avatar must never be clipped from hit_test_editor_ui"
+        );
+        assert_eq!(
+            crate::ui_model::hit_test_editor_ui(
+                &state,
+                &guide_lay,
+                close_btn.rect.x + close_btn.rect.width * 0.5,
+                close_btn.rect.y + close_btn.rect.height * 0.5,
+            ),
+            Some(crate::ui_model::UiControlHit::PanelControl(
+                InspectorControlAction::DialogCancel
+            )),
+            "DEF-R17-1: fixed footer Close must never be clipped from hit_test_editor_ui"
+        );
+        // Pairwise non-overlap check across all scrolled body controls in ElevenLabsSetupGuide
+        let body_ctrls: Vec<_> = guide_lay
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.elg.") && c.id != "dlg.elg.back" && c.id != "dlg.elg.close")
+            .collect();
+        for pair in body_ctrls.windows(2) {
+            assert!(
+                pair[0].rect.y + pair[0].rect.height <= pair[1].rect.y + 0.5,
+                "Setup Guide controls {} and {} must not overlap",
+                pair[0].id,
+                pair[1].id
+            );
+        }
+
+        // Back to Voice & Avatar switches smoothly back to Settings -> TtsHeygen
+        state.apply_panel_action(InspectorControlAction::OpenVoiceSettings);
+        assert_eq!(state.dialog, ActiveDialog::Settings);
+        assert_eq!(state.settings_tab, crate::ui_model::SettingsTab::TtsHeygen);
+
+        // 4. Transcript error banner has snug height (no 35px empty void!) and non-overlapping Settings + Guide + × buttons
+        state.dialog = ActiveDialog::None;
+        state.facet = crate::ui_model::InspectorFacet::Transcript;
+        state.transcript_insert_error = Some(
+            "Auto-clone needs the 'Voices -> Write' permission on your ElevenLabs key. Open Setup Guide to see the exact toggles.".into(),
+        );
+        let tr_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let box_c = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.box").unwrap();
+        assert!(
+            (54.0..=86.0).contains(&box_c.rect.height),
+            "3-line error notice height must be snug (54..=86px), got {}",
+            box_c.rect.height
+        );
+        let b_set = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.settings").unwrap();
+        let b_gd = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.guide").unwrap();
+        let b_x = tr_lay.inspector_controls.iter().find(|c| c.id == "tr.inlineErr.dismiss").unwrap();
+        assert!(b_set.rect.x + b_set.rect.width < b_gd.rect.x);
+        assert!(b_gd.rect.x + b_gd.rect.width < b_x.rect.x);
     }
 }

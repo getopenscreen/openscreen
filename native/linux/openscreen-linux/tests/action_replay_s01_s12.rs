@@ -441,8 +441,9 @@ fn s08_s09_media_theme_18_locales_shortcuts_and_diagnostics_zip() {
 #[test]
 fn s10_s11_s12_ai_settings_live_mcp_chat_compaction_t002_and_export_plan() {
     let tmp = make_temp_dir("s10_s12");
-    // S10: All 8 LLM providers + persisted settings + Live loopback MCP server
-    assert_eq!(LLM_PROVIDER_SPECS.len(), 8);
+    // S10: All 9 LLM providers (including unified fal.ai) + persisted settings + Live loopback MCP server
+    assert_eq!(LLM_PROVIDER_SPECS.len(), 9);
+    assert!(LLM_PROVIDER_SPECS.iter().any(|&(id, _)| id == "fal"));
     let mut settings = load_persisted_settings(&tmp);
     settings.rec_countdown_sec = 3;
     settings.tts_audio_config.tts_provider = "heygen".into();
@@ -486,6 +487,7 @@ fn s10_s11_s12_ai_settings_live_mcp_chat_compaction_t002_and_export_plan() {
     assert!(TTS_PROVIDER_SPECS.iter().any(|&(id, _, _, _)| id == "heygen"));
     assert!(TTS_PROVIDER_SPECS.iter().any(|&(id, _, _, _)| id == "elevenlabs"));
     assert!(TTS_PROVIDER_SPECS.iter().any(|&(id, _, _, _)| id == "gemini"));
+    assert!(TTS_PROVIDER_SPECS.iter().any(|&(id, _, _, _)| id == "fal"));
 
     let mut doc = make_rich_doc();
     let mut hist = CommandHistory::new(20);

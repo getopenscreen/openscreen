@@ -858,6 +858,13 @@ pub enum ControlVisual {
         blanked: bool,
         synth: bool,
     },
+    InlineInsertDraft {
+        is_first: bool,
+        is_last: bool,
+        is_placeholder: bool,
+        busy: bool,
+        editing_existing: bool,
+    },
     SilencePill {
         trimmed: bool,
     },
@@ -1018,6 +1025,9 @@ pub enum InspectorControlAction {
     AnimateInsertedSpeechWebcam(String),
     SetInsertedSpeechHideWebcam(String),
     DeleteInsertedSpeechClip(String),
+    BeginInlineEditInsertedClip(String),
+    DismissTranscriptInsertBanner,
+    OpenVoiceSettings,
     CutTranscriptSilences,
     CutTranscriptFillers,
     SetZoomDepth(u8),
@@ -3428,6 +3438,7 @@ pub struct EditorPilotState {
     pub transcript_insert_busy: bool,
     pub transcript_insert_status: String,
     pub transcript_insert_error: Option<String>,
+    pub transcript_insert_notice: Option<String>,
     pub selected_inserted_clip_id: Option<String>,
     pub inserted_clip_edit_text: String,
     pub inserted_clip_edit_provider: String,
@@ -4033,6 +4044,7 @@ impl EditorPilotState {
             transcript_insert_busy: false,
             transcript_insert_status: String::new(),
             transcript_insert_error: None,
+            transcript_insert_notice: None,
             selected_inserted_clip_id: None,
             inserted_clip_edit_text: String::new(),
             inserted_clip_edit_provider: crate::settings_store::DEFAULT_TTS_PROVIDER_ID.into(),
@@ -4195,7 +4207,9 @@ impl EditorPilotState {
         let Some(meta) = clip.inserted_speech else {
             return false;
         };
-        self.selected_id = Some(clip.id.clone());
+        self.selected_id = None;
+        self.selected_transcript_word_id = None;
+        self.transcript_prose_selected_ids.clear();
         self.selected_inserted_clip_id = Some(clip.id);
         self.inserted_clip_edit_text = meta.text;
         self.inserted_clip_edit_provider = if meta.provider.trim().is_empty()
@@ -4217,9 +4231,104 @@ impl EditorPilotState {
             meta.mode == openscreen_core::document::InsertedSpeechMode::SubtitleOnly;
         self.inserted_clip_status.clear();
         self.transcript_insert_open = false;
+        if self.focused_input == Some(InputFocusTarget::TranscriptInsertText) {
+            self.focused_input = None;
+        }
         self.facet = InspectorFacet::Transcript;
         self.transcript_subtab = TranscriptSubtab::Transcript;
         self.inspector_open = true;
+        true
+    }
+
+    pub fn has_transcript_words(&self) -> bool {
+        let lane = self.caption_settings.caption_lane.as_str();
+        !crate::transcript_ops::build_transcript_words(&self.doc, lane).is_empty()
+    }
+
+    /// True when the Transcript prose caret is active and ready to accept pure Descript inline typing.
+    pub fn transcript_caret_ready_for_inline_typing(&self) -> bool {
+        self.dialog == ActiveDialog::None
+            && self.mode == EditorWorkspaceMode::Edit
+            && self.facet == InspectorFacet::Transcript
+            && self.transcript_subtab == TranscriptSubtab::Transcript
+            && self.inspector_open
+            && self.selected_id.is_none()
+            && self.selected_inserted_clip_id.is_none()
+            && self.open_dropdown.is_none()
+            && self.focused_input.is_none()
+            && !self.transcript_insert_busy
+            && (self.selected_transcript_word_id.is_some()
+                || (!self.chat_open && self.has_transcript_words()))
+    }
+
+    /// Block single-letter timeline/editor shortcuts (`C`, `S`, `Z`, `V`, `A`, `I`, `M`, etc.)
+    /// when the Transcript caret is active so typing flows straight into `WM_CHAR` (`#295`).
+    /// Keeps bare `Space` (play/pause), `Ctrl+*` shortcuts, `AltGr`, arrows, `Backspace`/`Delete`, and `Escape`.
+    pub fn should_block_single_key_shortcut_for_transcript(
+        &self,
+        vk: u16,
+        ctrl: bool,
+        alt: bool,
+    ) -> bool {
+        if ctrl || alt || !self.transcript_caret_ready_for_inline_typing() {
+            return false;
+        }
+        matches!(vk, 0x30..=0x39 | 0x41..=0x5A | 0xBA..=0xDF | 0xE2)
+    }
+
+    /// Open a Descript-style inline editable insertion run right at the active transcript caret,
+    /// optionally seeded with the first typed character.
+    pub fn begin_inline_transcript_insert(&mut self, initial_char: Option<char>) {
+        self.facet = InspectorFacet::Transcript;
+        self.transcript_subtab = TranscriptSubtab::Transcript;
+        self.inspector_open = true;
+        self.selected_id = None;
+        self.selected_inserted_clip_id = None;
+        self.transcript_insert_open = true;
+        self.transcript_insert_error = None;
+        self.transcript_insert_notice = None;
+        self.transcript_insert_status.clear();
+        self.transcript_insert_subtitle_only = false;
+        self.transcript_insert_side_after = !self.transcript_caret_on_left;
+
+        let lane = self.caption_settings.caption_lane.clone();
+        let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
+        let anchor = self
+            .selected_transcript_word_id
+            .as_deref()
+            .and_then(|wid| words.iter().find(|w| w.word_id == wid))
+            .or_else(|| words.last());
+        if let Some(w) = anchor {
+            self.selected_transcript_word_id = Some(w.word_id.clone());
+            self.transcript_insert_anchor_word_id = Some(w.word_id.clone());
+            let at_sec = if self.transcript_insert_side_after {
+                w.timeline_end_sec
+            } else {
+                w.timeline_start_sec
+            };
+            self.transcript_insert_anchor_label =
+                format!("\"{}\" ({})", w.text, format_timecode(at_sec));
+        } else {
+            self.transcript_insert_anchor_word_id = None;
+            let end_s = raw_timeline_duration_sec(&self.doc);
+            self.transcript_insert_anchor_label = format!("end ({})", format_timecode(end_s));
+        }
+
+        if let Some(ch) = initial_char {
+            self.transcript_insert_text.clear();
+            self.transcript_insert_text.push(ch);
+        }
+        self.focused_input = Some(InputFocusTarget::TranscriptInsertText);
+    }
+
+    /// Open inline prose editing directly on an existing inserted speech clip (`Enter` regenerates).
+    pub fn begin_inline_edit_inserted_clip(&mut self, clip_id: &str) -> bool {
+        if !self.select_inserted_speech_clip(clip_id) {
+            return false;
+        }
+        self.transcript_insert_error = None;
+        self.transcript_insert_notice = None;
+        self.focused_input = Some(InputFocusTarget::InsertedClipEditText);
         true
     }
 
@@ -4533,11 +4642,8 @@ impl EditorPilotState {
             loaded.tts_audio_config.tts_voice.clone()
         };
         self.transcript_insert_provider = hydrated_tts_id.to_owned();
-        self.transcript_insert_voice = if hydrated_tts_id == "elevenlabs" {
-            crate::settings_store::AUTO_CLONE_VOICE_ID.to_owned()
-        } else {
-            self.tts_voice.clone()
-        };
+        self.transcript_insert_voice = self.tts_voice.clone();
+        self.transcript_insert_animate_pip = loaded.tts_audio_config.animate_webcam_on_insert;
         self.inserted_clip_edit_provider = hydrated_tts_id.to_owned();
         self.inserted_clip_edit_voice = self.tts_voice.clone();
         self.elevenlabs_model_id = if loaded.tts_audio_config.elevenlabs_model_id.trim().is_empty() {
@@ -4700,6 +4806,7 @@ impl EditorPilotState {
                 voice_enhance_enabled: self.voice_enhance_enabled,
                 // Keep global tts-config.json clean; mute state lives per-project in `legacyEditor.recordingMuted`.
                 mute_recording: false,
+                animate_webcam_on_insert: self.transcript_insert_animate_pip,
             },
             recordings_dir: self
                 .recordings_dir_override
@@ -6604,40 +6711,17 @@ impl EditorPilotState {
                 }
             }
             InspectorControlAction::OpenTranscriptInsertCard => {
-                self.facet = InspectorFacet::Transcript;
-                self.transcript_subtab = TranscriptSubtab::Transcript;
-                self.inspector_open = true;
-                self.selected_id = None;
-                self.selected_inserted_clip_id = None;
-                self.transcript_insert_open = true;
-                self.transcript_insert_error = None;
-                self.transcript_insert_status.clear();
-                let lane = self.caption_settings.caption_lane.clone();
-                let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
-                let anchor = self
-                    .selected_transcript_word_id
-                    .as_deref()
-                    .and_then(|wid| words.iter().find(|w| w.word_id == wid));
-                if let Some(w) = anchor {
-                    self.transcript_insert_anchor_word_id = Some(w.word_id.clone());
-                    let at_sec = if self.transcript_insert_side_after {
-                        w.timeline_end_sec
-                    } else {
-                        w.timeline_start_sec
-                    };
-                    self.transcript_insert_anchor_label =
-                        format!("\"{}\" ({})", w.text, format_timecode(at_sec));
-                } else {
-                    self.transcript_insert_anchor_word_id = None;
-                    let end_s = raw_timeline_duration_sec(&self.doc);
-                    self.transcript_insert_anchor_label =
-                        format!("end ({})", format_timecode(end_s));
-                }
-                self.focused_input = Some(InputFocusTarget::TranscriptInsertText);
+                self.begin_inline_transcript_insert(None);
             }
             InspectorControlAction::CloseTranscriptInsertCard => {
                 self.transcript_insert_open = false;
+                self.transcript_insert_text.clear();
                 self.transcript_insert_error = None;
+                self.transcript_insert_notice = None;
+                if !self.transcript_insert_busy {
+                    self.transcript_insert_status.clear();
+                }
+                self.inserted_clip_status.clear();
                 if self.focused_input == Some(InputFocusTarget::TranscriptInsertText) {
                     self.focused_input = None;
                 }
@@ -6712,7 +6796,8 @@ impl EditorPilotState {
             }
             InspectorControlAction::SelectSettingsTtsVoice(vid) => {
                 if !vid.trim().is_empty() {
-                    self.tts_voice = vid;
+                    self.tts_voice = vid.clone();
+                    self.transcript_insert_voice = vid;
                 }
             }
             InspectorControlAction::SelectElevenLabsModel(mid) => {
@@ -6839,6 +6924,25 @@ impl EditorPilotState {
                     self.scene_dirty = true;
                     self.status_banner = Some("Deleted inserted speech & rejoined clip".into());
                 }
+            }
+            InspectorControlAction::BeginInlineEditInsertedClip(clip_id) => {
+                let _ = self.begin_inline_edit_inserted_clip(&clip_id);
+            }
+            InspectorControlAction::DismissTranscriptInsertBanner => {
+                self.transcript_insert_error = None;
+                self.transcript_insert_notice = None;
+                if !self.transcript_insert_busy {
+                    self.transcript_insert_status.clear();
+                }
+                self.inserted_clip_status.clear();
+            }
+            InspectorControlAction::OpenVoiceSettings => {
+                self.dialog = ActiveDialog::Settings;
+                self.settings_tab = SettingsTab::TtsHeygen;
+                self.dialog_scroll_y = 0.0;
+                self.settings_provider_detail_open = false;
+                self.open_dropdown = None;
+                self.focused_input = None;
             }
             InspectorControlAction::InsertSynthWord => {
                 let asset_id = self
@@ -8617,7 +8721,9 @@ impl EditorPilotState {
     }
 
     /// Move word caret by `delta` (`-1` or `+1`); with `extend`, grows/shrinks selection from anchor.
-    /// Returns the new caret word's `timeline_start_sec` when moved.
+    /// When `!extend`, visits every inter-word boundary seamlessly including before word 0 (`|w0`)
+    /// and after the last word (`w_{N-1}|`), keeping `transcript_caret_on_left` and
+    /// `transcript_insert_side_after` strictly synchronized (`#295`).
     pub fn navigate_transcript_caret(&mut self, delta: i32, extend: bool) -> Option<f64> {
         let lane = self.caption_settings.caption_lane.clone();
         let words = crate::transcript_ops::build_transcript_words(&self.doc, &lane);
@@ -8628,12 +8734,13 @@ impl EditorPilotState {
             .selected_transcript_word_id
             .as_deref()
             .and_then(|wid| words.iter().position(|w| w.word_id == wid))?;
-        let next_idx = (cur_idx as isize + delta as isize)
-            .clamp(0, (words.len() as isize) - 1) as usize;
-        let target = &words[next_idx];
-        self.selected_transcript_word_id = Some(target.word_id.clone());
-        self.transcript_word_edit_draft = target.text.clone();
+
         if extend {
+            let next_idx = (cur_idx as isize + delta as isize)
+                .clamp(0, (words.len() as isize) - 1) as usize;
+            let target = &words[next_idx];
+            self.selected_transcript_word_id = Some(target.word_id.clone());
+            self.transcript_word_edit_draft = target.text.clone();
             let anchor_id = self
                 .transcript_selection_anchor_id
                 .clone()
@@ -8652,11 +8759,48 @@ impl EditorPilotState {
                 .iter()
                 .map(|w| w.word_id.clone())
                 .collect();
-        } else {
-            self.transcript_selection_anchor_id = Some(target.word_id.clone());
-            self.transcript_prose_selected_ids = vec![target.word_id.clone()];
+            self.transcript_caret_on_left = delta < 0;
+            self.transcript_insert_side_after = !self.transcript_caret_on_left;
+            return Some(target.timeline_start_sec);
         }
-        Some(target.timeline_start_sec)
+
+        // Non-shift caret stepping: every boundary between words (0..=N) is 1 step apart.
+        let (next_idx, on_left) = if delta > 0 {
+            if self.transcript_caret_on_left {
+                (cur_idx, false)
+            } else if cur_idx + 1 < words.len() {
+                (cur_idx + 1, false)
+            } else {
+                (cur_idx, false)
+            }
+        } else if delta < 0 {
+            if !self.transcript_caret_on_left {
+                if cur_idx > 0 {
+                    (cur_idx - 1, false)
+                } else {
+                    (0, true)
+                }
+            } else if cur_idx > 0 {
+                (cur_idx - 1, true)
+            } else {
+                (0, true)
+            }
+        } else {
+            (cur_idx, self.transcript_caret_on_left)
+        };
+
+        let target = &words[next_idx];
+        self.selected_transcript_word_id = Some(target.word_id.clone());
+        self.transcript_word_edit_draft = target.text.clone();
+        self.transcript_selection_anchor_id = Some(target.word_id.clone());
+        self.transcript_prose_selected_ids = vec![target.word_id.clone()];
+        self.transcript_caret_on_left = on_left;
+        self.transcript_insert_side_after = !on_left;
+        Some(if on_left {
+            target.timeline_start_sec
+        } else {
+            target.timeline_end_sec
+        })
     }
 
     pub fn open_color_picker(&mut self, target: ColorPickerTarget, anchor_rect: RectF) {

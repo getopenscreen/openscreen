@@ -27,30 +27,89 @@ pub(crate) fn estimate_prose_word_width(text: &str, editing: bool, max_w: f32) -
     }
 }
 
-fn inserted_speech_provider_label(pid: &str) -> &'static str {
-    match pid {
-        "elevenlabs" => "ElevenLabs",
-        "kokoro" => "Kokoro (local)",
-        "piper" => "Piper (local)",
-        "gemini" => "Gemini TTS",
-        "heygen" => "HeyGen",
-        _ => "ElevenLabs",
-    }
-}
-
-fn estimate_wrapped_notice_height(text: &str, width_px: f32, font_px: f32) -> f32 {
-    let inner_w = (width_px - 20.0).max(80.0);
-    let eff_cpl = (inner_w / (font_px * 0.62)).max(14.0);
+pub(crate) fn estimate_wrapped_notice_height(text: &str, width_px: f32, font_px: f32) -> f32 {
+    let inner_w = (width_px - 22.0).max(80.0);
+    let eff_cpl = (inner_w / (font_px * 0.66)).max(12.0);
     let mut lines = 0.0_f32;
     for para in text.split('\n') {
         let chars = para.chars().count().max(1) as f32;
         lines += (chars / eff_cpl).ceil().max(1.0);
     }
-    let lines = lines.clamp(1.0, 5.0);
-    (lines * (font_px * 1.42) + 14.0).clamp(32.0, 108.0)
+    let lines = lines.clamp(1.0, 6.0);
+    (lines * (font_px * 1.48) + 18.0).clamp(36.0, 136.0)
 }
 
-fn push_inserted_speech_inspector_controls(
+/// Clean, human-readable, never-clipped error / info banner above the transcript prose (`#295`).
+fn push_inline_transcript_banner(
+    msg: &str,
+    is_error: bool,
+    ix: f32,
+    iw: f32,
+    y: &mut f32,
+    controls: &mut Vec<PanelControl>,
+) {
+    let notice_h = estimate_wrapped_notice_height(msg, iw, 11.5);
+    controls.push(PanelControl {
+        id: "tr.inlineErr.box".into(),
+        rect: RectF {
+            x: ix,
+            y: *y,
+            width: iw,
+            height: notice_h,
+        },
+        kind: PanelControlKind::SectionHeader,
+        label: msg.to_owned(),
+        value_label: String::new(),
+        active: is_error,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::DashedNotice,
+        action: InspectorControlAction::None,
+    });
+    *y += notice_h + 6.0;
+
+    let dismiss_w = 28.0_f32;
+    let settings_w = (iw - dismiss_w - 6.0).max(96.0);
+    controls.push(PanelControl {
+        id: "tr.inlineErr.settings".into(),
+        rect: RectF {
+            x: ix,
+            y: *y,
+            width: settings_w,
+            height: 24.0,
+        },
+        kind: PanelControlKind::PillButton,
+        label: "Open AI Settings".into(),
+        value_label: String::new(),
+        active: false,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::OpenVoiceSettings,
+    });
+    controls.push(PanelControl {
+        id: "tr.inlineErr.dismiss".into(),
+        rect: RectF {
+            x: ix + settings_w + 6.0,
+            y: *y,
+            width: dismiss_w,
+            height: 24.0,
+        },
+        kind: PanelControlKind::PillButton,
+        label: "×".into(),
+        value_label: String::new(),
+        active: false,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::DismissTranscriptInsertBanner,
+    });
+    *y += 30.0;
+}
+
+/// Compact single-row contextual mini-bar (`~30 px` tall) for a selected inserted speech clip:
+/// `[✨ 3.0s] [PiP Off/On] [↻] [🗑]` — replaces the tall multi-row drawer (`#295`).
+fn push_inserted_speech_mini_bar(
     state: &EditorPilotState,
     sel_clip: &openscreen_core::document::AxcutClip,
     ix: f32,
@@ -63,165 +122,6 @@ fn push_inserted_speech_inspector_controls(
     };
     let sel_cid = sel_clip.id.clone();
     let clip_dur = (sel_clip.timeline_end_sec - sel_clip.timeline_start_sec).max(0.0);
-    let webcam_badge = match meta.webcam_mode {
-        openscreen_core::document::InsertedWebcamMode::HideWebcam => "Screen only (auto)",
-        openscreen_core::document::InsertedWebcamMode::AnimatePip => "Animated PiP",
-    };
-    controls.push(PanelControl {
-        id: "tr.synthInspector.hdr".into(),
-        rect: RectF {
-            x: ix,
-            y: *y,
-            width: iw,
-            height: 24.0,
-        },
-        kind: PanelControlKind::SectionHeader,
-        label: format!("✨ Inserted Speech · {clip_dur:.1}s"),
-        value_label: webcam_badge.into(),
-        active: false,
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::Default,
-        action: InspectorControlAction::None,
-    });
-    *y += 28.0;
-
-    controls.push(PanelControl {
-        id: "tr.synthInspector.text".into(),
-        rect: RectF {
-            x: ix,
-            y: *y,
-            width: iw,
-            height: 54.0,
-        },
-        kind: PanelControlKind::TextInput,
-        label: "Edit inserted speech text…".into(),
-        value_label: state.inserted_clip_edit_text.clone(),
-        active: state.focused_input == Some(InputFocusTarget::InsertedClipEditText),
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::Default,
-        action: InspectorControlAction::FocusSettingsField(InputFocusTarget::InsertedClipEditText),
-    });
-    *y += 60.0;
-
-    let half_w = ((iw - 6.0) * 0.5).max(60.0);
-    controls.push(PanelControl {
-        id: "tr.synthInspector.modeVoice".into(),
-        rect: RectF {
-            x: ix,
-            y: *y,
-            width: half_w,
-            height: 24.0,
-        },
-        kind: PanelControlKind::SegmentedTab,
-        label: "AI Voice".into(),
-        value_label: String::new(),
-        active: !state.inserted_clip_edit_subtitle_only,
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::Default,
-        action: InspectorControlAction::SetInsertedClipSubtitleOnly(false),
-    });
-    controls.push(PanelControl {
-        id: "tr.synthInspector.modeSub".into(),
-        rect: RectF {
-            x: ix + half_w + 6.0,
-            y: *y,
-            width: half_w,
-            height: 24.0,
-        },
-        kind: PanelControlKind::SegmentedTab,
-        label: "Subtitle only".into(),
-        value_label: String::new(),
-        active: state.inserted_clip_edit_subtitle_only,
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::Default,
-        action: InspectorControlAction::SetInsertedClipSubtitleOnly(true),
-    });
-    *y += 30.0;
-
-    if !state.inserted_clip_edit_subtitle_only {
-        let prov_w = (iw * 0.36).clamp(88.0, 108.0);
-        let voice_w = (iw - prov_w - 6.0).max(80.0);
-        controls.push(PanelControl {
-            id: "tr.synthInspector.provider".into(),
-            rect: RectF {
-                x: ix,
-                y: *y,
-                width: prov_w,
-                height: 28.0,
-            },
-            kind: PanelControlKind::PillButton,
-            label: inserted_speech_provider_label(&state.inserted_clip_edit_provider).to_owned(),
-            value_label: "▾".into(),
-            active: state
-                .open_dropdown
-                .as_ref()
-                .is_some_and(|d| d.kind == DropdownKind::InsertedClipProvider),
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::Default,
-            action: InspectorControlAction::OpenDropdown(DropdownKind::InsertedClipProvider),
-        });
-        controls.push(PanelControl {
-            id: "tr.synthInspector.voice".into(),
-            rect: RectF {
-                x: ix + prov_w + 6.0,
-                y: *y,
-                width: voice_w,
-                height: 28.0,
-            },
-            kind: PanelControlKind::PillButton,
-            label: state.voice_display_label(
-                &state.inserted_clip_edit_provider,
-                &state.inserted_clip_edit_voice,
-            ),
-            value_label: "▾".into(),
-            active: state
-                .open_dropdown
-                .as_ref()
-                .is_some_and(|d| d.kind == DropdownKind::InsertedClipVoice),
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::Default,
-            action: InspectorControlAction::OpenDropdown(DropdownKind::InsertedClipVoice),
-        });
-        *y += 34.0;
-    }
-
-    // Regenerate voice CTA
-    controls.push(PanelControl {
-        id: "tr.synthInspector.regen".into(),
-        rect: RectF {
-            x: ix,
-            y: *y,
-            width: iw,
-            height: 30.0,
-        },
-        kind: PanelControlKind::ActionButton,
-        label: if state.transcript_insert_busy {
-            "Regenerating…".into()
-        } else if state.inserted_clip_edit_subtitle_only {
-            "Update subtitle clip".into()
-        } else {
-            "Regenerate voice".into()
-        },
-        value_label: String::new(),
-        active: !state.transcript_insert_busy && !state.inserted_clip_edit_text.trim().is_empty(),
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::PrimaryIconButton(crate::lucide_data::VectorIcon::RefreshCw),
-        action: if state.transcript_insert_busy {
-            InspectorControlAction::None
-        } else {
-            InspectorControlAction::RegenerateInsertedSpeechClip(sel_cid.clone())
-        },
-    });
-    *y += 36.0;
-
-    // Opt-in 2nd-step `Animate webcam (PiP)` / `Hide webcam` button
     let parent_has_cam = state
         .doc
         .assets
@@ -232,33 +132,64 @@ fn push_inserted_speech_inspector_controls(
                 .as_ref()
                 .is_some_and(|ct| ct.visible && !ct.source_path.is_empty())
         });
+    let is_anim = meta.webcam_mode == openscreen_core::document::InsertedWebcamMode::AnimatePip;
+
+    let del_w = 28.0_f32;
+    let regen_w = 28.0_f32;
+    let pip_w = if parent_has_cam { 64.0_f32 } else { 0.0_f32 };
+    let gap = 5.0_f32;
+    let right_w = del_w + gap + regen_w + if parent_has_cam { gap + pip_w } else { 0.0 };
+    let badge_w = (iw - right_w - gap).max(60.0);
+    let row_h = 28.0_f32;
+
+    let badge_lbl = if state.transcript_insert_busy {
+        "✨ Updating…".to_owned()
+    } else if state.inserted_clip_animate_busy {
+        "✨ PiP…".to_owned()
+    } else {
+        format!("✨ {clip_dur:.1}s")
+    };
+    controls.push(PanelControl {
+        id: "tr.synthBar.badge".into(),
+        rect: RectF {
+            x: ix,
+            y: *y,
+            width: badge_w,
+            height: row_h,
+        },
+        kind: PanelControlKind::PillButton,
+        label: badge_lbl,
+        value_label: String::new(),
+        active: true,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::BeginInlineEditInsertedClip(sel_cid.clone()),
+    });
+
+    let mut bx = ix + badge_w + gap;
     if parent_has_cam {
-        let is_anim = meta.webcam_mode == openscreen_core::document::InsertedWebcamMode::AnimatePip;
         controls.push(PanelControl {
-            id: "tr.synthInspector.webcamBtn".into(),
+            id: "tr.synthBar.pip".into(),
             rect: RectF {
-                x: ix,
+                x: bx,
                 y: *y,
-                width: iw,
-                height: 30.0,
+                width: pip_w,
+                height: row_h,
             },
-            kind: PanelControlKind::ActionButton,
+            kind: PanelControlKind::PillButton,
             label: if state.inserted_clip_animate_busy {
-                "Animating webcam (PiP)…".into()
+                "PiP…".into()
             } else if is_anim {
-                "Hide webcam (Screen only)".into()
+                "PiP On".into()
             } else {
-                "Animate webcam (PiP)".into()
+                "PiP Off".into()
             },
             value_label: String::new(),
-            active: !state.inserted_clip_animate_busy && !is_anim,
+            active: is_anim,
             slider_frac: 0.0,
             swatch_colors: None,
-            visual: ControlVisual::PrimaryIconButton(if is_anim {
-                crate::lucide_data::VectorIcon::CameraOff
-            } else {
-                crate::lucide_data::VectorIcon::Camera
-            }),
+            visual: ControlVisual::Default,
             action: if state.inserted_clip_animate_busy {
                 InspectorControlAction::None
             } else if is_anim {
@@ -267,69 +198,323 @@ fn push_inserted_speech_inspector_controls(
                 InspectorControlAction::AnimateInsertedSpeechWebcam(sel_cid.clone())
             },
         });
-        *y += 36.0;
+        bx += pip_w + gap;
     }
 
-    // Delete & rejoin clips + Close
-    let close_w = 64.0_f32;
-    let del_w = (iw - close_w - 6.0).max(96.0);
     controls.push(PanelControl {
-        id: "tr.synthInspector.delete".into(),
+        id: "tr.synthBar.regen".into(),
         rect: RectF {
-            x: ix,
+            x: bx,
             y: *y,
-            width: del_w,
-            height: 28.0,
-        },
-        kind: PanelControlKind::ActionButton,
-        label: "Delete & rejoin clip".into(),
-        value_label: String::new(),
-        active: false,
-        slider_frac: 0.0,
-        swatch_colors: None,
-        visual: ControlVisual::DangerOutline,
-        action: InspectorControlAction::DeleteInsertedSpeechClip(sel_cid.clone()),
-    });
-    controls.push(PanelControl {
-        id: "tr.synthInspector.close".into(),
-        rect: RectF {
-            x: ix + del_w + 6.0,
-            y: *y,
-            width: close_w,
-            height: 28.0,
+            width: regen_w,
+            height: row_h,
         },
         kind: PanelControlKind::PillButton,
-        label: "Done".into(),
+        label: "↻".into(),
         value_label: String::new(),
         active: false,
         slider_frac: 0.0,
         swatch_colors: None,
         visual: ControlVisual::Default,
-        action: InspectorControlAction::CloseInsertedSpeechInspector,
+        action: if state.transcript_insert_busy {
+            InspectorControlAction::None
+        } else {
+            InspectorControlAction::RegenerateInsertedSpeechClip(sel_cid.clone())
+        },
     });
-    *y += 34.0;
+    bx += regen_w + gap;
 
-    if !state.inserted_clip_status.is_empty() {
-        let notice_h = estimate_wrapped_notice_height(&state.inserted_clip_status, iw, 11.0);
+    controls.push(PanelControl {
+        id: "tr.synthBar.delete".into(),
+        rect: RectF {
+            x: bx,
+            y: *y,
+            width: del_w,
+            height: row_h,
+        },
+        kind: PanelControlKind::ActionButton,
+        label: String::new(),
+        value_label: String::new(),
+        active: false,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::DangerOutline,
+        action: InspectorControlAction::DeleteInsertedSpeechClip(sel_cid),
+    });
+
+    *y += row_h + 6.0;
+}
+
+/// Split an inline Descript draft string into wrapped prose line segments starting at the
+/// current flow `(cx, cy)` so subsequent transcript words reflow naturally right after it.
+fn wrap_inline_draft_segments(
+    text: &str,
+    first_avail: f32,
+    full_w: f32,
+) -> Vec<(String, f32, bool)> {
+    // Returns `(segment_text, pill_width, starts_on_new_line)`.
+    if text.is_empty() {
+        let ph = "Type to insert…";
+        let pw = estimate_prose_word_width(ph, true, full_w).min(full_w);
+        let new_line = first_avail < pw && first_avail < full_w - 2.0;
+        return vec![(ph.to_owned(), pw, new_line)];
+    }
+
+    // Tokenize keeping trailing spaces attached to each word so spaces remain visible while typing.
+    let mut tokens: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        cur.push(ch);
+        if ch == ' ' {
+            tokens.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+
+    let mut out: Vec<(String, f32, bool)> = Vec::new();
+    let mut line = String::new();
+    let mut cur_avail = first_avail.max(44.0);
+    let mut need_nl = false;
+
+    for tok in tokens {
+        let candidate = if line.is_empty() {
+            tok.clone()
+        } else {
+            format!("{line}{tok}")
+        };
+        let cw = estimate_prose_word_width(&candidate, true, full_w);
+        if cw <= cur_avail {
+            line = candidate;
+        } else if !line.is_empty() {
+            let lw = estimate_prose_word_width(&line, true, full_w).min(full_w);
+            out.push((std::mem::take(&mut line), lw, need_nl));
+            need_nl = true;
+            cur_avail = full_w;
+            line = tok;
+        } else {
+            // Single token wider than remaining space on line 0: wrap to fresh line first!
+            if cur_avail < full_w - 2.0 {
+                need_nl = true;
+                cur_avail = full_w;
+            }
+            // If even a single word exceeds full_w, hard-chunk it cleanly by chars.
+            if estimate_prose_word_width(&tok, true, full_w) <= full_w - 2.0 {
+                line = tok;
+            } else {
+                let mut chunk = String::new();
+                for ch in tok.chars() {
+                    let mut next = chunk.clone();
+                    next.push(ch);
+                    if estimate_prose_word_width(&next, true, full_w) > full_w - 2.0
+                        && !chunk.is_empty()
+                    {
+                        let lw = estimate_prose_word_width(&chunk, true, full_w).min(full_w);
+                        out.push((std::mem::take(&mut chunk), lw, need_nl));
+                        need_nl = true;
+                    }
+                    chunk.push(ch);
+                }
+                line = chunk;
+            }
+        }
+    }
+    if !line.is_empty() {
+        let lw = estimate_prose_word_width(&line, true, full_w).min(full_w);
+        out.push((line, lw, need_nl));
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_inline_draft_flow(
+    state: &EditorPilotState,
+    draft_text: &str,
+    editing_existing: bool,
+    existing_clip_id: Option<&str>,
+    ix: f32,
+    iw: f32,
+    line_h: f32,
+    cx: &mut f32,
+    cy: &mut f32,
+    controls: &mut Vec<PanelControl>,
+) {
+    if state.transcript_insert_busy {
+        let busy_lbl = if state.transcript_insert_status.contains("1/")
+            || state.transcript_insert_status.to_ascii_lowercase().contains("clon")
+        {
+            "✨ Cloning voice…"
+        } else if state.transcript_insert_status.contains("3/")
+            || state.transcript_insert_status.to_ascii_lowercase().contains("avatar")
+        {
+            "✨ Animating PiP…"
+        } else {
+            "✨ Generating…"
+        };
+        let bw = estimate_prose_word_width(busy_lbl, true, iw - 28.0).min((iw - 28.0).max(80.0));
+        if *cx > ix + 1.0 && *cx + bw + 26.0 > ix + iw {
+            *cx = ix;
+            *cy += line_h;
+        }
         controls.push(PanelControl {
-            id: "tr.synthInspector.status".into(),
+            id: "tr.inline.busy".into(),
             rect: RectF {
-                x: ix,
-                y: *y,
-                width: iw,
-                height: notice_h,
+                x: *cx,
+                y: *cy,
+                width: bw,
+                height: 22.0,
             },
-            kind: PanelControlKind::SectionHeader,
-            label: state.inserted_clip_status.clone(),
+            kind: PanelControlKind::WordChip,
+            label: busy_lbl.into(),
+            value_label: String::new(),
+            active: true,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::InlineInsertDraft {
+                is_first: true,
+                is_last: true,
+                is_placeholder: false,
+                busy: true,
+                editing_existing,
+            },
+            action: InspectorControlAction::None,
+        });
+        *cx += bw + 4.0;
+        controls.push(PanelControl {
+            id: "tr.inline.cancel".into(),
+            rect: RectF {
+                x: *cx,
+                y: *cy + 1.0,
+                width: 22.0,
+                height: 20.0,
+            },
+            kind: PanelControlKind::PillButton,
+            label: "×".into(),
             value_label: String::new(),
             active: false,
             slider_frac: 0.0,
             swatch_colors: None,
-            visual: ControlVisual::DashedNotice,
-            action: InspectorControlAction::None,
+            visual: ControlVisual::Default,
+            action: InspectorControlAction::CancelTranscriptInsert,
         });
-        *y += notice_h + 8.0;
+        *cx += 22.0 + 5.0;
+        return;
     }
+
+    let is_placeholder = draft_text.is_empty();
+    let is_focused = if editing_existing {
+        state.focused_input == Some(InputFocusTarget::InsertedClipEditText)
+    } else {
+        state.focused_input == Some(InputFocusTarget::TranscriptInsertText)
+    };
+    let focus_target = if editing_existing {
+        InputFocusTarget::InsertedClipEditText
+    } else {
+        InputFocusTarget::TranscriptInsertText
+    };
+    let first_avail = (ix + iw - *cx).max(40.0);
+    let segs = wrap_inline_draft_segments(draft_text, first_avail, iw);
+    let total_segs = segs.len();
+    for (si, (seg_txt, seg_w, nl)) in segs.into_iter().enumerate() {
+        if (nl && *cx > ix + 1.0) || si > 0 {
+            *cx = ix;
+            *cy += line_h;
+        }
+        let id = if si == 0 {
+            if editing_existing {
+                "tr.inline.editDraft".to_owned()
+            } else {
+                "tr.inline.draft".to_owned()
+            }
+        } else if editing_existing {
+            format!("tr.inline.editDraft.{si}")
+        } else {
+            format!("tr.inline.draft.{si}")
+        };
+        controls.push(PanelControl {
+            id,
+            rect: RectF {
+                x: *cx,
+                y: *cy,
+                width: seg_w,
+                height: 22.0,
+            },
+            kind: PanelControlKind::WordChip,
+            label: seg_txt,
+            value_label: String::new(),
+            active: is_focused,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::InlineInsertDraft {
+                is_first: si == 0,
+                is_last: si + 1 == total_segs,
+                is_placeholder,
+                busy: false,
+                editing_existing,
+            },
+            action: InspectorControlAction::FocusSettingsField(focus_target),
+        });
+        *cx += seg_w + 4.0;
+    }
+
+    // Compact inline commit (`↵`) & cancel (`×`) pills right at the end of the inline draft
+    if *cx > ix + 1.0 && *cx + 47.0 > ix + iw {
+        *cx = ix;
+        *cy += line_h;
+    }
+    let commit_action = if editing_existing {
+        existing_clip_id
+            .map(|cid| InspectorControlAction::RegenerateInsertedSpeechClip(cid.to_owned()))
+            .unwrap_or(InspectorControlAction::None)
+    } else {
+        InspectorControlAction::SubmitTranscriptInsert
+    };
+    let cancel_action = if editing_existing {
+        InspectorControlAction::CloseInsertedSpeechInspector
+    } else {
+        InspectorControlAction::CloseTranscriptInsertCard
+    };
+    controls.push(PanelControl {
+        id: "tr.inline.commit".into(),
+        rect: RectF {
+            x: *cx,
+            y: *cy + 1.0,
+            width: 24.0,
+            height: 20.0,
+        },
+        kind: PanelControlKind::ActionButton,
+        label: "↵".into(),
+        value_label: String::new(),
+        active: !draft_text.trim().is_empty(),
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: if draft_text.trim().is_empty() {
+            InspectorControlAction::None
+        } else {
+            commit_action
+        },
+    });
+    *cx += 27.0;
+    controls.push(PanelControl {
+        id: "tr.inline.cancel".into(),
+        rect: RectF {
+            x: *cx,
+            y: *cy + 1.0,
+            width: 20.0,
+            height: 20.0,
+        },
+        kind: PanelControlKind::PillButton,
+        label: "×".into(),
+        value_label: String::new(),
+        active: false,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: cancel_action,
+    });
+    *cx += 25.0;
 }
 
 pub(crate) fn build_inspector_controls(
@@ -478,7 +663,7 @@ pub(crate) fn build_inspector_controls(
             return (controls, (y - start_y + 12.0).max(160.0));
         }
 
-        // Round 15: Dedicated contextual Inserted Speech Inspector when an atomic synth clip is selected.
+        // Compact single-row contextual mini-bar if an atomic synth clip is selected via `selected_id`.
         if let Some(sel_clip) = state
             .doc
             .timeline
@@ -487,8 +672,18 @@ pub(crate) fn build_inspector_controls(
             .find(|c| c.id == sel_id && c.is_synth_speech())
         {
             y = body_rect.y + 14.0;
-            push_inserted_speech_inspector_controls(state, sel_clip, ix, iw, &mut y, &mut controls);
-            return (controls, (y - start_y + 14.0).max(240.0));
+            push_inserted_speech_mini_bar(state, sel_clip, ix, iw, &mut y, &mut controls);
+            if !state.inserted_clip_status.is_empty() {
+                push_inline_transcript_banner(
+                    &state.inserted_clip_status,
+                    false,
+                    ix,
+                    iw,
+                    &mut y,
+                    &mut controls,
+                );
+            }
+            return (controls, (y - start_y + 14.0).max(140.0));
         }
 
         let is_zoom = state.doc.zoom_ranges.iter().any(|z| z.id == sel_id);
@@ -2431,104 +2626,6 @@ pub(crate) fn build_inspector_controls(
                 action: InspectorControlAction::ToggleVoiceEnhance,
             });
             y += 38.0;
-            controls.push(PanelControl {
-                id: "aud.tts.toggle".into(),
-                rect: RectF { x: ix, y, width: iw, height: 26.0 },
-                kind: PanelControlKind::PillButton,
-                label: state
-                    .tr_bi("settings.audio.aiSpeechTitle", "AI Speech (TTS)", "Voix IA (TTS)")
-                    .to_string(),
-                value_label: String::new(),
-                active: state.audio_tts_expanded,
-                slider_frac: 0.0,
-                swatch_colors: None,
-                visual: ControlVisual::DisclosureRow {
-                    expanded: state.audio_tts_expanded,
-                },
-                action: InspectorControlAction::ToggleAudioTts,
-            });
-            y += 32.0;
-            if state.audio_tts_expanded {
-                controls.push(PanelControl {
-                    id: "aud.tts.script".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                    kind: PanelControlKind::TextInput,
-                    label: state.tr_bi("settings.audio.aiSpeechScript", "Script", "Script").to_string(),
-                    value_label: if state.tts_script_draft.is_empty() {
-                        "Optional text (uses transcript if empty)…".into()
-                    } else {
-                        state.tts_script_draft.clone()
-                    },
-                    active: state.focused_input == Some(InputFocusTarget::TtsScriptInput),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::FocusSettingsField(InputFocusTarget::TtsScriptInput),
-                });
-                y += 40.0;
-                controls.push(PanelControl {
-                    id: "aud.tts.prov".into(),
-                    rect: RectF { x: ix, y, width: iw, height: 30.0 },
-                    kind: PanelControlKind::PillButton,
-                    label: crate::settings_store::TTS_PROVIDER_SPECS
-                        .get(state.tts_provider_idx % crate::settings_store::TTS_PROVIDER_SPECS.len())
-                        .map(|(_, lbl, _, _)| (*lbl).to_string())
-                        .unwrap_or_else(|| "Gemini TTS".into()),
-                    value_label: "▾".into(),
-                    active: state
-                        .open_dropdown
-                        .as_ref()
-                        .is_some_and(|d| d.kind == DropdownKind::TtsProvider),
-                    slider_frac: 0.0,
-                    swatch_colors: None,
-                    visual: ControlVisual::Default,
-                    action: InspectorControlAction::OpenDropdown(DropdownKind::TtsProvider),
-                });
-                y += 38.0;
-                if state.tts_running {
-                    let bw = (iw - 8.0) * 0.5;
-                    controls.push(PanelControl {
-                        id: "aud.tts.gen".into(),
-                        rect: RectF { x: ix, y, width: bw, height: 34.0 },
-                        kind: PanelControlKind::ActionButton,
-                        label: "Generating…".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::None,
-                    });
-                    controls.push(PanelControl {
-                        id: "aud.tts.cancel".into(),
-                        rect: RectF { x: ix + bw + 8.0, y, width: bw, height: 34.0 },
-                        kind: PanelControlKind::ActionButton,
-                        label: state.tr("common.actions.cancel", "Cancel").to_string(),
-                        value_label: String::new(),
-                        active: true,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::DangerOutline,
-                        action: InspectorControlAction::CancelTtsSynthesis,
-                    });
-                } else {
-                    controls.push(PanelControl {
-                        id: "aud.tts.gen".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
-                        kind: PanelControlKind::ActionButton,
-                        label: state
-                            .tr_bi("settings.audio.generateAiSpeech", "Generate AI Speech", "Générer voix IA")
-                            .to_string(),
-                        value_label: String::new(),
-                        active: true,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::GenerateVoiceover,
-                    });
-                }
-                y += 42.0;
-            }
         }
         InspectorFacet::Cursor => {
             // Exact v2.5.0 `14_inspector_cursor.png` (x=[1070..1314], y_top=160, 5-col 43×43 tiles)
@@ -2873,346 +2970,8 @@ pub(crate) fn build_inspector_controls(
                         &state.caption_settings.caption_lane,
                     );
 
-                    // Round 15 — `+ Insert speech` CTA in Transcript pane (kept hidden on default empty
-                    // transcript card so the EmptyTranscriptHero preserves its exact ~308px v2.5.0 height;
-                    // pressing `I` always opens the composer even on an empty transcript).
-                    if !state.doc.timeline.clips.is_empty()
-                        && (!words.is_empty()
-                            || state.transcript_insert_open
-                            || state.selected_inserted_clip_id.is_some())
-                    {
-                        controls.push(PanelControl {
-                            id: "tr.insertSpeechBtn".into(),
-                            rect: RectF {
-                                x: ix,
-                                y,
-                                width: iw,
-                                height: 30.0,
-                            },
-                            kind: PanelControlKind::ActionButton,
-                            label: if state.transcript_insert_open {
-                                "Close speech composer".into()
-                            } else {
-                                "+ Insert speech (I)".into()
-                            },
-                            value_label: String::new(),
-                            active: !state.transcript_insert_open,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::PrimaryIconButton(
-                                crate::lucide_data::VectorIcon::Sparkles,
-                            ),
-                            action: if state.transcript_insert_open {
-                                InspectorControlAction::CloseTranscriptInsertCard
-                            } else {
-                                InspectorControlAction::OpenTranscriptInsertCard
-                            },
-                        });
-                        y += 38.0;
-                    }
-
-                    // Inline `TranscriptInsertionCard` composer
-                    if state.transcript_insert_open {
-                        let side_word = if state.transcript_insert_side_after {
-                            "after"
-                        } else {
-                            "before"
-                        };
-                        let anchor_desc = if state.transcript_insert_anchor_label.is_empty() {
-                            "at end of clip".to_owned()
-                        } else {
-                            format!("{side_word} {}", state.transcript_insert_anchor_label)
-                        };
-                        controls.push(PanelControl {
-                            id: "tr.insertCard.hdr".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 20.0 },
-                            kind: PanelControlKind::SectionHeader,
-                            label: format!("Insert speech {anchor_desc}"),
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::None,
-                        });
-                        y += 24.0;
-
-                        // Before / After anchor toggle
-                        if state.transcript_insert_anchor_word_id.is_some() {
-                            let half_w = ((iw - 6.0) * 0.5).max(60.0);
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.sideBefore".into(),
-                                rect: RectF { x: ix, y, width: half_w, height: 24.0 },
-                                kind: PanelControlKind::SegmentedTab,
-                                label: "Before word".into(),
-                                value_label: String::new(),
-                                active: !state.transcript_insert_side_after,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::Default,
-                                action: InspectorControlAction::SetTranscriptInsertSide(false),
-                            });
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.sideAfter".into(),
-                                rect: RectF { x: ix + half_w + 6.0, y, width: half_w, height: 24.0 },
-                                kind: PanelControlKind::SegmentedTab,
-                                label: "After word".into(),
-                                value_label: String::new(),
-                                active: state.transcript_insert_side_after,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::Default,
-                                action: InspectorControlAction::SetTranscriptInsertSide(true),
-                            });
-                            y += 30.0;
-                        }
-
-                        // Text input for forgotten spoken passage
-                        controls.push(PanelControl {
-                            id: "tr.insertCard.text".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 54.0 },
-                            kind: PanelControlKind::TextInput,
-                            label: "Type forgotten spoken passage…".into(),
-                            value_label: state.transcript_insert_text.clone(),
-                            active: state.focused_input == Some(InputFocusTarget::TranscriptInsertText),
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::FocusSettingsField(
-                                InputFocusTarget::TranscriptInsertText,
-                            ),
-                        });
-                        y += 60.0;
-
-                        // Mode toggle: AI Voice | Subtitle only
-                        let half_w = ((iw - 6.0) * 0.5).max(60.0);
-                        controls.push(PanelControl {
-                            id: "tr.insertCard.modeVoice".into(),
-                            rect: RectF { x: ix, y, width: half_w, height: 26.0 },
-                            kind: PanelControlKind::SegmentedTab,
-                            label: "AI Voice".into(),
-                            value_label: String::new(),
-                            active: !state.transcript_insert_subtitle_only,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::SetTranscriptInsertSubtitleOnly(false),
-                        });
-                        controls.push(PanelControl {
-                            id: "tr.insertCard.modeSub".into(),
-                            rect: RectF { x: ix + half_w + 6.0, y, width: half_w, height: 26.0 },
-                            kind: PanelControlKind::SegmentedTab,
-                            label: "Subtitle only".into(),
-                            value_label: String::new(),
-                            active: state.transcript_insert_subtitle_only,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::SetTranscriptInsertSubtitleOnly(true),
-                        });
-                        y += 32.0;
-
-                        if !state.transcript_insert_subtitle_only {
-                            let prov_w = (iw * 0.36).clamp(88.0, 108.0);
-                            let voice_w = (iw - prov_w - 6.0).max(80.0);
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.provider".into(),
-                                rect: RectF { x: ix, y, width: prov_w, height: 28.0 },
-                                kind: PanelControlKind::PillButton,
-                                label: inserted_speech_provider_label(&state.transcript_insert_provider)
-                                    .to_owned(),
-                                value_label: "▾".into(),
-                                active: state
-                                    .open_dropdown
-                                    .as_ref()
-                                    .is_some_and(|d| d.kind == DropdownKind::TranscriptInsertProvider),
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::Default,
-                                action: InspectorControlAction::OpenDropdown(
-                                    DropdownKind::TranscriptInsertProvider,
-                                ),
-                            });
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.voice".into(),
-                                rect: RectF { x: ix + prov_w + 6.0, y, width: voice_w, height: 28.0 },
-                                kind: PanelControlKind::PillButton,
-                                label: state.voice_display_label(
-                                    &state.transcript_insert_provider,
-                                    &state.transcript_insert_voice,
-                                ),
-                                value_label: "▾".into(),
-                                active: state
-                                    .open_dropdown
-                                    .as_ref()
-                                    .is_some_and(|d| d.kind == DropdownKind::TranscriptInsertVoice),
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::Default,
-                                action: InspectorControlAction::OpenDropdown(
-                                    DropdownKind::TranscriptInsertVoice,
-                                ),
-                            });
-                            y += 34.0;
-
-                            if state.transcript_insert_provider == "elevenlabs" {
-                                // Opt-in single-pass PiP webcam avatar toggle (`OFF` -> NoWebcam default,
-                                // `ON` -> 1/3 Clone -> 2/3 Speech -> 3/3 creatify-aurora-2 PiP in one pass).
-                                controls.push(PanelControl {
-                                    id: "tr.insertCard.animatePip".into(),
-                                    rect: RectF { x: ix, y, width: iw, height: 28.0 },
-                                    kind: PanelControlKind::ToggleRow,
-                                    label: "Animate webcam (PiP)".into(),
-                                    value_label: if state.transcript_insert_animate_pip {
-                                        "On"
-                                    } else {
-                                        "Off"
-                                    }
-                                    .into(),
-                                    active: state.transcript_insert_animate_pip,
-                                    slider_frac: 0.0,
-                                    swatch_colors: None,
-                                    visual: ControlVisual::Default,
-                                    action: InspectorControlAction::ToggleTranscriptInsertAnimatePip,
-                                });
-                                y += 34.0;
-
-                                // Honest transparent auto-clone disclosure (multi-line wrapped height)
-                                let disc_txt = "Auto-clones your voice from this recording when generating inserted speech (cached per project).";
-                                let disc_h = estimate_wrapped_notice_height(disc_txt, iw, 11.0);
-                                controls.push(PanelControl {
-                                    id: "tr.insertCard.disclosure".into(),
-                                    rect: RectF { x: ix, y, width: iw, height: disc_h },
-                                    kind: PanelControlKind::SectionHeader,
-                                    label: disc_txt.into(),
-                                    value_label: String::new(),
-                                    active: false,
-                                    slider_frac: 0.0,
-                                    swatch_colors: None,
-                                    visual: ControlVisual::DashedNotice,
-                                    action: InspectorControlAction::None,
-                                });
-                                y += disc_h + 8.0;
-
-                                if state.cached_auto_cloned_voice_id().is_some() {
-                                    controls.push(PanelControl {
-                                        id: "tr.insertCard.resetClone".into(),
-                                        rect: RectF { x: ix, y, width: iw, height: 26.0 },
-                                        kind: PanelControlKind::ActionButton,
-                                        label: "Reset project voice clone".into(),
-                                        value_label: String::new(),
-                                        active: false,
-                                        slider_frac: 0.0,
-                                        swatch_colors: None,
-                                        visual: ControlVisual::DangerOutline,
-                                        action: InspectorControlAction::ResetProjectVoiceClone,
-                                    });
-                                    y += 32.0;
-                                }
-                            }
-                        }
-
-                        // Submit / Generating + Cancel footer
-                        if state.transcript_insert_busy {
-                            let cancel_w = 80.0_f32.min(iw * 0.4);
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.busy".into(),
-                                rect: RectF { x: ix, y, width: (iw - cancel_w - 6.0).max(80.0), height: 30.0 },
-                                kind: PanelControlKind::ActionButton,
-                                label: "Generating…".into(),
-                                value_label: String::new(),
-                                active: false,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::Default,
-                                action: InspectorControlAction::None,
-                            });
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.cancel".into(),
-                                rect: RectF { x: ix + iw - cancel_w, y, width: cancel_w, height: 30.0 },
-                                kind: PanelControlKind::ActionButton,
-                                label: "Cancel".into(),
-                                value_label: String::new(),
-                                active: false,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::DangerOutline,
-                                action: InspectorControlAction::CancelTranscriptInsert,
-                            });
-                        } else {
-                            let close_w = 64.0_f32;
-                            let cta_w = (iw - close_w - 6.0).max(96.0);
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.submit".into(),
-                                rect: RectF { x: ix, y, width: cta_w, height: 30.0 },
-                                kind: PanelControlKind::ActionButton,
-                                label: if state.transcript_insert_subtitle_only {
-                                    "Insert subtitle clip".into()
-                                } else {
-                                    "Insert".into()
-                                },
-                                value_label: String::new(),
-                                active: !state.transcript_insert_text.trim().is_empty(),
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::PrimaryIconButton(
-                                    crate::lucide_data::VectorIcon::Sparkles,
-                                ),
-                                action: InspectorControlAction::SubmitTranscriptInsert,
-                            });
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.close".into(),
-                                rect: RectF { x: ix + cta_w + 6.0, y, width: close_w, height: 30.0 },
-                                kind: PanelControlKind::PillButton,
-                                label: "Close".into(),
-                                value_label: String::new(),
-                                active: false,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::Default,
-                                action: InspectorControlAction::CloseTranscriptInsertCard,
-                            });
-                        }
-                        y += 36.0;
-
-                        if let Some(err) = state.transcript_insert_error.as_deref() {
-                            let err_h = estimate_wrapped_notice_height(err, iw, 11.0);
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.err".into(),
-                                rect: RectF { x: ix, y, width: iw, height: err_h },
-                                kind: PanelControlKind::SectionHeader,
-                                label: err.to_owned(),
-                                value_label: String::new(),
-                                active: false,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::DashedNotice,
-                                action: InspectorControlAction::None,
-                            });
-                            y += err_h + 8.0;
-                        } else if !state.transcript_insert_status.is_empty() {
-                            let st_h = estimate_wrapped_notice_height(
-                                &state.transcript_insert_status,
-                                iw,
-                                11.0,
-                            );
-                            controls.push(PanelControl {
-                                id: "tr.insertCard.status".into(),
-                                rect: RectF { x: ix, y, width: iw, height: st_h },
-                                kind: PanelControlKind::SectionHeader,
-                                label: state.transcript_insert_status.clone(),
-                                value_label: String::new(),
-                                active: false,
-                                slider_frac: 0.0,
-                                swatch_colors: None,
-                                visual: ControlVisual::DashedNotice,
-                                action: InspectorControlAction::None,
-                            });
-                            y += st_h + 8.0;
-                        }
-                    }
-
-                    // Contextual Inserted Speech Inspector fallback when selected without `selected_id`
+                    // Round 16 (`#295`): Pure Descript — zero giant top drawer.
+                    // Show ONLY a compact 1-row mini-bar (`~28 px`) when an inserted speech clip is selected.
                     if let Some(sel_cid) = state.selected_inserted_clip_id.as_deref() {
                         if let Some(sel_clip) = state
                             .doc
@@ -3221,7 +2980,7 @@ pub(crate) fn build_inspector_controls(
                             .iter()
                             .find(|c| c.id == sel_cid && c.is_synth_speech())
                         {
-                            push_inserted_speech_inspector_controls(
+                            push_inserted_speech_mini_bar(
                                 state,
                                 sel_clip,
                                 ix,
@@ -3232,8 +2991,43 @@ pub(crate) fn build_inspector_controls(
                         }
                     }
 
+                    // Clean, human-readable, never-clipped error / notice banner when present
+                    if let Some(err) = state.transcript_insert_error.as_deref() {
+                        push_inline_transcript_banner(err, true, ix, iw, &mut y, &mut controls);
+                    } else if let Some(notice) = state.transcript_insert_notice.as_deref() {
+                        push_inline_transcript_banner(notice, false, ix, iw, &mut y, &mut controls);
+                    } else if !state.transcript_insert_busy
+                        && !state.inserted_clip_status.is_empty()
+                    {
+                        push_inline_transcript_banner(
+                            &state.inserted_clip_status,
+                            false,
+                            ix,
+                            iw,
+                            &mut y,
+                            &mut controls,
+                        );
+                    }
+
                     if words.is_empty() {
                         // Exact v2.5.0 empty state (`15_inspector_transcript.png`, card height 308px)
+                        if state.transcript_insert_open {
+                            let mut cx = ix;
+                            let mut cy = y + 4.0;
+                            push_inline_draft_flow(
+                                state,
+                                &state.transcript_insert_text,
+                                false,
+                                None,
+                                ix,
+                                iw,
+                                24.0,
+                                &mut cx,
+                                &mut cy,
+                                &mut controls,
+                            );
+                            y = cy + 32.0;
+                        }
                         y += 31.0;
                         controls.push(PanelControl {
                             id: "tr.empty".into(),
@@ -3289,17 +3083,12 @@ pub(crate) fn build_inspector_controls(
                         });
                         y += 54.0;
                     } else {
-                        // Exact v2.5.0 continuous flowing inline-editable prose (`RightPanes.tsx`)
+                        // Calm, Descript-clean prose hint (`#295`)
                         controls.push(PanelControl {
                             id: "tr.hint".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 32.0 },
+                            rect: RectF { x: ix, y, width: iw, height: 30.0 },
                             kind: PanelControlKind::SectionHeader,
-                            label: state
-                                .tr(
-                                    "settings.transcript.proseHint",
-                                    "Double-click to correct, Backspace cuts, or + Insert speech (I) to add audio.",
-                                )
-                                .to_string(),
+                            label: "Click between words and type to insert · Double-click to fix · Backspace cuts".into(),
                             value_label: String::new(),
                             active: false,
                             slider_frac: 0.0,
@@ -3307,65 +3096,80 @@ pub(crate) fn build_inspector_controls(
                             visual: ControlVisual::Default,
                             action: InspectorControlAction::None,
                         });
-                        y += 38.0;
+                        y += 36.0;
 
                         let active_cue =
                             crate::transcript_ops::active_cue_word_id(&words, state.timeline_sec);
                         let mut sorted_clips = state.doc.timeline.clips.clone();
                         sorted_clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
 
-                        type ClipWordGroup<'a> = (
-                            usize,
-                            String,
-                            String,
-                            f64,
-                            f64,
-                            Vec<&'a crate::transcript_ops::TranscriptWordItem>,
-                        );
-                        let clip_groups: Vec<ClipWordGroup<'_>> =
-                            if sorted_clips.is_empty() {
-                                vec![(
-                                    1,
-                                    "Recording".into(),
-                                    "Clip 1".into(),
-                                    0.0,
-                                    1e9,
-                                    words.iter().collect(),
-                                )]
-                            } else {
-                                sorted_clips
+                        // Merge contiguous clips from the same source recording (e.g. `[Clip 1A] [✨ speech] [Clip 1B]`)
+                        // into ONE continuous Descript paragraph so inserted words sit seamlessly inline!
+                        struct ProseBlock<'a> {
+                            block_num: usize,
+                            root_asset_id: String,
+                            asset_lbl: String,
+                            tl_start: f64,
+                            tl_end: f64,
+                            clip_s0: f64,
+                            clip_s1: f64,
+                            words: Vec<&'a crate::transcript_ops::TranscriptWordItem>,
+                        }
+                        let mut blocks: Vec<ProseBlock<'_>> = Vec::new();
+                        if sorted_clips.is_empty() {
+                            blocks.push(ProseBlock {
+                                block_num: 1,
+                                root_asset_id: String::new(),
+                                asset_lbl: "Recording".into(),
+                                tl_start: 0.0,
+                                tl_end: 0.0,
+                                clip_s0: 0.0,
+                                clip_s1: 1e9,
+                                words: words.iter().collect(),
+                            });
+                        } else {
+                            for (ci, clip) in sorted_clips.iter().enumerate() {
+                                let root_aid = clip
+                                    .inserted_speech
+                                    .as_ref()
+                                    .map(|m| m.parent_source_asset_id.clone())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| clip.asset_id.clone());
+                                let c_words: Vec<_> = words
                                     .iter()
-                                    .enumerate()
-                                    .map(|(ci, clip)| {
-                                        let asset_lbl = state
-                                            .doc
-                                            .assets
-                                            .iter()
-                                            .find(|a| a.id == clip.asset_id)
-                                            .map(|a| a.label.clone())
-                                            .filter(|s| !s.is_empty())
-                                            .unwrap_or_else(|| format!("Clip {}", ci + 1));
-                                        let sub = format!(
-                                            "Clip {} · {}–{}",
-                                            ci + 1,
-                                            format_timecode(clip.timeline_start_sec),
-                                            format_timecode(clip.timeline_end_sec)
-                                        );
-                                        let c_words: Vec<_> = words
-                                            .iter()
-                                            .filter(|w| w.clip_id.as_deref() == Some(clip.id.as_str()))
-                                            .collect();
-                                        (
-                                            ci + 1,
-                                            asset_lbl,
-                                            sub,
-                                            clip.source_start_sec,
-                                            clip.resolved_source_end_sec(),
-                                            c_words,
-                                        )
-                                    })
-                                    .collect()
-                            };
+                                    .filter(|w| w.clip_id.as_deref() == Some(clip.id.as_str()))
+                                    .collect();
+                                if let Some(last) = blocks.last_mut().filter(|b| {
+                                    !root_aid.is_empty() && b.root_asset_id == root_aid
+                                }) {
+                                    last.tl_end = last.tl_end.max(clip.timeline_end_sec);
+                                    if !clip.is_synth_speech() {
+                                        last.clip_s1 = last.clip_s1.max(clip.resolved_source_end_sec());
+                                    }
+                                    last.words.extend(c_words);
+                                } else {
+                                    let bnum = blocks.len() + 1;
+                                    let asset_lbl = state
+                                        .doc
+                                        .assets
+                                        .iter()
+                                        .find(|a| a.id == root_aid)
+                                        .map(|a| a.label.clone())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| format!("Clip {}", ci + 1));
+                                    blocks.push(ProseBlock {
+                                        block_num: bnum,
+                                        root_asset_id: root_aid,
+                                        asset_lbl,
+                                        tl_start: clip.timeline_start_sec,
+                                        tl_end: clip.timeline_end_sec,
+                                        clip_s0: clip.source_start_sec,
+                                        clip_s1: clip.resolved_source_end_sec(),
+                                        words: c_words,
+                                    });
+                                }
+                            }
+                        }
 
                         let line_h = 24.0_f32;
                         let mut overlay_badges: Vec<PanelControl> = Vec::new();
@@ -3378,16 +3182,33 @@ pub(crate) fn build_inspector_controls(
                                 .iter()
                                 .any(|t| mid >= t.start_sec && mid <= t.end_sec)
                         };
+                        let mut inline_draft_placed = false;
+                        let editing_existing_cid = (state.focused_input
+                            == Some(InputFocusTarget::InsertedClipEditText))
+                        .then(|| state.selected_inserted_clip_id.clone())
+                        .flatten();
+                        let mut existing_edit_placed = false;
+                        let total_non_empty = blocks.iter().filter(|b| !b.words.is_empty()).count();
+                        let mut seen_non_empty = 0usize;
 
-                        for (block_num, asset_lbl, sub_lbl, clip_s0, clip_s1, c_words) in clip_groups {
-                            if c_words.is_empty() {
+                        for block in blocks {
+                            if block.words.is_empty() {
                                 continue;
                             }
+                            seen_non_empty += 1;
+                            let is_last_block = seen_non_empty == total_non_empty;
+                            let block_num = block.block_num;
+                            let sub_lbl = format!(
+                                "Clip {} · {}–{}",
+                                block_num,
+                                format_timecode(block.tl_start),
+                                format_timecode(block.tl_end)
+                            );
                             controls.push(PanelControl {
                                 id: format!("tr.clipHdr.{block_num}"),
                                 rect: RectF { x: ix, y, width: iw, height: 34.0 },
                                 kind: PanelControlKind::SectionHeader,
-                                label: asset_lbl,
+                                label: block.asset_lbl,
                                 value_label: sub_lbl,
                                 active: false,
                                 slider_frac: 0.0,
@@ -3399,7 +3220,7 @@ pub(crate) fn build_inspector_controls(
 
                             let mut cx = ix;
                             let mut cy = y;
-                            let mut prev_end = clip_s0;
+                            let mut prev_end = block.clip_s0;
 
                             let push_silence = |controls: &mut Vec<PanelControl>,
                                                 cx: &mut f32,
@@ -3434,8 +3255,8 @@ pub(crate) fn build_inspector_controls(
                                 *cx += pw + 5.0;
                             };
 
-                            for (wi, w) in c_words.iter().enumerate() {
-                                if w.start_sec - prev_end >= 0.30 {
+                            for (wi, w) in block.words.iter().enumerate() {
+                                if !w.is_synth && w.start_sec - prev_end >= 0.30 {
                                     push_silence(
                                         &mut controls,
                                         &mut cx,
@@ -3445,6 +3266,51 @@ pub(crate) fn build_inspector_controls(
                                         format!("tr.sil.{block_num}.{wi}"),
                                     );
                                 }
+
+                                // Pure Descript inline insertion BEFORE anchored word
+                                if state.transcript_insert_open
+                                    && !inline_draft_placed
+                                    && !state.transcript_insert_side_after
+                                    && state.transcript_insert_anchor_word_id.as_deref()
+                                        == Some(w.word_id.as_str())
+                                {
+                                    push_inline_draft_flow(
+                                        state,
+                                        &state.transcript_insert_text,
+                                        false,
+                                        None,
+                                        ix,
+                                        iw,
+                                        line_h,
+                                        &mut cx,
+                                        &mut cy,
+                                        &mut controls,
+                                    );
+                                    inline_draft_placed = true;
+                                }
+
+                                // Inline re-editing an existing inserted speech clip directly in prose
+                                if let Some(edit_cid) = editing_existing_cid.as_deref() {
+                                    if w.is_synth && w.clip_id.as_deref() == Some(edit_cid) {
+                                        if !existing_edit_placed {
+                                            push_inline_draft_flow(
+                                                state,
+                                                &state.inserted_clip_edit_text,
+                                                true,
+                                                Some(edit_cid),
+                                                ix,
+                                                iw,
+                                                line_h,
+                                                &mut cx,
+                                                &mut cy,
+                                                &mut controls,
+                                            );
+                                            existing_edit_placed = true;
+                                        }
+                                        continue;
+                                    }
+                                }
+
                                 let is_editing = state.focused_input
                                     == Some(InputFocusTarget::TranscriptWordEdit)
                                     && state.selected_transcript_word_id.as_deref()
@@ -3594,16 +3460,56 @@ pub(crate) fn build_inspector_controls(
                                 }
 
                                 cx += ww + 4.0;
-                                prev_end = w.end_sec.max(prev_end);
+                                if !w.is_synth {
+                                    prev_end = w.end_sec.max(prev_end);
+                                }
+
+                                // Pure Descript inline insertion AFTER anchored word
+                                if state.transcript_insert_open
+                                    && !inline_draft_placed
+                                    && state.transcript_insert_side_after
+                                    && state.transcript_insert_anchor_word_id.as_deref()
+                                        == Some(w.word_id.as_str())
+                                {
+                                    push_inline_draft_flow(
+                                        state,
+                                        &state.transcript_insert_text,
+                                        false,
+                                        None,
+                                        ix,
+                                        iw,
+                                        line_h,
+                                        &mut cx,
+                                        &mut cy,
+                                        &mut controls,
+                                    );
+                                    inline_draft_placed = true;
+                                }
                             }
 
-                            if clip_s1 < 1e8 && clip_s1 - prev_end >= 0.30 {
+                            if is_last_block && state.transcript_insert_open && !inline_draft_placed {
+                                push_inline_draft_flow(
+                                    state,
+                                    &state.transcript_insert_text,
+                                    false,
+                                    None,
+                                    ix,
+                                    iw,
+                                    line_h,
+                                    &mut cx,
+                                    &mut cy,
+                                    &mut controls,
+                                );
+                                inline_draft_placed = true;
+                            }
+
+                            if block.clip_s1 < 1e8 && block.clip_s1 - prev_end >= 0.30 {
                                 push_silence(
                                     &mut controls,
                                     &mut cx,
                                     &mut cy,
                                     prev_end,
-                                    clip_s1,
+                                    block.clip_s1,
                                     format!("tr.sil.{block_num}.end"),
                                 );
                             }

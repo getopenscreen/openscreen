@@ -97,7 +97,10 @@ fn append_transcript_words(
         let mut sorted = transcript.words.clone();
         sorted.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
         for w in sorted {
-            if w.end_sec < win_start || w.start_sec > win_end {
+            // Half-open midpoint partition `[win_start, win_end)` ensures a word ending/starting
+            // right on a clip split boundary belongs to at most ONE clip (`DEF-R16-1`).
+            let mid = 0.5 * (w.start_sec + w.end_sec);
+            if mid < win_start || mid >= win_end {
                 continue;
             }
             let edited = w
@@ -124,7 +127,7 @@ fn append_transcript_words(
         }
     } else {
         for seg in &transcript.segments {
-            if seg.end_sec < win_start || seg.start_sec > win_end {
+            if seg.end_sec <= win_start || seg.start_sec >= win_end {
                 continue;
             }
             let parts: Vec<&str> = seg.text.split_whitespace().collect();
@@ -133,6 +136,10 @@ fn append_transcript_words(
             for (idx, part) in parts.into_iter().enumerate() {
                 let s0 = seg.start_sec + span * (idx as f64 / count as f64);
                 let s1 = seg.start_sec + span * ((idx + 1) as f64 / count as f64);
+                let mid = 0.5 * (s0 + s1);
+                if mid < win_start || mid >= win_end {
+                    continue;
+                }
                 let tl_s = tl_offset + (s0 - win_start).max(0.0);
                 let tl_e = tl_offset + (s1 - win_start).max(0.0);
                 out.push(TranscriptWordItem {
@@ -2004,5 +2011,161 @@ mod tests {
         assert!((doc.timeline.clips[0].timeline_end_sec - 10.0).abs() < 1e-4);
         assert_eq!(doc.audio_tracks.len(), 2);
         assert!((vo_out.timeline_start_sec - 4.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn round16_def1_split_boundary_word_never_duplicated_across_adjacent_clips() {
+        let mut doc = create_empty_document("r16_def1", "Split Boundary", "2026-12-15T16:00:00Z");
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: openscreen_core::document::AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "demo.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(19.2),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: None,
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 19.2,
+            source_start_sec: 0.0,
+            source_end_sec: Some(19.2),
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Take".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.transcripts.push(AxcutTranscript {
+            asset_id: "a1".into(),
+            language: "en".into(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments: vec![AxcutTranscriptSegment {
+                id: "s1".into(),
+                kind: TranscriptSegmentKind::Speech,
+                start_sec: 0.0,
+                end_sec: 19.2,
+                text: "Hello welcome to this demo".into(),
+                word_ids: vec![
+                    "w1".into(),
+                    "w2".into(),
+                    "w3".into(),
+                    "w4".into(),
+                    "w5".into(),
+                ],
+            }],
+            words: vec![
+                AxcutWord {
+                    id: "w1".into(),
+                    segment_id: "s1".into(),
+                    text: "Hello".into(),
+                    original_text: None,
+                    start_sec: 0.0,
+                    end_sec: 3.0,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w2".into(),
+                    segment_id: "s1".into(),
+                    text: "welcome".into(),
+                    original_text: None,
+                    start_sec: 6.0,
+                    end_sec: 9.3,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w3".into(),
+                    segment_id: "s1".into(),
+                    text: "to".into(),
+                    original_text: None,
+                    start_sec: 9.3,
+                    end_sec: 9.6,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w4".into(),
+                    segment_id: "s1".into(),
+                    text: "this".into(),
+                    original_text: None,
+                    start_sec: 9.6,
+                    end_sec: 10.2,
+                    source: Some(WordSource::Asr),
+                },
+                AxcutWord {
+                    id: "w5".into(),
+                    segment_id: "s1".into(),
+                    text: "demo".into(),
+                    original_text: None,
+                    start_sec: 15.0,
+                    end_sec: 19.2,
+                    source: Some(WordSource::Asr),
+                },
+            ],
+        });
+
+        let outcome = splice_inserted_speech_clip(
+            &mut doc,
+            SpliceInsertedSpeechInput {
+                text: "c'est super".into(),
+                provider: "elevenlabs".into(),
+                voice_id: "v_adeline".into(),
+                mode: InsertedSpeechMode::Voice,
+                webcam_mode: InsertedWebcamMode::HideWebcam,
+                clip_media_path: "synth_1.mp4".into(),
+                audio_path: Some("synth_1.mp3".into()),
+                animated_webcam_path: None,
+                duration_sec: 1.9,
+                host_asset_id: Some("a1".into()),
+                anchor_word_id: Some("w3".into()),
+                side: InsertSpeechSide::After,
+                caption_lane: "recording".into(),
+                language: "fr".into(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(doc.timeline.clips.len(), 3);
+        let words = build_transcript_words(&doc, "recording");
+        let texts: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec!["Hello", "welcome", "to", "c'est", "super", "this", "demo"],
+            "Boundary word 'to' [9.3..9.6] must appear ONCE (in Clip 1A only), never duplicated in Clip 1B"
+        );
+        assert_eq!(
+            words.iter().filter(|w| w.text == "to").count(),
+            1,
+            "'to' must appear exactly once"
+        );
+        assert_eq!(
+            words
+                .iter()
+                .find(|w| w.text == "to")
+                .and_then(|w| w.clip_id.as_deref()),
+            Some("c1")
+        );
+        assert_eq!(
+            words
+                .iter()
+                .find(|w| w.text == "c'est")
+                .and_then(|w| w.clip_id.as_deref()),
+            Some(outcome.clip_id.as_str())
+        );
+        assert_eq!(
+            words
+                .iter()
+                .find(|w| w.text == "this")
+                .and_then(|w| w.clip_id.as_deref()),
+            Some(doc.timeline.clips[2].id.as_str())
+        );
     }
 }

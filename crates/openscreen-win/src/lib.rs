@@ -1547,13 +1547,16 @@ mod tests {
         assert_eq!(state.dialog, ActiveDialog::ChatHistory);
         state.dialog = ActiveDialog::None;
 
-        // 7. Wave D Inspectors: Cursor (5-col, auto_hide off), Audio (compact Reset + T-002), Zoom (4 icon 3D cards, single header ×)
+        // 7. Wave D Inspectors: Cursor (5-col, auto_hide off), Audio (compact Reset, 0 duplicate TTS), Zoom (4 icon 3D cards, single header ×)
         assert!(!state.cursor_auto_hide);
         state.selected_id = None;
         state.facet = InspectorFacet::Audio;
         let aud_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(aud_lay.inspector_controls.iter().any(|c| c.id == "aud.enhance"));
-        assert!(aud_lay.inspector_controls.iter().any(|c| c.id == "aud.tts.toggle"));
+        assert!(
+            !aud_lay.inspector_controls.iter().any(|c| c.id.starts_with("aud.tts.")),
+            "Round 16: duplicate AI Speech (TTS) section must NOT exist on Audio tab"
+        );
         state.selected_id = Some(state.doc.zoom_ranges[0].id.clone());
         let zm_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert_eq!(zm_lay.inspector_help_btn.width, 0.0);
@@ -2313,14 +2316,18 @@ mod tests {
         );
         state.mode = EditorWorkspaceMode::Edit;
 
-        // B-3, B-4: Audio TTS provider & Captions target language emit OpenDropdown.
+        // B-3, B-4: Round 16 removes duplicate TTS from Audio tab; Voice & Avatar settings + Captions emit OpenDropdown.
         state.facet = InspectorFacet::Audio;
         state.audio_tts_expanded = true;
         let aud_lay = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(aud_lay
-            .inspector_controls
-            .iter()
-            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::TtsProvider)));
+        assert!(
+            !aud_lay
+                .inspector_controls
+                .iter()
+                .any(|c| c.id.starts_with("aud.tts.")
+                    || c.action == InspectorControlAction::OpenDropdown(DropdownKind::TtsProvider)),
+            "Round 16 removes duplicate AI Speech (TTS) controls from InspectorFacet::Audio"
+        );
         state.facet = InspectorFacet::Transcript;
         state.transcript_subtab = TranscriptSubtab::Captions;
         state.captions_enabled = true;
@@ -2330,8 +2337,17 @@ mod tests {
             .iter()
             .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::CaptionTargetLang)));
 
-        // B-6, B-8: Settings Whisper Model + LLM Model List + Reasoning Effort (for OpenAI) emit OpenDropdown.
+        // B-6, B-8: Settings Voice & Avatar, Whisper Model, LLM Model List & Reasoning Effort emit OpenDropdown.
         state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::TtsHeygen;
+        let voice_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(voice_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.action == InspectorControlAction::OpenDropdown(DropdownKind::SettingsTtsVoice)));
+        assert!(voice_lay.dialog_controls.iter().any(|c| {
+            c.action == InspectorControlAction::OpenDropdown(DropdownKind::SettingsElevenLabsModel)
+        }));
         state.settings_tab = crate::ui_model::SettingsTab::AudioStt;
         let stt_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(stt_lay
@@ -2630,18 +2646,19 @@ mod tests {
         assert_eq!(state.dialog, ActiveDialog::None);
         assert_eq!(state.export_phase, ExportPhase::Idle);
 
-        // 3. Wave 1B: AudioPane clean separation from Mic Voiceover (`AUD-1`, `AUD-7`)
+        // 3. Round 16 (`#295`): AudioPane has ZERO duplicate AI Speech (TTS) controls;
+        //    only Recording Audio + Studio AI Voice Enhance (+ AudioTrackPane on track selection).
         state.selected_id = None;
         state.facet = InspectorFacet::Audio;
         state.audio_tts_expanded = true;
         let lay_aud = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(
-            lay_aud.inspector_controls.iter().any(|c| c.id == "aud.tts.toggle" && c.label.contains("AI Speech")),
-            "AudioPane disclosure must be clearly labeled AI Speech (TTS)"
+            lay_aud.inspector_controls.iter().any(|c| c.id == "aud.enhance"),
+            "AudioPane must keep Studio AI Voice Enhance"
         );
         assert!(
-            lay_aud.inspector_controls.iter().any(|c| c.id == "aud.tts.gen" && c.label.contains("Generate AI Speech")),
-            "AI Speech CTA must say Generate AI Speech, never conflate with Mic Voiceover"
+            !lay_aud.inspector_controls.iter().any(|c| c.id.starts_with("aud.tts.")),
+            "Round 16: AudioPane must have 0 aud.tts.* duplicate TTS controls"
         );
         assert!(
             !lay_aud.inspector_controls.iter().any(|c| c.id == "aud.vo.rec"),
@@ -3759,7 +3776,7 @@ mod tests {
                 let stripe = if (x / 12) % 2 == 0 { 245u8 } else { 15u8 };
                 static_bgra[off..off + 4].copy_from_slice(&[stripe, stripe, stripe, 255]);
                 blur_bgra[off..off + 4].copy_from_slice(&[130, 130, 130, 255]);
-                if x >= 88 && x < 152 && y >= 24 && y < 116 {
+                if (88..152).contains(&x) && (24..116).contains(&y) {
                     cutout_bgra[off..off + 4].copy_from_slice(&[110, 210, 40, 255]);
                 } else {
                     cutout_bgra[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
@@ -3825,7 +3842,7 @@ mod tests {
                 let stripe = if (x / 20) % 2 == 0 { 245u8 } else { 15u8 };
                 wide_static[off..off + 4].copy_from_slice(&[stripe, stripe, stripe, 255]);
                 wide_blur[off..off + 4].copy_from_slice(&[130, 130, 130, 255]);
-                if x >= 88 && x < 152 && y >= 24 && y < 116 {
+                if (88..152).contains(&x) && (24..116).contains(&y) {
                     wide_cutout[off..off + 4].copy_from_slice(&[110, 210, 40, 255]);
                 } else {
                     wide_cutout[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
@@ -4437,7 +4454,13 @@ mod tests {
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.voicePick"));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.disclosure"));
         assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.cloneVoice"));
+        assert!(lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.animatePip" && !c.active));
         assert!(!lay_set.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.resetClone"));
+        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
+        assert!(state.transcript_insert_animate_pip);
+        assert!(state.to_persisted_settings().tts_audio_config.animate_webcam_on_insert);
+        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
+        assert!(!state.transcript_insert_animate_pip);
         state.apply_panel_action(InspectorControlAction::SelectElevenLabsModel("eleven_v4".into()));
         assert_eq!(state.elevenlabs_model_id, "eleven_v4");
         state.apply_panel_action(InspectorControlAction::SelectElevenLabsModel(
@@ -4449,28 +4472,22 @@ mod tests {
         assert!(lay_set_cached.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.resetClone"));
         state.dialog = ActiveDialog::None;
 
-        // Verify clicking `+ Insert speech (I)` hit-tests cleanly and opens card even if a pill was selected
+        // Round 16 (`#295`): Transcript tab has 0 giant drawer controls (`tr.insertSpeechBtn`, `tr.insertCard.*`),
+        // calm Descript hint, seamless caret navigation, no shortcut hijacks, pure inline typing, and clean error banner!
         state.facet = crate::ui_model::InspectorFacet::Transcript;
         state.selected_id = None;
         let lay_tr = compute_editor_layout(&state, 1440.0, 900.0);
-        let ins_btn = lay_tr
-            .inspector_controls
-            .iter()
-            .find(|c| c.id == "tr.insertSpeechBtn")
-            .expect("tr.insertSpeechBtn");
-        assert_eq!(
-            crate::ui_model::hit_test_editor_ui(
-                &state,
-                &lay_tr,
-                ins_btn.rect.x + ins_btn.rect.width * 0.5,
-                ins_btn.rect.y + ins_btn.rect.height * 0.5,
-            ),
-            Some(crate::ui_model::UiControlHit::PanelControl(
-                InspectorControlAction::OpenTranscriptInsertCard
-            ))
-        );
+        assert!(!lay_tr.inspector_controls.iter().any(|c| c.id == "tr.insertSpeechBtn"));
+        assert!(!lay_tr.inspector_controls.iter().any(|c| c.id.starts_with("tr.insertCard.")));
+        assert!(lay_tr.inspector_controls.iter().any(|c| c.id == "tr.hint" && c.label.contains("type to insert")));
 
-        // Verify model, provider & voice dropdowns (`eleven_v4_turbo` default, Gemini/HeyGen excluded,
+        // Verify Audio tab has 0 `aud.tts.*` controls
+        state.facet = crate::ui_model::InspectorFacet::Audio;
+        let lay_aud = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!lay_aud.inspector_controls.iter().any(|c| c.id.starts_with("aud.tts.")));
+        state.facet = crate::ui_model::InspectorFacet::Transcript;
+
+        // Verify model & voice dropdowns (`eleven_v4_turbo` default, Gemini/HeyGen excluded,
         // `Auto-clone from recording` at index 0 ahead of `Pro Clone`)
         let dd_model = state
             .build_dropdown_for_kind(
@@ -4482,19 +4499,9 @@ mod tests {
         assert_eq!(dd_model.items[0].id, "dd.elModel.eleven_v4_turbo");
         assert!(dd_model.items[0].checked);
 
-        let dd_prov = state
-            .build_dropdown_for_kind(
-                crate::ui_model::DropdownKind::TranscriptInsertProvider,
-                crate::ui_model::RectF { x: 0.0, y: 0.0, width: 200.0, height: 28.0 },
-            )
-            .unwrap();
-        let prov_ids: Vec<&str> = dd_prov.items.iter().map(|i| i.id.as_str()).collect();
-        assert!(prov_ids.contains(&"dd.insProv.elevenlabs"));
-        assert!(!prov_ids.contains(&"dd.insProv.gemini"));
-        assert!(!prov_ids.contains(&"dd.insProv.heygen"));
         let dd_voice = state
             .build_dropdown_for_kind(
-                crate::ui_model::DropdownKind::TranscriptInsertVoice,
+                crate::ui_model::DropdownKind::SettingsTtsVoice,
                 crate::ui_model::RectF { x: 0.0, y: 0.0, width: 200.0, height: 28.0 },
             )
             .unwrap();
@@ -4502,68 +4509,106 @@ mod tests {
         assert_eq!(dd_voice.items[0].badge.as_deref(), Some("Cached"));
         assert_eq!(dd_voice.items[1].label, "User Pro Clone");
         assert_eq!(dd_voice.items[1].badge.as_deref(), Some("Pro Clone"));
-
-        state.selected_transcript_word_id = Some("w1".into());
-        state.apply_panel_action(InspectorControlAction::OpenTranscriptInsertCard);
-        assert!(state.transcript_insert_open);
-        assert_eq!(state.focused_input, Some(InputFocusTarget::TranscriptInsertText));
-        let layout_open = compute_editor_layout(&state, 1440.0, 900.0);
-        for id in [
-            "tr.insertSpeechBtn",
-            "tr.insertCard.text",
-            "tr.insertCard.modeVoice",
-            "tr.insertCard.modeSub",
-            "tr.insertCard.provider",
-            "tr.insertCard.voice",
-            "tr.insertCard.animatePip",
-            "tr.insertCard.disclosure",
-            "tr.insertCard.resetClone",
-            "tr.insertCard.submit",
-        ] {
-            assert!(
-                layout_open.inspector_controls.iter().any(|c| c.id == id),
-                "missing expected Round 15/15.5 insert card control `{id}`"
-            );
-        }
-        // Verify DEF-R15_5-4: right-aligned chevron on narrow dropdowns & multi-line disclosure height
-        let prov_c = layout_open
-            .inspector_controls
-            .iter()
-            .find(|c| c.id == "tr.insertCard.provider")
-            .unwrap();
-        let voice_c = layout_open
-            .inspector_controls
-            .iter()
-            .find(|c| c.id == "tr.insertCard.voice")
-            .unwrap();
-        assert_eq!(prov_c.value_label, "▾");
-        assert_eq!(voice_c.value_label, "▾");
-        assert!(voice_c.rect.width > prov_c.rect.width);
-        let disc_c = layout_open
-            .inspector_controls
-            .iter()
-            .find(|c| c.id == "tr.insertCard.disclosure")
-            .unwrap();
-        assert!(
-            disc_c.rect.height >= 44.0,
-            "multi-line disclosure must allocate >= 44px height (got {})",
-            disc_c.rect.height
-        );
-        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
-        assert!(state.transcript_insert_animate_pip);
-        state.apply_panel_action(InspectorControlAction::ToggleTranscriptInsertAnimatePip);
-        assert!(!state.transcript_insert_animate_pip);
         state.set_cached_auto_cloned_voice_id(None);
-        assert!(state.cached_auto_cloned_voice_id().is_none());
         let dd_voice_uncached = state
             .build_dropdown_for_kind(
-                crate::ui_model::DropdownKind::TranscriptInsertVoice,
+                crate::ui_model::DropdownKind::SettingsTtsVoice,
                 crate::ui_model::RectF { x: 0.0, y: 0.0, width: 200.0, height: 28.0 },
             )
             .unwrap();
         assert_eq!(dd_voice_uncached.items[0].badge.as_deref(), Some("Auto"));
 
-        // Splice an atomic inserted-speech clip and verify Main Clip Track card + Inspector + Delete rejoin!
+        // Verify seamless ArrowLeft / ArrowRight caret stepping (`|w1` <-> `w1|` <-> `w2|`)
+        // and single-key shortcut blocking (`C`, `S`, `Z`, `V`, `A`, `I`, `M` blocked; `Space` & `Ctrl+Z` allowed!)
+        state.selected_transcript_word_id = Some("w1".into());
+        state.transcript_caret_on_left = false;
+        state.transcript_insert_side_after = true;
+        assert!(state.transcript_caret_ready_for_inline_typing());
+        for vk in [0x43u16 /* C */, 0x53 /* S */, 0x5A /* Z */, 0x56 /* V */, 0x41 /* A */, 0x49 /* I */, 0x4D /* M */] {
+            assert!(
+                state.should_block_single_key_shortcut_for_transcript(vk, false, false),
+                "single-letter vk=0x{vk:02x} must NOT hijack timeline shortcuts while transcript caret is active"
+            );
+        }
+        assert!(!state.should_block_single_key_shortcut_for_transcript(0x20 /* Space */, false, false));
+        assert!(!state.should_block_single_key_shortcut_for_transcript(0x5A /* Ctrl+Z */, true, false));
+        assert!(state.navigate_transcript_caret(-1, false).is_some());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+        assert!(state.transcript_caret_on_left);
+        assert!(!state.transcript_insert_side_after);
+        assert!(state.navigate_transcript_caret(1, false).is_some());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+        assert!(!state.transcript_caret_on_left);
+        assert!(state.transcript_insert_side_after);
+        assert!(state.navigate_transcript_caret(1, false).is_some());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w2"));
+        assert!(!state.transcript_caret_on_left);
+        // Step back to `w1|` (`after w1`) and start pure Descript inline typing (`'c'` + `'é'` + `" était cool"`)
+        assert!(state.navigate_transcript_caret(-1, false).is_some());
+        assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
+
+        state.begin_inline_transcript_insert(Some('c'));
+        assert!(state.transcript_insert_open);
+        assert_eq!(state.focused_input, Some(InputFocusTarget::TranscriptInsertText));
+        state.transcript_insert_text.push('é');
+        state.transcript_insert_text.push_str(" était génial");
+        let layout_inline = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(!layout_inline.inspector_controls.iter().any(|c| c.id.starts_with("tr.insertCard.")));
+        assert!(layout_inline.inspector_controls.iter().any(|c| c.id == "tr.inline.draft" && c.label.contains("cé")));
+        assert!(layout_inline.inspector_controls.iter().any(|c| c.id == "tr.inline.commit" && c.active));
+        assert!(layout_inline.inspector_controls.iter().any(|c| c.id == "tr.inline.cancel"));
+
+        // Verify clean wrapped error banner NEVER clips multi-line errors, clears stale status on dismiss/close (`DEF-R16-3`), & keeps draft intact on dismiss!
+        let err_msg = "Auto-clone needs the 'Voices -> Write' permission on your ElevenLabs key. Enable it in ElevenLabs or pick an existing voice in AI Settings.";
+        state.transcript_insert_status = "Step 1/2 · Cloning speaker voice from recording…".into();
+        state.inserted_clip_status = "Step 1/2 · Cloning speaker voice from recording…".into();
+        state.transcript_insert_error = Some(err_msg.into());
+        let layout_err = compute_editor_layout(&state, 1440.0, 900.0);
+        let err_box = layout_err
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.inlineErr.box")
+            .expect("clean error banner must render");
+        assert!(
+            err_box.rect.height >= 64.0,
+            "multi-line error banner must allocate >= 64px height so nothing clips (got {})",
+            err_box.rect.height
+        );
+        assert!(layout_err.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.settings"));
+        assert!(layout_err.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.dismiss"));
+        state.apply_panel_action(InspectorControlAction::DismissTranscriptInsertBanner);
+        assert!(state.transcript_insert_error.is_none());
+        assert!(state.transcript_insert_status.is_empty());
+        assert!(state.inserted_clip_status.is_empty());
+        assert_eq!(state.transcript_insert_text, "cé était génial");
+        let layout_after_dismiss = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !layout_after_dismiss
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "tr.inlineErr.box"),
+            "dismissing error banner must never reveal a stale status ghost banner (DEF-R16-3)"
+        );
+
+        // Escape / Cancel closes inline draft cleanly and clears any stale progress status (`DEF-R16-3`)
+        state.transcript_insert_status = "Step 1/2 · Cloning speaker voice from recording…".into();
+        state.inserted_clip_status = "Step 1/2 · Cloning speaker voice from recording…".into();
+        state.apply_panel_action(InspectorControlAction::CloseTranscriptInsertCard);
+        assert!(!state.transcript_insert_open);
+        assert!(state.transcript_insert_text.is_empty());
+        assert!(state.transcript_insert_status.is_empty());
+        assert!(state.inserted_clip_status.is_empty());
+        assert!(state.focused_input.is_none());
+        let layout_after_esc = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !layout_after_esc
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "tr.inlineErr.box"),
+            "Escape after error must leave zero ghost status banner (DEF-R16-3)"
+        );
+
+        // Splice an atomic inserted-speech clip and verify Main Clip Track card + compact 1-row mini-bar + Delete rejoin!
         let outcome = crate::transcript_ops::splice_inserted_speech_clip(
             &mut state.doc,
             crate::transcript_ops::SpliceInsertedSpeechInput {
@@ -4585,7 +4630,33 @@ mod tests {
         )
         .unwrap();
         assert!(state.select_inserted_speech_clip(&outcome.clip_id));
+        assert!(
+            state.selected_transcript_word_id.is_none(),
+            "selecting an inserted clip clears normal word selection cleanly (DEF-R16-2)"
+        );
         let lay_sel = compute_editor_layout(&state, 1440.0, 900.0);
+        let hello_word_hits = lay_sel
+            .inspector_controls
+            .iter()
+            .filter(|c| {
+                matches!(c.visual, crate::ui_model::ControlVisual::ProseWord { .. })
+                    && c.label == "Hello"
+            })
+            .count();
+        assert_eq!(
+            hello_word_hits, 1,
+            "boundary word 'Hello' must appear once, never duplicated across split (DEF-R16-1)"
+        );
+        assert!(
+            lay_sel.inspector_controls.iter().any(|c| {
+                matches!(
+                    c.visual,
+                    crate::ui_model::ControlVisual::ProseWord { synth: true, .. }
+                ) && c.action
+                    == InspectorControlAction::SelectInsertedSpeechClip(outcome.clip_id.clone())
+            }),
+            "inserted words must carry SelectInsertedSpeechClip action for click/double-click (DEF-R16-2)"
+        );
         let synth_pill = lay_sel
             .pills
             .iter()
@@ -4593,16 +4664,24 @@ mod tests {
             .expect("atomic synth clip must appear in Main Clip Track");
         assert!(synth_pill.is_synth_speech);
         assert!(synth_pill.label.starts_with('✨'), "got {}", synth_pill.label);
-        assert!(
-            lay_sel
-                .inspector_controls
-                .iter()
-                .any(|c| c.id == "tr.synthInspector.regen"),
-            "selecting synth clip must open contextual Inserted Speech Inspector"
-        );
+        let mini_badge = lay_sel
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "tr.synthBar.badge")
+            .expect("selecting synth clip must show compact 1-row mini-bar");
+        assert!(mini_badge.rect.height <= 34.0);
+        assert!(lay_sel.inspector_controls.iter().any(|c| c.id == "tr.synthBar.regen"));
+        assert!(lay_sel.inspector_controls.iter().any(|c| c.id == "tr.synthBar.delete"));
+        assert!(!lay_sel.inspector_controls.iter().any(|c| c.id.starts_with("tr.synthInspector.")));
         assert!(state.doc.layout_regions.is_none());
 
-        // Delete via Inspector action cleanly rejoins Clip 1A + Clip 1B in 1 Undo snapshot!
+        // Inline re-edit existing inserted clip renders inline draft right in prose
+        assert!(state.begin_inline_edit_inserted_clip(&outcome.clip_id));
+        let lay_edit = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_edit.inspector_controls.iter().any(|c| c.id == "tr.inline.editDraft"));
+        assert!(lay_edit.inspector_controls.iter().any(|c| c.id == "tr.inline.commit"));
+
+        // Delete via mini-bar / Backspace cleanly rejoins Clip 1A + Clip 1B in 1 Undo snapshot!
         state.apply_panel_action(InspectorControlAction::DeleteInsertedSpeechClip(
             outcome.clip_id.clone(),
         ));

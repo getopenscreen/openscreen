@@ -736,6 +736,7 @@ struct EditorWindowCtx {
     pending_stop_out: Arc<Mutex<Option<CompletedCaptureStop>>>,
     drag_undo_snapshot: Option<(&'static str, AxcutDocument)>,
     input_all_selected: bool,
+    last_synth_word_click: Option<(String, f32, f32, Instant)>,
     restore_instance_msg: u32,
     settings_dir_hash: usize,
 }
@@ -1842,6 +1843,7 @@ impl Win32PilotSession {
             pending_stop_out: Arc::new(Mutex::new(None)),
             drag_undo_snapshot: None,
             input_all_selected: false,
+            last_synth_word_click: None,
             restore_instance_msg,
             settings_dir_hash,
         });
@@ -2312,19 +2314,26 @@ impl Win32PilotSession {
                 spawn_decode_audio_for_doc_opts(&self.ctx.state.doc, &self.ctx.audio, false);
                 sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
             }
-            if let Some(err) = ai.pending_inserted_speech_error.take() {
-                self.ctx.state.transcript_insert_busy = false;
-                self.ctx.state.transcript_insert_error = Some(err.clone());
-                self.ctx.state.inserted_clip_status = err.clone();
-                self.ctx.state.status_banner = Some(err);
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
-                self.ctx.uia_deferred = true;
-            }
             if let Some(progress) = ai.inserted_speech_progress.take() {
-                self.ctx.state.transcript_insert_status = progress.clone();
-                self.ctx.state.inserted_clip_status = progress.clone();
-                self.ctx.state.status_banner = Some(progress);
+                if self.ctx.state.transcript_insert_busy
+                    && ai.pending_inserted_speech_error.is_none()
+                    && ai.pending_inserted_speech.is_none()
+                {
+                    self.ctx.state.transcript_insert_status = progress.clone();
+                    self.ctx.state.status_banner = Some(progress);
+                    self.ctx.layout_dirty = true;
+                    self.ctx.needs_render = true;
+                    self.ctx.uia_deferred = true;
+                }
+            }
+            if let Some(err) = ai.pending_inserted_speech_error.take() {
+                let _ = ai.inserted_speech_progress.take();
+                self.ctx.state.transcript_insert_busy = false;
+                self.ctx.state.transcript_insert_status.clear();
+                self.ctx.state.inserted_clip_status.clear();
+                self.ctx.state.transcript_insert_error = Some(err.clone());
+                self.ctx.state.transcript_insert_notice = None;
+                self.ctx.state.status_banner = Some(err);
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
                 self.ctx.uia_deferred = true;
@@ -2375,6 +2384,12 @@ impl Win32PilotSession {
                                 self.ctx.state.transcript_insert_open = false;
                                 self.ctx.state.transcript_insert_text.clear();
                                 self.ctx.state.transcript_insert_status.clear();
+                                self.ctx.state.transcript_insert_error = None;
+                                if self.ctx.state.focused_input
+                                    == Some(InputFocusTarget::TranscriptInsertText)
+                                {
+                                    self.ctx.state.focused_input = None;
+                                }
                                 self.ctx.state.dirty = true;
                                 self.ctx.state.scene_dirty = true;
                                 self.ctx
@@ -2389,14 +2404,21 @@ impl Win32PilotSession {
                                 );
                                 sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
                                 self.ctx.audio_clock.request_seek(outcome.timeline_start_sec);
-                                let banner = completion_notice.unwrap_or_else(|| {
-                                    format!("Inserted speech clip ({:.1}s)", outcome.duration_sec)
-                                });
-                                self.ctx.state.inserted_clip_status = banner.clone();
-                                self.ctx.state.status_banner = Some(banner);
+                                if let Some(notice) = completion_notice {
+                                    self.ctx.state.transcript_insert_notice = Some(notice.clone());
+                                    self.ctx.state.status_banner = Some(notice);
+                                } else {
+                                    self.ctx.state.transcript_insert_notice = None;
+                                    self.ctx.state.status_banner = Some(format!(
+                                        "Inserted speech clip ({:.1}s)",
+                                        outcome.duration_sec
+                                    ));
+                                }
                             }
                             Err(err) => {
                                 let msg = format!("Insert speech failed: {err:#}");
+                                self.ctx.state.transcript_insert_status.clear();
+                                self.ctx.state.inserted_clip_status.clear();
                                 self.ctx.state.transcript_insert_error = Some(msg.clone());
                                 self.ctx.state.status_banner = Some(msg);
                             }
@@ -2441,6 +2463,12 @@ impl Win32PilotSession {
                                     .push_snapshot("Regenerate AI speech", prev);
                                 self.ctx.state.dirty = true;
                                 self.ctx.state.scene_dirty = true;
+                                if self.ctx.state.focused_input
+                                    == Some(InputFocusTarget::InsertedClipEditText)
+                                {
+                                    self.ctx.state.focused_input = None;
+                                }
+                                self.ctx.state.transcript_insert_error = None;
                                 self.ctx.gpu.reset_compositor_session();
                                 spawn_decode_audio_for_doc_opts(
                                     &self.ctx.state.doc,
@@ -2449,12 +2477,15 @@ impl Win32PilotSession {
                                 );
                                 sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
                                 let msg = format!("Regenerated speech ({:.1}s)", outcome.duration_sec);
-                                self.ctx.state.inserted_clip_status = msg.clone();
+                                self.ctx.state.transcript_insert_status.clear();
+                                self.ctx.state.inserted_clip_status.clear();
                                 self.ctx.state.status_banner = Some(msg);
                             }
                             Err(err) => {
                                 let msg = format!("Regenerate speech failed: {err:#}");
-                                self.ctx.state.inserted_clip_status = msg.clone();
+                                self.ctx.state.transcript_insert_status.clear();
+                                self.ctx.state.inserted_clip_status.clear();
+                                self.ctx.state.transcript_insert_error = Some(msg.clone());
                                 self.ctx.state.status_banner = Some(msg);
                             }
                         }
@@ -4076,21 +4107,36 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                         Some(InputFocusTarget::TranscriptInsertText) => {
                             if ch == '\x08' {
-                                if ctx.input_all_selected {
+                                if ctx.state.transcript_insert_text.is_empty() {
+                                    ctx.input_all_selected = false;
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::CloseTranscriptInsertCard,
+                                    );
+                                } else if ctx.input_all_selected {
                                     ctx.state.transcript_insert_text.clear();
                                     ctx.input_all_selected = false;
                                 } else {
                                     ctx.state.transcript_insert_text.pop();
                                 }
+                                ctx.uia_deferred = true;
                             } else if ch == '\r' || ch == '\n' {
                                 ctx.input_all_selected = false;
-                                spawn_inserted_speech_job(ctx, None);
+                                if ctx.state.transcript_insert_text.trim().is_empty() {
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::CloseTranscriptInsertCard,
+                                    );
+                                } else {
+                                    spawn_inserted_speech_job(ctx, None);
+                                }
+                                ctx.uia_deferred = true;
                             } else if !ch.is_control() {
                                 if ctx.input_all_selected {
                                     ctx.state.transcript_insert_text.clear();
                                     ctx.input_all_selected = false;
                                 }
+                                ctx.state.transcript_insert_error = None;
                                 ctx.state.transcript_insert_text.push(ch);
+                                ctx.uia_deferred = true;
                             }
                         }
                         Some(InputFocusTarget::InsertedClipEditText) => {
@@ -4101,17 +4147,21 @@ unsafe extern "system" fn editor_wnd_proc(
                                 } else {
                                     ctx.state.inserted_clip_edit_text.pop();
                                 }
+                                ctx.uia_deferred = true;
                             } else if ch == '\r' || ch == '\n' {
                                 ctx.input_all_selected = false;
                                 if let Some(cid) = ctx.state.selected_inserted_clip_id.clone() {
                                     spawn_inserted_speech_job(ctx, Some(cid));
                                 }
+                                ctx.uia_deferred = true;
                             } else if !ch.is_control() {
                                 if ctx.input_all_selected {
                                     ctx.state.inserted_clip_edit_text.clear();
                                     ctx.input_all_selected = false;
                                 }
+                                ctx.state.transcript_insert_error = None;
                                 ctx.state.inserted_clip_edit_text.push(ch);
+                                ctx.uia_deferred = true;
                             }
                         }
                         Some(InputFocusTarget::EditClipCropField(field)) => {
@@ -4234,6 +4284,19 @@ unsafe extern "system" fn editor_wnd_proc(
                             } else {
                                 ctx.state.ime.push_char(ch);
                             }
+                        }
+                        None if ctx.state.transcript_caret_ready_for_inline_typing()
+                            && !ch.is_control()
+                            && ch != ' ' =>
+                        {
+                            // Pure Descript (`#295`): typing any printable char (incl. accents & punctuation,
+                            // skipping leading bare Space so Space still plays/pauses) opens an inline
+                            // editable insertion span right at the transcript caret!
+                            ctx.state.begin_inline_transcript_insert(Some(ch));
+                            ctx.input_all_selected = false;
+                            spawn_fetch_elevenlabs_voices(ctx, false);
+                            ctx.layout_dirty = true;
+                            ctx.uia_deferred = true;
                         }
                         None if ctx.state.chat_open && ctx.state.dialog == ActiveDialog::None => {
                             if ctx.input_all_selected && (ch == '\x08' || !ch.is_control()) {
@@ -4542,6 +4605,13 @@ unsafe extern "system" fn editor_wnd_proc(
                                     }
                                     ctx.state.ime.committed.push_str(&pasted);
                                 }
+                                None if ctx.state.transcript_caret_ready_for_inline_typing() => {
+                                    ctx.state.begin_inline_transcript_insert(None);
+                                    ctx.state.transcript_insert_text.push_str(&pasted);
+                                    spawn_fetch_elevenlabs_voices(ctx, false);
+                                    ctx.layout_dirty = true;
+                                    ctx.uia_deferred = true;
+                                }
                                 None if ctx.state.chat_open && ctx.state.dialog == ActiveDialog::None => {
                                     if replace_all {
                                         ctx.state.ime.committed.clear();
@@ -4641,9 +4711,37 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                     }
                 }
+                // Power-user shortcut `Ctrl+I` in Transcript pane opens an empty inline insertion span
+                // at the active caret (`#295`); bare typing opens it automatically via `WM_CHAR`.
+                if !text_editing_active
+                    && ctrl
+                    && !alt
+                    && !shift
+                    && vk == 0x49 /* Ctrl+I */
+                    && ctx.state.dialog == ActiveDialog::None
+                    && ctx.state.facet == InspectorFacet::Transcript
+                    && !ctx.state.doc.timeline.clips.is_empty()
+                {
+                    ctx.state.begin_inline_transcript_insert(None);
+                    spawn_fetch_elevenlabs_voices(ctx, false);
+                    ctx.input_all_selected = false;
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                    return LRESULT(0);
+                }
+                // Pure Descript (`#295`): while the Transcript caret is active, prevent bare single-key
+                // timeline shortcuts (`C`, `S`, `Z`, `V`, `A`, `I`, `M`, etc.) from hijacking typing so
+                // Windows delivers the character (including Shift/AltGr/accents) cleanly to `WM_CHAR`.
+                let block_transcript_single_key = ctx
+                    .state
+                    .should_block_single_key_shortcut_for_transcript(vk, ctrl, alt);
                 // User-configurable shortcuts take precedence over hardcoded timeline bindings
-                // whenever no text field, chat box, or modal dialog is active (`D-3`, `C-3`).
-                if !text_editing_active && ctx.state.dialog == ActiveDialog::None {
+                // whenever no text field, chat box, transcript typing caret, or modal dialog is active.
+                if !text_editing_active
+                    && !block_transcript_single_key
+                    && ctx.state.dialog == ActiveDialog::None
+                {
                     if let Some(matched) = ctx.state.shortcuts.match_keydown(vk, ctrl, shift, alt) {
                         use crate::shortcuts_store::ShortcutActionId;
                         match matched {
@@ -4721,26 +4819,7 @@ unsafe extern "system" fn editor_wnd_proc(
                         }
                     }
                 }
-                // Shortcut `I` in Transcript pane opens the inline speech insertion composer.
-                if !text_editing_active
-                    && !ctrl
-                    && !alt
-                    && !shift
-                    && vk == 0x49 /* I */
-                    && ctx.state.dialog == ActiveDialog::None
-                    && ctx.state.facet == InspectorFacet::Transcript
-                    && !ctx.state.doc.timeline.clips.is_empty()
-                {
-                    ctx.state
-                        .apply_panel_action(InspectorControlAction::OpenTranscriptInsertCard);
-                    spawn_fetch_elevenlabs_voices(ctx, false);
-                    ctx.input_all_selected = false;
-                    ctx.layout_dirty = true;
-                    ctx.needs_render = true;
-                    ctx.uia_deferred = true;
-                    return LRESULT(0);
-                }
-                if ctrl && vk == 0x53 /* S save / Ctrl+Shift+S save as */ {
+                if ctrl && !alt && vk == 0x53 /* S save / Ctrl+Shift+S save as */ {
                     let _ = save_project_atomic(ctx, shift);
                     return LRESULT(0);
                 } else if ctrl && vk == 0x4F /* O open */ {
@@ -4809,11 +4888,20 @@ unsafe extern "system" fn editor_wnd_proc(
                         ctx.needs_render = true;
                         return LRESULT(0);
                     }
+                    if ctx.state.focused_input == Some(InputFocusTarget::InsertedClipEditText) {
+                        ctx.state.focused_input = None;
+                        ctx.input_all_selected = false;
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                        ctx.uia_deferred = true;
+                        return LRESULT(0);
+                    }
                     if ctx.state.transcript_insert_open {
                         ctx.state
                             .apply_panel_action(InspectorControlAction::CloseTranscriptInsertCard);
                         ctx.layout_dirty = true;
                         ctx.needs_render = true;
+                        ctx.uia_deferred = true;
                         return LRESULT(0);
                     }
                     if ctx.state.color_picker.is_some() {
@@ -4884,7 +4972,25 @@ unsafe extern "system" fn editor_wnd_proc(
                     }
                     ctx.needs_render = true;
                     return LRESULT(0);
+                } else if vk == VK_DELETE.0
+                    && matches!(
+                        ctx.state.focused_input,
+                        Some(InputFocusTarget::TranscriptInsertText)
+                            | Some(InputFocusTarget::InsertedClipEditText)
+                    )
+                {
+                    return LRESULT(0);
                 } else if (vk == VK_DELETE.0 || vk == VK_BACK.0) && ctx.state.focused_input.is_none() {
+                    if let Some(scid) = ctx.state.selected_inserted_clip_id.clone() {
+                        handle_ui_hit(
+                            hwnd,
+                            ctx,
+                            UiControlHit::PanelControl(
+                                InspectorControlAction::DeleteInsertedSpeechClip(scid),
+                            ),
+                        );
+                        return LRESULT(0);
+                    }
                     let clips_before = ctx.state.doc.timeline.clips.len();
                     let sel_layout_id = ctx.state.selected_id.as_deref().and_then(|sel| {
                         let runs = openscreen_core::layout_regions::layout_runs(&ctx.state.doc);
@@ -4957,12 +5063,12 @@ unsafe extern "system" fn editor_wnd_proc(
                         {
                             let dir = if vk == VK_RIGHT.0 { 1 } else { -1 };
                             if let Some(sec) = ctx.state.navigate_transcript_caret(dir, shift) {
-                                ctx.state.transcript_caret_on_left = dir < 0;
                                 if !shift {
                                     seek_timeline_lock_free(ctx, sec);
                                 }
                                 ctx.layout_dirty = true;
                                 ctx.needs_render = true;
+                                ctx.uia_deferred = true;
                                 return LRESULT(0);
                             }
                         }
@@ -5640,30 +5746,59 @@ unsafe extern "system" fn editor_wnd_proc(
                     && !ctx.state.layout_change_popover_open
                     && !ctx.state.clip_picker_open
                 {
-                    // 1. Transcript prose word double-click -> inline edit.
+                    // 1. Transcript prose word double-click -> inline edit (works for both normal
+                    //    transcript words AND existing `✨` inserted speech clips!).
                     if ctx.state.facet == InspectorFacet::Transcript
                         && ctx.state.transcript_subtab == crate::ui_model::TranscriptSubtab::Transcript
                         && layout.inspector_body_rect.contains(x, y)
                     {
+                        if let Some((scid, px, py, clicked_at)) = ctx.last_synth_word_click.take()
+                        {
+                            if clicked_at.elapsed() <= std::time::Duration::from_millis(650)
+                                && (x - px).hypot(y - py) <= 8.0
+                                && ctx.state.begin_inline_edit_inserted_clip(&scid)
+                            {
+                                ctx.input_all_selected = true;
+                                ctx.layout_dirty = true;
+                                ctx.needs_render = true;
+                                ctx.uia_deferred = true;
+                                return LRESULT(0);
+                            }
+                        }
                         if let Some(ctrl) = layout.inspector_controls.iter().find(|c| {
                             c.rect.contains(x, y)
                                 && matches!(
                                     c.action,
                                     InspectorControlAction::SelectTranscriptWord(_, _)
+                                        | InspectorControlAction::SelectInsertedSpeechClip(_)
                                 )
                         }) {
-                            if let InspectorControlAction::SelectTranscriptWord(ref wid, sec) =
-                                ctrl.action
-                            {
-                                ctx.state.apply_panel_action(
-                                    InspectorControlAction::SelectTranscriptWord(wid.clone(), sec),
-                                );
-                                ctx.state
-                                    .apply_panel_action(InspectorControlAction::StartEditSelectedWord);
-                                ctx.input_all_selected = true;
-                                ctx.layout_dirty = true;
-                                ctx.needs_render = true;
-                                return LRESULT(0);
+                            match &ctrl.action {
+                                InspectorControlAction::SelectTranscriptWord(wid, sec) => {
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::SelectTranscriptWord(
+                                            wid.clone(),
+                                            *sec,
+                                        ),
+                                    );
+                                    ctx.state.apply_panel_action(
+                                        InspectorControlAction::StartEditSelectedWord,
+                                    );
+                                    ctx.input_all_selected = true;
+                                    ctx.layout_dirty = true;
+                                    ctx.needs_render = true;
+                                    ctx.uia_deferred = true;
+                                    return LRESULT(0);
+                                }
+                                InspectorControlAction::SelectInsertedSpeechClip(scid) => {
+                                    ctx.state.begin_inline_edit_inserted_clip(scid);
+                                    ctx.input_all_selected = true;
+                                    ctx.layout_dirty = true;
+                                    ctx.needs_render = true;
+                                    ctx.uia_deferred = true;
+                                    return LRESULT(0);
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -5747,6 +5882,7 @@ unsafe extern "system" fn editor_wnd_proc(
 
 fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPARAM) -> LRESULT {
     let _ = ctx.state.dismiss_hover_tooltip(Instant::now(), false);
+    ctx.last_synth_word_click = None;
     let (x, y) = logical_coords(hwnd, lparam);
     ctx.layout_dirty = true;
     let layout = current_layout(ctx, hwnd);
@@ -6267,12 +6403,45 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         if layout.inspector_body_rect.contains(x, y)
                             && ctrl.action != InspectorControlAction::None
                         {
+                            if let InspectorControlAction::SelectInsertedSpeechClip(ref scid) =
+                                ctrl.action
+                            {
+                                // Keep `selected_inserted_clip_id` stable on click 1 so prose does
+                                // not jump to `nearest_transcript_word` and double-click cleanly
+                                // opens `tr.inline.editDraft` (`DEF-R16-2`).
+                                ctx.state.select_inserted_speech_clip(scid);
+                                if let Some(clip) = ctx
+                                    .state
+                                    .doc
+                                    .timeline
+                                    .clips
+                                    .iter()
+                                    .find(|c| c.id == *scid)
+                                {
+                                    seek_timeline_lock_free(ctx, clip.timeline_start_sec);
+                                }
+                                ctx.last_synth_word_click =
+                                    Some((scid.clone(), x, y, Instant::now()));
+                                ctx.uia_deferred = true;
+                                started_direct_drag = true;
+                                break;
+                            }
                             if let InspectorControlAction::SelectTranscriptWord(ref wid, sec) =
                                 ctrl.action
                             {
                                 let shift_down = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                                ctx.state.transcript_caret_on_left =
-                                    x < ctrl.rect.x + ctrl.rect.width * 0.5;
+                                // Left 35% of word places caret BEFORE word; right 65% places caret AFTER (`#295`).
+                                let on_left = x < ctrl.rect.x + ctrl.rect.width * 0.35;
+                                ctx.state.transcript_caret_on_left = on_left;
+                                ctx.state.transcript_insert_side_after = !on_left;
+                                ctx.state.selected_inserted_clip_id = None;
+                                if matches!(
+                                    ctx.state.focused_input,
+                                    Some(InputFocusTarget::TranscriptInsertText)
+                                        | Some(InputFocusTarget::InsertedClipEditText)
+                                ) {
+                                    ctx.state.focused_input = None;
+                                }
                                 let ordered =
                                     crate::ui_model::ordered_transcript_word_ids(&layout);
                                 if shift_down {
@@ -6327,7 +6496,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                             c.rect.contains(x, y)
                                 && !matches!(
                                     c.visual,
-                                    crate::ui_model::ControlVisual::ProseWord { .. }
+                                    crate::ui_model::ControlVisual::ProseWord { synth: false, .. }
                                 )
                                 && c.action != InspectorControlAction::None
                         })
@@ -6337,6 +6506,15 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                         {
                             let shift_down = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                             ctx.state.transcript_caret_on_left = on_left;
+                            ctx.state.transcript_insert_side_after = !on_left;
+                            ctx.state.selected_inserted_clip_id = None;
+                            if matches!(
+                                ctx.state.focused_input,
+                                Some(InputFocusTarget::TranscriptInsertText)
+                                    | Some(InputFocusTarget::InsertedClipEditText)
+                            ) {
+                                ctx.state.focused_input = None;
+                            }
                             let ordered = crate::ui_model::ordered_transcript_word_ids(&layout);
                             if shift_down {
                                 if let Some(anchor_id) = ctx
@@ -7496,6 +7674,14 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::GenerateVoiceover => {
                     spawn_tts_synthesis(ctx);
                 }
+                InspectorControlAction::OpenVoiceSettings => {
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::OpenVoiceSettings);
+                    spawn_fetch_elevenlabs_voices(ctx, false);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
                 InspectorControlAction::DialogSettingsTab(tab) => {
                     ctx.state
                         .apply_panel_action(InspectorControlAction::DialogSettingsTab(tab));
@@ -7556,7 +7742,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.tts_cancel.store(true, Ordering::Relaxed);
                     ctx.state.transcript_insert_busy = false;
                     ctx.state.inserted_clip_animate_busy = false;
-                    ctx.state.transcript_insert_status = "Cancelled".into();
+                    ctx.state.transcript_insert_status.clear();
+                    ctx.state.inserted_clip_status.clear();
                     ctx.state.status_banner = Some("Cancelled inserted speech generation".into());
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
@@ -8413,6 +8600,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             | InspectorControlAction::SelectMediaTranscriptLang(_)
                             | InspectorControlAction::ToggleVoiceEnhance
                             | InspectorControlAction::SelectTtsProvider(_)
+                            | InspectorControlAction::ToggleTranscriptInsertAnimatePip
                             | InspectorControlAction::ToggleMuteRecording
                             | InspectorControlAction::ToggleMcpServer
                             | InspectorControlAction::ToggleMcpAllowEdits
@@ -9274,36 +9462,44 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
     if ctx.state.transcript_insert_busy {
         return;
     }
-    let (spoken_text, provider, voice, subtitle_only) = if regenerate_clip_id.is_some() {
+    let active_settings_provider = TTS_PROVIDER_SPECS
+        [ctx.state.tts_provider_idx % TTS_PROVIDER_SPECS.len()]
+    .0
+    .to_owned();
+    let active_settings_voice = if ctx.state.tts_voice.trim().is_empty() {
+        crate::settings_store::AUTO_CLONE_VOICE_ID.to_owned()
+    } else {
+        ctx.state.tts_voice.clone()
+    };
+    let (spoken_text, provider, voice, mut subtitle_only) = if regenerate_clip_id.is_some() {
         (
             ctx.state.inserted_clip_edit_text.trim().to_owned(),
-            ctx.state.inserted_clip_edit_provider.clone(),
-            ctx.state.inserted_clip_edit_voice.clone(),
+            active_settings_provider,
+            active_settings_voice,
             ctx.state.inserted_clip_edit_subtitle_only,
         )
     } else {
         (
             ctx.state.transcript_insert_text.trim().to_owned(),
-            ctx.state.transcript_insert_provider.clone(),
-            ctx.state.transcript_insert_voice.clone(),
+            active_settings_provider,
+            active_settings_voice,
             ctx.state.transcript_insert_subtitle_only,
         )
     };
     if spoken_text.is_empty() {
-        let msg = "Enter the spoken text to insert first".to_owned();
-        ctx.state.transcript_insert_error = Some(msg.clone());
-        ctx.state.inserted_clip_status = msg;
+        let msg = "Type text to insert first".to_owned();
+        ctx.state.transcript_insert_error = Some(msg);
         return;
     }
 
     let is_local = matches!(provider.as_str(), "kokoro" | "piper");
+    let mut no_key_subtitle_notice: Option<String> = None;
     let api_key = if subtitle_only {
         String::new()
     } else if is_local {
         let (ok, msg) = probe_local_tts_runtime(&provider);
         if !ok {
             ctx.state.transcript_insert_error = Some(msg.clone());
-            ctx.state.inserted_clip_status = msg.clone();
             ctx.state.status_banner = Some(msg);
             return;
         }
@@ -9313,13 +9509,14 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
         match resolve_tts_api_key(vault.as_ref(), &provider) {
             Ok((Some(sec), _)) => sec.expose().to_owned(),
             _ => {
-                let msg = format!(
-                    "Missing API key for {provider} — configure in AI Settings → Voice & TTS or run scripts/set-openscreen-tts-keys.ps1"
+                // Pure Descript graceful fallback (`#295`): when no ElevenLabs key is configured,
+                // immediately insert as a subtitle-only atomic freeze-frame clip + clean notice!
+                subtitle_only = true;
+                no_key_subtitle_notice = Some(
+                    "Inserted as subtitle clip — add an ElevenLabs key in AI Settings to generate voice"
+                        .to_owned(),
                 );
-                ctx.state.transcript_insert_error = Some(msg.clone());
-                ctx.state.inserted_clip_status = msg.clone();
-                ctx.state.status_banner = Some(msg);
-                return;
+                String::new()
             }
         }
     };
@@ -9443,6 +9640,8 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
     let cancel_flag = Arc::clone(&ctx.tts_cancel);
     ctx.state.transcript_insert_busy = true;
     ctx.state.transcript_insert_error = None;
+    ctx.state.transcript_insert_notice = None;
+    ctx.state.inserted_clip_status.clear();
     let status_msg = if subtitle_only {
         "Building subtitle-only clip…".to_owned()
     } else if need_clone_now {
@@ -9453,7 +9652,6 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
         format!("Generating {provider} speech…")
     };
     ctx.state.transcript_insert_status = status_msg.clone();
-    ctx.state.inserted_clip_status = status_msg.clone();
     ctx.state.status_banner = Some(status_msg);
 
     let ai_arc = Arc::clone(&ctx.ai_job);
@@ -9520,8 +9718,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                     }
                     Err(err) => {
                         if let Ok(mut j) = ai_arc.lock() {
-                            j.pending_inserted_speech_error =
-                                Some(format!("ElevenLabs auto-clone error: {err:#}"));
+                            j.pending_inserted_speech_error = Some(format!("{err:#}"));
                         }
                         return;
                     }
@@ -9561,8 +9758,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                 Ok(out) => (Some(out.file_path), out.duration_sec.max(0.35)),
                 Err(err) => {
                     if let Ok(mut j) = ai_arc.lock() {
-                        j.pending_inserted_speech_error =
-                            Some(format!("{provider} TTS error: {err:#}"));
+                        j.pending_inserted_speech_error = Some(format!("{err:#}"));
                     }
                     return;
                 }
@@ -9602,7 +9798,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
         // Step 3 (optional single-pass PiP webcam avatar via `creatify-aurora-2` `inline_base64`)
         let mut final_webcam_mode = openscreen_core::document::InsertedWebcamMode::HideWebcam;
         let mut final_animated_webcam_path: Option<String> = None;
-        let mut completion_notice: Option<String> = None;
+        let mut completion_notice: Option<String> = no_key_subtitle_notice;
 
         if wants_animate_pip {
             if let Some((cam_path, cam_w, cam_h)) = host_webcam_info.as_ref() {

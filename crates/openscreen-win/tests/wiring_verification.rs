@@ -10,6 +10,7 @@ use openscreen_win::ui_model::{
 };
 use openscreen_win::win_gpu::ZeroCopyGpuPipeline;
 
+#[allow(clippy::too_many_arguments)]
 fn viewport_pixel_diff_ratio(
     a: &[u8],
     b: &[u8],

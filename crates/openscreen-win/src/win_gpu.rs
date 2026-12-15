@@ -4739,15 +4739,20 @@ impl ZeroCopyGpuPipeline {
                         );
                     }
                     ControlVisual::DashedNotice => {
-                        let is_err = ctrl.id == "tr.insertCard.err";
+                        let is_err = ctrl.id == "tr.inlineErr.box" && ctrl.active;
+                        let is_info_banner = ctrl.id == "tr.inlineErr.box" && !ctrl.active;
                         let stroke_b = if is_err {
-                            self.make_brush(tokens.danger.with_alpha(0.65))?
+                            self.make_brush(tokens.danger.with_alpha(0.68))?
+                        } else if is_info_banner {
+                            accent_brd_b.clone()
                         } else {
                             border_hi_b.clone()
                         };
                         if is_err {
                             let bg_b = self.make_brush(tokens.danger_soft)?;
                             self.fill_round(ctrl.rect, 10.0, &bg_b);
+                        } else if is_info_banner {
+                            self.fill_round(ctrl.rect, 10.0, &accent_soft_b);
                         }
                         self.d2d_context.DrawRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
@@ -4760,16 +4765,23 @@ impl ZeroCopyGpuPipeline {
                             self.dashed_stroke_style.as_ref(),
                         );
                         let inner = RectF {
-                            x: ctrl.rect.x + 10.0,
-                            y: ctrl.rect.y + 6.0,
-                            width: (ctrl.rect.width - 20.0).max(40.0),
-                            height: (ctrl.rect.height - 12.0).max(16.0),
+                            x: ctrl.rect.x + 11.0,
+                            y: ctrl.rect.y + 7.0,
+                            width: (ctrl.rect.width - 22.0).max(40.0),
+                            height: (ctrl.rect.height - 14.0).max(16.0),
                         };
-                        let txt_col = if is_err { tokens.danger } else { tokens.muted };
+                        let font_sz = if is_err || is_info_banner { 11.5 } else { 11.0 };
+                        let txt_col = if is_err {
+                            tokens.danger
+                        } else if is_info_banner {
+                            tokens.fg_emphasis
+                        } else {
+                            tokens.muted
+                        };
                         let tl_top = self.create_styled_text_layout(
                             &ctrl.label,
                             &state.locale,
-                            11.0,
+                            font_sz,
                             DWRITE_FONT_WEIGHT_NORMAL,
                             FontFamilyKind::Ui,
                             TextAlignKind::Natural,
@@ -4785,7 +4797,7 @@ impl ZeroCopyGpuPipeline {
                             self.create_styled_text_layout(
                                 &ctrl.label,
                                 &state.locale,
-                                11.0,
+                                font_sz,
                                 DWRITE_FONT_WEIGHT_NORMAL,
                                 FontFamilyKind::Ui,
                                 TextAlignKind::Natural,
@@ -5995,34 +6007,58 @@ impl ZeroCopyGpuPipeline {
                             _ if ctrl.id == "dlg.unsaved.discard" => VectorIcon::Close,
                             _ => VectorIcon::Trash2,
                         };
-                        self.draw_vec_icon(
-                            danger_icon,
-                            ctrl.rect.x + 18.0,
-                            ctrl.rect.y + ctrl.rect.height * 0.5,
-                            13.5,
-                            tokens.danger,
-                        );
-                        self.draw_text(
-                            &ctrl.label,
-                            RectF {
-                                x: ctrl.rect.x + 26.0,
-                                y: ctrl.rect.y,
-                                width: (ctrl.rect.width - 32.0).max(20.0),
-                                height: ctrl.rect.height,
-                            },
-                            12.5,
-                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                            FontFamilyKind::Ui,
-                            TextAlignKind::Center,
-                            tokens.danger,
-                            &state.locale,
-                        )?;
-                    } else {
-                        self.fill_round(ctrl.rect, 9.0, &brand_b);
+                        if ctrl.label.is_empty() {
+                            self.draw_vec_icon(
+                                danger_icon,
+                                ctrl.rect.x + ctrl.rect.width * 0.5,
+                                ctrl.rect.y + ctrl.rect.height * 0.5,
+                                13.5,
+                                tokens.danger,
+                            );
+                        } else {
+                            self.draw_vec_icon(
+                                danger_icon,
+                                ctrl.rect.x + 18.0,
+                                ctrl.rect.y + ctrl.rect.height * 0.5,
+                                13.5,
+                                tokens.danger,
+                            );
+                            self.draw_text(
+                                &ctrl.label,
+                                RectF {
+                                    x: ctrl.rect.x + 26.0,
+                                    y: ctrl.rect.y,
+                                    width: (ctrl.rect.width - 32.0).max(20.0),
+                                    height: ctrl.rect.height,
+                                },
+                                12.5,
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Center,
+                                tokens.danger,
+                                &state.locale,
+                            )?;
+                        }
+                    } else if ctrl.id == "tr.inline.commit" && !ctrl.active {
+                        self.fill_round(ctrl.rect, 6.0, &s2_b);
+                        self.stroke_round(ctrl.rect, 6.0, &border_b, 1.0);
                         self.draw_text(
                             &ctrl.label,
                             ctrl.rect,
-                            12.5,
+                            11.5,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Center,
+                            tokens.muted,
+                            &state.locale,
+                        )?;
+                    } else {
+                        let rad = if ctrl.id == "tr.inline.commit" { 6.0 } else { 9.0 };
+                        self.fill_round(ctrl.rect, rad, &brand_b);
+                        self.draw_text(
+                            &ctrl.label,
+                            ctrl.rect,
+                            if ctrl.id == "tr.inline.commit" { 11.5 } else { 12.5 },
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
                             TextAlignKind::Center,
@@ -6583,24 +6619,24 @@ impl ZeroCopyGpuPipeline {
                                 txt_col,
                                 &state.locale,
                             )?;
-                            // Single-word selection vertical caret bar (`#230` Fix 3.4)
-                            if ctrl.active && !multi_prose_sel {
+                            // Crisp 2 px emerald insertion caret bar (`#295` Pure Descript)
+                            if ctrl.active && !multi_prose_sel && !synth && !state.transcript_insert_open {
                                 let caret_x = if state.transcript_caret_on_left {
-                                    ctrl.rect.x + 0.75
+                                    ctrl.rect.x + 0.5
                                 } else {
-                                    ctrl.rect.x + ctrl.rect.width - 0.75
+                                    ctrl.rect.x + ctrl.rect.width - 0.5
                                 };
                                 self.d2d_context.DrawLine(
                                     D2D_POINT_2F {
                                         x: caret_x,
-                                        y: ctrl.rect.y + 3.0,
+                                        y: ctrl.rect.y + 2.0,
                                     },
                                     D2D_POINT_2F {
                                         x: caret_x,
-                                        y: ctrl.rect.y + ctrl.rect.height - 3.0,
+                                        y: ctrl.rect.y + ctrl.rect.height - 2.0,
                                     },
                                     &brand_b,
-                                    1.5,
+                                    2.0,
                                     None,
                                 );
                             }
@@ -6636,6 +6672,100 @@ impl ZeroCopyGpuPipeline {
                                     D2D_POINT_2F {
                                         x: ctrl.rect.x + ctrl.rect.width - 1.0,
                                         y: uy,
+                                    },
+                                    &brand_b,
+                                    2.0,
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                    ControlVisual::InlineInsertDraft {
+                        is_first: _,
+                        is_last,
+                        is_placeholder,
+                        busy,
+                        editing_existing,
+                    } => {
+                        let (fill_col, brd_col, txt_col) = if busy {
+                            (
+                                RgbaColor::from_hex(0x06b6d4, 0.18),
+                                RgbaColor::from_hex(0x22d3ee, 0.85),
+                                tokens.fg_emphasis,
+                            )
+                        } else if editing_existing {
+                            (
+                                RgbaColor::from_hex(0xa855f7, 0.22),
+                                RgbaColor::from_hex(0xc084fc, 0.92),
+                                if is_placeholder {
+                                    tokens.muted
+                                } else {
+                                    tokens.fg_emphasis
+                                },
+                            )
+                        } else {
+                            (
+                                tokens.brand.with_alpha(if ctrl.active { 0.18 } else { 0.11 }),
+                                tokens.brand.with_alpha(if ctrl.active { 0.88 } else { 0.55 }),
+                                if is_placeholder {
+                                    tokens.muted
+                                } else {
+                                    tokens.fg_emphasis
+                                },
+                            )
+                        };
+                        let fb = self.make_brush(fill_col)?;
+                        let bb = self.make_brush(brd_col)?;
+                        self.fill_round(ctrl.rect, 5.0, &fb);
+                        self.stroke_round(ctrl.rect, 5.0, &bb, 1.0);
+                        self.draw_text(
+                            &ctrl.label,
+                            RectF {
+                                x: ctrl.rect.x + 5.0,
+                                y: ctrl.rect.y,
+                                width: (ctrl.rect.width - 10.0).max(16.0),
+                                height: ctrl.rect.height,
+                            },
+                            13.0,
+                            if busy {
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_NORMAL
+                            },
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            txt_col,
+                            &state.locale,
+                        )?;
+                        if ctrl.active && is_last && !busy {
+                            let blink_on = (std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis())
+                                .unwrap_or(0)
+                                / 530)
+                                .is_multiple_of(2);
+                            if blink_on {
+                                let tw = if is_placeholder {
+                                    0.0
+                                } else {
+                                    self.measure_text_width(
+                                        &ctrl.label,
+                                        13.0,
+                                        DWRITE_FONT_WEIGHT_NORMAL,
+                                        FontFamilyKind::Ui,
+                                        &state.locale,
+                                    )
+                                };
+                                let cx_bar = (ctrl.rect.x + 5.0 + tw)
+                                    .min(ctrl.rect.x + ctrl.rect.width - 3.0);
+                                self.d2d_context.DrawLine(
+                                    D2D_POINT_2F {
+                                        x: cx_bar,
+                                        y: ctrl.rect.y + 3.0,
+                                    },
+                                    D2D_POINT_2F {
+                                        x: cx_bar,
+                                        y: ctrl.rect.y + ctrl.rect.height - 3.0,
                                     },
                                     &brand_b,
                                     2.0,

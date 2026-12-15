@@ -1213,20 +1213,25 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         }
                         y += 44.0;
 
-                        // Compact Avatar / Webcam continuity summary row
+                        // Persisted opt-in PiP webcam animation toggle (`Off` = hide webcam, `On` = creatify-aurora-2 · 720p)
                         body_ctrls.push(PanelControl {
-                            id: "dlg.set.tts.avatarInfo".into(),
-                            rect: RectF { x: ix, y, width: iw, height: 22.0 },
-                            kind: PanelControlKind::SectionHeader,
-                            label: "Webcam continuity".into(),
-                            value_label: "creatify-aurora-2 (PiP · 720p)".into(),
-                            active: true,
+                            id: "dlg.set.tts.animatePip".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::ToggleRow,
+                            label: "Animate webcam on insert (PiP)".into(),
+                            value_label: if state.transcript_insert_animate_pip {
+                                "On · creatify-aurora-2 (720p)"
+                            } else {
+                                "Off · hides webcam"
+                            }
+                            .into(),
+                            active: state.transcript_insert_animate_pip,
                             slider_frac: 0.0,
                             swatch_colors: None,
                             visual: ControlVisual::Default,
-                            action: InspectorControlAction::None,
+                            action: InspectorControlAction::ToggleTranscriptInsertAnimatePip,
                         });
-                        y += 32.0;
+                        y += 42.0;
 
                         // Custom Voice ID input (for power users pasting a voice ID directly)
                         body_ctrls.push(PanelControl {

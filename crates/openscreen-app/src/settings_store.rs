@@ -296,6 +296,9 @@ pub struct NativeTtsAudioConfig {
     pub auto_transcribe_import: bool,
     pub voice_enhance_enabled: bool,
     pub mute_recording: bool,
+    /// Opt-in PiP webcam animation (`creatify-aurora-2 · 720p`) when inserting transcript speech (`#295`).
+    #[serde(default)]
+    pub animate_webcam_on_insert: bool,
 }
 
 impl Default for NativeTtsAudioConfig {
@@ -309,6 +312,7 @@ impl Default for NativeTtsAudioConfig {
             auto_transcribe_import: true,
             voice_enhance_enabled: true,
             mute_recording: false,
+            animate_webcam_on_insert: false,
         }
     }
 }
@@ -1984,6 +1988,123 @@ pub fn parse_elevenlabs_voices_payload(body: &[u8]) -> Result<Vec<TtsVoiceOption
     Ok(items.into_iter().map(|(_, v)| v).collect())
 }
 
+/// Format an ElevenLabs HTTP error response into a clean, human-readable message with zero
+/// raw JSON braces, `"detail"` wrappers, or `"request_id"` leakage (`#295`).
+pub fn format_elevenlabs_http_error(operation: &str, status: u16, body: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(body);
+    let trimmed = raw.trim();
+    let mut detail_status = String::new();
+    let mut detail_code = String::new();
+    let mut detail_msg = String::new();
+
+    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
+        if let Some(obj) = val.get("detail").and_then(|d| d.as_object()) {
+            if let Some(s) = obj.get("status").and_then(|x| x.as_str()) {
+                detail_status = s.trim().to_owned();
+            }
+            if let Some(c) = obj
+                .get("code")
+                .or_else(|| obj.get("type"))
+                .and_then(|x| x.as_str())
+            {
+                detail_code = c.trim().to_owned();
+            }
+            if let Some(m) = obj.get("message").and_then(|x| x.as_str()) {
+                detail_msg = m.trim().to_owned();
+            }
+        } else if let Some(s) = val.get("detail").and_then(|x| x.as_str()) {
+            detail_msg = s.trim().to_owned();
+        }
+        if detail_status.is_empty() {
+            if let Some(s) = val.get("status").and_then(|x| x.as_str()) {
+                detail_status = s.trim().to_owned();
+            }
+        }
+        if detail_code.is_empty() {
+            if let Some(c) = val
+                .get("code")
+                .or_else(|| val.get("type"))
+                .and_then(|x| x.as_str())
+            {
+                detail_code = c.trim().to_owned();
+            }
+        }
+        if detail_msg.is_empty() {
+            if let Some(m) = val
+                .get("message")
+                .or_else(|| val.get("error"))
+                .and_then(|x| x.as_str())
+            {
+                detail_msg = m.trim().to_owned();
+            }
+        }
+    }
+
+    let combined_lower = format!(
+        "{} {} {} {}",
+        detail_status, detail_code, detail_msg, trimmed
+    )
+    .to_ascii_lowercase();
+
+    if detail_status.eq_ignore_ascii_case("missing_permissions")
+        || detail_code.eq_ignore_ascii_case("missing_permissions")
+        || combined_lower.contains("voices_write")
+        || combined_lower.contains("missing_permissions")
+    {
+        return "Auto-clone needs the 'Voices -> Write' permission on your ElevenLabs key. Enable it in ElevenLabs or pick an existing voice in AI Settings.".to_owned();
+    }
+    if status == 401 {
+        return "ElevenLabs rejected your API key (HTTP 401). Check your key in AI Settings -> Voice & Avatar.".to_owned();
+    }
+    if status == 402
+        || combined_lower.contains("paid_plan_required")
+        || combined_lower.contains("quota_exceeded")
+        || combined_lower.contains("insufficient_credits")
+        || combined_lower.contains("payment_required")
+    {
+        return "ElevenLabs plan or credits limit reached (HTTP 402). Check your balance or switch voice in AI Settings.".to_owned();
+    }
+    if status == 429 {
+        return "ElevenLabs rate limit reached (HTTP 429). Please retry in a few seconds.".to_owned();
+    }
+
+    let candidate = if !detail_msg.is_empty() {
+        detail_msg
+    } else if trimmed.is_empty() || trimmed.starts_with('{') || trimmed.starts_with('<') {
+        format!("Request failed (HTTP {status})")
+    } else {
+        trimmed.to_owned()
+    };
+
+    // Strip any stray JSON syntax / request_id artifacts and normalize whitespace.
+    let mut cleaned = candidate
+        .replace(['{', '}', '"'], " ")
+        .split_whitespace()
+        .filter(|tok| !tok.to_ascii_lowercase().contains("request_id"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.is_empty() {
+        cleaned = format!("Request failed (HTTP {status})");
+    }
+
+    let op = operation.trim();
+    let full = if op.is_empty() {
+        cleaned
+    } else {
+        format!("{op}: {cleaned}")
+    };
+    if full.chars().count() <= 160 {
+        full
+    } else {
+        let mut out: String = full.chars().take(159).collect();
+        while out.ends_with(' ') {
+            out.pop();
+        }
+        out.push('…');
+        out
+    }
+}
+
 /// Fetch the user's real ElevenLabs account voices (`GET https://api.elevenlabs.io/v1/voices`),
 /// sorted with Professional/Instant Clones first so personal voices appear at the top of the UI.
 pub fn fetch_elevenlabs_voices(api_key: &str) -> Result<Vec<TtsVoiceOption>> {
@@ -1999,8 +2120,8 @@ pub fn fetch_elevenlabs_voices(api_key: &str) -> Result<Vec<TtsVoiceOption>> {
     )?;
     if !(200..300).contains(&status) {
         anyhow::bail!(
-            "ElevenLabs /v1/voices HTTP {status}: {}",
-            String::from_utf8_lossy(&resp).trim()
+            "{}",
+            format_elevenlabs_http_error("ElevenLabs voices", status, &resp)
         );
     }
     parse_elevenlabs_voices_payload(&resp)
@@ -2100,8 +2221,8 @@ pub fn delete_elevenlabs_voice(api_key: &str, voice_id: &str) -> Result<()> {
         return Ok(());
     }
     anyhow::bail!(
-        "ElevenLabs DELETE /v1/voices/{clean_id} HTTP {status}: {}",
-        String::from_utf8_lossy(&resp).trim()
+        "{}",
+        format_elevenlabs_http_error("Delete ElevenLabs voice", status, &resp)
     );
 }
 
@@ -2156,8 +2277,8 @@ pub fn clone_elevenlabs_voice(
     )?;
     if !(200..300).contains(&status) {
         anyhow::bail!(
-            "ElevenLabs /v1/voices/add HTTP {status}: {}",
-            String::from_utf8_lossy(&resp).trim()
+            "{}",
+            format_elevenlabs_http_error("Auto-clone voice", status, &resp)
         );
     }
     let val: serde_json::Value = serde_json::from_slice(&resp)
@@ -2976,11 +3097,11 @@ pub fn generate_webcam_continuity_clip(
             if !(200..300).contains(&st3) {
                 let _ = fs::remove_file(&start_png);
                 let _ = fs::remove_file(&end_png);
-                let reason = if is_paid_plan_error(st3, &r3_str) {
-                    format!("ElevenLabs {used_model} requires a paid plan or credits (HTTP {st3}) — kept ElevenLabs audio with webcam hidden")
-                } else {
-                    format!("ElevenLabs {used_model} HTTP {st3} — kept audio with webcam hidden")
-                };
+                let _ = &r3_str;
+                let reason = format!(
+                    "{} — kept audio with webcam hidden.",
+                    format_elevenlabs_http_error("Webcam avatar", st3, &r3)
+                );
                 return Ok(ContinuityVideoOutcome::FallbackToHideWebcam { reason });
             }
             let v3: serde_json::Value = serde_json::from_slice(&r3)?;
@@ -3021,7 +3142,10 @@ pub fn generate_webcam_continuity_clip(
                     let _ = fs::remove_file(&start_png);
                     let _ = fs::remove_file(&end_png);
                     return Ok(ContinuityVideoOutcome::FallbackToHideWebcam {
-                        reason: format!("ElevenLabs video poll HTTP {pst} — kept audio with webcam hidden"),
+                        reason: format!(
+                            "{} — kept audio with webcam hidden.",
+                            format_elevenlabs_http_error("Webcam avatar poll", pst, &presp)
+                        ),
                     });
                 }
                 let pv: serde_json::Value = serde_json::from_slice(&presp)?;
@@ -3294,7 +3418,7 @@ pub fn synthesize_tts_take_with_model(
                 timeout,
             )?;
             if !(200..300).contains(&status) {
-                bail!("ElevenLabs HTTP {status}: {}", String::from_utf8_lossy(&resp));
+                bail!("{}", format_elevenlabs_http_error("ElevenLabs speech", status, &resp));
             }
             let tmp_mp3 = out_dir.join(format!("{take_id}.mp3"));
             let out_wav = out_dir.join(format!("{take_id}.wav"));
@@ -4023,8 +4147,10 @@ mod tests {
 
         // 2. Saving custom recordings_dir writes BOTH recording-settings.json AND recordings-location.json
         let custom_b = dir.join("CustomCapturesB");
-        let mut s = PersistedNativeSettings::default();
-        s.recordings_dir = Some(custom_b.to_string_lossy().into_owned());
+        let mut s = PersistedNativeSettings {
+            recordings_dir: Some(custom_b.to_string_lossy().into_owned()),
+            ..PersistedNativeSettings::default()
+        };
         save_persisted_settings(&dir, &s).unwrap();
         let loc_raw = std::fs::read_to_string(dir.join(RECORDINGS_LOCATION_FILE)).unwrap();
         assert!(loc_raw.contains("CustomCapturesB"));
@@ -4119,8 +4245,8 @@ mod tests {
     #[test]
     fn round15_5_elevenlabs_focus_voices_sort_and_aurora2_inline_base64_schema() {
         // 1. Feature flags gate Gemini & HeyGen cleanly while defaulting to ElevenLabs
-        assert!(!CLOUD_TTS_GEMINI_ENABLED);
-        assert!(!CLOUD_TTS_HEYGEN_ENABLED);
+        const { assert!(!CLOUD_TTS_GEMINI_ENABLED) };
+        const { assert!(!CLOUD_TTS_HEYGEN_ENABLED) };
         assert!(!TtsProviderKind::Gemini.is_enabled_in_ui());
         assert!(!TtsProviderKind::HeyGen.is_enabled_in_ui());
         assert!(TtsProviderKind::ElevenLabs.is_enabled_in_ui());
@@ -4217,5 +4343,50 @@ mod tests {
             select_h264_encoder_args_from_list(minimal, false),
             &["-c:v", "mpeg4", "-q:v", "3"]
         );
+    }
+
+    #[test]
+    fn round16_format_elevenlabs_http_error_sanitizes_json_and_persists_animate_pip() {
+        let voices_write_json = br#"{"detail":{"type":"authentication_error","code":"missing_permissions","message":"The API key you used is missing the permission voices_write to execute this operation.","status":"missing_permissions","request_id":"ee6bb4cb-1234-5678"}}"#;
+        let msg_perm = format_elevenlabs_http_error("Auto-clone voice", 401, voices_write_json);
+        assert!(msg_perm.contains("Voices -> Write"), "got: {msg_perm}");
+        assert!(!msg_perm.contains('{') && !msg_perm.contains("detail") && !msg_perm.contains("request_id"));
+
+        let msg_401 = format_elevenlabs_http_error(
+            "ElevenLabs speech",
+            401,
+            br#"{"detail":{"status":"invalid_api_key","message":"Invalid API key","request_id":"abc123"}}"#,
+        );
+        assert!(msg_401.contains("HTTP 401") && msg_401.contains("Voice & Avatar"), "got: {msg_401}");
+        assert!(!msg_401.contains('{') && !msg_401.contains("request_id"));
+
+        let msg_402 = format_elevenlabs_http_error(
+            "Webcam avatar",
+            402,
+            br#"{"detail":{"status":"paid_plan_required","message":"Paid plan required","request_id":"xyz"}}"#,
+        );
+        assert!(msg_402.contains("HTTP 402"), "got: {msg_402}");
+        assert!(!msg_402.contains('{') && !msg_402.contains("request_id"));
+
+        let msg_429 = format_elevenlabs_http_error(
+            "ElevenLabs speech",
+            429,
+            br#"{"detail":{"status":"too_many_requests","message":"Rate limit"}}"#,
+        );
+        assert!(msg_429.contains("HTTP 429"), "got: {msg_429}");
+
+        let long_msg = "x".repeat(260);
+        let generic_body = format!(r#"{{"detail":{{"message":"{long_msg}","request_id":"req_999"}}}}"#);
+        let msg_gen = format_elevenlabs_http_error("ElevenLabs speech", 500, generic_body.as_bytes());
+        assert!(msg_gen.chars().count() <= 160, "len={}", msg_gen.chars().count());
+        assert!(!msg_gen.contains('{') && !msg_gen.contains("detail") && !msg_gen.contains("request_id"));
+
+        // Persisted `animate_webcam_on_insert` defaults false and round-trips true cleanly
+        let mut cfg = NativeTtsAudioConfig::default();
+        assert!(!cfg.animate_webcam_on_insert);
+        cfg.animate_webcam_on_insert = true;
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: NativeTtsAudioConfig = serde_json::from_str(&json).unwrap();
+        assert!(back.animate_webcam_on_insert);
     }
 }

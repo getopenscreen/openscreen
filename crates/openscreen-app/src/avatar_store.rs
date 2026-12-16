@@ -399,7 +399,7 @@ pub fn encode_bgra_to_png(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8
     for y in 0..h {
         raw.push(0u8);
         let row = &bgra[y * w * 4..(y + 1) * w * 4];
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             raw.push(px[2]); // R
             raw.push(px[1]); // G
             raw.push(px[0]); // B

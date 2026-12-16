@@ -1508,6 +1508,16 @@ mod tests {
         let stt_lay = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(stt_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tr.hdr"));
         assert!(stt_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.whisper"));
+        // Redundant legacy STT footer (`Download models` / `Delete models` / `Check Runtime`) removed!
+        assert!(!stt_lay.dialog_controls.iter().any(|c| {
+            matches!(
+                c.id.as_str(),
+                "dlg.set.stt.status"
+                    | "dlg.set.stt.download"
+                    | "dlg.set.stt.delete"
+                    | "dlg.set.stt.probe"
+            )
+        }));
 
         state.apply_panel_action(InspectorControlAction::DialogSettingsTab(
             crate::ui_model::SettingsTab::Mcp,

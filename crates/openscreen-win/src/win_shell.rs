@@ -8220,13 +8220,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.tts_running = false;
                     ctx.state.status_banner = Some("Cancelled AI Speech generation".into());
                 }
-                InspectorControlAction::ProbeSttRuntime => {
-                    let probe = probe_stt_runtime(&ctx.state.settings_dir);
-                    ctx.state.stt_status = probe.summary.clone();
-                    ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
-                    ctx.state.settings_status_line = probe.summary.clone();
-                    ctx.state.status_banner = Some(probe.summary);
-                }
                 InspectorControlAction::TranscribeActiveClip => {
                     let target_asset = if ctx.state.mode == EditorWorkspaceMode::Media {
                         ctx.state.media_selected_asset_id.clone()
@@ -8242,27 +8235,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.stt_progress_pct = 0.0;
                     ctx.state.stt_progress_label.clear();
                     ctx.state.status_banner = Some("Cancelled transcription".into());
-                }
-                InspectorControlAction::DownloadSttModels => {
-                    spawn_stt_model_download(ctx);
-                }
-                InspectorControlAction::DeleteSttModels => {
-                    match crate::settings_store::delete_stt_models(&ctx.state.settings_dir) {
-                        Ok(freed) => {
-                            let mb = (freed as f64) / (1024.0 * 1024.0);
-                            let probe = probe_stt_runtime(&ctx.state.settings_dir);
-                            ctx.state.stt_status = probe.summary;
-                            ctx.state.stt_models_disk_bytes = probe.models_disk_bytes;
-                            let msg = format!("Deleted STT models ({mb:.0} MB freed)");
-                            ctx.state.settings_status_line = msg.clone();
-                            ctx.state.status_banner = Some(msg);
-                        }
-                        Err(err) => {
-                            let msg = format!("Delete models failed: {err:#}");
-                            ctx.state.settings_status_line = msg.clone();
-                            ctx.state.status_banner = Some(msg);
-                        }
-                    }
                 }
                 InspectorControlAction::OpenDropdown(kind) => {
                     if matches!(
@@ -10755,74 +10727,6 @@ fn enqueue_auto_transcribe_for_doc(ctx: &mut EditorWindowCtx) {
     for aid in candidate_ids {
         enqueue_auto_transcribe_asset(ctx, aid);
     }
-}
-
-fn spawn_stt_model_download(ctx: &mut EditorWindowCtx) {
-    if ctx.stt_job.lock().is_ok_and(|s| s.running) {
-        return;
-    }
-    ctx.stt_cancel.store(false, Ordering::Relaxed);
-    let cancel = Arc::clone(&ctx.stt_cancel);
-    let stt_arc = Arc::clone(&ctx.stt_job);
-    let config_dir = ctx.state.settings_dir.clone();
-
-    if let Ok(mut s) = stt_arc.lock() {
-        s.running = true;
-        s.finished = false;
-        s.phase = SttPhase::Downloading;
-        s.progress_pct = 0.0;
-        s.progress_label = "Downloading Whisper models…".into();
-        s.pending_error = None;
-    }
-    ctx.state.stt_phase = SttPhase::Downloading;
-    ctx.state.stt_progress_pct = 0.0;
-    ctx.state.stt_progress_label = "Downloading Whisper models…".into();
-
-    std::thread::spawn(move || {
-        let stt_cb = Arc::clone(&stt_arc);
-        let res = crate::settings_store::ensure_stt_models_with_progress(
-            &config_dir,
-            &cancel,
-            move |label, done, total| {
-                let pct = if total > 0 {
-                    ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
-                } else {
-                    0.0
-                };
-                if let Ok(mut s) = stt_cb.lock() {
-                    s.phase = SttPhase::Downloading;
-                    s.progress_pct = pct;
-                    s.progress_label = format!("Downloading {label} ({pct:.0}%)");
-                }
-            },
-        );
-        let probe = probe_stt_runtime(&config_dir);
-        if let Ok(mut s) = stt_arc.lock() {
-            s.running = false;
-            s.finished = true;
-            s.models_disk_bytes = Some(probe.models_disk_bytes);
-            s.pending_stt_status = Some(probe.summary.clone());
-            match res {
-                Ok(_) => {
-                    s.phase = SttPhase::Idle;
-                    s.progress_pct = 100.0;
-                    s.pending_settings_status = Some("Whisper & VAD models ready".into());
-                    s.pending_status = Some("Whisper & VAD models ready".into());
-                }
-                Err(err) if cancel.load(Ordering::Relaxed) => {
-                    let _ = err;
-                    s.phase = SttPhase::Idle;
-                    s.pending_settings_status = Some("Model download cancelled".into());
-                }
-                Err(err) => {
-                    let msg = format!("Model download failed: {err:#}");
-                    s.phase = SttPhase::Error;
-                    s.pending_error = Some(msg.clone());
-                    s.pending_settings_status = Some(msg);
-                }
-            }
-        }
-    });
 }
 
 /// 100% NON-BLOCKING Whisper STT pipeline (`STT-1..STT-8`):

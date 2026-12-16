@@ -2007,9 +2007,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     });
                     y += 46.0;
 
-                    let disk_mb = (state.stt_models_disk_bytes as f64) / (1024.0 * 1024.0);
-                    let stt_info = if state.stt_phase != SttPhase::Idle {
-                        format!(
+                    // Only show compact live progress + Cancel while a model download or transcription is running.
+                    if state.stt_phase != SttPhase::Idle {
+                        let stt_info = format!(
                             "{} ({:.0}%)",
                             if state.stt_progress_label.is_empty() {
                                 "Transcribing…"
@@ -2017,33 +2017,24 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                 &state.stt_progress_label
                             },
                             state.stt_progress_pct.clamp(0.0, 100.0)
-                        )
-                    } else if state.stt_models_disk_bytes > 0 {
-                        format!("{} · {:.0} MB on disk", state.stt_status, disk_mb)
-                    } else {
-                        state.stt_status.clone()
-                    };
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.stt.status".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 22.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: stt_info,
-                        value_label: String::new(),
-                        active: state.stt_phase != SttPhase::Idle,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::None,
-                    });
-                    y += 28.0;
-
-                    let bw3 = (iw - 16.0) / 3.0;
-                    if state.stt_phase != SttPhase::Idle {
+                        );
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.stt.status".into(),
+                            rect: RectF { x: ix, y, width: iw - 108.0, height: 32.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: stt_info,
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.stt.cancel".into(),
-                            rect: RectF { x: ix, y, width: bw3, height: 32.0 },
+                            rect: RectF { x: ix + iw - 100.0, y, width: 100.0, height: 32.0 },
                             kind: PanelControlKind::ActionButton,
-                            label: "Cancel STT".into(),
+                            label: "Cancel".into(),
                             value_label: String::new(),
                             active: true,
                             slider_frac: 0.0,
@@ -2051,45 +2042,8 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             visual: ControlVisual::DangerOutline,
                             action: InspectorControlAction::CancelSttTranscription,
                         });
-                    } else {
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.stt.download".into(),
-                            rect: RectF { x: ix, y, width: bw3, height: 32.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: "Download models".into(),
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: InspectorControlAction::DownloadSttModels,
-                        });
+                        y += 42.0;
                     }
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.stt.delete".into(),
-                        rect: RectF { x: ix + bw3 + 8.0, y, width: bw3, height: 32.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Delete models".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::DangerOutline,
-                        action: InspectorControlAction::DeleteSttModels,
-                    });
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.stt.probe".into(),
-                        rect: RectF { x: ix + (bw3 + 8.0) * 2.0, y, width: bw3, height: 32.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Check Runtime".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::ProbeSttRuntime,
-                    });
-                    y += 42.0;
                 }
 
                 SettingsTab::Mcp => {

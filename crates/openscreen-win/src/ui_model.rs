@@ -1093,7 +1093,6 @@ pub enum InspectorControlAction {
     OpenDropdown(DropdownKind),
     ToggleAutoTranscribe,
     SelectSttLanguage(&'static str),
-    ProbeSttRuntime,
     TranscribeActiveClip,
     FocusSettingsField(InputFocusTarget),
     SaveLlmApiKey,
@@ -1143,8 +1142,6 @@ pub enum InspectorControlAction {
     DismissExportStarPrompt,
     CloseExportModal,
     CancelSttTranscription,
-    DownloadSttModels,
-    DeleteSttModels,
     VoiceoverBarStart,
     VoiceoverBarPauseResume,
     VoiceoverBarStop,
@@ -7846,8 +7843,6 @@ impl EditorPilotState {
             }
             InspectorControlAction::OpenExportFile
             | InspectorControlAction::CancelSttTranscription
-            | InspectorControlAction::DownloadSttModels
-            | InspectorControlAction::DeleteSttModels
             | InspectorControlAction::VoiceoverBarStart
             | InspectorControlAction::VoiceoverBarPauseResume
             | InspectorControlAction::VoiceoverBarStop
@@ -7939,11 +7934,6 @@ impl EditorPilotState {
             }
             InspectorControlAction::SelectSttLanguage(lang) => {
                 self.stt_language = lang.to_string();
-            }
-            InspectorControlAction::ProbeSttRuntime => {
-                let st = crate::settings_store::probe_stt_runtime(&self.settings_dir.join("models"));
-                self.stt_status = st.summary.clone();
-                self.settings_status_line = st.summary;
             }
             InspectorControlAction::TranscribeActiveClip => {
                 let st = crate::settings_store::probe_stt_runtime(&self.settings_dir.join("models"));

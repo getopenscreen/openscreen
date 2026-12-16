@@ -326,14 +326,23 @@ export function matchesShortcut(
 	isMacPlatform: boolean,
 ): boolean {
 	if (!binding) return false;
-	if (e.key.toLowerCase() !== binding.key.toLowerCase()) return false;
 
 	const primaryMod = isMacPlatform ? e.metaKey : e.ctrlKey;
 	if (primaryMod !== !!binding.ctrl) return false;
 	if (e.shiftKey !== !!binding.shift) return false;
 	if (e.altKey !== !!binding.alt) return false;
 
-	return true;
+	const targetKey = binding.key.toLowerCase();
+	if (e.key.toLowerCase() === targetKey) return true;
+
+	if (e.code) {
+		const normalized = bindingFromKeyboardEvent(e);
+		if (normalized && normalized.key.toLowerCase() === targetKey) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 /** True when the event target is a text-editing surface where shortcuts should not fire. */
@@ -391,6 +400,39 @@ export function formatFirstFixedBinding(i18nKey: string, isMac: boolean): string
 	return first ? formatBinding(first, isMac) : undefined;
 }
 
+const GLOBAL_FALLBACK_CANDIDATES: Record<GlobalShortcutAction, ShortcutBinding[]> = {
+	startRecording: [
+		{ key: "r", ctrl: true, alt: true, shift: true },
+		{ key: "f9", ctrl: true, shift: true },
+		{ key: "f9", alt: true, shift: true },
+		{ key: "f9" },
+	],
+	pauseRecording: [
+		{ key: "p", ctrl: true, alt: true, shift: true },
+		{ key: "f10", ctrl: true, shift: true },
+		{ key: "f10", alt: true, shift: true },
+		{ key: "f10" },
+	],
+	resumeRecording: [
+		{ key: "u", ctrl: true, alt: true, shift: true },
+		{ key: "f11", ctrl: true, shift: true },
+		{ key: "f11", alt: true, shift: true },
+		{ key: "f11" },
+	],
+	stopRecording: [
+		{ key: "s", ctrl: true, alt: true, shift: true },
+		{ key: "f12", ctrl: true, shift: true },
+		{ key: "f12", alt: true, shift: true },
+		{ key: "f12" },
+	],
+	openApp: [
+		{ key: "o", ctrl: true, alt: true, shift: true },
+		{ key: "f8", ctrl: true, shift: true },
+		{ key: "f8", alt: true, shift: true },
+		{ key: "f8" },
+	],
+};
+
 function isValidStoredBinding(value: unknown): value is ShortcutBinding {
 	if (!value || typeof value !== "object") return false;
 	const candidate = value as Partial<ShortcutBinding>;
@@ -399,6 +441,8 @@ function isValidStoredBinding(value: unknown): value is ShortcutBinding {
 
 export function mergeWithDefaults(partial: Partial<ShortcutsConfig>): ShortcutsConfig {
 	const merged = { ...DEFAULT_SHORTCUTS };
+	const savedActions = new Set<ShortcutAction>();
+
 	for (const action of SHORTCUT_ACTIONS) {
 		const candidate = partial[action];
 		if (!isValidStoredBinding(candidate)) continue;
@@ -409,6 +453,30 @@ export function mergeWithDefaults(partial: Partial<ShortcutsConfig>): ShortcutsC
 			...(candidate.shift ? { shift: true } : {}),
 			...(candidate.alt ? { alt: true } : {}),
 		};
+		savedActions.add(action);
 	}
+
+	// Preserve every user-saved binding: if a newly introduced global default
+	// collides with an already saved action (e.g. saved openApp = Shift+Alt+R),
+	// move the new default to a non-conflicting fallback instead of letting it
+	// steal the saved key at startup.
+	for (const action of GLOBAL_SHORTCUT_ACTIONS) {
+		if (savedActions.has(action)) continue;
+		const collides = SHORTCUT_ACTIONS.some(
+			(other) => other !== action && bindingsEqual(merged[other], merged[action]),
+		);
+		if (!collides) continue;
+		const fallback = GLOBAL_FALLBACK_CANDIDATES[action].find(
+			(candidate) =>
+				!FIXED_SHORTCUTS.some((f) => f.bindings.some((b) => bindingsEqual(b, candidate))) &&
+				!SHORTCUT_ACTIONS.some(
+					(other) => other !== action && bindingsEqual(merged[other], candidate),
+				),
+		);
+		if (fallback) {
+			merged[action] = fallback;
+		}
+	}
+
 	return merged;
 }

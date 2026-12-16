@@ -197,13 +197,53 @@ describe("registerGlobalShortcuts", () => {
 		expect(registered.size).toBe(0);
 
 		// Still held by token 2
-		shortcuts.resumeGlobalShortcuts(1);
+		expect(shortcuts.resumeGlobalShortcuts(1)).toEqual([]);
 		expect(registered.size).toBe(0);
 
 		// Last token releases -> all 5 restored
-		shortcuts.resumeGlobalShortcuts(2);
+		expect(shortcuts.resumeGlobalShortcuts(2)).toEqual([]);
 		expect(registered.size).toBe(5);
 		registered.get("Shift+Alt+R")?.();
 		expect(handlers.startRecording).toHaveBeenCalledTimes(1);
+	});
+
+	it("refuses to commit global shortcuts while key capture is still suspending grabs", async () => {
+		const shortcuts = await freshModule();
+		const handlers = makeHandlers();
+		expect(shortcuts.registerGlobalShortcuts(DEFAULT_GLOBAL_SHORTCUTS, handlers).success).toBe(
+			true,
+		);
+
+		shortcuts.suspendGlobalShortcuts(1);
+		expect(registered.size).toBe(0);
+
+		const result = shortcuts.registerGlobalShortcuts({
+			...DEFAULT_GLOBAL_SHORTCUTS,
+			startRecording: { key: "k", ctrl: true, alt: true },
+		});
+		expect(result).toEqual({ success: false, failedActions: [] });
+		expect(registered.size).toBe(0);
+
+		// Resuming restores the original bindings unchanged.
+		expect(shortcuts.resumeGlobalShortcuts(1)).toEqual([]);
+		expect(registered.has("Shift+Alt+R")).toBe(true);
+		expect(registered.has("CommandOrControl+Alt+K")).toBe(false);
+	});
+
+	it("returns failedActions from resumeGlobalShortcuts when another app claimed a key during capture", async () => {
+		const shortcuts = await freshModule();
+		const handlers = makeHandlers();
+		expect(shortcuts.registerGlobalShortcuts(DEFAULT_GLOBAL_SHORTCUTS, handlers).success).toBe(
+			true,
+		);
+
+		shortcuts.suspendGlobalShortcuts(1);
+		grants = (accelerator) => accelerator !== "Shift+Alt+P";
+
+		const failed = shortcuts.resumeGlobalShortcuts(1);
+		expect(failed).toEqual(["pauseRecording"]);
+		expect(registered.has("Shift+Alt+P")).toBe(false);
+		expect(registered.has("Shift+Alt+R")).toBe(true);
+		expect(registered.size).toBe(4);
 	});
 });

@@ -19,6 +19,7 @@ import { isMac as getIsMac } from "@/utils/platformUtils";
 export interface PersistShortcutsResult {
 	success: boolean;
 	failedActions: GlobalShortcutAction[];
+	saveFailed?: boolean;
 }
 
 interface ShortcutsContextValue {
@@ -88,6 +89,8 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
 	const persistShortcutsWithResult = useCallback(
 		async (config?: ShortcutsConfig): Promise<PersistShortcutsResult> => {
 			const configToSave = config ?? shortcuts;
+			const previousGlobal = extractGlobalShortcuts(shortcuts);
+			let updatedGlobalMode: "all" | "openApp" | null = null;
 
 			// Register global shortcuts BEFORE persisting to disk so a failed OS
 			// registration never writes an unregistered binding to shortcuts.json.
@@ -98,14 +101,38 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
 				if (!result.success) {
 					return { success: false, failedActions: result.failedActions ?? [] };
 				}
+				updatedGlobalMode = "all";
 			} else if (window.electronAPI?.updateGlobalShortcut) {
 				const result = await window.electronAPI.updateGlobalShortcut(configToSave.openApp);
 				if (result && !result.success) {
 					return { success: false, failedActions: ["openApp"] };
 				}
+				updatedGlobalMode = "openApp";
 			}
 
-			await window.electronAPI?.saveShortcuts?.(configToSave);
+			let saveFailed = false;
+			try {
+				const saveResult = await window.electronAPI?.saveShortcuts?.(configToSave);
+				if (saveResult && !saveResult.success) {
+					saveFailed = true;
+				}
+			} catch {
+				saveFailed = true;
+			}
+
+			if (saveFailed) {
+				try {
+					if (updatedGlobalMode === "all") {
+						await window.electronAPI?.updateGlobalShortcuts?.(previousGlobal);
+					} else if (updatedGlobalMode === "openApp") {
+						await window.electronAPI?.updateGlobalShortcut?.(previousGlobal.openApp);
+					}
+				} catch {
+					// Best-effort rollback when disk persistence fails.
+				}
+				return { success: false, failedActions: [], saveFailed: true };
+			}
+
 			return { success: true, failedActions: [] };
 		},
 		[shortcuts],

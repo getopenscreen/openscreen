@@ -12,6 +12,7 @@ import {
 	formatFixedShortcut,
 	GLOBAL_SHORTCUT_ACTIONS,
 	isValidGlobalShortcutBinding,
+	matchesShortcut,
 	mergeWithDefaults,
 	RECORDING_SHORTCUT_ACTIONS,
 	SHORTCUT_ACTIONS,
@@ -84,6 +85,68 @@ describe("shortcut registry", () => {
 		expect(merged.pauseRecording).toEqual(DEFAULT_SHORTCUTS.pauseRecording);
 		expect(merged.resumeRecording).toEqual(DEFAULT_SHORTCUTS.resumeRecording);
 		expect(merged.stopRecording).toEqual({ key: "f10" });
+	});
+
+	it("avoids default collisions with legacy saved global shortcuts by reassigning the new default", () => {
+		// User previously bound Open App to Shift+Alt+R (which is now Start Recording's default).
+		const legacy = {
+			openApp: { key: "r", alt: true, shift: true },
+		};
+		const merged = mergeWithDefaults(legacy as Partial<ShortcutsConfig>);
+		expect(merged.openApp).toEqual({ key: "r", alt: true, shift: true });
+		expect(isValidGlobalShortcutBinding(merged.startRecording)).toBe(true);
+		expect(findConflict(merged.startRecording, "startRecording", merged)).toBeNull();
+		expect(findConflict(merged.openApp, "openApp", merged)).toBeNull();
+	});
+
+	it("matches shifted digit and macOS Option+letter KeyboardEvents via normalized code fallback", () => {
+		const shiftedDigit = { key: "1", ctrl: true, shift: true };
+		expect(
+			matchesShortcut(
+				{
+					key: "!",
+					code: "Digit1",
+					ctrlKey: true,
+					metaKey: false,
+					shiftKey: true,
+					altKey: false,
+				} as KeyboardEvent,
+				shiftedDigit,
+				false,
+			),
+		).toBe(true);
+
+		const optionR = { key: "r", alt: true };
+		expect(
+			matchesShortcut(
+				{
+					key: "®",
+					code: "KeyR",
+					ctrlKey: false,
+					metaKey: false,
+					shiftKey: false,
+					altKey: true,
+				} as KeyboardEvent,
+				optionR,
+				true,
+			),
+		).toBe(true);
+
+		// Legacy stored symbol bindings still match raw e.key directly.
+		expect(
+			matchesShortcut(
+				{
+					key: "!",
+					code: "Digit1",
+					ctrlKey: true,
+					metaKey: false,
+					shiftKey: true,
+					altKey: false,
+				} as KeyboardEvent,
+				{ key: "!", ctrl: true, shift: true },
+				false,
+			),
+		).toBe(true);
 	});
 });
 

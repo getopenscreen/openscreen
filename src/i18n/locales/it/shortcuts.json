@@ -21,6 +21,7 @@
 	"resetToast": "Ripristino alle scorciatoie predefinite — clicca Salva per applicare",
 	"registrationFailed": "Impossibile registrare la scorciatoia. Potrebbe essere in uso da un'altra applicazione. Prova un altro tasto.",
 	"registrationFailedFor": "Impossibile registrare la scorciatoia per {{actions}}. Potrebbe essere in uso da un'altra app. Prova un altro tasto.",
+	"saveFailed": "Impossibile salvare le scorciatoie da tastiera. Riprova.",
 	"actions": {
 		"startRecording": "Avvia registrazione",
 		"pauseRecording": "Metti in pausa registrazione",

@@ -83,7 +83,7 @@ import {
 import { describeChildProcessGone, describeRenderProcessGone } from "./processGoneLog";
 import { setDisplaySleepBlocked } from "./recording/displaySleepBlocker";
 import { RecordingsDirManager } from "./recording/recordingsDirManager";
-import { routeRecordingHotkey } from "./recordingHotkeys";
+import { createRecordingHotkeyDeliverer, routeRecordingHotkey } from "./recordingHotkeys";
 import { offersStarPrompt, REPO_URL, storeReviewUrl } from "./star-prompt";
 import { registerSttIpc, shutdownStt } from "./stt";
 import { checkLatestRelease } from "./update-checker";
@@ -99,11 +99,11 @@ import { configureWaylandSupport, usesWaylandBackend } from "./wayland";
 import {
 	createCountdownOverlayWindow,
 	createEditorWindow,
-	createHotkeyNotificationWindow,
 	createHudOverlayWindow,
 	createNotesWindow,
 	createShortcutsWindow,
 	createSourceSelectorWindow,
+	ensureHotkeyNotificationWindow,
 	getCameraPreviewWindow,
 	getHotkeyNotificationWindow,
 	positionHotkeyNotificationWindow,
@@ -258,15 +258,17 @@ function openShortcutsWindow() {
 	});
 }
 
+const trackedHotkeyNoticeWindows = new WeakSet<BrowserWindow>();
 const hotkeyNotificationController = createHotkeyNotificationController({
 	getOrCreateWindow: () => {
-		const existing = getHotkeyNotificationWindow();
-		if (existing) return existing;
-		const created = createHotkeyNotificationWindow();
-		created.on("closed", () => {
-			hotkeyNotificationController.resetWindow();
-		});
-		return created;
+		const win = ensureHotkeyNotificationWindow();
+		if (!trackedHotkeyNoticeWindows.has(win)) {
+			trackedHotkeyNoticeWindows.add(win);
+			win.on("closed", () => {
+				hotkeyNotificationController.resetWindow();
+			});
+		}
+		return win;
 	},
 	repositionWindow: (win) => {
 		positionHotkeyNotificationWindow(win as BrowserWindow);
@@ -293,18 +295,10 @@ function showHotkeyNotification(state: RecordingHotkeyNoticeState, explicitShort
 	hotkeyNotificationController.show(state, explicitShortcut ?? formatShortcutForNotice(state));
 }
 
+const recordingHotkeyDeliverer = createRecordingHotkeyDeliverer();
+
 function sendRecordingHotkeyToWindow(win: BrowserWindow, action: RecordingHotkeyAction) {
-	if (win.isDestroyed()) return;
-	const deliver = () => {
-		if (!win.isDestroyed()) {
-			win.webContents.send("recording-hotkey-action", action);
-		}
-	};
-	if (win.webContents.isLoading()) {
-		win.webContents.once("did-finish-load", deliver);
-	} else {
-		deliver();
-	}
+	recordingHotkeyDeliverer.send(win, action);
 }
 
 function switchToHudForRecording() {
@@ -1578,9 +1572,9 @@ appReady?.then(async () => {
 				});
 			}
 			suspendGlobalShortcuts(senderId);
-		} else {
-			resumeGlobalShortcuts(senderId);
+			return { failedActions: [] };
 		}
+		return { failedActions: resumeGlobalShortcuts(senderId) };
 	});
 
 	ipcMain.handle("is-global-shortcut-available", () => isGlobalShortcutAvailable());
@@ -1596,8 +1590,13 @@ appReady?.then(async () => {
 		},
 	);
 
-	ipcMain.on("hotkey-notification-ready", () => {
-		hotkeyNotificationController.markReady();
+	ipcMain.on("hotkey-notification-ready", (event) => {
+		const win = BrowserWindow.fromWebContents(event.sender);
+		hotkeyNotificationController.markReady(win ?? undefined);
+	});
+
+	ipcMain.on("recording-hotkey-ready", (event) => {
+		recordingHotkeyDeliverer.markReady(event.sender);
 	});
 
 	// The HUD's settings panel shows the running version and, where this copy owns its updates,
@@ -1763,6 +1762,7 @@ appReady?.then(async () => {
 		},
 		switchToHudWrapper,
 		() => editorHasUnsavedChanges,
+		sendRecordingHotkeyToWindow,
 	);
 
 	// Native STT (whisper.cpp + forced alignment) — single instance per app.

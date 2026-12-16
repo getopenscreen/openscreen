@@ -1,5 +1,5 @@
 import { Globe, Keyboard, RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,6 +52,9 @@ export function ShortcutsConfigPanel({
 	} = useShortcuts();
 	const t = useScopedT("shortcuts");
 	const tc = useScopedT("common");
+	const tRef = useRef(t);
+	tRef.current = t;
+	const isSuspendedRef = useRef(false);
 
 	const globalAvailable = globalShortcutsAvailable ?? openAppAvailable;
 
@@ -77,15 +80,33 @@ export function ShortcutsConfigPanel({
 		}
 	}, [open, shortcuts, dirty]);
 
+	const releaseShortcutSuspension = useCallback(async (notifyFailures: boolean) => {
+		if (!isSuspendedRef.current) return;
+		isSuspendedRef.current = false;
+		try {
+			const result = await window.electronAPI?.setGlobalShortcutsSuspended?.(false);
+			if (notifyFailures && result?.failedActions && result.failedActions.length > 0) {
+				const actionNames = result.failedActions
+					.map((a) => tRef.current(`actions.${a}`))
+					.join(", ");
+				toast.error(tRef.current("registrationFailedFor", { actions: actionNames }));
+			}
+		} catch {
+			// Best-effort resume when leaving capture mode.
+		}
+	}, []);
+
 	// Suspend OS-level global shortcuts while capturing so pressing an existing
 	// global hotkey reaches this keydown listener instead of firing the action.
+	const isCapturingAny = open && captureFor !== null;
 	useEffect(() => {
-		if (!open || !captureFor) return;
+		if (!isCapturingAny) return;
+		isSuspendedRef.current = true;
 		void window.electronAPI?.setGlobalShortcutsSuspended?.(true);
 		return () => {
-			void window.electronAPI?.setGlobalShortcutsSuspended?.(false);
+			void releaseShortcutSuspension(true);
 		};
-	}, [open, captureFor]);
+	}, [isCapturingAny, releaseShortcutSuspension]);
 
 	useEffect(() => {
 		if (!open || !captureFor) return;
@@ -148,30 +169,38 @@ export function ShortcutsConfigPanel({
 
 	const handleCancelConflict = useCallback(() => setConflict(null), []);
 
-	const handleResetAction = useCallback((action: ShortcutAction) => {
-		setCaptureFor(null);
-		setConflict(null);
-		const defaultBinding = DEFAULT_SHORTCUTS[action];
-		setDraft((prev: ShortcutsConfig) => {
-			const existing = findConflict(defaultBinding, action, prev);
+	const handleResetAction = useCallback(
+		(action: ShortcutAction) => {
+			setCaptureFor(null);
+			setConflict(null);
+			const defaultBinding = DEFAULT_SHORTCUTS[action];
+			const existing = findConflict(defaultBinding, action, draft);
 			if (existing?.type === "configurable") {
-				if (!canSwapBindings(action, defaultBinding, existing.action, prev[action])) {
-					return prev;
+				if (!canSwapBindings(action, defaultBinding, existing.action, draft[action])) {
+					setConflict({ forAction: action, pending: defaultBinding, conflictWith: existing });
+					toast.error(t("globalModifierRequired"));
+					return;
 				}
-				return {
+				setDraft((prev: ShortcutsConfig) => ({
 					...prev,
 					[action]: defaultBinding,
 					[existing.action]: prev[action],
-				};
+				}));
+				setDirty(true);
+				return;
 			}
-			return { ...prev, [action]: defaultBinding };
-		});
-		setDirty(true);
-	}, []);
+			setDraft((prev: ShortcutsConfig) => ({ ...prev, [action]: defaultBinding }));
+			setDirty(true);
+		},
+		[draft, t],
+	);
 
 	const handleSave = useCallback(async () => {
 		setCaptureFor(null);
 		setConflict(null);
+		// Release any active key-capture suspension before committing so the main
+		// process registers the updated global shortcuts instead of refusing them.
+		await releaseShortcutSuspension(false);
 		const result = persistShortcutsWithResult
 			? await persistShortcutsWithResult(draft)
 			: { success: await persistShortcuts(draft), failedActions: [] };
@@ -181,13 +210,23 @@ export function ShortcutsConfigPanel({
 			setDirty(false);
 			toast.success(t("savedToast"));
 			onClose();
+		} else if (result.saveFailed) {
+			toast.error(t("saveFailed"));
 		} else if (result.failedActions.length > 0) {
 			const actionNames = result.failedActions.map((a) => t(`actions.${a}`)).join(", ");
 			toast.error(t("registrationFailedFor", { actions: actionNames }));
 		} else {
 			toast.error(t("registrationFailed"));
 		}
-	}, [draft, setShortcuts, persistShortcuts, persistShortcutsWithResult, onClose, t]);
+	}, [
+		draft,
+		setShortcuts,
+		persistShortcuts,
+		persistShortcutsWithResult,
+		onClose,
+		releaseShortcutSuspension,
+		t,
+	]);
 
 	const handleResetAll = useCallback(() => {
 		setCaptureFor(null);

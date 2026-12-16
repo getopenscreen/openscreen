@@ -21,6 +21,7 @@
 	"resetToast": "Đã đặt lại về phím tắt mặc định — nhấp Lưu để áp dụng",
 	"registrationFailed": "Không thể đăng ký phím tắt. Có thể đang được sử dụng bởi ứng dụng khác. Hãy thử phím khác.",
 	"registrationFailedFor": "Không thể đăng ký phím tắt cho {{actions}}. Phím có thể đang được ứng dụng khác sử dụng.",
+	"saveFailed": "Không thể lưu phím tắt. Vui lòng thử lại.",
 	"actions": {
 		"startRecording": "Bắt đầu ghi hình",
 		"pauseRecording": "Tạm dừng ghi hình",

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/contexts/I18nContext", () => {
@@ -138,5 +138,44 @@ describe("useScreenRecorder explicit hotkey controls", () => {
 			await Promise.resolve();
 		});
 		expect(api.stopNativeWindowsRecording).toHaveBeenCalledWith(false);
+	});
+
+	it("cancels and discards a pending native Windows start when stopActiveRecording runs mid-startup", async () => {
+		let resolveNativeStart!: (value: { success: boolean; recordingId: number }) => void;
+		api.startNativeWindowsRecording = vi.fn(
+			() =>
+				new Promise((resolve) => {
+					resolveNativeStart = resolve;
+				}),
+		);
+
+		const { result } = renderHook(() => useScreenRecorder());
+
+		let startPromise!: Promise<{ kind: string }>;
+		act(() => {
+			startPromise = result.current.startRecordingImmediately();
+		});
+
+		// Wait until startNativeWindowsRecording has been invoked and is awaiting completion.
+		await waitFor(() => {
+			expect(api.startNativeWindowsRecording).toHaveBeenCalledTimes(1);
+		});
+		expect(result.current.recording).toBe(false);
+
+		// Stop arrives before startNativeWindowsRecording resolves.
+		let didStop = false;
+		act(() => {
+			didStop = result.current.stopActiveRecording();
+		});
+		expect(didStop).toBe(true);
+
+		await act(async () => {
+			resolveNativeStart({ success: true, recordingId: 99 });
+			const outcome = await startPromise;
+			expect(outcome).toEqual({ kind: "cancelled" });
+		});
+
+		expect(api.stopNativeWindowsRecording).toHaveBeenCalledWith(true);
+		expect(result.current.recording).toBe(false);
 	});
 });

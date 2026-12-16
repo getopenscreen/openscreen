@@ -617,6 +617,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	onRecordingHotkeyAction: (callback: (action: RecordingHotkeyAction) => void) => {
 		const listener = (_event: unknown, action: RecordingHotkeyAction) => callback(action);
 		ipcRenderer.on("recording-hotkey-action", listener);
+		ipcRenderer.send("recording-hotkey-ready");
 		return () => ipcRenderer.removeListener("recording-hotkey-action", listener);
 	},
 	showHotkeyNotification: (state: RecordingHotkeyNoticeState, shortcut?: string) => {

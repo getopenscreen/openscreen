@@ -21,6 +21,7 @@
 	"resetToast": "Standaardsneltoetsen hersteld. Klik op Opslaan om toe te passen",
 	"registrationFailed": "Sneltoets registreren is mislukt. Mogelijk gebruikt een andere app hem al. Probeer een andere toets.",
 	"registrationFailedFor": "Kan sneltoets voor {{actions}} niet registreren. Mogelijk al in gebruik door een andere app.",
+	"saveFailed": "Kan sneltoetsen niet opslaan. Probeer het opnieuw.",
 	"actions": {
 		"startRecording": "Opname starten",
 		"pauseRecording": "Opname pauzeren",

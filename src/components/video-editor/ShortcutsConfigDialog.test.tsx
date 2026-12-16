@@ -43,7 +43,7 @@ beforeEach(() => {
 	getShortcutsMock = vi.fn(async () => null);
 	saveShortcutsMock = vi.fn(async () => ({ success: true }));
 	updateGlobalShortcutsMock = vi.fn(async () => ({ success: true, failedActions: [] }));
-	setGlobalShortcutsSuspendedMock = vi.fn(async () => undefined);
+	setGlobalShortcutsSuspendedMock = vi.fn(async () => ({ failedActions: [] }));
 	isGlobalShortcutAvailableMock = vi.fn(async () => true);
 
 	Object.defineProperty(window, "electronAPI", {
@@ -218,5 +218,99 @@ describe("ShortcutsConfigDialog", () => {
 		expect(screen.getByTestId("shortcut-button-addZoom")).toHaveTextContent(
 			DEFAULT_SHORTCUTS.addZoom.key.toUpperCase(),
 		);
+	});
+
+	it("releases capture suspension before committing global shortcuts when Save is clicked mid-capture", async () => {
+		const callOrder: string[] = [];
+		setGlobalShortcutsSuspendedMock.mockImplementation(async (suspended: boolean) => {
+			callOrder.push(`suspend:${suspended}`);
+			return { failedActions: [] };
+		});
+		updateGlobalShortcutsMock.mockImplementation(async () => {
+			callOrder.push("updateGlobalShortcuts");
+			return { success: true, failedActions: [] };
+		});
+
+		await renderOpenDialog();
+
+		fireEvent.click(screen.getByTestId("shortcut-button-startRecording"));
+		await waitFor(() => expect(setGlobalShortcutsSuspendedMock).toHaveBeenCalledWith(true));
+
+		// Click Save while still in capture mode
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+		await waitFor(() => expect(saveShortcutsMock).toHaveBeenCalledTimes(1));
+		expect(callOrder).toEqual(["suspend:true", "suspend:false", "updateGlobalShortcuts"]);
+	});
+
+	it("notifies the user when resuming global shortcuts after capture fails to restore a binding", async () => {
+		setGlobalShortcutsSuspendedMock.mockImplementation(async (suspended: boolean) =>
+			suspended ? { failedActions: [] } : { failedActions: ["pauseRecording"] },
+		);
+
+		await renderOpenDialog();
+
+		fireEvent.click(screen.getByTestId("shortcut-button-startRecording"));
+		await waitFor(() => expect(setGlobalShortcutsSuspendedMock).toHaveBeenCalledWith(true));
+
+		fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
+
+		await waitFor(() => {
+			expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining("Pause Recording"));
+		});
+	});
+
+	it("shows conflict feedback when per-action reset cannot legally swap onto a global shortcut", async () => {
+		await renderOpenDialog();
+
+		// Rebind editor copySelected (default Ctrl+C) to unmodified B
+		fireEvent.click(screen.getByTestId("shortcut-button-copySelected"));
+		fireEvent.keyDown(window, { key: "b", code: "KeyB" });
+		expect(screen.getByTestId("shortcut-button-copySelected")).toHaveTextContent("B");
+
+		// Rebind global startRecording to Ctrl+C (copySelected's default)
+		fireEvent.click(screen.getByTestId("shortcut-button-startRecording"));
+		fireEvent.keyDown(window, { key: "c", code: "KeyC", ctrlKey: true });
+		expect(screen.getByTestId("shortcut-button-startRecording")).toHaveTextContent("Ctrl + C");
+
+		toastMock.error.mockClear();
+		// Attempt per-action reset on copySelected: swapping bare B onto global startRecording is illegal
+		fireEvent.click(screen.getByTestId("shortcut-reset-copySelected"));
+
+		expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining("Ctrl, Alt, or Shift"));
+		expect(screen.getByText(/Already used by Start Recording/i)).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Swap" })).toBeNull();
+		expect(screen.getByTestId("shortcut-button-copySelected")).toHaveTextContent("B");
+		expect(screen.getByTestId("shortcut-button-startRecording")).toHaveTextContent("Ctrl + C");
+	});
+
+	it("rolls back global shortcuts and keeps the dialog open when saveShortcuts fails", async () => {
+		saveShortcutsMock.mockResolvedValueOnce({ success: false, error: "EACCES" });
+
+		await renderOpenDialog();
+
+		fireEvent.click(screen.getByTestId("shortcut-button-startRecording"));
+		fireEvent.keyDown(window, { key: "k", code: "KeyK", ctrlKey: true, altKey: true });
+
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+		await waitFor(() => {
+			expect(toastMock.error).toHaveBeenCalledWith(
+				expect.stringContaining("Failed to save keyboard shortcuts"),
+			);
+		});
+		// First call registers the new key, second call rolls back to the previous defaults.
+		expect(updateGlobalShortcutsMock).toHaveBeenCalledTimes(2);
+		expect(updateGlobalShortcutsMock).toHaveBeenNthCalledWith(
+			1,
+			expect.objectContaining({ startRecording: { key: "k", ctrl: true, alt: true } }),
+		);
+		expect(updateGlobalShortcutsMock).toHaveBeenNthCalledWith(
+			2,
+			expect.objectContaining({ startRecording: DEFAULT_SHORTCUTS.startRecording }),
+		);
+		// Dialog remains open because persistence failed.
+		expect(screen.getByTestId("shortcuts-global-section")).toBeInTheDocument();
+		expect(toastMock.success).not.toHaveBeenCalled();
 	});
 });

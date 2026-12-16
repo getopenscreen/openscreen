@@ -21,6 +21,7 @@
 	"resetToast": "Przywrócono domyślne skróty — kliknij Zapisz, aby je zastosować",
 	"registrationFailed": "Nie udało się zarejestrować skrótu. Może być używany przez inną aplikację. Wybierz inny klawisz.",
 	"registrationFailedFor": "Nie udało się zarejestrować skrótu dla {{actions}}. Może być używany przez inną aplikację.",
+	"saveFailed": "Nie udało się zapisać skrótów klawiszowych. Spróbuj ponownie.",
 	"actions": {
 		"startRecording": "Rozpocznij nagrywanie",
 		"pauseRecording": "Wstrzymaj nagrywanie",

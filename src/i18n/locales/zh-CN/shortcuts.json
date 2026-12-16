@@ -21,6 +21,7 @@
 	"resetToast": "已恢复默认快捷键 — 点击保存以应用",
 	"registrationFailed": "快捷键注册失败。可能已被其他应用占用。请尝试其他按键。",
 	"registrationFailedFor": "无法为 {{actions}} 注册快捷键，可能已被其他应用占用。请尝试其他按键。",
+	"saveFailed": "保存快捷键失败，请重试。",
 	"actions": {
 		"startRecording": "开始录制",
 		"pauseRecording": "暂停录制",

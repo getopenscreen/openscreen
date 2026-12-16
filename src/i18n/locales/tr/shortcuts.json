@@ -21,6 +21,7 @@
 	"resetToast": "Varsayılan kısayollara sıfırlandı — uygulamak için Kaydet'e tıklayın",
 	"registrationFailed": "Kısayol kaydedilemedi. Başka bir uygulama tarafından kullanılıyor olabilir. Farklı bir tuş deneyin.",
 	"registrationFailedFor": "{{actions}} için kısayol kaydedilemedi. Başka bir uygulama tarafından kullanılıyor olabilir.",
+	"saveFailed": "Klavye kısayolları kaydedilemedi. Lütfen tekrar deneyin.",
 	"actions": {
 		"startRecording": "Kaydı Başlat",
 		"pauseRecording": "Kaydı Duraklat",

@@ -966,6 +966,10 @@ export function getHotkeyNotificationWindow(): BrowserWindow | null {
 		: null;
 }
 
+export function ensureHotkeyNotificationWindow(): BrowserWindow {
+	return getHotkeyNotificationWindow() ?? createHotkeyNotificationWindow();
+}
+
 /** Places the hotkey toast top-center on the display currently holding the cursor. */
 export function positionHotkeyNotificationWindow(win: BrowserWindow): void {
 	if (win.isDestroyed()) return;

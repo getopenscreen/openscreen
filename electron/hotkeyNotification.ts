@@ -26,7 +26,7 @@ export interface HotkeyNotificationControllerDeps {
 
 export interface HotkeyNotificationController {
 	show: (state: RecordingHotkeyNoticeState, shortcut?: string) => void;
-	markReady: () => void;
+	markReady: (win?: HotkeyNotificationWindowLike) => void;
 	resetWindow: () => void;
 	dispose: () => void;
 }
@@ -50,6 +50,7 @@ export function createHotkeyNotificationController(
 
 	let sequenceId = 0;
 	let rendererReady = false;
+	const readyWindows = new WeakSet<HotkeyNotificationWindowLike>();
 	let pendingPayload: HotkeyNotificationPayload | null = null;
 	let activeWindow: HotkeyNotificationWindowLike | null = null;
 	let fadeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -105,7 +106,7 @@ export function createHotkeyNotificationController(
 
 		if (activeWindow !== win) {
 			activeWindow = win;
-			rendererReady = !win.webContents.isLoading();
+			rendererReady = readyWindows.has(win) || !win.webContents.isLoading();
 		}
 
 		const payload: HotkeyNotificationPayload = {
@@ -123,7 +124,13 @@ export function createHotkeyNotificationController(
 		presentPayload(win, payload);
 	};
 
-	const markReady = () => {
+	const markReady = (win?: HotkeyNotificationWindowLike) => {
+		if (win) {
+			readyWindows.add(win);
+			if (activeWindow && win !== activeWindow) return;
+		} else if (activeWindow) {
+			readyWindows.add(activeWindow);
+		}
 		rendererReady = true;
 		if (!pendingPayload || !activeWindow || activeWindow.isDestroyed()) return;
 		const payload = pendingPayload;

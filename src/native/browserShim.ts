@@ -156,7 +156,7 @@ function createShimElectronAPI() {
 		switchToEditor: () => Promise.resolve({ success: true }),
 		startNewRecording: () => Promise.resolve({ success: true }),
 		openShortcutsWindow: () => Promise.resolve(),
-		setGlobalShortcutsSuspended: () => Promise.resolve(),
+		setGlobalShortcutsSuspended: () => Promise.resolve({ failedActions: [] }),
 		updateGlobalShortcuts: () => Promise.resolve({ success: true, failedActions: [] }),
 		onShortcutsChanged: () => () => undefined,
 		onRecordingHotkeyAction: () => () => undefined,

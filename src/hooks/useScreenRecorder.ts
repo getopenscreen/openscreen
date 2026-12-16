@@ -455,6 +455,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	 * grant the user had just given the first (#1340).
 	 */
 	const countdownStarting = useRef<object | null>(null);
+	const startingCaptureCount = useRef(0);
 	const cursorAccessibilityWarningShown = useRef(false);
 	const pauseTransitionInFlight = useRef(false);
 	const [countdownActive, setCountdownActive] = useState(false);
@@ -1392,6 +1393,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			if (!result.success || !result.recordingId) {
 				throw new Error(result.error ?? "Native Windows capture failed.");
 			}
+			if (!isCountdownRunActive(countdownRunToken)) {
+				await window.electronAPI.stopNativeWindowsRecording(true);
+				// The main process already counted this take as started.
+				await reportUnfinishedRecording(result.recordingId, true);
+				if (releasedCamera) setWebcamPreviewGeneration((generation) => generation + 1);
+				return true;
+			}
 
 			// The take goes on without the camera rather than failing, so this is the
 			// only moment the user can learn about it while it is still cheap to stop
@@ -1946,15 +1954,20 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				return;
 			}
 
-			setCountdownActive(false);
-			await safeHideCountdownOverlay(runId);
-			overlayHiddenBeforeStart = true;
+			startingCaptureCount.current += 1;
+			try {
+				setCountdownActive(false);
+				await safeHideCountdownOverlay(runId);
+				overlayHiddenBeforeStart = true;
 
-			if (countdownRunId.current !== runId) {
-				return;
+				if (countdownRunId.current !== runId) {
+					return;
+				}
+
+				await startRecording(runId, preparedRecordingId);
+			} finally {
+				startingCaptureCount.current = Math.max(0, startingCaptureCount.current - 1);
 			}
-
-			await startRecording(runId, preparedRecordingId);
 		} finally {
 			if (!overlayHiddenBeforeStart && countdownRunId.current === runId) {
 				setCountdownActive(false);
@@ -1977,19 +1990,22 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	): Promise<RecordingStartOutcome> => {
 		const platform = window.electronAPI.getPlatform();
 		const browserCursorCaptureMode = effectiveBrowserCursorMode(platform, cursorCaptureMode);
+		const storageAlreadyChecked = countdownRunToken !== undefined;
+		const runToken = storageAlreadyChecked ? countdownRunToken : ++countdownRunId.current;
 		let browserStartClaimed = false;
 		let browserRecorderStarted = false;
 		let browserPreviewCaptureToken: number | undefined;
 
+		startingCaptureCount.current += 1;
 		try {
-			if (!isCountdownRunActive(countdownRunToken)) {
+			if (!isCountdownRunActive(runToken)) {
 				teardownMedia();
 				return { kind: "cancelled" };
 			}
 			// Every path below records into the same folder, so one check covers them all. A
 			// take that fills the disk is otherwise lost only when it is saved. A countdown
 			// (the only caller with a token) already checked, before its picker.
-			if (countdownRunToken === undefined) {
+			if (!storageAlreadyChecked) {
 				const storage = await window.electronAPI.checkRecordingStorage?.();
 				if (storage && !storage.success) {
 					throw new Error(storage.error);
@@ -2009,13 +2025,9 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			// native helper is missing, and the browser fallback below does need a
 			// source, so the gate still guards the path that uses one.
 			if (
-				await startNativeLinuxRecordingIfAvailable(
-					recordMicrophone,
-					countdownRunToken,
-					preparedRecordingId,
-				)
+				await startNativeLinuxRecordingIfAvailable(recordMicrophone, runToken, preparedRecordingId)
 			) {
-				return { kind: "started" };
+				return isCountdownRunActive(runToken) ? { kind: "started" } : { kind: "cancelled" };
 			}
 
 			const selectedSource = await window.electronAPI.getSelectedSource();
@@ -2025,22 +2037,12 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			}
 
 			if (
-				await startNativeWindowsRecordingIfAvailable(
-					selectedSource,
-					recordMicrophone,
-					countdownRunToken,
-				)
+				await startNativeWindowsRecordingIfAvailable(selectedSource, recordMicrophone, runToken)
 			) {
-				return { kind: "started" };
+				return isCountdownRunActive(runToken) ? { kind: "started" } : { kind: "cancelled" };
 			}
-			if (
-				await startNativeMacRecordingIfAvailable(
-					selectedSource,
-					recordMicrophone,
-					countdownRunToken,
-				)
-			) {
-				return { kind: "started" };
+			if (await startNativeMacRecordingIfAvailable(selectedSource, recordMicrophone, runToken)) {
+				return isCountdownRunActive(runToken) ? { kind: "started" } : { kind: "cancelled" };
 			}
 
 			// The browser fallback cannot exclude a Linux preview from a monitor stream.
@@ -2153,7 +2155,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			screenStream.current = screenMediaStream;
 			microphoneStream.current = micMediaStream;
 
-			if (!isCountdownRunActive(countdownRunToken)) {
+			if (!isCountdownRunActive(runToken)) {
 				teardownMedia();
 				return { kind: "cancelled" };
 			}
@@ -2179,7 +2181,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				}
 			}
 
-			if (!isCountdownRunActive(countdownRunToken)) {
+			if (!isCountdownRunActive(runToken)) {
 				teardownMedia();
 				return { kind: "cancelled" };
 			}
@@ -2218,7 +2220,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				);
 			}
 
-			if (!isCountdownRunActive(countdownRunToken)) {
+			if (!isCountdownRunActive(runToken)) {
 				teardownMedia();
 				return { kind: "cancelled" };
 			}
@@ -2242,7 +2244,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			);
 
 			const hasAudio = stream.current.getAudioTracks().length > 0;
-			if (!isCountdownRunActive(countdownRunToken)) {
+			if (!isCountdownRunActive(runToken)) {
 				teardownMedia();
 				return { kind: "cancelled" };
 			}
@@ -2257,7 +2259,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			);
 			if (!claim.success) throw new Error(claim.error ?? "The recording could not start.");
 			browserStartClaimed = true;
-			if (!isCountdownRunActive(countdownRunToken)) {
+			if (!isCountdownRunActive(runToken)) {
 				teardownMedia();
 				return { kind: "cancelled" };
 			}
@@ -2349,6 +2351,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			teardownMedia();
 			return startCancelled ? { kind: "cancelled" } : { kind: "failed", message: errorMsg };
 		} finally {
+			startingCaptureCount.current = Math.max(0, startingCaptureCount.current - 1);
 			if (browserStartClaimed && !browserRecorderStarted) {
 				await window.electronAPI.setRecordingState(false).catch((error) => {
 					console.warn("Failed to release the recording start:", error);
@@ -2579,7 +2582,13 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	};
 
 	const startRecordingWithCountdown = async () => {
-		if (recording || saving || countdownActive || countdownStarting.current) {
+		if (
+			recording ||
+			saving ||
+			countdownActive ||
+			countdownStarting.current ||
+			startingCaptureCount.current > 0
+		) {
 			return;
 		}
 		await startRecordCountdown();
@@ -2590,7 +2599,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 			stopRecording.current();
 			return true;
 		}
-		if (countdownActive || countdownStarting.current) {
+		if (countdownActive || countdownStarting.current || startingCaptureCount.current > 0) {
 			cancelCountdown();
 			return true;
 		}

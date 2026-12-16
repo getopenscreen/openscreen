@@ -21,6 +21,7 @@
 	"resetToast": "Auf Standardkürzel zurückgesetzt — klicke auf Speichern, um sie zu übernehmen",
 	"registrationFailed": "Kürzel konnte nicht registriert werden. Möglicherweise wird es von einer anderen App verwendet. Probiere eine andere Taste.",
 	"registrationFailedFor": "Tastenkürzel für {{actions}} konnte nicht registriert werden. Möglicherweise wird es von einer anderen App verwendet.",
+	"saveFailed": "Tastenkürzel konnten nicht gespeichert werden. Bitte versuche es erneut.",
 	"actions": {
 		"startRecording": "Aufnahme starten",
 		"pauseRecording": "Aufnahme pausieren",

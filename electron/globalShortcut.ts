@@ -164,15 +164,10 @@ export function registerGlobalShortcuts(
 	}
 
 	if (suspendTokens.size > 0) {
-		desiredBindings = { ...bindings };
-		activeEntries.clear();
-		for (const action of GLOBAL_SHORTCUT_ACTIONS) {
-			activeEntries.set(action, {
-				binding: bindings[action],
-				accelerator: accelerators[action],
-			});
-		}
-		return { success: true, failedActions: [] };
+		console.warn(
+			"Refusing to commit global shortcuts while key capture is still suspending shortcuts.",
+		);
+		return { success: false, failedActions: [] };
 	}
 
 	const previousEntries = new Map(activeEntries);
@@ -423,10 +418,14 @@ export function suspendGlobalShortcuts(token: number): void {
 	}
 }
 
-/** Resumes OS-level global shortcut grabs once no window is capturing keys. */
-export function resumeGlobalShortcuts(token: number): void {
-	if (!suspendTokens.delete(token)) return;
-	if (suspendTokens.size > 0 || !globalShortcutsGranted || !registeredHandlers) return;
+/**
+ * Resumes OS-level global shortcut grabs once no window is capturing keys.
+ * Returns any actions that could not be re-registered (e.g. claimed by another
+ * app while capture suspended grabs) so the UI can warn the user.
+ */
+export function resumeGlobalShortcuts(token: number): GlobalShortcutAction[] {
+	if (!suspendTokens.delete(token)) return [];
+	if (suspendTokens.size > 0 || !globalShortcutsGranted || !registeredHandlers) return [];
 
 	const failedActions: GlobalShortcutAction[] = [];
 	for (const [action, entry] of activeEntries) {
@@ -440,6 +439,7 @@ export function resumeGlobalShortcuts(token: number): void {
 	for (const action of failedActions) {
 		activeEntries.delete(action);
 	}
+	return failedActions;
 }
 
 export function unregisterAllGlobalShortcuts(): void {

@@ -123,4 +123,22 @@ describe("createHotkeyNotificationController", () => {
 		headlessController.show("started");
 		expect(headlessGet).not.toHaveBeenCalled();
 	});
+
+	it("honors markReady sent by a pre-created window before show() is called", () => {
+		const fake = createFakeWindow(true);
+		const controller = createHotkeyNotificationController({
+			getOrCreateWindow: () => fake.win,
+		});
+
+		// Pre-created window (e.g. macOS ScreenCaptureKit exclusion) becomes ready before show().
+		controller.markReady(fake.win);
+		controller.show("started", "Shift + Alt + R");
+
+		expect(fake.showInactive).toHaveBeenCalledTimes(1);
+		expect(fake.send).toHaveBeenCalledWith("hotkey-notification-update", {
+			state: "started",
+			shortcut: "Shift + Alt + R",
+			id: 1,
+		});
+	});
 });

@@ -21,6 +21,7 @@
 	"resetToast": "已還原預設快捷鍵 — 點擊儲存以套用",
 	"registrationFailed": "快捷鍵註冊失敗。可能已被其他應用程式佔用。請嘗試其他按鍵。",
 	"registrationFailedFor": "無法為 {{actions}} 註冊快捷鍵，可能已被其他應用程式佔用。請嘗試其他按鍵。",
+	"saveFailed": "無法儲存鍵盤快捷鍵，請再試一次。",
 	"actions": {
 		"startRecording": "開始錄製",
 		"pauseRecording": "暫停錄製",

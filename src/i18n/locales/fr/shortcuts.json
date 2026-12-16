@@ -21,6 +21,7 @@
 	"resetToast": "Réinitialisé aux raccourcis par défaut — cliquez sur Enregistrer pour appliquer",
 	"registrationFailed": "Échec de l'enregistrement du raccourci. Il est peut-être utilisé par une autre application. Essayez une autre touche.",
 	"registrationFailedFor": "Échec de l'enregistrement du raccourci pour {{actions}}. Il est peut-être utilisé par une autre application.",
+	"saveFailed": "Impossible d'enregistrer les raccourcis clavier. Veuillez réessayer.",
 	"actions": {
 		"startRecording": "Démarrer l'enregistrement",
 		"pauseRecording": "Mettre en pause l'enregistrement",

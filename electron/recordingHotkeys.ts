@@ -46,3 +46,78 @@ export function routeRecordingHotkey(
 	}
 	return { kind: "send-to-hud", action };
 }
+
+export interface RecordingHotkeyWebContentsLike {
+	id: number;
+	isDestroyed(): boolean;
+	send(channel: string, action: RecordingHotkeyAction): void;
+	once(event: "destroyed", listener: () => void): void;
+	on(
+		event: "did-start-navigation",
+		listener: (details: { isSameDocument: boolean; isMainFrame: boolean }) => void,
+	): void;
+}
+
+export interface RecordingHotkeyWindowLike {
+	isDestroyed(): boolean;
+	webContents: RecordingHotkeyWebContentsLike;
+}
+
+/**
+ * Buffers recording-hotkey dispatches per WebContents until the renderer's
+ * React subscriber signals `recording-hotkey-ready`. Using `did-finish-load`
+ * alone loses hotkeys fired during cold HUD boot (after HTML load but before
+ * React mounts and subscribes to `onRecordingHotkeyAction`) and across
+ * main-frame reloads.
+ */
+export function createRecordingHotkeyDeliverer() {
+	const readyIds = new Set<number>();
+	const trackedIds = new Set<number>();
+	const pendingByWindow = new Map<
+		number,
+		{ win: RecordingHotkeyWindowLike; action: RecordingHotkeyAction }
+	>();
+
+	const trackLifecycle = (webContents: RecordingHotkeyWebContentsLike) => {
+		const { id } = webContents;
+		if (trackedIds.has(id)) return;
+		trackedIds.add(id);
+		webContents.once("destroyed", () => {
+			trackedIds.delete(id);
+			readyIds.delete(id);
+			pendingByWindow.delete(id);
+		});
+		webContents.on("did-start-navigation", (details) => {
+			if (details.isMainFrame && !details.isSameDocument) {
+				readyIds.delete(id);
+			}
+		});
+	};
+
+	const send = (win: RecordingHotkeyWindowLike, action: RecordingHotkeyAction) => {
+		if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+		trackLifecycle(win.webContents);
+		const { id } = win.webContents;
+		if (readyIds.has(id)) {
+			win.webContents.send("recording-hotkey-action", action);
+			return;
+		}
+		// Keep only the latest pending action while the window is still mounting.
+		pendingByWindow.set(id, { win, action });
+	};
+
+	const markReady = (webContents: RecordingHotkeyWebContentsLike) => {
+		if (webContents.isDestroyed()) return;
+		trackLifecycle(webContents);
+		const { id } = webContents;
+		readyIds.add(id);
+		const pending = pendingByWindow.get(id);
+		if (!pending) return;
+		pendingByWindow.delete(id);
+		if (!pending.win.isDestroyed() && !pending.win.webContents.isDestroyed()) {
+			pending.win.webContents.send("recording-hotkey-action", pending.action);
+		}
+	};
+
+	return { send, markReady };
+}

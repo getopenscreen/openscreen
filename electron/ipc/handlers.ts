@@ -49,6 +49,7 @@ import {
 	type RecordingSession,
 	type StoreRecordedSessionInput,
 } from "../../src/lib/recordingSession";
+import type { RecordingHotkeyAction } from "../../src/lib/shortcuts";
 import {
 	AI_EDITION_OPEN_PROJECT_CHANNEL,
 	type CursorRecordingData,
@@ -197,6 +198,7 @@ import { usesWaylandBackend } from "../wayland";
 import {
 	createCameraPreviewWindow,
 	createRunnerWindow,
+	ensureHotkeyNotificationWindow,
 	getCameraPreviewWindow,
 	getHotkeyNotificationWindow,
 	parkCameraPreviewWindow,
@@ -2060,6 +2062,7 @@ export function registerIpcHandlers(
 	_switchToHud?: () => void,
 	/** The editor holds changes it has not saved (main.ts): an MCP take would close it. */
 	editorHasUnsavedChanges?: () => boolean,
+	sendRecordingHotkey?: (win: BrowserWindow, action: RecordingHotkeyAction) => void,
 ) {
 	/** The HUD is recording a take, the user's or an MCP client's. Set by `setAppRecording` only. */
 	let appRecording = false;
@@ -2253,6 +2256,7 @@ export function registerIpcHandlers(
 	 */
 	function macPickerExcludedWindowIds() {
 		ensureMacCameraPreviewWindow();
+		ensureMacHotkeyNotificationWindow();
 		const appWindowSourceIds = [
 			getMainWindow(),
 			getNotesWindow(),
@@ -2618,6 +2622,14 @@ export function registerIpcHandlers(
 			cameraPreview.ensure(hud.webContents);
 		}
 	}
+	// Pre-create the hidden hotkey notification window on macOS before ScreenCaptureKit
+	// reads excludedWindowIds so macOS 26 (where setContentProtection is skipped) never
+	// captures the hotkey pill into a display recording.
+	function ensureMacHotkeyNotificationWindow() {
+		if (process.platform === "darwin" && process.env["HEADLESS"] !== "true") {
+			ensureHotkeyNotificationWindow();
+		}
+	}
 	ipcMain.handle("camera-preview:configure", (event, enabled: unknown, visible: unknown) => {
 		if (
 			event.sender !== getMainWindow()?.webContents ||
@@ -2678,6 +2690,10 @@ export function registerIpcHandlers(
 		_switchToHud?.();
 		const hudWindow = getMainWindow();
 		if (hudWindow && !hudWindow.isDestroyed()) {
+			if (options?.fromHotkey && sendRecordingHotkey) {
+				sendRecordingHotkey(hudWindow, "start");
+				return;
+			}
 			const sendAutoStart = () => {
 				if (options?.fromHotkey) {
 					hudWindow.webContents.send("recording-hotkey-action", "start");
@@ -3484,6 +3500,7 @@ export function registerIpcHandlers(
 			// A source from Apple's picker records through the session that holds the pick,
 			// and needs no Screen Recording grant -- so nothing here may go near one.
 			ensureMacCameraPreviewWindow();
+			ensureMacHotkeyNotificationWindow();
 			const pickerSession = isMacPickerSourceId(request.source.sourceId) ? macPickerSession : null;
 			// Normally caught by `get-selected-source` first; this is the last word (#965).
 			pickerSession?.forgetSelectionUnlessExcluding(macPickerExcludedWindowIds());

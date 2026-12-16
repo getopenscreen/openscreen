@@ -21,6 +21,7 @@
 	"resetToast": "Výchozí zkratky obnoveny. Klikněte na Uložit pro jejich použití.",
 	"registrationFailed": "Nepodařilo se zaregistrovat zkratku. Může být používána jinou aplikací. Zkuste jinou klávesu.",
 	"registrationFailedFor": "Nepodařilo se zaregistrovat zkratku pro {{actions}}. Možná ji používá jiná aplikace. Zkuste jinou klávesu.",
+	"saveFailed": "Nepodařilo se uložit klávesové zkratky. Zkuste to prosím znovu.",
 	"actions": {
 		"startRecording": "Spustit nahrávání",
 		"pauseRecording": "Pozastavit nahrávání",

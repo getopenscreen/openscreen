@@ -21,6 +21,7 @@
 	"resetToast": "Atalhos redefinidos para o padrão — clique em Salvar para aplicar",
 	"registrationFailed": "Falha ao registrar o atalho. Ele pode já estar em uso por outro aplicativo. Tente uma tecla diferente.",
 	"registrationFailedFor": "Falha ao registrar atalho para {{actions}}. Ele pode estar em uso por outro aplicativo. Tente outra tecla.",
+	"saveFailed": "Falha ao salvar os atalhos de teclado. Tente novamente.",
 	"actions": {
 		"startRecording": "Iniciar gravação",
 		"pauseRecording": "Pausar gravação",

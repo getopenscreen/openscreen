@@ -528,7 +528,9 @@ interface Window {
 			success: boolean;
 			failedActions: import("../src/lib/shortcuts").GlobalShortcutAction[];
 		}>;
-		setGlobalShortcutsSuspended?: (suspended: boolean) => Promise<void>;
+		setGlobalShortcutsSuspended?: (suspended: boolean) => Promise<{
+			failedActions: import("../src/lib/shortcuts").GlobalShortcutAction[];
+		}>;
 		/** False where the session grants no global shortcut (GNOME Wayland). */
 		isGlobalShortcutAvailable: () => Promise<boolean>;
 		openShortcutsWindow?: () => Promise<void>;

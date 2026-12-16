@@ -21,6 +21,7 @@
 	"resetToast": "Restablecido a los atajos predeterminados — haz clic en Guardar para aplicar",
 	"registrationFailed": "Error al registrar el atajo. Puede estar en uso por otra aplicación. Prueba otra tecla.",
 	"registrationFailedFor": "No se pudo registrar el atajo para {{actions}}. Puede estar en uso por otra aplicación. Prueba con otra tecla.",
+	"saveFailed": "No se pudieron guardar los atajos de teclado. Inténtalo de nuevo.",
 	"actions": {
 		"startRecording": "Iniciar grabación",
 		"pauseRecording": "Pausar grabación",

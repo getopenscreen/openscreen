@@ -21,6 +21,7 @@
 	"resetToast": "デフォルトのショートカットにリセット — 保存をクリックして適用",
 	"registrationFailed": "ショートカットの登録に失敗しました。他のアプリで使用中の可能性があります。別のキーをお試しください。",
 	"registrationFailedFor": "{{actions}} のショートカットを登録できませんでした。他のアプリで使用されている可能性があります。",
+	"saveFailed": "キーボードショートカットを保存できませんでした。もう一度お試しください。",
 	"actions": {
 		"startRecording": "録画を開始",
 		"pauseRecording": "録画を一時停止",

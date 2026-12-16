@@ -116,14 +116,22 @@ class StubResizeObserver {
 }
 
 let hotkeyListener: ((action: RecordingHotkeyAction) => void) | null = null;
+let selectedSourceChangedListener:
+	| ((source: { id: string; name: string; display_id: string } | null) => void)
+	| null = null;
+let sourceSelectorClosedListener: (() => void) | null = null;
 let selectedSource: { id: string; name: string; display_id: string } | null = null;
+let getSelectedSourceMock: ReturnType<typeof vi.fn>;
 let showHotkeyNotificationMock: ReturnType<typeof vi.fn>;
 let openSourceSelectorMock: ReturnType<typeof vi.fn>;
 let openShortcutsWindowMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
 	hotkeyListener = null;
+	selectedSourceChangedListener = null;
+	sourceSelectorClosedListener = null;
 	selectedSource = { id: "screen:0", name: "Display 1", display_id: "0" };
+	getSelectedSourceMock = vi.fn(async () => selectedSource);
 	showHotkeyNotificationMock = vi.fn(async () => undefined);
 	openSourceSelectorMock = vi.fn(async () => ({ opened: true }));
 	openShortcutsWindowMock = vi.fn(async () => undefined);
@@ -132,6 +140,7 @@ beforeEach(() => {
 	recorderState.value.paused = false;
 	recorderState.value.saving = false;
 	recorderState.value.countdownActive = false;
+	recorderState.value.recordingPrefsLoaded = true;
 	recorderState.value.startRecordingWithCountdown = vi.fn(async () => undefined);
 	recorderState.value.pauseRecording = vi.fn(async () => true);
 	recorderState.value.resumeRecording = vi.fn(async () => true);
@@ -145,9 +154,21 @@ beforeEach(() => {
 		value: {
 			getPlatform: () => "win32",
 			getSystemVersion: () => "10.0.22631",
-			getSelectedSource: vi.fn(async () => selectedSource),
-			onSelectedSourceChanged: () => () => undefined,
-			onSourceSelectorClosed: () => () => undefined,
+			getSelectedSource: getSelectedSourceMock,
+			onSelectedSourceChanged: (
+				cb: (source: { id: string; name: string; display_id: string } | null) => void,
+			) => {
+				selectedSourceChangedListener = cb;
+				return () => {
+					selectedSourceChangedListener = null;
+				};
+			},
+			onSourceSelectorClosed: (cb: () => void) => {
+				sourceSelectorClosedListener = cb;
+				return () => {
+					sourceSelectorClosedListener = null;
+				};
+			},
 			onAutoStartRecording: () => () => undefined,
 			onRecordingHotkeyAction: (cb: (action: RecordingHotkeyAction) => void) => {
 				hotkeyListener = cb;
@@ -293,5 +314,74 @@ describe("LaunchWindow global recording hotkeys", () => {
 		fireEvent.click(shortcutsBtn);
 
 		expect(openShortcutsWindowMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("still shows 'started' notification after selecting a source and closing the selector", async () => {
+		selectedSource = null;
+		const { rerender } = renderLaunchWindow();
+		await waitFor(() => expect(hotkeyListener).not.toBeNull());
+
+		act(() => {
+			hotkeyListener?.("start");
+		});
+		await waitFor(() => expect(openSourceSelectorMock).toHaveBeenCalledTimes(1));
+		showHotkeyNotificationMock.mockClear();
+
+		// Selecting a source emits selected-source-changed followed immediately by source-selector-closed
+		// before the countdown/recording reaches recording === true.
+		act(() => {
+			selectedSourceChangedListener?.({ id: "screen:0", name: "Display 1", display_id: "0" });
+			sourceSelectorClosedListener?.();
+		});
+		await waitFor(() => {
+			expect(recorderState.value.startRecordingWithCountdown).toHaveBeenCalledTimes(1);
+		});
+
+		recorderState.value.recording = true;
+		rerender(
+			<I18nProvider>
+				<TooltipProvider>
+					<LaunchWindow />
+				</TooltipProvider>
+			</I18nProvider>,
+		);
+
+		await waitFor(() => {
+			expect(showHotkeyNotificationMock).toHaveBeenCalledWith("started");
+		});
+	});
+
+	it("cancels an in-flight async hotkey start if 'stop' arrives while awaiting getSelectedSource", async () => {
+		let resolveSource!: (value: { id: string; name: string; display_id: string } | null) => void;
+		getSelectedSourceMock.mockImplementationOnce(async () => selectedSource); // initial mount read
+		getSelectedSourceMock.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					resolveSource = resolve;
+				}),
+		);
+		recorderState.value.stopActiveRecording = vi.fn(() => false);
+
+		renderLaunchWindow();
+		await waitFor(() => expect(hotkeyListener).not.toBeNull());
+
+		act(() => {
+			hotkeyListener?.("start");
+		});
+		act(() => {
+			hotkeyListener?.("stop");
+		});
+
+		expect(showHotkeyNotificationMock).toHaveBeenCalledWith("stopped");
+
+		// Now the stale getSelectedSource resolves — it must NOT start recording.
+		await act(async () => {
+			resolveSource({ id: "screen:0", name: "Display 1", display_id: "0" });
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+
+		expect(recorderState.value.startRecordingWithCountdown).not.toHaveBeenCalled();
+		expect(openSourceSelectorMock).not.toHaveBeenCalled();
 	});
 });

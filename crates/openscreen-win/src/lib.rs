@@ -5,7 +5,8 @@
 //! IME state, hit-testing) and enables the real GPU/Win32 backend under `#[cfg(windows)]`.
 
 pub use openscreen_app::{
-    chat_store, lucide_data, mcp_runtime, settings_store, shortcuts_store, theme, transcript_ops,
+    avatar_store, chat_store, lucide_data, mcp_runtime, settings_store, shortcuts_store, theme,
+    transcript_ops,
 };
 pub use openscreen_core::perf_telemetry;
 
@@ -1450,20 +1451,22 @@ mod tests {
         assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.20"));
         assert!(exp_gif.dialog_controls.iter().any(|c| c.id == "dlg.fps.30"));
 
-        // 3. Round 15.5 (`#271`): Clean 4-tab compartmentalized AI Settings modal (~652×660 centered)
-        // (`Chat AI | Voice & Avatar | Transcription | MCP Server`), scroll reset on tab change.
+        // 3. Round 15.5 (`#271`) -> Round 22: Clean 5-tab compartmentalized AI Settings modal
+        // (~696×660 centered: `MCP | Chat AI | Transcription | Voice & Lip-Sync | Avatars`),
+        // scroll reset on tab change.
         state.dialog = ActiveDialog::Settings;
         state.settings_tab = crate::ui_model::SettingsTab::Llm;
         state.settings_provider_detail_open = false;
         state.dialog_scroll_y = 0.0;
         let set_lay = compute_editor_layout(&state, 1440.0, 900.0);
         let sp = set_lay.dialog_panel.expect("settings panel");
-        assert!((sp.width - 652.0).abs() <= 1.0 && (sp.height - 660.0).abs() <= 1.0);
+        assert!((sp.width - 696.0).abs() <= 1.0 && (sp.height - 660.0).abs() <= 1.0);
         for tab_id in [
-            "dlg.set.tab.chat",
-            "dlg.set.tab.voice",
-            "dlg.set.tab.transcription",
             "dlg.set.tab.mcp",
+            "dlg.set.tab.chat",
+            "dlg.set.tab.transcription",
+            "dlg.set.tab.voice",
+            "dlg.set.tab.avatars",
         ] {
             assert!(
                 set_lay.dialog_controls.iter().any(|c| c.id == tab_id),
@@ -5369,6 +5372,95 @@ mod tests {
             c.id == "dlg.set.tts.falVideoModel" && c.value_label.contains("Sync Lipsync v2 (Default)")
         }));
         assert!(av_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.sync.cut_off" && c.active));
+    }
+
+    #[test]
+    fn round22_five_tab_ai_settings_order_and_personal_avatar_studio_ui() {
+        let mut state = EditorPilotState::new(pilot_sample_doc(), ThemeMode::Dark, "en");
+        state.dialog = ActiveDialog::Settings;
+        state.settings_tab = crate::ui_model::SettingsTab::Avatars;
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+
+        // 1. Exact 5-tab bar order: MCP | Chat AI | Transcription | Voice & Lip-Sync | Avatars
+        let expected_tabs = [
+            ("dlg.set.tab.mcp", "MCP"),
+            ("dlg.set.tab.chat", "Chat AI"),
+            ("dlg.set.tab.transcription", "Transcription"),
+            ("dlg.set.tab.voice", "Voice & Lip-Sync"),
+            ("dlg.set.tab.avatars", "Avatars"),
+        ];
+        let mut prev_right = -1.0_f32;
+        for (tid, lbl) in expected_tabs {
+            let tab = lay
+                .dialog_controls
+                .iter()
+                .find(|c| c.id == tid)
+                .unwrap_or_else(|| panic!("missing Settings tab {tid}"));
+            assert_eq!(tab.label, lbl);
+            assert!(
+                tab.rect.x > prev_right,
+                "tab {tid} ({}) must sit strictly right of previous tab ({prev_right})",
+                tab.rect.x
+            );
+            prev_right = tab.rect.x + tab.rect.width;
+        }
+
+        // 2. Single personal Avatar Studio controls & quality-first defaults (OmniHuman v1.5 @ 1080p)
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.hdr" && c.label == "My Avatar"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.preview"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.script"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importPhoto"));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importVoice"));
+        assert!(lay.dialog_controls.iter().any(|c| {
+            c.id == "dlg.set.av.model" && c.value_label.contains("OmniHuman v1.5")
+        }));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.res.1080p" && c.active));
+        assert!(lay.dialog_controls.iter().any(|c| c.id == "dlg.set.av.mcpHint"));
+
+        // Pairwise non-overlap inside Avatars body
+        let av_ctrls: Vec<_> = lay
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.set.av."))
+            .collect();
+        for i in 0..av_ctrls.len() {
+            for j in (i + 1)..av_ctrls.len() {
+                let a = av_ctrls[i].rect;
+                let b = av_ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "Avatars tab controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    av_ctrls[i].id,
+                    av_ctrls[j].id
+                );
+            }
+        }
+
+        // Hovering Record button & 1080p pill resolves crisp tooltips
+        let rec_c = lay.dialog_controls.iter().find(|c| c.id == "dlg.set.av.rec").unwrap();
+        let rec_tip = crate::ui_model::resolve_editor_tooltip(
+            &state,
+            &lay,
+            rec_c.rect.x + 12.0,
+            rec_c.rect.y + 12.0,
+        )
+        .expect("Record Avatar button must expose tooltip");
+        assert!(rec_tip.text.contains("15s"));
+
+        // 3. Guided recording state swaps Record -> Stop & Save + Cancel and renders cleanly on D2D
+        state.avatar_capture_recording = true;
+        state.avatar_capture_elapsed_sec = 7.4;
+        let lay_rec = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.stop"));
+        assert!(lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.cancel"));
+        assert!(!lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec"));
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of Avatars Studio recording frame failed");
     }
 
     #[test]

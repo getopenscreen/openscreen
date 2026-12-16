@@ -1456,6 +1456,156 @@ pub fn remove_inserted_speech_clip(doc: &mut AxcutDocument, clip_or_asset_id: &s
     true
 }
 
+/// Placement mode for a from-scratch Pipeline B talking-avatar video clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvatarClipPlacement {
+    /// Append as a standalone full-frame presenter clip at the end of the timeline.
+    AppendClip,
+    /// Prepend as a standalone full-frame presenter clip at the start of the timeline.
+    PrependClip,
+    /// Attach as `camera_track` overlay on an existing screen-only clip so Layout controls it.
+    CameraOverlay,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttachAvatarClipOutcome {
+    pub clip_id: String,
+    pub asset_id: String,
+    pub word_ids: Vec<String>,
+    pub timeline_start_sec: f64,
+    pub duration_sec: f64,
+}
+
+/// Attach a from-scratch generated talking-avatar video into `doc`:
+/// - `AppendClip` / `PrependClip`: adds a real standalone video clip with pre-aligned transcript
+///   words so captions & transcript work immediately (zero Whisper wait).
+/// - `CameraOverlay`: attaches the avatar video as `asset.camera_track` on `target_clip_id` (or the
+///   first non-synth clip) so the Layout layer controls PiP / Fullscreen / Split agnostically.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_generated_avatar_clip_to_doc(
+    doc: &mut AxcutDocument,
+    video_path: &str,
+    script: &str,
+    duration_sec: f64,
+    width: u32,
+    height: u32,
+    fps: f64,
+    language: &str,
+    placement: AvatarClipPlacement,
+    target_clip_id: Option<&str>,
+) -> Result<AttachAvatarClipOutcome> {
+    let dur = duration_sec.max(0.35);
+    let clean_text = script.trim().to_owned();
+    let vpath = video_path.trim().to_owned();
+    if vpath.is_empty() {
+        bail!("avatar video path cannot be empty");
+    }
+
+    if placement == AvatarClipPlacement::CameraOverlay {
+        let clip_idx = target_clip_id
+            .and_then(|cid| doc.timeline.clips.iter().position(|c| c.id == cid))
+            .or_else(|| doc.timeline.clips.iter().position(|c| !c.is_synth_speech()))
+            .ok_or_else(|| anyhow::anyhow!("no target clip found for cameraOverlay placement"))?;
+        let target_cid = doc.timeline.clips[clip_idx].id.clone();
+        let target_aid = doc.timeline.clips[clip_idx].asset_id.clone();
+        let tl_start = doc.timeline.clips[clip_idx].timeline_start_sec;
+        let asset = doc
+            .assets
+            .iter_mut()
+            .find(|a| a.id == target_aid)
+            .ok_or_else(|| anyhow::anyhow!("target asset `{target_aid}` not found"))?;
+        asset.camera_track = Some(AxcutCameraTrack {
+            source_path: vpath,
+            start_ms: 0.0,
+            offset_ms: 0,
+            visible: true,
+            width: Some(width.max(320)),
+            height: Some(height.max(180)),
+        });
+        return Ok(AttachAvatarClipOutcome {
+            clip_id: target_cid,
+            asset_id: target_aid,
+            word_ids: Vec::new(),
+            timeline_start_sec: tl_start,
+            duration_sec: dur,
+        });
+    }
+
+    let asset_id = format!("ext:{}", next_unique_id("avatar"));
+    let clip_id = next_unique_id("clip_avatar");
+    let (tr, word_ids) = build_synth_transcript(&asset_id, &clean_text, dur, language);
+    doc.assets.push(AxcutAsset {
+        id: asset_id.clone(),
+        kind: AssetKind::Video,
+        label: short_speech_label(if clean_text.is_empty() {
+            "AI Avatar"
+        } else {
+            &clean_text
+        }),
+        original_path: vpath,
+        proxy_path: None,
+        waveform_path: None,
+        duration_sec: Some(dur),
+        size_bytes: std::fs::metadata(video_path).ok().map(|m| m.len()),
+        video: Some(openscreen_core::document::AxcutAssetVideo {
+            codec: "h264".into(),
+            width: width.max(320),
+            height: height.max(180),
+            fps: fps.clamp(15.0, 60.0),
+        }),
+        audio: Some(AxcutAssetAudio {
+            codec: "aac".into(),
+            sample_rate: 48_000,
+            channels: 2,
+        }),
+        transcription_failure: None,
+        camera_track: None,
+    });
+    doc.transcripts.push(tr);
+
+    let new_clip = AxcutClip {
+        id: clip_id.clone(),
+        asset_id: asset_id.clone(),
+        source_start_sec: 0.0,
+        source_end_sec: Some(dur),
+        timeline_start_sec: 0.0,
+        timeline_end_sec: dur,
+        word_refs: word_ids.clone(),
+        origin: RegionOrigin::Agent,
+        reason: "AI Avatar (From Scratch)".into(),
+        crop_region: None,
+        rotation: None,
+        inserted_speech: None,
+    };
+
+    match placement {
+        AvatarClipPlacement::PrependClip => {
+            doc.timeline.clips.insert(0, new_clip);
+            doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+            fan_out_and_rederive_regions(doc, None, 0.0, dur);
+        }
+        AvatarClipPlacement::AppendClip | AvatarClipPlacement::CameraOverlay => {
+            doc.timeline.clips.push(new_clip);
+            doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+        }
+    }
+    let tl_start = doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| c.id == clip_id)
+        .map(|c| c.timeline_start_sec)
+        .unwrap_or(0.0);
+
+    Ok(AttachAvatarClipOutcome {
+        clip_id,
+        asset_id,
+        word_ids,
+        timeline_start_sec: tl_start,
+        duration_sec: dur,
+    })
+}
+
 /// Add non-destructive `AxcutTrimRange` entries for speech gaps >= `min_gap_sec`.
 pub fn cut_silences(doc: &mut AxcutDocument, min_gap_sec: f64) -> usize {
     let words = build_transcript_words(doc, "recording");

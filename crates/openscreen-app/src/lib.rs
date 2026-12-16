@@ -16,6 +16,7 @@
 //! - [`ffi`]: Pure C-ABI (`openscreen_app.h`) for macOS SwiftUI and external native consumers
 
 pub mod auto_zoom;
+pub mod avatar_store;
 pub mod chat_store;
 pub mod ffi;
 pub mod lucide_data;

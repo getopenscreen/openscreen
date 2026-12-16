@@ -17,7 +17,11 @@ use openscreen_core::secrets::{
 };
 use openscreen_core::store::{next_unique_id, ProjectStore};
 use openscreen_mcp::http::McpHttpServer;
-use openscreen_mcp::tools::{McpInsertSpeechOutcome, McpInsertSpeechRequest, McpSpeechBackend};
+use openscreen_mcp::tools::{
+    McpAvatarStatus, McpConfigureAvatarRequest, McpGenerateAvatarClipOutcome,
+    McpGenerateAvatarClipRequest, McpInsertSpeechOutcome, McpInsertSpeechRequest,
+    McpSpeechBackend,
+};
 use openscreen_mcp::McpServer;
 
 const VAULT_MCP_TOKEN_ACCOUNT: &str = "openscreen.mcp.token";
@@ -163,6 +167,8 @@ fn store_mcp_token(vault: &dyn SecretStore, config_dir: &Path, token: &str) {
 struct AppMcpSpeechBackend {
     config_dir: PathBuf,
     vault: Option<Arc<dyn SecretStore + Send + Sync>>,
+    open_avatar_studio_flag: Arc<AtomicBool>,
+    avatar_changed_flag: Arc<AtomicBool>,
 }
 
 impl AppMcpSpeechBackend {
@@ -590,12 +596,180 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             fallback_notice,
         })
     }
+
+    fn avatar_status(&self) -> McpAvatarStatus {
+        let prof = crate::avatar_store::load_avatar_profile(&self.config_dir);
+        let has_portrait = prof.has_portrait();
+        let has_voice = prof.has_voice_sample();
+        let has_video = prof.has_video_sample();
+        let fal_ok = self.provider_configured("fal");
+        let mut next_steps = Vec::new();
+        if !fal_ok {
+            next_steps.push(
+                "Ask the user to add their fal.ai API key in AI Settings -> Voice & Lip-Sync."
+                    .into(),
+            );
+        }
+        if !has_portrait {
+            next_steps.push(
+                "Offer two consented choices: (1) call configureAvatar({ openStudio: true }) so the user records a guided 15s take face-to-camera, or (2) ask for local portraitPath (PNG/JPG) + optional voiceSamplePath (WAV/MP3) and call configureAvatar."
+                    .into(),
+            );
+        } else if !has_voice {
+            next_steps.push(
+                "Portrait is ready (preset ElevenLabs v4 Turbo voice will be used). Optionally record or import a 15s voice sample to clone the user's own voice."
+                    .into(),
+            );
+        }
+        McpAvatarStatus {
+            configured: has_portrait || has_voice,
+            ready: has_portrait,
+            has_portrait,
+            has_voice_sample: has_voice,
+            has_video_sample: has_video,
+            voice_duration_sec: prof.voice_duration_sec,
+            portrait_path: prof.portrait_path,
+            voice_sample_path: prof.voice_sample_path,
+            avatar_model: prof.avatar_model,
+            avatar_resolution: prof.avatar_resolution,
+            fal_key_configured: fal_ok,
+            capture_script_en: crate::avatar_store::AVATAR_CAPTURE_SCRIPT_EN.into(),
+            capture_script_fr: crate::avatar_store::AVATAR_CAPTURE_SCRIPT_FR.into(),
+            next_steps,
+        }
+    }
+
+    fn configure_avatar(&self, req: &McpConfigureAvatarRequest) -> anyhow::Result<McpAvatarStatus> {
+        let mut changed = false;
+        if req.clear {
+            let _ = crate::avatar_store::clear_avatar_profile(&self.config_dir)?;
+            changed = true;
+        }
+        if let Some(p) = req
+            .portrait_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = crate::avatar_store::import_avatar_portrait(&self.config_dir, Path::new(p))?;
+            changed = true;
+        }
+        if let Some(v) = req
+            .voice_sample_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = crate::avatar_store::import_avatar_voice_sample(
+                &self.config_dir,
+                Path::new(v),
+                req.voice_transcript.as_deref(),
+            )?;
+            changed = true;
+        }
+        let mut prof = crate::avatar_store::load_avatar_profile(&self.config_dir);
+        let mut mutated = false;
+        if let Some(m) = req.avatar_model.as_deref().filter(|s| !s.trim().is_empty()) {
+            prof.avatar_model = crate::settings_store::fal_normalize_avatar_model(m).to_owned();
+            mutated = true;
+        }
+        if let Some(r) = req.resolution.as_deref().filter(|s| !s.trim().is_empty()) {
+            prof.avatar_resolution =
+                crate::settings_store::fal_normalize_video_resolution(r).to_owned();
+            mutated = true;
+        }
+        if let Some(sp) = req.style_prompt.as_deref() {
+            prof.style_prompt = sp.trim().to_owned();
+            mutated = true;
+        }
+        if let Some(tx) = req.voice_transcript.as_deref() {
+            if req.voice_sample_path.is_none() {
+                prof.voice_transcript = tx.trim().to_owned();
+                mutated = true;
+            }
+        }
+        if mutated {
+            crate::avatar_store::save_avatar_profile(&self.config_dir, &prof)?;
+            changed = true;
+        }
+        if changed {
+            self.avatar_changed_flag.store(true, Ordering::Relaxed);
+        }
+        if req.open_studio {
+            self.open_avatar_studio_flag.store(true, Ordering::Relaxed);
+        }
+        Ok(self.avatar_status())
+    }
+
+    fn generate_avatar_clip_into_doc(
+        &self,
+        doc: &mut AxcutDocument,
+        req: &McpGenerateAvatarClipRequest,
+    ) -> anyhow::Result<McpGenerateAvatarClipOutcome> {
+        let api_key = self
+            .resolve_key("fal")
+            .ok_or_else(|| anyhow::anyhow!("Missing fal.ai API key in vault"))?;
+        let persisted = crate::settings_store::load_persisted_settings(&self.config_dir);
+        let cancel = AtomicBool::new(false);
+        let gen = crate::avatar_store::generate_from_scratch_avatar_clip(
+            &self.config_dir,
+            &api_key,
+            &crate::avatar_store::GenerateAvatarClipRequest {
+                script: req.script.clone(),
+                voice_model: Some(persisted.tts_audio_config.fal_voice_model),
+                avatar_model: req.avatar_model.clone(),
+                resolution: req.resolution.clone(),
+                prompt: req.prompt.clone(),
+                language: req.language.clone(),
+            },
+            &cancel,
+            &mut |_| {},
+        )?;
+        let placement = match req.mode.as_str() {
+            "prepend_clip" => crate::transcript_ops::AvatarClipPlacement::PrependClip,
+            "camera_overlay" => crate::transcript_ops::AvatarClipPlacement::CameraOverlay,
+            _ => crate::transcript_ops::AvatarClipPlacement::AppendClip,
+        };
+        let (w, h) = match gen.resolution.as_str() {
+            "480p" => (854, 480),
+            "1080p" => (1920, 1080),
+            _ => (1280, 720),
+        };
+        let video_str = gen.video_path.to_string_lossy().into_owned();
+        let lang = req.language.as_deref().unwrap_or("en");
+        let attached = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
+            doc,
+            &video_str,
+            &req.script,
+            gen.duration_sec,
+            w,
+            h,
+            30.0,
+            lang,
+            placement,
+            req.target_clip_id.as_deref(),
+        )?;
+        Ok(McpGenerateAvatarClipOutcome {
+            clip_id: attached.clip_id,
+            asset_id: attached.asset_id,
+            video_path: video_str,
+            duration_sec: attached.duration_sec,
+            avatar_model: gen.avatar_model,
+            resolution: gen.resolution,
+            voice_model: gen.voice_model,
+            used_cloned_voice: gen.used_cloned_voice,
+            word_count: attached.word_ids.len(),
+            placement: req.mode.clone(),
+        })
+    }
 }
 
 pub struct McpRuntimeController {
     projects_dir: PathBuf,
     config_dir: PathBuf,
     vault: Option<Arc<dyn SecretStore + Send + Sync>>,
+    open_avatar_studio_flag: Arc<AtomicBool>,
+    avatar_changed_flag: Arc<AtomicBool>,
     shutdown: Option<Arc<AtomicBool>>,
     thread: Option<JoinHandle<()>>,
     status: McpRuntimeStatus,
@@ -607,10 +781,20 @@ impl McpRuntimeController {
             projects_dir,
             config_dir: crate::settings_store::default_app_config_dir(),
             vault: None,
+            open_avatar_studio_flag: Arc::new(AtomicBool::new(false)),
+            avatar_changed_flag: Arc::new(AtomicBool::new(false)),
             shutdown: None,
             thread: None,
             status: McpRuntimeStatus::default(),
         }
+    }
+
+    pub fn take_open_avatar_studio_request(&self) -> bool {
+        self.open_avatar_studio_flag.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn take_avatar_profile_changed(&self) -> bool {
+        self.avatar_changed_flag.swap(false, Ordering::Relaxed)
     }
 
     pub fn set_speech_runtime(
@@ -668,6 +852,8 @@ impl McpRuntimeController {
         srv.ctx.speech_backend = Some(Arc::new(AppMcpSpeechBackend {
             config_dir: self.config_dir.clone(),
             vault: self.vault.clone(),
+            open_avatar_studio_flag: Arc::clone(&self.open_avatar_studio_flag),
+            avatar_changed_flag: Arc::clone(&self.avatar_changed_flag),
         }));
         let server = Arc::new(srv);
         match McpHttpServer::bind(requested_port, active_token, server) {
@@ -777,6 +963,107 @@ mod tests {
 
         ctrl.stop();
         assert!(!ctrl.status().running);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round22_mcp_avatar_status_configure_open_studio_and_attach_clip() {
+        let dir = std::env::temp_dir().join(format!("os_mcp_av_{}", next_unique_id("t")));
+        fs::create_dir_all(&dir).unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+        let changed_flag = Arc::new(AtomicBool::new(false));
+        let backend = AppMcpSpeechBackend {
+            config_dir: dir.clone(),
+            vault: Some(Arc::new(InMemorySecretStore::new())),
+            open_avatar_studio_flag: Arc::clone(&flag),
+            avatar_changed_flag: Arc::clone(&changed_flag),
+        };
+
+        // 1. Fresh state: not ready, quality-first OmniHuman v1.5 @ 1080p, explicit nextSteps
+        let st0 = backend.avatar_status();
+        assert!(!st0.ready);
+        assert_eq!(st0.avatar_model, "omnihuman-v1.5");
+        assert_eq!(st0.avatar_resolution, "1080p");
+        assert!(!st0.next_steps.is_empty());
+
+        // 2. configureAvatar({ openStudio: true }) flips the host studio open flag cleanly
+        let png = crate::avatar_store::encode_bgra_to_png(4, 4, &[200u8; 64]).unwrap();
+        let src_png = dir.join("face.png");
+        fs::write(&src_png, &png).unwrap();
+        let st1 = backend
+            .configure_avatar(&McpConfigureAvatarRequest {
+                portrait_path: Some(src_png.to_string_lossy().into_owned()),
+                avatar_model: Some("kling-avatar-v2-pro".into()),
+                resolution: Some("1080p".into()),
+                open_studio: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(st1.ready);
+        assert!(st1.has_portrait);
+        assert_eq!(st1.avatar_model, "kling-avatar-v2-pro");
+        assert!(flag.swap(false, Ordering::Relaxed));
+        assert!(changed_flag.swap(false, Ordering::Relaxed));
+
+        // 3. Attaching generated avatar clip supports AppendClip, PrependClip, and CameraOverlay
+        let mut doc = openscreen_core::document::create_empty_document(
+            "p_av",
+            "Avatar Demo",
+            "2026-12-16T00:00:00Z",
+        );
+        let out_app = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
+            &mut doc,
+            "avatar_outro.mp4",
+            "Thanks for watching this demo",
+            4.0,
+            1920,
+            1080,
+            30.0,
+            "en",
+            crate::transcript_ops::AvatarClipPlacement::AppendClip,
+            None,
+        )
+        .unwrap();
+        assert_eq!(doc.timeline.clips.len(), 1);
+        assert_eq!(out_app.word_ids.len(), 5);
+
+        let out_pre = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
+            &mut doc,
+            "avatar_intro.mp4",
+            "Welcome to OpenScreen",
+            2.5,
+            1920,
+            1080,
+            30.0,
+            "en",
+            crate::transcript_ops::AvatarClipPlacement::PrependClip,
+            None,
+        )
+        .unwrap();
+        assert_eq!(doc.timeline.clips.len(), 2);
+        assert_eq!(doc.timeline.clips[0].id, out_pre.clip_id);
+        assert!((doc.timeline.clips[1].timeline_start_sec - 2.5).abs() < 1e-4);
+
+        let out_ov = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
+            &mut doc,
+            "avatar_cam.mp4",
+            "Overlay",
+            3.0,
+            1280,
+            720,
+            30.0,
+            "en",
+            crate::transcript_ops::AvatarClipPlacement::CameraOverlay,
+            Some(&out_app.clip_id),
+        )
+        .unwrap();
+        assert_eq!(out_ov.clip_id, out_app.clip_id);
+        let target_asset = doc.assets.iter().find(|a| a.id == out_app.asset_id).unwrap();
+        assert_eq!(
+            target_asset.camera_track.as_ref().map(|c| c.source_path.as_str()),
+            Some("avatar_cam.mp4")
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

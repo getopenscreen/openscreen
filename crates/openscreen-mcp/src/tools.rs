@@ -116,9 +116,68 @@ pub struct McpInsertSpeechOutcome {
     pub fallback_notice: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAvatarStatus {
+    pub configured: bool,
+    pub ready: bool,
+    pub has_portrait: bool,
+    pub has_voice_sample: bool,
+    pub has_video_sample: bool,
+    pub voice_duration_sec: Option<f64>,
+    pub portrait_path: Option<String>,
+    pub voice_sample_path: Option<String>,
+    pub avatar_model: String,
+    pub avatar_resolution: String,
+    pub fal_key_configured: bool,
+    pub capture_script_en: String,
+    pub capture_script_fr: String,
+    pub next_steps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpConfigureAvatarRequest {
+    pub portrait_path: Option<String>,
+    pub voice_sample_path: Option<String>,
+    pub voice_transcript: Option<String>,
+    pub avatar_model: Option<String>,
+    pub resolution: Option<String>,
+    pub style_prompt: Option<String>,
+    pub open_studio: bool,
+    pub clear: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpGenerateAvatarClipRequest {
+    pub script: String,
+    pub mode: String,
+    pub target_clip_id: Option<String>,
+    pub avatar_model: Option<String>,
+    pub resolution: Option<String>,
+    pub prompt: Option<String>,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpGenerateAvatarClipOutcome {
+    pub clip_id: String,
+    pub asset_id: String,
+    pub video_path: String,
+    pub duration_sec: f64,
+    pub avatar_model: String,
+    pub resolution: String,
+    pub voice_model: String,
+    pub used_cloned_voice: bool,
+    pub word_count: usize,
+    pub placement: String,
+}
+
 /// Optional host-runtime backend injected by `openscreen-app` so MCP tools can inspect
-/// redacted vault status and invoke real TTS synthesis + FFmpeg clip building without
-/// introducing a circular crate dependency.
+/// redacted vault status and invoke real TTS synthesis + FFmpeg clip building + Pipeline B
+/// personal avatar generation without introducing a circular crate dependency.
 pub trait McpSpeechBackend: Send + Sync {
     fn provider_configured(&self, provider_id: &str) -> bool;
     fn provider_enabled(&self, provider_id: &str) -> bool {
@@ -129,6 +188,37 @@ pub trait McpSpeechBackend: Send + Sync {
         doc: &mut AxcutDocument,
         req: &McpInsertSpeechRequest,
     ) -> Result<McpInsertSpeechOutcome>;
+    fn avatar_status(&self) -> McpAvatarStatus {
+        McpAvatarStatus {
+            configured: false,
+            ready: false,
+            has_portrait: false,
+            has_voice_sample: false,
+            has_video_sample: false,
+            voice_duration_sec: None,
+            portrait_path: None,
+            voice_sample_path: None,
+            avatar_model: "omnihuman-v1.5".into(),
+            avatar_resolution: "1080p".into(),
+            fal_key_configured: self.provider_configured("fal"),
+            capture_script_en: "Hi, I'm recording my personal avatar in OpenScreen. I can now narrate product demos, intros, and walkthroughs naturally in my own voice.".into(),
+            capture_script_fr: "Bonjour, j'enregistre mon avatar personnel dans OpenScreen. Je peux désormais présenter mes démos, introductions et tutoriels naturellement avec ma propre voix.".into(),
+            next_steps: vec![
+                "Open AI Settings -> Avatars (or call configureAvatar with openStudio: true) so the user can record a guided 15s take with camera & mic.".into(),
+                "Or ask the user for local portraitPath (PNG/JPG) + optional voiceSamplePath (WAV/MP3) and call configureAvatar.".into(),
+            ],
+        }
+    }
+    fn configure_avatar(&self, _req: &McpConfigureAvatarRequest) -> Result<McpAvatarStatus> {
+        anyhow::bail!("Avatar backend is unavailable in headless mode")
+    }
+    fn generate_avatar_clip_into_doc(
+        &self,
+        _doc: &mut AxcutDocument,
+        _req: &McpGenerateAvatarClipRequest,
+    ) -> Result<McpGenerateAvatarClipOutcome> {
+        anyhow::bail!("Avatar generation backend is unavailable in headless mode")
+    }
 }
 
 pub struct McpCoreContext {
@@ -469,6 +559,64 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                     "webcamMode": { "type": "string", "enum": ["hide-webcam", "animate-pip"], "default": "hide-webcam" }
                 },
                 "required": ["projectId", "text"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: true,
+            },
+        },
+        McpToolDefinition {
+            name: "getAvatarStatus",
+            description: "Inspect whether the user's personal OpenScreen Avatar (portrait + optional 15s voice sample) and fal.ai key are ready for from-scratch talking-presenter generation. Always call this before generating an avatar clip.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "configureAvatar",
+            description: "Configure the user's single personal OpenScreen Avatar from user-supplied local files (portraitPath, voiceSamplePath), update its model/resolution (default: omnihuman-v1.5 @ 1080p), or open OpenScreen's guided 15s Avatar Studio (openStudio: true) so the user explicitly consents and records face-to-camera. Never capture camera or microphone silently.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "portraitPath": { "type": "string", "description": "Absolute path to a clear portrait photo (PNG, JPG, WebP)." },
+                    "voiceSamplePath": { "type": "string", "description": "Absolute path to a 10–15s clean voice recording (WAV, MP3, M4A)." },
+                    "voiceTranscript": { "type": "string", "description": "Optional spoken text matching voiceSamplePath." },
+                    "avatarModel": { "type": "string", "enum": ["omnihuman-v1.5", "kling-avatar-v2-pro", "creatify-aurora"], "default": "omnihuman-v1.5" },
+                    "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"], "default": "1080p" },
+                    "stylePrompt": { "type": "string", "description": "Optional subtle visual/lighting guidance (never spoken words)." },
+                    "openStudio": { "type": "boolean", "default": false, "description": "Open OpenScreen AI Settings -> Avatars so the user can record their 15s avatar with live preview." },
+                    "clear": { "type": "boolean", "default": false, "description": "Reset the stored personal avatar." }
+                }
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
+            },
+        },
+        McpToolDefinition {
+            name: "generateAvatarClip",
+            description: "Generate a from-scratch talking-presenter video clip (Pipeline B: voice clone + OmniHuman v1.5 / Kling Avatar v2 Pro / Creatify Aurora on fal.ai) using the user's configured personal Avatar, and attach it to the project timeline as a standalone clip (with pre-aligned captions/transcript) or as a camera_overlay on a screen-only clip.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "script": { "type": "string", "description": "Exact spoken text the avatar will deliver." },
+                    "mode": { "type": "string", "enum": ["append_clip", "prepend_clip", "camera_overlay"], "default": "append_clip" },
+                    "targetClipId": { "type": "string", "description": "Optional clip ID when mode is camera_overlay." },
+                    "avatarModel": { "type": "string", "enum": ["omnihuman-v1.5", "kling-avatar-v2-pro", "creatify-aurora"] },
+                    "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"] },
+                    "prompt": { "type": "string", "description": "Optional subtle visual/lighting guidance." },
+                    "language": { "type": "string", "default": "en" }
+                },
+                "required": ["projectId", "script"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -1259,6 +1407,144 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     webcam_mode: "hide-webcam".into(),
                     fallback_notice: None,
                 })?)
+            })
+        }
+
+        "getAvatarStatus" => {
+            let status = if let Some(backend) = ctx.speech_backend.as_ref() {
+                backend.avatar_status()
+            } else {
+                McpAvatarStatus {
+                    configured: false,
+                    ready: false,
+                    has_portrait: false,
+                    has_voice_sample: false,
+                    has_video_sample: false,
+                    voice_duration_sec: None,
+                    portrait_path: None,
+                    voice_sample_path: None,
+                    avatar_model: "omnihuman-v1.5".into(),
+                    avatar_resolution: "1080p".into(),
+                    fal_key_configured: std::env::var("FAL_KEY")
+                        .ok()
+                        .is_some_and(|v| !v.trim().is_empty()),
+                    capture_script_en: "Hi, I'm recording my personal avatar in OpenScreen. I can now narrate product demos, intros, and walkthroughs naturally in my own voice.".into(),
+                    capture_script_fr: "Bonjour, j'enregistre mon avatar personnel dans OpenScreen. Je peux désormais présenter mes démos, introductions et tutoriels naturellement avec ma propre voix.".into(),
+                    next_steps: vec![
+                        "Open AI Settings -> Avatars (or call configureAvatar with openStudio: true) so the user can record a guided 15s take with camera & mic.".into(),
+                        "Or ask the user for local portraitPath (PNG/JPG) + optional voiceSamplePath (WAV/MP3) and call configureAvatar.".into(),
+                    ],
+                }
+            };
+            McpCallToolResult::ok_json(&json!(status))
+        }
+
+        "configureAvatar" => {
+            if !ctx.edits_enabled() {
+                return consent_refusal(name);
+            }
+            let Some(backend) = ctx.speech_backend.as_ref() else {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "avatar_backend_unavailable",
+                    "message": "Avatar configuration requires the running OpenScreen app MCP server."
+                }));
+            };
+            let req = McpConfigureAvatarRequest {
+                portrait_path: args
+                    .get("portraitPath")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                voice_sample_path: args
+                    .get("voiceSamplePath")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                voice_transcript: args
+                    .get("voiceTranscript")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                avatar_model: args
+                    .get("avatarModel")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                resolution: args
+                    .get("resolution")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                style_prompt: args
+                    .get("stylePrompt")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                open_studio: args
+                    .get("openStudio")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                clear: args.get("clear").and_then(Value::as_bool).unwrap_or(false),
+            };
+            let status = backend.configure_avatar(&req)?;
+            McpCallToolResult::ok_json(&json!({
+                "status": status,
+                "openedStudio": req.open_studio
+            }))
+        }
+
+        "generateAvatarClip" => {
+            let project_id = require_str(args, "projectId")?;
+            let script = require_str(args, "script")?.trim().to_owned();
+            if script.is_empty() {
+                return Ok(McpCallToolResult::err("`script` must not be empty"));
+            }
+            let Some(backend) = ctx.speech_backend.as_ref() else {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "avatar_backend_unavailable",
+                    "message": "Avatar generation requires the running OpenScreen app MCP server."
+                }));
+            };
+            let status = backend.avatar_status();
+            if !status.ready {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "avatar_not_configured",
+                    "message": "Personal Avatar is not configured yet (portrait missing). Ask the user to either record a guided 15s take via configureAvatar({ openStudio: true }) or provide portraitPath + voiceSamplePath.",
+                    "status": status
+                }));
+            }
+            if !status.fal_key_configured {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "missing_fal_key",
+                    "message": "fal.ai API key is not configured. Ask the user to add their fal.ai key in AI Settings -> Voice & Lip-Sync."
+                }));
+            }
+            let req = McpGenerateAvatarClipRequest {
+                script,
+                mode: args
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("append_clip")
+                    .to_owned(),
+                target_clip_id: args
+                    .get("targetClipId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                avatar_model: args
+                    .get("avatarModel")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                resolution: args
+                    .get("resolution")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                prompt: args
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                language: args
+                    .get("language")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            let backend = Arc::clone(backend);
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let out = backend.generate_avatar_clip_into_doc(doc, &req)?;
+                Ok(serde_json::to_value(out)?)
             })
         }
 

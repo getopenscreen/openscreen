@@ -204,7 +204,7 @@ impl McpHttpServer {
 
 fn write_json_response(stream: &mut TcpStream, code: u16, reason: &str, body: &str) -> Result<()> {
     let header = format!(
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(header.as_bytes())?;

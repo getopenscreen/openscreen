@@ -4995,10 +4995,111 @@ impl ZeroCopyGpuPipeline {
                             )?;
                         }
                     }
+                    ControlVisual::AvatarStudioFrame => {
+                        let mut drew_img = false;
+                        if ctrl.active {
+                            let cache = self.bitmap_cache.borrow();
+                            if let Some(bmp) = cache.get_cached_bitmap("__live_cam__") {
+                                draw_fitted_frame_bitmap(
+                                    &self.d2d_context,
+                                    bmp,
+                                    ctrl.rect,
+                                    12.0,
+                                    0,
+                                    true,
+                                    true,
+                                );
+                                drew_img = true;
+                            }
+                        } else if !ctrl.label.trim().is_empty() {
+                            let mut cache = self.bitmap_cache.borrow_mut();
+                            if let Some(bmp) = cache.get_file_bitmap(
+                                &self.d2d_context,
+                                std::path::Path::new(&ctrl.label),
+                            ) {
+                                draw_rounded_cover_bitmap(&self.d2d_context, bmp, ctrl.rect, 12.0);
+                                drew_img = true;
+                            }
+                        }
+                        if !drew_img {
+                            self.fill_round(ctrl.rect, 12.0, &s2_b);
+                            let cx = ctrl.rect.x + ctrl.rect.width * 0.5;
+                            let cy = ctrl.rect.y + ctrl.rect.height * 0.44;
+                            self.draw_vec_icon(
+                                VectorIcon::Camera,
+                                cx,
+                                cy,
+                                28.0,
+                                if ctrl.active { tokens.danger } else { tokens.muted },
+                            );
+                            let ph = if ctrl.active {
+                                "Starting camera…"
+                            } else {
+                                "No portrait"
+                            };
+                            self.draw_text(
+                                ph,
+                                RectF {
+                                    x: ctrl.rect.x + 8.0,
+                                    y: ctrl.rect.y + ctrl.rect.height * 0.62,
+                                    width: ctrl.rect.width - 16.0,
+                                    height: 20.0,
+                                },
+                                11.5,
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Center,
+                                tokens.muted,
+                                &state.locale,
+                            )?;
+                        }
+                        if ctrl.active {
+                            let rec_brd = self.make_brush(tokens.danger)?;
+                            self.stroke_round(ctrl.rect, 12.0, &rec_brd, 2.0);
+                            if !ctrl.value_label.is_empty() {
+                                let badge_r = RectF {
+                                    x: ctrl.rect.x + 8.0,
+                                    y: ctrl.rect.y + 8.0,
+                                    width: 96.0,
+                                    height: 20.0,
+                                };
+                                let badge_bg = self.make_brush(RgbaColor::from_hex(0x14141c, 0.82))?;
+                                self.fill_round(badge_r, 6.0, &badge_bg);
+                                self.draw_text(
+                                    &ctrl.value_label,
+                                    badge_r,
+                                    10.5,
+                                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                    FontFamilyKind::Ui,
+                                    TextAlignKind::Center,
+                                    tokens.danger,
+                                    &state.locale,
+                                )?;
+                            }
+                            // Progress bar + live mic level along bottom of studio frame
+                            let bar_r = RectF {
+                                x: ctrl.rect.x + 10.0,
+                                y: ctrl.rect.y + ctrl.rect.height - 14.0,
+                                width: ctrl.rect.width - 20.0,
+                                height: 5.0,
+                            };
+                            let trk_b = self.make_brush(RgbaColor::from_hex(0x000000, 0.45))?;
+                            self.fill_round(bar_r, 2.5, &trk_b);
+                            let fill_w = (bar_r.width * ctrl.slider_frac.clamp(0.0, 1.0)).max(4.0);
+                            self.fill_round(
+                                RectF { width: fill_w, ..bar_r },
+                                2.5,
+                                &rec_brd,
+                            );
+                        } else {
+                            self.stroke_round(ctrl.rect, 12.0, &border_b, 1.0);
+                        }
+                    }
                     _ => {
                         let is_major_hdr = ctrl.id == "dlg.set.tr.hdr"
                             || ctrl.id == "dlg.set.mcp.hdr"
                             || ctrl.id == "dlg.set.tts.hdr"
+                            || ctrl.id == "dlg.set.av.hdr"
                             || (ctrl.id.starts_with("dlg.elg.") && ctrl.id.ends_with(".hdr"));
                         if is_major_hdr {
                             let badge_pw = if !ctrl.value_label.is_empty() {
@@ -9767,6 +9868,11 @@ impl ZeroCopyGpuPipeline {
     pub fn clear_live_camera_frame(&self) {
         let mut cache = self.bitmap_cache.borrow_mut();
         cache.remove_bitmap("__live_cam__");
+    }
+
+    pub fn invalidate_file_bitmap(&self, path: &str) {
+        let mut cache = self.bitmap_cache.borrow_mut();
+        cache.remove_bitmap(path);
     }
 
     /// Upload captured live display & window thumbnails + app icons into the GPU bitmap cache.

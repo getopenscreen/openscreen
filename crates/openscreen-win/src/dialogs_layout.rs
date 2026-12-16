@@ -465,9 +465,9 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             DialogLayoutResult::simple(Some(panel), ctrls)
         }
         ActiveDialog::Settings => {
-            // Round 15.5 (`#271`): Clean, spacious 4-tab compartmentalized AI Settings modal
-            // (`Chat AI | Voice & Avatar | Transcription | MCP Server`), ~652×660 px centered.
-            let pw = 652.0_f32.min((w - 40.0).max(540.0));
+            // Round 22: Clean, spacious 5-tab compartmentalized AI Settings modal
+            // (`MCP | Chat AI | Transcription | Voice & Lip-Sync | Avatars`), ~696×660 px centered.
+            let pw = 696.0_f32.min((w - 40.0).max(560.0));
             let ph = 660.0_f32.min((h - 40.0).max(500.0));
             let panel = RectF {
                 x: ((w - pw) * 0.5).round(),
@@ -481,7 +481,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
             let tab_h = 30.0_f32;
             let tab_pad = 4.0_f32;
             let tab_gap = 4.0_f32;
-            let tab_w = ((track_w - tab_pad * 2.0 - tab_gap * 3.0) / 4.0).max(80.0);
+            let tab_inner_w = (track_w - tab_pad * 2.0 - tab_gap * 4.0).max(360.0);
 
             ctrls.push(PanelControl {
                 id: "dlg.closeX".into(),
@@ -501,26 +501,32 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 action: InspectorControlAction::DialogCancel,
             });
 
-            // Fixed 4-tab segmented bar right below modal header
+            // Fixed 5-tab segmented bar right below modal header (weighted widths so
+            // `Voice & Lip-Sync` and `Transcription` never clip while `MCP` stays compact).
             let active_tab = match state.settings_tab {
                 SettingsTab::SafeStorageMigration => SettingsTab::Llm,
                 other => other,
             };
-            for (ti, (tab_id, tab_lbl, tab_kind)) in [
-                ("dlg.set.tab.chat", "Chat AI", SettingsTab::Llm),
-                ("dlg.set.tab.voice", "Voice & Avatar", SettingsTab::TtsHeygen),
-                ("dlg.set.tab.transcription", "Transcription", SettingsTab::AudioStt),
-                ("dlg.set.tab.mcp", "MCP Server", SettingsTab::Mcp),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            let tab_specs: [(&str, &str, SettingsTab, f32); 5] = [
+                ("dlg.set.tab.mcp", "MCP", SettingsTab::Mcp, 0.14),
+                ("dlg.set.tab.chat", "Chat AI", SettingsTab::Llm, 0.17),
+                ("dlg.set.tab.transcription", "Transcription", SettingsTab::AudioStt, 0.22),
+                ("dlg.set.tab.voice", "Voice & Lip-Sync", SettingsTab::TtsHeygen, 0.27),
+                ("dlg.set.tab.avatars", "Avatars", SettingsTab::Avatars, 0.20),
+            ];
+            let mut tx = track_x + tab_pad;
+            for (ti, (tab_id, tab_lbl, tab_kind, frac)) in tab_specs.into_iter().enumerate() {
+                let tw = if ti == 4 {
+                    (track_x + track_w - tab_pad - tx).max(70.0)
+                } else {
+                    (tab_inner_w * frac).round().max(64.0)
+                };
                 ctrls.push(PanelControl {
                     id: tab_id.into(),
                     rect: RectF {
-                        x: track_x + tab_pad + (ti as f32) * (tab_w + tab_gap),
+                        x: tx,
                         y: tab_y,
-                        width: tab_w,
+                        width: tw,
                         height: tab_h,
                     },
                     kind: PanelControlKind::SegmentedTab,
@@ -532,6 +538,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                     visual: ControlVisual::Default,
                     action: InspectorControlAction::DialogSettingsTab(tab_kind),
                 });
+                tx += tw + tab_gap;
             }
 
             let body_rect = RectF {
@@ -2219,6 +2226,341 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         action: InspectorControlAction::CopyMcpCodexCmd,
                     });
                     y += 46.0;
+                }
+
+                SettingsTab::Avatars => {
+                    // Tab 5 — Clean single-avatar Personal Studio + Pipeline B (From-Scratch) settings
+                    let av = &state.avatar_profile;
+                    let has_portrait = av.has_portrait();
+                    let has_voice = av.has_voice_sample();
+                    let configured = has_portrait || has_voice;
+                    let status_badge = if state.avatar_capture_recording {
+                        format!(
+                            "Recording {:.0}s / {:.0}s",
+                            state.avatar_capture_elapsed_sec.min(
+                                crate::avatar_store::AVATAR_CAPTURE_TARGET_SEC
+                            ),
+                            crate::avatar_store::AVATAR_CAPTURE_TARGET_SEC
+                        )
+                    } else if has_portrait && has_voice {
+                        "Ready ✓".into()
+                    } else if has_portrait {
+                        "Portrait only".into()
+                    } else {
+                        "Not set".into()
+                    };
+                    let clear_w = if configured && !state.avatar_capture_recording {
+                        84.0_f32
+                    } else {
+                        0.0_f32
+                    };
+                    let hdr_w = if clear_w > 0.0 {
+                        (iw - clear_w - 8.0).max(160.0)
+                    } else {
+                        iw
+                    };
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.hdr".into(),
+                        rect: RectF { x: ix, y, width: hdr_w, height: 24.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "My Avatar".into(),
+                        value_label: status_badge,
+                        active: (has_portrait && has_voice) || state.avatar_capture_recording,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    if clear_w > 0.0 {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.clear".into(),
+                            rect: RectF { x: ix + iw - clear_w, y: y - 2.0, width: clear_w, height: 28.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: "Reset".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DangerOutline,
+                            action: InspectorControlAction::AvatarClearProfile,
+                        });
+                    }
+                    y += 34.0;
+
+                    // Studio row: Left 144×144 live camera / portrait frame + Right guided capture column
+                    let frame_sz = 144.0_f32;
+                    let col_x = ix + frame_sz + 14.0;
+                    let col_w = (iw - frame_sz - 14.0).max(200.0);
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.preview".into(),
+                        rect: RectF { x: ix, y, width: frame_sz, height: frame_sz },
+                        kind: PanelControlKind::SectionHeader,
+                        label: av.portrait_path.clone().unwrap_or_default(),
+                        value_label: if state.avatar_capture_recording {
+                            format!(
+                                "● 0:{:02} / 0:15",
+                                (state.avatar_capture_elapsed_sec.floor() as u32).min(15)
+                            )
+                        } else {
+                            String::new()
+                        },
+                        active: state.avatar_capture_recording,
+                        slider_frac: (state.avatar_capture_elapsed_sec
+                            / crate::avatar_store::AVATAR_CAPTURE_TARGET_SEC)
+                            .clamp(0.0, 1.0),
+                        swatch_colors: None,
+                        visual: ControlVisual::AvatarStudioFrame,
+                        action: InspectorControlAction::None,
+                    });
+
+                    let script_prompt = crate::avatar_store::avatar_capture_script_for_locale(&state.locale);
+                    let script_box_lbl = if state.locale.to_ascii_lowercase().starts_with("fr") {
+                        format!("Lisez à voix haute (~15 s) :\n« {script_prompt} »")
+                    } else {
+                        format!("Read aloud (~15s):\n\"{script_prompt}\"")
+                    };
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.script".into(),
+                        rect: RectF { x: col_x, y, width: col_w, height: 78.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: script_box_lbl,
+                        value_label: String::new(),
+                        active: state.avatar_capture_recording,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DashedNotice,
+                        action: InspectorControlAction::None,
+                    });
+
+                    let btn_y = y + 86.0;
+                    if state.avatar_capture_recording {
+                        let stop_w = (col_w - 86.0).max(120.0);
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.stop".into(),
+                            rect: RectF { x: col_x, y: btn_y, width: stop_w, height: 32.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: format!(
+                                "■ Stop & Save ({:.0}s)",
+                                state.avatar_capture_elapsed_sec.max(0.0)
+                            ),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::AvatarStopGuidedCapture,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.cancel".into(),
+                            rect: RectF { x: col_x + stop_w + 8.0, y: btn_y, width: 78.0, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Cancel".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::AvatarCancelGuidedCapture,
+                        });
+                    } else {
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.rec".into(),
+                            rect: RectF { x: col_x, y: btn_y, width: col_w, height: 32.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: if configured {
+                                "● Re-record Avatar (15s)".into()
+                            } else {
+                                "● Record Avatar (15s)".into()
+                            },
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::AvatarStartGuidedCapture,
+                        });
+                    }
+
+                    let readiness_lbl = {
+                        let p_part = if has_portrait {
+                            "✓ Portrait ready"
+                        } else {
+                            "○ Portrait missing"
+                        };
+                        let v_part = if has_voice {
+                            if let Some(d) = av.voice_duration_sec {
+                                format!("✓ Voice sample ({d:.1}s)")
+                            } else {
+                                "✓ Voice sample ready".into()
+                            }
+                        } else {
+                            "○ Voice optional (preset used if unset)".into()
+                        };
+                        format!("{p_part}  ·  {v_part}")
+                    };
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.readiness".into(),
+                        rect: RectF { x: col_x, y: y + 124.0, width: col_w, height: 20.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: readiness_lbl,
+                        value_label: String::new(),
+                        active: has_portrait && has_voice,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += frame_sz + 14.0;
+
+                    // Alternative manual file import row (`Import Photo…` | `Import Voice…`)
+                    let bw2 = (iw - 8.0) / 2.0;
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.importPhoto".into(),
+                        rect: RectF { x: ix, y, width: bw2, height: 32.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Import Photo…".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: if state.avatar_capture_recording {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::AvatarImportPortrait
+                        },
+                    });
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.importVoice".into(),
+                        rect: RectF { x: ix + bw2 + 8.0, y, width: bw2, height: 32.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Import Voice…".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: if state.avatar_capture_recording {
+                            InspectorControlAction::None
+                        } else {
+                            InspectorControlAction::AvatarImportVoice
+                        },
+                    });
+                    y += 44.0;
+
+                    // Divider + Pipeline B (From-Scratch Photo Avatar) quality settings
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.div".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 1.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: String::new(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DividerLine,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 14.0;
+
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.genHdr".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 24.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "From-Scratch Generation".into(),
+                        value_label: "Photo Avatar · Image-to-Video".into(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::InlineSectionHeader,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 30.0;
+
+                    let eff_av_model =
+                        crate::settings_store::fal_normalize_avatar_model(&av.avatar_model);
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.model".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                        kind: PanelControlKind::PillButton,
+                        label: "Avatar Model".into(),
+                        value_label: format!(
+                            "{} ▾",
+                            crate::settings_store::fal_avatar_model_label(eff_av_model)
+                        ),
+                        active: state
+                            .open_dropdown
+                            .as_ref()
+                            .is_some_and(|d| d.kind == DropdownKind::SettingsFalAvatarModel),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::OpenDropdown(
+                            DropdownKind::SettingsFalAvatarModel,
+                        ),
+                    });
+                    y += 44.0;
+
+                    // Resolution segmented pills (`480p` | `720p` | `1080p` default!)
+                    let lbl_w = 104.0_f32;
+                    let seg_x = ix + lbl_w + 8.0;
+                    let seg_gap = 6.0_f32;
+                    let seg_w = ((iw - lbl_w - 8.0) - seg_gap * 2.0) / 3.0;
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.resLbl".into(),
+                        rect: RectF { x: ix, y, width: lbl_w, height: 30.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: "Resolution".into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    for (ri, &res) in crate::settings_store::FAL_VIDEO_RESOLUTIONS.iter().enumerate() {
+                        body_ctrls.push(PanelControl {
+                            id: format!("dlg.set.av.res.{res}"),
+                            rect: RectF {
+                                x: seg_x + (ri as f32) * (seg_w + seg_gap),
+                                y,
+                                width: seg_w,
+                                height: 30.0,
+                            },
+                            kind: PanelControlKind::SegmentedTab,
+                            label: res.into(),
+                            value_label: String::new(),
+                            active: av.avatar_resolution == res,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::SelectAvatarResolution(res.to_owned()),
+                        });
+                    }
+                    y += 40.0;
+
+                    let footer_note = if !state.avatar_status_msg.is_empty() {
+                        state.avatar_status_msg.clone()
+                    } else if has_portrait {
+                        "Ready for MCP — ask Claude or Codex to generate demos with your avatar."
+                            .into()
+                    } else {
+                        "Once recorded or imported, Claude & Codex can generate talking intros/demos via MCP."
+                            .into()
+                    };
+                    body_ctrls.push(PanelControl {
+                        id: "dlg.set.av.mcpHint".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 22.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: footer_note,
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 28.0;
                 }
             }
 

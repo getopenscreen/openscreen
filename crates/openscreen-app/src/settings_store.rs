@@ -71,11 +71,17 @@ pub const FAL_VIDEO_MODELS: &[(&str, &str)] = &[
     ("sync-lipsync-1.9", "Sync Lipsync 1.9 (Fast / Budget)"),
 ];
 
+/// Default `fal.ai` Pipeline B (from-scratch talking avatar) model — highest facial/gesture quality.
+pub const DEFAULT_FAL_AVATAR_MODEL_ID: &str = "omnihuman-v1.5";
+/// Default resolution for `fal.ai` Pipeline B talking avatars — quality-first (`1080p`).
+pub const DEFAULT_FAL_AVATAR_RESOLUTION: &str = "1080p";
+
 /// Pipeline B — Image-to-Video talking-avatar models on `fal.ai` for generating a presenter
 /// from scratch from a static portrait photo (kept strictly separate from existing-webcam lip-sync).
 pub const FAL_PHOTO_AVATAR_MODELS: &[(&str, &str)] = &[
-    ("omnihuman-v1.5", "OmniHuman v1.5 (Photo Avatar)"),
-    ("creatify-aurora", "Creatify Aurora (Photo Avatar)"),
+    ("omnihuman-v1.5", "OmniHuman v1.5 (Highest Quality)"),
+    ("kling-avatar-v2-pro", "Kling Avatar v2 Pro (HD / Fast)"),
+    ("creatify-aurora", "Creatify Aurora (Studio)"),
 ];
 
 /// Supported output resolutions for `fal.ai` PiP video models.
@@ -140,6 +146,32 @@ pub fn fal_normalize_lipsync_video_model(model_id: &str) -> &'static str {
         "sync-lipsync-v2-pro" => "sync-lipsync-v2-pro",
         "sync-lipsync-1.9" => "sync-lipsync-1.9",
         _ => DEFAULT_FAL_VIDEO_MODEL_ID,
+    }
+}
+
+/// Normalize a `fal.ai` Pipeline B (from-scratch photo avatar) model ID.
+pub fn fal_normalize_avatar_model(model_id: &str) -> &'static str {
+    match model_id.trim() {
+        "kling-avatar-v2-pro" => "kling-avatar-v2-pro",
+        "creatify-aurora" => "creatify-aurora",
+        _ => DEFAULT_FAL_AVATAR_MODEL_ID,
+    }
+}
+
+pub fn fal_avatar_model_label(model_id: &str) -> &'static str {
+    let norm = fal_normalize_avatar_model(model_id);
+    FAL_PHOTO_AVATAR_MODELS
+        .iter()
+        .find(|(id, _)| *id == norm)
+        .map(|(_, lbl)| *lbl)
+        .unwrap_or("OmniHuman v1.5 (Highest Quality)")
+}
+
+pub fn fal_avatar_model_endpoint(model_id: &str) -> &'static str {
+    match fal_normalize_avatar_model(model_id) {
+        "kling-avatar-v2-pro" => "fal-ai/kling-video/ai-avatar/v2/pro",
+        "creatify-aurora" => "fal-ai/creatify/aurora",
+        _ => "fal-ai/bytedance/omnihuman/v1.5",
     }
 }
 
@@ -2742,6 +2774,7 @@ pub fn fal_video_model_endpoint(video_model: &str) -> (&'static str, bool) {
         "sync-lipsync-v2-pro" => ("fal-ai/sync-lipsync/v2/pro", true),
         "sync-lipsync-1.9" => ("fal-ai/sync-lipsync", true),
         "omnihuman-v1.5" => ("fal-ai/bytedance/omnihuman/v1.5", false),
+        "kling-avatar-v2-pro" => ("fal-ai/kling-video/ai-avatar/v2/pro", false),
         "creatify-aurora" => ("fal-ai/creatify/aurora", false),
         _ => ("fal-ai/sync-lipsync/v2", true),
     }
@@ -2760,17 +2793,32 @@ pub fn build_fal_lipsync_video_payload(
     })
 }
 
+/// Build the Pipeline B Image-to-Video talking avatar request JSON (`OmniHuman v1.5`, `Kling Avatar v2 Pro`,
+/// `Creatify Aurora`) with configurable resolution and optional style/environment prompt.
+pub fn build_fal_avatar_video_payload_with_prompt(
+    image_url: &str,
+    audio_url: &str,
+    resolution: &str,
+    prompt: Option<&str>,
+) -> serde_json::Value {
+    let mut obj = serde_json::json!({
+        "image_url": image_url,
+        "audio_url": audio_url,
+        "resolution": fal_normalize_video_resolution(resolution)
+    });
+    if let Some(p) = prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        obj["prompt"] = serde_json::json!(p);
+    }
+    obj
+}
+
 /// Build the `fal-ai/bytedance/omnihuman/v1.5` & `fal-ai/creatify/aurora` request JSON with configurable resolution.
 pub fn build_fal_avatar_video_payload(
     image_url: &str,
     audio_url: &str,
     resolution: &str,
 ) -> serde_json::Value {
-    serde_json::json!({
-        "image_url": image_url,
-        "audio_url": audio_url,
-        "resolution": fal_normalize_video_resolution(resolution)
-    })
+    build_fal_avatar_video_payload_with_prompt(image_url, audio_url, resolution, None)
 }
 
 /// Ensure a speaker sample WAV meets a minimum duration (e.g. MiniMax voice-clone requires >= 10s).
@@ -5968,7 +6016,14 @@ mod tests {
         assert!(fal_voice_model_uses_cloning("minimax-2.8-hd"));
         assert_eq!(FAL_VIDEO_MODELS.len(), 3);
         assert_eq!(FAL_VIDEO_MODELS[0].0, DEFAULT_FAL_VIDEO_MODEL_ID);
-        assert_eq!(FAL_PHOTO_AVATAR_MODELS.len(), 2);
+        assert_eq!(FAL_PHOTO_AVATAR_MODELS.len(), 3);
+        assert_eq!(FAL_PHOTO_AVATAR_MODELS[0].0, DEFAULT_FAL_AVATAR_MODEL_ID);
+        assert_eq!(fal_normalize_avatar_model("kling-avatar-v2-pro"), "kling-avatar-v2-pro");
+        assert_eq!(fal_normalize_avatar_model("sync-lipsync-v2"), DEFAULT_FAL_AVATAR_MODEL_ID);
+        assert_eq!(
+            fal_avatar_model_endpoint("kling-avatar-v2-pro"),
+            "fal-ai/kling-video/ai-avatar/v2/pro"
+        );
         assert_eq!(fal_normalize_lipsync_video_model("omnihuman-v1.5"), DEFAULT_FAL_VIDEO_MODEL_ID);
         assert_eq!(fal_video_resolution_max_height("480p"), 480);
         assert_eq!(fal_video_resolution_max_height("720p"), 720);

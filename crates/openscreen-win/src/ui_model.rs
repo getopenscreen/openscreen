@@ -565,6 +565,7 @@ pub enum SettingsTab {
     Llm,
     AudioStt,
     TtsHeygen,
+    Avatars,
     Mcp,
     SafeStorageMigration,
 }
@@ -691,6 +692,7 @@ pub enum DropdownKind {
     SettingsElevenLabsModel,
     SettingsFalVoiceModel,
     SettingsFalVideoModel,
+    SettingsFalAvatarModel,
 }
 
 /// Action executed when a row inside `OpenDropdownState` is activated via click or `Enter`.
@@ -720,6 +722,7 @@ pub enum DropdownOptionAction {
     SelectElevenLabsModel(String),
     SelectFalVoiceModel(String),
     SelectFalVideoModel(String),
+    SelectFalAvatarModel(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -936,6 +939,7 @@ pub enum ControlVisual {
     InlineSectionHeader,
     GhostButton,
     GhostIconButton(crate::lucide_data::VectorIcon),
+    AvatarStudioFrame,
     BgSegmentedTab,
     InlineLabeledInput,
 }
@@ -1041,6 +1045,14 @@ pub enum InspectorControlAction {
     SelectFalVideoModel(String),
     SelectFalVideoResolution(String),
     SelectFalLipsyncMode(String),
+    SelectAvatarModel(String),
+    SelectAvatarResolution(String),
+    AvatarStartGuidedCapture,
+    AvatarStopGuidedCapture,
+    AvatarCancelGuidedCapture,
+    AvatarImportPortrait,
+    AvatarImportVoice,
+    AvatarClearProfile,
     RefreshElevenLabsVoices,
     CloneVoiceFromRecording,
     ToggleTranscriptInsertAnimatePip,
@@ -3496,6 +3508,11 @@ pub struct EditorPilotState {
     pub fal_video_resolution: String,
     pub fal_lipsync_mode: String,
     pub fal_minimax_voice_id: Option<String>,
+    // Round 22 — Single Personal Avatar Studio SSOT (`config_dir/avatar/`)
+    pub avatar_profile: crate::avatar_store::AvatarProfile,
+    pub avatar_capture_recording: bool,
+    pub avatar_capture_elapsed_sec: f32,
+    pub avatar_status_msg: String,
     // Round 19 — Free-caret & substring selection inside inline transcript drafts
     pub inline_caret_char: usize,
     pub inline_sel_anchor_char: Option<usize>,
@@ -4111,6 +4128,10 @@ impl EditorPilotState {
             fal_video_resolution: crate::settings_store::DEFAULT_FAL_VIDEO_RESOLUTION.into(),
             fal_lipsync_mode: crate::settings_store::DEFAULT_FAL_LIPSYNC_MODE.into(),
             fal_minimax_voice_id: None,
+            avatar_profile: crate::avatar_store::AvatarProfile::default(),
+            avatar_capture_recording: false,
+            avatar_capture_elapsed_sec: 0.0,
+            avatar_status_msg: String::new(),
             inline_caret_char: 0,
             inline_sel_anchor_char: None,
         }
@@ -7343,6 +7364,22 @@ impl EditorPilotState {
                 self.fal_lipsync_mode =
                     crate::settings_store::fal_normalize_lipsync_mode(&mode).to_owned();
             }
+            InspectorControlAction::SelectAvatarModel(mid) => {
+                self.avatar_profile.avatar_model =
+                    crate::settings_store::fal_normalize_avatar_model(&mid).to_owned();
+            }
+            InspectorControlAction::SelectAvatarResolution(res) => {
+                self.avatar_profile.avatar_resolution =
+                    crate::settings_store::fal_normalize_video_resolution(&res).to_owned();
+            }
+            InspectorControlAction::AvatarStartGuidedCapture
+            | InspectorControlAction::AvatarStopGuidedCapture
+            | InspectorControlAction::AvatarCancelGuidedCapture
+            | InspectorControlAction::AvatarImportPortrait
+            | InspectorControlAction::AvatarImportVoice
+            | InspectorControlAction::AvatarClearProfile => {
+                // Live 15s capture, native file dialogs, and disk persistence handled in `win_shell.rs`.
+            }
             InspectorControlAction::RefreshElevenLabsVoices
             | InspectorControlAction::CloneVoiceFromRecording
             | InspectorControlAction::ResetProjectVoiceClone
@@ -9040,6 +9077,20 @@ impl EditorPilotState {
                         checked: self.fal_video_model == mid,
                         danger: false,
                         action: DropdownOptionAction::SelectFalVideoModel(mid.to_owned()),
+                    });
+                }
+            }
+            DropdownKind::SettingsFalAvatarModel => {
+                min_width = anchor.width.max(300.0);
+                for &(mid, label) in crate::settings_store::FAL_PHOTO_AVATAR_MODELS {
+                    items.push(DropdownOption {
+                        id: format!("dd.falAvatar.{mid}"),
+                        label: label.to_string(),
+                        badge: (mid == crate::settings_store::DEFAULT_FAL_AVATAR_MODEL_ID)
+                            .then(|| "Default".into()),
+                        checked: self.avatar_profile.avatar_model == mid,
+                        danger: false,
+                        action: DropdownOptionAction::SelectFalAvatarModel(mid.to_owned()),
                     });
                 }
             }
@@ -15040,7 +15091,8 @@ pub fn resolve_editor_tooltip(
                                 TooltipSide::Top,
                             ));
                         }
-                        InspectorControlAction::SelectFalVideoResolution(r) => {
+                        InspectorControlAction::SelectFalVideoResolution(r)
+                        | InspectorControlAction::SelectAvatarResolution(r) => {
                             let txt = match r.as_str() {
                                 "480p" => state.tr_bi(
                                     "settings.tts.res480Tip",
@@ -15049,17 +15101,31 @@ pub fn resolve_editor_tooltip(
                                 ),
                                 "1080p" => state.tr_bi(
                                     "settings.tts.res1080Tip",
-                                    "1080p: Full HD lip-sync — best for fullscreen or large camera layouts (slower).",
-                                    "1080p : lip-sync Full HD — idéal en plein écran ou grande caméra (plus lent).",
+                                    "1080p: Full HD — best for fullscreen presenters and large camera layouts.",
+                                    "1080p : Full HD — idéal en plein écran ou grande caméra.",
                                 ),
                                 _ => state.tr_bi(
                                     "settings.tts.res720Tip",
-                                    "720p (Recommended): balanced sharpness and speed for both PiP and fullscreen.",
-                                    "720p (Recommandé) : bon équilibre netteté / vitesse en PiP comme en plein écran.",
+                                    "720p: balanced sharpness and speed (supports longer clips up to 60s on OmniHuman).",
+                                    "720p : bon équilibre netteté / vitesse (supporte des clips jusqu'à 60 s sur OmniHuman).",
                                 ),
                             };
                             return Some(tip(
-                                &format!("dlg.res.{r}"),
+                                &format!("dlg.res.{}.{r}", ctrl.id),
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::AvatarStartGuidedCapture => {
+                            let txt = state.tr_bi(
+                                "settings.avatar.recordTip",
+                                "Records 15s of your webcam and microphone in one take to save your portrait and voice clone sample locally.",
+                                "Enregistre 15 s de votre webcam et micro en une prise pour sauvegarder votre portrait et échantillon vocal localement.",
+                            );
+                            return Some(tip(
+                                "dlg.av.rec",
                                 txt.to_string(),
                                 None,
                                 ctrl.rect,

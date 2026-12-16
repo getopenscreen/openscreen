@@ -65,6 +65,9 @@ impl ZeroCopyGpuPipeline {
                                 crate::ui_model::SettingsTab::TtsHeygen => {
                                     "fal.ai voice cloning, speech synthesis, and webcam lip-sync."
                                 }
+                                crate::ui_model::SettingsTab::Avatars => {
+                                    "Your personal AI presenter — capture once (15s), reuse across projects and MCP."
+                                }
                                 crate::ui_model::SettingsTab::AudioStt => {
                                     "Local Whisper speech-to-text models, default language, and custom terms."
                                 }

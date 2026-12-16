@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_GLOBAL_SHORTCUTS, type GlobalShortcutBindings } from "../src/lib/shortcuts";
+import {
+	DEFAULT_GLOBAL_SHORTCUTS,
+	DEFAULT_SHORTCUTS,
+	type GlobalShortcutBindings,
+} from "../src/lib/shortcuts";
 import type { GlobalShortcutHandlers } from "./globalShortcut";
 
 const registered = new Map<string, () => void>();
@@ -245,5 +249,94 @@ describe("registerGlobalShortcuts", () => {
 		expect(registered.has("Shift+Alt+P")).toBe(false);
 		expect(registered.has("Shift+Alt+R")).toBe(true);
 		expect(registered.size).toBe(4);
+	});
+
+	it("drops failed rollback restorations from activeEntries so later saves retry them", async () => {
+		const shortcuts = await freshModule();
+		const handlers = makeHandlers();
+		expect(shortcuts.registerGlobalShortcuts(DEFAULT_GLOBAL_SHORTCUTS, handlers).success).toBe(
+			true,
+		);
+
+		// Swap startRecording (Shift+Alt+R) and stopRecording (Shift+Alt+S).
+		// During Phase 2 both previous keys are released; simulate the OS denying BOTH
+		// the swapped key AND re-acquisition of Shift+Alt+S during rollback.
+		grants = (accelerator) => accelerator !== "Shift+Alt+S";
+		const swapped: GlobalShortcutBindings = {
+			...DEFAULT_GLOBAL_SHORTCUTS,
+			startRecording: DEFAULT_GLOBAL_SHORTCUTS.stopRecording,
+			stopRecording: DEFAULT_GLOBAL_SHORTCUTS.startRecording,
+		};
+		const failedSwap = shortcuts.registerGlobalShortcuts(swapped);
+		expect(failedSwap.success).toBe(false);
+		expect(failedSwap.failedActions).toContain("startRecording");
+		expect(failedSwap.failedActions).toContain("stopRecording");
+		expect(registered.has("Shift+Alt+S")).toBe(false);
+		expect(registered.has("Shift+Alt+R")).toBe(true);
+
+		// Once the OS releases Shift+Alt+S again, retrying the default bindings MUST
+		// re-register stopRecording instead of skipping it as already active.
+		grants = () => true;
+		const retry = shortcuts.registerGlobalShortcuts(DEFAULT_GLOBAL_SHORTCUTS);
+		expect(retry).toEqual({ success: true, failedActions: [] });
+		expect(registered.has("Shift+Alt+S")).toBe(true);
+	});
+
+	it("serializes commitShortcuts across windows and rolls back against the latest committed bindings", async () => {
+		const shortcuts = await freshModule();
+		const handlers = makeHandlers();
+		expect(shortcuts.registerGlobalShortcuts(DEFAULT_GLOBAL_SHORTCUTS, handlers).success).toBe(
+			true,
+		);
+
+		const events: string[] = [];
+		let releaseFirstWrite!: () => void;
+		const configA = {
+			...DEFAULT_SHORTCUTS,
+			startRecording: { key: "k", ctrl: true, alt: true },
+		};
+		const configB = {
+			...DEFAULT_SHORTCUTS,
+			startRecording: { key: "j", ctrl: true, alt: true },
+		};
+
+		const first = shortcuts.commitShortcuts(configA, {
+			writeConfig: async () => {
+				events.push("write:A:start");
+				await new Promise<void>((resolve) => {
+					releaseFirstWrite = resolve;
+				});
+				events.push("write:A:done");
+			},
+			broadcastConfig: () => events.push("broadcast:A"),
+		});
+
+		const second = shortcuts.commitShortcuts(configB, {
+			writeConfig: async () => {
+				events.push("write:B:fail");
+				throw new Error("EACCES");
+			},
+			broadcastConfig: () => events.push("broadcast:B"),
+		});
+
+		// Second commit must wait until first commit's write finishes.
+		await Promise.resolve();
+		expect(events).toEqual(["write:A:start"]);
+
+		releaseFirstWrite();
+		const [resA, resB] = await Promise.all([first, second]);
+
+		expect(resA).toEqual({ success: true, failedActions: [] });
+		expect(resB).toEqual({
+			success: false,
+			failedActions: [],
+			saveFailed: true,
+			error: "Error: EACCES",
+		});
+		expect(events).toEqual(["write:A:start", "write:A:done", "broadcast:A", "write:B:fail"]);
+		// Failed B rolled back to A's committed shortcut (Ctrl+Alt+K), NOT stale default Shift+Alt+R.
+		expect(registered.has("CommandOrControl+Alt+K")).toBe(true);
+		expect(registered.has("CommandOrControl+Alt+J")).toBe(false);
+		expect(registered.has("Shift+Alt+R")).toBe(false);
 	});
 });

@@ -148,6 +148,25 @@ describe("shortcut registry", () => {
 			),
 		).toBe(true);
 	});
+
+	it("treats shifted symbol aliases like Ctrl+Shift+! and Ctrl+Shift+1 as equivalent in findConflict", () => {
+		const legacyConfig: ShortcutsConfig = {
+			...DEFAULT_SHORTCUTS,
+			addTrim: { key: "!", ctrl: true, shift: true },
+		};
+		// Capturing Ctrl+Shift+1 for addZoom must conflict with legacy Ctrl+Shift+! on addTrim.
+		expect(findConflict({ key: "1", ctrl: true, shift: true }, "addZoom", legacyConfig)).toEqual({
+			type: "configurable",
+			action: "addTrim",
+		});
+
+		// Without Shift, bare '!' and '1' remain distinct.
+		const unshiftedConfig: ShortcutsConfig = {
+			...DEFAULT_SHORTCUTS,
+			addTrim: { key: "!" },
+		};
+		expect(findConflict({ key: "1" }, "addZoom", unshiftedConfig)).toBeNull();
+	});
 });
 
 describe("global shortcut validation and key capture", () => {

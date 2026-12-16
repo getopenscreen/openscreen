@@ -20,7 +20,7 @@ const recorderState = vi.hoisted(() => ({
 		togglePaused: vi.fn(),
 		pauseRecording: vi.fn(async () => true),
 		resumeRecording: vi.fn(async () => true),
-		stopActiveRecording: vi.fn(() => true),
+		stopActiveRecording: vi.fn(async () => true),
 		canPauseRecording: true,
 		restartRecording: vi.fn(),
 		cancelRecording: vi.fn(),
@@ -144,7 +144,7 @@ beforeEach(() => {
 	recorderState.value.startRecordingWithCountdown = vi.fn(async () => undefined);
 	recorderState.value.pauseRecording = vi.fn(async () => true);
 	recorderState.value.resumeRecording = vi.fn(async () => true);
-	recorderState.value.stopActiveRecording = vi.fn(() => true);
+	recorderState.value.stopActiveRecording = vi.fn(async () => true);
 
 	globalThis.ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver;
 
@@ -360,7 +360,7 @@ describe("LaunchWindow global recording hotkeys", () => {
 					resolveSource = resolve;
 				}),
 		);
-		recorderState.value.stopActiveRecording = vi.fn(() => false);
+		recorderState.value.stopActiveRecording = vi.fn(async () => false);
 
 		renderLaunchWindow();
 		await waitFor(() => expect(hotkeyListener).not.toBeNull());
@@ -372,7 +372,9 @@ describe("LaunchWindow global recording hotkeys", () => {
 			hotkeyListener?.("stop");
 		});
 
-		expect(showHotkeyNotificationMock).toHaveBeenCalledWith("stopped");
+		await waitFor(() => {
+			expect(showHotkeyNotificationMock).toHaveBeenCalledWith("stopped");
+		});
 
 		// Now the stale getSelectedSource resolves — it must NOT start recording.
 		await act(async () => {
@@ -383,5 +385,91 @@ describe("LaunchWindow global recording hotkeys", () => {
 
 		expect(recorderState.value.startRecordingWithCountdown).not.toHaveBeenCalled();
 		expect(openSourceSelectorMock).not.toHaveBeenCalled();
+	});
+
+	it("invalidates a manual Record button device-readiness wait when global Stop cancels it", async () => {
+		recorderState.value.recordingPrefsLoaded = false;
+		recorderState.value.toggleRecording = vi.fn();
+		recorderState.value.stopActiveRecording = vi.fn(async () => false);
+
+		const { rerender } = renderLaunchWindow();
+		await waitFor(() => expect(hotkeyListener).not.toBeNull());
+		// Wait for initial selected source read so Record clicks go straight into startWhenDevicesReady.
+		await waitFor(() => expect(getSelectedSourceMock).toHaveBeenCalled());
+
+		const recordBtn = await screen.findByTestId("launch-record-button");
+		fireEvent.click(recordBtn);
+
+		// Global Stop arrives while the manual Record click is still waiting on recordingPrefsLoaded.
+		act(() => {
+			hotkeyListener?.("stop");
+		});
+		await waitFor(() => {
+			expect(showHotkeyNotificationMock).toHaveBeenCalledWith("stopped");
+		});
+
+		// Now device prefs finish loading — the cancelled manual start must NOT start recording.
+		recorderState.value.recordingPrefsLoaded = true;
+		rerender(
+			<I18nProvider>
+				<TooltipProvider>
+					<LaunchWindow />
+				</TooltipProvider>
+			</I18nProvider>,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 60));
+
+		expect(recorderState.value.toggleRecording).not.toHaveBeenCalled();
+	});
+
+	it("replaces a stale hotkey Start readiness wait when the user clicks Record", async () => {
+		recorderState.value.recordingPrefsLoaded = false;
+		recorderState.value.toggleRecording = vi.fn();
+
+		const { rerender } = renderLaunchWindow();
+		await waitFor(() => expect(hotkeyListener).not.toBeNull());
+		await waitFor(() => expect(getSelectedSourceMock).toHaveBeenCalled());
+
+		// Hotkey Start enters readiness polling while prefs are not ready yet.
+		act(() => {
+			hotkeyListener?.("start");
+		});
+		await waitFor(() => expect(getSelectedSourceMock).toHaveBeenCalledTimes(2));
+
+		// User clicks Record, invalidating the hotkey generation and creating replacement work.
+		const recordBtn = await screen.findByTestId("launch-record-button");
+		fireEvent.click(recordBtn);
+
+		// Preferences finish loading — replacement Record click MUST start recording.
+		recorderState.value.recordingPrefsLoaded = true;
+		rerender(
+			<I18nProvider>
+				<TooltipProvider>
+					<LaunchWindow />
+				</TooltipProvider>
+			</I18nProvider>,
+		);
+
+		await waitFor(() => {
+			expect(recorderState.value.toggleRecording).toHaveBeenCalledTimes(1);
+		});
+		expect(recorderState.value.startRecordingWithCountdown).not.toHaveBeenCalled();
+	});
+
+	it("does not show 'stopped' notification when stopping an active recording fails", async () => {
+		recorderState.value.recording = true;
+		recorderState.value.stopActiveRecording = vi.fn(async () => false);
+
+		renderLaunchWindow();
+		await waitFor(() => expect(hotkeyListener).not.toBeNull());
+
+		act(() => {
+			hotkeyListener?.("stop");
+		});
+
+		await waitFor(() => {
+			expect(recorderState.value.stopActiveRecording).toHaveBeenCalledTimes(1);
+		});
+		expect(showHotkeyNotificationMock).not.toHaveBeenCalled();
 	});
 });

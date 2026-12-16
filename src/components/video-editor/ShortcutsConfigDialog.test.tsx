@@ -313,4 +313,31 @@ describe("ShortcutsConfigDialog", () => {
 		expect(screen.getByTestId("shortcuts-global-section")).toBeInTheDocument();
 		expect(toastMock.success).not.toHaveBeenCalled();
 	});
+
+	it("uses the serialized main-process commitShortcuts transaction when available", async () => {
+		const commitShortcutsMock = vi.fn(async () => ({
+			success: true,
+			failedActions: [],
+		}));
+		window.electronAPI.commitShortcuts = commitShortcutsMock;
+
+		await renderOpenDialog();
+
+		fireEvent.click(screen.getByTestId("shortcut-button-startRecording"));
+		fireEvent.keyDown(window, { key: "k", code: "KeyK", ctrlKey: true, altKey: true });
+
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+		await waitFor(() => {
+			expect(commitShortcutsMock).toHaveBeenCalledWith(
+				expect.objectContaining({
+					startRecording: { key: "k", ctrl: true, alt: true },
+				}),
+			);
+			expect(toastMock.success).toHaveBeenCalledTimes(1);
+		});
+		// Renderer fallback methods are bypassed when the main transaction IPC is present.
+		expect(updateGlobalShortcutsMock).not.toHaveBeenCalled();
+		expect(saveShortcutsMock).not.toHaveBeenCalled();
+	});
 });

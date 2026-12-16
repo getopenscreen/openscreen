@@ -122,9 +122,46 @@ export type ShortcutConflict =
 	| { type: "configurable"; action: ShortcutAction }
 	| { type: "fixed"; label: string };
 
+const SHIFTED_KEY_TO_BASE: Record<string, string> = {
+	"!": "1",
+	"@": "2",
+	"#": "3",
+	$: "4",
+	"%": "5",
+	"^": "6",
+	"&": "7",
+	"*": "8",
+	"(": "9",
+	")": "0",
+	_: "-",
+	"+": "=",
+	"{": "[",
+	"}": "]",
+	"|": "\\",
+	":": ";",
+	'"': "'",
+	"<": ",",
+	">": ".",
+	"?": "/",
+	"~": "`",
+};
+
+/**
+ * Canonicalizes shifted symbol aliases (e.g. `Shift + !` -> `Shift + 1`) so
+ * conflict detection, legacy migration, and runtime matching agree on
+ * equivalent bindings while preserving stored legacy symbol strings.
+ */
+function canonicalShortcutKey(binding: ShortcutBinding): string {
+	const lower = binding.key.toLowerCase();
+	if (binding.shift && lower in SHIFTED_KEY_TO_BASE) {
+		return SHIFTED_KEY_TO_BASE[lower];
+	}
+	return lower;
+}
+
 export function bindingsEqual(a: ShortcutBinding, b: ShortcutBinding): boolean {
 	return (
-		a.key.toLowerCase() === b.key.toLowerCase() &&
+		canonicalShortcutKey(a) === canonicalShortcutKey(b) &&
 		!!a.ctrl === !!b.ctrl &&
 		!!a.shift === !!b.shift &&
 		!!a.alt === !!b.alt
@@ -335,9 +372,14 @@ export function matchesShortcut(
 	const targetKey = binding.key.toLowerCase();
 	if (e.key.toLowerCase() === targetKey) return true;
 
+	const canonicalTarget = canonicalShortcutKey(binding);
 	if (e.code) {
 		const normalized = bindingFromKeyboardEvent(e);
-		if (normalized && normalized.key.toLowerCase() === targetKey) {
+		if (
+			normalized &&
+			(normalized.key.toLowerCase() === targetKey ||
+				canonicalShortcutKey(normalized) === canonicalTarget)
+		) {
 			return true;
 		}
 	}

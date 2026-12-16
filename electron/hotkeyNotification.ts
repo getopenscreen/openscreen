@@ -20,6 +20,8 @@ export interface HotkeyNotificationControllerDeps {
 	repositionWindow?: (win: HotkeyNotificationWindowLike) => void;
 	isWayland?: () => boolean;
 	isHeadless?: () => boolean;
+	/** Optional capture-aware gate (e.g. suppress overlay during active Linux capture). */
+	canShow?: (state: RecordingHotkeyNoticeState) => boolean;
 	durationMs?: number;
 	fadeMs?: number;
 }
@@ -27,6 +29,7 @@ export interface HotkeyNotificationControllerDeps {
 export interface HotkeyNotificationController {
 	show: (state: RecordingHotkeyNoticeState, shortcut?: string) => void;
 	markReady: (win?: HotkeyNotificationWindowLike) => void;
+	hideNow: () => void;
 	resetWindow: () => void;
 	dispose: () => void;
 }
@@ -47,6 +50,7 @@ export function createHotkeyNotificationController(
 	const fadeMs = deps.fadeMs ?? HOTKEY_NOTIFICATION_FADE_MS;
 	const isWayland = deps.isWayland ?? (() => false);
 	const isHeadless = deps.isHeadless ?? (() => false);
+	const canShow = deps.canShow ?? (() => true);
 
 	let sequenceId = 0;
 	let rendererReady = false;
@@ -96,8 +100,24 @@ export function createHotkeyNotificationController(
 		}, durationMs);
 	};
 
+	const hideNow = () => {
+		sequenceId += 1;
+		clearTimers();
+		pendingPayload = null;
+		if (activeWindow && !activeWindow.isDestroyed()) {
+			activeWindow.webContents.send("hotkey-notification-update", null);
+			if (activeWindow.isVisible()) {
+				activeWindow.hide();
+			}
+		}
+	};
+
 	const show = (state: RecordingHotkeyNoticeState, shortcut?: string) => {
 		if (isHeadless()) return;
+		if (!canShow(state)) {
+			hideNow();
+			return;
+		}
 		clearTimers();
 		sequenceId += 1;
 
@@ -135,6 +155,7 @@ export function createHotkeyNotificationController(
 		if (!pendingPayload || !activeWindow || activeWindow.isDestroyed()) return;
 		const payload = pendingPayload;
 		pendingPayload = null;
+		if (!canShow(payload.state)) return;
 		presentPayload(activeWindow, payload);
 	};
 
@@ -153,6 +174,7 @@ export function createHotkeyNotificationController(
 	return {
 		show,
 		markReady,
+		hideNow,
 		resetWindow,
 		dispose,
 	};

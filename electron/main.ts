@@ -18,6 +18,7 @@ import {
 	type RecordingHotkeyAction,
 	type RecordingHotkeyNoticeState,
 	type ShortcutBinding,
+	type ShortcutsConfig,
 } from "../src/lib/shortcuts";
 import {
 	type AboutFacts,
@@ -49,6 +50,7 @@ import { disableHttpCacheForDevServer } from "./dev-http-cache";
 import { mainLogFile } from "./diagnostics/main-log-file";
 import { buildEditMenuSubmenu, type EditorUndoRedoChannel, routeEditorUndoRedo } from "./edit-menu";
 import {
+	commitShortcuts,
 	getGlobalShortcutBinding,
 	isGlobalShortcutAvailable,
 	loadAndRegisterGlobalShortcuts,
@@ -275,7 +277,31 @@ const hotkeyNotificationController = createHotkeyNotificationController({
 	},
 	isWayland: () => usesWaylandBackend(process.platform, app.commandLine, process.env),
 	isHeadless: () => process.env["HEADLESS"] === "true",
+	// On Linux `setContentProtection` is a no-op, so suppress in-recording overlay
+	// pills while frames are actively being captured to keep them out of the video.
+	canShow: (state) =>
+		!(
+			process.platform === "linux" &&
+			(isRecording || recordingStartPending) &&
+			state !== "stopped"
+		),
 });
+
+const VALID_HOTKEY_NOTICE_STATES = new Set<RecordingHotkeyNoticeState>([
+	"started",
+	"paused",
+	"resumed",
+	"stopped",
+	"selectSource",
+]);
+
+function isHudOverlaySender(sender: Electron.WebContents): boolean {
+	try {
+		return new URL(sender.getURL()).searchParams.get("windowType") === "hud-overlay";
+	} catch {
+		return false;
+	}
+}
 
 function formatShortcutForNotice(state: RecordingHotkeyNoticeState): string | undefined {
 	switch (state) {
@@ -1560,6 +1586,18 @@ appReady?.then(async () => {
 		return registerGlobalShortcuts(bindings);
 	});
 
+	ipcMain.handle("commit-shortcuts", (_, shortcuts: ShortcutsConfig) => {
+		return commitShortcuts(shortcuts, {
+			broadcastConfig: (saved) => {
+				for (const window of BrowserWindow.getAllWindows()) {
+					if (!window.isDestroyed()) {
+						window.webContents.send("shortcuts-changed", saved);
+					}
+				}
+			},
+		});
+	});
+
 	const trackedSuspendSenders = new Set<number>();
 	ipcMain.handle("set-global-shortcuts-suspended", (event, suspended: boolean) => {
 		const senderId = event.sender.id;
@@ -1585,8 +1623,12 @@ appReady?.then(async () => {
 
 	ipcMain.handle(
 		"show-hotkey-notification",
-		(_, state: RecordingHotkeyNoticeState, shortcut?: string) => {
-			showHotkeyNotification(state, shortcut);
+		(event, state: RecordingHotkeyNoticeState, shortcut?: string) => {
+			if (!isHudOverlaySender(event.sender)) return;
+			if (!VALID_HOTKEY_NOTICE_STATES.has(state)) return;
+			if (state === "started" && !isRecording && !recordingStartPending) return;
+			if ((state === "paused" || state === "resumed") && !isRecording) return;
+			showHotkeyNotification(state, typeof shortcut === "string" ? shortcut : undefined);
 		},
 	);
 
@@ -1750,6 +1792,9 @@ appReady?.then(async () => {
 			selectedSourceName = sourceName;
 			recordingStartPending = recording && preparing;
 			isRecording = recording && !preparing;
+			if (recording && process.platform === "linux") {
+				hotkeyNotificationController.hideNow();
+			}
 			setDisplaySleepBlocked(recording);
 			if (!tray) createTray();
 			updateTrayMenu(isRecording);

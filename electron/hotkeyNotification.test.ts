@@ -141,4 +141,34 @@ describe("createHotkeyNotificationController", () => {
 			id: 1,
 		});
 	});
+
+	it("suppresses and hides notifications when canShow vetoes display during capture", () => {
+		const fake = createFakeWindow(false);
+		let allowed = true;
+		const controller = createHotkeyNotificationController({
+			getOrCreateWindow: () => fake.win,
+			canShow: () => allowed,
+		});
+
+		controller.show("selectSource");
+		expect(fake.win.isVisible()).toBe(true);
+
+		// Capture starts on a backend that cannot exclude overlays (Linux): suppress & hide.
+		allowed = false;
+		controller.show("started");
+		expect(fake.hide).toHaveBeenCalledTimes(1);
+		expect(fake.win.isVisible()).toBe(false);
+
+		// Queued payload while loading is also suppressed if canShow flips false before readiness.
+		const loadingFake = createFakeWindow(true);
+		let loadingAllowed = true;
+		const loadingController = createHotkeyNotificationController({
+			getOrCreateWindow: () => loadingFake.win,
+			canShow: () => loadingAllowed,
+		});
+		loadingController.show("selectSource");
+		loadingAllowed = false;
+		loadingController.markReady(loadingFake.win);
+		expect(loadingFake.showInactive).not.toHaveBeenCalled();
+	});
 });

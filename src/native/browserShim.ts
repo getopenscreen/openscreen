@@ -158,6 +158,7 @@ function createShimElectronAPI() {
 		openShortcutsWindow: () => Promise.resolve(),
 		setGlobalShortcutsSuspended: () => Promise.resolve({ failedActions: [] }),
 		updateGlobalShortcuts: () => Promise.resolve({ success: true, failedActions: [] }),
+		commitShortcuts: () => Promise.resolve({ success: true, failedActions: [] }),
 		onShortcutsChanged: () => () => undefined,
 		onRecordingHotkeyAction: () => () => undefined,
 		showHotkeyNotification: () => Promise.resolve(),

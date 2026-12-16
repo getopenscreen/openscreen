@@ -162,4 +162,24 @@ describe("createRecordingHotkeyDeliverer", () => {
 		deliverer.markReady(fake.win.webContents);
 		expect(fake.send).not.toHaveBeenCalled();
 	});
+
+	it("keeps a queued Start when idle Pause or Resume arrives before readiness, and cancels on Stop", () => {
+		const deliverer = createRecordingHotkeyDeliverer();
+		const fakePause = createFakeHotkeyWindow(13);
+
+		deliverer.send(fakePause.win, "start");
+		deliverer.send(fakePause.win, "pause");
+		deliverer.send(fakePause.win, "resume");
+		deliverer.markReady(fakePause.win.webContents);
+
+		expect(fakePause.send).toHaveBeenCalledTimes(1);
+		expect(fakePause.send).toHaveBeenCalledWith("recording-hotkey-action", "start");
+
+		const fakeStop = createFakeHotkeyWindow(14);
+		deliverer.send(fakeStop.win, "start");
+		deliverer.send(fakeStop.win, "stop");
+		deliverer.markReady(fakeStop.win.webContents);
+
+		expect(fakeStop.send).not.toHaveBeenCalled();
+	});
 });

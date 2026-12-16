@@ -80,8 +80,8 @@ describe("useScreenRecorder explicit hotkey controls", () => {
 		expect(resumedIdle).toBe(false);
 
 		let stoppedIdle = true;
-		act(() => {
-			stoppedIdle = result.current.stopActiveRecording();
+		await act(async () => {
+			stoppedIdle = await result.current.stopActiveRecording();
 		});
 		expect(stoppedIdle).toBe(false);
 
@@ -128,16 +128,42 @@ describe("useScreenRecorder explicit hotkey controls", () => {
 		expect(api.resumeNativeWindowsRecording).toHaveBeenCalledTimes(1);
 		expect(result.current.paused).toBe(false);
 
-		// Stop stops the recording
+		// Stop stops the recording and invokes onStopped before switching to editor
+		const callOrder: string[] = [];
+		api.switchToEditor = vi.fn(async () => {
+			callOrder.push("switchToEditor");
+		});
 		let didStop = false;
-		act(() => {
-			didStop = result.current.stopActiveRecording();
+		await act(async () => {
+			didStop = await result.current.stopActiveRecording(() => {
+				callOrder.push("onStopped");
+			});
 		});
 		expect(didStop).toBe(true);
-		await act(async () => {
-			await Promise.resolve();
-		});
 		expect(api.stopNativeWindowsRecording).toHaveBeenCalledWith(false);
+		expect(callOrder).toEqual(["onStopped", "switchToEditor"]);
+	});
+
+	it("returns false and omits onStopped when stopping a native Windows recording fails", async () => {
+		api.stopNativeWindowsRecording = vi.fn(async () => ({
+			success: false,
+			error: "Encoder stalled",
+		}));
+		const { result } = renderHook(() => useScreenRecorder());
+
+		await act(async () => {
+			const outcome = await result.current.startRecordingImmediately();
+			expect(outcome).toEqual({ kind: "started" });
+		});
+
+		const onStopped = vi.fn();
+		let didStop = true;
+		await act(async () => {
+			didStop = await result.current.stopActiveRecording(onStopped);
+		});
+		expect(didStop).toBe(false);
+		expect(onStopped).not.toHaveBeenCalled();
+		expect(api.switchToEditor).not.toHaveBeenCalled();
 	});
 
 	it("cancels and discards a pending native Windows start when stopActiveRecording runs mid-startup", async () => {
@@ -164,8 +190,8 @@ describe("useScreenRecorder explicit hotkey controls", () => {
 
 		// Stop arrives before startNativeWindowsRecording resolves.
 		let didStop = false;
-		act(() => {
-			didStop = result.current.stopActiveRecording();
+		await act(async () => {
+			didStop = await result.current.stopActiveRecording();
 		});
 		expect(didStop).toBe(true);
 

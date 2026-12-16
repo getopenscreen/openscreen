@@ -102,6 +102,18 @@ export function createRecordingHotkeyDeliverer() {
 			win.webContents.send("recording-hotkey-action", action);
 			return;
 		}
+		const existing = pendingByWindow.get(id);
+		if (existing?.action === "start") {
+			// Idle pause/resume before a booting HUD mounts must not replace a queued Start.
+			if (action === "pause" || action === "resume") {
+				return;
+			}
+			// Stop cancels a queued Start before the HUD even finishes mounting.
+			if (action === "stop") {
+				pendingByWindow.delete(id);
+				return;
+			}
+		}
 		// Keep only the latest pending action while the window is still mounting.
 		pendingByWindow.set(id, { win, action });
 	};

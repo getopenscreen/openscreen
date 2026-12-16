@@ -89,6 +89,22 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
 	const persistShortcutsWithResult = useCallback(
 		async (config?: ShortcutsConfig): Promise<PersistShortcutsResult> => {
 			const configToSave = config ?? shortcuts;
+
+			// Prefer the main-process serialized transaction so concurrent saves from
+			// separate windows cannot interleave OS registration, disk writes, or rollbacks.
+			if (window.electronAPI?.commitShortcuts) {
+				try {
+					const result = await window.electronAPI.commitShortcuts(configToSave);
+					return {
+						success: result.success,
+						failedActions: result.failedActions ?? [],
+						...(result.saveFailed ? { saveFailed: true } : {}),
+					};
+				} catch {
+					return { success: false, failedActions: [], saveFailed: true };
+				}
+			}
+
 			const previousGlobal = extractGlobalShortcuts(shortcuts);
 			let updatedGlobalMode: "all" | "openApp" | null = null;
 

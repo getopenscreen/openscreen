@@ -594,6 +594,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	saveShortcuts: (shortcuts: unknown) => {
 		return ipcRenderer.invoke("save-shortcuts", shortcuts);
 	},
+	commitShortcuts: (shortcuts: unknown) => {
+		return ipcRenderer.invoke("commit-shortcuts", shortcuts);
+	},
 	onShortcutsChanged: (callback: (shortcuts: Record<string, unknown>) => void) => {
 		const listener = (_event: unknown, shortcuts: Record<string, unknown>) => callback(shortcuts);
 		ipcRenderer.on("shortcuts-changed", listener);

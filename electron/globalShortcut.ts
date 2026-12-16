@@ -212,17 +212,26 @@ export function registerGlobalShortcuts(
 		unregisteredFromPrevious.push({ action, entry: prev });
 	};
 
-	const rollback = () => {
+	const rollback = (): GlobalShortcutAction[] => {
 		for (const acc of newlyRegistered) {
 			globalShortcut.unregister(acc);
 		}
+		const failedRollback = new Set<GlobalShortcutAction>();
 		for (const { action, entry } of unregisteredFromPrevious) {
-			globalShortcut.register(entry.accelerator, activeHandlers[action]);
+			if (!globalShortcut.register(entry.accelerator, activeHandlers[action])) {
+				failedRollback.add(action);
+				console.warn(
+					`Failed to restore global shortcut during rollback (${action}): ${entry.accelerator}`,
+				);
+			}
 		}
 		activeEntries.clear();
 		for (const [action, entry] of previousEntries) {
-			activeEntries.set(action, entry);
+			if (!failedRollback.has(action)) {
+				activeEntries.set(action, entry);
+			}
 		}
+		return GLOBAL_SHORTCUT_ACTIONS.filter((action) => failedRollback.has(action));
 	};
 
 	// Phase 1: register keys that aren't currently held by another of our own actions.
@@ -277,11 +286,14 @@ export function registerGlobalShortcuts(
 		}
 
 		if (phase2Failed.length > 0) {
-			rollback();
+			const rollbackFailed = rollback();
+			const combinedFailed = GLOBAL_SHORTCUT_ACTIONS.filter(
+				(action) => phase2Failed.includes(action) || rollbackFailed.includes(action),
+			);
 			console.warn(
 				`Failed to swap global shortcut(s): ${phase2Failed.map((a) => `${a}=${accelerators[a]}`).join(", ")}`,
 			);
-			return { success: false, failedActions: phase2Failed };
+			return { success: false, failedActions: combinedFailed };
 		}
 	}
 
@@ -446,4 +458,72 @@ export function unregisterAllGlobalShortcuts(): void {
 	globalShortcut.unregisterAll();
 	activeEntries.clear();
 	suspendTokens.clear();
+}
+
+export interface CommitShortcutsResult {
+	success: boolean;
+	failedActions: GlobalShortcutAction[];
+	saveFailed?: boolean;
+	error?: string;
+}
+
+let commitQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Serializes OS global-shortcut registration, disk persistence, and window
+ * broadcast into a single ordered transaction on the main process.
+ *
+ * Concurrent Saves from separate windows (editor dialog vs standalone window)
+ * execute strictly in sequence, and a disk-write failure always rolls back to
+ * the immediate pre-transaction global bindings rather than a stale renderer
+ * snapshot.
+ */
+export function commitShortcuts(
+	config: ShortcutsConfig,
+	options: {
+		writeConfig?: (shortcuts: ShortcutsConfig) => Promise<void>;
+		broadcastConfig?: (shortcuts: ShortcutsConfig) => void;
+	} = {},
+): Promise<CommitShortcutsResult> {
+	const writeConfig =
+		options.writeConfig ??
+		((shortcuts) => fs.writeFile(SHORTCUTS_FILE, JSON.stringify(shortcuts, null, 2), "utf-8"));
+
+	const run = async (): Promise<CommitShortcutsResult> => {
+		const previousGlobal: GlobalShortcutBindings = {
+			startRecording: getGlobalShortcutBinding("startRecording"),
+			pauseRecording: getGlobalShortcutBinding("pauseRecording"),
+			resumeRecording: getGlobalShortcutBinding("resumeRecording"),
+			stopRecording: getGlobalShortcutBinding("stopRecording"),
+			openApp: getGlobalShortcutBinding("openApp"),
+		};
+
+		const registration = registerGlobalShortcuts(extractGlobalShortcuts(config));
+		if (!registration.success) {
+			return { success: false, failedActions: registration.failedActions };
+		}
+
+		try {
+			await writeConfig(config);
+		} catch (error) {
+			console.error("Failed to save shortcuts:", error);
+			const rollbackResult = registerGlobalShortcuts(previousGlobal);
+			return {
+				success: false,
+				failedActions: rollbackResult.failedActions,
+				saveFailed: true,
+				error: String(error),
+			};
+		}
+
+		options.broadcastConfig?.(config);
+		return { success: true, failedActions: [] };
+	};
+
+	const next = commitQueue.then(run, run);
+	commitQueue = next.then(
+		() => undefined,
+		() => undefined,
+	);
+	return next;
 }

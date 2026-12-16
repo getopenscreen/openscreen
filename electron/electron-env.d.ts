@@ -515,6 +515,12 @@ interface Window {
 		>;
 		getShortcuts: () => Promise<Record<string, unknown> | null>;
 		saveShortcuts: (shortcuts: unknown) => Promise<{ success: boolean; error?: string }>;
+		commitShortcuts?: (shortcuts: import("../src/lib/shortcuts").ShortcutsConfig) => Promise<{
+			success: boolean;
+			failedActions: import("../src/lib/shortcuts").GlobalShortcutAction[];
+			saveFailed?: boolean;
+			error?: string;
+		}>;
 		onShortcutsChanged?: (callback: (shortcuts: Record<string, unknown>) => void) => () => void;
 		updateGlobalShortcut: (binding: {
 			key: string;

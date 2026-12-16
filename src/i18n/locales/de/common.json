@@ -49,7 +49,8 @@
 		"saveDiagnostics": "Diagnosedaten speichern",
 		"starOnGithub": "Stern auf GitHub geben",
 		"permissions": "Berechtigungen …",
-		"closeNotification": "Benachrichtigung schließen"
+		"closeNotification": "Benachrichtigung schließen",
+		"keyboardShortcuts": "Tastenkürzel…"
 	},
 	"updates": {
 		"available": "OpenScreen {{latestVersion}} ist verfügbar. Du verwendest {{currentVersion}}.",

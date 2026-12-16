@@ -7,6 +7,7 @@ installBrowserShims();
 
 import { CountdownOverlay } from "./components/launch/CountdownOverlay.tsx";
 import { FloatingCameraPreview } from "./components/launch/FloatingCameraPreview";
+import { HotkeyNotificationOverlay } from "./components/launch/HotkeyNotificationOverlay";
 import { LaunchWindow } from "./components/launch/LaunchWindow";
 import { NotesWindow } from "./components/launch/NotesWindow.tsx";
 import { SourceSelector } from "./components/launch/SourceSelector";
@@ -33,6 +34,11 @@ const ShortcutsConfigDialog = lazy(() =>
 		default: module.ShortcutsConfigDialog,
 	})),
 );
+const ShortcutsWindow = lazy(() =>
+	import("./components/launch/ShortcutsWindow").then((module) => ({
+		default: module.ShortcutsWindow,
+	})),
+);
 const ProviderSettingsDialog = lazy(() =>
 	import("./components/ai-edition/ProviderSettings").then((module) => ({
 		default: module.ProviderSettingsDialog,
@@ -53,7 +59,15 @@ export default function App() {
 			setWindowType(type);
 		}
 
-		if (["hud-overlay", "source-selector", "countdown-overlay", "camera-preview"].includes(type)) {
+		if (
+			[
+				"hud-overlay",
+				"source-selector",
+				"countdown-overlay",
+				"camera-preview",
+				"hotkey-notification",
+			].includes(type)
+		) {
 			document.body.style.background = "transparent";
 			document.documentElement.style.background = "transparent";
 			document.getElementById("root")?.style.setProperty("background", "transparent");
@@ -61,7 +75,7 @@ export default function App() {
 
 		// HUD is a fixed-size BrowserWindow; pin the document shell and hide overflow
 		// so the renderer can't introduce scrollbars (see issue #305).
-		if (type === "hud-overlay" || type === "camera-preview") {
+		if (type === "hud-overlay" || type === "camera-preview" || type === "hotkey-notification") {
 			document.documentElement.style.height = "100%";
 			document.documentElement.style.overflow = "hidden";
 			document.body.style.height = "100%";
@@ -96,6 +110,14 @@ export default function App() {
 				return <SourceSelector />;
 			case "countdown-overlay":
 				return <CountdownOverlay />;
+			case "hotkey-notification":
+				return <HotkeyNotificationOverlay />;
+			case "shortcuts":
+				return (
+					<Suspense fallback={null}>
+						<ShortcutsWindow />
+					</Suspense>
+				);
 			case "permissions":
 				return <PermissionsWindow />;
 			case "cli-export":
@@ -176,8 +198,10 @@ export default function App() {
 	return (
 		<TooltipProvider>
 			{showNotes ? <NotesWindow /> : content}
-			{/* The HUD mounts its own, placed clear of the bar (LaunchWindow). */}
-			{windowType !== "hud-overlay" && <Toaster />}
+			{/* The HUD mounts its own, placed clear of the bar (LaunchWindow); transient overlays render none. */}
+			{windowType !== "hud-overlay" &&
+				windowType !== "hotkey-notification" &&
+				windowType !== "countdown-overlay" && <Toaster />}
 		</TooltipProvider>
 	);
 }

@@ -1,4 +1,4 @@
-import { Check, X } from "lucide-react";
+import { Check, Keyboard, X } from "lucide-react";
 import { memo, useEffect, useRef } from "react";
 import { useAudioLevelMeter } from "../../hooks/useAudioLevelMeter";
 import type { CameraDevice } from "../../hooks/useCameraDevices";
@@ -27,6 +27,7 @@ export interface HudDeviceSettingsLabels {
 	about: string;
 	checkForUpdates: string;
 	checkingForUpdates: string;
+	shortcuts?: string;
 	cameraQuality: string;
 	cameraQualityOptions: Record<WebcamQualityId, string>;
 }
@@ -106,6 +107,7 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 	onSelectMic,
 	onSelectCamera,
 	onCheckForUpdates,
+	onOpenShortcuts,
 	onClose,
 	panelRef,
 }: {
@@ -129,6 +131,7 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 	onSelectMic: (device: MicrophoneDevice) => void;
 	onSelectCamera: (device: CameraDevice) => void;
 	onCheckForUpdates: () => void;
+	onOpenShortcuts?: () => void;
 	onClose: () => void;
 	panelRef: (el: HTMLDivElement | null) => void;
 }) {
@@ -235,6 +238,23 @@ export const HudDeviceSettings = memo(function HudDeviceSettings({
 						error={previewError}
 						unavailableLabel={labels.previewUnavailable}
 					/>
+				</>
+			) : null}
+
+			{onOpenShortcuts && labels.shortcuts ? (
+				<>
+					<div className={styles.hudMenuSectionLabel}>{labels.shortcuts}</div>
+					<button
+						type="button"
+						data-testid="hud-open-shortcuts"
+						onClick={onOpenShortcuts}
+						className={styles.languageMenuItem}
+					>
+						<span className="flex items-center gap-2 truncate">
+							<Keyboard size={14} className="shrink-0 opacity-75" />
+							<span className="truncate">{labels.shortcuts}</span>
+						</span>
+					</button>
 				</>
 			) : null}
 

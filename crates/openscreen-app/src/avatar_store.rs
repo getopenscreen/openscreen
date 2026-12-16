@@ -842,14 +842,19 @@ pub fn stitch_video_chunks_with_audio(
     cmd.arg("-i").arg(master_wav);
 
     let mut filter = String::new();
-    // Normalize input 0 first, then match all subsequent chunks' resolution via `scale2ref`.
-    filter.push_str("[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v0];");
+    // Normalize input 0 first, then chain `scale2ref` pass-through `[r0]..[r{n-1}]` so every pad
+    // has a single consumer (required by FFmpeg <= 6.x as well as FFmpeg 7/8).
+    filter.push_str(
+        "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[r0];",
+    );
     for i in 1..chunk_mp4s.len() {
+        let prev = i - 1;
         filter.push_str(&format!(
-            "[{i}:v][v0]scale2ref=flags=bicubic[vs{i}][vr{i}];[vr{i}]nullsink;[vs{i}]fps=25,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v{i}];"
+            "[{i}:v][r{prev}]scale2ref=flags=bicubic[vs{i}][r{i}];[vs{i}]fps=25,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v{i}];"
         ));
     }
-    for i in 0..chunk_mp4s.len() {
+    filter.push_str(&format!("[r{}]", chunk_mp4s.len() - 1));
+    for i in 1..chunk_mp4s.len() {
         filter.push_str(&format!("[v{i}]"));
     }
     filter.push_str(&format!("concat=n={}:v=1:a=0[vout]", chunk_mp4s.len()));

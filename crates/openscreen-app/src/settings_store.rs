@@ -3575,9 +3575,9 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
         }
     }
     let names: &[&str] = if cfg!(windows) {
-        &["ffmpeg.exe", "ffmpeg"]
+        &["ffmpeg-shared.exe", "ffmpeg.exe", "ffmpeg-shared", "ffmpeg"]
     } else {
-        &["ffmpeg"]
+        &["ffmpeg-shared", "ffmpeg"]
     };
     if let Some(found) = find_binary_candidate(names) {
         return Some(found);

@@ -124,9 +124,13 @@ pub struct McpAvatarStatus {
     pub has_portrait: bool,
     pub has_voice_sample: bool,
     pub has_video_sample: bool,
+    #[serde(default)]
+    pub has_idle_loop: bool,
     pub voice_duration_sec: Option<f64>,
     pub portrait_path: Option<String>,
     pub voice_sample_path: Option<String>,
+    #[serde(default)]
+    pub idle_loop_path: Option<String>,
     pub avatar_model: String,
     pub avatar_resolution: String,
     pub fal_key_configured: bool,
@@ -177,6 +181,64 @@ pub struct McpGenerateAvatarClipOutcome {
     pub placement: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpEnsureAvatarIdleLoopRequest {
+    pub avatar_model: Option<String>,
+    pub resolution: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpEnsureAvatarIdleLoopOutcome {
+    pub ready: bool,
+    pub idle_loop_path: String,
+    pub generated_now: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAvatarTimelineSegmentInput {
+    pub start_sec: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAvatarTimelineSegmentResolved {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpGenerateAvatarTimelineRequest {
+    pub clip_id: Option<String>,
+    pub segments: Vec<McpAvatarTimelineSegmentInput>,
+    pub avatar_model: Option<String>,
+    pub resolution: Option<String>,
+    pub prompt: Option<String>,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpGenerateAvatarTimelineOutcome {
+    pub clip_id: String,
+    pub asset_id: String,
+    pub video_path: String,
+    pub audio_path: String,
+    pub duration_sec: f64,
+    pub cues: Vec<McpAvatarTimelineSegmentResolved>,
+    pub idle_loop_path: Option<String>,
+    pub avatar_model: String,
+    pub resolution: String,
+    pub voice_model: String,
+    pub used_cloned_voice: bool,
+    pub word_count: usize,
+}
+
 /// Optional host-runtime backend injected by `openscreen-app` so MCP tools can inspect
 /// redacted vault status and invoke real TTS synthesis + FFmpeg clip building + Pipeline B
 /// personal avatar generation without introducing a circular crate dependency.
@@ -197,9 +259,11 @@ pub trait McpSpeechBackend: Send + Sync {
             has_portrait: false,
             has_voice_sample: false,
             has_video_sample: false,
+            has_idle_loop: false,
             voice_duration_sec: None,
             portrait_path: None,
             voice_sample_path: None,
+            idle_loop_path: None,
             avatar_model: "omnihuman-v1.5".into(),
             avatar_resolution: "1080p".into(),
             fal_key_configured: self.provider_configured("fal"),
@@ -220,6 +284,27 @@ pub trait McpSpeechBackend: Send + Sync {
         _req: &McpGenerateAvatarClipRequest,
     ) -> Result<McpGenerateAvatarClipOutcome> {
         anyhow::bail!("Avatar generation backend is unavailable in headless mode")
+    }
+    fn ensure_avatar_idle_loop(
+        &self,
+        _req: &McpEnsureAvatarIdleLoopRequest,
+    ) -> Result<McpEnsureAvatarIdleLoopOutcome> {
+        anyhow::bail!("Avatar idle-loop backend is unavailable in headless mode")
+    }
+    fn generate_avatar_timeline_into_doc(
+        &self,
+        _doc: &mut AxcutDocument,
+        _req: &McpGenerateAvatarTimelineRequest,
+    ) -> Result<McpGenerateAvatarTimelineOutcome> {
+        anyhow::bail!("Avatar timeline backend is unavailable in headless mode")
+    }
+    fn switch_clip_camera_source_in_doc(
+        &self,
+        _doc: &mut AxcutDocument,
+        _clip_id: Option<&str>,
+        _source: openscreen_core::document::CameraTrackSource,
+    ) -> Result<Value> {
+        anyhow::bail!("Camera source switching backend is unavailable in headless mode")
     }
 }
 
@@ -634,6 +719,74 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
                 read_only_hint: false,
                 destructive_hint: false,
                 open_world_hint: true,
+            },
+        },
+        McpToolDefinition {
+            name: "ensureAvatarIdleLoop",
+            description: "Ensure the user's personal Avatar has a reusable silent breathing/blinking Idle Loop video (`avatar/idle_loop.mp4`). Generates it once on fal.ai if missing and caches it across all future projects ($0 thereafter).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "avatarModel": { "type": "string", "enum": ["omnihuman-v1.5", "kling-avatar-v2-pro", "creatify-aurora"] },
+                    "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"] }
+                }
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: true,
+            },
+        },
+        McpToolDefinition {
+            name: "generateAvatarTimeline",
+            description: "Generate a full per-clip AI Avatar camera + voice track from timed speech cues (`segments: [{ startSec, text }]`), automatically inserting the reusable silent Idle Loop before, between, and after spoken cues, chunking long segments at natural silence boundaries, and syncing the clip's transcript & captions to exact cue timestamps.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "clipId": { "type": "string", "description": "Optional target clip ID (defaults to first non-synth clip). Scoped strictly to this single clip." },
+                    "segments": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "Ordered timed speech cues for this clip (in seconds from clip start). Gaps before/between/after cues are filled with the silent Idle Loop.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "startSec": { "type": "number", "minimum": 0 },
+                                "text": { "type": "string" }
+                            },
+                            "required": ["startSec", "text"]
+                        }
+                    },
+                    "avatarModel": { "type": "string", "enum": ["omnihuman-v1.5", "kling-avatar-v2-pro", "creatify-aurora"] },
+                    "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"] },
+                    "prompt": { "type": "string", "description": "Optional subtle visual/lighting guidance." },
+                    "language": { "type": "string", "default": "en" }
+                },
+                "required": ["projectId", "segments"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: true,
+            },
+        },
+        McpToolDefinition {
+            name: "switchClipCameraSource",
+            description: "Switch a clip's active SSOT camera source between its filmed webcam (`recorded`) and its generated AI Avatar (`avatar`), atomically switching video, microphone/avatar audio, and transcript/captions.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string" },
+                    "clipId": { "type": "string", "description": "Optional target clip ID (defaults to first non-synth clip)." },
+                    "source": { "type": "string", "enum": ["recorded", "avatar"] }
+                },
+                "required": ["projectId", "source"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: false,
+                destructive_hint: false,
+                open_world_hint: false,
             },
         },
     ]
@@ -1437,9 +1590,11 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
                     has_portrait: false,
                     has_voice_sample: false,
                     has_video_sample: false,
+                    has_idle_loop: false,
                     voice_duration_sec: None,
                     portrait_path: None,
                     voice_sample_path: None,
+                    idle_loop_path: None,
                     avatar_model: "omnihuman-v1.5".into(),
                     avatar_resolution: "1080p".into(),
                     fal_key_configured: std::env::var("FAL_KEY")
@@ -1577,6 +1732,144 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             apply_project_mutation(ctx, name, project_id, true, |doc| {
                 let out = backend.generate_avatar_clip_into_doc(doc, &req)?;
                 Ok(serde_json::to_value(out)?)
+            })
+        }
+
+        "ensureAvatarIdleLoop" => {
+            let Some(backend) = ctx.speech_backend.as_ref() else {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "avatar_backend_unavailable",
+                    "message": "Avatar idle-loop generation requires the running OpenScreen app MCP server."
+                }));
+            };
+            let status = backend.avatar_status();
+            if !status.ready {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "avatar_not_configured",
+                    "message": "Personal Avatar is not configured yet (portrait missing).",
+                    "status": status
+                }));
+            }
+            if !status.has_idle_loop && !status.fal_key_configured {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "missing_fal_key",
+                    "message": "fal.ai API key is not configured."
+                }));
+            }
+            let req = McpEnsureAvatarIdleLoopRequest {
+                avatar_model: args
+                    .get("avatarModel")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                resolution: args
+                    .get("resolution")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            let out = backend.ensure_avatar_idle_loop(&req)?;
+            McpCallToolResult::ok_json(&out)
+        }
+
+        "generateAvatarTimeline" => {
+            let project_id = require_str(args, "projectId")?;
+            let segs_arr = args
+                .get("segments")
+                .and_then(Value::as_array)
+                .ok_or_else(|| anyhow::anyhow!("missing required array argument `segments`"))?;
+            let mut segments = Vec::with_capacity(segs_arr.len());
+            for item in segs_arr {
+                let start_sec = item
+                    .get("startSec")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+                    .max(0.0);
+                let text = item
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if !text.is_empty() {
+                    segments.push(McpAvatarTimelineSegmentInput { start_sec, text });
+                }
+            }
+            if segments.is_empty() {
+                return Ok(McpCallToolResult::err(
+                    "`segments` must contain at least one cue with non-empty `text`",
+                ));
+            }
+            let Some(backend) = ctx.speech_backend.as_ref() else {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "avatar_backend_unavailable",
+                    "message": "Avatar timeline generation requires the running OpenScreen app MCP server."
+                }));
+            };
+            let status = backend.avatar_status();
+            if !status.ready {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "avatar_not_configured",
+                    "message": "Personal Avatar is not configured yet (portrait missing).",
+                    "status": status
+                }));
+            }
+            if !status.fal_key_configured {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "missing_fal_key",
+                    "message": "fal.ai API key is not configured."
+                }));
+            }
+            let req = McpGenerateAvatarTimelineRequest {
+                clip_id: args
+                    .get("clipId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                segments,
+                avatar_model: args
+                    .get("avatarModel")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                resolution: args
+                    .get("resolution")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                prompt: args
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                language: args
+                    .get("language")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            let backend = Arc::clone(backend);
+            apply_project_mutation(ctx, name, project_id, true, |doc| {
+                let out = backend.generate_avatar_timeline_into_doc(doc, &req)?;
+                Ok(serde_json::to_value(out)?)
+            })
+        }
+
+        "switchClipCameraSource" => {
+            let project_id = require_str(args, "projectId")?;
+            let source_str = require_str(args, "source")?;
+            let target = match source_str.to_ascii_lowercase().as_str() {
+                "recorded" => openscreen_core::document::CameraTrackSource::Recorded,
+                "avatar" => openscreen_core::document::CameraTrackSource::Avatar,
+                other => {
+                    return Ok(McpCallToolResult::err(format!(
+                        "invalid `source` `{other}` — expected `recorded` or `avatar`"
+                    )));
+                }
+            };
+            let clip_id = args.get("clipId").and_then(Value::as_str).map(str::to_owned);
+            let Some(backend) = ctx.speech_backend.as_ref() else {
+                return McpCallToolResult::err_json(&json!({
+                    "error": "avatar_backend_unavailable",
+                    "message": "Camera source switching requires the running OpenScreen app MCP server."
+                }));
+            };
+            let backend = Arc::clone(backend);
+            apply_project_mutation(ctx, name, project_id, false, |doc| {
+                backend.switch_clip_camera_source_in_doc(doc, clip_id.as_deref(), target)
             })
         }
 

@@ -2746,69 +2746,53 @@ pub(crate) fn build_inspector_controls(
                     });
                     y += 42.0;
                 } else {
-                    controls.push(PanelControl {
-                        id: "lay.av.script".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 68.0 },
-                        kind: PanelControlKind::TextInput,
-                        label: if is_fr {
-                            "Texte que votre avatar va dire…"
+                    let stored_cues = active_ct.map(|ct| ct.avatar_cues.len()).unwrap_or(0);
+                    let hint_txt = if stored_cues > 0 {
+                        if is_fr {
+                            format!(
+                                "{stored_cues} bloc(s) de parole placés sur ce clip · ouvrez la timeline pour ajuster ou régénérer."
+                            )
                         } else {
-                            "What should your avatar say…"
+                            format!(
+                                "{stored_cues} timed speech cue(s) on this clip · open the Script Timeline to adjust or regenerate."
+                            )
                         }
-                        .into(),
-                        value_label: state.layout_avatar_script.clone(),
-                        active: state.focused_input == Some(InputFocusTarget::LayoutAvatarScript),
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::FocusSettingsField(
-                            InputFocusTarget::LayoutAvatarScript,
-                        ),
-                    });
-                    y += 74.0;
+                    } else if is_fr {
+                        "Placez vos pilules de texte sur ce clip — des boucles Idle comblent automatiquement les pauses.".to_owned()
+                    } else {
+                        "Place timed speech pills on this clip — reusable Idle Loops fill pauses automatically.".to_owned()
+                    };
                     controls.push(PanelControl {
                         id: "lay.av.scriptHint".into(),
-                        rect: RectF { x: ix, y, width: iw, height: 28.0 },
+                        rect: RectF { x: ix, y, width: iw, height: 48.0 },
                         kind: PanelControlKind::SectionHeader,
-                        label: if is_fr {
-                            "Génère la voix + la piste caméra sur ce clip (le layout gère PiP / plein écran)."
-                        } else {
-                            "Generates voice + camera track on this clip (layout controls PiP / Fullscreen)."
-                        }
-                        .into(),
+                        label: hint_txt,
                         value_label: String::new(),
                         active: false,
                         slider_frac: 0.0,
                         swatch_colors: None,
-                        visual: ControlVisual::Default,
+                        visual: ControlVisual::DashedNotice,
                         action: InspectorControlAction::None,
                     });
-                    y += 34.0;
+                    y += 56.0;
 
-                    let can_gen = !state.layout_avatar_script.trim().is_empty() && has_clips;
                     controls.push(PanelControl {
-                        id: "lay.av.genScript".into(),
+                        id: "lay.av.openStudio".into(),
                         rect: RectF { x: ix, y, width: iw, height: 34.0 },
                         kind: PanelControlKind::ActionButton,
-                        label: if has_avatar_on_clip {
-                            if is_fr {
-                                "✨ Régénérer caméra avatar"
-                            } else {
-                                "✨ Regenerate Avatar Cam"
-                            }
-                        } else if is_fr {
-                            "✨ Générer caméra avatar"
+                        label: if is_fr {
+                            "✨ Ouvrir la timeline script…"
                         } else {
-                            "✨ Generate Avatar Cam"
+                            "✨ Open Script Timeline…"
                         }
                         .into(),
                         value_label: String::new(),
-                        active: can_gen,
+                        active: has_clips,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
-                        action: if can_gen {
-                            InspectorControlAction::GenerateLayoutAvatarFromScript
+                        action: if has_clips {
+                            InspectorControlAction::OpenAvatarScriptStudio
                         } else {
                             InspectorControlAction::None
                         },
@@ -3368,11 +3352,14 @@ pub(crate) fn build_inspector_controls(
                         let mut sorted_clips = state.doc.timeline.clips.clone();
                         sorted_clips.sort_by(|a, b| a.timeline_start_sec.total_cmp(&b.timeline_start_sec));
 
-                        // Merge contiguous clips from the same source recording (e.g. `[Clip 1A] [✨ speech] [Clip 1B]`)
-                        // into ONE continuous Descript paragraph so inserted words sit seamlessly inline!
+                        // Round 26 — 1-to-1 per-clip separation matching v2.5 & the Main Clip Track:
+                        // every real timeline clip (including Pipeline A generative speech insertions)
+                        // renders under its own distinct clip header (`Clip 1`, `Clip 2 · ✨ AI Insertion`, `Clip 3`).
+                        let is_fr_tr = state.locale.to_ascii_lowercase().starts_with("fr");
                         struct ProseBlock<'a> {
                             block_num: usize,
-                            root_asset_id: String,
+                            clip_id: Option<String>,
+                            is_synth: bool,
                             asset_lbl: String,
                             tl_start: f64,
                             tl_end: f64,
@@ -3384,7 +3371,8 @@ pub(crate) fn build_inspector_controls(
                         if sorted_clips.is_empty() {
                             blocks.push(ProseBlock {
                                 block_num: 1,
-                                root_asset_id: String::new(),
+                                clip_id: None,
+                                is_synth: false,
                                 asset_lbl: "Recording".into(),
                                 tl_start: 0.0,
                                 tl_end: 0.0,
@@ -3394,45 +3382,39 @@ pub(crate) fn build_inspector_controls(
                             });
                         } else {
                             for (ci, clip) in sorted_clips.iter().enumerate() {
-                                let root_aid = clip
-                                    .inserted_speech
-                                    .as_ref()
-                                    .map(|m| m.parent_source_asset_id.clone())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or_else(|| clip.asset_id.clone());
+                                let is_synth = clip.is_synth_speech();
                                 let c_words: Vec<_> = words
                                     .iter()
                                     .filter(|w| w.clip_id.as_deref() == Some(clip.id.as_str()))
                                     .collect();
-                                if let Some(last) = blocks.last_mut().filter(|b| {
-                                    !root_aid.is_empty() && b.root_asset_id == root_aid
-                                }) {
-                                    last.tl_end = last.tl_end.max(clip.timeline_end_sec);
-                                    if !clip.is_synth_speech() {
-                                        last.clip_s1 = last.clip_s1.max(clip.resolved_source_end_sec());
+                                let bnum = ci + 1;
+                                let asset_lbl = if is_synth {
+                                    if is_fr_tr {
+                                        "✨ Insertion IA".to_owned()
+                                    } else {
+                                        "✨ AI Insertion".to_owned()
                                     }
-                                    last.words.extend(c_words);
                                 } else {
-                                    let bnum = blocks.len() + 1;
-                                    let asset_lbl = state
+                                    state
                                         .doc
                                         .assets
                                         .iter()
-                                        .find(|a| a.id == root_aid)
+                                        .find(|a| a.id == clip.asset_id)
                                         .map(|a| a.label.clone())
                                         .filter(|s| !s.is_empty())
-                                        .unwrap_or_else(|| format!("Clip {}", ci + 1));
-                                    blocks.push(ProseBlock {
-                                        block_num: bnum,
-                                        root_asset_id: root_aid,
-                                        asset_lbl,
-                                        tl_start: clip.timeline_start_sec,
-                                        tl_end: clip.timeline_end_sec,
-                                        clip_s0: clip.source_start_sec,
-                                        clip_s1: clip.resolved_source_end_sec(),
-                                        words: c_words,
-                                    });
-                                }
+                                        .unwrap_or_else(|| format!("Clip {bnum}"))
+                                };
+                                blocks.push(ProseBlock {
+                                    block_num: bnum,
+                                    clip_id: Some(clip.id.clone()),
+                                    is_synth,
+                                    asset_lbl,
+                                    tl_start: clip.timeline_start_sec,
+                                    tl_end: clip.timeline_end_sec,
+                                    clip_s0: clip.source_start_sec,
+                                    clip_s1: clip.resolved_source_end_sec(),
+                                    words: c_words,
+                                });
                             }
                         }
 
@@ -3464,6 +3446,21 @@ pub(crate) fn build_inspector_controls(
                             if block.words.is_empty() {
                                 continue;
                             }
+                            if seen_non_empty > 0 {
+                                controls.push(PanelControl {
+                                    id: format!("tr.clipDiv.{}", block.block_num),
+                                    rect: RectF { x: ix, y: y - 4.0, width: iw, height: 1.0 },
+                                    kind: PanelControlKind::SectionHeader,
+                                    label: String::new(),
+                                    value_label: String::new(),
+                                    active: false,
+                                    slider_frac: 0.0,
+                                    swatch_colors: None,
+                                    visual: ControlVisual::DividerLine,
+                                    action: InspectorControlAction::None,
+                                });
+                                y += 8.0;
+                            }
                             seen_non_empty += 1;
                             let is_last_block = seen_non_empty == total_non_empty;
                             let block_num = block.block_num;
@@ -3473,17 +3470,26 @@ pub(crate) fn build_inspector_controls(
                                 format_timecode(block.tl_start),
                                 format_timecode(block.tl_end)
                             );
+                            let hdr_action = if block.is_synth {
+                                block
+                                    .clip_id
+                                    .clone()
+                                    .map(InspectorControlAction::SelectInsertedSpeechClip)
+                                    .unwrap_or(InspectorControlAction::None)
+                            } else {
+                                InspectorControlAction::None
+                            };
                             controls.push(PanelControl {
                                 id: format!("tr.clipHdr.{block_num}"),
                                 rect: RectF { x: ix, y, width: iw, height: 34.0 },
                                 kind: PanelControlKind::SectionHeader,
                                 label: block.asset_lbl,
                                 value_label: sub_lbl,
-                                active: false,
+                                active: block.is_synth,
                                 slider_frac: 0.0,
                                 swatch_colors: None,
                                 visual: ControlVisual::ClipBlockHead(block_num),
-                                action: InspectorControlAction::None,
+                                action: hdr_action,
                             });
                             y += 44.0;
 
@@ -3772,7 +3778,10 @@ pub(crate) fn build_inspector_controls(
                                 inline_draft_placed = true;
                             }
 
-                            if block.clip_s1 < 1e8 && block.clip_s1 - prev_end >= 0.30 {
+                            if !block.is_synth
+                                && block.clip_s1 < 1e8
+                                && block.clip_s1 - prev_end >= 0.30
+                            {
                                 push_silence(
                                     &mut controls,
                                     &mut cx,

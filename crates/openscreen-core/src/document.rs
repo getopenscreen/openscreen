@@ -154,6 +154,18 @@ impl CameraTrackSource {
     }
 }
 
+/// One timed speech cue placed on a clip's AI Avatar timeline (`ActiveDialog::AvatarScriptStudio`
+/// and MCP `generateAvatarTimeline`). Persisted on `AxcutCameraTrack` per clip so reopening the
+/// studio modal reloads the exact pills and Idle Loop gaps cleanly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AxcutAvatarCue {
+    pub id: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxcutCameraTrack {
@@ -187,6 +199,9 @@ pub struct AxcutCameraTrack {
     /// Script-generated AI Avatar transcript preserved when toggling back to `Recorded`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_transcript: Option<AxcutTranscript>,
+    /// Timed speech cues authored for this clip's AI Avatar timeline (empty for clip-audio mode).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub avatar_cues: Vec<AxcutAvatarCue>,
 }
 
 impl Default for AxcutCameraTrack {
@@ -204,6 +219,7 @@ impl Default for AxcutCameraTrack {
             avatar_audio_path: None,
             recorded_transcript: None,
             avatar_transcript: None,
+            avatar_cues: Vec::new(),
         }
     }
 }

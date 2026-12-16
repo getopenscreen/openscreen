@@ -1,6 +1,6 @@
 ---
 name: openscreen-avatar
-description: Set up the user's personal OpenScreen Avatar (with explicit consent) and generate from-scratch talking-presenter clips (intro, outro, narration, or screen-only presenter overlay) via OpenScreen's MCP tools (`getAvatarStatus`, `configureAvatar`, `generateAvatarClip`). Use whenever the user asks to include their avatar, add a talking head, generate an intro/outro presenter, or narrate a demo with their cloned voice and face.
+description: Set up the user's personal OpenScreen Avatar (with explicit consent) and generate talking-presenter clips or per-clip timed avatar timelines with automatic silent Idle Loops via OpenScreen's MCP tools (`getAvatarStatus`, `configureAvatar`, `ensureAvatarIdleLoop`, `generateAvatarTimeline`, `generateAvatarClip`, `switchClipCameraSource`). Use whenever the user asks to include their avatar, add a talking head, generate an intro/outro presenter, or narrate a demo with their cloned voice and face.
 ---
 
 # Personal Avatar & Talking-Presenter Videos with OpenScreen
@@ -33,19 +33,22 @@ Call `getAvatarStatus` (read-only, never triggers recording or charges credits):
      - optionally the path to a clean 10–15 second voice sample (`WAV`, `MP3`, or `M4A`) so OpenScreen clones their own voice.
    - Call `configureAvatar({ portraitPath, voiceSamplePath })`, then verify `ready: true`.
 
-## 3. Generate & compose avatar clips (`generateAvatarClip`)
+## 3. Generate & compose per-clip avatar timelines and clips
 
-Always create a checkpoint first (`createCheckpoint`) on closed projects, then call `generateAvatarClip`:
+Always create a checkpoint first (`createCheckpoint`) on closed projects. All camera-source avatar operations are **strictly per-clip (`clipId`)** and preserve any filmed webcam + microphone + transcript for instant reversible switching (`switchClipCameraSource`):
 
-- **Standalone intro / outro / talking beat:**
+- **Timed per-clip script narration with automatic Idle Loops (`generateAvatarTimeline` — Recommended for screen demos!):**
+  - Pass `clipId` and `segments: [{ startSec, text }, ...]` (timestamps in seconds from the start of that clip).
+  - OpenScreen automatically creates the reusable silent `idle_loop.mp4` once if missing (or call `ensureAvatarIdleLoop` upfront), renders every speech cue (auto-chunking & stitching any long speech at natural silence troughs without downgrading 1080p!), composes the full clip-length avatar video with smooth Idle Loops before/between/after cues, replaces the clip's mic audio cleanly on `camera_track`, and syncs the clip's transcript & captions to exact cue timestamps.
+- **Animate from an existing clip's real recorded microphone audio (`generateAvatarClip` with `fromClipAudio: true`):**
+  - Zero TTS synthesis: animates the user's portrait directly to match `targetClipId`'s recorded voice as its SSOT `camera_track`.
+- **Standalone intro / outro beat (`generateAvatarClip`):**
   - `mode: "prepend_clip"` (hook/intro at start) or `mode: "append_clip"` (closing beat/outro at end).
-  - OpenScreen generates cloned speech + talking-presenter MP4 atomically, adds the clip to the Main Clip Track, and pre-populates its transcript words so captions work immediately (no Whisper pass needed).
-- **Presenter overlay over a screen-only recording (no webcam recorded):**
-  - **From a new script:** `mode: "camera_overlay"` with `script` and `targetClipId` — synthesizes voice + animated presenter video, attaches video to `camera_track`, synced WAV voiceover to `audio_tracks`, and enables `picture-in-picture` layout.
-  - **From the clip's existing recorded microphone voice (zero TTS):** `fromClipAudio: true` with `targetClipId` (no `script` required) — animates the user's portrait directly to match their real recorded narration as `camera_track`!
-  - Both are **100% layout-agnostic**, so you can switch smoothly between `picture-in-picture`, `camera-only`, `dual-frame`, and `no-webcam` using OpenScreen's normal layout tools!
+- **Switch camera source reversibly (`switchClipCameraSource`):**
+  - Toggle `source: "recorded"` ↔ `"avatar"` on any `clipId` to flip webcam video, mic/avatar audio, and transcript/captions atomically.
 
 ### Practical pacing & quality tips
-- Keep each avatar beat crisp (**5 to 25 seconds** per clip): best facial expressiveness and stays within OmniHuman v1.5's 1080p sweet spot (clips over 28 s automatically step down to 720p).
-- Remember the **`prompt`** field only guides visual lighting/framing/subtle mood — **never** put spoken lines in `prompt` (all speech goes in `script`).
+- Prefer `generateAvatarTimeline` with natural pauses between beats so the avatar breathes silently in its reusable Idle Loop while screen actions play out, keeping fal.ai spend strictly on spoken words.
+- Long segments exceeding a model's single-call ceiling (e.g. 26s @ 1080p on OmniHuman v1.5) are automatically silence-chunked and last-frame stitched at full resolution.
+- Remember the **`prompt`** field only guides visual lighting/framing/subtle mood — **never** put spoken lines in `prompt` (all speech goes in `segments[].text` or `script`).
 - After placing the clip, inspect the result with `getFrames` before exporting, just like any other edit in `openscreen-demo`.

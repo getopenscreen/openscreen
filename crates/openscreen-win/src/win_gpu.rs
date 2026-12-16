@@ -870,13 +870,21 @@ impl ZeroCopyGpuPipeline {
                     }
                 }
             }
-            // While `ActiveDialog::EditClip` is open, route `AsyncVideoWorker` exclusively to the
-            // edited clip's D3D11VA preview (freezing main-stage decode behind the dimmed scrim!).
-            if state.dialog == ActiveDialog::EditClip {
+            // While `ActiveDialog::EditClip` or `ActiveDialog::AvatarScriptStudio` is open, route
+            // `AsyncVideoWorker` exclusively to the clip's zero-copy D3D11VA preview (freezing
+            // main-stage decode behind the dimmed scrim).
+            if matches!(
+                state.dialog,
+                ActiveDialog::EditClip | ActiveDialog::AvatarScriptStudio
+            ) {
                 if let Some(pv) = layout.edit_clip_preview_rect {
-                    let clip_path = state
-                        .editing_clip_id
-                        .as_deref()
+                    let is_studio = state.dialog == ActiveDialog::AvatarScriptStudio;
+                    let target_clip_id = if is_studio {
+                        state.avatar_studio_clip_id.as_deref()
+                    } else {
+                        state.editing_clip_id.as_deref()
+                    };
+                    let clip_path = target_clip_id
                         .and_then(|cid| state.doc.timeline.clips.iter().find(|c| c.id == cid))
                         .or_else(|| state.doc.timeline.clips.first())
                         .and_then(|c| state.doc.assets.iter().find(|a| a.id == c.asset_id))
@@ -884,8 +892,23 @@ impl ZeroCopyGpuPipeline {
                     if let Some(video_path) = clip_path {
                         let pv_w = (pv.width * scale).round().clamp(160.0, 1280.0) as u32;
                         let pv_h = (pv.height * scale).round().clamp(90.0, 720.0) as u32;
-                        let clip_scrubbing =
-                            matches!(state.active_drag, Some(ActiveDrag::EditClipTrim { .. }));
+                        let (src_time_sec, rot_deg, is_playing, clip_scrubbing) = if is_studio {
+                            let max_rel = state.avatar_studio_clip_dur_sec.max(0.1);
+                            let rel = state.avatar_studio_playhead_sec.clamp(0.0, max_rel);
+                            (
+                                (state.avatar_studio_clip_src_start_sec + rel).max(0.0),
+                                0_u16,
+                                state.avatar_studio_playing,
+                                matches!(state.active_drag, Some(ActiveDrag::AvatarStudioDrag { .. })),
+                            )
+                        } else {
+                            (
+                                state.edit_clip_playhead_sec,
+                                state.edit_clip_rotation_deg,
+                                state.edit_clip_playing,
+                                matches!(state.active_drag, Some(ActiveDrag::EditClipTrim { .. })),
+                            )
+                        };
                         let mut path_hash: u64 = 0xcbf2_9ce4_8422_2325;
                         for &b in video_path.as_bytes() {
                             path_hash ^= b as u64;
@@ -893,11 +916,11 @@ impl ZeroCopyGpuPipeline {
                         }
                         let clip_key = (
                             path_hash,
-                            state.edit_clip_playhead_sec.to_bits(),
-                            state.edit_clip_rotation_deg,
+                            src_time_sec.to_bits(),
+                            rot_deg,
                             pv_w,
                             pv_h,
-                            state.edit_clip_playing,
+                            is_playing,
                             clip_scrubbing,
                         );
                         if self.last_clip_submit_key.get() == clip_key {
@@ -907,7 +930,7 @@ impl ZeroCopyGpuPipeline {
                         let req = crate::compositor_bridge::VideoWorkerRequest {
                             timeline_sec: state.timeline_sec,
                             anim_override_sec: None,
-                            playing: state.edit_clip_playing,
+                            playing: is_playing,
                             scrubbing: clip_scrubbing,
                             vp_w,
                             vp_h,
@@ -915,8 +938,8 @@ impl ZeroCopyGpuPipeline {
                             doc_update: None,
                             clip_preview: Some(crate::compositor_bridge::ClipPreviewRequest {
                                 video_path,
-                                source_time_sec: state.edit_clip_playhead_sec,
-                                rotation_deg: state.edit_clip_rotation_deg,
+                                source_time_sec: src_time_sec,
+                                rotation_deg: rot_deg,
                                 pv_w,
                                 pv_h,
                             }),
@@ -4789,7 +4812,16 @@ impl ZeroCopyGpuPipeline {
                             width: 22.0,
                             height: 22.0,
                         };
-                        self.fill_round(badge, 6.0, &accent_soft_b);
+                        let synth_bg = if ctrl.active {
+                            Some(self.make_brush(RgbaColor::from_hex(0x8b5cf6, 0.24))?)
+                        } else {
+                            None
+                        };
+                        self.fill_round(
+                            badge,
+                            6.0,
+                            synth_bg.as_ref().unwrap_or(&accent_soft_b),
+                        );
                         self.draw_text(
                             &num.to_string(),
                             badge,
@@ -4797,7 +4829,11 @@ impl ZeroCopyGpuPipeline {
                             DWRITE_FONT_WEIGHT_BOLD,
                             FontFamilyKind::Mono,
                             TextAlignKind::Center,
-                            tokens.brand,
+                            if ctrl.active {
+                                RgbaColor::from_hex(0xc4b5fd, 1.0)
+                            } else {
+                                tokens.brand
+                            },
                             &state.locale,
                         )?;
                         self.draw_text(
@@ -4812,7 +4848,11 @@ impl ZeroCopyGpuPipeline {
                             DWRITE_FONT_WEIGHT_SEMI_BOLD,
                             FontFamilyKind::Ui,
                             TextAlignKind::Natural,
-                            tokens.fg_emphasis,
+                            if ctrl.active {
+                                RgbaColor::from_hex(0xddd6fe, 1.0)
+                            } else {
+                                tokens.fg_emphasis
+                            },
                             &state.locale,
                         )?;
                         self.draw_text(

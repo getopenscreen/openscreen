@@ -1271,6 +1271,538 @@ pub struct GeneratedAvatarClipOutcome {
     pub used_cloned_voice: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvatarTimelineCueInput {
+    pub start_sec: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvatarTimelineCueResolved {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateAvatarTimelineRequest {
+    pub target_duration_sec: f64,
+    pub segments: Vec<AvatarTimelineCueInput>,
+    pub voice_model: Option<String>,
+    pub avatar_model: Option<String>,
+    pub resolution: Option<String>,
+    pub prompt: Option<String>,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedAvatarTimelineOutcome {
+    pub video_path: PathBuf,
+    pub audio_path: PathBuf,
+    pub duration_sec: f64,
+    pub cues: Vec<AvatarTimelineCueResolved>,
+    pub avatar_model: String,
+    pub resolution: String,
+    pub voice_model: String,
+    pub used_cloned_voice: bool,
+    pub idle_loop_path: Option<PathBuf>,
+}
+
+/// Estimate spoken TTS duration (seconds) from written script text so timeline speech pills in
+/// the Avatar Script Studio resize dynamically as the user types (~150 wpm + punctuation pauses).
+pub fn estimate_speech_duration_sec(text: &str) -> f64 {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return 1.2;
+    }
+    let words = trimmed.split_whitespace().count();
+    let base = (words as f64) / 2.55;
+    let commas = trimmed.matches([',', ';', ':']).count() as f64 * 0.16;
+    let sentences = trimmed.matches(['.', '!', '?']).count() as f64 * 0.28;
+    let breaks = trimmed.matches('\n').count() as f64 * 0.35;
+    (base + commas + sentences + breaks + 0.35).clamp(1.0, 300.0)
+}
+
+/// Sample-accurate pure-Rust PCM16 mixer placing multiple timed speech WAVs onto a single
+/// continuous 48 kHz mono WAV track of exact length `total_dur_sec` (silent outside speech cues).
+pub fn compose_multi_cue_avatar_audio_wav(
+    cues: &[(f64, PathBuf)],
+    total_dur_sec: f64,
+    out_wav: &Path,
+) -> Result<f64> {
+    let out_sr: u32 = 48_000;
+    let mut required_dur = total_dur_sec.max(0.5);
+    let mut decoded: Vec<(f64, u32, Vec<f32>)> = Vec::with_capacity(cues.len());
+    for (start_sec, wav_path) in cues {
+        let bytes = fs::read(wav_path)
+            .with_context(|| format!("failed to read cue WAV {}", wav_path.display()))?;
+        let (sr, ch, data) = parse_pcm16_wav(&bytes).ok_or_else(|| {
+            anyhow::anyhow!("cue audio is not uncompressed PCM16 WAV: {}", wav_path.display())
+        })?;
+        let ch_n = usize::from(ch.max(1));
+        let frame_bytes = ch_n * 2;
+        let frames = data.len() / frame_bytes;
+        let mut mono = Vec::with_capacity(frames);
+        for f in 0..frames {
+            let mut acc = 0.0_f32;
+            for c in 0..ch_n {
+                let off = f * frame_bytes + c * 2;
+                acc += f32::from(i16::from_le_bytes([data[off], data[off + 1]])) / 32768.0;
+            }
+            mono.push(acc / ch_n as f32);
+        }
+        let cue_dur = frames as f64 / f64::from(sr);
+        required_dur = required_dur.max(start_sec.max(0.0) + cue_dur);
+        decoded.push((start_sec.max(0.0), sr, mono));
+    }
+
+    let out_frames = (required_dur * f64::from(out_sr)).ceil() as usize;
+    let mut mix = vec![0.0_f32; out_frames];
+    for (start_sec, src_sr, mono) in decoded {
+        if mono.is_empty() {
+            continue;
+        }
+        let start_idx = (start_sec * f64::from(out_sr)).round() as usize;
+        let ratio = f64::from(src_sr) / f64::from(out_sr);
+        let dst_len = ((mono.len() as f64) / ratio).round() as usize;
+        for i in 0..dst_len {
+            let dst_i = start_idx + i;
+            if dst_i >= mix.len() {
+                break;
+            }
+            let src_pos = i as f64 * ratio;
+            let idx0 = (src_pos.floor() as usize).min(mono.len() - 1);
+            let idx1 = (idx0 + 1).min(mono.len() - 1);
+            let frac = (src_pos - idx0 as f64) as f32;
+            let s = mono[idx0] + (mono[idx1] - mono[idx0]) * frac;
+            mix[dst_i] = (mix[dst_i] + s).clamp(-1.0, 1.0);
+        }
+    }
+
+    let mut pcm_bytes = Vec::with_capacity(mix.len() * 2);
+    for s in mix {
+        let q = (s * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+        pcm_bytes.extend_from_slice(&q.to_le_bytes());
+    }
+    write_pcm16_wav(out_wav, out_sr, 1, &pcm_bytes)?;
+    Ok(out_frames as f64 / f64::from(out_sr))
+}
+
+/// Compose an arbitrary list of sorted, non-overlapping timed speech clips `(start_sec, dur_sec, mp4)`
+/// with automatic looping `idle_loop_mp4` segments before, between, and after speech cues, joined
+/// via smooth crossfades into a single scrub-normalized H.264 MP4 of exact length `total_dur_sec`.
+pub fn compose_multi_cue_avatar_video(
+    cues: &[(f64, f64, PathBuf)],
+    idle_loop_mp4: Option<&Path>,
+    total_dur_sec: f64,
+    out_mp4: &Path,
+) -> Result<()> {
+    if cues.is_empty() {
+        bail!("No speech cues provided to compose avatar timeline");
+    }
+    let last_end = cues
+        .iter()
+        .map(|(s, d, _)| s.max(0.0) + d.max(0.35))
+        .fold(0.0_f64, f64::max);
+    let total_d = total_dur_sec.max(last_end).max(0.5);
+
+    if cues.len() == 1 {
+        let (lead, dur, ref mp4) = cues[0];
+        if let Some(idle) = idle_loop_mp4.filter(|p| p.is_file()) {
+            return pad_avatar_video_with_idle_loop(mp4, idle, dur, lead, total_d, out_mp4);
+        }
+        return normalize_video_for_scrubbing(mp4, out_mp4);
+    }
+
+    let ffmpeg = find_ffmpeg_binary()
+        .ok_or_else(|| anyhow::anyhow!("FFmpeg is required to compose multi-cue avatar timeline"))?;
+    if let Some(parent) = out_mp4.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    // Build exact ordered list of visual segments covering `[0.0 .. total_d]`:
+    // `(is_idle, duration_sec, path)`.
+    let mut spans: Vec<(bool, f64, PathBuf)> = Vec::new();
+    let idle_opt = idle_loop_mp4.filter(|p| p.is_file()).map(Path::to_path_buf);
+    let mut cursor = 0.0_f64;
+    for (start, dur, mp4) in cues {
+        let s = start.max(cursor);
+        let d = dur.max(0.35);
+        let gap = s - cursor;
+        if gap >= 0.08 {
+            if let Some(ref idle) = idle_opt {
+                spans.push((true, gap, idle.clone()));
+            }
+        }
+        spans.push((false, d, mp4.clone()));
+        cursor = s + d;
+    }
+    let tail = total_d - cursor;
+    if tail >= 0.12 {
+        if let Some(ref idle) = idle_opt {
+            spans.push((true, tail, idle.clone()));
+        }
+    }
+
+    if spans.len() == 1 {
+        return normalize_video_for_scrubbing(&spans[0].2, out_mp4);
+    }
+
+    // Build a 100% FFmpeg 6/7/8 compliant filtergraph:
+    // - Input 0 sets reference resolution (`[r0]`), subsequent inputs chain `scale2ref` (`[r{i}]`)
+    //   so every pad has a single consumer, then all spans concatenate smoothly with 0.15s xfade.
+    let mut cmd = std::process::Command::new(&ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    for (is_idle, _, path) in &spans {
+        if *is_idle {
+            cmd.args(["-stream_loop", "-1", "-i"]).arg(path);
+        } else {
+            cmd.arg("-i").arg(path);
+        }
+    }
+
+    // Determine xfade overlap per boundary (only between Idle <-> Speech or adjacent cues, clamped safely).
+    let mut fades: Vec<f64> = Vec::with_capacity(spans.len().saturating_sub(1));
+    for i in 0..spans.len().saturating_sub(1) {
+        let d_a = spans[i].1;
+        let d_b = spans[i + 1].1;
+        let f = 0.14_f64.min(d_a * 0.28).min(d_b * 0.28);
+        fades.push(if f >= 0.04 { f } else { 0.0 });
+    }
+
+    let mut filter = String::new();
+    // Pre-trim each span (adding the outgoing xfade overlap for Idle spans so visual timeline
+    // stays sample-accurate to each cue's `start_sec`!).
+    let span_trim_dur = |idx: usize| -> f64 {
+        let base = spans[idx].1;
+        let out_fade = fades.get(idx).copied().unwrap_or(0.0);
+        if spans[idx].0 {
+            base + out_fade
+        } else {
+            base
+        }
+    };
+
+    let d0 = span_trim_dur(0);
+    filter.push_str(&format!(
+        "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,settb=AVTB,tpad=stop_mode=clone:stop_duration=0.3,trim=0:{d0:.3},setpts=PTS-STARTPTS,format=yuv420p[r0];"
+    ));
+    for i in 1..spans.len() {
+        let prev = i - 1;
+        let di = span_trim_dur(i);
+        filter.push_str(&format!(
+            "[{i}:v][r{prev}]scale2ref=flags=bicubic[vs{i}][r{i}];\
+             [vs{i}]fps=25,setsar=1,settb=AVTB,tpad=stop_mode=clone:stop_duration=0.3,trim=0:{di:.3},setpts=PTS-STARTPTS,format=yuv420p[s{i}];"
+        ));
+    }
+
+    // Chain spans `[r{last}]` + `[s1]` + ... + `[s{last}]` via xfade (or concat if fade == 0).
+    let mut cur_label = format!("r{}", spans.len() - 1);
+    let mut cur_len = d0;
+    for i in 1..spans.len() {
+        let next_in = format!("s{i}");
+        let out_lbl = if i + 1 == spans.len() {
+            "vout".to_owned()
+        } else {
+            format!("m{i}")
+        };
+        let fade = fades[i - 1];
+        if fade >= 0.04 && cur_len > fade + 0.05 {
+            let offset = (cur_len - fade).max(0.05);
+            filter.push_str(&format!(
+                "[{cur_label}][{next_in}]xfade=transition=fade:duration={fade:.3}:offset={offset:.3},format=yuv420p[{out_lbl}];"
+            ));
+            cur_len = offset + span_trim_dur(i);
+        } else {
+            filter.push_str(&format!(
+                "[{cur_label}][{next_in}]concat=n=2:v=1:a=0,format=yuv420p[{out_lbl}];"
+            ));
+            cur_len += span_trim_dur(i);
+        }
+        cur_label = out_lbl;
+    }
+    let filter = filter.trim_end_matches(';');
+
+    let enc_args = select_scrub_h264_encoder_args(&ffmpeg);
+    cmd.args(["-filter_complex", filter, "-map", "[vout]"])
+        .args(&enc_args)
+        .args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", "-t"])
+        .arg(format!("{total_d:.3}"))
+        .arg(out_mp4);
+    let out = cmd.output()?;
+    if !out.status.success() || !out_mp4.is_file() {
+        bail!(
+            "FFmpeg multi-cue avatar composition failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Full atomic per-clip multi-cue AI Avatar Timeline pipeline shared by BOTH the fullscreen
+/// `Avatar Script Timeline` desktop modal AND the MCP `generateAvatarTimeline` tool:
+/// 1. Clones voice once (cached on `AvatarProfile`),
+/// 2. Synthesizes each timed speech cue WAV & resolves exact non-overlapping `[startSec..endSec]`,
+/// 3. Ensures the profile's reusable silent `idle_loop.mp4` exists once transparently,
+/// 4. Renders every speech cue through the silence-aware multi-chunk stitcher,
+/// 5. Composes a single clip-length scrub-normalized MP4 (`-g 12 -bf 0`) + sample-accurate WAV!
+pub fn generate_avatar_timeline(
+    config_dir: &Path,
+    api_key: &str,
+    req: &GenerateAvatarTimelineRequest,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<GeneratedAvatarTimelineOutcome> {
+    if api_key.trim().is_empty() {
+        bail!("Missing fal.ai API key — add your key in AI Settings -> Voice & Lip-Sync");
+    }
+    let mut raw_cues: Vec<AvatarTimelineCueInput> = req
+        .segments
+        .iter()
+        .filter(|s| !s.text.trim().is_empty())
+        .map(|s| AvatarTimelineCueInput {
+            start_sec: s.start_sec.max(0.0),
+            text: s.text.trim().to_owned(),
+        })
+        .collect();
+    if raw_cues.is_empty() {
+        bail!("Add at least one non-empty speech cue first");
+    }
+    raw_cues.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+
+    let mut profile = load_avatar_profile(config_dir);
+    let portrait_path = profile
+        .portrait_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "My Avatar has no portrait photo yet — open AI Settings -> Avatars to record (15s) or import a photo"
+            )
+        })?;
+
+    let avatar_model = fal_normalize_avatar_model(
+        req.avatar_model
+            .as_deref()
+            .unwrap_or(&profile.avatar_model),
+    )
+    .to_owned();
+    let requested_res = fal_normalize_video_resolution(
+        req.resolution
+            .as_deref()
+            .unwrap_or(&profile.avatar_resolution),
+    )
+    .to_owned();
+    let lang = req.language.as_deref().unwrap_or("en");
+
+    // Step 1: Resolve voice model + clone once if needed.
+    let has_sample = profile.has_voice_sample();
+    let voice_model = if has_sample {
+        req.voice_model
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(DEFAULT_FAL_VOICE_MODEL_ID)
+            .to_owned()
+    } else {
+        let requested = req.voice_model.as_deref().unwrap_or("elevenlabs-v4-turbo");
+        if fal_voice_model_uses_cloning(requested) {
+            "elevenlabs-v4-turbo".to_owned()
+        } else {
+            requested.to_owned()
+        }
+    };
+
+    let mut effective_voice = String::new();
+    let mut used_cloned_voice = false;
+    if has_sample && fal_voice_model_uses_cloning(&voice_model) {
+        if let Some(cached) = profile.cached_voice_clone_for(&voice_model) {
+            on_progress("[2/5] Voice ready (cached) · Synthesizing speech cues…");
+            effective_voice = cached.to_owned();
+            used_cloned_voice = true;
+        } else {
+            on_progress("[1/5] Cloning your voice on fal.ai…");
+            let sample_path = PathBuf::from(profile.voice_sample_path.as_deref().unwrap());
+            let ref_txt = (!profile.voice_transcript.trim().is_empty())
+                .then_some(profile.voice_transcript.as_str());
+            let cloned = fal_clone_voice_from_recording(
+                api_key,
+                &voice_model,
+                &sample_path,
+                ref_txt,
+                cancel,
+                &mut |p| on_progress(&format!("[1/5] {p}")),
+            )?;
+            if cancel.load(Ordering::Relaxed) {
+                bail!("Avatar generation cancelled");
+            }
+            profile.set_cached_voice_clone(&voice_model, cloned.clone());
+            let _ = save_avatar_profile(config_dir, &profile);
+            effective_voice = cloned;
+            used_cloned_voice = true;
+        }
+    }
+
+    // Step 2: Synthesize each cue WAV & resolve exact non-overlapping `[start_sec..end_sec]`.
+    let n_cues = raw_cues.len();
+    let mut synth_cues: Vec<(f64, f64, String, PathBuf)> = Vec::with_capacity(n_cues);
+    let mut prev_end = 0.0_f64;
+    for (idx, cue) in raw_cues.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            bail!("Avatar generation cancelled");
+        }
+        on_progress(&format!(
+            "[2/5] Synthesizing cue {}/{n_cues}…",
+            idx + 1
+        ));
+        let tts = synthesize_tts_take_with_options(
+            config_dir,
+            "fal",
+            &effective_voice,
+            &cue.text,
+            api_key,
+            Some(&voice_model),
+            Some(lang),
+            cancel,
+        )?;
+        let dur = tts.duration_sec.max(0.5);
+        let start = if idx == 0 {
+            cue.start_sec.max(0.0)
+        } else {
+            cue.start_sec.max(prev_end + 0.15)
+        };
+        prev_end = start + dur;
+        synth_cues.push((start, dur, cue.text.clone(), tts.file_path));
+    }
+
+    let out_dir = config_dir.join("tts_cache");
+    fs::create_dir_all(&out_dir)?;
+
+    // Step 3: Ensure reusable silent Idle Loop exists once transparently ($0 on subsequent runs).
+    let idle_loop_opt = if profile.has_idle_loop() {
+        profile.idle_loop_path.as_deref().map(PathBuf::from)
+    } else {
+        on_progress("[3/5] Generating reusable Idle Loop (once)…");
+        match ensure_avatar_idle_loop(
+            config_dir,
+            api_key,
+            Some(&avatar_model),
+            Some(&requested_res),
+            cancel,
+            &mut |p| on_progress(&format!("[3/5] Idle Loop (once) · {p}")),
+        ) {
+            Ok(p) => Some(p),
+            Err(err) if cancel.load(Ordering::Relaxed) => return Err(err),
+            Err(err) => {
+                eprintln!("[avatar_store] optional idle loop generation skipped: {err:#}");
+                None
+            }
+        }
+    };
+
+    let style_prompt = req
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let p = profile.style_prompt.trim();
+            (!p.is_empty()).then_some(p)
+        });
+
+    // Step 4: Render each speech cue via our silence-aware multi-chunk stitcher.
+    let mut rendered_cues: Vec<(f64, f64, PathBuf)> = Vec::with_capacity(n_cues);
+    let mut temp_videos: Vec<PathBuf> = Vec::new();
+    for (idx, (start, dur, _, wav_path)) in synth_cues.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            for f in &temp_videos {
+                let _ = fs::remove_file(f);
+            }
+            bail!("Avatar generation cancelled");
+        }
+        let cue_mp4 = out_dir.join(format!(
+            "{}_q{}.mp4",
+            next_unique_id("avatar_cue"),
+            idx + 1
+        ));
+        let prefix = if n_cues > 1 {
+            format!("Cue {}/{n_cues} ·", idx + 1)
+        } else {
+            String::new()
+        };
+        if let Err(err) = render_stitched_avatar_video(
+            &out_dir,
+            api_key,
+            &avatar_model,
+            &requested_res,
+            &portrait_path,
+            wav_path,
+            style_prompt,
+            format!("[3/5] {prefix}").trim(),
+            format!("[4/5] {prefix}").trim(),
+            format!("[5/5] {prefix}").trim(),
+            &cue_mp4,
+            cancel,
+            on_progress,
+        ) {
+            for f in &temp_videos {
+                let _ = fs::remove_file(f);
+            }
+            return Err(err);
+        }
+        temp_videos.push(cue_mp4.clone());
+        rendered_cues.push((*start, *dur, cue_mp4));
+    }
+
+    // Step 5: Compose full clip-length timeline MP4 + sample-accurate master WAV.
+    on_progress("[5/5] Composing timeline video with Idle Loops…");
+    let total_dur = req.target_duration_sec.max(prev_end).max(0.5);
+    let final_mp4 = out_dir.join(format!("{}.mp4", next_unique_id("avatar_timeline")));
+    let final_wav = out_dir.join(format!("{}.wav", next_unique_id("avatar_timeline")));
+
+    let audio_inputs: Vec<(f64, PathBuf)> = synth_cues
+        .iter()
+        .map(|(s, _, _, w)| (*s, w.clone()))
+        .collect();
+    let final_dur = compose_multi_cue_avatar_audio_wav(&audio_inputs, total_dur, &final_wav)?;
+    let vid_res = compose_multi_cue_avatar_video(
+        &rendered_cues,
+        idle_loop_opt.as_deref(),
+        final_dur,
+        &final_mp4,
+    );
+    for f in &temp_videos {
+        let _ = fs::remove_file(f);
+    }
+    vid_res?;
+
+    let resolved_cues = synth_cues
+        .into_iter()
+        .map(|(start, dur, text, _)| AvatarTimelineCueResolved {
+            start_sec: start,
+            end_sec: start + dur,
+            text,
+        })
+        .collect();
+
+    Ok(GeneratedAvatarTimelineOutcome {
+        video_path: final_mp4,
+        audio_path: final_wav,
+        duration_sec: final_dur,
+        cues: resolved_cues,
+        avatar_model,
+        resolution: requested_res,
+        voice_model,
+        used_cloned_voice,
+        idle_loop_path: idle_loop_opt,
+    })
+}
+
 /// Full atomic Pipeline B (From-Scratch talking presenter) via `fal.ai`:
 /// 1. Clones voice from `avatar/voice_sample.wav` if present & not yet cached on `AvatarProfile`
 ///    (or uses preset ElevenLabs v4 Turbo when the avatar has a portrait only).
@@ -1805,6 +2337,116 @@ mod tests {
         let padded_vid = dir.join("padded_vid.mp4");
         pad_avatar_video_with_idle_loop(&raw1, &idle_loop, 2.0, 0.0, 4.5, &padded_vid).unwrap();
         assert!(fs::metadata(&padded_vid).unwrap().len() > 1024);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round26_multi_cue_avatar_timeline_audio_video_and_estimator() {
+        let dir = temp_dir("r26_multi_cue");
+
+        // 1. Speech duration estimator scales monotonically with text length
+        let d_empty = estimate_speech_duration_sec("");
+        let d_short = estimate_speech_duration_sec("Hello world");
+        let d_long = estimate_speech_duration_sec(
+            "Welcome to OpenScreen native studio where you can arrange multiple talking avatar cues on a dedicated clip timeline with automatic idle loops in between.",
+        );
+        assert!(d_empty >= 0.8);
+        assert!(d_short > d_empty || d_short >= 1.0);
+        assert!(
+            d_long > d_short + 4.0,
+            "longer script must estimate meaningfully longer duration: short={d_short:.2}s long={d_long:.2}s"
+        );
+
+        // 2. Sample-accurate pure-Rust multi-cue WAV mixer: Cue 1 at [1.0..2.0], Cue 2 at [3.5..4.5], total 5.5s
+        let sr = 48_000u32;
+        let make_tone_wav = |path: &Path, freq: f64, sec: f64| {
+            let frames = (sec * f64::from(sr)) as usize;
+            let mut pcm = Vec::with_capacity(frames * 2);
+            for f in 0..frames {
+                let t = f as f64 / f64::from(sr);
+                let s = ((t * freq * std::f64::consts::TAU).sin() * 14_000.0) as i16;
+                pcm.extend_from_slice(&s.to_le_bytes());
+            }
+            write_pcm16_wav(path, sr, 1, &pcm).unwrap();
+        };
+        let wav1 = dir.join("cue1.wav");
+        let wav2 = dir.join("cue2.wav");
+        make_tone_wav(&wav1, 440.0, 1.0);
+        make_tone_wav(&wav2, 660.0, 1.0);
+
+        let master_wav = dir.join("master.wav");
+        let out_dur = compose_multi_cue_avatar_audio_wav(
+            &[(1.0, wav1.clone()), (3.5, wav2.clone())],
+            5.5,
+            &master_wav,
+        )
+        .unwrap();
+        assert!((out_dur - 5.5).abs() < 0.05);
+        let bytes = fs::read(&master_wav).unwrap();
+        let (msr, mch, mdata) = parse_pcm16_wav(&bytes).unwrap();
+        assert_eq!(msr, 48_000);
+        assert_eq!(mch, 1);
+        let energy_at = |sec: f64| -> i32 {
+            let base = (sec * f64::from(msr)) as usize * 2;
+            (0..64)
+                .map(|k| {
+                    let i = base + k * 2;
+                    i16::from_le_bytes([mdata[i], mdata[i + 1]]).unsigned_abs() as i32
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        assert_eq!(energy_at(0.4), 0, "leading Idle gap [0..1.0] must be silent");
+        assert!(energy_at(1.5) > 5_000, "Cue 1 [1.0..2.0] must carry audible tone");
+        assert_eq!(energy_at(2.7), 0, "middle Idle gap [2.0..3.5] must be silent");
+        assert!(energy_at(4.0) > 5_000, "Cue 2 [3.5..4.5] must carry audible tone");
+        assert_eq!(energy_at(5.1), 0, "trailing Idle gap [4.5..5.5] must be silent");
+
+        // 3. Real FFmpeg 6/7/8 multi-cue composition with Idle Loop before, between, and after cues
+        if let Some(ffmpeg) = find_ffmpeg_binary() {
+            let enc = select_scrub_h264_encoder_args(&ffmpeg);
+            let cue1_mp4 = dir.join("cue1.mp4");
+            let cue2_mp4 = dir.join("cue2.mp4");
+            let idle_mp4 = dir.join("idle.mp4");
+            for (out, color, dur) in [
+                (&cue1_mp4, "green", "1.0"),
+                (&cue2_mp4, "purple", "1.0"),
+                (&idle_mp4, "gray", "1.5"),
+            ] {
+                let mut c = std::process::Command::new(&ffmpeg);
+                configure_hidden_command(&mut c);
+                let st = c
+                    .args([
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        &format!("color=c={color}:s=320x180:r=25:d={dur}"),
+                    ])
+                    .args(&enc)
+                    .args(["-pix_fmt", "yuv420p", "-an"])
+                    .arg(out)
+                    .status()
+                    .unwrap();
+                assert!(st.success(), "failed to synthesize {}", out.display());
+            }
+            let composed = dir.join("composed_timeline.mp4");
+            compose_multi_cue_avatar_video(
+                &[(1.0, 1.0, cue1_mp4), (3.5, 1.0, cue2_mp4)],
+                Some(&idle_mp4),
+                5.5,
+                &composed,
+            )
+            .unwrap();
+            assert!(
+                fs::metadata(&composed).unwrap().len() > 1024,
+                "composed multi-cue avatar video must be non-empty"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -587,6 +587,25 @@ pub enum ActiveDialog {
     OpenProject,
     NewProject,
     ElevenLabsSetupGuide,
+    AvatarScriptStudio,
+}
+
+/// Editable speech cue pill inside `ActiveDialog::AvatarScriptStudio` (scoped to one clip).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AvatarStudioCueDraft {
+    pub id: String,
+    pub start_sec: f64,
+    pub text: String,
+}
+
+impl AvatarStudioCueDraft {
+    pub fn estimated_dur_sec(&self) -> f64 {
+        crate::avatar_store::estimate_speech_duration_sec(&self.text)
+    }
+
+    pub fn estimated_end_sec(&self) -> f64 {
+        self.start_sec.max(0.0) + self.estimated_dur_sec()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1059,6 +1078,14 @@ pub enum InspectorControlAction {
     AvatarImportVoice,
     AvatarClearProfile,
     OpenAvatarStudioSettings,
+    OpenAvatarScriptStudio,
+    AvatarStudioTogglePlay,
+    AvatarStudioAddCueAtPlayhead,
+    AvatarStudioSelectCue(usize),
+    AvatarStudioDeleteSelectedCue,
+    AvatarStudioNudgeSelectedStart(f64),
+    AvatarStudioSnapSelectedToPlayhead,
+    AvatarStudioGenerate,
     SelectLayoutAvatarMode(u8),
     SwitchClipCameraSource(openscreen_core::document::CameraTrackSource),
     GenerateLayoutAvatarFromAudio,
@@ -1459,6 +1486,9 @@ pub struct EditorLayout {
     pub edit_clip_preview_rect: Option<RectF>,
     pub edit_clip_crop_rect: Option<RectF>,
     pub edit_clip_trim_track_rect: Option<RectF>,
+    pub avatar_studio_track_rect: Option<RectF>,
+    pub avatar_studio_scale_dur_sec: f64,
+    pub avatar_studio_cue_rects: Vec<(usize, RectF)>,
     pub webcam_framing_box_rect: Option<RectF>,
     pub webcam_framing_crop_rect: Option<RectF>,
     pub zoom_focus_box_rect: Option<RectF>,
@@ -2853,6 +2883,12 @@ pub enum ActiveDrag {
         handle: EditClipTrimHandle,
         track_rect: RectF,
     },
+    AvatarStudioDrag {
+        cue_idx: Option<usize>,
+        track_rect: RectF,
+        scale_dur_sec: f64,
+        grab_offset_sec: f64,
+    },
     WebcamFraming {
         handle: CropHandleKind,
         anchor_x: f32,
@@ -3485,6 +3521,7 @@ pub enum InputFocusTarget {
     SttVocabulary,
     TtsScriptInput,
     LayoutAvatarScript,
+    AvatarStudioCueText,
     EditClipCropField(EditClipCropField),
     OpenProjectSearch,
     NewProjectTitle,
@@ -3828,6 +3865,15 @@ pub struct EditorPilotState {
     pub layout_avatar_started: Option<std::time::Instant>,
     pub layout_avatar_progress: String,
     pub layout_avatar_error: String,
+    // Round 26 — Fullscreen per-clip Avatar Script Timeline Studio modal state
+    pub avatar_studio_clip_id: Option<String>,
+    pub avatar_studio_clip_dur_sec: f64,
+    pub avatar_studio_clip_src_start_sec: f64,
+    pub avatar_studio_playhead_sec: f64,
+    pub avatar_studio_playing: bool,
+    pub avatar_studio_cues: Vec<AvatarStudioCueDraft>,
+    pub avatar_studio_selected_idx: Option<usize>,
+    pub avatar_studio_error: String,
     // Round 19 — Free-caret & substring selection inside inline transcript drafts
     pub inline_caret_char: usize,
     pub inline_sel_anchor_char: Option<usize>,
@@ -4459,6 +4505,14 @@ impl EditorPilotState {
             layout_avatar_started: None,
             layout_avatar_progress: String::new(),
             layout_avatar_error: String::new(),
+            avatar_studio_clip_id: None,
+            avatar_studio_clip_dur_sec: 8.0,
+            avatar_studio_clip_src_start_sec: 0.0,
+            avatar_studio_playhead_sec: 0.0,
+            avatar_studio_playing: false,
+            avatar_studio_cues: Vec::new(),
+            avatar_studio_selected_idx: None,
+            avatar_studio_error: String::new(),
             inline_caret_char: 0,
             inline_sel_anchor_char: None,
         }
@@ -4480,6 +4534,156 @@ impl EditorPilotState {
             }
         }
         (None, trimmed)
+    }
+
+    /// Open the fullscreen per-clip Avatar Script Timeline modal scoped to the active clip.
+    pub fn open_avatar_script_studio(&mut self) {
+        let clip = self
+            .selected_id
+            .as_deref()
+            .and_then(|sid| self.doc.timeline.clips.iter().find(|c| c.id == sid && !c.is_synth_speech()))
+            .or_else(|| {
+                let t = self.timeline_sec;
+                self.doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .find(|c| !c.is_synth_speech() && t >= c.timeline_start_sec && t <= c.timeline_end_sec)
+            })
+            .or_else(|| self.doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
+            .cloned();
+        let Some(clip) = clip else {
+            self.layout_avatar_error =
+                "Add or record a clip first to open the Avatar Script Timeline.".into();
+            return;
+        };
+        let clip_dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(1.0);
+        let rel_t = (self.timeline_sec - clip.timeline_start_sec).clamp(0.0, clip_dur);
+        let stored_cues: Vec<AvatarStudioCueDraft> = self
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == clip.asset_id)
+            .and_then(|a| a.camera_track.as_ref())
+            .map(|ct| {
+                ct.avatar_cues
+                    .iter()
+                    .map(|c| AvatarStudioCueDraft {
+                        id: c.id.clone(),
+                        start_sec: c.start_sec.max(0.0),
+                        text: c.text.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        self.avatar_studio_clip_id = Some(clip.id);
+        self.avatar_studio_clip_dur_sec = clip_dur;
+        self.avatar_studio_clip_src_start_sec = clip.source_start_sec.max(0.0);
+        self.avatar_studio_playhead_sec = rel_t;
+        self.avatar_studio_playing = false;
+        self.avatar_studio_error.clear();
+        if !stored_cues.is_empty() {
+            self.avatar_studio_cues = stored_cues;
+        } else {
+            let seed_text = self.layout_avatar_script.trim().to_owned();
+            self.avatar_studio_cues = vec![AvatarStudioCueDraft {
+                id: openscreen_core::store::next_unique_id("av_cue"),
+                start_sec: 0.0,
+                text: seed_text,
+            }];
+        }
+        self.avatar_studio_selected_idx = Some(0);
+        self.dialog = ActiveDialog::AvatarScriptStudio;
+        self.dialog_scroll_y = 0.0;
+        self.open_dropdown = None;
+        self.focus_text_input(InputFocusTarget::AvatarStudioCueText, None, false);
+    }
+
+    /// Return the cue index currently speaking at clip-relative `sec`, if any (else `None` = Idle Loop).
+    pub fn avatar_studio_active_cue_at(&self, sec: f64) -> Option<usize> {
+        self.avatar_studio_cues
+            .iter()
+            .position(|c| sec >= c.start_sec && sec <= c.estimated_end_sec())
+    }
+
+    /// Add a new speech cue pill at `at_sec` (nudging cleanly past any colliding pill), select it,
+    /// and focus the multiline DirectWrite textarea.
+    pub fn avatar_studio_add_cue(&mut self, at_sec: f64) {
+        let mut start = (at_sec.max(0.0) * 10.0).round() / 10.0;
+        for _ in 0..8 {
+            if let Some(hit) = self
+                .avatar_studio_cues
+                .iter()
+                .find(|c| start + 1.0 > c.start_sec && start < c.estimated_end_sec() + 0.15)
+            {
+                start = ((hit.estimated_end_sec() + 0.20) * 10.0).round() / 10.0;
+            } else {
+                break;
+            }
+        }
+        let id = openscreen_core::store::next_unique_id("av_cue");
+        self.avatar_studio_cues.push(AvatarStudioCueDraft {
+            id: id.clone(),
+            start_sec: start,
+            text: String::new(),
+        });
+        self.avatar_studio_cues
+            .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        self.avatar_studio_selected_idx = self.avatar_studio_cues.iter().position(|c| c.id == id);
+        self.avatar_studio_playhead_sec = start;
+        self.avatar_studio_error.clear();
+        self.focus_text_input(InputFocusTarget::AvatarStudioCueText, None, false);
+    }
+
+    /// Reposition cue `idx` to `desired_start` (>= 0.0) without overlapping neighboring cues,
+    /// returning the cue's sorted index after the move.
+    pub fn avatar_studio_move_cue(&mut self, idx: usize, desired_start: f64) -> Option<usize> {
+        if idx >= self.avatar_studio_cues.len() {
+            return None;
+        }
+        let moved_id = self.avatar_studio_cues[idx].id.clone();
+        let dur = self.avatar_studio_cues[idx].estimated_dur_sec();
+        let mut cand = (desired_start.max(0.0) * 20.0).round() / 20.0;
+
+        // Avoid overlapping neighbors: clamp against immediate left/right neighbor windows.
+        let mut others: Vec<(f64, f64)> = self
+            .avatar_studio_cues
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != idx)
+            .map(|(_, c)| (c.start_sec, c.estimated_end_sec()))
+            .collect();
+        others.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (os, oe) in &others {
+            if cand < *oe + 0.12 && cand + dur > *os - 0.12 {
+                // Snap cleanly to the closer side of the neighbor pill.
+                let mid_other = (*os + *oe) * 0.5;
+                let mid_cand = cand + dur * 0.5;
+                if mid_cand < mid_other {
+                    cand = (*os - dur - 0.15).max(0.0);
+                } else {
+                    cand = *oe + 0.15;
+                }
+            }
+        }
+        // Final forward-pass guarantee so no overlap can survive dense stacks.
+        for (os, oe) in &others {
+            if cand < *oe + 0.12 && cand + dur > *os - 0.12 {
+                cand = *oe + 0.15;
+            }
+        }
+
+        self.avatar_studio_cues[idx].start_sec = cand.max(0.0);
+        self.avatar_studio_cues
+            .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+        let new_idx = self
+            .avatar_studio_cues
+            .iter()
+            .position(|c| c.id == moved_id);
+        self.avatar_studio_selected_idx = new_idx;
+        self.avatar_studio_error.clear();
+        new_idx
     }
 
     /// Resolve the asset index backing the active clip (selected clip -> clip under playhead ->
@@ -4939,6 +5143,7 @@ impl EditorPilotState {
     pub fn text_input_spec(target: InputFocusTarget) -> TextInputSpec {
         match target {
             InputFocusTarget::LayoutAvatarScript
+            | InputFocusTarget::AvatarStudioCueText
             | InputFocusTarget::ChatInput
             | InputFocusTarget::TtsScriptInput => TextInputSpec {
                 multiline: true,
@@ -4996,6 +5201,11 @@ impl EditorPilotState {
             InputFocusTarget::SttVocabulary => self.stt_vocabulary.clone(),
             InputFocusTarget::TtsScriptInput => self.tts_script_draft.clone(),
             InputFocusTarget::LayoutAvatarScript => self.layout_avatar_script.clone(),
+            InputFocusTarget::AvatarStudioCueText => self
+                .avatar_studio_selected_idx
+                .and_then(|i| self.avatar_studio_cues.get(i))
+                .map(|c| c.text.clone())
+                .unwrap_or_default(),
             InputFocusTarget::EditClipCropField(field) => match field {
                 EditClipCropField::X => self.edit_clip_crop_x_draft.clone(),
                 EditClipCropField::Y => self.edit_clip_crop_y_draft.clone(),
@@ -5031,6 +5241,10 @@ impl EditorPilotState {
             InputFocusTarget::SttVocabulary => Some(&mut self.stt_vocabulary),
             InputFocusTarget::TtsScriptInput => Some(&mut self.tts_script_draft),
             InputFocusTarget::LayoutAvatarScript => Some(&mut self.layout_avatar_script),
+            InputFocusTarget::AvatarStudioCueText => self
+                .avatar_studio_selected_idx
+                .and_then(|i| self.avatar_studio_cues.get_mut(i))
+                .map(|c| &mut c.text),
             InputFocusTarget::EditClipCropField(field) => Some(match field {
                 EditClipCropField::X => &mut self.edit_clip_crop_x_draft,
                 EditClipCropField::Y => &mut self.edit_clip_crop_y_draft,
@@ -5056,6 +5270,18 @@ impl EditorPilotState {
             }
             InputFocusTarget::LayoutAvatarScript => {
                 self.layout_avatar_error.clear();
+            }
+            InputFocusTarget::AvatarStudioCueText => {
+                self.avatar_studio_error.clear();
+                // Keep downstream cues non-overlapping as the selected pill grows in real time!
+                if let Some(sel) = self.avatar_studio_selected_idx {
+                    for i in (sel + 1)..self.avatar_studio_cues.len() {
+                        let min_s = self.avatar_studio_cues[i - 1].estimated_end_sec() + 0.15;
+                        if self.avatar_studio_cues[i].start_sec < min_s {
+                            self.avatar_studio_cues[i].start_sec = (min_s * 20.0).round() / 20.0;
+                        }
+                    }
+                }
             }
             InputFocusTarget::OpenProjectSearch => {
                 self.open_project_selected_idx = 0;
@@ -8330,9 +8556,65 @@ impl EditorPilotState {
             | InspectorControlAction::AvatarClearProfile
             | InspectorControlAction::GenerateLayoutAvatarFromAudio
             | InspectorControlAction::GenerateLayoutAvatarFromScript
+            | InspectorControlAction::AvatarStudioGenerate
             | InspectorControlAction::CancelLayoutAvatarGen => {
                 // Live 15s capture, native file dialogs, async fal.ai generation, and disk
                 // persistence are handled in `win_shell.rs`.
+            }
+            InspectorControlAction::OpenAvatarScriptStudio => {
+                self.open_avatar_script_studio();
+            }
+            InspectorControlAction::AvatarStudioTogglePlay => {
+                self.avatar_studio_playing = !self.avatar_studio_playing;
+            }
+            InspectorControlAction::AvatarStudioAddCueAtPlayhead => {
+                let t = self.avatar_studio_playhead_sec;
+                self.avatar_studio_add_cue(t);
+            }
+            InspectorControlAction::AvatarStudioSelectCue(idx) => {
+                if idx < self.avatar_studio_cues.len() {
+                    self.avatar_studio_selected_idx = Some(idx);
+                    self.avatar_studio_playhead_sec = self.avatar_studio_cues[idx].start_sec;
+                    self.focus_text_input(InputFocusTarget::AvatarStudioCueText, None, false);
+                }
+            }
+            InspectorControlAction::AvatarStudioDeleteSelectedCue => {
+                if let Some(sel) = self.avatar_studio_selected_idx {
+                    if sel < self.avatar_studio_cues.len() {
+                        self.avatar_studio_cues.remove(sel);
+                        if self.avatar_studio_cues.is_empty() {
+                            self.avatar_studio_selected_idx = None;
+                            if self.focused_input == Some(InputFocusTarget::AvatarStudioCueText) {
+                                self.focused_input = None;
+                            }
+                        } else {
+                            let next = sel.min(self.avatar_studio_cues.len() - 1);
+                            self.avatar_studio_selected_idx = Some(next);
+                            self.focus_text_input(
+                                InputFocusTarget::AvatarStudioCueText,
+                                None,
+                                false,
+                            );
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::AvatarStudioNudgeSelectedStart(delta) => {
+                if let Some(sel) = self.avatar_studio_selected_idx {
+                    if let Some(c) = self.avatar_studio_cues.get(sel) {
+                        let next_t = (c.start_sec + delta).max(0.0);
+                        if let Some(new_i) = self.avatar_studio_move_cue(sel, next_t) {
+                            self.avatar_studio_playhead_sec =
+                                self.avatar_studio_cues[new_i].start_sec;
+                        }
+                    }
+                }
+            }
+            InspectorControlAction::AvatarStudioSnapSelectedToPlayhead => {
+                if let Some(sel) = self.avatar_studio_selected_idx {
+                    let t = self.avatar_studio_playhead_sec;
+                    let _ = self.avatar_studio_move_cue(sel, t);
+                }
             }
             InspectorControlAction::OpenAvatarStudioSettings => {
                 self.dialog = ActiveDialog::Settings;
@@ -8344,9 +8626,7 @@ impl EditorPilotState {
             InspectorControlAction::SelectLayoutAvatarMode(mode) => {
                 self.layout_avatar_mode = mode.min(1);
                 self.layout_avatar_error.clear();
-                if self.layout_avatar_mode == 1 {
-                    self.focus_text_input(InputFocusTarget::LayoutAvatarScript, None, false);
-                } else if self.focused_input == Some(InputFocusTarget::LayoutAvatarScript) {
+                if self.focused_input == Some(InputFocusTarget::LayoutAvatarScript) {
                     self.focused_input = None;
                 }
             }
@@ -8845,6 +9125,8 @@ impl EditorPilotState {
                 if self.dialog == ActiveDialog::Export {
                     self.reset_export_modal_state();
                 }
+                self.edit_clip_playing = false;
+                self.avatar_studio_playing = false;
                 self.dialog = ActiveDialog::None;
                 self.dialog_scroll_y = 0.0;
                 self.settings_provider_detail_open = false;
@@ -13735,6 +14017,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         preview_rect: edit_clip_preview_rect,
         crop_rect: edit_clip_crop_rect,
         trim_track_rect: edit_clip_trim_track_rect,
+        avatar_studio_track_rect,
+        avatar_studio_scale_dur_sec,
+        avatar_studio_cue_rects,
     } = crate::dialogs_layout::build_dialog_layout(state, w, h);
 
     // Combine Rec toggles into inspector_controls when in Rec mode so drawing/hit-testing stay unified
@@ -13930,6 +14215,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         edit_clip_preview_rect,
         edit_clip_crop_rect,
         edit_clip_trim_track_rect,
+        avatar_studio_track_rect,
+        avatar_studio_scale_dur_sec,
+        avatar_studio_cue_rects,
         webcam_framing_box_rect,
         webcam_framing_crop_rect,
         zoom_focus_box_rect,
@@ -14676,6 +14964,13 @@ pub fn resolve_editor_cursor(
                 EditClipTrimHandle::Start | EditClipTrimHandle::End => NativeCursorKind::ResizeEw,
                 EditClipTrimHandle::Playhead => NativeCursorKind::Hand,
             },
+            ActiveDrag::AvatarStudioDrag { cue_idx, .. } => {
+                if cue_idx.is_some() {
+                    NativeCursorKind::GrabMove
+                } else {
+                    NativeCursorKind::Hand
+                }
+            }
         };
     }
 
@@ -14729,6 +15024,21 @@ pub fn resolve_editor_cursor(
                         EditClipTrimHandle::Playhead => NativeCursorKind::Hand,
                     };
                 }
+            }
+        }
+        if state.dialog == ActiveDialog::AvatarScriptStudio {
+            if layout
+                .avatar_studio_cue_rects
+                .iter()
+                .any(|(_, r)| r.contains(px, py))
+            {
+                return NativeCursorKind::GrabMove;
+            }
+            if layout
+                .avatar_studio_track_rect
+                .is_some_and(|r| r.contains(px, py))
+            {
+                return NativeCursorKind::Hand;
             }
         }
         for ctrl in &layout.dialog_controls {
@@ -15814,6 +16124,7 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 ActiveDialog::OpenProject => "Open project".into(),
                 ActiveDialog::NewProject => "New project".into(),
                 ActiveDialog::ElevenLabsSetupGuide => "ElevenLabs API Key Setup".into(),
+                ActiveDialog::AvatarScriptStudio => "Avatar Script Timeline".into(),
                 ActiveDialog::None => "Dialog".into(),
             },
             locale: state.locale.clone(),

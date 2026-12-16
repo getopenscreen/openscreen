@@ -1691,6 +1691,224 @@ pub fn attach_generated_avatar_clip_to_doc(
     })
 }
 
+/// Build a multi-segment `AxcutTranscript` aligned to exact timed speech cues `[(start, end, text)]`
+/// so burned-in Captions and Transcript words appear ONLY during spoken cues and stay silent
+/// during Idle Loop gaps.
+pub fn build_multi_cue_transcript(
+    asset_id: &str,
+    cues: &[(f64, f64, String)],
+    language: &str,
+) -> (AxcutTranscript, Vec<String>) {
+    let mut segments = Vec::new();
+    let mut words = Vec::new();
+    let mut word_ids = Vec::new();
+
+    for (ci, (start_sec, end_sec, text)) in cues.iter().enumerate() {
+        let clean = text.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let s0 = start_sec.max(0.0);
+        let s1 = end_sec.max(s0 + 0.35);
+        let tokens: Vec<&str> = clean.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let seg_id = next_unique_id(&format!("seg_av{ci}"));
+        let total_chars: usize = tokens.iter().map(|t| t.chars().count().max(1)).sum();
+        let dur = (s1 - s0).max(0.35);
+        let mut cur = s0;
+        let mut seg_wids = Vec::with_capacity(tokens.len());
+        for (wi, tok) in tokens.iter().enumerate() {
+            let wid = next_unique_id(&format!("wav{ci}_{wi}"));
+            let frac = (tok.chars().count().max(1) as f64) / (total_chars.max(1) as f64);
+            let w_end = if wi + 1 == tokens.len() {
+                s1
+            } else {
+                (cur + dur * frac).min(s1)
+            };
+            words.push(AxcutWord {
+                id: wid.clone(),
+                segment_id: seg_id.clone(),
+                start_sec: cur,
+                end_sec: w_end.max(cur + 0.04),
+                text: (*tok).to_owned(),
+                original_text: None,
+                source: Some(WordSource::Synth),
+            });
+            seg_wids.push(wid.clone());
+            word_ids.push(wid);
+            cur = w_end;
+        }
+        segments.push(AxcutTranscriptSegment {
+            id: seg_id,
+            kind: TranscriptSegmentKind::Speech,
+            start_sec: s0,
+            end_sec: s1,
+            text: clean.to_owned(),
+            word_ids: seg_wids,
+        });
+    }
+
+    (
+        AxcutTranscript {
+            asset_id: asset_id.to_owned(),
+            language: language.to_owned(),
+            source_dsl_path: None,
+            source_json_path: None,
+            segments,
+            words,
+        },
+        word_ids,
+    )
+}
+
+/// Attach a composed per-clip multi-cue AI Avatar timeline (`video_path` + `audio_path` + exact
+/// timed `cues`) onto `target_clip_id`'s SSOT `camera_track`, syncing `doc.transcripts`,
+/// persisting `avatar_cues`, extending the clip cleanly if speech runs past screen EOF, and
+/// preserving the original filmed webcam + mic + transcript for instant `Recorded ↔ Avatar` switching!
+#[allow(clippy::too_many_arguments)]
+pub fn attach_generated_avatar_timeline_to_doc(
+    doc: &mut AxcutDocument,
+    video_path: &str,
+    audio_path: &str,
+    cues: &[(f64, f64, String)],
+    total_duration_sec: f64,
+    width: u32,
+    height: u32,
+    language: &str,
+    target_clip_id: Option<&str>,
+) -> Result<AttachAvatarClipOutcome> {
+    let vpath = video_path.trim().to_owned();
+    let apath = audio_path.trim().to_owned();
+    if vpath.is_empty() {
+        bail!("avatar timeline video path cannot be empty");
+    }
+    let clip_idx = target_clip_id
+        .and_then(|cid| doc.timeline.clips.iter().position(|c| c.id == cid))
+        .or_else(|| doc.timeline.clips.iter().position(|c| !c.is_synth_speech()))
+        .ok_or_else(|| anyhow::anyhow!("no target clip found for avatar timeline"))?;
+
+    let target_cid = doc.timeline.clips[clip_idx].id.clone();
+    let target_aid = doc.timeline.clips[clip_idx].asset_id.clone();
+    let clip_src_start = doc.timeline.clips[clip_idx].source_start_sec;
+    let clip_cur_dur = (doc.timeline.clips[clip_idx].timeline_end_sec
+        - doc.timeline.clips[clip_idx].timeline_start_sec)
+        .max(0.5);
+    let final_dur = total_duration_sec.max(clip_cur_dur);
+
+    // If the avatar cues extend past the clip's current duration, extend this clip cleanly so the
+    // compositor holds the final screen frame rather than cutting the avatar mid-sentence.
+    if final_dur > clip_cur_dur + 0.08 {
+        let delta = final_dur - clip_cur_dur;
+        let clip = &mut doc.timeline.clips[clip_idx];
+        clip.timeline_end_sec += delta;
+        clip.source_end_sec = Some(clip.resolved_source_end_sec() + delta);
+        doc.timeline.clips = resequence_clips(&doc.timeline.clips);
+    }
+    let tl_start = doc
+        .timeline
+        .clips
+        .iter()
+        .find(|c| c.id == target_cid)
+        .map(|c| c.timeline_start_sec)
+        .unwrap_or(0.0);
+
+    // Offset cue timestamps by `clip_src_start` so transcript words align in asset-source seconds.
+    let asset_cues: Vec<(f64, f64, String)> = cues
+        .iter()
+        .map(|(s, e, t)| (clip_src_start + s.max(0.0), clip_src_start + e.max(*s + 0.35), t.clone()))
+        .collect();
+    let (new_tr, word_ids) = build_multi_cue_transcript(&target_aid, &asset_cues, language);
+
+    let existing_tr = doc
+        .transcripts
+        .iter()
+        .find(|t| t.asset_id == target_aid)
+        .cloned()
+        .or_else(|| {
+            doc.transcript
+                .as_ref()
+                .filter(|t| t.asset_id == target_aid)
+                .cloned()
+        });
+
+    let stored_cues: Vec<openscreen_core::document::AxcutAvatarCue> = cues
+        .iter()
+        .enumerate()
+        .map(|(i, (s, e, t))| openscreen_core::document::AxcutAvatarCue {
+            id: next_unique_id(&format!("av_cue_{}", i + 1)),
+            start_sec: s.max(0.0),
+            end_sec: e.max(*s + 0.35),
+            text: t.clone(),
+        })
+        .collect();
+
+    let asset = doc
+        .assets
+        .iter_mut()
+        .find(|a| a.id == target_aid)
+        .ok_or_else(|| anyhow::anyhow!("target asset `{target_aid}` not found"))?;
+    let cam = asset.camera_track.get_or_insert_with(AxcutCameraTrack::default);
+    if cam.recorded_transcript.is_none()
+        && cam.active_source == openscreen_core::document::CameraTrackSource::Recorded
+    {
+        cam.recorded_transcript = existing_tr;
+    }
+    cam.avatar_transcript = Some(new_tr.clone());
+    cam.avatar_cues = stored_cues;
+    cam.set_avatar_source(
+        vpath,
+        (!apath.is_empty()).then_some(apath),
+        Some(width.max(320)),
+        Some(height.max(180)),
+    );
+
+    if let Some(slot) = doc.transcripts.iter_mut().find(|t| t.asset_id == target_aid) {
+        *slot = new_tr.clone();
+    } else {
+        doc.transcripts.push(new_tr.clone());
+    }
+    if doc
+        .transcript
+        .as_ref()
+        .is_none_or(|t| t.asset_id == target_aid)
+    {
+        doc.transcript = Some(new_tr);
+    }
+    doc.audio_tracks
+        .retain(|t| !t.asset_id.starts_with("ext:avatar_vo_"));
+
+    let legacy = doc
+        .legacy_editor
+        .get_or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if let Some(map) = legacy.as_object_mut() {
+        map.insert("showWebcam".into(), serde_json::Value::Bool(true));
+        let is_hidden = map
+            .get("webcamLayoutPreset")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|p| p == openscreen_core::document::LayoutPreset::NoWebcam.as_str());
+        if is_hidden {
+            map.insert(
+                "webcamLayoutPreset".into(),
+                serde_json::Value::String(
+                    openscreen_core::document::LayoutPreset::PictureInPicture
+                        .as_str()
+                        .into(),
+                ),
+            );
+        }
+    }
+
+    Ok(AttachAvatarClipOutcome {
+        clip_id: target_cid,
+        asset_id: target_aid,
+        word_ids,
+        timeline_start_sec: tl_start,
+        duration_sec: final_dur,
+    })
+}
+
 /// Atomically switch an asset's SSOT camera source (`Recorded` <-> `Avatar`), keeping video,
 /// override mic/avatar audio, AND `doc.transcripts` / captions 100% synchronized.
 /// Returns `Some(had_avatar_audio)` if switched, `None` if no switch occurred.

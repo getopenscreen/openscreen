@@ -5561,15 +5561,15 @@ mod tests {
 
         state.apply_panel_action(InspectorControlAction::SelectLayoutAvatarMode(1));
         assert_eq!(state.layout_avatar_mode, 1);
-        assert_eq!(state.focused_input, Some(crate::ui_model::InputFocusTarget::LayoutAvatarScript));
-        state.layout_avatar_script = "Welcome to OpenScreen!".into();
         let lay_script = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.script" && c.active));
+        assert!(
+            lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.openStudio" && c.active),
+            "From script mode must expose the spacious Avatar Script Timeline modal launcher"
+        );
         assert!(
             !lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.place.pip" || c.id == "lay.av.place.clip"),
             "Camera layout must NOT expose PiP Overlay | New Clip placement toggles"
         );
-        assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.genScript" && c.active));
 
         // 3. Round 24: Pure SSOT Camera Source switch (Recorded cam <-> AI Avatar) when both exist!
         if let Some(asset) = state.doc.assets.first_mut() {
@@ -5696,20 +5696,21 @@ mod tests {
         std::fs::write(&p_png, &png).unwrap();
         state.avatar_profile.portrait_path = Some(p_png.to_string_lossy().into_owned());
 
-        // Switch to `From script` textarea and verify I-beam cursor over `lay.av.script`
-        state.apply_panel_action(InspectorControlAction::SelectLayoutAvatarMode(1));
-        state.layout_avatar_script = "Bonjour OpenScreen natif\nLigne deux".into();
+        // Open fullscreen `Avatar Script Timeline` modal and verify I-beam cursor over `dlg.avst.text`
+        state.apply_panel_action(InspectorControlAction::OpenAvatarScriptStudio);
+        assert_eq!(state.dialog, ActiveDialog::AvatarScriptStudio);
+        state.avatar_studio_cues[0].text = "Bonjour OpenScreen natif\nLigne deux".into();
         state.focus_text_input(
-            crate::ui_model::InputFocusTarget::LayoutAvatarScript,
+            crate::ui_model::InputFocusTarget::AvatarStudioCueText,
             None,
             false,
         );
         let lay = compute_editor_layout(&state, 1440.0, 900.0);
         let script_ctrl = lay
-            .inspector_controls
+            .dialog_controls
             .iter()
-            .find(|c| c.id == "lay.av.script")
-            .expect("lay.av.script");
+            .find(|c| c.id == "dlg.avst.text")
+            .expect("dlg.avst.text");
         let cur = crate::ui_model::resolve_editor_cursor(
             &state,
             &lay,
@@ -5719,23 +5720,23 @@ mod tests {
         assert_eq!(
             cur,
             crate::ui_model::NativeCursorKind::TextIbeam,
-            "hovering From script textarea MUST show I-beam cursor"
+            "hovering Avatar Script Timeline cue textarea MUST show I-beam cursor"
         );
 
         // Word selection, cut, mid-string caret insert, Shift+Arrows, Home/End, Ctrl+A
         state.text_select_word_at(10); // inside "OpenScreen"
         assert_eq!(state.text_selected_slice().as_deref(), Some("OpenScreen"));
         assert_eq!(state.text_cut().as_deref(), Some("OpenScreen"));
-        assert_eq!(state.layout_avatar_script, "Bonjour  natif\nLigne deux");
+        assert_eq!(state.avatar_studio_cues[0].text, "Bonjour  natif\nLigne deux");
         assert!(state.text_insert_str("Studio"));
-        assert_eq!(state.layout_avatar_script, "Bonjour Studio natif\nLigne deux");
+        assert_eq!(state.avatar_studio_cues[0].text, "Bonjour Studio natif\nLigne deux");
 
         state.text_move_home(false);
         assert_eq!(state.text_caret_clamped(), 0);
         state.text_move_right(true, true); // Shift+Ctrl+Right selects "Bonjour "
         assert_eq!(state.text_selected_slice().as_deref(), Some("Bonjour "));
         assert!(state.text_delete_forward(false));
-        assert_eq!(state.layout_avatar_script, "Studio natif\nLigne deux");
+        assert_eq!(state.avatar_studio_cues[0].text, "Studio natif\nLigne deux");
 
         state.text_select_all();
         assert_eq!(
@@ -5750,28 +5751,28 @@ mod tests {
             script_ctrl.rect.x + 20.0,
             script_ctrl.rect.y + 18.0,
         )
-        .expect("find_editable_text_box_at must resolve lay.av.script");
+        .expect("find_editable_text_box_at must resolve dlg.avst.text");
         let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
         let hit_start = pipeline.hit_test_text_box(
-            &state.layout_avatar_script,
+            &state.avatar_studio_cues[0].text,
             &state.locale,
             geom,
             geom.inner_rect.x + 1.0,
             geom.inner_rect.y + 4.0,
         );
         let hit_end = pipeline.hit_test_text_box(
-            &state.layout_avatar_script,
+            &state.avatar_studio_cues[0].text,
             &state.locale,
             geom,
             geom.inner_rect.x + geom.inner_rect.width - 2.0,
             geom.inner_rect.y + geom.inner_rect.height - 2.0,
         );
         assert!(
-            hit_start < hit_end && hit_end == state.layout_avatar_script.chars().count(),
+            hit_start < hit_end && hit_end == state.avatar_studio_cues[0].text.chars().count(),
             "DirectWrite hit_test_text_box must distinguish start ({hit_start}) vs end ({hit_end})"
         );
         let moved_down = pipeline.move_caret_vertical(
-            &state.layout_avatar_script,
+            &state.avatar_studio_cues[0].text,
             &state.locale,
             geom,
             2,
@@ -5861,5 +5862,163 @@ mod tests {
         assert_eq!(aid, "asset_screen_2");
         assert!((ss - 1.0).abs() < 1e-6);
         assert!((se - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn round26_avatar_script_studio_modal_pills_dynamic_resize_drag_and_transcript_per_clip_headers()
+    {
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "en",
+        );
+
+        // PART A: Pipeline A generative insertion splits Clip 1 into 3 distinct Transcript clip headers
+        let first_clip = state.doc.timeline.clips[0].clone();
+        let mid_word_id = state
+            .doc
+            .transcripts
+            .iter()
+            .find(|t| t.asset_id == first_clip.asset_id)
+            .and_then(|t| t.words.get(t.words.len() / 2))
+            .map(|w| w.id.clone())
+            .expect("demo transcript middle word");
+        let splice = crate::transcript_ops::splice_inserted_speech_clip(
+            &mut state.doc,
+            crate::transcript_ops::SpliceInsertedSpeechInput {
+                text: "Quick missing point inserted here".into(),
+                provider: "fal".into(),
+                voice_id: "qwen3-tts-1.7b".into(),
+                mode: openscreen_core::document::InsertedSpeechMode::Voice,
+                webcam_mode: openscreen_core::document::InsertedWebcamMode::HideWebcam,
+                clip_media_path: "synth_insert.mp4".into(),
+                audio_path: None,
+                animated_webcam_path: None,
+                duration_sec: 2.8,
+                host_asset_id: Some(first_clip.asset_id.clone()),
+                anchor_word_id: Some(mid_word_id),
+                side: crate::transcript_ops::InsertSpeechSide::After,
+                caption_lane: "en".into(),
+                language: "en".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(state.doc.timeline.clips.len(), 3);
+        state.facet = crate::ui_model::InspectorFacet::Transcript;
+        let lay_tr = compute_editor_layout(&state, 1440.0, 900.0);
+        let hdrs: Vec<_> = lay_tr
+            .inspector_controls
+            .iter()
+            .filter(|c| c.id.starts_with("tr.clipHdr."))
+            .collect();
+        assert_eq!(
+            hdrs.len(),
+            3,
+            "Transcript must show 1-to-1 clip headers for [Clip 1A, ✨ AI Insertion, Clip 1B], got {:?}",
+            hdrs.iter().map(|h| (&h.id, &h.label)).collect::<Vec<_>>()
+        );
+        assert!(
+            hdrs[1].active
+                && matches!(
+                    hdrs[1].action,
+                    InspectorControlAction::SelectInsertedSpeechClip(ref cid) if cid == &splice.clip_id
+                ),
+            "Middle clip header must be highlighted violet and target the inserted speech clip"
+        );
+        assert!(
+            !lay_tr
+                .inspector_controls
+                .iter()
+                .any(|c| c.id == "tr.sil.2.end"),
+            "Synthetic AI Insertion clip block must NOT emit a bogus trailing silence pill"
+        );
+
+        // PART B: Fullscreen per-clip Avatar Script Timeline Studio modal
+        state.selected_id = Some(state.doc.timeline.clips[0].id.clone());
+        state.apply_panel_action(InspectorControlAction::OpenAvatarScriptStudio);
+        assert_eq!(state.dialog, ActiveDialog::AvatarScriptStudio);
+        assert_eq!(state.avatar_studio_cues.len(), 1);
+
+        // Dynamic pill width grows live as user types longer speech text
+        state.avatar_studio_cues[0].text = "Hi!".into();
+        let lay_short = compute_editor_layout(&state, 1440.0, 900.0);
+        let w_short = lay_short.avatar_studio_cue_rects[0].1.width;
+
+        state.avatar_studio_cues[0].text =
+            "Hello everyone and welcome back to this complete product walkthrough of OpenScreen native studio where every timing cue resizes dynamically.".into();
+        let lay_long = compute_editor_layout(&state, 1440.0, 900.0);
+        let w_long = lay_long.avatar_studio_cue_rects[0].1.width;
+        assert!(
+            w_long > w_short + 30.0,
+            "Speech pill width must grow live as cue text lengthens: short={w_short:.1}px long={w_long:.1}px"
+        );
+
+        // Add Cue #2 and drag it cleanly without overlapping Cue #1
+        state.avatar_studio_playhead_sec = 0.0;
+        state.avatar_studio_cues[0].text = "Short intro.".into();
+        state.avatar_studio_add_cue(4.5);
+        assert_eq!(state.avatar_studio_cues.len(), 2);
+        state.avatar_studio_cues[1].text = "Closing call to action.".into();
+        let moved_idx = state.avatar_studio_move_cue(1, 0.2).unwrap();
+        let c0_end = state.avatar_studio_cues[0].estimated_end_sec();
+        let c1_start = state.avatar_studio_cues[moved_idx].start_sec;
+        assert!(
+            c1_start >= c0_end,
+            "Dragging Cue #2 onto Cue #1 must snap cleanly outside overlap (c0_end={c0_end:.2}, c1_start={c1_start:.2})"
+        );
+
+        let lay_studio = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_studio.avatar_studio_track_rect.is_some());
+        assert_eq!(lay_studio.avatar_studio_cue_rects.len(), 2);
+
+        // Cursor checks: GrabMove on speech pill, Hand on empty Idle track, TextIbeam on textarea
+        let pill_r = lay_studio.avatar_studio_cue_rects[0].1;
+        assert_eq!(
+            crate::ui_model::resolve_editor_cursor(
+                &state,
+                &lay_studio,
+                pill_r.x + 12.0,
+                pill_r.y + 12.0,
+            ),
+            crate::ui_model::NativeCursorKind::GrabMove
+        );
+        let tr_r = lay_studio.avatar_studio_track_rect.unwrap();
+        assert_eq!(
+            crate::ui_model::resolve_editor_cursor(
+                &state,
+                &lay_studio,
+                tr_r.x + tr_r.width - 12.0,
+                tr_r.y + 10.0,
+            ),
+            crate::ui_model::NativeCursorKind::Hand
+        );
+
+        // Zero pairwise overlap across all `dlg.avst.*` controls
+        let ctrls: Vec<_> = lay_studio
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.avst."))
+            .collect();
+        assert!(ctrls.len() >= 10);
+        for i in 0..ctrls.len() {
+            for j in (i + 1)..ctrls.len() {
+                let a = ctrls[i].rect;
+                let b = ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "AvatarScriptStudio controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    ctrls[i].id,
+                    ctrls[j].id
+                );
+            }
+        }
+
+        // Full Direct2D render of the fullscreen studio modal succeeds with zero errors
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of AvatarScriptStudio modal failed");
     }
 }

@@ -18,8 +18,10 @@ use openscreen_core::secrets::{
 use openscreen_core::store::{next_unique_id, ProjectStore};
 use openscreen_mcp::http::McpHttpServer;
 use openscreen_mcp::tools::{
-    McpAvatarStatus, McpConfigureAvatarRequest, McpGenerateAvatarClipOutcome,
-    McpGenerateAvatarClipRequest, McpInsertSpeechOutcome, McpInsertSpeechRequest,
+    McpAvatarStatus, McpAvatarTimelineSegmentResolved, McpConfigureAvatarRequest,
+    McpEnsureAvatarIdleLoopOutcome, McpEnsureAvatarIdleLoopRequest, McpGenerateAvatarClipOutcome,
+    McpGenerateAvatarClipRequest, McpGenerateAvatarTimelineOutcome,
+    McpGenerateAvatarTimelineRequest, McpInsertSpeechOutcome, McpInsertSpeechRequest,
     McpSpeechBackend,
 };
 use openscreen_mcp::McpServer;
@@ -627,9 +629,11 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             has_portrait,
             has_voice_sample: has_voice,
             has_video_sample: has_video,
+            has_idle_loop: prof.has_idle_loop(),
             voice_duration_sec: prof.voice_duration_sec,
             portrait_path: prof.portrait_path,
             voice_sample_path: prof.voice_sample_path,
+            idle_loop_path: prof.idle_loop_path,
             avatar_model: prof.avatar_model,
             avatar_resolution: prof.avatar_resolution,
             fal_key_configured: fal_ok,
@@ -813,6 +817,164 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
                 req.mode.clone()
             },
         })
+    }
+
+    fn ensure_avatar_idle_loop(
+        &self,
+        req: &McpEnsureAvatarIdleLoopRequest,
+    ) -> anyhow::Result<McpEnsureAvatarIdleLoopOutcome> {
+        let prof_before = crate::avatar_store::load_avatar_profile(&self.config_dir);
+        let had_before = prof_before.has_idle_loop();
+        if let Some(existing) = prof_before
+            .idle_loop_path
+            .filter(|p| Path::new(p).is_file())
+        {
+            return Ok(McpEnsureAvatarIdleLoopOutcome {
+                ready: true,
+                idle_loop_path: existing,
+                generated_now: false,
+            });
+        }
+        let api_key = self
+            .resolve_key("fal")
+            .ok_or_else(|| anyhow::anyhow!("Missing fal.ai API key in vault"))?;
+        let cancel = AtomicBool::new(false);
+        let loop_path = crate::avatar_store::ensure_avatar_idle_loop(
+            &self.config_dir,
+            &api_key,
+            req.avatar_model.as_deref(),
+            req.resolution.as_deref(),
+            &cancel,
+            &mut |_| {},
+        )?;
+        self.avatar_changed_flag.store(true, Ordering::Relaxed);
+        Ok(McpEnsureAvatarIdleLoopOutcome {
+            ready: loop_path.is_file(),
+            idle_loop_path: loop_path.to_string_lossy().into_owned(),
+            generated_now: !had_before,
+        })
+    }
+
+    fn generate_avatar_timeline_into_doc(
+        &self,
+        doc: &mut AxcutDocument,
+        req: &McpGenerateAvatarTimelineRequest,
+    ) -> anyhow::Result<McpGenerateAvatarTimelineOutcome> {
+        let api_key = self
+            .resolve_key("fal")
+            .ok_or_else(|| anyhow::anyhow!("Missing fal.ai API key in vault"))?;
+        let clip = req
+            .clip_id
+            .as_deref()
+            .and_then(|cid| doc.timeline.clips.iter().find(|c| c.id == cid))
+            .or_else(|| doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("No target clip found in project"))?;
+        let target_dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.5);
+        let persisted = crate::settings_store::load_persisted_settings(&self.config_dir);
+        let cancel = AtomicBool::new(false);
+        let out = crate::avatar_store::generate_avatar_timeline(
+            &self.config_dir,
+            &api_key,
+            &crate::avatar_store::GenerateAvatarTimelineRequest {
+                target_duration_sec: target_dur,
+                segments: req
+                    .segments
+                    .iter()
+                    .map(|s| crate::avatar_store::AvatarTimelineCueInput {
+                        start_sec: s.start_sec,
+                        text: s.text.clone(),
+                    })
+                    .collect(),
+                voice_model: Some(persisted.tts_audio_config.fal_voice_model),
+                avatar_model: req.avatar_model.clone(),
+                resolution: req.resolution.clone(),
+                prompt: req.prompt.clone(),
+                language: req.language.clone(),
+            },
+            &cancel,
+            &mut |_| {},
+        )?;
+        self.avatar_changed_flag.store(true, Ordering::Relaxed);
+
+        let (w, h) = match out.resolution.as_str() {
+            "480p" => (854, 480),
+            "1080p" => (1920, 1080),
+            _ => (1280, 720),
+        };
+        let video_str = out.video_path.to_string_lossy().into_owned();
+        let audio_str = out.audio_path.to_string_lossy().into_owned();
+        let lang = req.language.as_deref().unwrap_or("en");
+        let cue_tuples: Vec<(f64, f64, String)> = out
+            .cues
+            .iter()
+            .map(|c| (c.start_sec, c.end_sec, c.text.clone()))
+            .collect();
+        let attached = crate::transcript_ops::attach_generated_avatar_timeline_to_doc(
+            doc,
+            &video_str,
+            &audio_str,
+            &cue_tuples,
+            out.duration_sec,
+            w,
+            h,
+            lang,
+            Some(&clip.id),
+        )?;
+
+        Ok(McpGenerateAvatarTimelineOutcome {
+            clip_id: attached.clip_id,
+            asset_id: attached.asset_id,
+            video_path: video_str,
+            audio_path: audio_str,
+            duration_sec: attached.duration_sec,
+            cues: out
+                .cues
+                .into_iter()
+                .map(|c| McpAvatarTimelineSegmentResolved {
+                    start_sec: c.start_sec,
+                    end_sec: c.end_sec,
+                    text: c.text,
+                })
+                .collect(),
+            idle_loop_path: out
+                .idle_loop_path
+                .map(|p| p.to_string_lossy().into_owned()),
+            avatar_model: out.avatar_model,
+            resolution: out.resolution,
+            voice_model: out.voice_model,
+            used_cloned_voice: out.used_cloned_voice,
+            word_count: attached.word_ids.len(),
+        })
+    }
+
+    fn switch_clip_camera_source_in_doc(
+        &self,
+        doc: &mut AxcutDocument,
+        clip_id: Option<&str>,
+        source: openscreen_core::document::CameraTrackSource,
+    ) -> anyhow::Result<serde_json::Value> {
+        let clip = clip_id
+            .and_then(|cid| doc.timeline.clips.iter().find(|c| c.id == cid))
+            .or_else(|| doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("No target clip found in project"))?;
+        let asset_idx = doc
+            .assets
+            .iter()
+            .position(|a| a.id == clip.asset_id)
+            .ok_or_else(|| anyhow::anyhow!("Clip asset `{}` not found", clip.asset_id))?;
+        let switched =
+            crate::transcript_ops::switch_asset_camera_source(doc, asset_idx, source).is_some();
+        let cam = doc.assets[asset_idx].camera_track.as_ref();
+        Ok(serde_json::json!({
+            "clipId": clip.id,
+            "assetId": clip.asset_id,
+            "switched": switched,
+            "activeSource": cam.map(|c| c.active_source),
+            "sourcePath": cam.map(|c| c.source_path.as_str()),
+            "effectiveAudioPath": doc.assets[asset_idx].effective_audio_source_path(),
+        }))
     }
 }
 
@@ -1245,6 +1407,195 @@ mod tests {
                 .map(|t| t.segments[0].text.as_str()),
             Some("Updated second narration")
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round26_atomic_mcp_avatar_timeline_idle_loop_and_per_clip_camera_switch() {
+        let dir = std::env::temp_dir().join(format!("os_mcp_r26_{}", next_unique_id("t")));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. MCP tool schema exposes all 3 atomic per-clip Round 26 Avatar tools
+        let defs = openscreen_mcp::tools::list_tool_definitions();
+        for tool_name in [
+            "ensureAvatarIdleLoop",
+            "generateAvatarTimeline",
+            "switchClipCameraSource",
+        ] {
+            assert!(
+                defs.iter().any(|t| t.name == tool_name),
+                "MCP tool `{tool_name}` must be registered in list_tool_definitions()"
+            );
+        }
+
+        // 2. Cached Idle Loop hit returns immediately with zero network call
+        let idle_file = dir.join("cached_idle_loop.mp4");
+        fs::write(&idle_file, b"mock-idle-mp4").unwrap();
+        let mut prof = crate::avatar_store::load_avatar_profile(&dir);
+        prof.idle_loop_path = Some(idle_file.to_string_lossy().into_owned());
+        crate::avatar_store::save_avatar_profile(&dir, &prof).unwrap();
+
+        let backend = AppMcpSpeechBackend {
+            config_dir: dir.clone(),
+            vault: Some(Arc::new(InMemorySecretStore::new())),
+            open_avatar_studio_flag: Arc::new(AtomicBool::new(false)),
+            avatar_changed_flag: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(backend.avatar_status().has_idle_loop);
+        let idle_res = backend
+            .ensure_avatar_idle_loop(&McpEnsureAvatarIdleLoopRequest {
+                avatar_model: None,
+                resolution: None,
+            })
+            .unwrap();
+        assert!(idle_res.ready && !idle_res.generated_now);
+        assert_eq!(
+            idle_res.idle_loop_path,
+            idle_file.to_string_lossy().as_ref()
+        );
+
+        // 3. Per-clip multi-cue attachment extends Clip 1 cleanly, ripples Clip 2, leaves Clip 2
+        //    transcript untouched, persists `avatar_cues`, and supports reversible `Recorded <-> Avatar`!
+        let mut doc = openscreen_core::document::create_empty_document(
+            "p_r26",
+            "Per-Clip Timeline",
+            "2026-12-16T00:00:00Z",
+        );
+        let c1_out = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
+            &mut doc,
+            "clip1_screen.mp4",
+            None,
+            "Original clip one",
+            8.0,
+            1920,
+            1080,
+            30.0,
+            "en",
+            crate::transcript_ops::AvatarClipPlacement::AppendClip,
+            None,
+        )
+        .unwrap();
+        let c2_out = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
+            &mut doc,
+            "clip2_screen.mp4",
+            None,
+            "Second clip untouched",
+            6.0,
+            1920,
+            1080,
+            30.0,
+            "en",
+            crate::transcript_ops::AvatarClipPlacement::AppendClip,
+            None,
+        )
+        .unwrap();
+        if let Some(a1) = doc.assets.iter_mut().find(|a| a.id == c1_out.asset_id) {
+            a1.camera_track = Some(openscreen_core::document::AxcutCameraTrack {
+                source_path: "filmed_cam_c1.mp4".into(),
+                visible: true,
+                ..Default::default()
+            });
+        }
+
+        let cues = vec![
+            (1.0_f64, 2.5_f64, "Hello intro".to_owned()),
+            (5.0_f64, 9.2_f64, "Closing summary".to_owned()),
+        ];
+        let tl_out = crate::transcript_ops::attach_generated_avatar_timeline_to_doc(
+            &mut doc,
+            "avatar_tl_c1.mp4",
+            "avatar_tl_c1.wav",
+            &cues,
+            9.2,
+            1920,
+            1080,
+            "en",
+            Some(&c1_out.clip_id),
+        )
+        .unwrap();
+        assert_eq!(tl_out.clip_id, c1_out.clip_id);
+        // Clip 1 extended from 8.0s -> 9.2s, Clip 2 rippled to [9.2..15.2s]
+        let c1 = doc.timeline.clips.iter().find(|c| c.id == c1_out.clip_id).unwrap();
+        let c2 = doc.timeline.clips.iter().find(|c| c.id == c2_out.clip_id).unwrap();
+        assert!((c1.timeline_end_sec - 9.2).abs() < 0.05);
+        assert!((c2.timeline_start_sec - 9.2).abs() < 0.05);
+        assert!((c2.timeline_end_sec - 15.2).abs() < 0.05);
+
+        let a1 = doc.assets.iter().find(|a| a.id == c1_out.asset_id).unwrap();
+        let ct1 = a1.camera_track.as_ref().unwrap();
+        assert_eq!(ct1.avatar_cues.len(), 2);
+        assert_eq!(ct1.avatar_cues[0].text, "Hello intro");
+        assert!((ct1.avatar_cues[1].start_sec - 5.0).abs() < 1e-6);
+        assert_eq!(ct1.active_source, openscreen_core::document::CameraTrackSource::Avatar);
+
+        // Clip 1 transcript has exact 2 segments aligned to [1.0..2.5] and [5.0..9.2]
+        let tr1 = doc.transcripts.iter().find(|t| t.asset_id == c1_out.asset_id).unwrap();
+        assert_eq!(tr1.segments.len(), 2);
+        assert!((tr1.segments[0].start_sec - 1.0).abs() < 1e-6);
+        assert!((tr1.segments[0].end_sec - 2.5).abs() < 1e-6);
+        assert!((tr1.segments[1].start_sec - 5.0).abs() < 1e-6);
+        assert!((tr1.segments[1].end_sec - 9.2).abs() < 1e-6);
+
+        // Clip 2 transcript remained 100% isolated & untouched!
+        let tr2 = doc.transcripts.iter().find(|t| t.asset_id == c2_out.asset_id).unwrap();
+        assert_eq!(tr2.segments[0].text, "Second clip untouched");
+
+        // Save project into ProjectStore and dispatch real JSON-RPC `switchClipCameraSource`
+        let projects_dir = dir.join("projects");
+        fs::create_dir_all(&projects_dir).unwrap();
+        let store = ProjectStore::new(&projects_dir);
+        store.save_project(doc).unwrap();
+        let mut srv = McpServer::new(ProjectStore::new(&projects_dir), true);
+        srv.ctx.speech_backend = Some(Arc::new(backend));
+
+        let req_rec = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "switchClipCameraSource",
+                "arguments": {
+                    "projectId": "p_r26",
+                    "clipId": c1_out.clip_id,
+                    "source": "recorded"
+                }
+            }
+        });
+        let resp_rec = srv.handle_json_str(&req_rec.to_string()).unwrap();
+        assert!(
+            !resp_rec.contains("\"isError\":true"),
+            "switchClipCameraSource(recorded) failed: {resp_rec}"
+        );
+        let reloaded_rec = store.get_project("p_r26").unwrap();
+        let a1_rec = reloaded_rec.assets.iter().find(|a| a.id == c1_out.asset_id).unwrap();
+        assert_eq!(a1_rec.camera_track.as_ref().unwrap().source_path, "filmed_cam_c1.mp4");
+        let tr1_rec = reloaded_rec.transcripts.iter().find(|t| t.asset_id == c1_out.asset_id).unwrap();
+        assert_eq!(tr1_rec.segments[0].text, "Original clip one");
+
+        let req_av = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "switchClipCameraSource",
+                "arguments": {
+                    "projectId": "p_r26",
+                    "clipId": c1_out.clip_id,
+                    "source": "avatar"
+                }
+            }
+        });
+        let resp_av = srv.handle_json_str(&req_av.to_string()).unwrap();
+        assert!(
+            !resp_av.contains("\"isError\":true"),
+            "switchClipCameraSource(avatar) failed: {resp_av}"
+        );
+        let reloaded_av = store.get_project("p_r26").unwrap();
+        let a1_av = reloaded_av.assets.iter().find(|a| a.id == c1_out.asset_id).unwrap();
+        assert_eq!(a1_av.camera_track.as_ref().unwrap().source_path, "avatar_tl_c1.mp4");
+        let tr1_av = reloaded_av.transcripts.iter().find(|t| t.asset_id == c1_out.asset_id).unwrap();
+        assert_eq!(tr1_av.segments.len(), 2);
 
         let _ = fs::remove_dir_all(&dir);
     }

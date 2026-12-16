@@ -617,6 +617,17 @@ struct AsyncAiJobState {
     pending_auto_cloned_voice: Option<crate::settings_store::TtsVoiceOption>,
     pending_fal_cloned_voice: Option<(String, String)>,
     pending_reset_clone_done: Option<Result<String, String>>,
+    pending_layout_avatar: Option<Result<LayoutAvatarJobResult, String>>,
+    layout_avatar_progress: Option<String>,
+}
+
+struct LayoutAvatarJobResult {
+    outcome: crate::avatar_store::GeneratedAvatarClipOutcome,
+    placement: crate::transcript_ops::AvatarClipPlacement,
+    target_clip_id: Option<String>,
+    attach_audio: bool,
+    script: String,
+    language: String,
 }
 
 enum InsertedSpeechJobResult {
@@ -2527,6 +2538,86 @@ impl Win32PilotSession {
                 self.ctx.needs_render = true;
                 self.ctx.uia_deferred = true;
             }
+            if let Some(prog) = ai.layout_avatar_progress.take() {
+                if self.ctx.state.layout_avatar_busy {
+                    self.ctx.state.layout_avatar_progress = prog;
+                    self.ctx.layout_dirty = true;
+                    self.ctx.needs_render = true;
+                }
+            }
+            if let Some(av_res) = ai.pending_layout_avatar.take() {
+                self.ctx.state.layout_avatar_busy = false;
+                self.ctx.state.layout_avatar_progress.clear();
+                match av_res {
+                    Ok(res) => {
+                        let prev = self.ctx.state.doc.clone();
+                        let (w, h) = match res.outcome.resolution.as_str() {
+                            "480p" => (854, 480),
+                            "1080p" => (1920, 1080),
+                            _ => (1280, 720),
+                        };
+                        let video_str = res.outcome.video_path.to_string_lossy().into_owned();
+                        let audio_str = res.outcome.audio_path.to_string_lossy().into_owned();
+                        match crate::transcript_ops::attach_generated_avatar_clip_to_doc(
+                            &mut self.ctx.state.doc,
+                            &video_str,
+                            res.attach_audio.then_some(audio_str.as_str()),
+                            &res.script,
+                            res.outcome.duration_sec,
+                            w,
+                            h,
+                            30.0,
+                            &res.language,
+                            res.placement,
+                            res.target_clip_id.as_deref(),
+                        ) {
+                            Ok(attached) => {
+                                self.ctx
+                                    .state
+                                    .history
+                                    .push_snapshot("Generate AI Avatar", prev);
+                                self.ctx.state.sync_cached_fields_from_doc();
+                                self.ctx.state.dirty = true;
+                                self.ctx.state.scene_dirty = true;
+                                self.ctx.state.layout_avatar_error.clear();
+                                if res.attach_audio {
+                                    self.ctx.state.layout_avatar_script.clear();
+                                }
+                                if self.ctx.state.focused_input
+                                    == Some(InputFocusTarget::LayoutAvatarScript)
+                                {
+                                    self.ctx.state.focused_input = None;
+                                }
+                                self.ctx.state.timeline_sec = attached.timeline_start_sec;
+                                self.ctx.gpu.reset_compositor_session();
+                                spawn_decode_audio_for_doc_opts(
+                                    &self.ctx.state.doc,
+                                    &self.ctx.audio,
+                                    false,
+                                );
+                                sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
+                                self.ctx.audio_clock.request_seek(attached.timeline_start_sec);
+                                self.ctx.state.status_banner = Some(format!(
+                                    "AI Avatar ready ({:.1}s · {})",
+                                    attached.duration_sec, res.outcome.resolution
+                                ));
+                            }
+                            Err(err) => {
+                                let msg = format!("Attach avatar failed: {err:#}");
+                                self.ctx.state.layout_avatar_error = msg.clone();
+                                self.ctx.state.status_banner = Some(msg);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.ctx.state.layout_avatar_error = err.clone();
+                        self.ctx.state.status_banner = Some(err);
+                    }
+                }
+                self.ctx.layout_dirty = true;
+                self.ctx.needs_render = true;
+                self.ctx.uia_deferred = true;
+            }
             if let Some(voices_res) = ai.pending_elevenlabs_voices.take() {
                 match voices_res {
                     Ok(voices) => {
@@ -4197,6 +4288,32 @@ unsafe extern "system" fn editor_wnd_proc(
                                 ctx.state.tts_script_draft.push(ch);
                             }
                         }
+                        Some(InputFocusTarget::LayoutAvatarScript) => {
+                            if ch == '\x08' {
+                                if ctx.input_all_selected {
+                                    ctx.state.layout_avatar_script.clear();
+                                    ctx.input_all_selected = false;
+                                } else {
+                                    ctx.state.layout_avatar_script.pop();
+                                }
+                            } else if ch == '\r' || ch == '\n' {
+                                ctx.input_all_selected = false;
+                                if !ctx.state.layout_avatar_script.trim().is_empty()
+                                    && !ctx.state.layout_avatar_busy
+                                {
+                                    spawn_layout_avatar_job(ctx, false);
+                                } else {
+                                    ctx.state.focused_input = None;
+                                }
+                            } else if !ch.is_control() {
+                                if ctx.input_all_selected {
+                                    ctx.state.layout_avatar_script.clear();
+                                    ctx.input_all_selected = false;
+                                }
+                                ctx.state.layout_avatar_script.push(ch);
+                                ctx.state.layout_avatar_error.clear();
+                            }
+                        }
                         Some(InputFocusTarget::TranscriptInsertText) => {
                             if ch == '\x08' {
                                 ctx.input_all_selected = false;
@@ -4788,6 +4905,13 @@ unsafe extern "system" fn editor_wnd_proc(
                                     }
                                     ctx.state.tts_script_draft.push_str(&pasted);
                                 }
+                                Some(InputFocusTarget::LayoutAvatarScript) => {
+                                    if replace_all {
+                                        ctx.state.layout_avatar_script.clear();
+                                    }
+                                    ctx.state.layout_avatar_script.push_str(&pasted);
+                                    ctx.state.layout_avatar_error.clear();
+                                }
                                 Some(InputFocusTarget::TranscriptInsertText) => {
                                     if replace_all {
                                         ctx.state.transcript_insert_text.clear();
@@ -4899,6 +5023,9 @@ unsafe extern "system" fn editor_wnd_proc(
                             }
                             Some(InputFocusTarget::TtsScriptInput) => {
                                 ctx.state.tts_script_draft.clone()
+                            }
+                            Some(InputFocusTarget::LayoutAvatarScript) => {
+                                ctx.state.layout_avatar_script.clone()
                             }
                             Some(InputFocusTarget::TranscriptInsertText) => {
                                 ctx.state.transcript_insert_text.clone()
@@ -8351,6 +8478,36 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                             ctx.state.avatar_status_msg = format!("Clear avatar failed: {err:#}");
                         }
                     }
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::OpenAvatarStudioSettings => {
+                    ctx.state.avatar_profile =
+                        crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
+                    ctx.state
+                        .apply_panel_action(InspectorControlAction::OpenAvatarStudioSettings);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::GenerateLayoutAvatarFromAudio => {
+                    spawn_layout_avatar_job(ctx, true);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::GenerateLayoutAvatarFromScript => {
+                    spawn_layout_avatar_job(ctx, false);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
+                InspectorControlAction::CancelLayoutAvatarGen => {
+                    ctx.tts_cancel.store(true, Ordering::Relaxed);
+                    ctx.state.layout_avatar_busy = false;
+                    ctx.state.layout_avatar_progress.clear();
+                    ctx.state.status_banner = Some("Cancelled AI Avatar generation".into());
                     ctx.layout_dirty = true;
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
@@ -13265,6 +13422,165 @@ fn finish_avatar_guided_capture(ctx: &mut EditorWindowCtx) {
     ctx.layout_dirty = true;
     ctx.needs_render = true;
     ctx.uia_deferred = true;
+}
+
+fn spawn_layout_avatar_job(ctx: &mut EditorWindowCtx, from_clip_audio: bool) {
+    if ctx.state.layout_avatar_busy {
+        return;
+    }
+    ctx.state.avatar_profile = crate::avatar_store::load_avatar_profile(&ctx.state.settings_dir);
+    if !ctx.state.avatar_profile.has_portrait() {
+        ctx.state.layout_avatar_error =
+            "My Avatar is not set yet — click ⚙ to record or import your portrait.".into();
+        return;
+    }
+    let api_key = match resolve_tts_api_key(open_native_vault().as_ref(), "fal") {
+        Ok((Some(sec), _)) => sec.expose().to_owned(),
+        _ => {
+            ctx.state.layout_avatar_error =
+                "Missing fal.ai API key — add your key in AI Settings -> Voice & Lip-Sync.".into();
+            return;
+        }
+    };
+
+    // Resolve the clip under playhead (or selected / first non-synth clip) for overlay or clip audio.
+    let active_clip = ctx
+        .state
+        .selected_id
+        .as_deref()
+        .and_then(|sid| ctx.state.doc.timeline.clips.iter().find(|c| c.id == sid))
+        .or_else(|| {
+            let t = ctx.state.timeline_sec;
+            ctx.state
+                .doc
+                .timeline
+                .clips
+                .iter()
+                .find(|c| !c.is_synth_speech() && t >= c.timeline_start_sec && t <= c.timeline_end_sec)
+        })
+        .or_else(|| ctx.state.doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
+        .cloned();
+
+    let config_dir = ctx.state.settings_dir.clone();
+    let voice_model = ctx.state.fal_voice_model.clone();
+    let lang = ctx.state.locale.clone();
+    let ai_job = Arc::clone(&ctx.ai_job);
+    let cancel = Arc::clone(&ctx.tts_cancel);
+    cancel.store(false, Ordering::Relaxed);
+
+    if from_clip_audio {
+        let Some(clip) = active_clip else {
+            ctx.state.layout_avatar_error =
+                "Add or record a clip first to animate your avatar from its audio.".into();
+            return;
+        };
+        let Some(asset) = ctx
+            .state
+            .doc
+            .assets
+            .iter()
+            .find(|a| a.id == clip.asset_id)
+            .cloned()
+        else {
+            ctx.state.layout_avatar_error = "Active clip source media not found.".into();
+            return;
+        };
+        let src_path = PathBuf::from(&asset.original_path);
+        let src_start = clip.source_start_sec;
+        let src_dur = (clip.resolved_source_end_sec() - src_start).max(0.5);
+        let target_cid = clip.id.clone();
+
+        ctx.state.layout_avatar_busy = true;
+        ctx.state.layout_avatar_error.clear();
+        ctx.state.layout_avatar_progress = "Extracting clip audio…".into();
+
+        std::thread::spawn(move || {
+            let mut on_prog = |msg: &str| {
+                if let Ok(mut j) = ai_job.lock() {
+                    j.layout_avatar_progress = Some(msg.to_owned());
+                }
+            };
+            let res = crate::avatar_store::generate_avatar_from_clip_audio(
+                &config_dir,
+                &api_key,
+                &src_path,
+                src_start,
+                src_dur,
+                None,
+                None,
+                None,
+                &cancel,
+                &mut on_prog,
+            )
+            .map(|outcome| LayoutAvatarJobResult {
+                outcome,
+                placement: crate::transcript_ops::AvatarClipPlacement::CameraOverlay,
+                target_clip_id: Some(target_cid),
+                attach_audio: false,
+                script: String::new(),
+                language: lang,
+            })
+            .map_err(|e| format!("{e:#}"));
+            if let Ok(mut j) = ai_job.lock() {
+                j.pending_layout_avatar = Some(res);
+            }
+        });
+    } else {
+        let script = ctx.state.layout_avatar_script.trim().to_owned();
+        if script.is_empty() {
+            ctx.state.layout_avatar_error = "Enter a script for your avatar first.".into();
+            return;
+        }
+        let placement = if ctx.state.layout_avatar_placement == 0 {
+            if active_clip.is_none() {
+                ctx.state.layout_avatar_error =
+                    "No clip on timeline for PiP overlay — switch to New Clip.".into();
+                return;
+            }
+            crate::transcript_ops::AvatarClipPlacement::CameraOverlay
+        } else {
+            crate::transcript_ops::AvatarClipPlacement::AppendClip
+        };
+        let target_cid = active_clip.map(|c| c.id);
+
+        ctx.state.layout_avatar_busy = true;
+        ctx.state.layout_avatar_error.clear();
+        ctx.state.layout_avatar_progress = "Generating avatar…".into();
+
+        std::thread::spawn(move || {
+            let mut on_prog = |msg: &str| {
+                if let Ok(mut j) = ai_job.lock() {
+                    j.layout_avatar_progress = Some(msg.to_owned());
+                }
+            };
+            let res = crate::avatar_store::generate_from_scratch_avatar_clip(
+                &config_dir,
+                &api_key,
+                &crate::avatar_store::GenerateAvatarClipRequest {
+                    script: script.clone(),
+                    voice_model: Some(voice_model),
+                    avatar_model: None,
+                    resolution: None,
+                    prompt: None,
+                    language: Some(lang.clone()),
+                },
+                &cancel,
+                &mut on_prog,
+            )
+            .map(|outcome| LayoutAvatarJobResult {
+                outcome,
+                placement,
+                target_clip_id: target_cid,
+                attach_audio: true,
+                script,
+                language: lang,
+            })
+            .map_err(|e| format!("{e:#}"));
+            if let Ok(mut j) = ai_job.lock() {
+                j.pending_layout_avatar = Some(res);
+            }
+        });
+    }
 }
 
 fn stop_and_commit_voiceover_take(ctx: &mut EditorWindowCtx) {

@@ -41,8 +41,9 @@ Always create a checkpoint first (`createCheckpoint`) on closed projects, then c
   - `mode: "prepend_clip"` (hook/intro at start) or `mode: "append_clip"` (closing beat/outro at end).
   - OpenScreen generates cloned speech + talking-presenter MP4 atomically, adds the clip to the Main Clip Track, and pre-populates its transcript words so captions work immediately (no Whisper pass needed).
 - **Presenter overlay over a screen-only recording (no webcam recorded):**
-  - `mode: "camera_overlay"` with `targetClipId`.
-  - Attaches the generated presenter video as the clip's `camera_track` — **100% layout-agnostic**, so you can switch smoothly between `picture-in-picture`, `camera-only`, `dual-frame`, and `no-webcam` using OpenScreen's normal layout tools!
+  - **From a new script:** `mode: "camera_overlay"` with `script` and `targetClipId` — synthesizes voice + animated presenter video, attaches video to `camera_track`, synced WAV voiceover to `audio_tracks`, and enables `picture-in-picture` layout.
+  - **From the clip's existing recorded microphone voice (zero TTS):** `fromClipAudio: true` with `targetClipId` (no `script` required) — animates the user's portrait directly to match their real recorded narration as `camera_track`!
+  - Both are **100% layout-agnostic**, so you can switch smoothly between `picture-in-picture`, `camera-only`, `dual-frame`, and `no-webcam` using OpenScreen's normal layout tools!
 
 ### Practical pacing & quality tips
 - Keep each avatar beat crisp (**5 to 25 seconds** per clip): best facial expressiveness and stays within OmniHuman v1.5's 1080p sweet spot (clips over 28 s automatically step down to 720p).

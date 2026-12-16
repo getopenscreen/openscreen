@@ -2453,6 +2453,326 @@ pub(crate) fn build_inspector_controls(
                 });
                 y += 34.0;
             }
+
+            // Round 23 — AI Avatar (Pipeline B From-Scratch & From-Clip-Audio) right inside Camera layout!
+            controls.push(PanelControl {
+                id: "lay.av.div".into(),
+                rect: RectF { x: ix, y, width: iw, height: 1.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: String::new(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::DividerLine,
+                action: InspectorControlAction::None,
+            });
+            y += 14.0;
+
+            let has_avatar = state.avatar_profile.has_portrait();
+            let is_fr = state.locale.to_ascii_lowercase().starts_with("fr");
+            controls.push(PanelControl {
+                id: "lay.av.hdr".into(),
+                rect: RectF { x: ix, y, width: (iw - 30.0).max(120.0), height: 22.0 },
+                kind: PanelControlKind::SectionHeader,
+                label: "AI Avatar".into(),
+                value_label: if has_avatar {
+                    if is_fr { "Prêt ✓" } else { "Ready ✓" }
+                } else if is_fr {
+                    "Non configuré"
+                } else {
+                    "Not set"
+                }
+                .into(),
+                active: has_avatar,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::InlineSectionHeader,
+                action: InspectorControlAction::None,
+            });
+            controls.push(PanelControl {
+                id: "lay.av.settings".into(),
+                rect: RectF { x: ix + iw - 24.0, y: y - 2.0, width: 24.0, height: 24.0 },
+                kind: PanelControlKind::PillButton,
+                label: "⚙".into(),
+                value_label: String::new(),
+                active: false,
+                slider_frac: 0.0,
+                swatch_colors: None,
+                visual: ControlVisual::Default,
+                action: InspectorControlAction::OpenAvatarStudioSettings,
+            });
+            y += 30.0;
+
+            if !has_avatar {
+                controls.push(PanelControl {
+                    id: "lay.av.empty".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 52.0 },
+                    kind: PanelControlKind::SectionHeader,
+                    label: if is_fr {
+                        "Enregistrez votre avatar (15 s) pour ajouter un présentateur parlant sans filmer votre webcam."
+                    } else {
+                        "Record your personal avatar once (15s) to add a talking presenter without filming a webcam."
+                    }
+                    .into(),
+                    value_label: String::new(),
+                    active: false,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::DashedNotice,
+                    action: InspectorControlAction::None,
+                });
+                y += 60.0;
+                controls.push(PanelControl {
+                    id: "lay.av.setup".into(),
+                    rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                    kind: PanelControlKind::ActionButton,
+                    label: if is_fr {
+                        "Configurer mon avatar…"
+                    } else {
+                        "Set up My Avatar…"
+                    }
+                    .into(),
+                    value_label: String::new(),
+                    active: true,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::OpenAvatarStudioSettings,
+                });
+                y += 42.0;
+            } else {
+                let bw2 = (iw - 6.0) / 2.0;
+                controls.push(PanelControl {
+                    id: "lay.av.mode.audio".into(),
+                    rect: RectF { x: ix, y, width: bw2, height: 28.0 },
+                    kind: PanelControlKind::SegmentedTab,
+                    label: if is_fr { "Audio du clip" } else { "Clip audio" }.into(),
+                    value_label: String::new(),
+                    active: state.layout_avatar_mode == 0,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SelectLayoutAvatarMode(0),
+                });
+                controls.push(PanelControl {
+                    id: "lay.av.mode.script".into(),
+                    rect: RectF { x: ix + bw2 + 6.0, y, width: bw2, height: 28.0 },
+                    kind: PanelControlKind::SegmentedTab,
+                    label: if is_fr { "Depuis texte" } else { "From script" }.into(),
+                    value_label: String::new(),
+                    active: state.layout_avatar_mode == 1,
+                    slider_frac: 0.0,
+                    swatch_colors: None,
+                    visual: ControlVisual::Default,
+                    action: InspectorControlAction::SelectLayoutAvatarMode(1),
+                });
+                y += 36.0;
+
+                if state.layout_avatar_mode == 0 {
+                    controls.push(PanelControl {
+                        id: "lay.av.audioHint".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 36.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: if is_fr {
+                            "Anime votre avatar sur la voix enregistrée du clip actif (piste caméra PiP / plein écran)."
+                        } else {
+                            "Animates your avatar to match the active clip's recorded voice as a PiP / camera track."
+                        }
+                        .into(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 42.0;
+
+                    if state.layout_avatar_busy {
+                        controls.push(PanelControl {
+                            id: "lay.av.busyLbl".into(),
+                            rect: RectF { x: ix, y, width: (iw - 74.0).max(90.0), height: 30.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: if state.layout_avatar_progress.is_empty() {
+                                "Generating avatar…".into()
+                            } else {
+                                state.layout_avatar_progress.clone()
+                            },
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        controls.push(PanelControl {
+                            id: "lay.av.cancel".into(),
+                            rect: RectF { x: ix + iw - 68.0, y, width: 68.0, height: 30.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: "Cancel".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DangerOutline,
+                            action: InspectorControlAction::CancelLayoutAvatarGen,
+                        });
+                        y += 38.0;
+                    } else {
+                        let has_clips = !state.doc.timeline.clips.is_empty();
+                        controls.push(PanelControl {
+                            id: "lay.av.genAudio".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: if passage_has_cam {
+                                if is_fr {
+                                    "✨ Régénérer webcam avatar"
+                                } else {
+                                    "✨ Regenerate Avatar Cam"
+                                }
+                            } else if is_fr {
+                                "✨ Générer webcam avatar"
+                            } else {
+                                "✨ Generate Avatar Cam"
+                            }
+                            .into(),
+                            value_label: String::new(),
+                            active: has_clips,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if has_clips {
+                                InspectorControlAction::GenerateLayoutAvatarFromAudio
+                            } else {
+                                InspectorControlAction::None
+                            },
+                        });
+                        y += 42.0;
+                    }
+                } else {
+                    controls.push(PanelControl {
+                        id: "lay.av.script".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 64.0 },
+                        kind: PanelControlKind::TextInput,
+                        label: if is_fr {
+                            "Texte que votre avatar va dire…"
+                        } else {
+                            "What should your avatar say…"
+                        }
+                        .into(),
+                        value_label: state.layout_avatar_script.clone(),
+                        active: state.focused_input == Some(InputFocusTarget::LayoutAvatarScript),
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::FocusSettingsField(
+                            InputFocusTarget::LayoutAvatarScript,
+                        ),
+                    });
+                    y += 72.0;
+
+                    controls.push(PanelControl {
+                        id: "lay.av.place.pip".into(),
+                        rect: RectF { x: ix, y, width: bw2, height: 28.0 },
+                        kind: PanelControlKind::SegmentedTab,
+                        label: if is_fr { "PiP sur clip" } else { "PiP Overlay" }.into(),
+                        value_label: String::new(),
+                        active: state.layout_avatar_placement == 0,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SelectLayoutAvatarPlacement(0),
+                    });
+                    controls.push(PanelControl {
+                        id: "lay.av.place.clip".into(),
+                        rect: RectF { x: ix + bw2 + 6.0, y, width: bw2, height: 28.0 },
+                        kind: PanelControlKind::SegmentedTab,
+                        label: if is_fr { "Nouveau clip" } else { "New Clip" }.into(),
+                        value_label: String::new(),
+                        active: state.layout_avatar_placement == 1,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::Default,
+                        action: InspectorControlAction::SelectLayoutAvatarPlacement(1),
+                    });
+                    y += 36.0;
+
+                    if state.layout_avatar_busy {
+                        controls.push(PanelControl {
+                            id: "lay.av.busyLbl".into(),
+                            rect: RectF { x: ix, y, width: (iw - 74.0).max(90.0), height: 30.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: if state.layout_avatar_progress.is_empty() {
+                                "Generating avatar…".into()
+                            } else {
+                                state.layout_avatar_progress.clone()
+                            },
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        controls.push(PanelControl {
+                            id: "lay.av.cancel".into(),
+                            rect: RectF { x: ix + iw - 68.0, y, width: 68.0, height: 30.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: "Cancel".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DangerOutline,
+                            action: InspectorControlAction::CancelLayoutAvatarGen,
+                        });
+                        y += 38.0;
+                    } else {
+                        let can_gen = !state.layout_avatar_script.trim().is_empty()
+                            && (state.layout_avatar_placement == 1
+                                || !state.doc.timeline.clips.is_empty());
+                        controls.push(PanelControl {
+                            id: "lay.av.genScript".into(),
+                            rect: RectF { x: ix, y, width: iw, height: 34.0 },
+                            kind: PanelControlKind::ActionButton,
+                            label: if is_fr {
+                                "✨ Générer l'avatar"
+                            } else {
+                                "✨ Generate Avatar"
+                            }
+                            .into(),
+                            value_label: String::new(),
+                            active: can_gen,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: if can_gen {
+                                InspectorControlAction::GenerateLayoutAvatarFromScript
+                            } else {
+                                InspectorControlAction::None
+                            },
+                        });
+                        y += 42.0;
+                    }
+                }
+
+                if !state.layout_avatar_error.is_empty() {
+                    controls.push(PanelControl {
+                        id: "lay.av.err".into(),
+                        rect: RectF { x: ix, y, width: iw, height: 52.0 },
+                        kind: PanelControlKind::SectionHeader,
+                        label: state.layout_avatar_error.clone(),
+                        value_label: String::new(),
+                        active: false,
+                        slider_frac: 0.0,
+                        swatch_colors: None,
+                        visual: ControlVisual::DashedNotice,
+                        action: InspectorControlAction::None,
+                    });
+                    y += 60.0;
+                }
+            }
         }
         InspectorFacet::Audio => {
             // Exact v2.5.0 `13_inspector_audio.png` (x=[1070..1319], y=160/236/290) + compact T-002 below divider

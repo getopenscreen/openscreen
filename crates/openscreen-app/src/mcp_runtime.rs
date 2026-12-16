@@ -709,26 +709,56 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
         let api_key = self
             .resolve_key("fal")
             .ok_or_else(|| anyhow::anyhow!("Missing fal.ai API key in vault"))?;
-        let persisted = crate::settings_store::load_persisted_settings(&self.config_dir);
         let cancel = AtomicBool::new(false);
-        let gen = crate::avatar_store::generate_from_scratch_avatar_clip(
-            &self.config_dir,
-            &api_key,
-            &crate::avatar_store::GenerateAvatarClipRequest {
-                script: req.script.clone(),
-                voice_model: Some(persisted.tts_audio_config.fal_voice_model),
-                avatar_model: req.avatar_model.clone(),
-                resolution: req.resolution.clone(),
-                prompt: req.prompt.clone(),
-                language: req.language.clone(),
-            },
-            &cancel,
-            &mut |_| {},
-        )?;
-        let placement = match req.mode.as_str() {
-            "prepend_clip" => crate::transcript_ops::AvatarClipPlacement::PrependClip,
-            "camera_overlay" => crate::transcript_ops::AvatarClipPlacement::CameraOverlay,
-            _ => crate::transcript_ops::AvatarClipPlacement::AppendClip,
+        let (gen, placement, attach_audio) = if req.from_clip_audio {
+            let clip = req
+                .target_clip_id
+                .as_deref()
+                .and_then(|cid| doc.timeline.clips.iter().find(|c| c.id == cid))
+                .or_else(|| doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
+                .ok_or_else(|| anyhow::anyhow!("No clip found in project to animate from audio"))?;
+            let asset = doc
+                .assets
+                .iter()
+                .find(|a| a.id == clip.asset_id)
+                .ok_or_else(|| anyhow::anyhow!("Clip asset `{}` not found", clip.asset_id))?;
+            let src_start = clip.source_start_sec;
+            let src_dur = (clip.resolved_source_end_sec() - src_start).max(0.5);
+            let out = crate::avatar_store::generate_avatar_from_clip_audio(
+                &self.config_dir,
+                &api_key,
+                Path::new(&asset.original_path),
+                src_start,
+                src_dur,
+                req.avatar_model.as_deref(),
+                req.resolution.as_deref(),
+                req.prompt.as_deref(),
+                &cancel,
+                &mut |_| {},
+            )?;
+            (out, crate::transcript_ops::AvatarClipPlacement::CameraOverlay, false)
+        } else {
+            let persisted = crate::settings_store::load_persisted_settings(&self.config_dir);
+            let out = crate::avatar_store::generate_from_scratch_avatar_clip(
+                &self.config_dir,
+                &api_key,
+                &crate::avatar_store::GenerateAvatarClipRequest {
+                    script: req.script.clone(),
+                    voice_model: Some(persisted.tts_audio_config.fal_voice_model),
+                    avatar_model: req.avatar_model.clone(),
+                    resolution: req.resolution.clone(),
+                    prompt: req.prompt.clone(),
+                    language: req.language.clone(),
+                },
+                &cancel,
+                &mut |_| {},
+            )?;
+            let pl = match req.mode.as_str() {
+                "prepend_clip" => crate::transcript_ops::AvatarClipPlacement::PrependClip,
+                "camera_overlay" => crate::transcript_ops::AvatarClipPlacement::CameraOverlay,
+                _ => crate::transcript_ops::AvatarClipPlacement::AppendClip,
+            };
+            (out, pl, true)
         };
         let (w, h) = match gen.resolution.as_str() {
             "480p" => (854, 480),
@@ -741,7 +771,7 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
         let attached = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
             doc,
             &video_str,
-            Some(&audio_str),
+            attach_audio.then_some(audio_str.as_str()),
             &req.script,
             gen.duration_sec,
             w,
@@ -761,7 +791,11 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             voice_model: gen.voice_model,
             used_cloned_voice: gen.used_cloned_voice,
             word_count: attached.word_ids.len(),
-            placement: req.mode.clone(),
+            placement: if req.from_clip_audio {
+                "camera_overlay".into()
+            } else {
+                req.mode.clone()
+            },
         })
     }
 }

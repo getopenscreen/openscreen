@@ -5525,6 +5525,75 @@ mod tests {
     }
 
     #[test]
+    fn round23_camera_layout_ai_avatar_card_modes_and_non_overlap() {
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "en",
+        );
+        state.facet = crate::ui_model::InspectorFacet::Layout;
+        state.cam_layout_preset = crate::ui_model::CamLayoutPreset::NoWebcam;
+
+        // 1. Unconfigured avatar shows clean setup CTA opening AI Settings -> Avatars
+        let lay_empty = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_empty.inspector_controls.iter().any(|c| c.id == "lay.av.hdr"));
+        assert!(lay_empty.inspector_controls.iter().any(|c| c.id == "lay.av.setup"));
+        assert!(!lay_empty.inspector_controls.iter().any(|c| c.id == "lay.av.mode.audio"));
+        state.apply_panel_action(InspectorControlAction::OpenAvatarStudioSettings);
+        assert_eq!(state.dialog, ActiveDialog::Settings);
+        assert_eq!(state.settings_tab, crate::ui_model::SettingsTab::Avatars);
+        state.dialog = ActiveDialog::None;
+
+        // 2. Configured avatar unlocks both `Clip audio` and `From script` modes with zero overlap
+        let tmp_dir = std::env::temp_dir().join(format!("os_lay_av_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let p_png = tmp_dir.join("portrait.png");
+        let png = crate::avatar_store::encode_bgra_to_png(8, 8, &[200u8; 256]).unwrap();
+        std::fs::write(&p_png, &png).unwrap();
+        state.avatar_profile.portrait_path = Some(p_png.to_string_lossy().into_owned());
+
+        let lay_audio = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_audio.inspector_controls.iter().any(|c| c.id == "lay.av.mode.audio" && c.active));
+        assert!(lay_audio.inspector_controls.iter().any(|c| c.id == "lay.av.genAudio"));
+
+        state.apply_panel_action(InspectorControlAction::SelectLayoutAvatarMode(1));
+        assert_eq!(state.layout_avatar_mode, 1);
+        assert_eq!(state.focused_input, Some(crate::ui_model::InputFocusTarget::LayoutAvatarScript));
+        state.layout_avatar_script = "Welcome to OpenScreen!".into();
+        let lay_script = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.script" && c.active));
+        assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.place.pip" && c.active));
+        assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.place.clip"));
+        assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.genScript" && c.active));
+
+        // Pairwise non-overlap across all `lay.av.*` controls
+        let av_ctrls: Vec<_> = lay_script
+            .inspector_controls
+            .iter()
+            .filter(|c| c.id.starts_with("lay.av."))
+            .collect();
+        for i in 0..av_ctrls.len() {
+            for j in (i + 1)..av_ctrls.len() {
+                let a = av_ctrls[i].rect;
+                let b = av_ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "Camera layout AI Avatar controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    av_ctrls[i].id,
+                    av_ctrls[j].id
+                );
+            }
+        }
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of Camera layout AI Avatar card failed");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
     fn round20_multi_clip_trim_pill_renders_at_raw_timeline_not_source_offset() {
         use openscreen_core::document::{AxcutClip, AxcutTrimRange, RegionOrigin};
         let mut state = EditorPilotState::new(

@@ -1053,6 +1053,12 @@ pub enum InspectorControlAction {
     AvatarImportPortrait,
     AvatarImportVoice,
     AvatarClearProfile,
+    OpenAvatarStudioSettings,
+    SelectLayoutAvatarMode(u8),
+    SelectLayoutAvatarPlacement(u8),
+    GenerateLayoutAvatarFromAudio,
+    GenerateLayoutAvatarFromScript,
+    CancelLayoutAvatarGen,
     RefreshElevenLabsVoices,
     CloneVoiceFromRecording,
     ToggleTranscriptInsertAnimatePip,
@@ -3182,6 +3188,7 @@ pub enum InputFocusTarget {
     InsertedClipEditText,
     SttVocabulary,
     TtsScriptInput,
+    LayoutAvatarScript,
     EditClipCropField(EditClipCropField),
     OpenProjectSearch,
     NewProjectTitle,
@@ -3513,6 +3520,12 @@ pub struct EditorPilotState {
     pub avatar_capture_recording: bool,
     pub avatar_capture_elapsed_sec: f32,
     pub avatar_status_msg: String,
+    pub layout_avatar_mode: u8,
+    pub layout_avatar_placement: u8,
+    pub layout_avatar_script: String,
+    pub layout_avatar_busy: bool,
+    pub layout_avatar_progress: String,
+    pub layout_avatar_error: String,
     // Round 19 — Free-caret & substring selection inside inline transcript drafts
     pub inline_caret_char: usize,
     pub inline_sel_anchor_char: Option<usize>,
@@ -4132,6 +4145,12 @@ impl EditorPilotState {
             avatar_capture_recording: false,
             avatar_capture_elapsed_sec: 0.0,
             avatar_status_msg: String::new(),
+            layout_avatar_mode: 0,
+            layout_avatar_placement: 0,
+            layout_avatar_script: String::new(),
+            layout_avatar_busy: false,
+            layout_avatar_progress: String::new(),
+            layout_avatar_error: String::new(),
             inline_caret_char: 0,
             inline_sel_anchor_char: None,
         }
@@ -7377,8 +7396,32 @@ impl EditorPilotState {
             | InspectorControlAction::AvatarCancelGuidedCapture
             | InspectorControlAction::AvatarImportPortrait
             | InspectorControlAction::AvatarImportVoice
-            | InspectorControlAction::AvatarClearProfile => {
-                // Live 15s capture, native file dialogs, and disk persistence handled in `win_shell.rs`.
+            | InspectorControlAction::AvatarClearProfile
+            | InspectorControlAction::GenerateLayoutAvatarFromAudio
+            | InspectorControlAction::GenerateLayoutAvatarFromScript
+            | InspectorControlAction::CancelLayoutAvatarGen => {
+                // Live 15s capture, native file dialogs, async fal.ai generation, and disk
+                // persistence are handled in `win_shell.rs`.
+            }
+            InspectorControlAction::OpenAvatarStudioSettings => {
+                self.dialog = ActiveDialog::Settings;
+                self.settings_tab = SettingsTab::Avatars;
+                self.dialog_scroll_y = 0.0;
+                self.open_dropdown = None;
+                self.focused_input = None;
+            }
+            InspectorControlAction::SelectLayoutAvatarMode(mode) => {
+                self.layout_avatar_mode = mode.min(1);
+                self.layout_avatar_error.clear();
+                if self.layout_avatar_mode == 1 {
+                    self.focused_input = Some(InputFocusTarget::LayoutAvatarScript);
+                } else if self.focused_input == Some(InputFocusTarget::LayoutAvatarScript) {
+                    self.focused_input = None;
+                }
+            }
+            InspectorControlAction::SelectLayoutAvatarPlacement(pl) => {
+                self.layout_avatar_placement = pl.min(1);
+                self.layout_avatar_error.clear();
             }
             InspectorControlAction::RefreshElevenLabsVoices
             | InspectorControlAction::CloneVoiceFromRecording

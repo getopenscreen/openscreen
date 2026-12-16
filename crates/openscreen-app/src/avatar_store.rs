@@ -19,11 +19,12 @@ use serde::{Deserialize, Serialize};
 use openscreen_core::store::next_unique_id;
 
 use crate::settings_store::{
-    build_fal_avatar_video_payload_with_prompt, fal_avatar_model_endpoint,
-    fal_clone_voice_from_recording, fal_normalize_avatar_model, fal_normalize_video_resolution,
-    fal_queue_run, fal_upload_bytes, fal_voice_model_uses_cloning, http_request_bytes,
-    measure_wav_duration_sec, synthesize_tts_take_with_options, transcode_audio_to_wav_48k,
-    DEFAULT_FAL_AVATAR_MODEL_ID, DEFAULT_FAL_AVATAR_RESOLUTION, DEFAULT_FAL_VOICE_MODEL_ID,
+    build_fal_avatar_video_payload_with_prompt, extract_exact_audio_slice_wav,
+    fal_avatar_model_endpoint, fal_clone_voice_from_recording, fal_normalize_avatar_model,
+    fal_normalize_video_resolution, fal_queue_run, fal_upload_bytes, fal_voice_model_uses_cloning,
+    http_request_bytes, measure_wav_duration_sec, synthesize_tts_take_with_options,
+    transcode_audio_to_wav_48k, DEFAULT_FAL_AVATAR_MODEL_ID, DEFAULT_FAL_AVATAR_RESOLUTION,
+    DEFAULT_FAL_VOICE_MODEL_ID,
 };
 
 /// Guided ~15-second capture prompt shown in the Avatar Studio (English).
@@ -676,6 +677,118 @@ pub fn generate_from_scratch_avatar_clip(
         resolution: eff_res,
         voice_model,
         used_cloned_voice,
+    })
+}
+
+/// Animate the user's personal Avatar portrait directly from an existing clip's real recorded
+/// audio track (zero TTS synthesis, sample-aligned to `start_sec` with leading silence preserved).
+/// Produces a talking-presenter MP4 ready to attach as `asset.camera_track` (`CameraOverlay`).
+#[allow(clippy::too_many_arguments)]
+pub fn generate_avatar_from_clip_audio(
+    config_dir: &Path,
+    api_key: &str,
+    source_media: &Path,
+    start_sec: f64,
+    duration_sec: f64,
+    avatar_model_override: Option<&str>,
+    resolution_override: Option<&str>,
+    prompt_override: Option<&str>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<GeneratedAvatarClipOutcome> {
+    if api_key.trim().is_empty() {
+        bail!("Missing fal.ai API key — add your key in AI Settings -> Voice & Lip-Sync");
+    }
+    let profile = load_avatar_profile(config_dir);
+    let portrait_path = profile
+        .portrait_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "My Avatar has no portrait photo yet — open AI Settings -> Avatars to record (15s) or import a photo"
+            )
+        })?;
+
+    let avatar_model = fal_normalize_avatar_model(
+        avatar_model_override.unwrap_or(&profile.avatar_model),
+    )
+    .to_owned();
+    let requested_res = fal_normalize_video_resolution(
+        resolution_override.unwrap_or(&profile.avatar_resolution),
+    )
+    .to_owned();
+
+    on_progress("Extracting clip audio…");
+    let cache_dir = config_dir.join("tts_cache");
+    fs::create_dir_all(&cache_dir)?;
+    let wav_path = cache_dir.join(format!("{}.wav", next_unique_id("avatar_clip_audio")));
+    let dur_sec = extract_exact_audio_slice_wav(source_media, &wav_path, start_sec, duration_sec)?;
+    if cancel.load(Ordering::Relaxed) {
+        bail!("Avatar generation cancelled");
+    }
+
+    // OmniHuman v1.5 supports up to 30s at 1080p and 60s at 720p; auto-step down safely if > 28s.
+    let eff_res = if avatar_model == "omnihuman-v1.5" && requested_res == "1080p" && dur_sec > 28.0 {
+        "720p".to_owned()
+    } else {
+        requested_res
+    };
+
+    on_progress("Generating avatar webcam…");
+    let portrait_bytes = fs::read(&portrait_path)?;
+    let (p_ext, p_mime) = detect_image_ext_and_mime(&portrait_path, &portrait_bytes)?;
+    let image_url = fal_upload_bytes(api_key, &format!("portrait.{p_ext}"), p_mime, &portrait_bytes)?;
+    let audio_bytes = fs::read(&wav_path)?;
+    let audio_url = fal_upload_bytes(api_key, "clip_audio.wav", "audio/wav", &audio_bytes)?;
+
+    let style_prompt = prompt_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let p = profile.style_prompt.trim();
+            (!p.is_empty()).then_some(p)
+        });
+    let endpoint = fal_avatar_model_endpoint(&avatar_model);
+    let payload = build_fal_avatar_video_payload_with_prompt(
+        &image_url,
+        &audio_url,
+        &eff_res,
+        style_prompt,
+    );
+
+    let val = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |p| {
+        on_progress(&format!("Generating avatar webcam · {p}"))
+    })?;
+    if cancel.load(Ordering::Relaxed) {
+        bail!("Avatar generation cancelled");
+    }
+
+    let out_url = val["video"]["url"]
+        .as_str()
+        .or_else(|| val["video_url"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("fal.ai avatar response missing video.url"))?;
+
+    let (dl_st, dl_bytes) =
+        http_request_bytes("GET", out_url, &[], None, Duration::from_secs(180))?;
+    if !(200..300).contains(&dl_st) || dl_bytes.len() < 1024 {
+        bail!("Failed to download generated avatar video (HTTP {dl_st})");
+    }
+
+    let video_path = cache_dir.join(format!("{}.mp4", next_unique_id("avatar_cam")));
+    fs::write(&video_path, &dl_bytes)?;
+
+    Ok(GeneratedAvatarClipOutcome {
+        video_path,
+        audio_path: wav_path,
+        duration_sec: dur_sec,
+        avatar_model,
+        resolution: eff_res,
+        voice_model: "recording-audio".into(),
+        used_cloned_voice: false,
     })
 }
 

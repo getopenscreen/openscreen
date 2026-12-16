@@ -3356,6 +3356,67 @@ pub fn extract_voice_clone_sample_wav(
     run_extract(true).or_else(|_| run_extract(false))
 }
 
+/// Extract an exact, un-trimmed audio slice `[start_sec .. start_sec + duration_sec]` into a 48 kHz
+/// mono PCM16 WAV (preserving leading silence so avatar lip-sync aligns frame-accurately with the
+/// clip's existing recorded narration).
+pub fn extract_exact_audio_slice_wav(
+    source_media: &Path,
+    out_wav: &Path,
+    start_sec: f64,
+    duration_sec: f64,
+) -> Result<f64> {
+    if !source_media.is_file() {
+        anyhow::bail!(
+            "recording source file does not exist: {}",
+            source_media.display()
+        );
+    }
+    let ffmpeg = find_ffmpeg_binary()
+        .ok_or_else(|| anyhow::anyhow!("bundled `ffmpeg` binary not found for audio extraction"))?;
+    if let Some(parent) = out_wav.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let seek_start = start_sec.max(0.0);
+    let dur_limit = duration_sec.clamp(0.5, 60.0);
+    let mut cmd = std::process::Command::new(&ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    if seek_start > 0.01 {
+        cmd.args(["-ss", &format!("{seek_start:.3}")]);
+    }
+    let out = cmd
+        .arg("-i")
+        .arg(source_media)
+        .args([
+            "-t",
+            &format!("{dur_limit:.3}"),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(out_wav)
+        .output()
+        .with_context(|| format!("failed to spawn {}", ffmpeg.display()))?;
+    if !out.status.success() || !out_wav.is_file() {
+        anyhow::bail!(
+            "clip has no extractable audio track ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let bytes = fs::read(out_wav)?;
+    let dur = measure_wav_duration_sec(&bytes)
+        .ok_or_else(|| anyhow::anyhow!("extracted clip WAV has no audio stream"))?;
+    if dur < 0.35 {
+        anyhow::bail!("clip audio is too short ({dur:.2}s)");
+    }
+    Ok(dur)
+}
+
 /// Delete a temporary or project-cached cloned voice from ElevenLabs (`DELETE /v1/voices/{voice_id}`).
 /// Treats HTTP 2xx and 404 (already deleted) as success so cleanup is cleanly idempotent.
 pub fn delete_elevenlabs_voice(api_key: &str, voice_id: &str) -> Result<()> {

@@ -4847,7 +4847,9 @@ impl ZeroCopyGpuPipeline {
                         let is_err = (ctrl.id == "tr.inlineErr.box" || ctrl.id == "dlg.set.tts.caps")
                             && ctrl.active;
                         let is_info_banner =
-                            (ctrl.id == "tr.inlineErr.box" || ctrl.id == "dlg.set.tts.caps")
+                            (ctrl.id == "tr.inlineErr.box"
+                                || ctrl.id == "dlg.set.tts.caps"
+                                || ctrl.id == "lay.av.err")
                                 && !ctrl.active;
                         let stroke_b = if is_err {
                             self.make_brush(tokens.danger.with_alpha(0.68))?
@@ -7331,7 +7333,8 @@ impl ZeroCopyGpuPipeline {
                         ctrl.value_label.clone()
                     };
                     let is_placeholder_composer = ctrl.id == "tr.insertCard.text"
-                        || ctrl.id == "tr.synthInspector.text";
+                        || ctrl.id == "tr.synthInspector.text"
+                        || ctrl.id == "lay.av.script";
                     if is_placeholder_composer {
                         let inner = RectF {
                             x: ctrl.rect.x + 10.0,

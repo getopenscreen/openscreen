@@ -153,6 +153,8 @@ pub struct McpConfigureAvatarRequest {
 pub struct McpGenerateAvatarClipRequest {
     pub script: String,
     pub mode: String,
+    #[serde(default)]
+    pub from_clip_audio: bool,
     pub target_clip_id: Option<String>,
     pub avatar_model: Option<String>,
     pub resolution: Option<String>,
@@ -612,20 +614,21 @@ pub fn list_tool_definitions() -> Vec<McpToolDefinition> {
         },
         McpToolDefinition {
             name: "generateAvatarClip",
-            description: "Generate a from-scratch talking-presenter video clip (Pipeline B: voice clone + OmniHuman v1.5 / Kling Avatar v2 Pro / Creatify Aurora on fal.ai) using the user's configured personal Avatar, and attach it to the project timeline as a standalone clip (with pre-aligned captions/transcript) or as a camera_overlay on a screen-only clip.",
+            description: "Generate a talking-presenter video clip (Pipeline B: OmniHuman v1.5 / Kling Avatar v2 Pro / Creatify Aurora on fal.ai) using the user's configured personal Avatar. Either synthesize narration from `script` (append_clip, prepend_clip, or camera_overlay) OR set `fromClipAudio: true` to animate the user's avatar directly from an existing clip's real recorded microphone audio as a camera_overlay PiP.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "projectId": { "type": "string" },
-                    "script": { "type": "string", "description": "Exact spoken text the avatar will deliver." },
+                    "script": { "type": "string", "description": "Exact spoken text the avatar will deliver (required unless fromClipAudio is true)." },
+                    "fromClipAudio": { "type": "boolean", "default": false, "description": "When true, animate the avatar directly from targetClipId's existing recorded audio track as a camera_overlay (no TTS)." },
                     "mode": { "type": "string", "enum": ["append_clip", "prepend_clip", "camera_overlay"], "default": "append_clip" },
-                    "targetClipId": { "type": "string", "description": "Optional clip ID when mode is camera_overlay." },
+                    "targetClipId": { "type": "string", "description": "Optional clip ID when mode is camera_overlay or fromClipAudio is true." },
                     "avatarModel": { "type": "string", "enum": ["omnihuman-v1.5", "kling-avatar-v2-pro", "creatify-aurora"] },
                     "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"] },
                     "prompt": { "type": "string", "description": "Optional subtle visual/lighting guidance." },
                     "language": { "type": "string", "default": "en" }
                 },
-                "required": ["projectId", "script"]
+                "required": ["projectId"]
             }),
             annotations: McpToolAnnotations {
                 read_only_hint: false,
@@ -1503,9 +1506,20 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
 
         "generateAvatarClip" => {
             let project_id = require_str(args, "projectId")?;
-            let script = require_str(args, "script")?.trim().to_owned();
-            if script.is_empty() {
-                return Ok(McpCallToolResult::err("`script` must not be empty"));
+            let from_clip_audio = args
+                .get("fromClipAudio")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let script = args
+                .get("script")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if !from_clip_audio && script.is_empty() {
+                return Ok(McpCallToolResult::err(
+                    "`script` must not be empty unless `fromClipAudio` is true",
+                ));
             }
             let Some(backend) = ctx.speech_backend.as_ref() else {
                 return McpCallToolResult::err_json(&json!({
@@ -1529,11 +1543,15 @@ fn dispatch_tool(ctx: &McpCoreContext, name: &str, args: &Value) -> Result<McpCa
             }
             let req = McpGenerateAvatarClipRequest {
                 script,
-                mode: args
-                    .get("mode")
-                    .and_then(Value::as_str)
-                    .unwrap_or("append_clip")
-                    .to_owned(),
+                mode: if from_clip_audio {
+                    "camera_overlay".to_owned()
+                } else {
+                    args.get("mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("append_clip")
+                        .to_owned()
+                },
+                from_clip_audio,
                 target_clip_id: args
                     .get("targetClipId")
                     .and_then(Value::as_str)

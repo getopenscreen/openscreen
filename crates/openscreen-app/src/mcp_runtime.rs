@@ -739,6 +739,21 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             (out, crate::transcript_ops::AvatarClipPlacement::CameraOverlay, false)
         } else {
             let persisted = crate::settings_store::load_persisted_settings(&self.config_dir);
+            let pl = match req.mode.as_str() {
+                "prepend_clip" => crate::transcript_ops::AvatarClipPlacement::PrependClip,
+                "camera_overlay" => crate::transcript_ops::AvatarClipPlacement::CameraOverlay,
+                _ => crate::transcript_ops::AvatarClipPlacement::AppendClip,
+            };
+            let target_clip_dur = if pl == crate::transcript_ops::AvatarClipPlacement::CameraOverlay
+            {
+                req.target_clip_id
+                    .as_deref()
+                    .and_then(|cid| doc.timeline.clips.iter().find(|c| c.id == cid))
+                    .or_else(|| doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
+                    .map(|c| (c.timeline_end_sec - c.timeline_start_sec).max(0.5))
+            } else {
+                None
+            };
             let out = crate::avatar_store::generate_from_scratch_avatar_clip(
                 &self.config_dir,
                 &api_key,
@@ -749,15 +764,11 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
                     resolution: req.resolution.clone(),
                     prompt: req.prompt.clone(),
                     language: req.language.clone(),
+                    target_duration_sec: target_clip_dur,
                 },
                 &cancel,
                 &mut |_| {},
             )?;
-            let pl = match req.mode.as_str() {
-                "prepend_clip" => crate::transcript_ops::AvatarClipPlacement::PrependClip,
-                "camera_overlay" => crate::transcript_ops::AvatarClipPlacement::CameraOverlay,
-                _ => crate::transcript_ops::AvatarClipPlacement::AppendClip,
-            };
             (out, pl, true)
         };
         let (w, h) = match gen.resolution.as_str() {
@@ -768,12 +779,17 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
         let video_str = gen.video_path.to_string_lossy().into_owned();
         let audio_str = gen.audio_path.to_string_lossy().into_owned();
         let lang = req.language.as_deref().unwrap_or("en");
+        let speech_dur = if gen.speech_duration_sec > 0.1 {
+            gen.speech_duration_sec
+        } else {
+            gen.duration_sec
+        };
         let attached = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
             doc,
             &video_str,
             attach_audio.then_some(audio_str.as_str()),
             &req.script,
-            gen.duration_sec,
+            speech_dur,
             w,
             h,
             30.0,
@@ -1152,15 +1168,83 @@ mod tests {
         );
 
         // Switching camera source back to Recorded restores BOTH filmed webcam AND original mic audio!
-        let target_mut = doc.assets.iter_mut().find(|a| a.id == out_app.asset_id).unwrap();
-        assert!(target_mut
-            .camera_track
-            .as_mut()
-            .unwrap()
-            .switch_source(openscreen_core::document::CameraTrackSource::Recorded));
-        assert_eq!(target_mut.camera_track.as_ref().unwrap().source_path, "filmed_webcam.mp4");
-        assert_eq!(target_mut.camera_track.as_ref().unwrap().active_override_audio_path(), None);
-        assert_eq!(target_mut.effective_audio_source_path(), target_mut.original_path.as_str());
+        let target_idx = doc.assets.iter().position(|a| a.id == out_app.asset_id).unwrap();
+        assert_eq!(
+            doc.transcripts
+                .iter()
+                .find(|t| t.asset_id == out_app.asset_id)
+                .map(|t| t.segments[0].text.as_str()),
+            Some("Overlay narration"),
+            "CameraOverlay with script must update doc.transcripts immediately"
+        );
+        // Regenerate with a SECOND different script: transcript updates to the new text while
+        // `recorded_transcript` keeps the original pre-avatar transcript intact!
+        let _ = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
+            &mut doc,
+            "avatar_cam_v2.mp4",
+            Some("avatar_cam_v2.wav"),
+            "Updated second narration",
+            3.5,
+            1280,
+            720,
+            30.0,
+            "en",
+            crate::transcript_ops::AvatarClipPlacement::CameraOverlay,
+            Some(&out_app.clip_id),
+        )
+        .unwrap();
+        assert_eq!(
+            doc.transcripts
+                .iter()
+                .find(|t| t.asset_id == out_app.asset_id)
+                .map(|t| t.segments[0].text.as_str()),
+            Some("Updated second narration")
+        );
+        assert!(crate::transcript_ops::switch_asset_camera_source(
+            &mut doc,
+            target_idx,
+            openscreen_core::document::CameraTrackSource::Recorded,
+        )
+        .is_some());
+        let target_after = &doc.assets[target_idx];
+        assert_eq!(
+            target_after.camera_track.as_ref().unwrap().source_path,
+            "filmed_webcam.mp4"
+        );
+        assert_eq!(
+            target_after
+                .camera_track
+                .as_ref()
+                .unwrap()
+                .active_override_audio_path(),
+            None
+        );
+        assert_eq!(
+            target_after.effective_audio_source_path(),
+            target_after.original_path.as_str()
+        );
+        assert_eq!(
+            doc.transcripts
+                .iter()
+                .find(|t| t.asset_id == out_app.asset_id)
+                .map(|t| t.segments[0].text.as_str()),
+            Some("Thanks for watching this demo"),
+            "Switching back to Recorded must restore original pre-avatar transcript"
+        );
+        // Switching back to Avatar restores the latest avatar script transcript too!
+        assert!(crate::transcript_ops::switch_asset_camera_source(
+            &mut doc,
+            target_idx,
+            openscreen_core::document::CameraTrackSource::Avatar,
+        )
+        .is_some());
+        assert_eq!(
+            doc.transcripts
+                .iter()
+                .find(|t| t.asset_id == out_app.asset_id)
+                .map(|t| t.segments[0].text.as_str()),
+            Some("Updated second narration")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

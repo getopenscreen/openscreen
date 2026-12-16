@@ -1514,25 +1514,78 @@ pub fn attach_generated_avatar_clip_to_doc(
         let target_cid = doc.timeline.clips[clip_idx].id.clone();
         let target_aid = doc.timeline.clips[clip_idx].asset_id.clone();
         let tl_start = doc.timeline.clips[clip_idx].timeline_start_sec;
+        let clean_audio = audio_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        // Snapshot existing transcript for `target_aid` before mutating `doc.assets`.
+        let existing_tr = doc
+            .transcripts
+            .iter()
+            .find(|t| t.asset_id == target_aid)
+            .cloned()
+            .or_else(|| {
+                doc.transcript
+                    .as_ref()
+                    .filter(|t| t.asset_id == target_aid)
+                    .cloned()
+            });
+
+        let mut synced_word_ids = Vec::new();
+        let new_avatar_tr = if clean_audio.is_some() && !clean_text.is_empty() {
+            let (tr, wids) = build_synth_transcript(&target_aid, &clean_text, dur, language);
+            synced_word_ids = wids;
+            Some(tr)
+        } else {
+            None
+        };
+
+        // Pure SSOT camera source attachment: preserves filmed `recorded_source_path` +
+        // `recorded_transcript` and binds generated narration WAV + transcript directly onto
+        // `camera_track` (zero orphan voiceover pills; switching back to Recorded restores all!).
         let asset = doc
             .assets
             .iter_mut()
             .find(|a| a.id == target_aid)
             .ok_or_else(|| anyhow::anyhow!("target asset `{target_aid}` not found"))?;
-        let clean_audio = audio_path
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-        // Pure SSOT camera source attachment: preserves any filmed `recorded_source_path` and
-        // binds optional generated narration WAV directly onto `camera_track.avatar_audio_path`
-        // (zero orphan voiceover pills; switching back to Recorded restores original mic audio!).
         let cam = asset.camera_track.get_or_insert_with(AxcutCameraTrack::default);
+        if let Some(ref av_tr) = new_avatar_tr {
+            if cam.recorded_transcript.is_none()
+                && cam.active_source == openscreen_core::document::CameraTrackSource::Recorded
+            {
+                cam.recorded_transcript = existing_tr;
+            }
+            cam.avatar_transcript = Some(av_tr.clone());
+        }
         cam.set_avatar_source(
             vpath,
             clean_audio,
             Some(width.max(320)),
             Some(height.max(180)),
         );
+
+        // Sync `doc.transcripts` (and legacy `doc.transcript`) immediately so the Transcript panel
+        // AND burned-in Captions reflect the newly generated avatar script right away!
+        if let Some(av_tr) = new_avatar_tr {
+            if let Some(slot) = doc.transcripts.iter_mut().find(|t| t.asset_id == target_aid) {
+                *slot = av_tr.clone();
+            } else {
+                doc.transcripts.push(av_tr.clone());
+            }
+            if doc
+                .transcript
+                .as_ref()
+                .is_none_or(|t| t.asset_id == target_aid)
+            {
+                doc.transcript = Some(av_tr);
+            }
+            // Drop any legacy Round 23 orphan `ext:avatar_vo_*` voiceover pills so old audio
+            // never layers underneath the SSOT `camera_track.avatar_audio_path`.
+            doc.audio_tracks
+                .retain(|t| !t.asset_id.starts_with("ext:avatar_vo_"));
+        }
+
         // Make sure the newly attached camera source is visible if layout was stuck on `no-webcam`.
         let legacy = doc
             .legacy_editor
@@ -1557,7 +1610,7 @@ pub fn attach_generated_avatar_clip_to_doc(
         return Ok(AttachAvatarClipOutcome {
             clip_id: target_cid,
             asset_id: target_aid,
-            word_ids: Vec::new(),
+            word_ids: synced_word_ids,
             timeline_start_sec: tl_start,
             duration_sec: dur,
         });
@@ -1636,6 +1689,68 @@ pub fn attach_generated_avatar_clip_to_doc(
         timeline_start_sec: tl_start,
         duration_sec: dur,
     })
+}
+
+/// Atomically switch an asset's SSOT camera source (`Recorded` <-> `Avatar`), keeping video,
+/// override mic/avatar audio, AND `doc.transcripts` / captions 100% synchronized.
+/// Returns `Some(had_avatar_audio)` if switched, `None` if no switch occurred.
+pub fn switch_asset_camera_source(
+    doc: &mut AxcutDocument,
+    asset_idx: usize,
+    target: openscreen_core::document::CameraTrackSource,
+) -> Option<bool> {
+    let asset_id = doc.assets.get(asset_idx)?.id.clone();
+    let current_tr = doc
+        .transcripts
+        .iter()
+        .find(|t| t.asset_id == asset_id)
+        .cloned();
+
+    let (had_av_audio, next_tr) = {
+        let cam = doc.assets.get_mut(asset_idx)?.camera_track.as_mut()?;
+        if !cam.switch_source(target) {
+            return None;
+        }
+        let next_tr = match target {
+            openscreen_core::document::CameraTrackSource::Recorded => {
+                if let Some(rec_tr) = cam.recorded_transcript.clone() {
+                    if let Some(cur) = current_tr {
+                        cam.avatar_transcript = Some(cur);
+                    }
+                    Some(rec_tr)
+                } else {
+                    None
+                }
+            }
+            openscreen_core::document::CameraTrackSource::Avatar => {
+                if let Some(av_tr) = cam.avatar_transcript.clone() {
+                    if let Some(cur) = current_tr {
+                        cam.recorded_transcript = Some(cur);
+                    }
+                    Some(av_tr)
+                } else {
+                    None
+                }
+            }
+        };
+        (cam.avatar_audio_path.is_some(), next_tr)
+    };
+
+    if let Some(tr) = next_tr {
+        if let Some(slot) = doc.transcripts.iter_mut().find(|t| t.asset_id == asset_id) {
+            *slot = tr.clone();
+        } else {
+            doc.transcripts.push(tr.clone());
+        }
+        if doc
+            .transcript
+            .as_ref()
+            .is_some_and(|t| t.asset_id == asset_id)
+        {
+            doc.transcript = Some(tr);
+        }
+    }
+    Some(had_av_audio)
 }
 
 /// Add non-destructive `AxcutTrimRange` entries for speech gaps >= `min_gap_sec`.

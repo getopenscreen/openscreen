@@ -19,13 +19,39 @@ use serde::{Deserialize, Serialize};
 use openscreen_core::store::next_unique_id;
 
 use crate::settings_store::{
-    build_fal_avatar_video_payload_with_prompt, extract_exact_audio_slice_wav,
-    fal_avatar_model_endpoint, fal_clone_voice_from_recording, fal_normalize_avatar_model,
-    fal_normalize_video_resolution, fal_queue_run, fal_upload_bytes, fal_voice_model_uses_cloning,
-    http_request_bytes, measure_wav_duration_sec, synthesize_tts_take_with_options,
-    transcode_audio_to_wav_48k, DEFAULT_FAL_AVATAR_MODEL_ID, DEFAULT_FAL_AVATAR_RESOLUTION,
-    DEFAULT_FAL_VOICE_MODEL_ID,
+    build_fal_avatar_video_payload_with_prompt, configure_hidden_command,
+    extract_exact_audio_slice_wav, fal_avatar_model_endpoint, fal_clone_voice_from_recording,
+    fal_normalize_avatar_model, fal_normalize_video_resolution, fal_queue_run, fal_upload_bytes,
+    fal_voice_model_uses_cloning, find_ffmpeg_binary, http_request_bytes, measure_wav_duration_sec,
+    select_scrub_h264_encoder_args, synthesize_tts_take_with_options, transcode_audio_to_wav_48k,
+    DEFAULT_FAL_AVATAR_MODEL_ID, DEFAULT_FAL_AVATAR_RESOLUTION, DEFAULT_FAL_VOICE_MODEL_ID,
 };
+
+/// Prompt used once per Avatar profile to generate the reusable silent Idle Loop (`avatar/idle_loop.mp4`).
+pub const AVATAR_IDLE_PROMPT: &str = "Subtle natural breathing, occasional gentle eye blinking, relaxed closed mouth, calm neutral listening expression, minimal natural head and posture movement, static camera, no speaking.";
+
+/// Raw duration (seconds) of the silent audio sent once to build the seamless ping-pong Idle Loop.
+pub const AVATAR_IDLE_LOOP_RAW_SEC: f64 = 4.0;
+
+/// Safe per-request audio duration ceiling (seconds) per `(avatar_model, resolution)` so long
+/// scripts or clip recordings are automatically chunked at natural silence troughs and stitched
+/// without silently downgrading the user's chosen resolution.
+pub fn avatar_model_max_chunk_sec(model_id: &str, resolution: &str) -> f64 {
+    let model = fal_normalize_avatar_model(model_id);
+    let res = fal_normalize_video_resolution(resolution);
+    match model {
+        "kling-avatar-v2-pro" => 270.0,
+        "creatify-aurora" => 55.0,
+        _ => {
+            // OmniHuman v1.5: 30s hard cap at 1080p, 60s at 720p/480p.
+            if res == "1080p" {
+                26.0
+            } else {
+                55.0
+            }
+        }
+    }
+}
 
 /// Guided ~15-second capture prompt shown in the Avatar Studio (English).
 pub const AVATAR_CAPTURE_SCRIPT_EN: &str =
@@ -69,6 +95,10 @@ pub struct AvatarProfile {
     pub voice_duration_sec: Option<f64>,
     #[serde(default)]
     pub video_sample_path: Option<String>,
+    /// Reusable seamless silent Idle Loop (`config_dir/avatar/idle_loop.mp4`) generated once on
+    /// demand on the first script/clip-audio avatar render and reused across all projects ($0).
+    #[serde(default)]
+    pub idle_loop_path: Option<String>,
     #[serde(default = "default_avatar_model")]
     pub avatar_model: String,
     #[serde(default = "default_avatar_resolution")]
@@ -93,6 +123,7 @@ impl Default for AvatarProfile {
             voice_transcript: String::new(),
             voice_duration_sec: None,
             video_sample_path: None,
+            idle_loop_path: None,
             avatar_model: default_avatar_model(),
             avatar_resolution: default_avatar_resolution(),
             style_prompt: String::new(),
@@ -121,6 +152,13 @@ impl AvatarProfile {
 
     pub fn has_video_sample(&self) -> bool {
         self.video_sample_path
+            .as_deref()
+            .filter(|p| !p.trim().is_empty())
+            .is_some_and(|p| Path::new(p).is_file())
+    }
+
+    pub fn has_idle_loop(&self) -> bool {
+        self.idle_loop_path
             .as_deref()
             .filter(|p| !p.trim().is_empty())
             .is_some_and(|p| Path::new(p).is_file())
@@ -209,6 +247,13 @@ pub fn load_avatar_profile(config_dir: &Path) -> AvatarProfile {
     {
         prof.video_sample_path = None;
     }
+    if prof
+        .idle_loop_path
+        .as_deref()
+        .is_some_and(|p| !Path::new(p).is_file())
+    {
+        prof.idle_loop_path = None;
+    }
     prof
 }
 
@@ -292,6 +337,10 @@ pub fn import_avatar_portrait(config_dir: &Path, src_path: &Path) -> Result<Avat
 
     let mut profile = load_avatar_profile(config_dir);
     profile.portrait_path = Some(dst.to_string_lossy().into_owned());
+    // Changing portrait invalidates any previously generated idle loop so the next render refreshes it.
+    if let Some(old_idle) = profile.idle_loop_path.take() {
+        let _ = fs::remove_file(old_idle);
+    }
     save_avatar_profile(config_dir, &profile)?;
     Ok(profile)
 }
@@ -354,6 +403,9 @@ pub fn save_avatar_capture_bundle(
         fs::write(&dst_png, png)?;
         remove_previous_portraits(&dir, "portrait.png");
         profile.portrait_path = Some(dst_png.to_string_lossy().into_owned());
+        if let Some(old_idle) = profile.idle_loop_path.take() {
+            let _ = fs::remove_file(old_idle);
+        }
     }
 
     if wav_path.is_file() {
@@ -482,6 +534,720 @@ pub struct GenerateAvatarClipRequest {
     pub resolution: Option<String>,
     pub prompt: Option<String>,
     pub language: Option<String>,
+    /// Optional target clip duration (seconds). When greater than the synthesized speech length,
+    /// the generated avatar is seamlessly padded with the profile's reusable Idle Loop + silence.
+    #[serde(default)]
+    pub target_duration_sec: Option<f64>,
+}
+
+/// Parse an uncompressed 16-bit PCM RIFF WAVE buffer into `(sample_rate, channels, pcm_data)`.
+fn parse_pcm16_wav(bytes: &[u8]) -> Option<(u32, u16, &[u8])> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    let mut fmt_tag = 0u16;
+    let mut channels = 0u16;
+    let mut sample_rate = 0u32;
+    let mut bits_per_sample = 0u16;
+    let mut data: Option<&[u8]> = None;
+    while pos + 8 <= bytes.len() {
+        let tag = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+        pos += 8;
+        let end = pos.saturating_add(size).min(bytes.len());
+        if tag == b"fmt " && end - pos >= 16 {
+            let raw_fmt = u16::from_le_bytes(bytes[pos..pos + 2].try_into().ok()?);
+            fmt_tag = if raw_fmt == 0xFFFE && end - pos >= 26 {
+                u16::from_le_bytes(bytes[pos + 24..pos + 26].try_into().ok()?)
+            } else {
+                raw_fmt
+            };
+            channels = u16::from_le_bytes(bytes[pos + 2..pos + 4].try_into().ok()?);
+            sample_rate = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?);
+            bits_per_sample = u16::from_le_bytes(bytes[pos + 14..pos + 16].try_into().ok()?);
+        } else if tag == b"data" {
+            data = Some(&bytes[pos..end]);
+        }
+        pos = end + (size & 1);
+    }
+    if fmt_tag == 1 && bits_per_sample == 16 && channels >= 1 && sample_rate >= 8_000 {
+        data.map(|d| (sample_rate, channels, d))
+    } else {
+        None
+    }
+}
+
+/// Write a standard PCM16 RIFF WAVE file.
+fn write_pcm16_wav(path: &Path, sample_rate: u32, channels: u16, pcm_bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let ch = channels.max(1);
+    let sr = sample_rate.max(8_000);
+    let block_align = ch * 2;
+    let aligned_len = (pcm_bytes.len() / block_align as usize) * block_align as usize;
+    let data_bytes = aligned_len as u32;
+    let byte_rate = sr * u32::from(block_align);
+    let mut out = Vec::with_capacity(44 + aligned_len);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36u32.saturating_add(data_bytes)).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&ch.to_le_bytes());
+    out.extend_from_slice(&sr.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    out.extend_from_slice(&pcm_bytes[..aligned_len]);
+    fs::write(path, &out)?;
+    Ok(())
+}
+
+/// Pure-Rust generator for a clean silent PCM16 WAV (used for the one-time Idle Loop render).
+pub fn write_silent_pcm16_wav(path: &Path, duration_sec: f64, sample_rate: u32) -> Result<()> {
+    let sr = sample_rate.max(16_000);
+    let frames = ((duration_sec.max(0.5)) * f64::from(sr)).round() as usize;
+    let pcm = vec![0u8; frames * 2];
+    write_pcm16_wav(path, sr, 1, &pcm)
+}
+
+/// Plan silence-aware `(start_sec, end_sec)` chunk ranges so every chunk respects `max_chunk_sec`
+/// while splitting at the quietest 50 ms RMS trough in `[62%..100%]` of `max_chunk_sec` instead of
+/// mid-word.
+pub fn plan_silence_aware_chunks(wav_bytes: &[u8], max_chunk_sec: f64) -> Vec<(f64, f64)> {
+    let max_c = max_chunk_sec.max(4.0);
+    let total_dur = measure_wav_duration_sec(wav_bytes).unwrap_or(0.0);
+    if total_dur <= 0.05 {
+        return Vec::new();
+    }
+    if total_dur <= max_c {
+        return vec![(0.0, total_dur)];
+    }
+
+    // Build 50 ms RMS energy envelope when PCM16 is parseable; otherwise fall back to clean uniform splits.
+    let win_sec = 0.05_f64;
+    let rms_env: Vec<f32> = if let Some((sr, ch, data)) = parse_pcm16_wav(wav_bytes) {
+        let ch_n = usize::from(ch.max(1));
+        let frame_bytes = ch_n * 2;
+        let total_frames = data.len() / frame_bytes;
+        let win_frames = ((f64::from(sr) * win_sec).round() as usize).max(1);
+        let n_bins = total_frames.div_ceil(win_frames);
+        let mut env = Vec::with_capacity(n_bins);
+        for b in 0..n_bins {
+            let f0 = b * win_frames;
+            let f1 = ((b + 1) * win_frames).min(total_frames);
+            let mut sum_sq = 0.0_f64;
+            let mut cnt = 0usize;
+            for f in f0..f1 {
+                let off = f * frame_bytes;
+                let s = i16::from_le_bytes([data[off], data[off + 1]]) as f64 / 32768.0;
+                sum_sq += s * s;
+                cnt += 1;
+            }
+            env.push(if cnt > 0 {
+                (sum_sq / cnt as f64).sqrt() as f32
+            } else {
+                0.0
+            });
+        }
+        env
+    } else {
+        Vec::new()
+    };
+
+    let mut chunks = Vec::new();
+    let mut cur = 0.0_f64;
+    while total_dur - cur > max_c + 0.05 {
+        let lo = cur + max_c * 0.62;
+        let hi = (cur + max_c).min(total_dur - 1.0);
+        let split_t = if !rms_env.is_empty() && hi > lo {
+            let b0 = (lo / win_sec).floor() as usize;
+            let b1 = ((hi / win_sec).ceil() as usize).min(rms_env.len().saturating_sub(1));
+            let mut best_b = b1;
+            let mut best_rms = f32::MAX;
+            for (idx, &val) in rms_env.iter().enumerate().take(b1 + 1).skip(b0) {
+                if val < best_rms {
+                    best_rms = val;
+                    best_b = idx;
+                }
+            }
+            ((best_b as f64 + 0.5) * win_sec).clamp(lo, hi)
+        } else {
+            hi
+        };
+        chunks.push((cur, split_t));
+        cur = split_t;
+    }
+    if total_dur - cur > 0.05 {
+        chunks.push((cur, total_dur));
+    }
+    chunks
+}
+
+/// Slice `[start_sec..end_sec]` from a WAV file into `dst_wav` (pure-Rust fast path for PCM16 WAV,
+/// FFmpeg fallback otherwise).
+fn slice_wav_range_sec(src_wav: &Path, start_sec: f64, end_sec: f64, dst_wav: &Path) -> Result<f64> {
+    let dur = (end_sec - start_sec).max(0.2);
+    if let Ok(bytes) = fs::read(src_wav) {
+        if let Some((sr, ch, data)) = parse_pcm16_wav(&bytes) {
+            let frame_bytes = usize::from(ch.max(1)) * 2;
+            let total_frames = data.len() / frame_bytes;
+            let f0 = ((start_sec.max(0.0) * f64::from(sr)).round() as usize).min(total_frames);
+            let f1 = ((end_sec.max(start_sec + 0.2) * f64::from(sr)).round() as usize).min(total_frames);
+            if f1 > f0 {
+                write_pcm16_wav(dst_wav, sr, ch, &data[f0 * frame_bytes..f1 * frame_bytes])?;
+                return Ok((f1 - f0) as f64 / f64::from(sr));
+            }
+        }
+    }
+    extract_exact_audio_slice_wav(src_wav, dst_wav, start_sec, dur)
+}
+
+/// Pad a PCM16 WAV with `lead_sec` leading silence and trailing silence up to `total_dur_sec`.
+pub fn pad_wav_with_silence(
+    src_wav: &Path,
+    lead_sec: f64,
+    total_dur_sec: f64,
+    dst_wav: &Path,
+) -> Result<f64> {
+    let bytes = fs::read(src_wav)?;
+    let (sr, ch, data) = parse_pcm16_wav(&bytes).ok_or_else(|| {
+        anyhow::anyhow!("Cannot pad non-PCM16 WAV: {}", src_wav.display())
+    })?;
+    let frame_bytes = usize::from(ch.max(1)) * 2;
+    let lead_frames = (lead_sec.max(0.0) * f64::from(sr)).round() as usize;
+    let src_frames = data.len() / frame_bytes;
+    let target_frames = ((total_dur_sec.max(0.5) * f64::from(sr)).round() as usize)
+        .max(lead_frames + src_frames);
+    let mut pcm = vec![0u8; target_frames * frame_bytes];
+    let dst_off = lead_frames * frame_bytes;
+    let copy_len = (src_frames * frame_bytes).min(pcm.len().saturating_sub(dst_off));
+    pcm[dst_off..dst_off + copy_len].copy_from_slice(&data[..copy_len]);
+    write_pcm16_wav(dst_wav, sr, ch, &pcm)?;
+    Ok(target_frames as f64 / f64::from(sr))
+}
+
+/// Re-encode a downloaded cloud MP4 with dense keyframes (`-g 12`, zero B-frames where supported,
+/// `yuv420p`, `+faststart`) so timeline scrubbing is silky smooth at 60 fps instead of snapping to
+/// keyframe `0.0s`. Falls back to copying the raw MP4 if FFmpeg is unavailable.
+pub fn normalize_video_for_scrubbing(src_mp4: &Path, dst_mp4: &Path) -> Result<()> {
+    let Some(ffmpeg) = find_ffmpeg_binary() else {
+        if src_mp4 != dst_mp4 {
+            fs::copy(src_mp4, dst_mp4)?;
+        }
+        return Ok(());
+    };
+    if let Some(parent) = dst_mp4.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_out = dst_mp4.with_extension("scrub_tmp.mp4");
+    let enc_args = select_scrub_h264_encoder_args(&ffmpeg);
+    let mut cmd = std::process::Command::new(&ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(src_mp4)
+        .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"])
+        .args(&enc_args)
+        .args(["-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart"])
+        .arg(&tmp_out);
+    let ok = cmd.output().is_ok_and(|o| o.status.success() && tmp_out.is_file());
+    if !ok {
+        // Retry without audio stream (e.g. video-only clips).
+        let _ = fs::remove_file(&tmp_out);
+        let mut cmd2 = std::process::Command::new(&ffmpeg);
+        configure_hidden_command(&mut cmd2);
+        cmd2.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(src_mp4)
+            .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"])
+            .args(&enc_args)
+            .args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"])
+            .arg(&tmp_out);
+        let out2 = cmd2.output()?;
+        if !out2.status.success() || !tmp_out.is_file() {
+            let _ = fs::remove_file(&tmp_out);
+            bail!(
+                "FFmpeg scrub normalization failed: {}",
+                String::from_utf8_lossy(&out2.stderr).trim()
+            );
+        }
+    }
+    if dst_mp4.exists() {
+        let _ = fs::remove_file(dst_mp4);
+    }
+    fs::rename(&tmp_out, dst_mp4)?;
+    Ok(())
+}
+
+/// Extract the final decoded frame of a chunk MP4 as PNG for seamless last-frame chaining.
+fn extract_last_frame_png(ffmpeg: &Path, video_mp4: &Path, out_png: &Path) -> Result<()> {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-sseof", "-0.12", "-i"])
+        .arg(video_mp4)
+        .args(["-update", "1", "-frames:v", "1"])
+        .arg(out_png);
+    let ok = cmd
+        .output()
+        .is_ok_and(|o| o.status.success() && out_png.is_file() && fs::metadata(out_png).is_ok_and(|m| m.len() > 256));
+    if ok {
+        return Ok(());
+    }
+    // Fallback for ultra-short clips where `-sseof -0.12` predates stream start.
+    let mut cmd2 = std::process::Command::new(ffmpeg);
+    configure_hidden_command(&mut cmd2);
+    cmd2.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(video_mp4)
+        .args(["-vf", "select='eq(n,0)'", "-frames:v", "1"])
+        .arg(out_png);
+    let out2 = cmd2.output()?;
+    if !out2.status.success() || !out_png.is_file() {
+        bail!(
+            "FFmpeg failed to extract last frame: {}",
+            String::from_utf8_lossy(&out2.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Concatenate multiple ordered chunk MP4s with uniform frame format, mux the continuous master
+/// WAV audio, and output a scrub-normalized H.264 MP4 (`-g 12 -bf 0 +faststart`).
+pub fn stitch_video_chunks_with_audio(
+    chunk_mp4s: &[PathBuf],
+    master_wav: &Path,
+    out_mp4: &Path,
+) -> Result<()> {
+    if chunk_mp4s.is_empty() {
+        bail!("No avatar chunks to stitch");
+    }
+    if chunk_mp4s.len() == 1 {
+        return normalize_video_for_scrubbing(&chunk_mp4s[0], out_mp4);
+    }
+    let ffmpeg = find_ffmpeg_binary()
+        .ok_or_else(|| anyhow::anyhow!("FFmpeg is required to stitch multi-chunk avatar videos"))?;
+    if let Some(parent) = out_mp4.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut cmd = std::process::Command::new(&ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    for c in chunk_mp4s {
+        cmd.arg("-i").arg(c);
+    }
+    let audio_idx = chunk_mp4s.len();
+    cmd.arg("-i").arg(master_wav);
+
+    let mut filter = String::new();
+    // Normalize input 0 first, then match all subsequent chunks' resolution via `scale2ref`.
+    filter.push_str("[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v0];");
+    for i in 1..chunk_mp4s.len() {
+        filter.push_str(&format!(
+            "[{i}:v][v0]scale2ref=flags=bicubic[vs{i}][vr{i}];[vr{i}]nullsink;[vs{i}]fps=25,setsar=1,setpts=PTS-STARTPTS,format=yuv420p[v{i}];"
+        ));
+    }
+    for i in 0..chunk_mp4s.len() {
+        filter.push_str(&format!("[v{i}]"));
+    }
+    filter.push_str(&format!("concat=n={}:v=1:a=0[vout]", chunk_mp4s.len()));
+
+    let enc_args = select_scrub_h264_encoder_args(&ffmpeg);
+    cmd.args(["-filter_complex", &filter, "-map", "[vout]", "-map"])
+        .arg(format!("{audio_idx}:a:0"))
+        .args(&enc_args)
+        .args([
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-shortest",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(out_mp4);
+
+    let out = cmd.output()?;
+    if !out.status.success() || !out_mp4.is_file() {
+        bail!(
+            "FFmpeg multi-chunk avatar stitch failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Convert a raw silent avatar video (`~4s`) into a seamless ping-pong looping MP4 (`~8s`,
+/// forward + reversed, video-only, scrub-normalized `-g 12 -bf 0`) stored in `avatar/idle_loop.mp4`.
+pub fn make_ping_pong_idle_loop(raw_idle_mp4: &Path, out_loop_mp4: &Path) -> Result<()> {
+    let ffmpeg = find_ffmpeg_binary()
+        .ok_or_else(|| anyhow::anyhow!("FFmpeg is required to build the avatar Idle Loop"))?;
+    if let Some(parent) = out_loop_mp4.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let enc_args = select_scrub_h264_encoder_args(&ffmpeg);
+    let vf = "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,format=yuv420p,split=2[f][r0];[r0]reverse[r];[f][r]concat=n=2:v=1:a=0,setpts=PTS-STARTPTS,format=yuv420p[vout]";
+    let mut cmd = std::process::Command::new(&ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(raw_idle_mp4)
+        .args(["-filter_complex", vf, "-map", "[vout]"])
+        .args(&enc_args)
+        .args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"])
+        .arg(out_loop_mp4);
+    let out = cmd.output()?;
+    if !out.status.success() || !out_loop_mp4.is_file() {
+        bail!(
+            "FFmpeg ping-pong idle loop failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Pad a talking avatar MP4 with the profile's looping `idle_loop.mp4` before (`lead_sec`) and/or
+/// after (`speech_dur_sec .. total_dur_sec`) using smooth `0.18s` crossfades, producing a
+/// scrub-normalized H.264 MP4 of exact duration `total_dur_sec`.
+pub fn pad_avatar_video_with_idle_loop(
+    speech_mp4: &Path,
+    idle_loop_mp4: &Path,
+    speech_dur_sec: f64,
+    lead_sec: f64,
+    total_dur_sec: f64,
+    out_mp4: &Path,
+) -> Result<()> {
+    let ffmpeg = find_ffmpeg_binary()
+        .ok_or_else(|| anyhow::anyhow!("FFmpeg is required to compose avatar with Idle Loop"))?;
+    let lead = lead_sec.max(0.0);
+    let speech_d = speech_dur_sec.max(0.5);
+    let total_d = total_dur_sec.max(lead + speech_d);
+    let tail = (total_d - (lead + speech_d)).max(0.0);
+    if lead < 0.05 && tail < 0.25 {
+        return normalize_video_for_scrubbing(speech_mp4, out_mp4);
+    }
+
+    let fade = 0.18_f64.min(speech_d * 0.25);
+    let enc_args = select_scrub_h264_encoder_args(&ffmpeg);
+    let mut cmd = std::process::Command::new(&ffmpeg);
+    configure_hidden_command(&mut cmd);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(speech_mp4);
+
+    if lead >= 0.05 && tail >= 0.25 {
+        let lead_trim = lead + fade;
+        let tail_trim = tail + fade;
+        let off1 = lead;
+        let off2 = (lead + speech_d - fade).max(off1 + 0.1);
+        cmd.args(["-stream_loop", "-1", "-i"]).arg(idle_loop_mp4);
+        cmd.args(["-stream_loop", "-1", "-i"]).arg(idle_loop_mp4);
+        let vf = format!(
+            "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,settb=AVTB,trim=0:{speech_d:.3},setpts=PTS-STARTPTS,format=yuv420p[sp];\
+             [1:v][sp]scale2ref=flags=bicubic[il1s][spr1];\
+             [2:v][spr1]scale2ref=flags=bicubic[il2s][spr2];\
+             [il1s]fps=25,setsar=1,settb=AVTB,trim=0:{lead_trim:.3},setpts=PTS-STARTPTS,format=yuv420p[lead];\
+             [il2s]fps=25,setsar=1,settb=AVTB,trim=0:{tail_trim:.3},setpts=PTS-STARTPTS,format=yuv420p[tail];\
+             [lead][spr2]xfade=transition=fade:duration={fade:.3}:offset={off1:.3}[mid];\
+             [mid][tail]xfade=transition=fade:duration={fade:.3}:offset={off2:.3},trim=0:{total_d:.3},format=yuv420p[vout]"
+        );
+        cmd.args(["-filter_complex", &vf, "-map", "[vout]"]);
+    } else if lead >= 0.05 {
+        let lead_trim = lead + fade;
+        let off1 = lead;
+        cmd.args(["-stream_loop", "-1", "-i"]).arg(idle_loop_mp4);
+        let vf = format!(
+            "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,settb=AVTB,trim=0:{speech_d:.3},setpts=PTS-STARTPTS,format=yuv420p[sp];\
+             [1:v][sp]scale2ref=flags=bicubic[ils][spr];\
+             [ils]fps=25,setsar=1,settb=AVTB,trim=0:{lead_trim:.3},setpts=PTS-STARTPTS,format=yuv420p[lead];\
+             [lead][spr]xfade=transition=fade:duration={fade:.3}:offset={off1:.3},trim=0:{total_d:.3},format=yuv420p[vout]"
+        );
+        cmd.args(["-filter_complex", &vf, "-map", "[vout]"]);
+    } else {
+        // Tail padding only (`speech` at 0.0s -> smooth xfade into looping Idle up to `total_d`).
+        let off = (speech_d - fade).max(0.1);
+        let tail_trim = (total_d - off).max(0.3);
+        cmd.args(["-stream_loop", "-1", "-i"]).arg(idle_loop_mp4);
+        let vf = format!(
+            "[0:v]fps=25,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,settb=AVTB,trim=0:{speech_d:.3},setpts=PTS-STARTPTS,format=yuv420p[sp];\
+             [1:v][sp]scale2ref=flags=bicubic[ils][spr];\
+             [ils]fps=25,setsar=1,settb=AVTB,trim=0:{tail_trim:.3},setpts=PTS-STARTPTS,format=yuv420p[tail];\
+             [spr][tail]xfade=transition=fade:duration={fade:.3}:offset={off:.3},trim=0:{total_d:.3},format=yuv420p[vout]"
+        );
+        cmd.args(["-filter_complex", &vf, "-map", "[vout]"]);
+    }
+
+    cmd.args(&enc_args)
+        .args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", "-t"])
+        .arg(format!("{total_d:.3}"))
+        .arg(out_mp4);
+    let out = cmd.output()?;
+    if !out.status.success() || !out_mp4.is_file() {
+        bail!(
+            "FFmpeg idle-loop composition failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Submit one single `(image, wav)` pair to fal.ai and download the raw rendered MP4.
+#[allow(clippy::too_many_arguments)]
+fn render_single_fal_avatar_chunk(
+    api_key: &str,
+    avatar_model: &str,
+    resolution: &str,
+    image_path: &Path,
+    wav_path: &Path,
+    style_prompt: Option<&str>,
+    raw_out_mp4: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let img_bytes = fs::read(image_path)?;
+    let (p_ext, p_mime) = detect_image_ext_and_mime(image_path, &img_bytes)?;
+    let image_url = fal_upload_bytes(api_key, &format!("portrait.{p_ext}"), p_mime, &img_bytes)?;
+    let audio_bytes = fs::read(wav_path)?;
+    let audio_url = fal_upload_bytes(api_key, "avatar_audio.wav", "audio/wav", &audio_bytes)?;
+
+    let endpoint = fal_avatar_model_endpoint(avatar_model);
+    let payload =
+        build_fal_avatar_video_payload_with_prompt(&image_url, &audio_url, resolution, style_prompt);
+    let val = fal_queue_run(api_key, endpoint, &payload, cancel, on_progress)?;
+    if cancel.load(Ordering::Relaxed) {
+        bail!("Avatar generation cancelled");
+    }
+
+    let out_url = val["video"]["url"]
+        .as_str()
+        .or_else(|| val["video_url"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("fal.ai avatar response missing video.url"))?;
+
+    let (dl_st, dl_bytes) =
+        http_request_bytes("GET", out_url, &[], None, Duration::from_secs(180))?;
+    if !(200..300).contains(&dl_st) || dl_bytes.len() < 1024 {
+        bail!("Failed to download generated avatar video (HTTP {dl_st})");
+    }
+    fs::write(raw_out_mp4, &dl_bytes)?;
+    Ok(())
+}
+
+/// Render a speech WAV of arbitrary duration through the chosen avatar model:
+/// - Automatically splits long audio at natural silence troughs whenever `dur > max_chunk_sec`,
+/// - Chains the last decoded frame of chunk `N` into chunk `N+1` for seamless pose continuity
+///   (resetting to clean `portrait_path` every 3 chained chunks to prevent identity drift),
+/// - Stitches all chunks with the continuous master WAV and scrub-normalizes (`-g 12 -bf 0`).
+#[allow(clippy::too_many_arguments)]
+fn render_stitched_avatar_video(
+    cache_dir: &Path,
+    api_key: &str,
+    avatar_model: &str,
+    resolution: &str,
+    portrait_path: &Path,
+    master_wav: &Path,
+    style_prompt: Option<&str>,
+    upload_step_tag: &str,
+    render_step_tag: &str,
+    download_step_tag: &str,
+    final_mp4: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let wav_bytes = fs::read(master_wav)?;
+    let max_chunk = avatar_model_max_chunk_sec(avatar_model, resolution);
+    let ranges = plan_silence_aware_chunks(&wav_bytes, max_chunk);
+    if ranges.is_empty() {
+        bail!("Avatar audio track is empty");
+    }
+
+    if ranges.len() == 1 {
+        let raw_mp4 = cache_dir.join(format!("{}_raw.mp4", next_unique_id("avatar_chunk")));
+        let dur_s = ranges[0].1 - ranges[0].0;
+        on_progress(&format!(
+            "{upload_step_tag} Uploading portrait & audio ({dur_s:.1}s)…"
+        ));
+        let res = render_single_fal_avatar_chunk(
+            api_key,
+            avatar_model,
+            resolution,
+            portrait_path,
+            master_wav,
+            style_prompt,
+            &raw_mp4,
+            cancel,
+            &mut |p| on_progress(&format!("{render_step_tag} {p}")),
+        );
+        if let Err(err) = res {
+            let _ = fs::remove_file(&raw_mp4);
+            return Err(err);
+        }
+        on_progress(&format!(
+            "{download_step_tag} Optimizing {resolution} video for scrubbing…"
+        ));
+        let norm_res = normalize_video_for_scrubbing(&raw_mp4, final_mp4);
+        let _ = fs::remove_file(&raw_mp4);
+        return norm_res;
+    }
+
+    // Multi-chunk path with silence-aware boundaries & last-frame continuity chaining.
+    let ffmpeg = find_ffmpeg_binary().ok_or_else(|| {
+        anyhow::anyhow!(
+            "Audio exceeds single-pass limit ({max_chunk:.0}s) and FFmpeg is required for multi-chunk stitching"
+        )
+    })?;
+    let total_chunks = ranges.len();
+    let mut chunk_mp4s: Vec<PathBuf> = Vec::with_capacity(total_chunks);
+    let mut temp_files: Vec<PathBuf> = Vec::new();
+    let mut current_img: PathBuf = portrait_path.to_path_buf();
+
+    for (idx, &(t0, t1)) in ranges.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            for f in &temp_files {
+                let _ = fs::remove_file(f);
+            }
+            bail!("Avatar generation cancelled");
+        }
+        let n = idx + 1;
+        let seg_wav = cache_dir.join(format!("{}_c{n}.wav", next_unique_id("avatar_seg")));
+        slice_wav_range_sec(master_wav, t0, t1, &seg_wav)?;
+        temp_files.push(seg_wav.clone());
+
+        let seg_mp4 = cache_dir.join(format!("{}_c{n}.mp4", next_unique_id("avatar_seg")));
+        temp_files.push(seg_mp4.clone());
+
+        on_progress(&format!(
+            "{upload_step_tag} Chunk {n}/{total_chunks} ({:.1}s) · Uploading…",
+            t1 - t0
+        ));
+        if let Err(err) = render_single_fal_avatar_chunk(
+            api_key,
+            avatar_model,
+            resolution,
+            &current_img,
+            &seg_wav,
+            style_prompt,
+            &seg_mp4,
+            cancel,
+            &mut |p| on_progress(&format!("{render_step_tag} Chunk {n}/{total_chunks} · {p}")),
+        ) {
+            for f in &temp_files {
+                let _ = fs::remove_file(f);
+            }
+            return Err(err);
+        }
+        chunk_mp4s.push(seg_mp4.clone());
+
+        // Chain last frame into the next chunk for seamless pose continuity (resetting to clean
+        // portrait every 3 chained chunks to prevent identity/texture drift).
+        if n < total_chunks {
+            if n.is_multiple_of(3) {
+                current_img = portrait_path.to_path_buf();
+            } else {
+                let last_png =
+                    cache_dir.join(format!("{}_c{n}_last.png", next_unique_id("avatar_seg")));
+                if extract_last_frame_png(&ffmpeg, &seg_mp4, &last_png).is_ok() {
+                    temp_files.push(last_png.clone());
+                    current_img = last_png;
+                } else {
+                    current_img = portrait_path.to_path_buf();
+                }
+            }
+        }
+    }
+
+    on_progress(&format!(
+        "{download_step_tag} Stitching {total_chunks} chunks & optimizing for scrubbing…"
+    ));
+    let stitch_res = stitch_video_chunks_with_audio(&chunk_mp4s, master_wav, final_mp4);
+    for f in &temp_files {
+        let _ = fs::remove_file(f);
+    }
+    stitch_res
+}
+
+/// Ensure the profile's reusable silent Idle Loop (`config_dir/avatar/idle_loop.mp4`) exists.
+/// - If already present on disk, returns immediately (`0 ms`, `$0`).
+/// - Otherwise generates a 4 s silent loop ONCE via fal.ai, builds a seamless ping-pong MP4
+///   (`-g 12 -bf 0`), and caches `idle_loop_path` in `profile.json` for every future project!
+pub fn ensure_avatar_idle_loop(
+    config_dir: &Path,
+    api_key: &str,
+    avatar_model_override: Option<&str>,
+    resolution_override: Option<&str>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<PathBuf> {
+    let mut profile = load_avatar_profile(config_dir);
+    if let Some(existing) = profile
+        .idle_loop_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    {
+        return Ok(existing);
+    }
+    let portrait_path = profile
+        .portrait_path
+        .as_deref()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "My Avatar has no portrait photo yet — open AI Settings -> Avatars first"
+            )
+        })?;
+    if api_key.trim().is_empty() {
+        bail!("Missing fal.ai API key — add your key in AI Settings -> Voice & Lip-Sync");
+    }
+
+    let avatar_model = fal_normalize_avatar_model(
+        avatar_model_override.unwrap_or(&profile.avatar_model),
+    )
+    .to_owned();
+    let resolution = fal_normalize_video_resolution(
+        resolution_override.unwrap_or(&profile.avatar_resolution),
+    )
+    .to_owned();
+
+    let dir = avatar_dir(config_dir);
+    fs::create_dir_all(&dir)?;
+    let silent_wav = dir.join(format!("{}.wav", next_unique_id("idle_silence")));
+    let raw_mp4 = dir.join(format!("{}.mp4", next_unique_id("idle_raw")));
+    let final_loop = dir.join("idle_loop.mp4");
+
+    write_silent_pcm16_wav(&silent_wav, AVATAR_IDLE_LOOP_RAW_SEC, 48_000)?;
+    let res = render_single_fal_avatar_chunk(
+        api_key,
+        &avatar_model,
+        &resolution,
+        &portrait_path,
+        &silent_wav,
+        Some(AVATAR_IDLE_PROMPT),
+        &raw_mp4,
+        cancel,
+        on_progress,
+    );
+    let _ = fs::remove_file(&silent_wav);
+    if let Err(err) = res {
+        let _ = fs::remove_file(&raw_mp4);
+        return Err(err);
+    }
+
+    let build_res = if find_ffmpeg_binary().is_some() {
+        make_ping_pong_idle_loop(&raw_mp4, &final_loop)
+    } else {
+        fs::copy(&raw_mp4, &final_loop).map(|_| ()).map_err(Into::into)
+    };
+    let _ = fs::remove_file(&raw_mp4);
+    build_res?;
+
+    profile.idle_loop_path = Some(final_loop.to_string_lossy().into_owned());
+    save_avatar_profile(config_dir, &profile)?;
+    Ok(final_loop)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -490,6 +1256,10 @@ pub struct GeneratedAvatarClipOutcome {
     pub video_path: PathBuf,
     pub audio_path: PathBuf,
     pub duration_sec: f64,
+    /// Duration of the actual spoken dialogue (before any trailing Idle Loop padding) so
+    /// transcript words and captions align tightly to speech rather than trailing silence.
+    #[serde(default)]
+    pub speech_duration_sec: f64,
     pub avatar_model: String,
     pub resolution: String,
     pub voice_model: String,
@@ -613,22 +1383,35 @@ pub fn generate_from_scratch_avatar_clip(
         bail!("Avatar generation cancelled");
     }
 
-    // OmniHuman v1.5 supports up to 30s at 1080p and 60s at 720p; auto-step down safely if > 28s.
-    let eff_res = if avatar_model == "omnihuman-v1.5" && requested_res == "1080p" && dur_sec > 28.0 {
-        "720p".to_owned()
+    let out_dir = config_dir.join("tts_cache");
+    fs::create_dir_all(&out_dir)?;
+
+    // Transparent one-time Idle Loop creation: if the profile has no `idle_loop.mp4` yet, build it
+    // once now so pauses and tail padding stay naturally alive across all future generations ($0).
+    let idle_loop_opt = if profile.has_idle_loop() {
+        profile.idle_loop_path.as_deref().map(PathBuf::from)
     } else {
-        requested_res
+        on_progress("[3/5] Generating reusable Idle Loop (once)…");
+        match ensure_avatar_idle_loop(
+            config_dir,
+            api_key,
+            Some(&avatar_model),
+            Some(&requested_res),
+            cancel,
+            &mut |p| on_progress(&format!("[3/5] Idle Loop (once) · {p}")),
+        ) {
+            Ok(p) => Some(p),
+            Err(err) if cancel.load(Ordering::Relaxed) => return Err(err),
+            Err(err) => {
+                eprintln!("[avatar_store] optional idle loop generation skipped: {err:#}");
+                None
+            }
+        }
     };
 
-    // Step 3: Upload portrait + audio to fal.ai storage.
-    on_progress(&format!(
-        "[3/5] Uploading portrait & speech ({dur_sec:.1}s)…"
-    ));
-    let portrait_bytes = fs::read(&portrait_path)?;
-    let (p_ext, p_mime) = detect_image_ext_and_mime(&portrait_path, &portrait_bytes)?;
-    let image_url = fal_upload_bytes(api_key, &format!("portrait.{p_ext}"), p_mime, &portrait_bytes)?;
-    let audio_bytes = fs::read(&tts_out.file_path)?;
-    let audio_url = fal_upload_bytes(api_key, "avatar_speech.wav", "audio/wav", &audio_bytes)?;
+    if cancel.load(Ordering::Relaxed) {
+        bail!("Avatar generation cancelled");
+    }
 
     let style_prompt = req
         .prompt
@@ -639,49 +1422,61 @@ pub fn generate_from_scratch_avatar_clip(
             let p = profile.style_prompt.trim();
             (!p.is_empty()).then_some(p)
         });
-    let endpoint = fal_avatar_model_endpoint(&avatar_model);
-    let payload = build_fal_avatar_video_payload_with_prompt(
-        &image_url,
-        &audio_url,
-        &eff_res,
+
+    let speech_video_path = out_dir.join(format!("{}.mp4", next_unique_id("avatar_clip")));
+    render_stitched_avatar_video(
+        &out_dir,
+        api_key,
+        &avatar_model,
+        &requested_res,
+        &portrait_path,
+        &tts_out.file_path,
         style_prompt,
-    );
+        "[3/5]",
+        "[4/5]",
+        "[5/5]",
+        &speech_video_path,
+        cancel,
+        on_progress,
+    )?;
 
-    // Step 4: Queue & render talking avatar video on fal.ai GPU.
-    on_progress(&format!("[4/5] Submitting to fal.ai ({eff_res})…"));
-    let val = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |p| {
-        on_progress(&format!("[4/5] {p}"))
-    })?;
-    if cancel.load(Ordering::Relaxed) {
-        bail!("Avatar generation cancelled");
+    // If targeting a longer clip and we have the reusable Idle Loop, seamlessly pad the tail so
+    // the avatar breathes naturally until the end of the clip instead of freezing dead.
+    let mut final_video_path = speech_video_path.clone();
+    let mut final_audio_path = tts_out.file_path.clone();
+    let mut final_dur_sec = dur_sec;
+    if let (Some(target_dur), Some(idle_path)) = (req.target_duration_sec, idle_loop_opt.as_deref())
+    {
+        if target_dur > dur_sec + 0.35 && idle_path.is_file() && find_ffmpeg_binary().is_some() {
+            on_progress("[5/5] Composing Idle Loop tail to match clip duration…");
+            let padded_mp4 = out_dir.join(format!("{}_padded.mp4", next_unique_id("avatar_clip")));
+            let padded_wav = out_dir.join(format!("{}_padded.wav", next_unique_id("avatar_audio")));
+            if pad_avatar_video_with_idle_loop(
+                &speech_video_path,
+                idle_path,
+                dur_sec,
+                0.0,
+                target_dur,
+                &padded_mp4,
+            )
+            .is_ok()
+                && pad_wav_with_silence(&tts_out.file_path, 0.0, target_dur, &padded_wav).is_ok()
+            {
+                let _ = fs::remove_file(&speech_video_path);
+                final_video_path = padded_mp4;
+                final_audio_path = padded_wav;
+                final_dur_sec = target_dur;
+            }
+        }
     }
-
-    let out_url = val["video"]["url"]
-        .as_str()
-        .or_else(|| val["video_url"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("fal.ai avatar response missing video.url"))?;
-
-    // Step 5: Download rendered HD MP4 locally.
-    on_progress(&format!("[5/5] Downloading {eff_res} avatar video…"));
-    let (dl_st, dl_bytes) =
-        http_request_bytes("GET", out_url, &[], None, Duration::from_secs(180))?;
-    if !(200..300).contains(&dl_st) || dl_bytes.len() < 1024 {
-        bail!("Failed to download generated avatar video (HTTP {dl_st})");
-    }
-
-    let out_dir = config_dir.join("tts_cache");
-    fs::create_dir_all(&out_dir)?;
-    let video_path = out_dir.join(format!("{}.mp4", next_unique_id("avatar_clip")));
-    fs::write(&video_path, &dl_bytes)?;
 
     Ok(GeneratedAvatarClipOutcome {
-        video_path,
-        audio_path: tts_out.file_path,
-        duration_sec: dur_sec,
+        video_path: final_video_path,
+        audio_path: final_audio_path,
+        duration_sec: final_dur_sec,
+        speech_duration_sec: dur_sec,
         avatar_model,
-        resolution: eff_res,
+        resolution: requested_res,
         voice_model,
         used_cloned_voice,
     })
@@ -736,21 +1531,26 @@ pub fn generate_avatar_from_clip_audio(
         bail!("Avatar generation cancelled");
     }
 
-    // OmniHuman v1.5 supports up to 30s at 1080p and 60s at 720p; auto-step down safely if > 28s.
-    let eff_res = if avatar_model == "omnihuman-v1.5" && requested_res == "1080p" && dur_sec > 28.0 {
-        "720p".to_owned()
-    } else {
-        requested_res
-    };
-
-    on_progress(&format!(
-        "[2/4] Uploading portrait & audio ({dur_sec:.1}s)…"
-    ));
-    let portrait_bytes = fs::read(&portrait_path)?;
-    let (p_ext, p_mime) = detect_image_ext_and_mime(&portrait_path, &portrait_bytes)?;
-    let image_url = fal_upload_bytes(api_key, &format!("portrait.{p_ext}"), p_mime, &portrait_bytes)?;
-    let audio_bytes = fs::read(&wav_path)?;
-    let audio_url = fal_upload_bytes(api_key, "clip_audio.wav", "audio/wav", &audio_bytes)?;
+    // Transparent one-time Idle Loop creation when not cached yet on the avatar profile.
+    if !profile.has_idle_loop() {
+        on_progress("[2/4] Generating reusable Idle Loop (once)…");
+        if let Err(err) = ensure_avatar_idle_loop(
+            config_dir,
+            api_key,
+            Some(&avatar_model),
+            Some(&requested_res),
+            cancel,
+            &mut |p| on_progress(&format!("[2/4] Idle Loop (once) · {p}")),
+        ) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(err);
+            }
+            eprintln!("[avatar_store] optional idle loop generation skipped: {err:#}");
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        bail!("Avatar generation cancelled");
+    }
 
     let style_prompt = prompt_override
         .map(str::trim)
@@ -759,45 +1559,31 @@ pub fn generate_avatar_from_clip_audio(
             let p = profile.style_prompt.trim();
             (!p.is_empty()).then_some(p)
         });
-    let endpoint = fal_avatar_model_endpoint(&avatar_model);
-    let payload = build_fal_avatar_video_payload_with_prompt(
-        &image_url,
-        &audio_url,
-        &eff_res,
-        style_prompt,
-    );
-
-    on_progress(&format!("[3/4] Submitting to fal.ai ({eff_res})…"));
-    let val = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |p| {
-        on_progress(&format!("[3/4] {p}"))
-    })?;
-    if cancel.load(Ordering::Relaxed) {
-        bail!("Avatar generation cancelled");
-    }
-
-    let out_url = val["video"]["url"]
-        .as_str()
-        .or_else(|| val["video_url"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("fal.ai avatar response missing video.url"))?;
-
-    on_progress(&format!("[4/4] Downloading {eff_res} avatar video…"));
-    let (dl_st, dl_bytes) =
-        http_request_bytes("GET", out_url, &[], None, Duration::from_secs(180))?;
-    if !(200..300).contains(&dl_st) || dl_bytes.len() < 1024 {
-        bail!("Failed to download generated avatar video (HTTP {dl_st})");
-    }
 
     let video_path = cache_dir.join(format!("{}.mp4", next_unique_id("avatar_cam")));
-    fs::write(&video_path, &dl_bytes)?;
+    render_stitched_avatar_video(
+        &cache_dir,
+        api_key,
+        &avatar_model,
+        &requested_res,
+        &portrait_path,
+        &wav_path,
+        style_prompt,
+        "[2/4]",
+        "[3/4]",
+        "[4/4]",
+        &video_path,
+        cancel,
+        on_progress,
+    )?;
 
     Ok(GeneratedAvatarClipOutcome {
         video_path,
         audio_path: wav_path,
         duration_sec: dur_sec,
+        speech_duration_sec: dur_sec,
         avatar_model,
-        resolution: eff_res,
+        resolution: requested_res,
         voice_model: "recording-audio".into(),
         used_cloned_voice: false,
     })
@@ -891,6 +1677,129 @@ mod tests {
         let cleared = clear_avatar_profile(&dir).unwrap();
         assert!(!cleared.has_portrait());
         assert!(!cleared.has_voice_sample());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round25_model_limits_silence_aware_chunking_and_wav_padding() {
+        let dir = temp_dir("r25_wav");
+
+        // 1. Provider duration ceilings preserve 1080p via chunking instead of silent downgrade
+        assert_eq!(avatar_model_max_chunk_sec("omnihuman-v1.5", "1080p"), 26.0);
+        assert_eq!(avatar_model_max_chunk_sec("omnihuman-v1.5", "720p"), 55.0);
+        assert_eq!(avatar_model_max_chunk_sec("creatify-aurora", "1080p"), 55.0);
+        assert_eq!(avatar_model_max_chunk_sec("kling-avatar-v2-pro", "1080p"), 270.0);
+
+        // 2. Build a 40s PCM16 WAV with constant speech energy everywhere EXCEPT a silent pause
+        //    at [20.0s .. 21.2s]: silence-aware chunking (max 26s) MUST split inside [20.0 .. 21.2]!
+        let sr = 16_000u32;
+        let total_frames = (sr * 40) as usize;
+        let mut pcm = Vec::with_capacity(total_frames * 2);
+        for f in 0..total_frames {
+            let t = f as f64 / f64::from(sr);
+            let sample: i16 = if (20.0..=21.2).contains(&t) {
+                0
+            } else {
+                ((t * 440.0 * std::f64::consts::TAU).sin() * 14_000.0) as i16
+            };
+            pcm.extend_from_slice(&sample.to_le_bytes());
+        }
+        let long_wav = dir.join("long_speech.wav");
+        write_pcm16_wav(&long_wav, sr, 1, &pcm).unwrap();
+        let bytes = fs::read(&long_wav).unwrap();
+        let chunks = plan_silence_aware_chunks(&bytes, 26.0);
+        assert_eq!(chunks.len(), 2, "40s WAV under 26s limit splits into 2 chunks: {chunks:?}");
+        assert!(
+            chunks[0].1 >= 19.95 && chunks[0].1 <= 21.25,
+            "chunk boundary must land inside the natural [20.0..21.2] silence gap, got {:.2}s",
+            chunks[0].1
+        );
+        assert!((chunks[1].0 - chunks[0].1).abs() < 1e-6);
+        assert!((chunks[1].1 - 40.0).abs() < 0.05);
+
+        // 3. Pure-Rust WAV slicing & silence padding preserve exact timing
+        let sliced = dir.join("slice.wav");
+        let sliced_dur = slice_wav_range_sec(&long_wav, 0.0, 2.0, &sliced).unwrap();
+        assert!((sliced_dur - 2.0).abs() < 0.02);
+
+        let padded = dir.join("padded.wav");
+        let padded_dur = pad_wav_with_silence(&sliced, 1.0, 5.0, &padded).unwrap();
+        assert!((padded_dur - 5.0).abs() < 0.02);
+        let pad_bytes = fs::read(&padded).unwrap();
+        let (psr, pch, pdata) = parse_pcm16_wav(&pad_bytes).unwrap();
+        assert_eq!(psr, sr);
+        assert_eq!(pch, 1);
+        // Leading [0..0.95s] must be silent, speech [1.1..2.9s] non-zero, tail [3.1..4.9s] silent.
+        let sample_at = |sec: f64| -> i16 {
+            let idx = (sec * f64::from(psr)) as usize * 2;
+            i16::from_le_bytes([pdata[idx], pdata[idx + 1]])
+        };
+        assert_eq!(sample_at(0.5), 0);
+        assert_ne!(sample_at(1.5005), 0);
+        assert_eq!(sample_at(4.0), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round25_ffmpeg_scrub_normalize_stitch_ping_pong_and_idle_pad() {
+        let Some(ffmpeg) = find_ffmpeg_binary() else {
+            return;
+        };
+        let dir = temp_dir("r25_ffmpeg");
+        let raw1 = dir.join("raw1.mp4");
+        let raw2 = dir.join("raw2.mp4");
+        let wav = dir.join("master.wav");
+        write_silent_pcm16_wav(&wav, 4.0, 48_000).unwrap();
+
+        // Synthesize two tiny 2s test videos via FFmpeg (single-keyframe GOP like fal.ai output)
+        let enc = select_scrub_h264_encoder_args(&ffmpeg);
+        for (out, color) in [(&raw1, "blue"), (&raw2, "orange")] {
+            let mut c = std::process::Command::new(&ffmpeg);
+            configure_hidden_command(&mut c);
+            let st = c
+                .args([
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=c={color}:s=320x180:r=25:d=2.0"),
+                ])
+                .args(&enc)
+                .args(["-pix_fmt", "yuv420p", "-an"])
+                .arg(out)
+                .status()
+                .unwrap();
+            assert!(st.success(), "failed to synthesize test video {}", out.display());
+        }
+
+        // 1. Scrub normalization produces valid faststart MP4
+        let norm = dir.join("norm.mp4");
+        normalize_video_for_scrubbing(&raw1, &norm).unwrap();
+        assert!(fs::metadata(&norm).unwrap().len() > 512);
+
+        // 2. Last-frame extraction works for chunk chaining
+        let last_png = dir.join("last.png");
+        extract_last_frame_png(&ffmpeg, &raw1, &last_png).unwrap();
+        assert!(fs::metadata(&last_png).unwrap().len() > 256);
+
+        // 3. Multi-chunk stitch with continuous master WAV succeeds
+        let stitched = dir.join("stitched.mp4");
+        stitch_video_chunks_with_audio(&[raw1.clone(), raw2.clone()], &wav, &stitched).unwrap();
+        assert!(fs::metadata(&stitched).unwrap().len() > 1024);
+
+        // 4. Ping-pong Idle Loop builds cleanly and pads speech video to exact target duration
+        let idle_loop = dir.join("idle_loop.mp4");
+        make_ping_pong_idle_loop(&raw2, &idle_loop).unwrap();
+        assert!(fs::metadata(&idle_loop).unwrap().len() > 512);
+
+        let padded_vid = dir.join("padded_vid.mp4");
+        pad_avatar_video_with_idle_loop(&raw1, &idle_loop, 2.0, 0.0, 4.5, &padded_vid).unwrap();
+        assert!(fs::metadata(&padded_vid).unwrap().len() > 1024);
 
         let _ = fs::remove_dir_all(&dir);
     }

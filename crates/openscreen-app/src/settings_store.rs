@@ -2494,7 +2494,7 @@ fn fal_queue_run_with_base(
         format!("{clean_base}/{clean_path}/requests/{rid}")
     });
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    let deadline = std::time::Instant::now() + Duration::from_secs(900);
     loop {
         if cancel.load(Ordering::Relaxed) {
             anyhow::bail!("fal.ai request cancelled");
@@ -2591,7 +2591,7 @@ pub fn extract_webcam_segment_mp4_with_resolution(
     }
     cmd.arg("-i").arg(webcam_path);
     cmd.args(["-t", &format!("{seg_dur:.3}"), "-vf", &vf]);
-    cmd.args(select_h264_encoder_args(ffmpeg));
+    cmd.args(select_scrub_h264_encoder_args(ffmpeg));
     cmd.args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"])
         .arg(out_mp4);
     let out = cmd
@@ -3612,7 +3612,7 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
     None
 }
 
-fn configure_hidden_command(cmd: &mut std::process::Command) {
+pub(crate) fn configure_hidden_command(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -3821,6 +3821,49 @@ fn select_h264_encoder_args(ffmpeg: &Path) -> &'static [&'static str] {
         &["-c:v", "h264_videotoolbox", "-allow_sw", "1"]
     } else {
         &["-c:v", "libopenh264"]
+    }
+}
+
+/// Scrub-friendly H.264 encoder flags (`-g 12`, zero B-frames where supported) so AI avatar and
+/// lip-sync clips downloaded from cloud models (often encoded with a single keyframe at `0.0s`
+/// and B-frames) seek and scrub smoothly at 60 fps in the native compositor.
+pub(crate) fn select_scrub_h264_encoder_args(ffmpeg: &Path) -> Vec<&'static str> {
+    let base = select_h264_encoder_args(ffmpeg);
+    let enc = base.get(1).copied().unwrap_or("");
+    match enc {
+        "libx264" => vec![
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-g",
+            "12",
+            "-keyint_min",
+            "12",
+            "-bf",
+            "0",
+            "-sc_threshold",
+            "0",
+        ],
+        "h264_videotoolbox" => vec![
+            "-c:v",
+            "h264_videotoolbox",
+            "-allow_sw",
+            "1",
+            "-g",
+            "12",
+            "-bf",
+            "0",
+        ],
+        "libopenh264" => vec!["-c:v", "libopenh264", "-g", "12", "-b:v", "6M"],
+        "h264_mf" => vec!["-c:v", "h264_mf", "-g", "12"],
+        _ => {
+            let mut v = base.to_vec();
+            v.extend_from_slice(&["-g", "12", "-bf", "0"]);
+            v
+        }
     }
 }
 
@@ -4043,7 +4086,7 @@ fn conform_continuity_webcam_clip(
         cmd.args(["-vf", &vf]);
     }
 
-    cmd.args(select_h264_encoder_args(ffmpeg));
+    cmd.args(select_scrub_h264_encoder_args(ffmpeg));
     cmd.args(["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", "-t", &dur_str])
         .arg(out_mp4);
 
@@ -4421,7 +4464,7 @@ pub fn generate_webcam_continuity_clip_with_options(
                 "https://generativelanguage.googleapis.com/v1beta/{}",
                 op_name.trim_start_matches('/')
             );
-            let deadline = std::time::Instant::now() + Duration::from_secs(300);
+            let deadline = std::time::Instant::now() + Duration::from_secs(900);
             let video_uri = loop {
                 if sleep_cancellable(cancel, Duration::from_secs(3)) {
                     anyhow::bail!("Webcam continuity generation cancelled");
@@ -4563,7 +4606,7 @@ pub fn generate_webcam_continuity_clip_with_options(
                 });
             };
             let poll_url = format!("https://api.elevenlabs.io/v1/flows/video/{gen_id}");
-            let deadline = std::time::Instant::now() + Duration::from_secs(300);
+            let deadline = std::time::Instant::now() + Duration::from_secs(900);
             let out_url = loop {
                 if sleep_cancellable(cancel, Duration::from_secs(3)) {
                     let _ = fs::remove_file(&start_png);
@@ -4722,7 +4765,7 @@ pub fn generate_webcam_continuity_clip_with_options(
                 });
             };
             let poll_url = format!("https://api.heygen.com/v3/videos/{video_id}");
-            let deadline = std::time::Instant::now() + Duration::from_secs(300);
+            let deadline = std::time::Instant::now() + Duration::from_secs(900);
             let video_url = loop {
                 if sleep_cancellable(cancel, Duration::from_secs(3)) {
                     anyhow::bail!("Webcam continuity generation cancelled");

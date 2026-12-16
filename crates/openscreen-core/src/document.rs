@@ -181,6 +181,12 @@ pub struct AxcutCameraTrack {
     /// switching back to `Recorded` immediately restores the clip's original recorded mic audio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_audio_path: Option<String>,
+    /// Original recorded clip transcript preserved when an AI Avatar script replaces `doc.transcripts`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_transcript: Option<AxcutTranscript>,
+    /// Script-generated AI Avatar transcript preserved when toggling back to `Recorded`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_transcript: Option<AxcutTranscript>,
 }
 
 impl Default for AxcutCameraTrack {
@@ -196,6 +202,8 @@ impl Default for AxcutCameraTrack {
             recorded_source_path: None,
             avatar_source_path: None,
             avatar_audio_path: None,
+            recorded_transcript: None,
+            avatar_transcript: None,
         }
     }
 }

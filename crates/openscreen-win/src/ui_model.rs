@@ -8370,17 +8370,12 @@ impl EditorPilotState {
                         });
                     if can_switch {
                         let prev = self.doc.clone();
-                        let has_audio_override = if let Some(ct) =
-                            self.doc.assets.get_mut(idx).and_then(|a| a.camera_track.as_mut())
-                        {
-                            if ct.switch_source(target) {
-                                Some(ct.avatar_audio_path.is_some())
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
+                        let has_audio_override =
+                            crate::transcript_ops::switch_asset_camera_source(
+                                &mut self.doc,
+                                idx,
+                                target,
+                            );
                         if let Some(had_av_audio) = has_audio_override {
                             let is_fr = self.locale.to_ascii_lowercase().starts_with("fr");
                             let undo_lbl = match target {

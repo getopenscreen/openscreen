@@ -2569,12 +2569,17 @@ impl Win32PilotSession {
                         };
                         let video_str = res.outcome.video_path.to_string_lossy().into_owned();
                         let audio_str = res.outcome.audio_path.to_string_lossy().into_owned();
+                        let speech_dur = if res.outcome.speech_duration_sec > 0.1 {
+                            res.outcome.speech_duration_sec
+                        } else {
+                            res.outcome.duration_sec
+                        };
                         match crate::transcript_ops::attach_generated_avatar_clip_to_doc(
                             &mut self.ctx.state.doc,
                             &video_str,
                             res.attach_audio.then_some(audio_str.as_str()),
                             &res.script,
-                            res.outcome.duration_sec,
+                            speech_dur,
                             w,
                             h,
                             30.0,
@@ -14010,6 +14015,7 @@ fn spawn_layout_avatar_job(ctx: &mut EditorWindowCtx, from_clip_audio: bool) {
             return;
         };
         let placement = crate::transcript_ops::AvatarClipPlacement::CameraOverlay;
+        let target_clip_dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.5);
         let target_cid = Some(clip.id);
 
         ctx.state.layout_avatar_busy = true;
@@ -14036,6 +14042,7 @@ fn spawn_layout_avatar_job(ctx: &mut EditorWindowCtx, from_clip_audio: bool) {
                     resolution: None,
                     prompt: None,
                     language: Some(lang.clone()),
+                    target_duration_sec: Some(target_clip_dur),
                 },
                 &cancel,
                 &mut on_prog,

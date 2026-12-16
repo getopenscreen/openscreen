@@ -1100,7 +1100,6 @@ pub enum InspectorControlAction {
     TestLlmConnection,
     SaveTtsApiKey,
     ClearTtsApiKey,
-    TestTtsVoice,
     ToggleMcpServer,
     ToggleMcpAllowEdits,
     ApplyMcpPort,
@@ -3446,7 +3445,6 @@ pub struct EditorPilotState {
     pub preset_form_error: Option<String>,
     pub settings_testing_llm: bool,
     pub settings_loading_models: bool,
-    pub settings_testing_tts: bool,
     pub available_update_version: Option<String>,
     pub gpu_backend_label: String,
     pub cursor_click_sound: bool,
@@ -4066,7 +4064,6 @@ impl EditorPilotState {
             preset_form_error: None,
             settings_testing_llm: false,
             settings_loading_models: false,
-            settings_testing_tts: false,
             available_update_version: None,
             gpu_backend_label: "Direct3D 11 Hardware".into(),
             cursor_click_sound,
@@ -8290,7 +8287,6 @@ impl EditorPilotState {
             | InspectorControlAction::TestLlmConnection
             | InspectorControlAction::SaveTtsApiKey
             | InspectorControlAction::ClearTtsApiKey
-            | InspectorControlAction::TestTtsVoice
             | InspectorControlAction::RunMigrationDryRun
             | InspectorControlAction::RunMigrationApply => {}
             InspectorControlAction::VerifyNativeVault => {

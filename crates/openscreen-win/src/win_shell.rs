@@ -605,7 +605,6 @@ struct AsyncAiJobState {
     caption_translating_done: bool,
     llm_test_done: bool,
     llm_models_done: bool,
-    tts_test_done: bool,
     pending_llm_models: Option<Vec<String>>,
     pending_update_url: Option<String>,
     pending_update_version: Option<String>,
@@ -2188,12 +2187,6 @@ impl Win32PilotSession {
             if ai.llm_models_done {
                 ai.llm_models_done = false;
                 self.ctx.state.settings_loading_models = false;
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
-            }
-            if ai.tts_test_done {
-                ai.tts_test_done = false;
-                self.ctx.state.settings_testing_tts = false;
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
             }
@@ -8050,23 +8043,6 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.state.refresh_credential_statuses(vault.as_ref());
                     ctx.state.settings_status_line = format!("Cleared {label} key");
                 }
-                InspectorControlAction::TestTtsVoice => {
-                    let active_tts_id = TTS_PROVIDER_SPECS
-                        [ctx.state.tts_provider_idx % TTS_PROVIDER_SPECS.len()]
-                        .0;
-                    if active_tts_id == "elevenlabs"
-                        && crate::settings_store::CLOUD_TTS_ELEVENLABS_ENABLED
-                    {
-                        spawn_probe_elevenlabs_caps(ctx, true);
-                    }
-                    if !ctx.state.settings_testing_tts && !ctx.state.tts_running {
-                        ctx.state.settings_testing_tts = true;
-                        spawn_tts_synthesis(ctx);
-                        if !ctx.state.tts_running {
-                            ctx.state.settings_testing_tts = false;
-                        }
-                    }
-                }
                 InspectorControlAction::GenerateVoiceover => {
                     spawn_tts_synthesis(ctx);
                 }
@@ -10575,13 +10551,11 @@ fn spawn_tts_synthesis(ctx: &mut EditorWindowCtx) {
         if cancel_flag.load(Ordering::Relaxed) {
             if let Ok(mut j) = ai_arc.lock() {
                 j.running = false;
-                j.tts_test_done = true;
             }
             return;
         }
         if let Ok(mut j) = ai_arc.lock() {
             j.running = false;
-            j.tts_test_done = true;
             match res {
                 Ok(out) => {
                     let dur = out.duration_sec.max(0.5);

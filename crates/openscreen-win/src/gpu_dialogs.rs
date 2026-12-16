@@ -63,7 +63,7 @@ impl ZeroCopyGpuPipeline {
                                     "Choose your AI chat provider and model. Keys stay encrypted on this device."
                                 }
                                 crate::ui_model::SettingsTab::TtsHeygen => {
-                                    "fal.ai voice cloning, speech synthesis, and webcam PiP lip-sync."
+                                    "fal.ai voice cloning, speech synthesis, and webcam lip-sync."
                                 }
                                 crate::ui_model::SettingsTab::AudioStt => {
                                     "Local Whisper speech-to-text models, default language, and custom terms."

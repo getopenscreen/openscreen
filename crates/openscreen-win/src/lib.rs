@@ -4835,7 +4835,7 @@ mod tests {
         assert!(hdr.rect.x + hdr.rect.width < docs_btn.rect.x, "header and docs button must not overlap");
         assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.saveKey"));
         assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.clearKey"));
-        assert!(set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.test"));
+        assert!(!set_lay.dialog_controls.iter().any(|c| c.id == "dlg.set.tts.test"));
         assert!(set_lay.dialog_controls.iter().any(|c| {
             c.id == "dlg.set.tts.getKey"
                 && c.action == InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys")

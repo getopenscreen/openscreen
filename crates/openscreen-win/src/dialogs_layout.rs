@@ -1142,10 +1142,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         });
                         y += 46.0;
 
-                        let bw4 = (iw - 18.0) / 4.0;
+                        let bw3 = (iw - 16.0) / 3.0;
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.tts.saveKey".into(),
-                            rect: RectF { x: ix, y, width: bw4, height: 32.0 },
+                            rect: RectF { x: ix, y, width: bw3, height: 32.0 },
                             kind: PanelControlKind::ActionButton,
                             label: "Save Key".into(),
                             value_label: String::new(),
@@ -1157,7 +1157,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         });
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.tts.clearKey".into(),
-                            rect: RectF { x: ix + bw4 + 6.0, y, width: bw4, height: 32.0 },
+                            rect: RectF { x: ix + bw3 + 8.0, y, width: bw3, height: 32.0 },
                             kind: PanelControlKind::PillButton,
                             label: "Clear Key".into(),
                             value_label: String::new(),
@@ -1168,28 +1168,8 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             action: InspectorControlAction::ClearTtsApiKey,
                         });
                         body_ctrls.push(PanelControl {
-                            id: "dlg.set.tts.test".into(),
-                            rect: RectF { x: ix + (bw4 + 6.0) * 2.0, y, width: bw4, height: 32.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: if state.settings_testing_tts {
-                                "Testing…".into()
-                            } else {
-                                "Test Voice".into()
-                            },
-                            value_label: String::new(),
-                            active: state.settings_testing_tts,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: if state.settings_testing_tts {
-                                InspectorControlAction::None
-                            } else {
-                                InspectorControlAction::TestTtsVoice
-                            },
-                        });
-                        body_ctrls.push(PanelControl {
                             id: "dlg.set.tts.getKey".into(),
-                            rect: RectF { x: ix + (bw4 + 6.0) * 3.0, y, width: bw4, height: 32.0 },
+                            rect: RectF { x: ix + (bw3 + 8.0) * 2.0, y, width: bw3, height: 32.0 },
                             kind: PanelControlKind::PillButton,
                             label: "Get key ↗".into(),
                             value_label: String::new(),
@@ -1478,10 +1458,10 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         });
                         y += 46.0;
 
-                        let bw3 = (iw - 16.0) / 3.0;
+                        let bw2 = (iw - 8.0) / 2.0;
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.tts.saveKey".into(),
-                            rect: RectF { x: ix, y, width: bw3, height: 32.0 },
+                            rect: RectF { x: ix, y, width: bw2, height: 32.0 },
                             kind: PanelControlKind::ActionButton,
                             label: "Save Key".into(),
                             value_label: String::new(),
@@ -1493,7 +1473,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                         });
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.tts.clearKey".into(),
-                            rect: RectF { x: ix + bw3 + 8.0, y, width: bw3, height: 32.0 },
+                            rect: RectF { x: ix + bw2 + 8.0, y, width: bw2, height: 32.0 },
                             kind: PanelControlKind::PillButton,
                             label: "Clear Key".into(),
                             value_label: String::new(),
@@ -1502,26 +1482,6 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             swatch_colors: None,
                             visual: ControlVisual::Default,
                             action: InspectorControlAction::ClearTtsApiKey,
-                        });
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.tts.test".into(),
-                            rect: RectF { x: ix + (bw3 + 8.0) * 2.0, y, width: bw3, height: 32.0 },
-                            kind: PanelControlKind::PillButton,
-                            label: if state.settings_testing_tts {
-                                "Testing…".into()
-                            } else {
-                                "Test Voice".into()
-                            },
-                            value_label: String::new(),
-                            active: state.settings_testing_tts,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: if state.settings_testing_tts {
-                                InspectorControlAction::None
-                            } else {
-                                InspectorControlAction::TestTtsVoice
-                            },
                         });
                         y += 42.0;
 
@@ -1535,11 +1495,7 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             } else if let Some(caps) = state.elevenlabs_key_caps.as_ref() {
                                 (caps.summary_line(), !caps.valid_key)
                             } else {
-                                (
-                                    "Key saved · Click Test Voice to check plan & permissions"
-                                        .to_owned(),
-                                    false,
-                                )
+                                ("Key saved in device vault".to_owned(), false)
                             };
                             body_ctrls.push(PanelControl {
                                 id: "dlg.set.tts.caps".into(),
@@ -1764,28 +1720,6 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             action: InspectorControlAction::FocusSettingsField(
                                 InputFocusTarget::SettingsTtsVoice,
                             ),
-                        });
-                        y += 48.0;
-
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.tts.test".into(),
-                            rect: RectF { x: ix, y, width: 160.0, height: 32.0 },
-                            kind: PanelControlKind::ActionButton,
-                            label: if state.settings_testing_tts {
-                                "Testing…".into()
-                            } else {
-                                "Test Local Voice".into()
-                            },
-                            value_label: String::new(),
-                            active: true,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::Default,
-                            action: if state.settings_testing_tts {
-                                InspectorControlAction::None
-                            } else {
-                                InspectorControlAction::TestTtsVoice
-                            },
                         });
                         y += 46.0;
                     }

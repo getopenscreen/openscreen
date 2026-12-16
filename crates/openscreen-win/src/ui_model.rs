@@ -5733,7 +5733,7 @@ impl EditorPilotState {
             || self.auto_enhance_popover_open
             || self.layout_change_popover_open
             || self.clip_picker_open
-            || self.dialog != ActiveDialog::None
+            || (self.dialog != ActiveDialog::None && self.dialog != ActiveDialog::Settings)
     }
 
     /// Update global Editor hover tooltip target using exact `tooltips.md §5` timing:
@@ -15004,6 +15004,89 @@ pub fn resolve_editor_tooltip(
             preferred_side,
         }
     };
+
+    // ── 0. AI Settings Modal Tooltips (never leak background editor controls) ──
+    if state.dialog == ActiveDialog::Settings {
+        if let Some(body) = layout.dialog_body_rect {
+            if body.contains(px, py) {
+                for ctrl in layout.dialog_controls.iter().rev() {
+                    if !ctrl.rect.contains(px, py) {
+                        continue;
+                    }
+                    match &ctrl.action {
+                        InspectorControlAction::SelectFalLipsyncMode(m) => {
+                            let txt = match m.as_str() {
+                                "bounce" => state.tr_bi(
+                                    "settings.tts.syncBounceTip",
+                                    "Bounce (Recommended): plays your webcam clip forward and backward smoothly when the inserted speech is longer than the webcam segment.",
+                                    "Bounce (Recommandé) : lit la webcam en aller-retour fluide lorsque la phrase insérée est plus longue que le segment vidéo.",
+                                ),
+                                "loop" => state.tr_bi(
+                                    "settings.tts.syncLoopTip",
+                                    "Loop: repeats the webcam segment from the start when the inserted speech is longer than the source clip.",
+                                    "Loop : répète le segment webcam depuis le début lorsque la phrase insérée est plus longue.",
+                                ),
+                                _ => state.tr_bi(
+                                    "settings.tts.syncCutoffTip",
+                                    "Cut off: trims the output to the shorter duration between audio and webcam without looping video.",
+                                    "Cut off : coupe la sortie à la durée la plus courte entre l'audio et la webcam sans boucler la vidéo.",
+                                ),
+                            };
+                            return Some(tip(
+                                &format!("dlg.sync.{m}"),
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::SelectFalVideoResolution(r) => {
+                            let txt = match r.as_str() {
+                                "480p" => state.tr_bi(
+                                    "settings.tts.res480Tip",
+                                    "480p: fastest and lowest cost — ideal for small PiP webcam overlays.",
+                                    "480p : plus rapide et économique — idéal en petite vignette PiP.",
+                                ),
+                                "1080p" => state.tr_bi(
+                                    "settings.tts.res1080Tip",
+                                    "1080p: Full HD lip-sync — best for fullscreen or large camera layouts (slower).",
+                                    "1080p : lip-sync Full HD — idéal en plein écran ou grande caméra (plus lent).",
+                                ),
+                                _ => state.tr_bi(
+                                    "settings.tts.res720Tip",
+                                    "720p (Recommended): balanced sharpness and speed for both PiP and fullscreen.",
+                                    "720p (Recommandé) : bon équilibre netteté / vitesse en PiP comme en plein écran.",
+                                ),
+                            };
+                            return Some(tip(
+                                &format!("dlg.res.{r}"),
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        _ if ctrl.id == "dlg.set.tts.syncLbl" => {
+                            let txt = state.tr_bi(
+                                "settings.tts.syncModeOverview",
+                                "Controls how the webcam clip adapts when the inserted speech is longer than the source webcam segment.",
+                                "Définit comment la webcam s'adapte quand la parole insérée est plus longue que le segment webcam.",
+                            );
+                            return Some(tip(
+                                "dlg.sync.lbl",
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        return None;
+    }
 
     // ── 1. TopBar (`preferred_side = Bottom`) ────────────────────────────────
     if layout.chat_toggle_btn.width > 0.0 && layout.chat_toggle_btn.contains(px, py) {

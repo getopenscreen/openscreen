@@ -5309,12 +5309,52 @@ mod tests {
             .dialog_controls
             .iter()
             .any(|c| c.id == "dlg.set.tts.sync.cut_off"));
+        assert!(dlg_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.syncHint" && c.label.contains("forward & back")));
 
-        // Selecting Resolution & Sync Mode updates state + persists cleanly
+        // Hovering Sync Mode & Resolution controls inside AI Settings resolves crisp tooltips,
+        // while hovering editor controls behind the modal backdrop remains suppressed!
+        for (cid, needle) in [
+            ("dlg.set.tts.sync.bounce", "Bounce"),
+            ("dlg.set.tts.sync.loop", "Loop"),
+            ("dlg.set.tts.sync.cut_off", "Cut off"),
+            ("dlg.set.tts.res.480p", "480p"),
+            ("dlg.set.tts.res.720p", "720p"),
+            ("dlg.set.tts.res.1080p", "1080p"),
+        ] {
+            let ctrl = dlg_lay.dialog_controls.iter().find(|c| c.id == cid).unwrap();
+            let tip = crate::ui_model::resolve_editor_tooltip(
+                &state,
+                &dlg_lay,
+                ctrl.rect.x + ctrl.rect.width * 0.5,
+                ctrl.rect.y + ctrl.rect.height * 0.5,
+            )
+            .unwrap_or_else(|| panic!("expected hover tooltip for {cid}"));
+            assert!(tip.text.contains(needle), "tooltip for {cid} was: {}", tip.text);
+        }
+        assert!(
+            crate::ui_model::resolve_editor_tooltip(
+                &state,
+                &dlg_lay,
+                dlg_lay.undo_btn.x + 4.0,
+                dlg_lay.undo_btn.y + 4.0,
+            )
+            .is_none(),
+            "background editor buttons must NOT leak tooltips while Settings dialog is open"
+        );
+
+        // Selecting Resolution & Sync Mode updates state + inline hint + persists cleanly
         state.apply_panel_action(InspectorControlAction::SelectFalVideoResolution("1080p".into()));
         state.apply_panel_action(InspectorControlAction::SelectFalLipsyncMode("cut_off".into()));
         assert_eq!(state.fal_video_resolution, "1080p");
         assert_eq!(state.fal_lipsync_mode, "cut_off");
+        let cut_lay = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(cut_lay
+            .dialog_controls
+            .iter()
+            .any(|c| c.id == "dlg.set.tts.syncHint" && c.label.contains("shorter duration")));
         let persisted = state.to_persisted_settings();
         assert_eq!(persisted.tts_audio_config.fal_video_resolution, "1080p");
         assert_eq!(persisted.tts_audio_config.fal_lipsync_mode, "cut_off");

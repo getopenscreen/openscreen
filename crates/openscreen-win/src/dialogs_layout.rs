@@ -1408,7 +1408,42 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                                     ),
                                 });
                             }
-                            y += 40.0;
+                            y += 34.0;
+                            let sync_hint = match state.fal_lipsync_mode.as_str() {
+                                "loop" => state.tr_bi(
+                                    "settings.tts.syncLoopHint",
+                                    "Repeats the webcam segment from the start when speech is longer.",
+                                    "Répète le segment webcam depuis le début si la phrase est plus longue.",
+                                ),
+                                "cut_off" => state.tr_bi(
+                                    "settings.tts.syncCutoffHint",
+                                    "Stops at the shorter duration between audio and webcam (no loop).",
+                                    "Coupe à la durée la plus courte entre audio et webcam (sans boucle).",
+                                ),
+                                _ => state.tr_bi(
+                                    "settings.tts.syncBounceHint",
+                                    "Plays webcam forward & back smoothly when speech is longer.",
+                                    "Lit la webcam en aller-retour fluide si la phrase est plus longue.",
+                                ),
+                            };
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.tts.syncHint".into(),
+                                rect: RectF {
+                                    x: seg_x,
+                                    y,
+                                    width: iw - lbl_w - 8.0,
+                                    height: 18.0,
+                                },
+                                kind: PanelControlKind::SectionHeader,
+                                label: sync_hint.to_string(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::None,
+                            });
+                            y += 24.0;
                         }
 
                         if !state.settings_status_line.is_empty() {

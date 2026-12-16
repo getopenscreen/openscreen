@@ -49,7 +49,8 @@
 		"saveDiagnostics": "حفظ التشخيصات",
 		"starOnGithub": "ضع نجمة على GitHub",
 		"permissions": "الأذونات…",
-		"closeNotification": "إغلاق الإشعار"
+		"closeNotification": "إغلاق الإشعار",
+		"keyboardShortcuts": "اختصارات لوحة المفاتيح…"
 	},
 	"updates": {
 		"available": "يتوفر OpenScreen {{latestVersion}}. الإصدار المثبت هو {{currentVersion}}.",

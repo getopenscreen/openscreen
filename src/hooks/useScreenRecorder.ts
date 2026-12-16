@@ -93,11 +93,20 @@ type UseScreenRecorderReturn = {
 	recording: boolean;
 	paused: boolean;
 	saving: boolean;
+	countdownActive: boolean;
 	elapsedSeconds: number;
 	toggleRecording: () => void;
+	/** Starts recording with countdown; strict no-op when already recording, saving, or starting. */
+	startRecordingWithCountdown: () => Promise<void>;
 	/** Starts recording with no countdown overlay. Used by the headless CLI runner. */
 	startRecordingImmediately: () => Promise<RecordingStartOutcome>;
 	togglePaused: () => void;
+	/** Pauses an active, unpaused recording. Resolves true only when pause succeeded. */
+	pauseRecording: () => Promise<boolean>;
+	/** Resumes a paused recording. Resolves true only when resume succeeded. */
+	resumeRecording: () => Promise<boolean>;
+	/** Stops an active recording (or cancels an active countdown). Returns true if it acted. */
+	stopActiveRecording: () => boolean;
 	canPauseRecording: boolean;
 	restartRecording: () => void;
 	cancelRecording: () => void;
@@ -447,6 +456,7 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 	 */
 	const countdownStarting = useRef<object | null>(null);
 	const cursorAccessibilityWarningShown = useRef(false);
+	const pauseTransitionInFlight = useRef(false);
 	const [countdownActive, setCountdownActive] = useState(false);
 	const webcamReady = useRef(false);
 	const webcamAcquireId = useRef(0);
@@ -2354,144 +2364,97 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		}
 	};
 
-	const togglePaused = () => {
+	const pauseRecording = async (): Promise<boolean> => {
+		if (pauseTransitionInFlight.current) return false;
+
 		const activeNativeWindowsRecording = nativeWindowsRecording.current;
 		if (activeNativeWindowsRecording && !activeNativeWindowsRecording.finalizing) {
-			void (async () => {
-				try {
-					if (activeNativeWindowsRecording.paused) {
-						const result = await window.electronAPI.resumeNativeWindowsRecording();
-						if (!result.success) {
-							throw new Error(result.error ?? "Failed to resume native Windows recording");
-						}
-						activeNativeWindowsRecording.paused = false;
-						segmentStartedAt.current = Date.now();
-						setPaused(false);
-						return;
-					}
-
-					const pausedAtMs = getRecordingDurationMs();
-					const result = await window.electronAPI.pauseNativeWindowsRecording();
-					if (!result.success) {
-						throw new Error(result.error ?? "Failed to pause native Windows recording");
-					}
-					activeNativeWindowsRecording.paused = true;
-					accumulatedDurationMs.current = pausedAtMs;
-					segmentStartedAt.current = null;
-					setElapsedSeconds(Math.floor(accumulatedDurationMs.current / 1000));
-					setPaused(true);
-				} catch (error) {
-					console.error("Failed to toggle native Windows pause state:", error);
-					toast.error(error instanceof Error ? error.message : "Failed to toggle pause state");
+			if (activeNativeWindowsRecording.paused) return false;
+			pauseTransitionInFlight.current = true;
+			try {
+				const pausedAtMs = getRecordingDurationMs();
+				const result = await window.electronAPI.pauseNativeWindowsRecording();
+				if (!result.success) {
+					throw new Error(result.error ?? "Failed to pause native Windows recording");
 				}
-			})();
-			return;
+				activeNativeWindowsRecording.paused = true;
+				accumulatedDurationMs.current = pausedAtMs;
+				segmentStartedAt.current = null;
+				setElapsedSeconds(Math.floor(accumulatedDurationMs.current / 1000));
+				setPaused(true);
+				return true;
+			} catch (error) {
+				console.error("Failed to pause native Windows recording:", error);
+				toast.error(error instanceof Error ? error.message : "Failed to toggle pause state");
+				return false;
+			} finally {
+				pauseTransitionInFlight.current = false;
+			}
 		}
 
 		const activeNativeMacRecording = nativeMacRecording.current;
 		if (activeNativeMacRecording && !activeNativeMacRecording.finalizing) {
-			void (async () => {
-				const activeWebcamRecorder = webcamRecorder.current?.recorder;
-				try {
-					if (activeNativeMacRecording.paused) {
-						const result = await window.electronAPI.resumeNativeMacRecording();
-						if (!result.success) {
-							throw new Error(result.error ?? "Failed to resume native macOS recording");
-						}
-						if (activeWebcamRecorder?.state === "paused") {
-							activeWebcamRecorder.resume();
-						}
-						activeNativeMacRecording.paused = false;
-						segmentStartedAt.current = Date.now();
-						setPaused(false);
-						return;
-					}
-
-					const pausedAtMs = getRecordingDurationMs();
-					const result = await window.electronAPI.pauseNativeMacRecording();
-					if (!result.success) {
-						throw new Error(result.error ?? "Failed to pause native macOS recording");
-					}
-					if (activeWebcamRecorder?.state === "recording") {
-						activeWebcamRecorder.pause();
-					}
-					activeNativeMacRecording.paused = true;
-					accumulatedDurationMs.current = pausedAtMs;
-					segmentStartedAt.current = null;
-					setElapsedSeconds(Math.floor(accumulatedDurationMs.current / 1000));
-					setPaused(true);
-				} catch (error) {
-					console.error("Failed to toggle native macOS pause state:", error);
-					toast.error(error instanceof Error ? error.message : "Failed to toggle pause state");
+			if (activeNativeMacRecording.paused) return false;
+			pauseTransitionInFlight.current = true;
+			const activeWebcamRecorder = webcamRecorder.current?.recorder;
+			try {
+				const pausedAtMs = getRecordingDurationMs();
+				const result = await window.electronAPI.pauseNativeMacRecording();
+				if (!result.success) {
+					throw new Error(result.error ?? "Failed to pause native macOS recording");
 				}
-			})();
-			return;
+				if (activeWebcamRecorder?.state === "recording") {
+					activeWebcamRecorder.pause();
+				}
+				activeNativeMacRecording.paused = true;
+				accumulatedDurationMs.current = pausedAtMs;
+				segmentStartedAt.current = null;
+				setElapsedSeconds(Math.floor(accumulatedDurationMs.current / 1000));
+				setPaused(true);
+				return true;
+			} catch (error) {
+				console.error("Failed to pause native macOS recording:", error);
+				toast.error(error instanceof Error ? error.message : "Failed to toggle pause state");
+				return false;
+			} finally {
+				pauseTransitionInFlight.current = false;
+			}
 		}
 
 		const activeNativeLinuxRecording = nativeLinuxRecording.current;
 		if (activeNativeLinuxRecording && !activeNativeLinuxRecording.finalizing) {
-			void (async () => {
-				const activeWebcamRecorder = webcamRecorder.current?.recorder;
-				try {
-					if (activeNativeLinuxRecording.paused) {
-						const result = await window.electronAPI.resumeNativeLinuxRecording();
-						if (!result.success) {
-							throw new Error(result.error ?? "Failed to resume native Linux recording");
-						}
-						if (activeWebcamRecorder?.state === "paused") {
-							activeWebcamRecorder.resume();
-						}
-						activeNativeLinuxRecording.paused = false;
-						segmentStartedAt.current = Date.now();
-						setPaused(false);
-						return;
-					}
-
-					const pausedAtMs = getRecordingDurationMs();
-					const result = await window.electronAPI.pauseNativeLinuxRecording();
-					if (!result.success) {
-						throw new Error(result.error ?? "Failed to pause native Linux recording");
-					}
-					if (activeWebcamRecorder?.state === "recording") {
-						activeWebcamRecorder.pause();
-					}
-					activeNativeLinuxRecording.paused = true;
-					accumulatedDurationMs.current = pausedAtMs;
-					segmentStartedAt.current = null;
-					setElapsedSeconds(Math.floor(accumulatedDurationMs.current / 1000));
-					setPaused(true);
-				} catch (error) {
-					console.error("Failed to toggle native Linux pause state:", error);
-					toast.error(error instanceof Error ? error.message : "Failed to toggle pause state");
+			if (activeNativeLinuxRecording.paused) return false;
+			pauseTransitionInFlight.current = true;
+			const activeWebcamRecorder = webcamRecorder.current?.recorder;
+			try {
+				const pausedAtMs = getRecordingDurationMs();
+				const result = await window.electronAPI.pauseNativeLinuxRecording();
+				if (!result.success) {
+					throw new Error(result.error ?? "Failed to pause native Linux recording");
 				}
-			})();
-			return;
+				if (activeWebcamRecorder?.state === "recording") {
+					activeWebcamRecorder.pause();
+				}
+				activeNativeLinuxRecording.paused = true;
+				accumulatedDurationMs.current = pausedAtMs;
+				segmentStartedAt.current = null;
+				setElapsedSeconds(Math.floor(accumulatedDurationMs.current / 1000));
+				setPaused(true);
+				return true;
+			} catch (error) {
+				console.error("Failed to pause native Linux recording:", error);
+				toast.error(error instanceof Error ? error.message : "Failed to toggle pause state");
+				return false;
+			} finally {
+				pauseTransitionInFlight.current = false;
+			}
 		}
 
 		const activeScreenRecorder = screenRecorder.current?.recorder;
-		if (!activeScreenRecorder || activeScreenRecorder.state === "inactive") {
-			return;
+		if (!activeScreenRecorder || activeScreenRecorder.state !== "recording") {
+			return false;
 		}
-
 		const activeWebcamRecorder = webcamRecorder.current?.recorder;
-
-		if (activeScreenRecorder.state === "paused") {
-			try {
-				activeScreenRecorder.resume();
-				if (activeWebcamRecorder?.state === "paused") {
-					activeWebcamRecorder.resume();
-				}
-				segmentStartedAt.current = Date.now();
-				setPaused(false);
-			} catch (error) {
-				console.error("Failed to resume recording:", error);
-			}
-			return;
-		}
-
-		if (activeScreenRecorder.state !== "recording") {
-			return;
-		}
 
 		try {
 			accumulatedDurationMs.current = getRecordingDurationMs();
@@ -2502,9 +2465,136 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 				activeWebcamRecorder.pause();
 			}
 			setPaused(true);
+			return true;
 		} catch (error) {
 			console.error("Failed to pause recording:", error);
+			return false;
 		}
+	};
+
+	const resumeRecording = async (): Promise<boolean> => {
+		if (pauseTransitionInFlight.current) return false;
+
+		const activeNativeWindowsRecording = nativeWindowsRecording.current;
+		if (activeNativeWindowsRecording && !activeNativeWindowsRecording.finalizing) {
+			if (!activeNativeWindowsRecording.paused) return false;
+			pauseTransitionInFlight.current = true;
+			try {
+				const result = await window.electronAPI.resumeNativeWindowsRecording();
+				if (!result.success) {
+					throw new Error(result.error ?? "Failed to resume native Windows recording");
+				}
+				activeNativeWindowsRecording.paused = false;
+				segmentStartedAt.current = Date.now();
+				setPaused(false);
+				return true;
+			} catch (error) {
+				console.error("Failed to resume native Windows recording:", error);
+				toast.error(error instanceof Error ? error.message : "Failed to toggle pause state");
+				return false;
+			} finally {
+				pauseTransitionInFlight.current = false;
+			}
+		}
+
+		const activeNativeMacRecording = nativeMacRecording.current;
+		if (activeNativeMacRecording && !activeNativeMacRecording.finalizing) {
+			if (!activeNativeMacRecording.paused) return false;
+			pauseTransitionInFlight.current = true;
+			const activeWebcamRecorder = webcamRecorder.current?.recorder;
+			try {
+				const result = await window.electronAPI.resumeNativeMacRecording();
+				if (!result.success) {
+					throw new Error(result.error ?? "Failed to resume native macOS recording");
+				}
+				if (activeWebcamRecorder?.state === "paused") {
+					activeWebcamRecorder.resume();
+				}
+				activeNativeMacRecording.paused = false;
+				segmentStartedAt.current = Date.now();
+				setPaused(false);
+				return true;
+			} catch (error) {
+				console.error("Failed to resume native macOS recording:", error);
+				toast.error(error instanceof Error ? error.message : "Failed to toggle pause state");
+				return false;
+			} finally {
+				pauseTransitionInFlight.current = false;
+			}
+		}
+
+		const activeNativeLinuxRecording = nativeLinuxRecording.current;
+		if (activeNativeLinuxRecording && !activeNativeLinuxRecording.finalizing) {
+			if (!activeNativeLinuxRecording.paused) return false;
+			pauseTransitionInFlight.current = true;
+			const activeWebcamRecorder = webcamRecorder.current?.recorder;
+			try {
+				const result = await window.electronAPI.resumeNativeLinuxRecording();
+				if (!result.success) {
+					throw new Error(result.error ?? "Failed to resume native Linux recording");
+				}
+				if (activeWebcamRecorder?.state === "paused") {
+					activeWebcamRecorder.resume();
+				}
+				activeNativeLinuxRecording.paused = false;
+				segmentStartedAt.current = Date.now();
+				setPaused(false);
+				return true;
+			} catch (error) {
+				console.error("Failed to resume native Linux recording:", error);
+				toast.error(error instanceof Error ? error.message : "Failed to toggle pause state");
+				return false;
+			} finally {
+				pauseTransitionInFlight.current = false;
+			}
+		}
+
+		const activeScreenRecorder = screenRecorder.current?.recorder;
+		if (!activeScreenRecorder || activeScreenRecorder.state !== "paused") {
+			return false;
+		}
+		const activeWebcamRecorder = webcamRecorder.current?.recorder;
+
+		try {
+			activeScreenRecorder.resume();
+			if (activeWebcamRecorder?.state === "paused") {
+				activeWebcamRecorder.resume();
+			}
+			segmentStartedAt.current = Date.now();
+			setPaused(false);
+			return true;
+		} catch (error) {
+			console.error("Failed to resume recording:", error);
+			return false;
+		}
+	};
+
+	const togglePaused = () => {
+		const isCurrentlyPaused =
+			nativeWindowsRecording.current?.paused ||
+			nativeMacRecording.current?.paused ||
+			nativeLinuxRecording.current?.paused ||
+			screenRecorder.current?.recorder.state === "paused";
+		void (isCurrentlyPaused ? resumeRecording() : pauseRecording());
+	};
+
+	const startRecordingWithCountdown = async () => {
+		if (recording || saving || countdownActive || countdownStarting.current) {
+			return;
+		}
+		await startRecordCountdown();
+	};
+
+	const stopActiveRecording = (): boolean => {
+		if (recording && !saving) {
+			stopRecording.current();
+			return true;
+		}
+		if (countdownActive || countdownStarting.current) {
+			cancelCountdown();
+			return true;
+		}
+		return false;
 	};
 
 	const toggleRecording = () => {
@@ -2693,10 +2783,15 @@ export function useScreenRecorder(): UseScreenRecorderReturn {
 		recording,
 		paused,
 		saving,
+		countdownActive,
 		elapsedSeconds,
 		toggleRecording,
+		startRecordingWithCountdown,
 		startRecordingImmediately: () => startRecording(),
 		togglePaused,
+		pauseRecording,
+		resumeRecording,
+		stopActiveRecording,
 		canPauseRecording,
 		restartRecording,
 		cancelRecording,

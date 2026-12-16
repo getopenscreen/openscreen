@@ -198,6 +198,7 @@ import {
 	createCameraPreviewWindow,
 	createRunnerWindow,
 	getCameraPreviewWindow,
+	getHotkeyNotificationWindow,
 	parkCameraPreviewWindow,
 	resizeCameraPreviewWindow,
 } from "../windows";
@@ -2252,7 +2253,12 @@ export function registerIpcHandlers(
 	 */
 	function macPickerExcludedWindowIds() {
 		ensureMacCameraPreviewWindow();
-		const appWindowSourceIds = [getMainWindow(), getNotesWindow(), getCameraPreviewWindow()]
+		const appWindowSourceIds = [
+			getMainWindow(),
+			getNotesWindow(),
+			getCameraPreviewWindow(),
+			getHotkeyNotificationWindow(),
+		]
 			.filter((window): window is BrowserWindow => !!window && !window.isDestroyed())
 			.map((window) => window.getMediaSourceId());
 		return collectMacCaptureExcludedWindowIds(appWindowSourceIds);
@@ -2667,12 +2673,18 @@ export function registerIpcHandlers(
 	});
 
 	/** The editor's Record button: over to the HUD, which starts the take by itself. */
-	function startNewRecording() {
+	function startNewRecording(options?: { fromHotkey?: boolean }) {
 		assertWindowsUpdateIdle();
 		_switchToHud?.();
 		const hudWindow = getMainWindow();
 		if (hudWindow && !hudWindow.isDestroyed()) {
-			const sendAutoStart = () => hudWindow.webContents.send("hud-auto-start-recording");
+			const sendAutoStart = () => {
+				if (options?.fromHotkey) {
+					hudWindow.webContents.send("recording-hotkey-action", "start");
+				} else {
+					hudWindow.webContents.send("hud-auto-start-recording");
+				}
+			};
 			if (hudWindow.webContents.isLoading()) {
 				hudWindow.webContents.once("did-finish-load", sendAutoStart);
 			} else {
@@ -2680,8 +2692,8 @@ export function registerIpcHandlers(
 			}
 		}
 	}
-	ipcMain.handle("start-new-recording", () => {
-		startNewRecording();
+	ipcMain.handle("start-new-recording", (_, options?: { fromHotkey?: boolean }) => {
+		startNewRecording(options);
 		return { success: true };
 	});
 
@@ -3519,7 +3531,12 @@ export function registerIpcHandlers(
 				pick?.bounds ?? request.source.bounds ?? sourceDisplay?.bounds ?? getSelectedSourceBounds();
 			const captureExcludedWindowSourceIds: string[] = [];
 			if (request.source.type === "display") {
-				for (const window of [getMainWindow(), getNotesWindow(), getCameraPreviewWindow()]) {
+				for (const window of [
+					getMainWindow(),
+					getNotesWindow(),
+					getCameraPreviewWindow(),
+					getHotkeyNotificationWindow(),
+				]) {
 					if (window && !window.isDestroyed()) {
 						captureExcludedWindowSourceIds.push(window.getMediaSourceId());
 					}
@@ -5454,6 +5471,11 @@ export function registerIpcHandlers(
 	ipcMain.handle("save-shortcuts", async (_, shortcuts: unknown) => {
 		try {
 			await fs.writeFile(SHORTCUTS_FILE, JSON.stringify(shortcuts, null, 2), "utf-8");
+			for (const window of BrowserWindow.getAllWindows()) {
+				if (!window.isDestroyed()) {
+					window.webContents.send("shortcuts-changed", shortcuts);
+				}
+			}
 			return { success: true };
 		} catch (error) {
 			console.error("Failed to save shortcuts:", error);

@@ -7,16 +7,30 @@ import {
 	useMemo,
 	useState,
 } from "react";
-import { DEFAULT_SHORTCUTS, mergeWithDefaults, type ShortcutsConfig } from "@/lib/shortcuts";
+import {
+	DEFAULT_SHORTCUTS,
+	extractGlobalShortcuts,
+	type GlobalShortcutAction,
+	mergeWithDefaults,
+	type ShortcutsConfig,
+} from "@/lib/shortcuts";
 import { isMac as getIsMac } from "@/utils/platformUtils";
+
+export interface PersistShortcutsResult {
+	success: boolean;
+	failedActions: GlobalShortcutAction[];
+}
 
 interface ShortcutsContextValue {
 	shortcuts: ShortcutsConfig;
 	isMac: boolean;
 	setShortcuts: (config: ShortcutsConfig) => void;
 	persistShortcuts: (config?: ShortcutsConfig) => Promise<boolean>;
-	/** False where the session grants no global shortcut, so Open App cannot work. */
+	persistShortcutsWithResult?: (config?: ShortcutsConfig) => Promise<PersistShortcutsResult>;
+	/** False where the session grants no global shortcut, so global hotkeys cannot work. */
 	openAppAvailable: boolean;
+	/** Alias for `openAppAvailable`, reflecting all global shortcuts (recording + Open App). */
+	globalShortcutsAvailable?: boolean;
 	isConfigOpen: boolean;
 	openConfig: () => void;
 	closeConfig: () => void;
@@ -61,19 +75,48 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
 			?.isGlobalShortcutAvailable?.()
 			?.then(setOpenAppAvailable)
 			.catch(() => {
-				// Keep showing Open App if the main process can't say.
+				// Keep showing global shortcuts if the main process can't say.
 			});
+
+		return window.electronAPI?.onShortcutsChanged?.((updated) => {
+			if (updated) {
+				setShortcuts(mergeWithDefaults(updated as Partial<ShortcutsConfig>));
+			}
+		});
 	}, []);
 
-	const persistShortcuts = useCallback(
-		async (config?: ShortcutsConfig) => {
+	const persistShortcutsWithResult = useCallback(
+		async (config?: ShortcutsConfig): Promise<PersistShortcutsResult> => {
 			const configToSave = config ?? shortcuts;
-			await window.electronAPI?.saveShortcuts?.(configToSave);
 
-			const result = await window.electronAPI?.updateGlobalShortcut?.(configToSave.openApp);
-			return result ? result.success : true;
+			// Register global shortcuts BEFORE persisting to disk so a failed OS
+			// registration never writes an unregistered binding to shortcuts.json.
+			if (window.electronAPI?.updateGlobalShortcuts) {
+				const result = await window.electronAPI.updateGlobalShortcuts(
+					extractGlobalShortcuts(configToSave),
+				);
+				if (!result.success) {
+					return { success: false, failedActions: result.failedActions ?? [] };
+				}
+			} else if (window.electronAPI?.updateGlobalShortcut) {
+				const result = await window.electronAPI.updateGlobalShortcut(configToSave.openApp);
+				if (result && !result.success) {
+					return { success: false, failedActions: ["openApp"] };
+				}
+			}
+
+			await window.electronAPI?.saveShortcuts?.(configToSave);
+			return { success: true, failedActions: [] };
 		},
 		[shortcuts],
+	);
+
+	const persistShortcuts = useCallback(
+		async (config?: ShortcutsConfig): Promise<boolean> => {
+			const result = await persistShortcutsWithResult(config);
+			return result.success;
+		},
+		[persistShortcutsWithResult],
 	);
 
 	const openConfig = useCallback(() => setIsConfigOpen(true), []);
@@ -85,12 +128,23 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
 			isMac,
 			setShortcuts,
 			persistShortcuts,
+			persistShortcutsWithResult,
 			openAppAvailable,
+			globalShortcutsAvailable: openAppAvailable,
 			isConfigOpen,
 			openConfig,
 			closeConfig,
 		}),
-		[shortcuts, isMac, persistShortcuts, openAppAvailable, isConfigOpen, openConfig, closeConfig],
+		[
+			shortcuts,
+			isMac,
+			persistShortcuts,
+			persistShortcutsWithResult,
+			openAppAvailable,
+			isConfigOpen,
+			openConfig,
+			closeConfig,
+		],
 	);
 
 	return <ShortcutsContext.Provider value={value}>{children}</ShortcutsContext.Provider>;

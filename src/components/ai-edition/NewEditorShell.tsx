@@ -302,6 +302,7 @@ export function NewEditorShell() {
 	const [exportOpen, setExportOpen] = useState(false);
 	const [unsavedPrompt, setUnsavedPrompt] = useState<{
 		action: "close" | "new" | "open" | "record";
+		fromHotkey?: boolean;
 		resolve: (choice: UnsavedChoice) => void;
 	} | null>(null);
 	const unsavedPromptRef = useRef<typeof unsavedPrompt>(null);
@@ -375,7 +376,10 @@ export function NewEditorShell() {
 	});
 
 	const promptUnsaved = useCallback(
-		(action: "close" | "new" | "open" | "record"): Promise<UnsavedChoice> => {
+		(
+			action: "close" | "new" | "open" | "record",
+			options?: { fromHotkey?: boolean },
+		): Promise<UnsavedChoice> => {
 			// A native close can supersede an Open/New prompt, including its pending Save.
 			// Settle that request before replacing the only dialog/resolver slot.
 			unsavedPromptRef.current?.resolve("cancel");
@@ -385,7 +389,7 @@ export function NewEditorShell() {
 				return Promise.resolve("discard");
 			}
 			return new Promise<UnsavedChoice>((resolve) => {
-				const prompt = { action, resolve };
+				const prompt = { action, fromHotkey: options?.fromHotkey, resolve };
 				unsavedPromptRef.current = prompt;
 				setUnsavedPrompt(prompt);
 			});
@@ -1063,9 +1067,11 @@ export function NewEditorShell() {
 				}
 				if (unsavedPromptRef.current !== prompt) return;
 				if (action === "record") {
-					void window.electronAPI?.startNewRecording?.().catch((err) => {
-						console.warn("[editor] failed to start a new recording:", err);
-					});
+					void window.electronAPI
+						?.startNewRecording?.(prompt.fromHotkey ? { fromHotkey: true } : undefined)
+						.catch((err) => {
+							console.warn("[editor] failed to start a new recording:", err);
+						});
 				}
 				settle(choice);
 			})();
@@ -1073,14 +1079,29 @@ export function NewEditorShell() {
 		[saveDocument, unsavedPrompt],
 	);
 
-	const handleNewRecording = useCallback(async () => {
-		const choice = await promptUnsaved("record");
-		if (choice !== "cancel") {
-			void window.electronAPI?.startNewRecording?.().catch((err) => {
-				console.warn("[editor] failed to start a new recording:", err);
-			});
-		}
-	}, [promptUnsaved]);
+	const handleNewRecording = useCallback(
+		async (fromHotkey = false) => {
+			const choice = await promptUnsaved("record", { fromHotkey });
+			if (choice !== "cancel") {
+				void window.electronAPI
+					?.startNewRecording?.(fromHotkey ? { fromHotkey: true } : undefined)
+					.catch((err) => {
+						console.warn("[editor] failed to start a new recording:", err);
+					});
+			}
+		},
+		[promptUnsaved],
+	);
+
+	// When the Start Recording global hotkey fires while the editor has unsaved changes,
+	// main brings the editor forward and delegates here so the user can save or discard first.
+	useEffect(() => {
+		return window.electronAPI?.onRecordingHotkeyAction?.((action) => {
+			if (action === "start") {
+				void handleNewRecording(true);
+			}
+		});
+	}, [handleNewRecording]);
 
 	const handleExport = useCallback(() => {
 		if (!hasAsset) {
@@ -1879,6 +1900,7 @@ export function NewEditorShell() {
 					) : (
 						<RecStage
 							onStartRecording={() => void handleNewRecording()}
+							onOpenShortcuts={handleOpenSettings}
 							onClose={() => setMode("edit")}
 						/>
 					)}

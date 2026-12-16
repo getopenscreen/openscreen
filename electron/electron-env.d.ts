@@ -53,7 +53,9 @@ interface Window {
 		getSources: (opts: Electron.SourcesOptions) => Promise<ProcessedDesktopSource[]>;
 		switchToEditor: () => Promise<void>;
 		switchToHud: () => Promise<void>;
-		startNewRecording: () => Promise<{ success: boolean; error?: string }>;
+		startNewRecording: (options?: {
+			fromHotkey?: boolean;
+		}) => Promise<{ success: boolean; error?: string }>;
 		openSourceSelector: () => Promise<{
 			opened: boolean;
 			reason?: string;
@@ -513,14 +515,33 @@ interface Window {
 		>;
 		getShortcuts: () => Promise<Record<string, unknown> | null>;
 		saveShortcuts: (shortcuts: unknown) => Promise<{ success: boolean; error?: string }>;
+		onShortcutsChanged?: (callback: (shortcuts: Record<string, unknown>) => void) => () => void;
 		updateGlobalShortcut: (binding: {
 			key: string;
 			ctrl?: boolean;
 			shift?: boolean;
 			alt?: boolean;
 		}) => Promise<{ success: boolean }>;
+		updateGlobalShortcuts?: (
+			bindings: import("../src/lib/shortcuts").GlobalShortcutBindings,
+		) => Promise<{
+			success: boolean;
+			failedActions: import("../src/lib/shortcuts").GlobalShortcutAction[];
+		}>;
+		setGlobalShortcutsSuspended?: (suspended: boolean) => Promise<void>;
 		/** False where the session grants no global shortcut (GNOME Wayland). */
 		isGlobalShortcutAvailable: () => Promise<boolean>;
+		openShortcutsWindow?: () => Promise<void>;
+		onRecordingHotkeyAction?: (
+			callback: (action: import("../src/lib/shortcuts").RecordingHotkeyAction) => void,
+		) => () => void;
+		showHotkeyNotification?: (
+			state: import("../src/lib/shortcuts").RecordingHotkeyNoticeState,
+			shortcut?: string,
+		) => Promise<void>;
+		onHotkeyNotification?: (
+			callback: (payload: import("../src/lib/shortcuts").HotkeyNotificationPayload | null) => void,
+		) => () => void;
 		hudOverlayHide: () => void;
 		hudOverlayClose: () => void;
 		setHudOverlayIgnoreMouseEvents: (ignore: boolean) => void;

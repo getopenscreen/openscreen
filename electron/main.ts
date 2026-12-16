@@ -12,7 +12,13 @@ import {
 	shell,
 	Tray,
 } from "electron";
-import { ShortcutBinding } from "../src/lib/shortcuts";
+import {
+	formatBinding,
+	type GlobalShortcutBindings,
+	type RecordingHotkeyAction,
+	type RecordingHotkeyNoticeState,
+	type ShortcutBinding,
+} from "../src/lib/shortcuts";
 import {
 	type AboutFacts,
 	COPYRIGHT,
@@ -43,11 +49,16 @@ import { disableHttpCacheForDevServer } from "./dev-http-cache";
 import { mainLogFile } from "./diagnostics/main-log-file";
 import { buildEditMenuSubmenu, type EditorUndoRedoChannel, routeEditorUndoRedo } from "./edit-menu";
 import {
+	getGlobalShortcutBinding,
 	isGlobalShortcutAvailable,
-	loadAndRegisterGlobalShortcut,
+	loadAndRegisterGlobalShortcuts,
+	registerGlobalShortcuts,
 	registerOpenAppShortcut,
+	resumeGlobalShortcuts,
+	suspendGlobalShortcuts,
 	unregisterAllGlobalShortcuts,
 } from "./globalShortcut";
+import { createHotkeyNotificationController } from "./hotkeyNotification";
 import { mainT, setMainLocale } from "./i18n";
 import {
 	getInstallChannel,
@@ -72,6 +83,7 @@ import {
 import { describeChildProcessGone, describeRenderProcessGone } from "./processGoneLog";
 import { setDisplaySleepBlocked } from "./recording/displaySleepBlocker";
 import { RecordingsDirManager } from "./recording/recordingsDirManager";
+import { routeRecordingHotkey } from "./recordingHotkeys";
 import { offersStarPrompt, REPO_URL, storeReviewUrl } from "./star-prompt";
 import { registerSttIpc, shutdownStt } from "./stt";
 import { checkLatestRelease } from "./update-checker";
@@ -83,14 +95,18 @@ import {
 	setUsagePingEnabled,
 	USAGE_PING_INTERVAL_MS,
 } from "./usage-ping";
-import { configureWaylandSupport } from "./wayland";
+import { configureWaylandSupport, usesWaylandBackend } from "./wayland";
 import {
 	createCountdownOverlayWindow,
 	createEditorWindow,
+	createHotkeyNotificationWindow,
 	createHudOverlayWindow,
 	createNotesWindow,
+	createShortcutsWindow,
 	createSourceSelectorWindow,
 	getCameraPreviewWindow,
+	getHotkeyNotificationWindow,
+	positionHotkeyNotificationWindow,
 } from "./windows";
 import { isWindowsUpdatePending } from "./windows-update";
 
@@ -201,6 +217,7 @@ let mainWindow: BrowserWindow | null = null;
 let sourceSelectorWindow: BrowserWindow | null = null;
 let countdownOverlayWindow: BrowserWindow | null = null;
 let notesWindow: BrowserWindow | null = null;
+let shortcutsWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let selectedSourceName = "";
 const isMac = process.platform === "darwin";
@@ -227,6 +244,118 @@ function showMainWindow() {
 	}
 
 	createWindow();
+}
+
+function openShortcutsWindow() {
+	if (shortcutsWindow && !shortcutsWindow.isDestroyed()) {
+		bringToFront(shortcutsWindow);
+		return;
+	}
+
+	shortcutsWindow = createShortcutsWindow();
+	shortcutsWindow.on("closed", () => {
+		shortcutsWindow = null;
+	});
+}
+
+const hotkeyNotificationController = createHotkeyNotificationController({
+	getOrCreateWindow: () => {
+		const existing = getHotkeyNotificationWindow();
+		if (existing) return existing;
+		const created = createHotkeyNotificationWindow();
+		created.on("closed", () => {
+			hotkeyNotificationController.resetWindow();
+		});
+		return created;
+	},
+	repositionWindow: (win) => {
+		positionHotkeyNotificationWindow(win as BrowserWindow);
+	},
+	isWayland: () => usesWaylandBackend(process.platform, app.commandLine, process.env),
+	isHeadless: () => process.env["HEADLESS"] === "true",
+});
+
+function formatShortcutForNotice(state: RecordingHotkeyNoticeState): string | undefined {
+	switch (state) {
+		case "started":
+		case "selectSource":
+			return formatBinding(getGlobalShortcutBinding("startRecording"), isMac);
+		case "paused":
+			return formatBinding(getGlobalShortcutBinding("pauseRecording"), isMac);
+		case "resumed":
+			return formatBinding(getGlobalShortcutBinding("resumeRecording"), isMac);
+		case "stopped":
+			return formatBinding(getGlobalShortcutBinding("stopRecording"), isMac);
+	}
+}
+
+function showHotkeyNotification(state: RecordingHotkeyNoticeState, explicitShortcut?: string) {
+	hotkeyNotificationController.show(state, explicitShortcut ?? formatShortcutForNotice(state));
+}
+
+function sendRecordingHotkeyToWindow(win: BrowserWindow, action: RecordingHotkeyAction) {
+	if (win.isDestroyed()) return;
+	const deliver = () => {
+		if (!win.isDestroyed()) {
+			win.webContents.send("recording-hotkey-action", action);
+		}
+	};
+	if (win.webContents.isLoading()) {
+		win.webContents.once("did-finish-load", deliver);
+	} else {
+		deliver();
+	}
+}
+
+function switchToHudForRecording() {
+	if (isWindowsUpdatePending()) return;
+	if (mainWindow) {
+		isForceClosing = true;
+		mainWindow.close();
+		isForceClosing = false;
+		mainWindow = null;
+	}
+	showMainWindow();
+}
+
+function dispatchRecordingHotkey(action: RecordingHotkeyAction) {
+	const hasMain = Boolean(mainWindow && !mainWindow.isDestroyed());
+	const decision = routeRecordingHotkey(action, {
+		isRecording,
+		recordingStartPending,
+		hasMainWindow: hasMain,
+		mainWindowIsEditor: Boolean(hasMain && mainWindow && isEditorWindow(mainWindow)),
+		editorHasUnsavedChanges,
+		windowsUpdatePending: isWindowsUpdatePending(),
+	});
+
+	switch (decision.kind) {
+		case "ignore":
+			return;
+		case "send-to-hud":
+			if (mainWindow && !mainWindow.isDestroyed()) {
+				sendRecordingHotkeyToWindow(mainWindow, decision.action);
+			}
+			return;
+		case "create-hud-and-start":
+			createWindow();
+			if (mainWindow && !mainWindow.isDestroyed()) {
+				sendRecordingHotkeyToWindow(mainWindow, "start");
+			}
+			return;
+		case "switch-editor-to-hud-and-start":
+			switchToHudForRecording();
+			if (mainWindow && !mainWindow.isDestroyed()) {
+				sendRecordingHotkeyToWindow(mainWindow, "start");
+			}
+			return;
+		case "prompt-editor-start":
+			if (mainWindow && !mainWindow.isDestroyed()) {
+				bringToFront(mainWindow);
+				sendRecordingHotkeyToWindow(mainWindow, "start");
+			}
+			return;
+	}
 }
 
 if (cliCommand) {
@@ -1041,6 +1170,12 @@ function updateTrayMenu(recording: boolean = false) {
 						showMainWindow();
 					},
 				},
+				{
+					label: mainT("common", "actions.keyboardShortcuts") || "Keyboard Shortcuts…",
+					click: () => {
+						openShortcutsWindow();
+					},
+				},
 				...(updateBadge
 					? [
 							{
@@ -1254,10 +1389,16 @@ if (!cliCommand) {
 	app.on("browser-window-created", (_, win) => {
 		win.once("closed", () => {
 			const preview = getCameraPreviewWindow();
+			const hotkeyNotice = getHotkeyNotificationWindow();
 			if (
-				isOnlyLingeringOverlay(BrowserWindow.getAllWindows(), [countdownOverlayWindow, preview])
+				isOnlyLingeringOverlay(BrowserWindow.getAllWindows(), [
+					countdownOverlayWindow,
+					preview,
+					hotkeyNotice,
+				])
 			) {
 				countdownOverlayWindow?.close();
+				hotkeyNotice?.close();
 				// destroy(), not close(): the preview turns a close into a hide.
 				preview?.destroy();
 			}
@@ -1274,8 +1415,10 @@ app.on("activate", () => {
 		}
 
 		const url = window.webContents.getURL();
-		const isCountdownOverlayWindow = url.includes("windowType=countdown-overlay");
-		return !isCountdownOverlayWindow;
+		const isTransientOverlayWindow =
+			url.includes("windowType=countdown-overlay") ||
+			url.includes("windowType=hotkey-notification");
+		return !isTransientOverlayWindow;
 	});
 	if (!hasVisibleWindow) {
 		showMainWindow();
@@ -1318,6 +1461,7 @@ app.on("before-quit", (event) => {
 });
 
 app.on("will-quit", () => {
+	hotkeyNotificationController.dispose();
 	unregisterAllGlobalShortcuts();
 	mainLogFile.flush();
 });
@@ -1418,7 +1562,43 @@ appReady?.then(async () => {
 		return { success };
 	});
 
+	ipcMain.handle("update-global-shortcuts", (_, bindings: GlobalShortcutBindings) => {
+		return registerGlobalShortcuts(bindings);
+	});
+
+	const trackedSuspendSenders = new Set<number>();
+	ipcMain.handle("set-global-shortcuts-suspended", (event, suspended: boolean) => {
+		const senderId = event.sender.id;
+		if (suspended) {
+			if (!trackedSuspendSenders.has(senderId)) {
+				trackedSuspendSenders.add(senderId);
+				event.sender.once("destroyed", () => {
+					trackedSuspendSenders.delete(senderId);
+					resumeGlobalShortcuts(senderId);
+				});
+			}
+			suspendGlobalShortcuts(senderId);
+		} else {
+			resumeGlobalShortcuts(senderId);
+		}
+	});
+
 	ipcMain.handle("is-global-shortcut-available", () => isGlobalShortcutAvailable());
+
+	ipcMain.handle("open-shortcuts-window", () => {
+		openShortcutsWindow();
+	});
+
+	ipcMain.handle(
+		"show-hotkey-notification",
+		(_, state: RecordingHotkeyNoticeState, shortcut?: string) => {
+			showHotkeyNotification(state, shortcut);
+		},
+	);
+
+	ipcMain.on("hotkey-notification-ready", () => {
+		hotkeyNotificationController.markReady();
+	});
 
 	// The HUD's settings panel shows the running version and, where this copy owns its updates,
 	// runs the same check the menu does. Registered here rather than in ipc/handlers.ts because
@@ -1588,7 +1768,13 @@ appReady?.then(async () => {
 	// Native STT (whisper.cpp + forced alignment) — single instance per app.
 	registerSttIpc(ipcMain);
 
-	await loadAndRegisterGlobalShortcut(showMainWindow);
+	await loadAndRegisterGlobalShortcuts({
+		openApp: showMainWindow,
+		startRecording: () => dispatchRecordingHotkey("start"),
+		pauseRecording: () => dispatchRecordingHotkey("pause"),
+		resumeRecording: () => dispatchRecordingHotkey("resume"),
+		stopRecording: () => dispatchRecordingHotkey("stop"),
+	});
 
 	// --bench=<query>: run the export bench instead of the app. Opens the real
 	// editor window (same webPreferences, same preload) pointed at the bench

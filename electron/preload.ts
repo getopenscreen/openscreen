@@ -6,7 +6,13 @@ import type {
 } from "../src/lib/nativeMacRecording";
 import type { NativeWindowsRecordingRequest } from "../src/lib/nativeWindowsRecording";
 import type { RecordingSession, StoreRecordedSessionInput } from "../src/lib/recordingSession";
-import type { ShortcutBinding } from "../src/lib/shortcuts";
+import type {
+	GlobalShortcutBindings,
+	HotkeyNotificationPayload,
+	RecordingHotkeyAction,
+	RecordingHotkeyNoticeState,
+	ShortcutBinding,
+} from "../src/lib/shortcuts";
 import type {
 	AiEditionChatEvent,
 	AiEditionMcpHostRequest,
@@ -169,8 +175,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	switchToHud: () => {
 		return ipcRenderer.invoke("switch-to-hud");
 	},
-	startNewRecording: () => {
-		return ipcRenderer.invoke("start-new-recording");
+	startNewRecording: (options?: { fromHotkey?: boolean }) => {
+		return ipcRenderer.invoke("start-new-recording", options);
 	},
 	openSourceSelector: () => {
 		return ipcRenderer.invoke("open-source-selector");
@@ -588,11 +594,40 @@ contextBridge.exposeInMainWorld("electronAPI", {
 	saveShortcuts: (shortcuts: unknown) => {
 		return ipcRenderer.invoke("save-shortcuts", shortcuts);
 	},
+	onShortcutsChanged: (callback: (shortcuts: Record<string, unknown>) => void) => {
+		const listener = (_event: unknown, shortcuts: Record<string, unknown>) => callback(shortcuts);
+		ipcRenderer.on("shortcuts-changed", listener);
+		return () => ipcRenderer.removeListener("shortcuts-changed", listener);
+	},
 	updateGlobalShortcut: (binding: ShortcutBinding) => {
 		return ipcRenderer.invoke("update-global-shortcut", binding);
 	},
+	updateGlobalShortcuts: (bindings: GlobalShortcutBindings) => {
+		return ipcRenderer.invoke("update-global-shortcuts", bindings);
+	},
+	setGlobalShortcutsSuspended: (suspended: boolean) => {
+		return ipcRenderer.invoke("set-global-shortcuts-suspended", suspended);
+	},
 	isGlobalShortcutAvailable: (): Promise<boolean> => {
 		return ipcRenderer.invoke("is-global-shortcut-available");
+	},
+	openShortcutsWindow: () => {
+		return ipcRenderer.invoke("open-shortcuts-window");
+	},
+	onRecordingHotkeyAction: (callback: (action: RecordingHotkeyAction) => void) => {
+		const listener = (_event: unknown, action: RecordingHotkeyAction) => callback(action);
+		ipcRenderer.on("recording-hotkey-action", listener);
+		return () => ipcRenderer.removeListener("recording-hotkey-action", listener);
+	},
+	showHotkeyNotification: (state: RecordingHotkeyNoticeState, shortcut?: string) => {
+		return ipcRenderer.invoke("show-hotkey-notification", state, shortcut);
+	},
+	onHotkeyNotification: (callback: (payload: HotkeyNotificationPayload | null) => void) => {
+		const listener = (_event: unknown, payload: HotkeyNotificationPayload | null) =>
+			callback(payload);
+		ipcRenderer.on("hotkey-notification-update", listener);
+		ipcRenderer.send("hotkey-notification-ready");
+		return () => ipcRenderer.removeListener("hotkey-notification-update", listener);
 	},
 	setLocale: (locale: string) => {
 		return ipcRenderer.invoke("set-locale", locale);

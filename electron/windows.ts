@@ -954,6 +954,150 @@ export function createCountdownOverlayWindow(): BrowserWindow {
 	return win;
 }
 
+const HOTKEY_NOTIFICATION_WIDTH = 380;
+const HOTKEY_NOTIFICATION_HEIGHT = 76;
+const HOTKEY_NOTIFICATION_TOP_MARGIN = 32;
+
+let hotkeyNotificationWindow: BrowserWindow | null = null;
+
+export function getHotkeyNotificationWindow(): BrowserWindow | null {
+	return hotkeyNotificationWindow && !hotkeyNotificationWindow.isDestroyed()
+		? hotkeyNotificationWindow
+		: null;
+}
+
+/** Places the hotkey toast top-center on the display currently holding the cursor. */
+export function positionHotkeyNotificationWindow(win: BrowserWindow): void {
+	if (win.isDestroyed()) return;
+	if (usesWaylandBackend(process.platform, app.commandLine, process.env)) return;
+	let workArea: Electron.Rectangle;
+	try {
+		workArea = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+	} catch {
+		workArea = screen.getPrimaryDisplay().workArea;
+	}
+	const x = Math.round(workArea.x + (workArea.width - HOTKEY_NOTIFICATION_WIDTH) / 2);
+	const y = Math.round(workArea.y + HOTKEY_NOTIFICATION_TOP_MARGIN);
+	setUnresizableWindowBounds(win, {
+		x,
+		y,
+		width: HOTKEY_NOTIFICATION_WIDTH,
+		height: HOTKEY_NOTIFICATION_HEIGHT,
+	});
+}
+
+/**
+ * Brief, non-focusable, click-through overlay pill that confirms recording state
+ * transitions triggered by global hotkeys. Excluded from captures so it never
+ * contaminates the recorded video.
+ */
+export function createHotkeyNotificationWindow(): BrowserWindow {
+	const { workArea } = screen.getPrimaryDisplay();
+	const win = new BrowserWindow({
+		...overlayWindowOptions(),
+		width: HOTKEY_NOTIFICATION_WIDTH,
+		height: HOTKEY_NOTIFICATION_HEIGHT,
+		minWidth: HOTKEY_NOTIFICATION_WIDTH,
+		maxWidth: HOTKEY_NOTIFICATION_WIDTH,
+		minHeight: HOTKEY_NOTIFICATION_HEIGHT,
+		maxHeight: HOTKEY_NOTIFICATION_HEIGHT,
+		x: Math.round(workArea.x + (workArea.width - HOTKEY_NOTIFICATION_WIDTH) / 2),
+		y: Math.round(workArea.y + HOTKEY_NOTIFICATION_TOP_MARGIN),
+		frame: false,
+		resizable: false,
+		movable: false,
+		minimizable: false,
+		maximizable: false,
+		fullscreenable: false,
+		alwaysOnTop: true,
+		skipTaskbar: true,
+		focusable: false,
+		transparent: true,
+		backgroundColor: "#00000000",
+		roundedCorners: false,
+		hasShadow: false,
+		show: false,
+		webPreferences: {
+			preload: path.join(__dirname, "preload.mjs"),
+			additionalArguments: [ASSET_BASE_URL_ARG],
+			nodeIntegration: false,
+			contextIsolation: true,
+			backgroundThrottling: false,
+		},
+	});
+
+	win.setIgnoreMouseEvents(true);
+	applyContentProtection(win, "Hotkey Notification");
+	followAcrossSpaces(win);
+	keepAlwaysOnTop(win);
+
+	hotkeyNotificationWindow = win;
+	win.on("closed", () => {
+		if (hotkeyNotificationWindow === win) {
+			hotkeyNotificationWindow = null;
+		}
+	});
+
+	if (VITE_DEV_SERVER_URL) {
+		win.loadURL(`${VITE_DEV_SERVER_URL}?windowType=hotkey-notification`);
+	} else {
+		win.loadFile(path.join(RENDERER_DIST, "index.html"), {
+			query: { windowType: "hotkey-notification" },
+		});
+	}
+
+	markSheetless(win);
+	return win;
+}
+
+/**
+ * Standalone Keyboard Shortcuts configuration window, reachable from the HUD's
+ * settings panel and the system tray so users can configure global recording
+ * hotkeys without having to open the video editor first.
+ */
+export function createShortcutsWindow(): BrowserWindow {
+	const wayland = usesWaylandBackend(process.platform, app.commandLine, process.env);
+	const win = new BrowserWindow({
+		width: 480,
+		height: 640,
+		minWidth: 420,
+		minHeight: 460,
+		resizable: true,
+		minimizable: true,
+		maximizable: false,
+		fullscreenable: false,
+		title: "OpenScreen - Keyboard Shortcuts",
+		backgroundColor: "#09090b",
+		show: false,
+		webPreferences: {
+			preload: path.join(__dirname, "preload.mjs"),
+			additionalArguments: [ASSET_BASE_URL_ARG],
+			nodeIntegration: false,
+			contextIsolation: true,
+		},
+	});
+
+	if (process.platform !== "darwin") {
+		win.setAutoHideMenuBar(true);
+	}
+
+	showInitialWindow(win, wayland, () => {
+		if (!HEADLESS) {
+			win.show();
+		}
+	});
+
+	if (VITE_DEV_SERVER_URL) {
+		win.loadURL(`${VITE_DEV_SERVER_URL}?windowType=shortcuts`);
+	} else {
+		win.loadFile(path.join(RENDERER_DIST, "index.html"), {
+			query: { windowType: "shortcuts" },
+		});
+	}
+
+	return win;
+}
+
 /**
  * The macOS permissions window: first run, the app menu, and wherever a missing permission
  * would otherwise stop a recording. An ordinary opaque window on purpose -- it has to sit

@@ -49,7 +49,8 @@
 		"saveDiagnostics": "Diagnostiek opslaan",
 		"starOnGithub": "Ster geven op GitHub",
 		"permissions": "Machtigingen…",
-		"closeNotification": "Melding sluiten"
+		"closeNotification": "Melding sluiten",
+		"keyboardShortcuts": "Sneltoetsen…"
 	},
 	"updates": {
 		"available": "OpenScreen {{latestVersion}} is beschikbaar. Je gebruikt {{currentVersion}}.",

@@ -3,6 +3,7 @@ import {
 	CameraOff,
 	ChevronDown,
 	FolderOpen,
+	Keyboard,
 	LayoutGrid,
 	Loader2,
 	MicOff,
@@ -82,12 +83,15 @@ function normalizedRecordingPrefs(prefs: Partial<RecordingPrefsState>): Recordin
  */
 export function RecStage({
 	onStartRecording,
+	onOpenShortcuts,
 	onClose,
 }: {
 	onStartRecording: () => void;
+	onOpenShortcuts?: () => void;
 	onClose?: () => void;
 }) {
 	const t = useScopedT("editor");
+	const tShortcuts = useScopedT("shortcuts");
 	const [prefs, setPrefsState] = useState<RecordingPrefsState>(DEFAULT_PREFS);
 	// Bumped by every local change and every pushed snapshot, so the re-read after a
 	// failed write can tell that something newer has landed since.
@@ -668,6 +672,23 @@ export function RecStage({
 									</button>
 								)}
 							</div>
+						</div>
+					) : null}
+
+					{onOpenShortcuts ? (
+						<div className={styles.recRow}>
+							<div className={styles.recRowLabel}>
+								<Keyboard size={15} />
+								{tShortcuts("title")}
+							</div>
+							<button
+								type="button"
+								className={styles.recToggleBtn}
+								onClick={onOpenShortcuts}
+								data-testid="rec-open-shortcuts"
+							>
+								{tShortcuts("customize")}
+							</button>
 						</div>
 					) : null}
 				</div>

@@ -13550,9 +13550,7 @@ pub fn hit_test_editor_ui(
             {
                 return Some(UiControlHit::DeleteClip(pill.id.clone()));
             }
-            if !pill.is_synth_speech
-                && clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(px, py))
-            {
+            if clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(px, py)) {
                 return Some(UiControlHit::OpenEditClip(Some(pill.id.clone())));
             }
         }
@@ -15119,13 +15117,35 @@ pub fn resolve_editor_tooltip(
                             ));
                         }
                         InspectorControlAction::AvatarStartGuidedCapture => {
-                            let txt = state.tr_bi(
-                                "settings.avatar.recordTip",
-                                "Records 15s of your webcam and microphone in one take to save your portrait and voice clone sample locally.",
-                                "Enregistre 15 s de votre webcam et micro en une prise pour sauvegarder votre portrait et échantillon vocal localement.",
-                            );
+                            let txt = if state.avatar_profile.has_portrait() {
+                                state.tr_bi(
+                                    "settings.avatar.rerecordTip",
+                                    "Record a fresh 15s webcam + mic take to replace your current avatar (Cancel keeps your existing one).",
+                                    "Enregistre une nouvelle prise webcam + micro de 15 s pour remplacer votre avatar actuel (Annuler conserve l'existant).",
+                                )
+                            } else {
+                                state.tr_bi(
+                                    "settings.avatar.recordTip",
+                                    "Records 15s of your webcam and microphone in one take to save your portrait and voice clone sample locally.",
+                                    "Enregistre 15 s de votre webcam et micro en une prise pour sauvegarder votre portrait et échantillon vocal localement.",
+                                )
+                            };
                             return Some(tip(
                                 "dlg.av.rec",
+                                txt.to_string(),
+                                None,
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::AvatarClearProfile => {
+                            let txt = state.tr_bi(
+                                "settings.avatar.deleteTip",
+                                "Deletes your saved portrait, voice sample, and cached clones so you can start over.",
+                                "Supprime votre portrait, votre échantillon vocal et les clones en cache pour repartir de zéro.",
+                            );
+                            return Some(tip(
+                                "dlg.av.clear",
                                 txt.to_string(),
                                 None,
                                 ctrl.rect,
@@ -15384,17 +15404,13 @@ pub fn resolve_editor_tooltip(
                     if edit_r.contains(px, py) {
                         return Some(tip(
                             &format!("clip.edit.{}", pill.id),
-                            if pill.is_synth_speech {
-                                "Inspect inserted speech".to_string()
-                            } else {
-                                state
-                                    .tr_bi(
-                                        "timeline.toolbar.editInOutPoints",
-                                        "Edit start and end",
-                                        "Modifier le début et la fin",
-                                    )
-                                    .to_string()
-                            },
+                            state
+                                .tr_bi(
+                                    "timeline.toolbar.editInOutPoints",
+                                    "Edit start and end",
+                                    "Modifier le début et la fin",
+                                )
+                                .to_string(),
                             None,
                             edit_r,
                             TooltipSide::Top,

@@ -736,10 +736,12 @@ impl McpSpeechBackend for AppMcpSpeechBackend {
             _ => (1280, 720),
         };
         let video_str = gen.video_path.to_string_lossy().into_owned();
+        let audio_str = gen.audio_path.to_string_lossy().into_owned();
         let lang = req.language.as_deref().unwrap_or("en");
         let attached = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
             doc,
             &video_str,
+            Some(&audio_str),
             &req.script,
             gen.duration_sec,
             w,
@@ -770,6 +772,7 @@ pub struct McpRuntimeController {
     vault: Option<Arc<dyn SecretStore + Send + Sync>>,
     open_avatar_studio_flag: Arc<AtomicBool>,
     avatar_changed_flag: Arc<AtomicBool>,
+    mutated_project_id: Arc<std::sync::Mutex<Option<String>>>,
     shutdown: Option<Arc<AtomicBool>>,
     thread: Option<JoinHandle<()>>,
     status: McpRuntimeStatus,
@@ -783,10 +786,15 @@ impl McpRuntimeController {
             vault: None,
             open_avatar_studio_flag: Arc::new(AtomicBool::new(false)),
             avatar_changed_flag: Arc::new(AtomicBool::new(false)),
+            mutated_project_id: Arc::new(std::sync::Mutex::new(None)),
             shutdown: None,
             thread: None,
             status: McpRuntimeStatus::default(),
         }
+    }
+
+    pub fn projects_dir(&self) -> &Path {
+        &self.projects_dir
     }
 
     pub fn take_open_avatar_studio_request(&self) -> bool {
@@ -795,6 +803,13 @@ impl McpRuntimeController {
 
     pub fn take_avatar_profile_changed(&self) -> bool {
         self.avatar_changed_flag.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn take_mutated_project_id(&self) -> Option<String> {
+        self.mutated_project_id
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
     }
 
     pub fn set_speech_runtime(
@@ -849,6 +864,12 @@ impl McpRuntimeController {
 
         let store = ProjectStore::new(&self.projects_dir);
         let mut srv = McpServer::new(store, settings.allow_edits);
+        let mutated_slot = Arc::clone(&self.mutated_project_id);
+        srv.ctx.on_project_saved = Some(Arc::new(move |pid: &str| {
+            if let Ok(mut guard) = mutated_slot.lock() {
+                *guard = Some(pid.to_owned());
+            }
+        }));
         srv.ctx.speech_backend = Some(Arc::new(AppMcpSpeechBackend {
             config_dir: self.config_dir.clone(),
             vault: self.vault.clone(),
@@ -1014,6 +1035,7 @@ mod tests {
         let out_app = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
             &mut doc,
             "avatar_outro.mp4",
+            None,
             "Thanks for watching this demo",
             4.0,
             1920,
@@ -1030,6 +1052,7 @@ mod tests {
         let out_pre = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
             &mut doc,
             "avatar_intro.mp4",
+            None,
             "Welcome to OpenScreen",
             2.5,
             1920,
@@ -1044,10 +1067,17 @@ mod tests {
         assert_eq!(doc.timeline.clips[0].id, out_pre.clip_id);
         assert!((doc.timeline.clips[1].timeline_start_sec - 2.5).abs() < 1e-4);
 
+        // CameraOverlay attaches video to `camera_track`, synced voiceover WAV to `audio_tracks`,
+        // AND upgrades layout from `no-webcam` -> `picture-in-picture`.
+        doc.legacy_editor = Some(serde_json::json!({
+            "showWebcam": false,
+            "webcamLayoutPreset": "no-webcam"
+        }));
         let out_ov = crate::transcript_ops::attach_generated_avatar_clip_to_doc(
             &mut doc,
             "avatar_cam.mp4",
-            "Overlay",
+            Some("avatar_cam.wav"),
+            "Overlay narration",
             3.0,
             1280,
             720,
@@ -1062,6 +1092,18 @@ mod tests {
         assert_eq!(
             target_asset.camera_track.as_ref().map(|c| c.source_path.as_str()),
             Some("avatar_cam.mp4")
+        );
+        assert_eq!(doc.audio_tracks.len(), 1);
+        assert_eq!(
+            doc.audio_tracks[0].kind,
+            openscreen_core::document::AudioTrackKind::Voiceover
+        );
+        assert_eq!(
+            doc.legacy_editor
+                .as_ref()
+                .and_then(|v| v.get("webcamLayoutPreset"))
+                .and_then(serde_json::Value::as_str),
+            Some("picture-in-picture")
         );
 
         let _ = fs::remove_dir_all(&dir);

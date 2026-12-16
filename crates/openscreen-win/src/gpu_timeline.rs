@@ -1024,17 +1024,11 @@ impl ZeroCopyGpuPipeline {
                         None,
                     );
                     self.draw_vec_icon(
-                        if pill.is_synth_speech {
-                            VectorIcon::Sparkles
-                        } else {
-                            VectorIcon::Pencil
-                        },
+                        VectorIcon::Pencil,
                         badge_cx,
                         badge_cy,
                         13.0,
-                        if pill.is_synth_speech {
-                            RgbaColor::from_hex(0xf59e0b, 1.0)
-                        } else if badge_hov {
+                        if badge_hov {
                             tokens.brand
                         } else {
                             tokens.fg

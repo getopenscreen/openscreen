@@ -221,11 +221,14 @@ pub trait McpSpeechBackend: Send + Sync {
     }
 }
 
+pub type ProjectSavedCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub struct McpCoreContext {
     pub store: ProjectStore,
     pub mcp_edits_enabled: Arc<AtomicBool>,
     pub require_checkpoint_for_closed: bool,
     pub speech_backend: Option<Arc<dyn McpSpeechBackend>>,
+    pub on_project_saved: Option<ProjectSavedCallback>,
 }
 
 impl McpCoreContext {
@@ -235,11 +238,17 @@ impl McpCoreContext {
             mcp_edits_enabled: Arc::new(AtomicBool::new(edits_enabled)),
             require_checkpoint_for_closed: true,
             speech_backend: None,
+            on_project_saved: None,
         }
     }
 
     pub fn with_speech_backend(mut self, backend: Arc<dyn McpSpeechBackend>) -> Self {
         self.speech_backend = Some(backend);
+        self
+    }
+
+    pub fn with_on_project_saved(mut self, cb: ProjectSavedCallback) -> Self {
+        self.on_project_saved = Some(cb);
         self
     }
 
@@ -689,7 +698,12 @@ where
     validate_document(&doc)?;
 
     match ctx.store.save_project_if_unchanged(doc, &version)? {
-        SaveIfUnchangedOutcome::Saved(_) => McpCallToolResult::ok_json(&summary_payload),
+        SaveIfUnchangedOutcome::Saved(_) => {
+            if let Some(cb) = ctx.on_project_saved.as_ref() {
+                cb(project_id);
+            }
+            McpCallToolResult::ok_json(&summary_payload)
+        }
         SaveIfUnchangedOutcome::OpenInEditor(open_id) => McpCallToolResult::err_json(&json!({
             "error": "project_open_in_editor",
             "projectId": open_id,

@@ -5091,6 +5091,38 @@ impl ZeroCopyGpuPipeline {
                                 2.5,
                                 &rec_brd,
                             );
+                        } else if drew_img && !ctrl.value_label.is_empty() {
+                            // Unmistakable Ready state: crisp emerald frame + bottom-right check badge
+                            let ok_brd = self.make_brush(tokens.brand)?;
+                            self.stroke_round(ctrl.rect, 12.0, &ok_brd, 1.8);
+                            let badge_r = RectF {
+                                x: ctrl.rect.x + ctrl.rect.width - 30.0,
+                                y: ctrl.rect.y + ctrl.rect.height - 30.0,
+                                width: 22.0,
+                                height: 22.0,
+                            };
+                            let ring_b = self.make_brush(RgbaColor::from_hex(0x0b0d14, 0.90))?;
+                            self.fill_round(
+                                RectF {
+                                    x: badge_r.x - 1.5,
+                                    y: badge_r.y - 1.5,
+                                    width: badge_r.width + 3.0,
+                                    height: badge_r.height + 3.0,
+                                },
+                                12.5,
+                                &ring_b,
+                            );
+                            self.fill_round(badge_r, 11.0, &ok_brd);
+                            self.draw_text(
+                                &ctrl.value_label,
+                                badge_r,
+                                12.0,
+                                DWRITE_FONT_WEIGHT_BOLD,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Center,
+                                RgbaColor::from_hex(0x052e16, 1.0),
+                                &state.locale,
+                            )?;
                         } else {
                             self.stroke_round(ctrl.rect, 12.0, &border_b, 1.0);
                         }

@@ -2888,6 +2888,26 @@ impl Win32PilotSession {
             self.ctx.needs_render = true;
             self.ctx.uia_deferred = true;
         }
+        // MCP live project reload: whenever an MCP tool (`generateAvatarClip`, `addTrim`, etc.)
+        // mutates the currently open project in `ProjectStore`, refresh the live editor immediately.
+        if let Some(pid) = self.ctx.mcp_runtime.take_mutated_project_id() {
+            if self.ctx.state.doc.project.id == pid {
+                let store =
+                    openscreen_core::store::ProjectStore::new(self.ctx.mcp_runtime.projects_dir());
+                if let Ok(updated_doc) = store.get_project(&pid) {
+                    self.ctx.state.doc = updated_doc.clone();
+                    self.ctx.state.sync_cached_fields_from_doc();
+                    self.ctx.state.scene_dirty = true;
+                    self.ctx.state.status_banner = Some("Updated via MCP".into());
+                    self.ctx.gpu.reset_compositor_session();
+                    spawn_decode_audio_for_doc(&updated_doc, &self.ctx.audio);
+                    sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
+                    self.ctx.layout_dirty = true;
+                    self.ctx.needs_render = true;
+                    self.ctx.uia_deferred = true;
+                }
+            }
+        }
         // Avatar guided 15s capture timer + safety auto-cancel if modal/tab closed.
         if self.ctx.state.avatar_capture_recording || self.ctx.avatar_rec.is_some() {
             let still_on_avatar_tab = self.ctx.state.dialog == ActiveDialog::Settings
@@ -6135,6 +6155,7 @@ unsafe extern "system" fn editor_wnd_proc(
                     if let Some(pill) = layout.pills.iter().rev().find(|p| {
                         p.kind == TimelinePillKind::Clip
                             && pill_expanded_hit(p.rect, p.kind, x, y)
+                            && !clip_edit_badge_rect(p.rect).is_some_and(|b| b.contains(x, y))
                             && !clip_delete_badge_rect(p.rect, p.selected || p.is_synth_speech)
                                 .is_some_and(|b| b.contains(x, y))
                     }) {
@@ -6682,8 +6703,7 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
                 .find(|p| pill_expanded_hit(p.rect, p.kind, x, y))
             {
                 let on_clip_badge = pill.kind == TimelinePillKind::Clip
-                    && ((!pill.is_synth_speech
-                        && clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y)))
+                    && (clip_edit_badge_rect(pill.rect).is_some_and(|b| b.contains(x, y))
                         || clip_delete_badge_rect(pill.rect, pill.selected || pill.is_synth_speech)
                             .is_some_and(|b| b.contains(x, y)));
                 if !on_clip_badge && pill.kind == TimelinePillKind::Clip {

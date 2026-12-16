@@ -1480,11 +1480,14 @@ pub struct AttachAvatarClipOutcome {
 /// - `AppendClip` / `PrependClip`: adds a real standalone video clip with pre-aligned transcript
 ///   words so captions & transcript work immediately (zero Whisper wait).
 /// - `CameraOverlay`: attaches the avatar video as `asset.camera_track` on `target_clip_id` (or the
-///   first non-synth clip) so the Layout layer controls PiP / Fullscreen / Split agnostically.
+///   first non-synth clip) so the Layout layer controls PiP / Fullscreen / Split agnostically,
+///   attaches the synced WAV voiceover track when `audio_path` is provided (since `camera_track` is
+///   video-only in the mixer), and ensures `webcamLayoutPreset` is not stuck on `no-webcam`.
 #[allow(clippy::too_many_arguments)]
 pub fn attach_generated_avatar_clip_to_doc(
     doc: &mut AxcutDocument,
     video_path: &str,
+    audio_path: Option<&str>,
     script: &str,
     duration_sec: f64,
     width: u32,
@@ -1522,6 +1525,71 @@ pub fn attach_generated_avatar_clip_to_doc(
             width: Some(width.max(320)),
             height: Some(height.max(180)),
         });
+        // `camera_track` is video-only in the compositor/mixer; attach synced voiceover audio so
+        // silent screen recordings play the avatar's spoken narration seamlessly.
+        if let Some(apath) = audio_path.map(str::trim).filter(|s| !s.is_empty()) {
+            let audio_asset_id = format!("ext:{}", next_unique_id("avatar_vo"));
+            doc.assets.push(AxcutAsset {
+                id: audio_asset_id.clone(),
+                kind: AssetKind::Audio,
+                label: format!("Avatar: {}", short_speech_label(&clean_text)),
+                original_path: apath.to_owned(),
+                proxy_path: None,
+                waveform_path: None,
+                duration_sec: Some(dur),
+                size_bytes: std::fs::metadata(apath).ok().map(|m| m.len()),
+                video: None,
+                audio: Some(AxcutAssetAudio {
+                    codec: "pcm_s16le".into(),
+                    sample_rate: 48_000,
+                    channels: 1,
+                }),
+                transcription_failure: None,
+                camera_track: None,
+            });
+            doc.audio_tracks.push(AxcutAudioTrack {
+                id: next_unique_id("audio_avatar"),
+                track_id: Some("voiceover".into()),
+                start_ms: tl_start * 1000.0,
+                end_ms: (tl_start + dur) * 1000.0,
+                clip_id: Some(target_cid.clone()),
+                source_start_sec: Some(0.0),
+                source_end_sec: Some(dur),
+                asset_id: audio_asset_id,
+                kind: AudioTrackKind::Voiceover,
+                duration_sec: dur,
+                offset_ms: 0,
+                gain_db: 0.0,
+                loop_enabled: false,
+                fade_in_ms: 30,
+                fade_out_ms: 50,
+                end_overflow_ms: None,
+                muted: false,
+                label: format!("Avatar: {}", short_speech_label(&clean_text)),
+                origin: RegionOrigin::Agent,
+            });
+        }
+        // Make sure the newly attached camera overlay is visible if layout was stuck on `no-webcam`.
+        let legacy = doc
+            .legacy_editor
+            .get_or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(map) = legacy.as_object_mut() {
+            map.insert("showWebcam".into(), serde_json::Value::Bool(true));
+            let is_hidden = map
+                .get("webcamLayoutPreset")
+                .and_then(serde_json::Value::as_str)
+                .is_none_or(|p| p == openscreen_core::document::LayoutPreset::NoWebcam.as_str());
+            if is_hidden {
+                map.insert(
+                    "webcamLayoutPreset".into(),
+                    serde_json::Value::String(
+                        openscreen_core::document::LayoutPreset::PictureInPicture
+                            .as_str()
+                            .into(),
+                    ),
+                );
+            }
+        }
         return Ok(AttachAvatarClipOutcome {
             clip_id: target_cid,
             asset_id: target_aid,

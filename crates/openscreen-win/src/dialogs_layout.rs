@@ -2229,12 +2229,15 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                 }
 
                 SettingsTab::Avatars => {
-                    // Tab 5 — Clean single-avatar Personal Studio + Pipeline B (From-Scratch) settings
+                    // Tab 5 — Clean 2-state Personal Avatar Studio (`Not set` vs `Ready ✓`,
+                    // plus live 15s `Recording`) + Pipeline B (From-Scratch) settings.
                     let av = &state.avatar_profile;
                     let has_portrait = av.has_portrait();
                     let has_voice = av.has_voice_sample();
-                    let configured = has_portrait || has_voice;
-                    let status_badge = if state.avatar_capture_recording {
+                    let is_recording = state.avatar_capture_recording;
+                    let is_ready = !is_recording && has_portrait;
+                    let is_fr = state.locale.to_ascii_lowercase().starts_with("fr");
+                    let status_badge = if is_recording {
                         format!(
                             "Recording {:.0}s / {:.0}s",
                             state.avatar_capture_elapsed_sec.min(
@@ -2242,98 +2245,87 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             ),
                             crate::avatar_store::AVATAR_CAPTURE_TARGET_SEC
                         )
-                    } else if has_portrait && has_voice {
-                        "Ready ✓".into()
-                    } else if has_portrait {
-                        "Portrait only".into()
+                    } else if is_ready {
+                        if is_fr {
+                            "Prêt ✓".into()
+                        } else {
+                            "Ready ✓".into()
+                        }
+                    } else if is_fr {
+                        "Non configuré".into()
                     } else {
                         "Not set".into()
                     };
-                    let clear_w = if configured && !state.avatar_capture_recording {
-                        84.0_f32
-                    } else {
-                        0.0_f32
-                    };
-                    let hdr_w = if clear_w > 0.0 {
-                        (iw - clear_w - 8.0).max(160.0)
-                    } else {
-                        iw
-                    };
                     body_ctrls.push(PanelControl {
                         id: "dlg.set.av.hdr".into(),
-                        rect: RectF { x: ix, y, width: hdr_w, height: 24.0 },
+                        rect: RectF { x: ix, y, width: iw, height: 24.0 },
                         kind: PanelControlKind::SectionHeader,
                         label: "My Avatar".into(),
                         value_label: status_badge,
-                        active: (has_portrait && has_voice) || state.avatar_capture_recording,
+                        active: is_ready || is_recording,
                         slider_frac: 0.0,
                         swatch_colors: None,
                         visual: ControlVisual::Default,
                         action: InspectorControlAction::None,
                     });
-                    if clear_w > 0.0 {
-                        body_ctrls.push(PanelControl {
-                            id: "dlg.set.av.clear".into(),
-                            rect: RectF { x: ix + iw - clear_w, y: y - 2.0, width: clear_w, height: 28.0 },
-                            kind: PanelControlKind::ActionButton,
-                            label: "Reset".into(),
-                            value_label: String::new(),
-                            active: false,
-                            slider_frac: 0.0,
-                            swatch_colors: None,
-                            visual: ControlVisual::DangerOutline,
-                            action: InspectorControlAction::AvatarClearProfile,
-                        });
-                    }
                     y += 34.0;
 
-                    // Studio row: Left 144×144 live camera / portrait frame + Right guided capture column
+                    // Studio row: Left 144×144 live camera / portrait frame + Right state-specific column
                     let frame_sz = 144.0_f32;
-                    let col_x = ix + frame_sz + 14.0;
-                    let col_w = (iw - frame_sz - 14.0).max(200.0);
+                    let col_x = ix + frame_sz + 16.0;
+                    let col_w = (iw - frame_sz - 16.0).max(200.0);
                     body_ctrls.push(PanelControl {
                         id: "dlg.set.av.preview".into(),
                         rect: RectF { x: ix, y, width: frame_sz, height: frame_sz },
                         kind: PanelControlKind::SectionHeader,
                         label: av.portrait_path.clone().unwrap_or_default(),
-                        value_label: if state.avatar_capture_recording {
+                        value_label: if is_recording {
                             format!(
                                 "● 0:{:02} / 0:15",
                                 (state.avatar_capture_elapsed_sec.floor() as u32).min(15)
                             )
+                        } else if is_ready {
+                            "✓".into()
                         } else {
                             String::new()
                         },
-                        active: state.avatar_capture_recording,
-                        slider_frac: (state.avatar_capture_elapsed_sec
-                            / crate::avatar_store::AVATAR_CAPTURE_TARGET_SEC)
-                            .clamp(0.0, 1.0),
+                        active: is_recording,
+                        slider_frac: if is_recording {
+                            (state.avatar_capture_elapsed_sec
+                                / crate::avatar_store::AVATAR_CAPTURE_TARGET_SEC)
+                                .clamp(0.0, 1.0)
+                        } else if is_ready {
+                            1.0
+                        } else {
+                            0.0
+                        },
                         swatch_colors: None,
                         visual: ControlVisual::AvatarStudioFrame,
                         action: InspectorControlAction::None,
                     });
 
-                    let script_prompt = crate::avatar_store::avatar_capture_script_for_locale(&state.locale);
-                    let script_box_lbl = if state.locale.to_ascii_lowercase().starts_with("fr") {
-                        format!("Lisez à voix haute (~15 s) :\n« {script_prompt} »")
-                    } else {
-                        format!("Read aloud (~15s):\n\"{script_prompt}\"")
-                    };
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.av.script".into(),
-                        rect: RectF { x: col_x, y, width: col_w, height: 78.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: script_box_lbl,
-                        value_label: String::new(),
-                        active: state.avatar_capture_recording,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::DashedNotice,
-                        action: InspectorControlAction::None,
-                    });
-
-                    let btn_y = y + 86.0;
-                    if state.avatar_capture_recording {
+                    if is_recording {
+                        // State B — Active 15s guided capture (camera + mic)
+                        let script_prompt =
+                            crate::avatar_store::avatar_capture_script_for_locale(&state.locale);
+                        let script_box_lbl = if is_fr {
+                            format!("Lisez à voix haute (~15 s) :\n« {script_prompt} »")
+                        } else {
+                            format!("Read aloud (~15s):\n\"{script_prompt}\"")
+                        };
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.script".into(),
+                            rect: RectF { x: col_x, y, width: col_w, height: 78.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: script_box_lbl,
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DashedNotice,
+                            action: InspectorControlAction::None,
+                        });
+                        let btn_y = y + 86.0;
                         let stop_w = (col_w - 86.0).max(120.0);
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.av.stop".into(),
@@ -2362,16 +2354,215 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             visual: ControlVisual::Default,
                             action: InspectorControlAction::AvatarCancelGuidedCapture,
                         });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.readiness".into(),
+                            rect: RectF { x: col_x, y: y + 124.0, width: col_w, height: 20.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: if is_fr {
+                                "Regardez la caméra et parlez naturellement…"
+                            } else {
+                                "Look at the camera and read naturally…"
+                            }
+                            .into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        y += frame_sz + 18.0;
+                    } else if is_ready {
+                        // State C — Clean, unmistakable Ready card (ZERO upload clutter!)
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.readyTitle".into(),
+                            rect: RectF { x: col_x, y: y + 4.0, width: col_w, height: 24.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: if is_fr {
+                                "✓ Votre avatar est prêt"
+                            } else {
+                                "✓ Your avatar is ready"
+                            }
+                            .into(),
+                            value_label: String::new(),
+                            active: true,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::InlineSectionHeader,
+                            action: InspectorControlAction::None,
+                        });
+                        let readiness_lbl = if has_voice {
+                            if let Some(d) = av.voice_duration_sec {
+                                if is_fr {
+                                    format!("✓ Portrait enregistré  ·  ✓ Voix ({d:.1} s)")
+                                } else {
+                                    format!("✓ Portrait saved  ·  ✓ Voice sample ({d:.1}s)")
+                                }
+                            } else if is_fr {
+                                "✓ Portrait enregistré  ·  ✓ Voix enregistrée".into()
+                            } else {
+                                "✓ Portrait saved  ·  ✓ Voice sample saved".into()
+                            }
+                        } else if is_fr {
+                            "✓ Portrait enregistré  ·  Voix par défaut".into()
+                        } else {
+                            "✓ Portrait saved  ·  Using preset voice".into()
+                        };
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.readiness".into(),
+                            rect: RectF { x: col_x, y: y + 32.0, width: col_w, height: 20.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: readiness_lbl,
+                            value_label: String::new(),
+                            active: has_voice,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.readySub".into(),
+                            rect: RectF { x: col_x, y: y + 54.0, width: col_w, height: 38.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: if is_fr {
+                                "Enregistré localement et réutilisable sur tous vos projets et via MCP. Supprimez-le ou refaites une prise pour le remplacer."
+                            } else {
+                                "Saved locally and reused across all projects and MCP. Re-record or delete to replace it."
+                            }
+                            .into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+
+                        let btn_y = y + 106.0;
+                        if has_voice {
+                            // Full avatar ready (recorded or both imported): Re-record | Delete ONLY
+                            let half_w = (col_w - 8.0) / 2.0;
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.av.rec".into(),
+                                rect: RectF { x: col_x, y: btn_y, width: half_w, height: 34.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: if is_fr {
+                                    "Refaire (15 s)"
+                                } else {
+                                    "Re-record (15s)"
+                                }
+                                .into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::AvatarStartGuidedCapture,
+                            });
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.av.clear".into(),
+                                rect: RectF {
+                                    x: col_x + half_w + 8.0,
+                                    y: btn_y,
+                                    width: half_w,
+                                    height: 34.0,
+                                },
+                                kind: PanelControlKind::ActionButton,
+                                label: if is_fr {
+                                    "Supprimer"
+                                } else {
+                                    "Delete Avatar"
+                                }
+                                .into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::DangerOutline,
+                                action: InspectorControlAction::AvatarClearProfile,
+                            });
+                        } else {
+                            // Portrait-only manual import: allow adding a voice file without feeling trapped
+                            let third_w = (col_w - 16.0) / 3.0;
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.av.importVoice".into(),
+                                rect: RectF { x: col_x, y: btn_y, width: third_w, height: 34.0 },
+                                kind: PanelControlKind::PillButton,
+                                label: if is_fr { "Ajouter voix…" } else { "Add Voice…" }.into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::AvatarImportVoice,
+                            });
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.av.rec".into(),
+                                rect: RectF {
+                                    x: col_x + third_w + 8.0,
+                                    y: btn_y,
+                                    width: third_w,
+                                    height: 34.0,
+                                },
+                                kind: PanelControlKind::PillButton,
+                                label: if is_fr { "Refaire" } else { "Re-record" }.into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::Default,
+                                action: InspectorControlAction::AvatarStartGuidedCapture,
+                            });
+                            body_ctrls.push(PanelControl {
+                                id: "dlg.set.av.clear".into(),
+                                rect: RectF {
+                                    x: col_x + (third_w + 8.0) * 2.0,
+                                    y: btn_y,
+                                    width: third_w,
+                                    height: 34.0,
+                                },
+                                kind: PanelControlKind::ActionButton,
+                                label: if is_fr { "Supprimer" } else { "Delete" }.into(),
+                                value_label: String::new(),
+                                active: false,
+                                slider_frac: 0.0,
+                                swatch_colors: None,
+                                visual: ControlVisual::DangerOutline,
+                                action: InspectorControlAction::AvatarClearProfile,
+                            });
+                        }
+                        y += frame_sz + 18.0;
                     } else {
+                        // State A — Not set: guided 15s capture primary CTA + manual file import fallback
+                        let script_prompt =
+                            crate::avatar_store::avatar_capture_script_for_locale(&state.locale);
+                        let script_box_lbl = if is_fr {
+                            format!("Lisez à voix haute (~15 s) :\n« {script_prompt} »")
+                        } else {
+                            format!("Read aloud (~15s):\n\"{script_prompt}\"")
+                        };
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.script".into(),
+                            rect: RectF { x: col_x, y, width: col_w, height: 78.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: script_box_lbl,
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::DashedNotice,
+                            action: InspectorControlAction::None,
+                        });
                         body_ctrls.push(PanelControl {
                             id: "dlg.set.av.rec".into(),
-                            rect: RectF { x: col_x, y: btn_y, width: col_w, height: 32.0 },
+                            rect: RectF { x: col_x, y: y + 86.0, width: col_w, height: 32.0 },
                             kind: PanelControlKind::ActionButton,
-                            label: if configured {
-                                "● Re-record Avatar (15s)".into()
+                            label: if is_fr {
+                                "● Enregistrer mon avatar (15 s)"
                             } else {
-                                "● Record Avatar (15s)".into()
-                            },
+                                "● Record Avatar (15s)"
+                            }
+                            .into(),
                             value_label: String::new(),
                             active: true,
                             slider_frac: 0.0,
@@ -2379,74 +2570,61 @@ pub(crate) fn build_dialog_layout(state: &EditorPilotState, w: f32, h: f32) -> D
                             visual: ControlVisual::Default,
                             action: InspectorControlAction::AvatarStartGuidedCapture,
                         });
-                    }
-
-                    let readiness_lbl = {
-                        let p_part = if has_portrait {
-                            "✓ Portrait ready"
-                        } else {
-                            "○ Portrait missing"
-                        };
-                        let v_part = if has_voice {
+                        let readiness_lbl = if has_voice {
                             if let Some(d) = av.voice_duration_sec {
-                                format!("✓ Voice sample ({d:.1}s)")
+                                format!("○ Portrait missing  ·  ✓ Voice sample ({d:.1}s)")
                             } else {
-                                "✓ Voice sample ready".into()
+                                "○ Portrait missing  ·  ✓ Voice sample ready".into()
                             }
                         } else {
-                            "○ Voice optional (preset used if unset)".into()
+                            "○ Portrait missing  ·  ○ Voice sample (captured together)".into()
                         };
-                        format!("{p_part}  ·  {v_part}")
-                    };
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.av.readiness".into(),
-                        rect: RectF { x: col_x, y: y + 124.0, width: col_w, height: 20.0 },
-                        kind: PanelControlKind::SectionHeader,
-                        label: readiness_lbl,
-                        value_label: String::new(),
-                        active: has_portrait && has_voice,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: InspectorControlAction::None,
-                    });
-                    y += frame_sz + 14.0;
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.readiness".into(),
+                            rect: RectF { x: col_x, y: y + 124.0, width: col_w, height: 20.0 },
+                            kind: PanelControlKind::SectionHeader,
+                            label: readiness_lbl,
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::None,
+                        });
+                        y += frame_sz + 14.0;
 
-                    // Alternative manual file import row (`Import Photo…` | `Import Voice…`)
-                    let bw2 = (iw - 8.0) / 2.0;
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.av.importPhoto".into(),
-                        rect: RectF { x: ix, y, width: bw2, height: 32.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Import Photo…".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: if state.avatar_capture_recording {
-                            InspectorControlAction::None
-                        } else {
-                            InspectorControlAction::AvatarImportPortrait
-                        },
-                    });
-                    body_ctrls.push(PanelControl {
-                        id: "dlg.set.av.importVoice".into(),
-                        rect: RectF { x: ix + bw2 + 8.0, y, width: bw2, height: 32.0 },
-                        kind: PanelControlKind::PillButton,
-                        label: "Import Voice…".into(),
-                        value_label: String::new(),
-                        active: false,
-                        slider_frac: 0.0,
-                        swatch_colors: None,
-                        visual: ControlVisual::Default,
-                        action: if state.avatar_capture_recording {
-                            InspectorControlAction::None
-                        } else {
-                            InspectorControlAction::AvatarImportVoice
-                        },
-                    });
-                    y += 44.0;
+                        // Manual file import fallback ONLY while avatar is not yet configured
+                        let bw2 = (iw - 8.0) / 2.0;
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.importPhoto".into(),
+                            rect: RectF { x: ix, y, width: bw2, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: "Import Photo…".into(),
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::AvatarImportPortrait,
+                        });
+                        body_ctrls.push(PanelControl {
+                            id: "dlg.set.av.importVoice".into(),
+                            rect: RectF { x: ix + bw2 + 8.0, y, width: bw2, height: 32.0 },
+                            kind: PanelControlKind::PillButton,
+                            label: if has_voice {
+                                "Replace Voice…".into()
+                            } else {
+                                "Import Voice…".into()
+                            },
+                            value_label: String::new(),
+                            active: false,
+                            slider_frac: 0.0,
+                            swatch_colors: None,
+                            visual: ControlVisual::Default,
+                            action: InspectorControlAction::AvatarImportVoice,
+                        });
+                        y += 44.0;
+                    }
 
                     // Divider + Pipeline B (From-Scratch Photo Avatar) quality settings
                     body_ctrls.push(PanelControl {

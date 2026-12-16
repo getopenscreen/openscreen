@@ -4694,6 +4694,20 @@ mod tests {
             .expect("atomic synth clip must appear in Main Clip Track");
         assert!(synth_pill.is_synth_speech);
         assert!(synth_pill.label.starts_with('✨'), "got {}", synth_pill.label);
+        // Top-left circular Pencil badge on synth clip pills opens Edit Clip just like any clip
+        let edit_badge = crate::ui_model::clip_edit_badge_rect(synth_pill.rect)
+            .expect("synth clip pill must expose top-left Edit Clip badge");
+        let badge_hit = hit_test_editor_ui(
+            &state,
+            &lay_sel,
+            edit_badge.x + edit_badge.width * 0.5,
+            edit_badge.y + edit_badge.height * 0.5,
+        );
+        assert_eq!(
+            badge_hit,
+            Some(UiControlHit::OpenEditClip(Some(outcome.clip_id.clone()))),
+            "clicking top-left pencil badge on a purple synth clip pill must open Edit Clip"
+        );
         // Round 21: ZERO top `tr.synthBar.*` clutter — everything lives inside the Transcript prose!
         assert!(!lay_sel.inspector_controls.iter().any(|c| c.id.starts_with("tr.synthBar.")));
         assert!(!lay_sel.inspector_controls.iter().any(|c| c.id.starts_with("tr.synthInspector.")));
@@ -5450,17 +5464,64 @@ mod tests {
         .expect("Record Avatar button must expose tooltip");
         assert!(rec_tip.text.contains("15s"));
 
-        // 3. Guided recording state swaps Record -> Stop & Save + Cancel and renders cleanly on D2D
+        // 3. Guided recording state swaps Record -> Stop & Save + Cancel, hides imports, renders on D2D
         state.avatar_capture_recording = true;
         state.avatar_capture_elapsed_sec = 7.4;
         let lay_rec = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.stop"));
         assert!(lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.cancel"));
         assert!(!lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec"));
+        assert!(!lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importPhoto"));
+        assert!(!lay_rec.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importVoice"));
         let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
         let _ = pipeline
             .render_to_bgra_pixels(1440, 900, 96.0, &state)
             .expect("Direct2D render of Avatars Studio recording frame failed");
+
+        // 4. Clean Ready state (portrait + voice saved): hides Read Aloud script & ALL import buttons,
+        //    exposes crisp Ready confirmation + calm Re-record / Delete Avatar actions without overlap!
+        state.avatar_capture_recording = false;
+        let tmp_dir = std::env::temp_dir().join(format!("os_av_ready_ui_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let p_png = tmp_dir.join("portrait.png");
+        let p_wav = tmp_dir.join("voice.wav");
+        let png_bytes = crate::avatar_store::encode_bgra_to_png(8, 8, &[180u8; 256]).unwrap();
+        std::fs::write(&p_png, &png_bytes).unwrap();
+        std::fs::write(&p_wav, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
+        state.avatar_profile.portrait_path = Some(p_png.to_string_lossy().into_owned());
+        state.avatar_profile.voice_sample_path = Some(p_wav.to_string_lossy().into_owned());
+        state.avatar_profile.voice_duration_sec = Some(15.0);
+
+        let lay_ready = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.readyTitle"));
+        assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.rec" && !c.active));
+        assert!(lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.clear"));
+        assert!(!lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.script"));
+        assert!(!lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importPhoto"));
+        assert!(!lay_ready.dialog_controls.iter().any(|c| c.id == "dlg.set.av.importVoice"));
+        let ready_ctrls: Vec<_> = lay_ready
+            .dialog_controls
+            .iter()
+            .filter(|c| c.id.starts_with("dlg.set.av."))
+            .collect();
+        for i in 0..ready_ctrls.len() {
+            for j in (i + 1)..ready_ctrls.len() {
+                let a = ready_ctrls[i].rect;
+                let b = ready_ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "Ready state Avatars controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    ready_ctrls[i].id,
+                    ready_ctrls[j].id
+                );
+            }
+        }
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of Avatars Studio Ready frame failed");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

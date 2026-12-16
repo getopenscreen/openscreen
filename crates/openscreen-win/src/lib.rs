@@ -4681,24 +4681,35 @@ mod tests {
             .expect("atomic synth clip must appear in Main Clip Track");
         assert!(synth_pill.is_synth_speech);
         assert!(synth_pill.label.starts_with('✨'), "got {}", synth_pill.label);
-        let mini_badge = lay_sel
-            .inspector_controls
-            .iter()
-            .find(|c| c.id == "tr.synthBar.badge")
-            .expect("selecting synth clip must show compact 1-row mini-bar");
-        assert!(mini_badge.rect.height <= 34.0);
-        assert!(lay_sel.inspector_controls.iter().any(|c| c.id == "tr.synthBar.regen"));
-        assert!(lay_sel.inspector_controls.iter().any(|c| c.id == "tr.synthBar.delete"));
+        // Round 21: ZERO top `tr.synthBar.*` clutter — everything lives inside the Transcript prose!
+        assert!(!lay_sel.inspector_controls.iter().any(|c| c.id.starts_with("tr.synthBar.")));
         assert!(!lay_sel.inspector_controls.iter().any(|c| c.id.starts_with("tr.synthInspector.")));
         assert!(state.doc.layout_regions.is_none());
 
-        // Inline re-edit existing inserted clip renders inline draft right in prose
+        // Header AI Settings gear button sits cleanly between Captions and Help without overlapping
+        let set_btn = lay_sel
+            .inspector_settings_btn
+            .expect("Transcript header must expose AI Settings shortcut button");
+        let cap_btn = lay_sel.inspector_header_action_btn.unwrap();
+        assert!(cap_btn.x + cap_btn.width < set_btn.x);
+        assert!(set_btn.x + set_btn.width < lay_sel.inspector_help_btn.x);
+        assert!(
+            lay_sel.inspector_help_btn.x + lay_sel.inspector_help_btn.width
+                < lay_sel.inspector_collapse_btn.x
+        );
+
+        // Inline re-edit existing inserted clip renders inline draft + commit + cancel + inline trash right in prose
         assert!(state.begin_inline_edit_inserted_clip(&outcome.clip_id));
         let lay_edit = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_edit.inspector_controls.iter().any(|c| c.id == "tr.inline.editDraft"));
         assert!(lay_edit.inspector_controls.iter().any(|c| c.id == "tr.inline.commit"));
+        assert!(lay_edit.inspector_controls.iter().any(|c| c.id == "tr.inline.cancel"));
+        assert!(lay_edit.inspector_controls.iter().any(|c| {
+            c.id == "tr.inline.delete"
+                && c.action == InspectorControlAction::DeleteInsertedSpeechClip(outcome.clip_id.clone())
+        }));
 
-        // Delete via mini-bar / Backspace cleanly rejoins Clip 1A + Clip 1B in 1 Undo snapshot!
+        // Delete via inline prose trash / Backspace cleanly rejoins Clip 1A + Clip 1B in 1 Undo snapshot!
         state.apply_panel_action(InspectorControlAction::DeleteInsertedSpeechClip(
             outcome.clip_id.clone(),
         ));
@@ -4886,11 +4897,11 @@ mod tests {
         assert!(b_set.rect.x + b_set.rect.width < b_gd.rect.x);
         assert!(b_gd.rect.x + b_gd.rect.width < b_x.rect.x);
 
-        // 4. Clean success notice omits Settings/Docs clutter (compact dismiss only)
-        state.transcript_insert_notice = Some("fal.ai Sync Lipsync v2 (Real webcam) PiP webcam ready".into());
+        // 4. Round 21: Routine success notices produce ZERO green top banner clutter!
+        state.transcript_insert_notice = Some("fal.ai Sync Lipsync v2 (Default) webcam lip-sync ready".into());
         let ok_lay = compute_editor_layout(&state, 1440.0, 900.0);
-        assert!(ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.box"));
-        assert!(ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.dismiss"));
+        assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.box"));
+        assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.dismiss"));
         assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.settings"));
         assert!(!ok_lay.inspector_controls.iter().any(|c| c.id == "tr.inlineErr.guide"));
 
@@ -5202,91 +5213,58 @@ mod tests {
         assert!(state.focused_input.is_none());
         assert_eq!(state.selected_transcript_word_id.as_deref(), Some("w1"));
 
-        // 4. Non-destructive webcam toggle (`Cam On` -> `Cam Off` -> instant `Cam On` preserving `source_path`!)
+        // 4. Round 21: Pure SSOT — ZERO `Cam On/Off` / `tr.synthBar.*` buttons, inline prose delete
+        //    + identical inline AI progress badge during update/regeneration (even if focus drops)!
         assert!(state.select_inserted_speech_clip(&outcome.clip_id));
-        let lay_cam_on = compute_editor_layout(&state, 1440.0, 900.0);
-        let cam_btn_on = lay_cam_on
+        let lay_no_bar = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(
+            !lay_no_bar.inspector_controls.iter().any(|c| c.id.starts_with("tr.synthBar.")),
+            "top synthBar (badge / Cam On-Off / refresh / trash) must be completely removed"
+        );
+        // Header AI Settings shortcut hits OpenVoiceSettings
+        let set_btn = lay_no_bar.inspector_settings_btn.expect("header AI Settings gear");
+        let hit = crate::ui_model::hit_test_editor_ui(
+            &state,
+            &lay_no_bar,
+            set_btn.x + set_btn.width * 0.5,
+            set_btn.y + set_btn.height * 0.5,
+        );
+        assert_eq!(
+            hit,
+            Some(crate::ui_model::UiControlHit::PanelControl(
+                InspectorControlAction::OpenVoiceSettings
+            ))
+        );
+
+        // Updating/regenerating an existing inserted clip renders the EXACT SAME inline AI badge
+        // right inside the prose (`tr.inline.busy` + `tr.inline.cancel`) even when `focused_input` is None,
+        // and Step 1/2 Generating NEVER falsely shows "Cloning voice…"
+        state.focused_input = None;
+        state.transcript_insert_busy = true;
+        state.updating_inserted_clip_id = Some(outcome.clip_id.clone());
+        state.transcript_insert_status = "Step 1/2 · Generating speech…".into();
+        let lay_upd_gen = compute_editor_layout(&state, 1440.0, 900.0);
+        let busy_gen = lay_upd_gen
             .inspector_controls
             .iter()
-            .find(|c| c.id == "tr.synthBar.pip")
-            .expect("webcam toggle button must appear in mini-bar");
-        assert_eq!(cam_btn_on.label, "Cam On");
-        assert!(cam_btn_on.active);
+            .find(|c| c.id == "tr.inline.busy")
+            .expect("updating an inserted clip must show inline busy badge right inside prose");
+        assert_eq!(busy_gen.label, "✨ Generating…");
+        assert!(lay_upd_gen.inspector_controls.iter().any(|c| c.id == "tr.inline.cancel"));
 
-        // Hide webcam -> MUST preserve `asset.camera_track.source_path` with `visible == false` & `HideWebcam`
-        state.apply_panel_action(InspectorControlAction::SetInsertedSpeechHideWebcam(
-            outcome.clip_id.clone(),
-        ));
-        let synth_clip = state
-            .doc
-            .timeline
-            .clips
-            .iter()
-            .find(|c| c.id == outcome.clip_id)
-            .unwrap();
-        assert_eq!(
-            synth_clip.inserted_speech.as_ref().unwrap().webcam_mode,
-            openscreen_core::document::InsertedWebcamMode::HideWebcam
-        );
-        let synth_asset = state
-            .doc
-            .assets
-            .iter()
-            .find(|a| a.id == synth_clip.asset_id)
-            .unwrap();
-        let ct_hidden = synth_asset
-            .camera_track
-            .as_ref()
-            .expect("SetInsertedSpeechHideWebcam must NEVER wipe asset.camera_track!");
-        assert_eq!(ct_hidden.source_path, tmp_cam_str);
-        assert!(!ct_hidden.visible);
-        let lay_cam_off = compute_editor_layout(&state, 1440.0, 900.0);
-        let cam_btn_off = lay_cam_off
+        state.transcript_insert_status = "Step 2/2 · Animating webcam lip-sync…".into();
+        let lay_upd_cam = compute_editor_layout(&state, 1440.0, 900.0);
+        let busy_cam = lay_upd_cam
             .inspector_controls
             .iter()
-            .find(|c| c.id == "tr.synthBar.pip")
+            .find(|c| c.id == "tr.inline.busy")
             .unwrap();
-        assert_eq!(cam_btn_off.label, "Cam Off");
-        assert!(!cam_btn_off.active);
+        assert_eq!(busy_cam.label, "✨ Animating webcam…");
 
-        // Re-enable -> instant 0 ms toggle restores `AnimatePip` + `visible == true` with original file!
-        assert!(state.try_show_existing_inserted_webcam(&outcome.clip_id));
-        let synth_clip2 = state
-            .doc
-            .timeline
-            .clips
-            .iter()
-            .find(|c| c.id == outcome.clip_id)
-            .unwrap();
-        assert_eq!(
-            synth_clip2.inserted_speech.as_ref().unwrap().webcam_mode,
-            openscreen_core::document::InsertedWebcamMode::AnimatePip
-        );
-        let ct_restored = state
-            .doc
-            .assets
-            .iter()
-            .find(|a| a.id == synth_clip2.asset_id)
-            .unwrap()
-            .camera_track
-            .as_ref()
-            .unwrap();
-        assert_eq!(ct_restored.source_path, tmp_cam_str);
-        assert!(ct_restored.visible);
-
-        // Removing the file turns the hidden clip button into `+ Cam AI`
+        state.transcript_insert_busy = false;
+        state.updating_inserted_clip_id = None;
+        state.transcript_insert_status.clear();
         let _ = std::fs::remove_file(&tmp_cam);
-        state.apply_panel_action(InspectorControlAction::SetInsertedSpeechHideWebcam(
-            outcome.clip_id.clone(),
-        ));
-        assert!(!state.try_show_existing_inserted_webcam(&outcome.clip_id));
-        let lay_no_file = compute_editor_layout(&state, 1440.0, 900.0);
-        let cam_btn_add = lay_no_file
-            .inspector_controls
-            .iter()
-            .find(|c| c.id == "tr.synthBar.pip")
-            .unwrap();
-        assert_eq!(cam_btn_add.label, "+ Cam AI");
 
         // 5. Voice & Avatar dialog renders clear Webcam Lip-Sync section, Resolution, & Sync Mode controls
         state.dialog = ActiveDialog::Settings;

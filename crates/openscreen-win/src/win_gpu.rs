@@ -4335,7 +4335,9 @@ impl ZeroCopyGpuPipeline {
                 16.0,
                 tokens.muted,
             );
-            let title_right_reserve = if layout.inspector_header_action_btn.is_some()
+            let title_right_reserve = if layout.inspector_settings_btn.is_some() {
+                232.0
+            } else if layout.inspector_header_action_btn.is_some()
                 && state.transcript_subtab == TranscriptSubtab::Transcript
             {
                 182.0
@@ -4372,20 +4374,20 @@ impl ZeroCopyGpuPipeline {
                     self.fill_round(act_btn, 8.0, &pill_bg);
                     self.draw_vec_icon(
                         VectorIcon::Captions,
-                        act_btn.x + 17.0,
+                        act_btn.x + 15.0,
                         act_btn.y + act_btn.height * 0.5,
-                        15.0,
+                        14.0,
                         tokens.fg_2,
                     );
                     self.draw_text(
                         state.tr("settings.captions.title", "Captions"),
                         RectF {
-                            x: act_btn.x + 29.0,
+                            x: act_btn.x + 26.0,
                             y: act_btn.y,
-                            width: (act_btn.width - 34.0).max(20.0),
+                            width: (act_btn.width - 30.0).max(20.0),
                             height: act_btn.height,
                         },
-                        13.0,
+                        12.5,
                         DWRITE_FONT_WEIGHT_MEDIUM,
                         FontFamilyKind::Ui,
                         TextAlignKind::Natural,
@@ -4404,6 +4406,22 @@ impl ZeroCopyGpuPipeline {
                         tokens.muted,
                     );
                 }
+            }
+            if let Some(set_btn) = layout.inspector_settings_btn {
+                if is_hov(set_btn) {
+                    self.fill_round(set_btn, 6.0, &surface2_b);
+                }
+                self.draw_vec_icon(
+                    VectorIcon::Settings,
+                    set_btn.x + set_btn.width * 0.5,
+                    set_btn.y + set_btn.height * 0.5,
+                    15.0,
+                    if is_hov(set_btn) {
+                        tokens.fg
+                    } else {
+                        tokens.muted
+                    },
+                );
             }
             if layout.inspector_help_btn.width > 0.0 {
                 if state.help_popover_open || is_hov(layout.inspector_help_btn) {
@@ -6107,8 +6125,11 @@ impl ZeroCopyGpuPipeline {
                     } else if matches!(ctrl.visual, ControlVisual::DangerOutline) {
                         let dsoft = self.make_brush(tokens.danger_soft)?;
                         let dbrd = self.make_brush(tokens.danger)?;
-                        self.fill_round(ctrl.rect, 9.0, &dsoft);
-                        self.stroke_round(ctrl.rect, 9.0, &dbrd, 1.0);
+                        let is_compact = ctrl.id == "tr.inline.delete";
+                        let rad = if is_compact { 6.0 } else { 9.0 };
+                        let icon_sz = if is_compact { 11.5 } else { 13.5 };
+                        self.fill_round(ctrl.rect, rad, &dsoft);
+                        self.stroke_round(ctrl.rect, rad, &dbrd, 1.0);
                         let danger_icon = match ctrl.action {
                             InspectorControlAction::VoiceoverBarStop => VectorIcon::Square,
                             _ if ctrl.id == "dlg.unsaved.discard" => VectorIcon::Close,
@@ -6119,7 +6140,7 @@ impl ZeroCopyGpuPipeline {
                                 danger_icon,
                                 ctrl.rect.x + ctrl.rect.width * 0.5,
                                 ctrl.rect.y + ctrl.rect.height * 0.5,
-                                13.5,
+                                icon_sz,
                                 tokens.danger,
                             );
                         } else {

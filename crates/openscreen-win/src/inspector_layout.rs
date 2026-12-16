@@ -49,7 +49,8 @@ pub(crate) fn estimate_wrapped_notice_height(text: &str, width_px: f32, font_px:
     (lines * (font_px * 1.40) + 16.0).clamp(34.0, 126.0)
 }
 
-/// Clean, human-readable, never-clipped error / info banner above the transcript prose (`#295`).
+/// Clean, human-readable, never-clipped error / actionable warning banner above the transcript prose (`#295`).
+/// Routine success messages are NEVER shown here (transient status bar + inline purple text suffice).
 fn push_inline_transcript_banner(
     msg: &str,
     is_error: bool,
@@ -62,269 +63,89 @@ fn push_inline_transcript_banner(
         || msg.contains("AI Settings")
         || msg.contains("fal.ai key")
         || msg.contains("billing")
-        || msg.contains("HTTP ");
-    if show_settings_actions {
-        let notice_h = estimate_wrapped_notice_height(msg, iw, 11.5);
-        controls.push(PanelControl {
-            id: "tr.inlineErr.box".into(),
-            rect: RectF {
-                x: ix,
-                y: *y,
-                width: iw,
-                height: notice_h,
-            },
-            kind: PanelControlKind::SectionHeader,
-            label: msg.to_owned(),
-            value_label: String::new(),
-            active: is_error,
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::DashedNotice,
-            action: InspectorControlAction::None,
-        });
-        *y += notice_h + 6.0;
-
-        let dismiss_w = 28.0_f32;
-        let gap = 5.0_f32;
-        let avail = (iw - dismiss_w - gap * 2.0).max(160.0);
-        let settings_w = (avail * 0.54).round().max(90.0);
-        let guide_w = (avail - settings_w).max(70.0);
-        controls.push(PanelControl {
-            id: "tr.inlineErr.settings".into(),
-            rect: RectF {
-                x: ix,
-                y: *y,
-                width: settings_w,
-                height: 24.0,
-            },
-            kind: PanelControlKind::PillButton,
-            label: "AI Settings".into(),
-            value_label: String::new(),
-            active: false,
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::Default,
-            action: InspectorControlAction::OpenVoiceSettings,
-        });
-        controls.push(PanelControl {
-            id: "tr.inlineErr.guide".into(),
-            rect: RectF {
-                x: ix + settings_w + gap,
-                y: *y,
-                width: guide_w,
-                height: 24.0,
-            },
-            kind: PanelControlKind::PillButton,
-            label: "fal.ai Docs ↗".into(),
-            value_label: String::new(),
-            active: false,
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::Default,
-            action: InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys"),
-        });
-        controls.push(PanelControl {
-            id: "tr.inlineErr.dismiss".into(),
-            rect: RectF {
-                x: ix + settings_w + gap + guide_w + gap,
-                y: *y,
-                width: dismiss_w,
-                height: 24.0,
-            },
-            kind: PanelControlKind::PillButton,
-            label: "×".into(),
-            value_label: String::new(),
-            active: false,
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::Default,
-            action: InspectorControlAction::DismissTranscriptInsertBanner,
-        });
-        *y += 30.0;
-    } else {
-        // Clean compact success notice with inline `×` dismiss only (no Settings/Docs noise)
-        let dismiss_w = 24.0_f32;
-        let gap = 5.0_f32;
-        let box_w = (iw - dismiss_w - gap).max(140.0);
-        let notice_h = estimate_wrapped_notice_height(msg, box_w, 11.5);
-        controls.push(PanelControl {
-            id: "tr.inlineErr.box".into(),
-            rect: RectF {
-                x: ix,
-                y: *y,
-                width: box_w,
-                height: notice_h,
-            },
-            kind: PanelControlKind::SectionHeader,
-            label: msg.to_owned(),
-            value_label: String::new(),
-            active: false,
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::DashedNotice,
-            action: InspectorControlAction::None,
-        });
-        controls.push(PanelControl {
-            id: "tr.inlineErr.dismiss".into(),
-            rect: RectF {
-                x: ix + box_w + gap,
-                y: *y + ((notice_h - 24.0) * 0.5).max(0.0),
-                width: dismiss_w,
-                height: 24.0,
-            },
-            kind: PanelControlKind::PillButton,
-            label: "×".into(),
-            value_label: String::new(),
-            active: false,
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::Default,
-            action: InspectorControlAction::DismissTranscriptInsertBanner,
-        });
-        *y += notice_h + 8.0;
-    }
-}
-
-/// Compact single-row contextual mini-bar (`~30 px` tall) for a selected inserted speech clip:
-/// `[✨ 3.0s] [PiP Off/On] [↻] [🗑]` — replaces the tall multi-row drawer (`#295`).
-fn push_inserted_speech_mini_bar(
-    state: &EditorPilotState,
-    sel_clip: &openscreen_core::document::AxcutClip,
-    ix: f32,
-    iw: f32,
-    y: &mut f32,
-    controls: &mut Vec<PanelControl>,
-) {
-    let Some(meta) = sel_clip.inserted_speech.as_ref() else {
+        || msg.contains("HTTP ")
+        || msg.contains("skipped")
+        || msg.contains("fallback");
+    if !show_settings_actions {
         return;
-    };
-    let sel_cid = sel_clip.id.clone();
-    let clip_dur = (sel_clip.timeline_end_sec - sel_clip.timeline_start_sec).max(0.0);
-    let parent_has_cam = state
-        .doc
-        .assets
-        .iter()
-        .find(|a| a.id == meta.parent_source_asset_id)
-        .is_some_and(|a| {
-            a.camera_track
-                .as_ref()
-                .is_some_and(|ct| ct.visible && !ct.source_path.is_empty())
-        });
-    let is_anim = meta.webcam_mode == openscreen_core::document::InsertedWebcamMode::AnimatePip;
-    let has_generated_cam = state.inserted_clip_existing_webcam_path(&sel_cid).is_some();
-
-    let del_w = 28.0_f32;
-    let regen_w = 28.0_f32;
-    let cam_w = if parent_has_cam { 70.0_f32 } else { 0.0_f32 };
-    let gap = 5.0_f32;
-    let right_w = del_w + gap + regen_w + if parent_has_cam { gap + cam_w } else { 0.0 };
-    let badge_w = (iw - right_w - gap).max(60.0);
-    let row_h = 28.0_f32;
-
-    let badge_lbl = if state.transcript_insert_busy {
-        "✨ Updating…".to_owned()
-    } else if state.inserted_clip_animate_busy {
-        "✨ Cam…".to_owned()
-    } else {
-        format!("✨ {clip_dur:.1}s")
-    };
+    }
+    let notice_h = estimate_wrapped_notice_height(msg, iw, 11.5);
     controls.push(PanelControl {
-        id: "tr.synthBar.badge".into(),
+        id: "tr.inlineErr.box".into(),
         rect: RectF {
             x: ix,
             y: *y,
-            width: badge_w,
-            height: row_h,
+            width: iw,
+            height: notice_h,
         },
-        kind: PanelControlKind::PillButton,
-        label: badge_lbl,
+        kind: PanelControlKind::SectionHeader,
+        label: msg.to_owned(),
         value_label: String::new(),
-        active: true,
+        active: is_error,
         slider_frac: 0.0,
         swatch_colors: None,
-        visual: ControlVisual::Default,
-        action: InspectorControlAction::BeginInlineEditInsertedClip(sel_cid.clone()),
+        visual: ControlVisual::DashedNotice,
+        action: InspectorControlAction::None,
     });
+    *y += notice_h + 6.0;
 
-    let mut bx = ix + badge_w + gap;
-    if parent_has_cam {
-        let cam_label = if state.inserted_clip_animate_busy {
-            "Cam…"
-        } else if is_anim {
-            "Cam On"
-        } else if has_generated_cam {
-            "Cam Off"
-        } else {
-            "+ Cam AI"
-        };
-        controls.push(PanelControl {
-            id: "tr.synthBar.pip".into(),
-            rect: RectF {
-                x: bx,
-                y: *y,
-                width: cam_w,
-                height: row_h,
-            },
-            kind: PanelControlKind::PillButton,
-            label: cam_label.into(),
-            value_label: String::new(),
-            active: is_anim,
-            slider_frac: 0.0,
-            swatch_colors: None,
-            visual: ControlVisual::Default,
-            action: if state.inserted_clip_animate_busy {
-                InspectorControlAction::None
-            } else if is_anim {
-                InspectorControlAction::SetInsertedSpeechHideWebcam(sel_cid.clone())
-            } else {
-                InspectorControlAction::AnimateInsertedSpeechWebcam(sel_cid.clone())
-            },
-        });
-        bx += cam_w + gap;
-    }
-
+    let dismiss_w = 28.0_f32;
+    let gap = 5.0_f32;
+    let avail = (iw - dismiss_w - gap * 2.0).max(160.0);
+    let settings_w = (avail * 0.54).round().max(90.0);
+    let guide_w = (avail - settings_w).max(70.0);
     controls.push(PanelControl {
-        id: "tr.synthBar.regen".into(),
+        id: "tr.inlineErr.settings".into(),
         rect: RectF {
-            x: bx,
+            x: ix,
             y: *y,
-            width: regen_w,
-            height: row_h,
+            width: settings_w,
+            height: 24.0,
         },
         kind: PanelControlKind::PillButton,
-        label: "↻".into(),
+        label: "AI Settings".into(),
         value_label: String::new(),
         active: false,
         slider_frac: 0.0,
         swatch_colors: None,
         visual: ControlVisual::Default,
-        action: if state.transcript_insert_busy {
-            InspectorControlAction::None
-        } else {
-            InspectorControlAction::RegenerateInsertedSpeechClip(sel_cid.clone())
-        },
+        action: InspectorControlAction::OpenVoiceSettings,
     });
-    bx += regen_w + gap;
-
     controls.push(PanelControl {
-        id: "tr.synthBar.delete".into(),
+        id: "tr.inlineErr.guide".into(),
         rect: RectF {
-            x: bx,
+            x: ix + settings_w + gap,
             y: *y,
-            width: del_w,
-            height: row_h,
+            width: guide_w,
+            height: 24.0,
         },
-        kind: PanelControlKind::ActionButton,
-        label: String::new(),
+        kind: PanelControlKind::PillButton,
+        label: "fal.ai Docs ↗".into(),
         value_label: String::new(),
         active: false,
         slider_frac: 0.0,
         swatch_colors: None,
-        visual: ControlVisual::DangerOutline,
-        action: InspectorControlAction::DeleteInsertedSpeechClip(sel_cid),
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::OpenExternalUrl("https://fal.ai/dashboard/keys"),
     });
-
-    *y += row_h + 6.0;
+    controls.push(PanelControl {
+        id: "tr.inlineErr.dismiss".into(),
+        rect: RectF {
+            x: ix + settings_w + gap + guide_w + gap,
+            y: *y,
+            width: dismiss_w,
+            height: 24.0,
+        },
+        kind: PanelControlKind::PillButton,
+        label: "×".into(),
+        value_label: String::new(),
+        active: false,
+        slider_frac: 0.0,
+        swatch_colors: None,
+        visual: ControlVisual::Default,
+        action: InspectorControlAction::DismissTranscriptInsertBanner,
+    });
+    *y += 30.0;
 }
 
 /// Split an inline Descript draft string into wrapped prose line segments starting at the
@@ -431,20 +252,20 @@ fn push_inline_draft_flow(
     controls: &mut Vec<PanelControl>,
 ) {
     if state.transcript_insert_busy {
-        let busy_lbl = if state.transcript_insert_status.contains("1/")
-            || state.transcript_insert_status.to_ascii_lowercase().contains("clon")
-        {
+        let lower = state.transcript_insert_status.to_ascii_lowercase();
+        let busy_lbl = if lower.contains("clon") {
             "✨ Cloning voice…"
-        } else if state.transcript_insert_status.contains("3/")
-            || state.transcript_insert_status.to_ascii_lowercase().contains("avatar")
-            || state.transcript_insert_status.to_ascii_lowercase().contains("lip-sync")
+        } else if lower.contains("avatar")
+            || lower.contains("lip-sync")
+            || lower.contains("webcam")
         {
             "✨ Animating webcam…"
         } else {
             "✨ Generating…"
         };
-        let bw = estimate_inline_draft_width(busy_lbl, (iw - 28.0).max(80.0))
-            .min((iw - 28.0).max(80.0));
+        let max_bw = (iw - 28.0).max(80.0);
+        // Reserve extra width for the wide `✨` emoji + SemiBold glyph advance so `…` never clips.
+        let bw = (estimate_inline_draft_width(busy_lbl, max_bw) + 24.0).min(max_bw);
         if *cx > ix + 1.0 && *cx + bw + 26.0 > ix + iw {
             *cx = ix;
             *cy += line_h;
@@ -554,8 +375,11 @@ fn push_inline_draft_flow(
         *cx += seg_w + 4.0;
     }
 
-    // Compact inline commit (`↵`) & cancel (`×`) pills (`22x22`) subtly centered right after last segment
-    if *cx > ix + 1.0 && *cx + 47.0 > ix + iw {
+    // Compact inline commit (`↵`), cancel (`×`), and (for existing insertions) delete (`🗑`) pills
+    // right after the last segment inside the prose flow.
+    let show_delete = editing_existing && existing_clip_id.is_some();
+    let tail_w = if show_delete { 72.0 } else { 47.0 };
+    if *cx > ix + 1.0 && *cx + tail_w > ix + iw {
         *cx = ix;
         *cy += line_h;
     }
@@ -610,6 +434,26 @@ fn push_inline_draft_flow(
         visual: ControlVisual::Default,
         action: cancel_action,
     });
+    if let Some(cid) = existing_clip_id.filter(|_| editing_existing) {
+        *cx += 25.0;
+        controls.push(PanelControl {
+            id: "tr.inline.delete".into(),
+            rect: RectF {
+                x: *cx,
+                y: *cy + 1.0,
+                width: 22.0,
+                height: 22.0,
+            },
+            kind: PanelControlKind::ActionButton,
+            label: String::new(),
+            value_label: String::new(),
+            active: false,
+            slider_frac: 0.0,
+            swatch_colors: None,
+            visual: ControlVisual::DangerOutline,
+            action: InspectorControlAction::DeleteInsertedSpeechClip(cid.to_owned()),
+        });
+    }
     *cx += 27.5;
 }
 
@@ -757,29 +601,6 @@ pub(crate) fn build_inspector_controls(
                 y += 40.0;
             }
             return (controls, (y - start_y + 12.0).max(160.0));
-        }
-
-        // Compact single-row contextual mini-bar if an atomic synth clip is selected via `selected_id`.
-        if let Some(sel_clip) = state
-            .doc
-            .timeline
-            .clips
-            .iter()
-            .find(|c| c.id == sel_id && c.is_synth_speech())
-        {
-            y = body_rect.y + 14.0;
-            push_inserted_speech_mini_bar(state, sel_clip, ix, iw, &mut y, &mut controls);
-            if !state.inserted_clip_status.is_empty() {
-                push_inline_transcript_banner(
-                    &state.inserted_clip_status,
-                    false,
-                    ix,
-                    iw,
-                    &mut y,
-                    &mut controls,
-                );
-            }
-            return (controls, (y - start_y + 14.0).max(140.0));
         }
 
         let is_zoom = state.doc.zoom_ranges.iter().any(|z| z.id == sel_id);
@@ -3066,43 +2887,12 @@ pub(crate) fn build_inspector_controls(
                         &state.caption_settings.caption_lane,
                     );
 
-                    // Round 16 (`#295`): Pure Descript — zero giant top drawer.
-                    // Show ONLY a compact 1-row mini-bar (`~28 px`) when an inserted speech clip is selected.
-                    if let Some(sel_cid) = state.selected_inserted_clip_id.as_deref() {
-                        if let Some(sel_clip) = state
-                            .doc
-                            .timeline
-                            .clips
-                            .iter()
-                            .find(|c| c.id == sel_cid && c.is_synth_speech())
-                        {
-                            push_inserted_speech_mini_bar(
-                                state,
-                                sel_clip,
-                                ix,
-                                iw,
-                                &mut y,
-                                &mut controls,
-                            );
-                        }
-                    }
-
-                    // Clean, human-readable, never-clipped error / notice banner when present
+                    // Clean, human-readable, never-clipped error / actionable warning banner only.
+                    // All inserted-speech editing, progress badges, and deletion live directly in prose.
                     if let Some(err) = state.transcript_insert_error.as_deref() {
                         push_inline_transcript_banner(err, true, ix, iw, &mut y, &mut controls);
                     } else if let Some(notice) = state.transcript_insert_notice.as_deref() {
                         push_inline_transcript_banner(notice, false, ix, iw, &mut y, &mut controls);
-                    } else if !state.transcript_insert_busy
-                        && !state.inserted_clip_status.is_empty()
-                    {
-                        push_inline_transcript_banner(
-                            &state.inserted_clip_status,
-                            false,
-                            ix,
-                            iw,
-                            &mut y,
-                            &mut controls,
-                        );
                     }
 
                     if words.is_empty() {
@@ -3279,10 +3069,14 @@ pub(crate) fn build_inspector_controls(
                                 .any(|t| mid >= t.start_sec && mid <= t.end_sec)
                         };
                         let mut inline_draft_placed = false;
-                        let editing_existing_cid = (state.focused_input
-                            == Some(InputFocusTarget::InsertedClipEditText))
-                        .then(|| state.selected_inserted_clip_id.clone())
-                        .flatten();
+                        let editing_existing_cid = if state.transcript_insert_busy {
+                            state.updating_inserted_clip_id.clone()
+                        } else if state.focused_input == Some(InputFocusTarget::InsertedClipEditText)
+                        {
+                            state.selected_inserted_clip_id.clone()
+                        } else {
+                            None
+                        };
                         let mut existing_edit_placed = false;
                         let total_non_empty = blocks.iter().filter(|b| !b.words.is_empty()).count();
                         let mut seen_non_empty = 0usize;

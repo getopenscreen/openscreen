@@ -1095,22 +1095,24 @@ pub fn splice_inserted_speech_clip(
         .map(|ct| (ct.width, ct.height));
 
     let synth_asset_id = format!("ext:{}", next_unique_id("synth"));
-    let camera_track = if input.webcam_mode == InsertedWebcamMode::AnimatePip {
-        input
-            .animated_webcam_path
-            .as_deref()
-            .filter(|p| !p.trim().is_empty())
-            .map(|p| AxcutCameraTrack {
-                source_path: p.to_owned(),
-                start_ms: 0.0,
-                offset_ms: 0,
-                visible: true,
-                width: host_cam_dims.and_then(|d| d.0),
-                height: host_cam_dims.and_then(|d| d.1),
-            })
+    // Pure SSOT: camera stream exists iff a generated lip-sync video path is supplied.
+    let clean_webcam_path = input
+        .animated_webcam_path
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty());
+    let effective_webcam_mode = if clean_webcam_path.is_some() {
+        InsertedWebcamMode::AnimatePip
     } else {
-        None
+        InsertedWebcamMode::HideWebcam
     };
+    let camera_track = clean_webcam_path.as_deref().map(|p| AxcutCameraTrack {
+        source_path: p.to_owned(),
+        start_ms: 0.0,
+        offset_ms: 0,
+        visible: true,
+        width: host_cam_dims.and_then(|d| d.0),
+        height: host_cam_dims.and_then(|d| d.1),
+    });
 
     doc.assets.push(AxcutAsset {
         id: synth_asset_id.clone(),
@@ -1153,10 +1155,10 @@ pub fn splice_inserted_speech_clip(
             provider: input.provider,
             voice_id: input.voice_id,
             mode: input.mode,
-            webcam_mode: input.webcam_mode,
+            webcam_mode: effective_webcam_mode,
             parent_source_asset_id: host_clip.asset_id.clone(),
             split_source_sec: t_src,
-            animated_webcam_path: input.animated_webcam_path,
+            animated_webcam_path: clean_webcam_path,
         }),
     };
 
@@ -1272,7 +1274,18 @@ pub fn replace_inserted_speech_clip(
         .and_then(|a| a.camera_track.as_ref())
         .map(|ct| (ct.width, ct.height));
 
-    let effective_webcam_path = animated_webcam_path.or(old_meta.animated_webcam_path);
+    // Pure SSOT & atomic voice + lip-sync invariant:
+    // NEVER carry over a stale `old_meta.animated_webcam_path` or `asset.camera_track` when
+    // replacing speech — voice and lip-sync ALWAYS bind atomically as one regenerated pair!
+    let _ = webcam_mode;
+    let effective_webcam_path = animated_webcam_path
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty());
+    let effective_webcam_mode = if effective_webcam_path.is_some() {
+        InsertedWebcamMode::AnimatePip
+    } else {
+        InsertedWebcamMode::HideWebcam
+    };
     if let Some(asset) = doc.assets.iter_mut().find(|a| a.id == synth_asset_id) {
         asset.label = short_speech_label(&clean_text);
         if let Some(mp) = clip_media_path.filter(|s| !s.trim().is_empty()) {
@@ -1284,23 +1297,14 @@ pub fn replace_inserted_speech_clip(
             sample_rate: 48_000,
             channels: 2,
         });
-        asset.camera_track = effective_webcam_path
-            .as_deref()
-            .filter(|p| !p.trim().is_empty())
-            .map(|p| AxcutCameraTrack {
-                source_path: p.to_owned(),
-                start_ms: 0.0,
-                offset_ms: 0,
-                visible: webcam_mode == InsertedWebcamMode::AnimatePip,
-                width: host_cam_dims.and_then(|d| d.0),
-                height: host_cam_dims.and_then(|d| d.1),
-            })
-            .or_else(|| {
-                asset.camera_track.take().map(|mut ct| {
-                    ct.visible = webcam_mode == InsertedWebcamMode::AnimatePip;
-                    ct
-                })
-            });
+        asset.camera_track = effective_webcam_path.as_deref().map(|p| AxcutCameraTrack {
+            source_path: p.to_owned(),
+            start_ms: 0.0,
+            offset_ms: 0,
+            visible: true,
+            width: host_cam_dims.and_then(|d| d.0),
+            height: host_cam_dims.and_then(|d| d.1),
+        });
     }
 
     let lang = doc
@@ -1331,7 +1335,7 @@ pub fn replace_inserted_speech_clip(
         provider: provider.to_owned(),
         voice_id: voice_id.to_owned(),
         mode,
-        webcam_mode,
+        webcam_mode: effective_webcam_mode,
         parent_source_asset_id: old_meta.parent_source_asset_id.clone(),
         split_source_sec: old_meta.split_source_sec,
         animated_webcam_path: effective_webcam_path,
@@ -1958,6 +1962,92 @@ mod tests {
                 .webcam_mode,
             InsertedWebcamMode::AnimatePip
         );
+        assert_eq!(
+            doc.timeline.clips[1]
+                .inserted_speech
+                .as_ref()
+                .unwrap()
+                .animated_webcam_path
+                .as_deref(),
+            Some("bridge.mp4")
+        );
+
+        // 2b. Atomic voice + lip-sync invariant: regenerating with a new voice + NEW lip-sync
+        //     replaces BOTH, and regenerating with NO lip-sync clears any stale webcam track so a
+        //     desynchronized previous lip-sync video can NEVER survive!
+        let _ = replace_inserted_speech_clip(
+            &mut doc,
+            &outcome.clip_id,
+            "Freshly updated voice and synced lips",
+            "fal",
+            "voice_clone_1",
+            InsertedSpeechMode::Voice,
+            InsertedWebcamMode::AnimatePip,
+            Some("synth_3.mp4"),
+            Some("bridge_v2.mp4".into()),
+            4.2,
+        )
+        .unwrap();
+        let synth_asset_id = doc.timeline.clips[1].asset_id.clone();
+        assert_eq!(
+            doc.timeline.clips[1]
+                .inserted_speech
+                .as_ref()
+                .unwrap()
+                .animated_webcam_path
+                .as_deref(),
+            Some("bridge_v2.mp4")
+        );
+        assert_eq!(
+            doc.assets
+                .iter()
+                .find(|a| a.id == synth_asset_id)
+                .unwrap()
+                .camera_track
+                .as_ref()
+                .map(|c| c.source_path.as_str()),
+            Some("bridge_v2.mp4")
+        );
+        let _ = replace_inserted_speech_clip(
+            &mut doc,
+            &outcome.clip_id,
+            "Audio only regeneration clears stale webcam",
+            "fal",
+            "voice_clone_1",
+            InsertedSpeechMode::Voice,
+            InsertedWebcamMode::HideWebcam,
+            Some("synth_4.mp4"),
+            None,
+            3.5,
+        )
+        .unwrap();
+        assert!(
+            doc.timeline.clips[1]
+                .inserted_speech
+                .as_ref()
+                .unwrap()
+                .animated_webcam_path
+                .is_none(),
+            "stale lip-sync path MUST be cleared when regenerated without webcam video"
+        );
+        assert!(
+            doc.assets
+                .iter()
+                .find(|a| a.id == synth_asset_id)
+                .unwrap()
+                .camera_track
+                .is_none(),
+            "stale asset.camera_track MUST be cleared when regenerated without webcam video"
+        );
+        assert_eq!(
+            doc.timeline.clips[1]
+                .inserted_speech
+                .as_ref()
+                .unwrap()
+                .webcam_mode,
+            InsertedWebcamMode::HideWebcam
+        );
+        assert!(doc.timeline.clips[1].forced_layout_preset().is_some());
 
         // 3. Remove inserted speech clip -> rejoins c1 + right half cleanly back to 10.0s!
         assert!(remove_inserted_speech_clip(&mut doc, &outcome.clip_id));

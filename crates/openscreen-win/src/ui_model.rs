@@ -1055,8 +1055,6 @@ pub enum InspectorControlAction {
     SelectInsertedClipVoice(String),
     SetInsertedClipSubtitleOnly(bool),
     RegenerateInsertedSpeechClip(String),
-    AnimateInsertedSpeechWebcam(String),
-    SetInsertedSpeechHideWebcam(String),
     DeleteInsertedSpeechClip(String),
     BeginInlineEditInsertedClip(String),
     DismissTranscriptInsertBanner,
@@ -1391,6 +1389,7 @@ pub struct EditorLayout {
     pub inspector_body_rect: RectF,
     pub inspector_content_height: f32,
     pub inspector_help_btn: RectF,
+    pub inspector_settings_btn: Option<RectF>,
     pub inspector_collapse_btn: RectF,
     pub inspector_header_action_btn: Option<RectF>,
     pub inspector_facet_btns: Vec<(InspectorFacet, RectF)>,
@@ -3482,7 +3481,7 @@ pub struct EditorPilotState {
     pub inserted_clip_edit_provider: String,
     pub inserted_clip_edit_voice: String,
     pub inserted_clip_edit_subtitle_only: bool,
-    pub inserted_clip_animate_busy: bool,
+    pub updating_inserted_clip_id: Option<String>,
     pub inserted_clip_status: String,
     // Round 15.5 — Live ElevenLabs voice catalog (`GET /v1/voices`) & Instant Voice Cloning
     pub elevenlabs_voices: Vec<crate::settings_store::TtsVoiceOption>,
@@ -4101,7 +4100,7 @@ impl EditorPilotState {
             inserted_clip_edit_provider: crate::settings_store::DEFAULT_TTS_PROVIDER_ID.into(),
             inserted_clip_edit_voice: crate::settings_store::AUTO_CLONE_VOICE_ID.into(),
             inserted_clip_edit_subtitle_only: false,
-            inserted_clip_animate_busy: false,
+            updating_inserted_clip_id: None,
             inserted_clip_status: String::new(),
             elevenlabs_voices: Vec::new(),
             elevenlabs_voices_loading: false,
@@ -4825,93 +4824,6 @@ impl EditorPilotState {
         } else {
             target.timeline_end_sec
         })
-    }
-
-    /// Return the existing generated webcam video path for an inserted speech clip if present and on disk.
-    pub fn inserted_clip_existing_webcam_path(&self, clip_id: &str) -> Option<String> {
-        let clip = self
-            .doc
-            .timeline
-            .clips
-            .iter()
-            .find(|c| c.id == clip_id && c.is_synth_speech())?;
-        let asset_cam = self
-            .doc
-            .assets
-            .iter()
-            .find(|a| a.id == clip.asset_id)
-            .and_then(|a| a.camera_track.as_ref())
-            .map(|ct| ct.source_path.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let meta_cam = clip
-            .inserted_speech
-            .as_ref()
-            .and_then(|m| m.animated_webcam_path.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let path = asset_cam.or(meta_cam)?;
-        if std::path::Path::new(path).is_file() {
-            Some(path.to_owned())
-        } else {
-            None
-        }
-    }
-
-    /// Instantly re-show an already-generated lip-synced webcam video on an inserted clip (`$0` API cost).
-    /// Returns `false` if no generated webcam video exists on disk yet (caller should spawn generation).
-    pub fn try_show_existing_inserted_webcam(&mut self, clip_id: &str) -> bool {
-        let Some(existing_path) = self.inserted_clip_existing_webcam_path(clip_id) else {
-            return false;
-        };
-        let prev = self.doc.clone();
-        let Some(clip_idx) = self
-            .doc
-            .timeline
-            .clips
-            .iter()
-            .position(|c| c.id == clip_id && c.is_synth_speech())
-        else {
-            return false;
-        };
-        let synth_asset_id = self.doc.timeline.clips[clip_idx].asset_id.clone();
-        let parent_cam_dims = self.doc.timeline.clips[clip_idx]
-            .inserted_speech
-            .as_ref()
-            .and_then(|m| {
-                self.doc
-                    .assets
-                    .iter()
-                    .find(|a| a.id == m.parent_source_asset_id)
-                    .and_then(|a| a.camera_track.as_ref())
-                    .map(|ct| (ct.width, ct.height))
-            });
-        if let Some(meta) = self.doc.timeline.clips[clip_idx].inserted_speech.as_mut() {
-            meta.webcam_mode = openscreen_core::document::InsertedWebcamMode::AnimatePip;
-            meta.animated_webcam_path = Some(existing_path.clone());
-        }
-        if let Some(asset) = self.doc.assets.iter_mut().find(|a| a.id == synth_asset_id) {
-            if let Some(ct) = asset.camera_track.as_mut() {
-                if ct.source_path.trim().is_empty() {
-                    ct.source_path = existing_path;
-                }
-                ct.visible = true;
-            } else {
-                asset.camera_track = Some(openscreen_core::document::AxcutCameraTrack {
-                    source_path: existing_path,
-                    start_ms: 0.0,
-                    offset_ms: 0,
-                    visible: true,
-                    width: parent_cam_dims.and_then(|d| d.0),
-                    height: parent_cam_dims.and_then(|d| d.1),
-                });
-            }
-        }
-        self.history.push_snapshot("Show webcam on inserted speech", prev);
-        self.dirty = true;
-        self.scene_dirty = true;
-        self.inserted_clip_status = "Webcam shown on inserted clip".into();
-        true
     }
 
     pub fn has_clearable_timeline_regions(&self) -> bool {
@@ -7442,8 +7354,7 @@ impl EditorPilotState {
             | InspectorControlAction::ResetProjectVoiceClone
             | InspectorControlAction::SubmitTranscriptInsert
             | InspectorControlAction::CancelTranscriptInsert
-            | InspectorControlAction::RegenerateInsertedSpeechClip(_)
-            | InspectorControlAction::AnimateInsertedSpeechWebcam(_) => {
+            | InspectorControlAction::RegenerateInsertedSpeechClip(_) => {
                 // Async off-thread voice fetch/cloning/synthesis/ffmpeg/continuity handled in `win_shell.rs`.
             }
             InspectorControlAction::SelectInsertedSpeechClip(clip_id) => {
@@ -7509,34 +7420,6 @@ impl EditorPilotState {
             InspectorControlAction::SetInsertedClipSubtitleOnly(sub_only) => {
                 self.inserted_clip_edit_subtitle_only = sub_only;
             }
-            InspectorControlAction::SetInsertedSpeechHideWebcam(clip_id) => {
-                let prev = self.doc.clone();
-                if let Some(clip_idx) = self
-                    .doc
-                    .timeline
-                    .clips
-                    .iter()
-                    .position(|c| c.id == clip_id && c.is_synth_speech())
-                {
-                    let synth_asset_id = self.doc.timeline.clips[clip_idx].asset_id.clone();
-                    if let Some(meta) = self.doc.timeline.clips[clip_idx].inserted_speech.as_mut() {
-                        meta.webcam_mode =
-                            openscreen_core::document::InsertedWebcamMode::HideWebcam;
-                    }
-                    // Preserve `asset.camera_track` (keep `source_path` intact so toggling back on
-                    // re-enables the generated lip-sync video in 0 ms without a paid API call!).
-                    if let Some(asset) = self.doc.assets.iter_mut().find(|a| a.id == synth_asset_id) {
-                        if let Some(ct) = asset.camera_track.as_mut() {
-                            ct.visible = false;
-                        }
-                    }
-                    self.history.push_snapshot("Hide webcam on inserted speech", prev);
-                    self.dirty = true;
-                    self.scene_dirty = true;
-                    self.inserted_clip_status =
-                        "Webcam hidden during inserted clip (generated video kept)".into();
-                }
-            }
             InspectorControlAction::DeleteInsertedSpeechClip(clip_id) => {
                 let prev = self.doc.clone();
                 if crate::transcript_ops::remove_inserted_speech_clip(&mut self.doc, &clip_id) {
@@ -7544,8 +7427,16 @@ impl EditorPilotState {
                     if self.selected_inserted_clip_id.as_deref() == Some(clip_id.as_str()) {
                         self.selected_inserted_clip_id = None;
                     }
+                    if self.updating_inserted_clip_id.as_deref() == Some(clip_id.as_str()) {
+                        self.updating_inserted_clip_id = None;
+                    }
                     if self.selected_id.as_deref() == Some(clip_id.as_str()) {
                         self.selected_id = None;
+                    }
+                    if self.focused_input == Some(InputFocusTarget::InsertedClipEditText) {
+                        self.focused_input = None;
+                        self.inline_caret_char = 0;
+                        self.inline_sel_anchor_char = None;
                     }
                     self.dirty = true;
                     self.scene_dirty = true;
@@ -10882,16 +10773,6 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
     };
     let insp_header_h = 52.0_f32;
     let is_selection_pane = state.mode == EditorWorkspaceMode::Edit && state.selected_id.is_some();
-    let inspector_collapse_btn = if is_selection_pane {
-        hidden_rect
-    } else {
-        RectF {
-            x: inspector.x + (inspector.width - 39.0).max(0.0),
-            y: inspector.y + 16.0,
-            width: 26.0,
-            height: 26.0,
-        }
-    };
     let is_captions_pane = state.mode == EditorWorkspaceMode::Edit
         && state.selected_id.is_none()
         && state.facet == InspectorFacet::Transcript
@@ -10900,15 +10781,40 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         && state.selected_id.is_none()
         && state.facet == InspectorFacet::Transcript
         && state.transcript_subtab == TranscriptSubtab::Transcript;
-    let inspector_help_btn = if is_captions_pane || is_selection_pane {
+    let inspector_collapse_btn = if is_selection_pane {
         hidden_rect
     } else {
+        let right_off = if is_transcript_pane { 36.0 } else { 39.0 };
         RectF {
-            x: inspector.x + (inspector.width - 76.0).max(0.0),
+            x: inspector.x + (inspector.width - right_off).max(0.0),
             y: inspector.y + 16.0,
             width: 26.0,
             height: 26.0,
         }
+    };
+    let inspector_help_btn = if is_captions_pane || is_selection_pane {
+        hidden_rect
+    } else {
+        let right_off = if is_transcript_pane { 66.0 } else { 76.0 };
+        RectF {
+            x: inspector.x + (inspector.width - right_off).max(0.0),
+            y: inspector.y + 16.0,
+            width: 26.0,
+            height: 26.0,
+        }
+    };
+    let inspector_settings_btn = if show_right_inspector
+        && effective_inspector_w > 0.0
+        && is_transcript_pane
+    {
+        Some(RectF {
+            x: inspector.x + (inspector.width - 96.0).max(0.0),
+            y: inspector.y + 16.0,
+            width: 26.0,
+            height: 26.0,
+        })
+    } else {
+        None
     };
     let inspector_header_action_btn = if show_right_inspector && effective_inspector_w > 0.0 {
         if is_selection_pane {
@@ -10920,9 +10826,9 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
             })
         } else if is_transcript_pane {
             Some(RectF {
-                x: inspector_help_btn.x - 101.0,
+                x: inspector.x + (inspector.width - 190.0).max(0.0),
                 y: inspector.y + 14.0,
-                width: 94.0,
+                width: 88.0,
                 height: 30.0,
             })
         } else if is_captions_pane {
@@ -12878,6 +12784,7 @@ pub fn compute_editor_layout(state: &EditorPilotState, width: f32, height: f32) 
         inspector_body_rect,
         inspector_content_height,
         inspector_help_btn,
+        inspector_settings_btn,
         inspector_collapse_btn,
         inspector_header_action_btn,
         inspector_facet_btns,
@@ -13484,6 +13391,13 @@ pub fn hit_test_editor_ui(
                 };
                 return Some(UiControlHit::PanelControl(
                     InspectorControlAction::SetTranscriptSubtab(target_tab),
+                ));
+            }
+        }
+        if let Some(set_btn) = layout.inspector_settings_btn {
+            if set_btn.contains(px, py) {
+                return Some(UiControlHit::PanelControl(
+                    InspectorControlAction::OpenVoiceSettings,
                 ));
             }
         }
@@ -14160,6 +14074,24 @@ pub fn build_uia_tree(state: &EditorPilotState, layout: &EditorLayout) -> UiAuto
                 locale: state.locale.clone(),
                 rtl: layout.rtl,
                 bounds: act_btn,
+                value: None,
+                children: Vec::new(),
+            });
+        }
+        if let Some(set_btn) = layout.inspector_settings_btn {
+            inspector_children.push(UiAutomationNode {
+                automation_id: "inspector.aiSettings".into(),
+                role: UiaRole::Button,
+                name: state
+                    .tr_bi(
+                        "settings.transcript.aiSettingsTip",
+                        "AI Settings",
+                        "Paramètres IA",
+                    )
+                    .into(),
+                locale: state.locale.clone(),
+                rtl: layout.rtl,
+                bounds: set_btn,
                 value: None,
                 children: Vec::new(),
             });
@@ -15541,6 +15473,23 @@ pub fn resolve_editor_tooltip(
 
         // ── 4. Inspector Header & Icon-Only Controls ─────────────────────────
         if layout.inspector.width > 0.0 {
+            if let Some(set_btn) = layout.inspector_settings_btn {
+                if set_btn.contains(px, py) {
+                    return Some(tip(
+                        "insp.aiSettings",
+                        state
+                            .tr_bi(
+                                "editor.inspector.aiSettingsTip",
+                                "AI Settings (Voice & Avatar)",
+                                "Paramètres IA (Voix & Avatar)",
+                            )
+                            .to_string(),
+                        None,
+                        set_btn,
+                        TooltipSide::Bottom,
+                    ));
+                }
+            }
             if layout.inspector_help_btn.width > 0.0 && layout.inspector_help_btn.contains(px, py) {
                 return Some(tip(
                     "insp.help",
@@ -15664,26 +15613,48 @@ pub fn resolve_editor_tooltip(
                                 TooltipSide::Top,
                             ));
                         }
-                        InspectorControlAction::SetInsertedSpeechHideWebcam(_) => {
+                        InspectorControlAction::SubmitTranscriptInsert => {
                             return Some(tip(
-                                "insp.synth.camHide",
-                                "Hide webcam on this inserted clip (keeps generated video)"
+                                "insp.inline.commit",
+                                state
+                                    .tr_bi(
+                                        "settings.transcript.commitInsertTip",
+                                        "Generate voice & lip-sync",
+                                        "Générer la voix et le lip-sync",
+                                    )
                                     .to_string(),
-                                None,
+                                Some("Enter".into()),
                                 ctrl.rect,
                                 TooltipSide::Top,
                             ));
                         }
-                        InspectorControlAction::AnimateInsertedSpeechWebcam(cid) => {
-                            let has_gen = state.inserted_clip_existing_webcam_path(cid).is_some();
-                            let msg = if has_gen {
-                                "Show already-generated webcam video (instant)"
-                            } else {
-                                "Generate lip-synced webcam video for this clip"
-                            };
+                        InspectorControlAction::RegenerateInsertedSpeechClip(_) => {
                             return Some(tip(
-                                "insp.synth.camShow",
-                                msg.to_string(),
+                                "insp.inline.regen",
+                                state
+                                    .tr_bi(
+                                        "settings.transcript.regenInsertTip",
+                                        "Regenerate voice & lip-sync",
+                                        "Régénérer la voix et le lip-sync",
+                                    )
+                                    .to_string(),
+                                Some("Enter".into()),
+                                ctrl.rect,
+                                TooltipSide::Top,
+                            ));
+                        }
+                        InspectorControlAction::DeleteInsertedSpeechClip(_)
+                            if ctrl.id == "tr.inline.delete" || ctrl.id.starts_with("tr.delSynth.") =>
+                        {
+                            return Some(tip(
+                                &format!("insp.delSynth.{}", ctrl.id),
+                                state
+                                    .tr_bi(
+                                        "settings.transcript.deleteInsertedTip",
+                                        "Delete inserted speech",
+                                        "Supprimer l'insertion vocale",
+                                    )
+                                    .to_string(),
                                 None,
                                 ctrl.rect,
                                 TooltipSide::Top,

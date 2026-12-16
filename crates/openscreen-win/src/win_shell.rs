@@ -611,7 +611,6 @@ struct AsyncAiJobState {
     pending_update_version: Option<String>,
     pending_inserted_speech: Option<InsertedSpeechJobResult>,
     pending_inserted_speech_error: Option<String>,
-    pending_inserted_webcam: Option<InsertedWebcamJobResult>,
     pending_elevenlabs_voices: Option<Result<Vec<crate::settings_store::TtsVoiceOption>, String>>,
     pending_elevenlabs_caps: Option<crate::settings_store::ElevenLabsKeyCapabilities>,
     pending_voice_clone: Option<Result<crate::settings_store::TtsVoiceOption, String>>,
@@ -632,15 +631,12 @@ enum InsertedSpeechJobResult {
         provider: String,
         voice_id: String,
         mode: openscreen_core::document::InsertedSpeechMode,
+        webcam_mode: openscreen_core::document::InsertedWebcamMode,
         clip_media_path: String,
+        animated_webcam_path: Option<String>,
         duration_sec: f64,
+        completion_notice: Option<String>,
     },
-}
-
-struct InsertedWebcamJobResult {
-    clip_id: String,
-    webcam_mp4_path: Option<String>,
-    status_message: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2334,6 +2330,7 @@ impl Win32PilotSession {
             if let Some(err) = ai.pending_inserted_speech_error.take() {
                 let _ = ai.inserted_speech_progress.take();
                 self.ctx.state.transcript_insert_busy = false;
+                self.ctx.state.updating_inserted_clip_id = None;
                 self.ctx.state.transcript_insert_status.clear();
                 self.ctx.state.inserted_clip_status.clear();
                 self.ctx.state.transcript_insert_error = Some(err.clone());
@@ -2392,6 +2389,7 @@ impl Win32PilotSession {
             }
             if let Some(done) = ai.pending_inserted_speech.take() {
                 self.ctx.state.transcript_insert_busy = false;
+                self.ctx.state.updating_inserted_clip_id = None;
                 self.ctx.state.transcript_insert_error = None;
                 let prev = self.ctx.state.doc.clone();
                 match done {
@@ -2457,20 +2455,12 @@ impl Win32PilotSession {
                         provider,
                         voice_id,
                         mode,
+                        webcam_mode,
                         clip_media_path,
+                        animated_webcam_path,
                         duration_sec,
+                        completion_notice,
                     } => {
-                        let cur_webcam_mode = self
-                            .ctx
-                            .state
-                            .doc
-                            .timeline
-                            .clips
-                            .iter()
-                            .find(|c| c.id == clip_id)
-                            .and_then(|c| c.inserted_speech.as_ref())
-                            .map(|m| m.webcam_mode)
-                            .unwrap_or_default();
                         match crate::transcript_ops::replace_inserted_speech_clip(
                             &mut self.ctx.state.doc,
                             &clip_id,
@@ -2478,9 +2468,9 @@ impl Win32PilotSession {
                             &provider,
                             &voice_id,
                             mode,
-                            cur_webcam_mode,
+                            webcam_mode,
                             Some(&clip_media_path),
-                            None,
+                            animated_webcam_path,
                             duration_sec,
                         ) {
                             Ok(outcome) => {
@@ -2496,6 +2486,7 @@ impl Win32PilotSession {
                                     self.ctx.state.focused_input = None;
                                 }
                                 self.ctx.state.transcript_insert_error = None;
+                                self.ctx.state.timeline_sec = outcome.timeline_start_sec;
                                 self.ctx.gpu.reset_compositor_session();
                                 spawn_decode_audio_for_doc_opts(
                                     &self.ctx.state.doc,
@@ -2503,10 +2494,19 @@ impl Win32PilotSession {
                                     false,
                                 );
                                 sync_audio_settings_to_mixer(&self.ctx.state, &self.ctx.audio);
-                                let msg = format!("Regenerated speech ({:.1}s)", outcome.duration_sec);
+                                self.ctx.audio_clock.request_seek(outcome.timeline_start_sec);
                                 self.ctx.state.transcript_insert_status.clear();
                                 self.ctx.state.inserted_clip_status.clear();
-                                self.ctx.state.status_banner = Some(msg);
+                                if let Some(notice) = completion_notice {
+                                    self.ctx.state.transcript_insert_notice = Some(notice.clone());
+                                    self.ctx.state.status_banner = Some(notice);
+                                } else {
+                                    self.ctx.state.transcript_insert_notice = None;
+                                    self.ctx.state.status_banner = Some(format!(
+                                        "Updated speech ({:.1}s)",
+                                        outcome.duration_sec
+                                    ));
+                                }
                             }
                             Err(err) => {
                                 let msg = format!("Regenerate speech failed: {err:#}");
@@ -2518,53 +2518,6 @@ impl Win32PilotSession {
                         }
                     }
                 }
-                self.ctx.layout_dirty = true;
-                self.ctx.needs_render = true;
-                self.ctx.uia_deferred = true;
-            }
-            if let Some(cam_done) = ai.pending_inserted_webcam.take() {
-                self.ctx.state.inserted_clip_animate_busy = false;
-                if let Some(mp4) = cam_done.webcam_mp4_path {
-                    let prev = self.ctx.state.doc.clone();
-                    if let Some(clip) = self
-                        .ctx
-                        .state
-                        .doc
-                        .timeline
-                        .clips
-                        .iter()
-                        .find(|c| c.id == cam_done.clip_id && c.is_synth_speech())
-                        .cloned()
-                    {
-                        if let Some(meta) = clip.inserted_speech {
-                            let dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.25);
-                            if crate::transcript_ops::replace_inserted_speech_clip(
-                                &mut self.ctx.state.doc,
-                                &cam_done.clip_id,
-                                &meta.text,
-                                &meta.provider,
-                                &meta.voice_id,
-                                meta.mode,
-                                openscreen_core::document::InsertedWebcamMode::AnimatePip,
-                                None,
-                                Some(mp4),
-                                dur,
-                            )
-                            .is_ok()
-                            {
-                                self.ctx
-                                    .state
-                                    .history
-                                    .push_snapshot("Animate inserted speech webcam (PiP)", prev);
-                                self.ctx.state.dirty = true;
-                                self.ctx.state.scene_dirty = true;
-                                self.ctx.gpu.reset_compositor_session();
-                            }
-                        }
-                    }
-                }
-                self.ctx.state.inserted_clip_status = cam_done.status_message.clone();
-                self.ctx.state.status_banner = Some(cam_done.status_message);
                 self.ctx.layout_dirty = true;
                 self.ctx.needs_render = true;
                 self.ctx.uia_deferred = true;
@@ -4185,12 +4138,34 @@ unsafe extern "system" fn editor_wnd_proc(
                         Some(InputFocusTarget::InsertedClipEditText) => {
                             if ch == '\x08' {
                                 ctx.input_all_selected = false;
-                                let _ = ctx.state.inline_backspace();
+                                if ctx.state.inserted_clip_edit_text.is_empty() {
+                                    if let Some(cid) = ctx.state.selected_inserted_clip_id.clone() {
+                                        handle_ui_hit(
+                                            hwnd,
+                                            ctx,
+                                            UiControlHit::PanelControl(
+                                                InspectorControlAction::DeleteInsertedSpeechClip(cid),
+                                            ),
+                                        );
+                                    }
+                                } else {
+                                    let _ = ctx.state.inline_backspace();
+                                }
                                 ctx.uia_deferred = true;
                             } else if ch == '\r' || ch == '\n' {
                                 ctx.input_all_selected = false;
                                 if let Some(cid) = ctx.state.selected_inserted_clip_id.clone() {
-                                    spawn_inserted_speech_job(ctx, Some(cid));
+                                    if ctx.state.inserted_clip_edit_text.trim().is_empty() {
+                                        handle_ui_hit(
+                                            hwnd,
+                                            ctx,
+                                            UiControlHit::PanelControl(
+                                                InspectorControlAction::DeleteInsertedSpeechClip(cid),
+                                            ),
+                                        );
+                                    } else {
+                                        spawn_inserted_speech_job(ctx, Some(cid));
+                                    }
                                 }
                                 ctx.uia_deferred = true;
                             } else if !ch.is_control() {
@@ -6095,7 +6070,7 @@ unsafe extern "system" fn editor_wnd_proc(
                                 .is_some_and(|b| b.contains(x, y))
                     }) {
                         if pill.is_synth_speech {
-                            ctx.state.select_inserted_speech_clip(&pill.id);
+                            let _ = ctx.state.begin_inline_edit_inserted_clip(&pill.id);
                         } else {
                             handle_ui_hit(
                                 hwnd,
@@ -8213,7 +8188,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::CancelTranscriptInsert => {
                     ctx.tts_cancel.store(true, Ordering::Relaxed);
                     ctx.state.transcript_insert_busy = false;
-                    ctx.state.inserted_clip_animate_busy = false;
+                    ctx.state.updating_inserted_clip_id = None;
                     ctx.state.transcript_insert_status.clear();
                     ctx.state.inserted_clip_status.clear();
                     ctx.state.status_banner = Some("Cancelled inserted speech generation".into());
@@ -8227,19 +8202,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
                 }
-                InspectorControlAction::AnimateInsertedSpeechWebcam(cid) => {
-                    if ctx.state.try_show_existing_inserted_webcam(&cid) {
-                        ctx.gpu.reset_compositor_session();
-                        ctx.audio_clock.request_seek(ctx.state.timeline_sec);
-                    } else {
-                        spawn_animate_inserted_webcam_job(ctx, cid);
-                    }
-                    ctx.layout_dirty = true;
-                    ctx.needs_render = true;
-                    ctx.uia_deferred = true;
-                }
-                InspectorControlAction::SetInsertedSpeechHideWebcam(_)
-                | InspectorControlAction::DeleteInsertedSpeechClip(_) => {
+                InspectorControlAction::DeleteInsertedSpeechClip(_) => {
                     ctx.state.apply_panel_action(act);
                     let max_t = raw_timeline_duration_sec(&ctx.state.doc).max(0.0);
                     ctx.state.timeline_sec = ctx.state.timeline_sec.clamp(0.0, max_t);
@@ -10029,7 +9992,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             ctx.state.inserted_clip_edit_text.trim().to_owned(),
             active_settings_provider,
             active_settings_voice,
-            ctx.state.inserted_clip_edit_subtitle_only,
+            ctx.state.transcript_insert_subtitle_only,
         )
     } else {
         (
@@ -10181,8 +10144,9 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
             && (voice.trim().is_empty() || voice == crate::settings_store::AUTO_CLONE_VOICE_ID))
             || (provider == "elevenlabs" && voice == crate::settings_store::AUTO_CLONE_VOICE_ID));
     let need_clone_now = wants_auto_clone && cached_clone_id.is_none();
+    // Atomic voice + lip-sync SSOT: BOTH initial insertion AND regeneration generate voice + lip-sync
+    // together in a single pass so voice and webcam lip movement can NEVER desynchronize!
     let wants_animate_pip = !subtitle_only
-        && regenerate_clip_id.is_none()
         && caption_lane != "voiceover"
         && matches!(provider.as_str(), "fal" | "elevenlabs")
         && ctx.state.transcript_insert_animate_pip
@@ -10219,6 +10183,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
     ctx.tts_cancel.store(false, Ordering::Relaxed);
     let cancel_flag = Arc::clone(&ctx.tts_cancel);
     ctx.state.transcript_insert_busy = true;
+    ctx.state.updating_inserted_clip_id = regenerate_clip_id.clone();
     ctx.state.transcript_insert_error = None;
     ctx.state.transcript_insert_notice = None;
     ctx.state.inserted_clip_status.clear();
@@ -10443,7 +10408,7 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
         if wants_animate_pip {
             if let Some((cam_path, cam_w, cam_h)) = host_webcam_info.as_ref() {
                 push_progress(format!(
-                    "Step {total_steps}/{total_steps} · Generating webcam PiP lip-sync…"
+                    "Step {total_steps}/{total_steps} · Animating webcam lip-sync…"
                 ));
                 match crate::settings_store::generate_webcam_continuity_clip_with_options(
                     &config_dir,
@@ -10464,13 +10429,12 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                 ) {
                     Ok(crate::settings_store::ContinuityVideoOutcome::Ready {
                         webcam_mp4_path,
-                        summary,
+                        ..
                     }) => {
                         final_webcam_mode =
                             openscreen_core::document::InsertedWebcamMode::AnimatePip;
                         final_animated_webcam_path =
                             Some(webcam_mp4_path.to_string_lossy().into_owned());
-                        completion_notice = Some(summary);
                     }
                     Ok(crate::settings_store::ContinuityVideoOutcome::FallbackToHideWebcam {
                         reason,
@@ -10511,8 +10475,11 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                     provider,
                     voice_id: effective_voice,
                     mode,
+                    webcam_mode: final_webcam_mode,
                     clip_media_path: clip_media_str,
+                    animated_webcam_path: final_animated_webcam_path,
                     duration_sec: dur_sec,
+                    completion_notice,
                 });
             } else {
                 j.pending_inserted_speech = Some(InsertedSpeechJobResult::Splice {
@@ -10534,150 +10501,6 @@ fn spawn_inserted_speech_job(ctx: &mut EditorWindowCtx, regenerate_clip_id: Opti
                     },
                     completion_notice,
                 });
-            }
-        }
-    });
-}
-
-fn spawn_animate_inserted_webcam_job(ctx: &mut EditorWindowCtx, clip_id: String) {
-    if ctx.state.inserted_clip_animate_busy {
-        return;
-    }
-    let Some(clip) = ctx
-        .state
-        .doc
-        .timeline
-        .clips
-        .iter()
-        .find(|c| c.id == clip_id && c.is_synth_speech())
-        .cloned()
-    else {
-        return;
-    };
-    let Some(meta) = clip.inserted_speech else {
-        return;
-    };
-    let parent_asset = ctx
-        .state
-        .doc
-        .assets
-        .iter()
-        .find(|a| a.id == meta.parent_source_asset_id);
-    let Some(cam) = parent_asset
-        .and_then(|a| a.camera_track.as_ref())
-        .filter(|c| c.visible && !c.source_path.is_empty())
-    else {
-        let msg = "Host clip has no webcam recording to animate".to_owned();
-        ctx.state.inserted_clip_status = msg.clone();
-        ctx.state.status_banner = Some(msg);
-        return;
-    };
-
-    let vault = open_native_vault();
-    let provider = if crate::settings_store::is_tts_provider_enabled(&meta.provider) {
-        meta.provider.clone()
-    } else {
-        crate::settings_store::DEFAULT_TTS_PROVIDER_ID.to_owned()
-    };
-    let fal_video_model = ctx.state.fal_video_model.clone();
-    let fal_video_resolution = ctx.state.fal_video_resolution.clone();
-    let fal_lipsync_mode = ctx.state.fal_lipsync_mode.clone();
-    let api_key = match resolve_tts_api_key(vault.as_ref(), &provider) {
-        Ok((Some(sec), _)) => sec.expose().to_owned(),
-        _ => {
-            let msg = format!(
-                "No API key configured for {provider} — kept audio with webcam hidden"
-            );
-            ctx.state.inserted_clip_status = msg.clone();
-            ctx.state.status_banner = Some(msg);
-            return;
-        }
-    };
-
-    let synth_asset_path = ctx
-        .state
-        .doc
-        .assets
-        .iter()
-        .find(|a| a.id == clip.asset_id)
-        .map(|a| PathBuf::from(&a.original_path));
-    let host_cam_path = PathBuf::from(&cam.source_path);
-    let cam_w = cam.width.unwrap_or(1280);
-    let cam_h = cam.height.unwrap_or(720);
-    let fps = parent_asset
-        .and_then(|a| a.video.as_ref())
-        .map(|v| v.fps.clamp(15.0, 60.0))
-        .unwrap_or(30.0);
-    let dur = (clip.timeline_end_sec - clip.timeline_start_sec).max(0.35);
-
-    ctx.tts_cancel.store(false, Ordering::Relaxed);
-    let cancel_flag = Arc::clone(&ctx.tts_cancel);
-    ctx.state.inserted_clip_animate_busy = true;
-    let msg = format!("Animating PiP webcam continuity via {provider}…");
-    ctx.state.inserted_clip_status = msg.clone();
-    ctx.state.status_banner = Some(msg);
-
-    let ai_arc = Arc::clone(&ctx.ai_job);
-    let config_dir = ctx.state.settings_dir.clone();
-    let text = meta.text;
-    let cut_sec = meta.split_source_sec;
-
-    std::thread::spawn(move || {
-        // Extract temporary 48kHz WAV from the clip MP4 if needed for lip-sync providers.
-        let extracted_wav = config_dir
-            .join("tts_cache")
-            .join(format!("{}.wav", next_unique_id("lip_audio")));
-        let audio_wav = synth_asset_path.as_deref().and_then(|p| {
-            crate::settings_store::transcode_audio_to_wav_48k(p, &extracted_wav)
-                .ok()
-                .map(|_| extracted_wav.clone())
-        });
-        let outcome = crate::settings_store::generate_webcam_continuity_clip_with_options(
-            &config_dir,
-            &provider,
-            &api_key,
-            &text,
-            &host_cam_path,
-            cut_sec,
-            audio_wav.as_deref(),
-            dur,
-            cam_w,
-            cam_h,
-            fps,
-            (provider == "fal").then_some(fal_video_model.as_str()),
-            (provider == "fal").then_some(fal_video_resolution.as_str()),
-            (provider == "fal").then_some(fal_lipsync_mode.as_str()),
-            &cancel_flag,
-        );
-        let _ = std::fs::remove_file(&extracted_wav);
-        if let Ok(mut j) = ai_arc.lock() {
-            match outcome {
-                Ok(crate::settings_store::ContinuityVideoOutcome::Ready {
-                    webcam_mp4_path,
-                    summary,
-                }) => {
-                    j.pending_inserted_webcam = Some(InsertedWebcamJobResult {
-                        clip_id,
-                        webcam_mp4_path: Some(webcam_mp4_path.to_string_lossy().into_owned()),
-                        status_message: summary,
-                    });
-                }
-                Ok(crate::settings_store::ContinuityVideoOutcome::FallbackToHideWebcam {
-                    reason,
-                }) => {
-                    j.pending_inserted_webcam = Some(InsertedWebcamJobResult {
-                        clip_id,
-                        webcam_mp4_path: None,
-                        status_message: reason,
-                    });
-                }
-                Err(err) => {
-                    j.pending_inserted_webcam = Some(InsertedWebcamJobResult {
-                        clip_id,
-                        webcam_mp4_path: None,
-                        status_message: format!("Webcam continuity skipped: {err:#}"),
-                    });
-                }
             }
         }
     });
@@ -11303,6 +11126,9 @@ fn map_uia_action_to_hit(
         "rail.Cursor" => Some(UiControlHit::SelectFacet(InspectorFacet::Cursor)),
         "rail.Transcript" => Some(UiControlHit::SelectFacet(InspectorFacet::Transcript)),
         "rail.editClip" => Some(UiControlHit::OpenEditClip(None)),
+        "inspector.aiSettings" => Some(UiControlHit::PanelControl(
+            InspectorControlAction::OpenVoiceSettings,
+        )),
         "inspector.help" => Some(UiControlHit::ToggleInspectorHelp),
         "inspector.collapse" => Some(UiControlHit::ToggleInspectorOpen),
         "inspector.captionsBtn" => Some(UiControlHit::PanelControl(

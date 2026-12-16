@@ -14,7 +14,7 @@ use crate::captions::{
 use crate::document::{
     AnnotationType, ArrowDirection, AudioTrackKind, AxcutAnnotationRegion, AxcutAsset, AxcutClip,
     AxcutDocument, BlurColor, BlurShape, BlurType, FontStyleKind, FontWeightKind,
-    InsertedSpeechMode, InsertedWebcamMode, LayoutPreset, Rotation3DPreset, TextAlignKind,
+    InsertedSpeechMode, LayoutPreset, Rotation3DPreset, TextAlignKind,
     TextAnimationKind, TextDecorationKind, ZoomFocusMode,
 };
 use crate::layout_regions::{
@@ -639,23 +639,21 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
         .filter_map(|clip| {
             let asset = assets.get(clip.asset_id.as_str())?;
             let (webcam_path, webcam_offset_sec) = if let Some(meta) = &clip.inserted_speech {
-                match meta.webcam_mode {
-                    InsertedWebcamMode::HideWebcam => (String::new(), 0.0),
-                    InsertedWebcamMode::AnimatePip => {
-                        if let Some(p) = meta
-                            .animated_webcam_path
-                            .as_deref()
-                            .filter(|s| !s.trim().is_empty())
-                        {
-                            (p.to_owned(), 0.0)
-                        } else if let Some(cam) =
-                            asset.camera_track.as_ref().filter(|c| c.visible && !c.source_path.is_empty())
-                        {
-                            (cam.source_path.clone(), cam.offset_ms as f64 / 1000.0)
-                        } else {
-                            (String::new(), 0.0)
-                        }
-                    }
+                // Pure SSOT: camera stream exists iff a generated webcam video exists on this clip.
+                if let Some(p) = meta
+                    .animated_webcam_path
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    (p.to_owned(), 0.0)
+                } else if let Some(cam) = asset
+                    .camera_track
+                    .as_ref()
+                    .filter(|c| c.visible && !c.source_path.trim().is_empty())
+                {
+                    (cam.source_path.clone(), cam.offset_ms as f64 / 1000.0)
+                } else {
+                    (String::new(), 0.0)
                 }
             } else {
                 match &asset.camera_track {
@@ -1347,15 +1345,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
                 .and_then(|a| a.camera_track.as_ref())
                 .filter(|ct| ct.visible && !ct.source_path.trim().is_empty());
             let has_cam = if let Some(meta) = &clip.inserted_speech {
-                match meta.webcam_mode {
-                    InsertedWebcamMode::HideWebcam => false,
-                    InsertedWebcamMode::AnimatePip => {
-                        meta.animated_webcam_path
-                            .as_deref()
-                            .is_some_and(|p| !p.trim().is_empty())
-                            || cam_track.is_some()
-                    }
-                }
+                meta.has_generated_webcam() || cam_track.is_some()
             } else {
                 cam_track.is_some()
             };

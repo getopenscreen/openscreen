@@ -244,9 +244,9 @@ pub enum InsertedWebcamMode {
 }
 
 /// Metadata welded onto an atomic inserted-speech clip in the Main Clip Track.
-/// Controls forced internal layout compilation (`NoWebcam` vs `PictureInPicture`)
-/// without polluting `doc.layout_regions` / `LayoutLane`, locks clip drag-reorder,
-/// and enables clean `Clip A + Clip B` rejoin on deletion.
+/// Pure SSOT: whether the clip has a webcam stream is determined strictly by whether a
+/// generated lip-sync video exists (`animated_webcam_path`). Displaying or hiding the
+/// webcam is solely the layout layer's responsibility (`doc.layout_regions` / default preset).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InsertedSpeechMeta {
@@ -264,6 +264,15 @@ pub struct InsertedSpeechMeta {
     pub split_source_sec: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub animated_webcam_path: Option<String>,
+}
+
+impl InsertedSpeechMeta {
+    /// True iff a lip-synced webcam video was actually generated for this inserted clip.
+    pub fn has_generated_webcam(&self) -> bool {
+        self.animated_webcam_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -298,18 +307,19 @@ impl AxcutClip {
         self.inserted_speech.is_some()
     }
 
-    /// Forced internal webcam layout override for an atomic inserted-speech clip.
-    /// - `HideWebcam` (`Cam Off` / subtitle-only) has no webcam stream and compiles as `NoWebcam`
-    ///   without mutating `doc.layout_regions`.
-    /// - `AnimatePip` has an animated webcam stream and is **layout-agnostic** (`None`): it lives on
-    ///   the SSOT like original footage, so the document's layout layer (`webcamLayoutPreset` +
-    ///   `layout_regions`, including fullscreen `camera-only`, `dual-frame`, `vertical-stack`, or PiP)
-    ///   overlays directly on top of it.
+    /// Forced internal webcam layout override for an atomic inserted-speech clip (pure SSOT).
+    /// - When NO webcam video was generated (`!has_generated_webcam()`), the clip has no camera
+    ///   stream and compiles smoothly as `NoWebcam` without mutating `doc.layout_regions`.
+    /// - When a webcam video WAS generated (`has_generated_webcam()`), the clip is **100%
+    ///   layout-agnostic** (`None`): it lives on the SSOT like original footage, so the
+    ///   document's layout layer (`webcamLayoutPreset` + `layout_regions`, including fullscreen
+    ///   `camera-only`, `dual-frame`, `vertical-stack`, PiP, or `no-webcam`) overlays directly on top.
     pub fn forced_layout_preset(&self) -> Option<LayoutPreset> {
         let meta = self.inserted_speech.as_ref()?;
-        match meta.webcam_mode {
-            InsertedWebcamMode::HideWebcam => Some(LayoutPreset::NoWebcam),
-            InsertedWebcamMode::AnimatePip => None,
+        if meta.has_generated_webcam() {
+            None
+        } else {
+            Some(LayoutPreset::NoWebcam)
         }
     }
 }

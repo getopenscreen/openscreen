@@ -5594,6 +5594,114 @@ mod tests {
     }
 
     #[test]
+    fn round23b_native_textarea_ibeam_caret_selection_and_directwrite_hit_test() {
+        let mut state = EditorPilotState::new(
+            crate::ui_model::create_demo_project_document(),
+            crate::theme::ThemeMode::Dark,
+            "en",
+        );
+        state.facet = crate::ui_model::InspectorFacet::Layout;
+        state.cam_layout_preset = crate::ui_model::CamLayoutPreset::NoWebcam;
+
+        let tmp_dir = std::env::temp_dir().join(format!("os_txt_eng_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let p_png = tmp_dir.join("portrait.png");
+        let png = crate::avatar_store::encode_bgra_to_png(8, 8, &[200u8; 256]).unwrap();
+        std::fs::write(&p_png, &png).unwrap();
+        state.avatar_profile.portrait_path = Some(p_png.to_string_lossy().into_owned());
+
+        // Switch to `From script` textarea and verify I-beam cursor over `lay.av.script`
+        state.apply_panel_action(InspectorControlAction::SelectLayoutAvatarMode(1));
+        state.layout_avatar_script = "Bonjour OpenScreen natif\nLigne deux".into();
+        state.focus_text_input(
+            crate::ui_model::InputFocusTarget::LayoutAvatarScript,
+            None,
+            false,
+        );
+        let lay = compute_editor_layout(&state, 1440.0, 900.0);
+        let script_ctrl = lay
+            .inspector_controls
+            .iter()
+            .find(|c| c.id == "lay.av.script")
+            .expect("lay.av.script");
+        let cur = crate::ui_model::resolve_editor_cursor(
+            &state,
+            &lay,
+            script_ctrl.rect.x + 20.0,
+            script_ctrl.rect.y + 18.0,
+        );
+        assert_eq!(
+            cur,
+            crate::ui_model::NativeCursorKind::TextIbeam,
+            "hovering From script textarea MUST show I-beam cursor"
+        );
+
+        // Word selection, cut, mid-string caret insert, Shift+Arrows, Home/End, Ctrl+A
+        state.text_select_word_at(10); // inside "OpenScreen"
+        assert_eq!(state.text_selected_slice().as_deref(), Some("OpenScreen"));
+        assert_eq!(state.text_cut().as_deref(), Some("OpenScreen"));
+        assert_eq!(state.layout_avatar_script, "Bonjour  natif\nLigne deux");
+        assert!(state.text_insert_str("Studio"));
+        assert_eq!(state.layout_avatar_script, "Bonjour Studio natif\nLigne deux");
+
+        state.text_move_home(false);
+        assert_eq!(state.text_caret_clamped(), 0);
+        state.text_move_right(true, true); // Shift+Ctrl+Right selects "Bonjour "
+        assert_eq!(state.text_selected_slice().as_deref(), Some("Bonjour "));
+        assert!(state.text_delete_forward(false));
+        assert_eq!(state.layout_avatar_script, "Studio natif\nLigne deux");
+
+        state.text_select_all();
+        assert_eq!(
+            state.text_selected_slice().as_deref(),
+            Some("Studio natif\nLigne deux")
+        );
+
+        // DirectWrite hit-testing + vertical line movement + D2D render with active selection
+        let geom = crate::ui_model::find_editable_text_box_at(
+            &state,
+            &lay,
+            script_ctrl.rect.x + 20.0,
+            script_ctrl.rect.y + 18.0,
+        )
+        .expect("find_editable_text_box_at must resolve lay.av.script");
+        let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
+        let hit_start = pipeline.hit_test_text_box(
+            &state.layout_avatar_script,
+            &state.locale,
+            geom,
+            geom.inner_rect.x + 1.0,
+            geom.inner_rect.y + 4.0,
+        );
+        let hit_end = pipeline.hit_test_text_box(
+            &state.layout_avatar_script,
+            &state.locale,
+            geom,
+            geom.inner_rect.x + geom.inner_rect.width - 2.0,
+            geom.inner_rect.y + geom.inner_rect.height - 2.0,
+        );
+        assert!(
+            hit_start < hit_end && hit_end == state.layout_avatar_script.chars().count(),
+            "DirectWrite hit_test_text_box must distinguish start ({hit_start}) vs end ({hit_end})"
+        );
+        let moved_down = pipeline.move_caret_vertical(
+            &state.layout_avatar_script,
+            &state.locale,
+            geom,
+            2,
+            1,
+        );
+        assert!(
+            moved_down > 12,
+            "move_caret_vertical down from line 1 must land on line 2 (got {moved_down})"
+        );
+        let _ = pipeline
+            .render_to_bgra_pixels(1440, 900, 96.0, &state)
+            .expect("Direct2D render of highlighted native textarea failed");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
     fn round20_multi_clip_trim_pill_renders_at_raw_timeline_not_source_offset() {
         use openscreen_core::document::{AxcutClip, AxcutTrimRange, RegionOrigin};
         let mut state = EditorPilotState::new(

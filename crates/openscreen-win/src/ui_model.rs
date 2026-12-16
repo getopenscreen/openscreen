@@ -2507,6 +2507,296 @@ pub enum TimelineNavDragMode {
     ResizeRight,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextInputSpec {
+    pub multiline: bool,
+    pub secret_mask: bool,
+    pub digits_only: Option<usize>,
+    pub hex_only: bool,
+}
+
+/// Exact text-box geometry shared 1:1 between DirectWrite rendering (`win_gpu.rs`) and mouse
+/// click/drag/double-click hit-testing + vertical caret navigation (`win_shell.rs`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EditableTextBoxGeometry {
+    pub target: InputFocusTarget,
+    pub outer_rect: RectF,
+    pub inner_rect: RectF,
+    pub font_size: f32,
+    pub monospace: bool,
+    pub multiline: bool,
+}
+
+/// Pure SSOT helper computing the exact inner text box for any `PanelControlKind::TextInput`.
+pub fn editable_text_box_geometry_for_control(ctrl: &PanelControl) -> Option<EditableTextBoxGeometry> {
+    if ctrl.kind != PanelControlKind::TextInput {
+        return None;
+    }
+    let target = match ctrl.action {
+        InspectorControlAction::FocusSettingsField(t) => t,
+        _ => return None,
+    };
+    if !EditorPilotState::is_unified_text_target(target) {
+        return None;
+    }
+    let spec = EditorPilotState::text_input_spec(target);
+    let is_composer = ctrl.id == "tr.insertCard.text"
+        || ctrl.id == "tr.synthInspector.text"
+        || ctrl.id == "lay.av.script"
+        || spec.multiline;
+    if matches!(ctrl.visual, ControlVisual::InlineLabeledInput) {
+        let lbl_w = ((ctrl.label.chars().count() as f32) * 6.8 + 14.0).clamp(34.0, 74.0) + 8.0;
+        let box_r = RectF {
+            x: ctrl.rect.x + lbl_w,
+            y: ctrl.rect.y + 1.0,
+            width: (ctrl.rect.width - lbl_w).max(24.0),
+            height: (ctrl.rect.height - 2.0).max(18.0),
+        };
+        return Some(EditableTextBoxGeometry {
+            target,
+            outer_rect: ctrl.rect,
+            inner_rect: RectF {
+                x: box_r.x + 8.0,
+                y: box_r.y,
+                width: (box_r.width - 14.0).max(16.0),
+                height: box_r.height,
+            },
+            font_size: 12.0,
+            monospace: false,
+            multiline: false,
+        });
+    }
+    if is_composer {
+        return Some(EditableTextBoxGeometry {
+            target,
+            outer_rect: ctrl.rect,
+            inner_rect: RectF {
+                x: ctrl.rect.x + 10.0,
+                y: ctrl.rect.y + 7.0,
+                width: (ctrl.rect.width - 20.0).max(24.0),
+                height: (ctrl.rect.height - 14.0).max(18.0),
+            },
+            font_size: 12.0,
+            monospace: false,
+            multiline: true,
+        });
+    }
+    if ctrl.label.is_empty() {
+        return Some(EditableTextBoxGeometry {
+            target,
+            outer_rect: ctrl.rect,
+            inner_rect: RectF {
+                x: ctrl.rect.x + 12.0,
+                y: ctrl.rect.y,
+                width: (ctrl.rect.width - 24.0).max(20.0),
+                height: ctrl.rect.height,
+            },
+            font_size: 12.5,
+            monospace: true,
+            multiline: false,
+        });
+    }
+    let lbl_w = if ctrl.rect.width < 180.0 {
+        (ctrl.rect.width * 0.58).max(46.0)
+    } else {
+        ((ctrl.label.chars().count() as f32) * 6.8 + 24.0).clamp(84.0, ctrl.rect.width * 0.44)
+    };
+    Some(EditableTextBoxGeometry {
+        target,
+        outer_rect: ctrl.rect,
+        inner_rect: RectF {
+            x: ctrl.rect.x + lbl_w,
+            y: ctrl.rect.y,
+            width: (ctrl.rect.width - lbl_w - 10.0).max(20.0),
+            height: ctrl.rect.height,
+        },
+        font_size: 11.5,
+        monospace: true,
+        multiline: false,
+    })
+}
+
+pub fn chat_input_text_box_geometry(layout: &EditorLayout) -> Option<EditableTextBoxGeometry> {
+    if layout.chat_panel.is_none() || layout.chat_input_rect.width <= 0.0 {
+        return None;
+    }
+    let r = layout.chat_input_rect;
+    Some(EditableTextBoxGeometry {
+        target: InputFocusTarget::ChatInput,
+        outer_rect: r,
+        inner_rect: RectF {
+            x: r.x + 14.0,
+            y: r.y + 10.0,
+            width: (r.width - 28.0).max(40.0),
+            height: (r.height - 52.0).max(24.0),
+        },
+        font_size: 12.5,
+        monospace: false,
+        multiline: true,
+    })
+}
+
+/// Find the unified editable text box under client point `(px, py)` (respecting modal z-order).
+pub fn find_editable_text_box_at(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    px: f32,
+    py: f32,
+) -> Option<EditableTextBoxGeometry> {
+    if state.open_dropdown.is_some() {
+        return None;
+    }
+    if let Some(ref cp) = state.color_picker {
+        let g = cp.geometry(layout.width, layout.height, layout.rtl);
+        if g.hex_input_rect.contains(px, py) {
+            return Some(EditableTextBoxGeometry {
+                target: InputFocusTarget::ColorPickerHex,
+                outer_rect: g.hex_input_rect,
+                inner_rect: RectF {
+                    x: g.hex_input_rect.x + 8.0,
+                    y: g.hex_input_rect.y,
+                    width: (g.hex_input_rect.width - 16.0).max(20.0),
+                    height: g.hex_input_rect.height,
+                },
+                font_size: 12.0,
+                monospace: true,
+                multiline: false,
+            });
+        }
+        return None;
+    }
+    if state.dialog != ActiveDialog::None {
+        for ctrl in layout.dialog_controls.iter().rev() {
+            if ctrl.rect.contains(px, py) {
+                if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                    return Some(geom);
+                }
+            }
+        }
+        return None;
+    }
+    if state.presets_menu_open {
+        for ctrl in layout.presets_controls.iter().rev() {
+            if ctrl.rect.contains(px, py) {
+                if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                    return Some(geom);
+                }
+            }
+        }
+        return None;
+    }
+    if state.mode == EditorWorkspaceMode::Media {
+        if let Some(dp) = layout.media_detail_panel {
+            if dp.contains(px, py) {
+                for ctrl in layout.media_detail_controls.iter().rev() {
+                    if ctrl.rect.contains(px, py) {
+                        if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                            return Some(geom);
+                        }
+                    }
+                }
+                return None;
+            }
+        }
+        if layout.media_search_rect.width > 0.0 && layout.media_search_rect.contains(px, py) {
+            let r = layout.media_search_rect;
+            return Some(EditableTextBoxGeometry {
+                target: InputFocusTarget::MediaSearch,
+                outer_rect: r,
+                inner_rect: RectF {
+                    x: r.x + 32.0,
+                    y: r.y,
+                    width: (r.width - 40.0).max(24.0),
+                    height: r.height,
+                },
+                font_size: 12.5,
+                monospace: false,
+                multiline: false,
+            });
+        }
+        if layout.media_vocab_rect.width > 0.0 && layout.media_vocab_rect.contains(px, py) {
+            let r = layout.media_vocab_rect;
+            return Some(EditableTextBoxGeometry {
+                target: InputFocusTarget::SttVocabulary,
+                outer_rect: r,
+                inner_rect: RectF {
+                    x: r.x + 12.0,
+                    y: r.y,
+                    width: (r.width - 24.0).max(24.0),
+                    height: r.height,
+                },
+                font_size: 12.0,
+                monospace: false,
+                multiline: false,
+            });
+        }
+    }
+    if let Some(chat_g) = chat_input_text_box_geometry(layout) {
+        if chat_g.outer_rect.contains(px, py)
+            && !layout.chat_send_btn.contains(px, py)
+            && !(layout.chat_model_pill_rect.width > 0.0
+                && layout.chat_model_pill_rect.contains(px, py))
+        {
+            return Some(chat_g);
+        }
+    }
+    if state.mode == EditorWorkspaceMode::Edit
+        && layout.inspector.width > 0.0
+        && layout.inspector_body_rect.contains(px, py)
+    {
+        for ctrl in layout.inspector_controls.iter().rev() {
+            if ctrl.rect.contains(px, py) {
+                if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                    return Some(geom);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Find the geometry for the currently focused `InputFocusTarget` (used for Up/Down line navigation).
+pub fn find_editable_text_box_for_target(
+    state: &EditorPilotState,
+    layout: &EditorLayout,
+    target: InputFocusTarget,
+) -> Option<EditableTextBoxGeometry> {
+    if target == InputFocusTarget::ChatInput {
+        return chat_input_text_box_geometry(layout);
+    }
+    if state.dialog != ActiveDialog::None {
+        for ctrl in &layout.dialog_controls {
+            if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
+                if g.target == target {
+                    return Some(g);
+                }
+            }
+        }
+    }
+    for ctrl in &layout.inspector_controls {
+        if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
+            if g.target == target {
+                return Some(g);
+            }
+        }
+    }
+    for ctrl in &layout.presets_controls {
+        if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
+            if g.target == target {
+                return Some(g);
+            }
+        }
+    }
+    for ctrl in &layout.media_detail_controls {
+        if let Some(g) = editable_text_box_geometry_for_control(ctrl) {
+            if g.target == target {
+                return Some(g);
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActiveDrag {
     TimelineScrub,
@@ -2587,6 +2877,7 @@ pub enum ActiveDrag {
     InlineTextSelect {
         editing_existing: bool,
     },
+    TextInputSelect(EditableTextBoxGeometry),
     LayoutBoundary {
         segment_id: String,
         orig_start_sec: f64,
@@ -3355,6 +3646,9 @@ pub struct EditorPilotState {
     pub chat_scroll_y: f32,
     pub media_search_query: String,
     pub focused_input: Option<InputFocusTarget>,
+    pub text_caret_char: usize,
+    pub text_sel_anchor_char: Option<usize>,
+    pub text_blink_epoch: std::time::Instant,
     pub ime: ImeCompositionState,
     // Edit Clip Modal Draft
     pub editing_clip_id: Option<String>,
@@ -4002,6 +4296,9 @@ impl EditorPilotState {
             chat_scroll_y: 0.0,
             media_search_query: String::new(),
             focused_input: None,
+            text_caret_char: 0,
+            text_sel_anchor_char: None,
+            text_blink_epoch: std::time::Instant::now(),
             ime: ImeCompositionState::default(),
             editing_clip_id: None,
             edit_clip_source_start_sec: 0.0,
@@ -4567,6 +4864,579 @@ impl EditorPilotState {
             self.inline_caret_char = clamped;
             self.inline_sel_anchor_char = None;
         }
+    }
+
+    // ── Unified Native `<input>` / `<textarea>` Caret & Selection Engine (SSOT) ──
+
+    pub fn is_unified_text_target(target: InputFocusTarget) -> bool {
+        !matches!(
+            target,
+            InputFocusTarget::TranscriptInsertText | InputFocusTarget::InsertedClipEditText
+        )
+    }
+
+    pub fn text_input_spec(target: InputFocusTarget) -> TextInputSpec {
+        match target {
+            InputFocusTarget::LayoutAvatarScript
+            | InputFocusTarget::ChatInput
+            | InputFocusTarget::TtsScriptInput => TextInputSpec {
+                multiline: true,
+                secret_mask: false,
+                digits_only: None,
+                hex_only: false,
+            },
+            InputFocusTarget::SettingsApiKey | InputFocusTarget::SettingsTtsApiKey => {
+                TextInputSpec {
+                    multiline: false,
+                    secret_mask: true,
+                    digits_only: None,
+                    hex_only: false,
+                }
+            }
+            InputFocusTarget::McpPortInput | InputFocusTarget::EditClipCropField(_) => {
+                TextInputSpec {
+                    multiline: false,
+                    secret_mask: false,
+                    digits_only: Some(5),
+                    hex_only: false,
+                }
+            }
+            InputFocusTarget::ColorPickerHex => TextInputSpec {
+                multiline: false,
+                secret_mask: false,
+                digits_only: None,
+                hex_only: true,
+            },
+            _ => TextInputSpec {
+                multiline: false,
+                secret_mask: false,
+                digits_only: None,
+                hex_only: false,
+            },
+        }
+    }
+
+    pub fn text_buffer_for(&self, target: InputFocusTarget) -> Option<String> {
+        if !Self::is_unified_text_target(target) {
+            return None;
+        }
+        Some(match target {
+            InputFocusTarget::ChatInput => self.ime.committed.clone(),
+            InputFocusTarget::MediaSearch => self.media_search_query.clone(),
+            InputFocusTarget::ProjectTitle => self.doc.project.title.clone(),
+            InputFocusTarget::SettingsApiKey => self.settings_api_key_draft.clone(),
+            InputFocusTarget::SettingsModel => self.model_id.clone(),
+            InputFocusTarget::SettingsBaseUrl => self.llm_base_url.clone(),
+            InputFocusTarget::SettingsTtsApiKey => self.settings_tts_key_draft.clone(),
+            InputFocusTarget::SettingsTtsVoice => self.tts_voice.clone(),
+            InputFocusTarget::McpPortInput => self.mcp_port_draft.clone(),
+            InputFocusTarget::PresetNameInput => self.preset_name_draft.clone(),
+            InputFocusTarget::TranscriptWordEdit => self.transcript_word_edit_draft.clone(),
+            InputFocusTarget::SttVocabulary => self.stt_vocabulary.clone(),
+            InputFocusTarget::TtsScriptInput => self.tts_script_draft.clone(),
+            InputFocusTarget::LayoutAvatarScript => self.layout_avatar_script.clone(),
+            InputFocusTarget::EditClipCropField(field) => match field {
+                EditClipCropField::X => self.edit_clip_crop_x_draft.clone(),
+                EditClipCropField::Y => self.edit_clip_crop_y_draft.clone(),
+                EditClipCropField::W => self.edit_clip_crop_w_draft.clone(),
+                EditClipCropField::H => self.edit_clip_crop_h_draft.clone(),
+            },
+            InputFocusTarget::OpenProjectSearch => self.open_project_search.clone(),
+            InputFocusTarget::NewProjectTitle => self.new_project_title_draft.clone(),
+            InputFocusTarget::ColorPickerHex => self
+                .color_picker
+                .as_ref()
+                .map(|cp| cp.hex_draft.clone())
+                .unwrap_or_default(),
+            InputFocusTarget::TranscriptInsertText | InputFocusTarget::InsertedClipEditText => {
+                return None;
+            }
+        })
+    }
+
+    fn text_buffer_mut_for(&mut self, target: InputFocusTarget) -> Option<&mut String> {
+        match target {
+            InputFocusTarget::ChatInput => Some(&mut self.ime.committed),
+            InputFocusTarget::MediaSearch => Some(&mut self.media_search_query),
+            InputFocusTarget::ProjectTitle => Some(&mut self.doc.project.title),
+            InputFocusTarget::SettingsApiKey => Some(&mut self.settings_api_key_draft),
+            InputFocusTarget::SettingsModel => Some(&mut self.model_id),
+            InputFocusTarget::SettingsBaseUrl => Some(&mut self.llm_base_url),
+            InputFocusTarget::SettingsTtsApiKey => Some(&mut self.settings_tts_key_draft),
+            InputFocusTarget::SettingsTtsVoice => Some(&mut self.tts_voice),
+            InputFocusTarget::McpPortInput => Some(&mut self.mcp_port_draft),
+            InputFocusTarget::PresetNameInput => Some(&mut self.preset_name_draft),
+            InputFocusTarget::TranscriptWordEdit => Some(&mut self.transcript_word_edit_draft),
+            InputFocusTarget::SttVocabulary => Some(&mut self.stt_vocabulary),
+            InputFocusTarget::TtsScriptInput => Some(&mut self.tts_script_draft),
+            InputFocusTarget::LayoutAvatarScript => Some(&mut self.layout_avatar_script),
+            InputFocusTarget::EditClipCropField(field) => Some(match field {
+                EditClipCropField::X => &mut self.edit_clip_crop_x_draft,
+                EditClipCropField::Y => &mut self.edit_clip_crop_y_draft,
+                EditClipCropField::W => &mut self.edit_clip_crop_w_draft,
+                EditClipCropField::H => &mut self.edit_clip_crop_h_draft,
+            }),
+            InputFocusTarget::OpenProjectSearch => Some(&mut self.open_project_search),
+            InputFocusTarget::NewProjectTitle => Some(&mut self.new_project_title_draft),
+            InputFocusTarget::ColorPickerHex => {
+                self.color_picker.as_mut().map(|cp| &mut cp.hex_draft)
+            }
+            InputFocusTarget::TranscriptInsertText | InputFocusTarget::InsertedClipEditText => None,
+        }
+    }
+
+    fn post_edit_unified_text(&mut self, target: InputFocusTarget) {
+        match target {
+            InputFocusTarget::ProjectTitle => {
+                self.dirty = true;
+            }
+            InputFocusTarget::SttVocabulary => {
+                self.sync_stt_vocabulary_to_doc();
+            }
+            InputFocusTarget::LayoutAvatarScript => {
+                self.layout_avatar_error.clear();
+            }
+            InputFocusTarget::OpenProjectSearch => {
+                self.open_project_selected_idx = 0;
+            }
+            InputFocusTarget::EditClipCropField(field) => {
+                self.commit_edit_clip_crop_px_field(field);
+            }
+            InputFocusTarget::ColorPickerHex => {
+                self.apply_color_picker_hex_draft();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn focus_text_input(
+        &mut self,
+        target: InputFocusTarget,
+        caret_char: Option<usize>,
+        select_all: bool,
+    ) {
+        self.focused_input = Some(target);
+        if Self::is_unified_text_target(target) {
+            let len = self
+                .text_buffer_for(target)
+                .map(|s| s.chars().count())
+                .unwrap_or(0);
+            if select_all && len > 0 {
+                self.text_sel_anchor_char = Some(0);
+                self.text_caret_char = len;
+            } else {
+                self.text_sel_anchor_char = None;
+                self.text_caret_char = caret_char.unwrap_or(len).min(len);
+            }
+            self.text_blink_epoch = std::time::Instant::now();
+        }
+    }
+
+    pub fn text_caret_clamped(&self) -> usize {
+        let len = self
+            .focused_input
+            .and_then(|t| self.text_buffer_for(t))
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        self.text_caret_char.min(len)
+    }
+
+    pub fn text_sel_range(&self) -> Option<(usize, usize)> {
+        let target = self.focused_input?;
+        let len = self.text_buffer_for(target)?.chars().count();
+        let anchor = self.text_sel_anchor_char?.min(len);
+        let caret = self.text_caret_char.min(len);
+        let (lo, hi) = if anchor <= caret {
+            (anchor, caret)
+        } else {
+            (caret, anchor)
+        };
+        (lo < hi).then_some((lo, hi))
+    }
+
+    pub fn text_selected_slice(&self) -> Option<String> {
+        let target = self.focused_input?;
+        if Self::text_input_spec(target).secret_mask {
+            return None;
+        }
+        let (lo, hi) = self.text_sel_range()?;
+        let buf = self.text_buffer_for(target)?;
+        let b0 = char_to_byte_idx(&buf, lo);
+        let b1 = char_to_byte_idx(&buf, hi);
+        Some(buf[b0..b1].to_owned())
+    }
+
+    pub fn text_copy_slice(&self) -> Option<String> {
+        let target = self.focused_input?;
+        if Self::text_input_spec(target).secret_mask {
+            return None;
+        }
+        if let Some(sel) = self.text_selected_slice() {
+            return Some(sel);
+        }
+        let buf = self.text_buffer_for(target)?;
+        (!buf.is_empty()).then_some(buf)
+    }
+
+    pub fn text_select_all(&mut self) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        if !Self::is_unified_text_target(target) {
+            return;
+        }
+        let len = self
+            .text_buffer_for(target)
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        if len > 0 {
+            self.text_sel_anchor_char = Some(0);
+            self.text_caret_char = len;
+        } else {
+            self.text_sel_anchor_char = None;
+            self.text_caret_char = 0;
+        }
+        self.text_blink_epoch = std::time::Instant::now();
+    }
+
+    pub fn text_set_caret(&mut self, char_idx: usize, extend_sel: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        if !Self::is_unified_text_target(target) {
+            return;
+        }
+        let len = self
+            .text_buffer_for(target)
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        let clamped = char_idx.min(len);
+        if extend_sel {
+            if self.text_sel_anchor_char.is_none() {
+                self.text_sel_anchor_char = Some(self.text_caret_char.min(len));
+            }
+            self.text_caret_char = clamped;
+        } else {
+            self.text_caret_char = clamped;
+            self.text_sel_anchor_char = None;
+        }
+        self.text_blink_epoch = std::time::Instant::now();
+    }
+
+    pub fn text_select_word_at(&mut self, char_idx: usize) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let chars: Vec<char> = buf.chars().collect();
+        if chars.is_empty() {
+            self.text_caret_char = 0;
+            self.text_sel_anchor_char = None;
+            return;
+        }
+        let mut idx = char_idx.min(chars.len() - 1);
+        let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '\'' || c == '’';
+        if !is_word(chars[idx]) && idx > 0 && is_word(chars[idx - 1]) {
+            idx -= 1;
+        }
+        let target_is_word = is_word(chars[idx]);
+        let mut lo = idx;
+        while lo > 0 && is_word(chars[lo - 1]) == target_is_word && chars[lo - 1] != '\n' {
+            lo -= 1;
+        }
+        let mut hi = idx + 1;
+        while hi < chars.len() && is_word(chars[hi]) == target_is_word && chars[hi] != '\n' {
+            hi += 1;
+        }
+        self.text_sel_anchor_char = Some(lo);
+        self.text_caret_char = hi;
+        self.text_blink_epoch = std::time::Instant::now();
+    }
+
+    pub fn text_move_left(&mut self, by_word: bool, extend: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let chars: Vec<char> = buf.chars().collect();
+        let cur = self.text_caret_char.min(chars.len());
+        if !extend && !by_word {
+            if let Some((lo, _)) = self.text_sel_range() {
+                self.text_set_caret(lo, false);
+                return;
+            }
+        }
+        let next = if by_word {
+            let mut p = cur;
+            while p > 0 && chars[p - 1].is_whitespace() {
+                p -= 1;
+            }
+            while p > 0 && !chars[p - 1].is_whitespace() {
+                p -= 1;
+            }
+            p
+        } else {
+            cur.saturating_sub(1)
+        };
+        self.text_set_caret(next, extend);
+    }
+
+    pub fn text_move_right(&mut self, by_word: bool, extend: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let chars: Vec<char> = buf.chars().collect();
+        let cur = self.text_caret_char.min(chars.len());
+        if !extend && !by_word {
+            if let Some((_, hi)) = self.text_sel_range() {
+                self.text_set_caret(hi, false);
+                return;
+            }
+        }
+        let next = if by_word {
+            let mut p = cur;
+            while p < chars.len() && !chars[p].is_whitespace() {
+                p += 1;
+            }
+            while p < chars.len() && chars[p].is_whitespace() {
+                p += 1;
+            }
+            p
+        } else {
+            (cur + 1).min(chars.len())
+        };
+        self.text_set_caret(next, extend);
+    }
+
+    pub fn text_move_home(&mut self, extend: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let next = if Self::text_input_spec(target).multiline {
+            let chars: Vec<char> = buf.chars().collect();
+            let mut p = self.text_caret_char.min(chars.len());
+            while p > 0 && chars[p - 1] != '\n' {
+                p -= 1;
+            }
+            p
+        } else {
+            0
+        };
+        self.text_set_caret(next, extend);
+    }
+
+    pub fn text_move_end(&mut self, extend: bool) {
+        let Some(target) = self.focused_input else {
+            return;
+        };
+        let Some(buf) = self.text_buffer_for(target) else {
+            return;
+        };
+        let chars: Vec<char> = buf.chars().collect();
+        let next = if Self::text_input_spec(target).multiline {
+            let mut p = self.text_caret_char.min(chars.len());
+            while p < chars.len() && chars[p] != '\n' {
+                p += 1;
+            }
+            p
+        } else {
+            chars.len()
+        };
+        self.text_set_caret(next, extend);
+    }
+
+    pub fn text_insert_str(&mut self, raw: &str) -> bool {
+        let Some(target) = self.focused_input else {
+            return false;
+        };
+        if !Self::is_unified_text_target(target) {
+            return false;
+        }
+        let spec = Self::text_input_spec(target);
+        let sanitized: String = if spec.digits_only.is_some() {
+            raw.chars().filter(|c| c.is_ascii_digit()).collect()
+        } else if spec.hex_only {
+            raw.chars()
+                .filter(|c| *c == '#' || c.is_ascii_hexdigit())
+                .map(|c| c.to_ascii_lowercase())
+                .collect()
+        } else if spec.multiline {
+            raw.replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .chars()
+                .filter(|c| *c == '\n' || !c.is_control())
+                .collect()
+        } else {
+            raw.chars()
+                .map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c })
+                .filter(|c| !c.is_control())
+                .collect()
+        };
+        if sanitized.is_empty() {
+            return false;
+        }
+        let sel = self.text_sel_range();
+        let caret = self.text_caret_char;
+        let Some(buf) = self.text_buffer_mut_for(target) else {
+            return false;
+        };
+        let char_len = buf.chars().count();
+        let insert_at = if let Some((lo, hi)) = sel {
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.replace_range(b0..b1, "");
+            lo
+        } else {
+            caret.min(char_len)
+        };
+        let b_ins = char_to_byte_idx(buf, insert_at);
+        buf.insert_str(b_ins, &sanitized);
+        let mut new_caret = insert_at + sanitized.chars().count();
+        if let Some(max_d) = spec.digits_only {
+            let cur_len = buf.chars().count();
+            if cur_len > max_d {
+                let cut = char_to_byte_idx(buf, max_d);
+                buf.truncate(cut);
+                new_caret = new_caret.min(max_d);
+            }
+        } else if spec.hex_only {
+            if !buf.is_empty() && !buf.starts_with('#') {
+                buf.insert(0, '#');
+                new_caret += 1;
+            }
+            if buf.chars().count() > 7 {
+                let cut = char_to_byte_idx(buf, 7);
+                buf.truncate(cut);
+                new_caret = new_caret.min(7);
+            }
+        }
+        self.text_caret_char = new_caret;
+        self.text_sel_anchor_char = None;
+        self.text_blink_epoch = std::time::Instant::now();
+        self.post_edit_unified_text(target);
+        true
+    }
+
+    pub fn text_backspace(&mut self, by_word: bool) -> bool {
+        let Some(target) = self.focused_input else {
+            return false;
+        };
+        if !Self::is_unified_text_target(target) {
+            return false;
+        }
+        if let Some((lo, hi)) = self.text_sel_range() {
+            let Some(buf) = self.text_buffer_mut_for(target) else {
+                return false;
+            };
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.replace_range(b0..b1, "");
+            self.text_caret_char = lo;
+            self.text_sel_anchor_char = None;
+            self.text_blink_epoch = std::time::Instant::now();
+            self.post_edit_unified_text(target);
+            return true;
+        }
+        let cur = self.text_caret_clamped();
+        if cur == 0 {
+            return false;
+        }
+        let lo = if by_word {
+            let chars: Vec<char> = self
+                .text_buffer_for(target)
+                .map(|s| s.chars().collect())
+                .unwrap_or_default();
+            let mut p = cur;
+            while p > 0 && chars[p - 1].is_whitespace() {
+                p -= 1;
+            }
+            while p > 0 && !chars[p - 1].is_whitespace() {
+                p -= 1;
+            }
+            p
+        } else {
+            cur - 1
+        };
+        let Some(buf) = self.text_buffer_mut_for(target) else {
+            return false;
+        };
+        let b0 = char_to_byte_idx(buf, lo);
+        let b1 = char_to_byte_idx(buf, cur);
+        buf.replace_range(b0..b1, "");
+        self.text_caret_char = lo;
+        self.text_sel_anchor_char = None;
+        self.text_blink_epoch = std::time::Instant::now();
+        self.post_edit_unified_text(target);
+        true
+    }
+
+    pub fn text_delete_forward(&mut self, by_word: bool) -> bool {
+        let Some(target) = self.focused_input else {
+            return false;
+        };
+        if !Self::is_unified_text_target(target) {
+            return false;
+        }
+        if let Some((lo, hi)) = self.text_sel_range() {
+            let Some(buf) = self.text_buffer_mut_for(target) else {
+                return false;
+            };
+            let b0 = char_to_byte_idx(buf, lo);
+            let b1 = char_to_byte_idx(buf, hi);
+            buf.replace_range(b0..b1, "");
+            self.text_caret_char = lo;
+            self.text_sel_anchor_char = None;
+            self.text_blink_epoch = std::time::Instant::now();
+            self.post_edit_unified_text(target);
+            return true;
+        }
+        let chars: Vec<char> = self
+            .text_buffer_for(target)
+            .map(|s| s.chars().collect())
+            .unwrap_or_default();
+        let cur = self.text_caret_char.min(chars.len());
+        if cur >= chars.len() {
+            return false;
+        }
+        let hi = if by_word {
+            let mut p = cur;
+            while p < chars.len() && !chars[p].is_whitespace() {
+                p += 1;
+            }
+            while p < chars.len() && chars[p].is_whitespace() {
+                p += 1;
+            }
+            p
+        } else {
+            cur + 1
+        };
+        let Some(buf) = self.text_buffer_mut_for(target) else {
+            return false;
+        };
+        let b0 = char_to_byte_idx(buf, cur);
+        let b1 = char_to_byte_idx(buf, hi);
+        buf.replace_range(b0..b1, "");
+        self.text_caret_char = cur;
+        self.text_sel_anchor_char = None;
+        self.text_blink_epoch = std::time::Instant::now();
+        self.post_edit_unified_text(target);
+        true
+    }
+
+    pub fn text_cut(&mut self) -> Option<String> {
+        let sel = self.text_selected_slice()?;
+        self.text_delete_forward(false);
+        Some(sel)
     }
 
     /// Select the entire active inline draft (`Ctrl+A`).
@@ -7414,7 +8284,7 @@ impl EditorPilotState {
                 self.layout_avatar_mode = mode.min(1);
                 self.layout_avatar_error.clear();
                 if self.layout_avatar_mode == 1 {
-                    self.focused_input = Some(InputFocusTarget::LayoutAvatarScript);
+                    self.focus_text_input(InputFocusTarget::LayoutAvatarScript, None, false);
                 } else if self.focused_input == Some(InputFocusTarget::LayoutAvatarScript) {
                     self.focused_input = None;
                 }
@@ -8018,7 +8888,7 @@ impl EditorPilotState {
                 self.settings_status_line = st.summary;
             }
             InspectorControlAction::FocusSettingsField(target) => {
-                self.focused_input = Some(target);
+                self.focus_text_input(target, None, false);
             }
             InspectorControlAction::ToggleMcpServer => {
                 self.mcp_server_enabled = !self.mcp_server_enabled;
@@ -13653,7 +14523,8 @@ pub fn resolve_editor_cursor(
             | ActiveDrag::ZoomFocus { .. }
             | ActiveDrag::MediaCardDrag { .. } => NativeCursorKind::GrabMove,
             ActiveDrag::TranscriptProseSelect { .. }
-            | ActiveDrag::InlineTextSelect { .. } => NativeCursorKind::TextIbeam,
+            | ActiveDrag::InlineTextSelect { .. }
+            | ActiveDrag::TextInputSelect(_) => NativeCursorKind::TextIbeam,
             ActiveDrag::EditClipCrop { handle, .. }
             | ActiveDrag::WebcamFraming { handle, .. } => cursor_for_crop_handle(*handle),
             ActiveDrag::EditClipTrim { handle, .. } => match handle {
@@ -13865,6 +14736,9 @@ pub fn resolve_editor_cursor(
             }
             for ctrl in layout.inspector_controls.iter().rev() {
                 if ctrl.rect.contains(px, py) {
+                    if ctrl.kind == PanelControlKind::TextInput {
+                        return NativeCursorKind::TextIbeam;
+                    }
                     if ctrl.kind == PanelControlKind::Slider {
                         return NativeCursorKind::ResizeEw;
                     }

@@ -751,6 +751,8 @@ struct EditorWindowCtx {
     drag_undo_snapshot: Option<(&'static str, AxcutDocument)>,
     input_all_selected: bool,
     last_synth_word_click: Option<(String, f32, f32, Instant)>,
+    last_text_dblclk: Option<(InputFocusTarget, Instant)>,
+    last_caret_blink_phase: bool,
     restore_instance_msg: u32,
     settings_dir_hash: usize,
 }
@@ -1867,6 +1869,8 @@ impl Win32PilotSession {
             drag_undo_snapshot: None,
             input_all_selected: false,
             last_synth_word_click: None,
+            last_text_dblclk: None,
+            last_caret_blink_phase: false,
             restore_instance_msg,
             settings_dir_hash,
         });
@@ -2999,6 +3003,19 @@ impl Win32PilotSession {
                 }
             }
         }
+        // Smooth native 530ms caret blink repaint while any unified text box is focused
+        if self
+            .ctx
+            .state
+            .focused_input
+            .is_some_and(EditorPilotState::is_unified_text_target)
+        {
+            let phase = (self.ctx.state.text_blink_epoch.elapsed().as_millis() / 530).is_multiple_of(2);
+            if phase != self.ctx.last_caret_blink_phase {
+                self.ctx.last_caret_blink_phase = phase;
+                self.ctx.needs_render = true;
+            }
+        }
         // Avatar guided 15s capture timer + safety auto-cancel if modal/tab closed.
         if self.ctx.state.avatar_capture_recording || self.ctx.avatar_rec.is_some() {
             let still_on_avatar_tab = self.ctx.state.dialog == ActiveDialog::Settings
@@ -3690,6 +3707,10 @@ fn finish_active_drag(ctx: &mut EditorWindowCtx, hwnd: HWND, release_capture: bo
             if ctx.state.inline_sel_range().is_none() {
                 ctx.state.inline_sel_anchor_char = None;
             }
+        } else if let ActiveDrag::TextInputSelect(_) = drag {
+            if ctx.state.text_sel_range().is_none() {
+                ctx.state.text_sel_anchor_char = None;
+            }
         } else if let Some((label, orig_doc)) = ctx.drag_undo_snapshot.take() {
             if ctx.state.doc != orig_doc {
                 ctx.state.history.push_snapshot(label, orig_doc);
@@ -4024,6 +4045,154 @@ unsafe extern "system" fn editor_wnd_proc(
                 ctx.layout_dirty = true;
                 if let Some(ch) = char::from_u32(wparam.0 as u32) {
                     if ctx.state.open_dropdown.is_some() && (ch == '\r' || ch == '\n') {
+                        return LRESULT(0);
+                    }
+                    // Unified native `<input>` / `<textarea>` typing (caret-aware, selection-replacing!)
+                    if let Some(focus) = ctx
+                        .state
+                        .focused_input
+                        .filter(|t| EditorPilotState::is_unified_text_target(*t))
+                    {
+                        if ch == '\x08' || ch == '\x7f' {
+                            // Handled in `WM_KEYDOWN` (`VK_BACK`) so Ctrl+Backspace and plain Backspace never double-fire.
+                            return LRESULT(0);
+                        }
+                        if ch == '\r' || ch == '\n' {
+                            match focus {
+                                InputFocusTarget::LayoutAvatarScript => {
+                                    // Handled in `WM_KEYDOWN` (`VK_RETURN`: newline; `Ctrl+Enter`: generate).
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::ChatInput => {
+                                    let shift_held = unsafe {
+                                        (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0
+                                    };
+                                    if shift_held {
+                                        return LRESULT(0);
+                                    }
+                                    handle_ui_hit(hwnd, ctx, UiControlHit::SendChat);
+                                    ctx.needs_render = true;
+                                    ctx.uia_deferred = true;
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::SettingsApiKey => {
+                                    handle_ui_hit(
+                                        hwnd,
+                                        ctx,
+                                        UiControlHit::PanelControl(
+                                            InspectorControlAction::SaveLlmApiKey,
+                                        ),
+                                    );
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::SettingsTtsApiKey => {
+                                    handle_ui_hit(
+                                        hwnd,
+                                        ctx,
+                                        UiControlHit::PanelControl(
+                                            InspectorControlAction::SaveTtsApiKey,
+                                        ),
+                                    );
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::McpPortInput => {
+                                    handle_ui_hit(
+                                        hwnd,
+                                        ctx,
+                                        UiControlHit::PanelControl(
+                                            InspectorControlAction::ApplyMcpPort,
+                                        ),
+                                    );
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::PresetNameInput => {
+                                    let act = match ctx.state.preset_inline_mode {
+                                        crate::presets_store::PresetInlineMode::Rename(_) => {
+                                            InspectorControlAction::PresetSubmitRename
+                                        }
+                                        _ => InspectorControlAction::PresetSubmitCreate,
+                                    };
+                                    handle_ui_hit(hwnd, ctx, UiControlHit::PanelControl(act));
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::TranscriptWordEdit => {
+                                    handle_ui_hit(
+                                        hwnd,
+                                        ctx,
+                                        UiControlHit::PanelControl(
+                                            InspectorControlAction::CommitEditSelectedWord,
+                                        ),
+                                    );
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::NewProjectTitle => {
+                                    ctx.state.focused_input = None;
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::OpenProjectSearch => {
+                                    let q = ctx.state.open_project_search.trim().to_ascii_lowercase();
+                                    let picked = ctx
+                                        .state
+                                        .open_project_entries
+                                        .iter()
+                                        .filter(|p| {
+                                            q.is_empty()
+                                                || p.title.to_ascii_lowercase().contains(&q)
+                                                || p.path
+                                                    .to_string_lossy()
+                                                    .to_ascii_lowercase()
+                                                    .contains(&q)
+                                        })
+                                        .nth(ctx.state.open_project_selected_idx)
+                                        .map(|p| p.path.clone());
+                                    if let Some(path) = picked {
+                                        open_project_file_path(ctx, path);
+                                    }
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::EditClipCropField(field) => {
+                                    ctx.state.commit_edit_clip_crop_px_field(field);
+                                    ctx.state.focused_input = None;
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                                InputFocusTarget::ColorPickerHex => {
+                                    ctx.state.apply_color_picker_hex_draft();
+                                    ctx.state.focused_input = None;
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                                _ => {
+                                    ctx.state.focused_input = None;
+                                    ctx.needs_render = true;
+                                    return LRESULT(0);
+                                }
+                            }
+                        }
+                        if !ch.is_control() {
+                            let mut s = [0u8; 4];
+                            let inserted = ctx.state.text_insert_str(ch.encode_utf8(&mut s));
+                            if inserted {
+                                if matches!(
+                                    focus,
+                                    InputFocusTarget::SettingsModel
+                                        | InputFocusTarget::SettingsBaseUrl
+                                        | InputFocusTarget::SettingsTtsVoice
+                                ) {
+                                    persist_editor_settings(&ctx.state);
+                                }
+                                ctx.needs_render = true;
+                                ctx.uia_deferred = true;
+                            }
+                            return LRESULT(0);
+                        }
                         return LRESULT(0);
                     }
                     match ctx.state.focused_input {
@@ -4808,6 +4977,130 @@ unsafe extern "system" fn editor_wnd_proc(
                         return LRESULT(0);
                     } else if vk == VK_DELETE.0 {
                         ctx.state.inline_delete_forward();
+                        ctx.uia_deferred = true;
+                        return LRESULT(0);
+                    }
+                }
+                // Unified native `<input>` / `<textarea>` keyboard navigation, selection & clipboard
+                if let Some(focus) = ctx
+                    .state
+                    .focused_input
+                    .filter(|t| EditorPilotState::is_unified_text_target(*t))
+                {
+                    let spec = EditorPilotState::text_input_spec(focus);
+                    let persist_if_settings = |state: &EditorPilotState| {
+                        if matches!(
+                            focus,
+                            InputFocusTarget::SettingsModel
+                                | InputFocusTarget::SettingsBaseUrl
+                                | InputFocusTarget::SettingsTtsVoice
+                        ) {
+                            persist_editor_settings(state);
+                        }
+                    };
+                    if ctrl && !alt && vk == 0x41 /* Ctrl+A */ {
+                        ctx.state.text_select_all();
+                        ctx.input_all_selected = false;
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    } else if ctrl && !alt && vk == 0x43 /* Ctrl+C */ {
+                        if let Some(txt) = ctx.state.text_copy_slice() {
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                let _ = cb.set_text(txt);
+                            }
+                        }
+                        return LRESULT(0);
+                    } else if ctrl && !alt && vk == 0x58 /* Ctrl+X */ {
+                        if let Some(txt) = ctx.state.text_cut() {
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                let _ = cb.set_text(txt);
+                            }
+                            persist_if_settings(&ctx.state);
+                            ctx.layout_dirty = true;
+                            ctx.needs_render = true;
+                            ctx.uia_deferred = true;
+                        }
+                        return LRESULT(0);
+                    } else if ctrl && !alt && vk == 0x56 /* Ctrl+V */ {
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            if let Ok(pasted) = cb.get_text() {
+                                if ctx.state.text_insert_str(&pasted) {
+                                    persist_if_settings(&ctx.state);
+                                    ctx.layout_dirty = true;
+                                    ctx.needs_render = true;
+                                    ctx.uia_deferred = true;
+                                }
+                            }
+                        }
+                        return LRESULT(0);
+                    } else if vk == VK_LEFT.0 {
+                        ctx.state.text_move_left(ctrl, shift);
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    } else if vk == VK_RIGHT.0 {
+                        ctx.state.text_move_right(ctrl, shift);
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    } else if vk == VK_HOME.0 {
+                        ctx.state.text_move_home(shift);
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    } else if vk == VK_END.0 {
+                        ctx.state.text_move_end(shift);
+                        ctx.needs_render = true;
+                        return LRESULT(0);
+                    } else if (vk == VK_UP.0 || vk == VK_DOWN.0) && spec.multiline {
+                        let layout = current_layout(ctx, hwnd);
+                        if let Some(geom) = crate::ui_model::find_editable_text_box_for_target(
+                            &ctx.state, &layout, focus,
+                        ) {
+                            let buf = ctx.state.text_buffer_for(focus).unwrap_or_default();
+                            let delta = if vk == VK_UP.0 { -1 } else { 1 };
+                            let new_c = ctx.gpu.move_caret_vertical(
+                                &buf,
+                                &ctx.state.locale,
+                                geom,
+                                ctx.state.text_caret_clamped(),
+                                delta,
+                            );
+                            ctx.state.text_set_caret(new_c, shift);
+                            ctx.needs_render = true;
+                        }
+                        return LRESULT(0);
+                    } else if vk == VK_BACK.0 {
+                        if ctx.state.text_backspace(ctrl) {
+                            persist_if_settings(&ctx.state);
+                            ctx.layout_dirty = true;
+                            ctx.needs_render = true;
+                            ctx.uia_deferred = true;
+                        }
+                        return LRESULT(0);
+                    } else if vk == VK_DELETE.0 {
+                        if ctx.state.text_delete_forward(ctrl) {
+                            persist_if_settings(&ctx.state);
+                            ctx.layout_dirty = true;
+                            ctx.needs_render = true;
+                            ctx.uia_deferred = true;
+                        }
+                        return LRESULT(0);
+                    } else if vk == VK_RETURN.0 && focus == InputFocusTarget::LayoutAvatarScript {
+                        if ctrl {
+                            if !ctx.state.layout_avatar_script.trim().is_empty()
+                                && !ctx.state.layout_avatar_busy
+                            {
+                                spawn_layout_avatar_job(ctx, false);
+                            }
+                        } else {
+                            ctx.state.text_insert_str("\n");
+                        }
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
+                        ctx.uia_deferred = true;
+                        return LRESULT(0);
+                    } else if vk == VK_RETURN.0 && focus == InputFocusTarget::ChatInput && shift {
+                        ctx.state.text_insert_str("\n");
+                        ctx.layout_dirty = true;
+                        ctx.needs_render = true;
                         ctx.uia_deferred = true;
                         return LRESULT(0);
                     }
@@ -5855,6 +6148,23 @@ unsafe extern "system" fn editor_wnd_proc(
                                 }
                             }
                         }
+                        ActiveDrag::TextInputSelect(geom) => {
+                            let spec = EditorPilotState::text_input_spec(geom.target);
+                            let raw = ctx.state.text_buffer_for(geom.target).unwrap_or_default();
+                            let disp = if spec.secret_mask {
+                                "•".repeat(raw.chars().count())
+                            } else {
+                                raw
+                            };
+                            let cidx = ctx.gpu.hit_test_text_box(
+                                &disp,
+                                &ctx.state.locale,
+                                geom,
+                                x,
+                                y,
+                            );
+                            ctx.state.text_set_caret(cidx, true);
+                        }
                         ActiveDrag::ChatResize => {
                             let new_w = if layout.rtl { layout.width - x } else { x };
                             ctx.state.chat_panel_width = new_w.clamp(280.0, 560.0);
@@ -6159,6 +6469,27 @@ unsafe extern "system" fn editor_wnd_proc(
                 let (x, y) = logical_coords(hwnd, lparam);
                 ctx.layout_dirty = true;
                 let layout = current_layout(ctx, hwnd);
+                // Double-click inside ANY unified `<input>` / `<textarea>` selects the clicked word!
+                if let Some(geom) =
+                    crate::ui_model::find_editable_text_box_at(&ctx.state, &layout, x, y)
+                {
+                    let spec = EditorPilotState::text_input_spec(geom.target);
+                    let raw = ctx.state.text_buffer_for(geom.target).unwrap_or_default();
+                    let disp = if spec.secret_mask {
+                        "•".repeat(raw.chars().count())
+                    } else {
+                        raw
+                    };
+                    let cidx = ctx
+                        .gpu
+                        .hit_test_text_box(&disp, &ctx.state.locale, geom, x, y);
+                    ctx.state.focus_text_input(geom.target, Some(cidx), false);
+                    ctx.state.text_select_word_at(cidx);
+                    ctx.last_text_dblclk = Some((geom.target, Instant::now()));
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                    return LRESULT(0);
+                }
                 if ctx.state.mode == EditorWorkspaceMode::Edit
                     && ctx.state.dialog == ActiveDialog::None
                     && ctx.state.open_dropdown.is_none()
@@ -6517,6 +6848,40 @@ fn handle_editor_lbuttondown(hwnd: HWND, ctx: &mut EditorWindowCtx, lparam: LPAR
             }
         }
     }
+
+    // Unified native `<input>` / `<textarea>` click-to-place caret, Shift+Click range select,
+    // triple-click select-all, and drag-to-select with DirectWrite pixel-accurate hit-testing!
+    if let Some(geom) = crate::ui_model::find_editable_text_box_at(&ctx.state, &layout, x, y) {
+        let spec = EditorPilotState::text_input_spec(geom.target);
+        let raw = ctx.state.text_buffer_for(geom.target).unwrap_or_default();
+        let disp = if spec.secret_mask {
+            "•".repeat(raw.chars().count())
+        } else {
+            raw
+        };
+        let cidx = ctx
+            .gpu
+            .hit_test_text_box(&disp, &ctx.state.locale, geom, x, y);
+        let shift_down = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
+        let is_triple = ctx.last_text_dblclk.is_some_and(|(t, at)| {
+            t == geom.target && at.elapsed() <= std::time::Duration::from_millis(450)
+        });
+        if is_triple {
+            ctx.state.focus_text_input(geom.target, None, true);
+            ctx.last_text_dblclk = None;
+        } else if shift_down && ctx.state.focused_input == Some(geom.target) {
+            ctx.state.text_set_caret(cidx, true);
+        } else {
+            ctx.state.focus_text_input(geom.target, Some(cidx), false);
+            ctx.state.active_drag = Some(ActiveDrag::TextInputSelect(geom));
+            unsafe { SetCapture(hwnd) };
+        }
+        ctx.input_all_selected = false;
+        ctx.needs_render = true;
+        ctx.uia_deferred = true;
+        return LRESULT(0);
+    }
+    ctx.last_text_dblclk = None;
 
     // Check if click starts a slider, dialog crop/trim/slider, framing drag, nav bar drag, pill drag/resize, or ruler drag.
     let mut started_direct_drag = false;

@@ -81,13 +81,13 @@ use crate::lucide_data::VectorIcon;
 use crate::perf_telemetry::PerfTelemetry;
 use crate::theme::{is_rtl_locale, RgbaColor, ThemeMode};
 use crate::ui_model::{
-    compute_editor_layout, format_timecode, format_timecode_pair,
-    hit_test_crop_handles,
-    webcam_crop_region_from_framing, ActiveDialog, ActiveDrag,
-    AppMenuAction, CamBackgroundMode, CamLayoutPreset, CamMaskShape, ControlVisual,
-    CropHandleKind, EditorLayout, EditorPilotState, EditorWorkspaceMode,
-    FrameStyleKind, HudPilotState, InputFocusTarget, InspectorControlAction, InspectorFacet,
-    PanelControl, PanelControlKind, RectF, ShadowLevelKind, TranscriptSubtab, BG_PRESETS,
+    chat_input_text_box_geometry, compute_editor_layout, editable_text_box_geometry_for_control,
+    format_timecode, format_timecode_pair, hit_test_crop_handles,
+    webcam_crop_region_from_framing, ActiveDialog, ActiveDrag, AppMenuAction, CamBackgroundMode,
+    CamLayoutPreset, CamMaskShape, ControlVisual, CropHandleKind, EditableTextBoxGeometry,
+    EditorLayout, EditorPilotState, EditorWorkspaceMode, FrameStyleKind, HudPilotState,
+    InputFocusTarget, InspectorControlAction, InspectorFacet, PanelControl, PanelControlKind,
+    RectF, ShadowLevelKind, TranscriptSubtab, BG_PRESETS,
 };
 
 /// Zero-copy HLSL canvas & Studio gradient backdrop shader compiled at runtime via `D3DCompile`.
@@ -4078,30 +4078,31 @@ impl ZeroCopyGpuPipeline {
             None,
         );
         self.fill_round(layout.chat_input_rect, 12.0, &card_b);
-        self.stroke_round(layout.chat_input_rect, 12.0, &border_hi_b, 1.0);
+        let chat_focused = state.focused_input == Some(InputFocusTarget::ChatInput);
+        self.stroke_round(
+            layout.chat_input_rect,
+            12.0,
+            if chat_focused { &brand_b } else { &border_hi_b },
+            if chat_focused { 1.4 } else { 1.0 },
+        );
         let typed = state.ime.display_text();
         let placeholder = if unconfigured {
             "Set up a provider to start chatting."
         } else {
             state.tr("editor.chat.composerPlaceholder", "Describe the edit you want.")
         };
-        let input_txt = if typed.is_empty() { placeholder } else { &typed };
-        let input_col = if typed.is_empty() { tokens.muted } else { tokens.fg };
-        self.draw_text(
-            input_txt,
-            RectF {
-                x: layout.chat_input_rect.x + 14.0,
-                y: layout.chat_input_rect.y + 10.0,
-                width: (layout.chat_input_rect.width - 28.0).max(40.0),
-                height: 28.0,
-            },
-            12.5,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            FontFamilyKind::Ui,
-            TextAlignKind::Natural,
-            input_col,
-            &state.locale,
-        )?;
+        if let Some(chat_g) = chat_input_text_box_geometry(layout) {
+            self.draw_editable_text_box(
+                state,
+                chat_g,
+                &typed,
+                placeholder,
+                chat_focused,
+                if chat_focused { tokens.fg_emphasis } else { tokens.fg },
+                tokens.muted,
+                &tokens,
+            )?;
+        }
         // Clickable bottom-left model badge pill (`F4-2`, opens model dropdown or AI Settings)
         let model_pill = if layout.chat_model_pill_rect.width > 0.0 {
             layout.chat_model_pill_rect
@@ -7299,21 +7300,37 @@ impl ZeroCopyGpuPipeline {
                             if ctrl.active { &brand_b } else { &border_b },
                             if ctrl.active { 1.4 } else { 1.0 },
                         );
-                        self.draw_text(
-                            &ctrl.value_label,
-                            RectF {
-                                x: box_r.x + 8.0,
-                                y: box_r.y,
-                                width: (box_r.width - 14.0).max(16.0),
-                                height: box_r.height,
-                            },
-                            12.0,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            FontFamilyKind::UiTabular,
-                            TextAlignKind::Natural,
-                            tokens.fg_emphasis,
-                            &state.locale,
-                        )?;
+                        if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                            let buf = state
+                                .text_buffer_for(geom.target)
+                                .unwrap_or_else(|| ctrl.value_label.clone());
+                            self.draw_editable_text_box(
+                                state,
+                                geom,
+                                &buf,
+                                "",
+                                ctrl.active,
+                                tokens.fg_emphasis,
+                                tokens.muted,
+                                &tokens,
+                            )?;
+                        } else {
+                            self.draw_text(
+                                &ctrl.value_label,
+                                RectF {
+                                    x: box_r.x + 8.0,
+                                    y: box_r.y,
+                                    width: (box_r.width - 14.0).max(16.0),
+                                    height: box_r.height,
+                                },
+                                12.0,
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                FontFamilyKind::UiTabular,
+                                TextAlignKind::Natural,
+                                tokens.fg_emphasis,
+                                &state.locale,
+                            )?;
+                        }
                         continue;
                     }
                     self.fill_round(
@@ -7327,122 +7344,117 @@ impl ZeroCopyGpuPipeline {
                         if ctrl.active { &brand_b } else { &border_b },
                         if ctrl.active { 1.5 } else { 1.0 },
                     );
-                    let val_txt = if ctrl.active {
-                        format!("{}|", ctrl.value_label)
-                    } else {
-                        ctrl.value_label.clone()
-                    };
-                    let is_placeholder_composer = ctrl.id == "tr.insertCard.text"
-                        || ctrl.id == "tr.synthInspector.text"
-                        || ctrl.id == "lay.av.script";
-                    if is_placeholder_composer {
-                        let inner = RectF {
-                            x: ctrl.rect.x + 10.0,
-                            y: ctrl.rect.y + 6.0,
-                            width: (ctrl.rect.width - 20.0).max(24.0),
-                            height: (ctrl.rect.height - 12.0).max(18.0),
-                        };
-                        let (display_txt, txt_col) = if ctrl.value_label.is_empty() {
-                            if ctrl.active {
-                                (format!("| {}", ctrl.label), tokens.muted)
-                            } else {
-                                (ctrl.label.clone(), tokens.muted)
-                            }
+                    if let Some(geom) = editable_text_box_geometry_for_control(ctrl) {
+                        let spec = EditorPilotState::text_input_spec(geom.target);
+                        let raw_buf = state.text_buffer_for(geom.target).unwrap_or_default();
+                        let display_buf = if spec.secret_mask && !raw_buf.is_empty() {
+                            "•".repeat(raw_buf.chars().count())
                         } else {
-                            (
-                                val_txt,
-                                if ctrl.active {
-                                    tokens.fg_emphasis
-                                } else {
-                                    tokens.fg
-                                },
-                            )
+                            raw_buf.clone()
                         };
-                        let tl = self.create_styled_text_layout(
-                            &display_txt,
-                            &state.locale,
-                            12.0,
-                            DWRITE_FONT_WEIGHT_NORMAL,
-                            FontFamilyKind::Ui,
-                            TextAlignKind::Natural,
-                            TextWrapMode::WrapTop,
-                            inner.width,
-                            inner.height,
-                        )?;
-                        let brush = self.make_brush(txt_col)?;
-                        self.d2d_context.DrawTextLayout(
-                            D2D_POINT_2F {
-                                x: inner.x,
-                                y: inner.y,
-                            },
-                            &tl,
-                            &brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP
-                                | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                        );
-                    } else if ctrl.label.is_empty() {
-                        self.draw_text(
-                            &val_txt,
-                            RectF {
-                                x: ctrl.rect.x + 12.0,
-                                y: ctrl.rect.y,
-                                width: (ctrl.rect.width - 24.0).max(20.0),
-                                height: ctrl.rect.height,
-                            },
-                            12.5,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            FontFamilyKind::Mono,
-                            TextAlignKind::Natural,
+                        let is_composer = ctrl.id == "tr.insertCard.text"
+                            || ctrl.id == "tr.synthInspector.text"
+                            || ctrl.id == "lay.av.script"
+                            || geom.multiline;
+                        if !is_composer && !ctrl.label.is_empty() {
+                            let lbl_w = (geom.inner_rect.x - ctrl.rect.x).max(40.0);
+                            self.draw_text_ellipsized(
+                                &ctrl.label,
+                                RectF {
+                                    x: ctrl.rect.x + 10.0,
+                                    y: ctrl.rect.y,
+                                    width: (lbl_w - 16.0).max(24.0),
+                                    height: ctrl.rect.height,
+                                },
+                                11.0,
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                tokens.muted,
+                                &state.locale,
+                            )?;
+                        }
+                        let placeholder = if is_composer {
+                            ctrl.label.as_str()
+                        } else if raw_buf.is_empty() {
+                            ctrl.value_label.as_str()
+                        } else {
+                            ""
+                        };
+                        self.draw_editable_text_box(
+                            state,
+                            geom,
+                            &display_buf,
+                            placeholder,
+                            ctrl.active,
                             if ctrl.active { tokens.fg_emphasis } else { tokens.fg },
-                            &state.locale,
+                            tokens.muted,
+                            &tokens,
                         )?;
                     } else {
-                        let measured_lbl = self.measure_text_width(
-                            &ctrl.label,
-                            11.0,
-                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                            FontFamilyKind::Ui,
-                            &state.locale,
-                        );
-                        let lbl_w = if ctrl.rect.width < 180.0 {
+                        // Read-only or non-unified TextInput (e.g. MCP snippet display)
+                        let lbl_w = if ctrl.label.is_empty() {
+                            0.0
+                        } else if ctrl.rect.width < 180.0 {
                             (ctrl.rect.width * 0.58).max(46.0)
                         } else {
+                            let measured_lbl = self.measure_text_width(
+                                &ctrl.label,
+                                11.0,
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                FontFamilyKind::Ui,
+                                &state.locale,
+                            );
                             (measured_lbl + 22.0).clamp(84.0, ctrl.rect.width * 0.44)
                         };
-                        self.draw_text_ellipsized(
-                            &ctrl.label,
-                            RectF {
-                                x: ctrl.rect.x + 10.0,
-                                y: ctrl.rect.y,
-                                width: (lbl_w - 16.0).max(24.0),
-                                height: ctrl.rect.height,
-                            },
-                            11.0,
-                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                            FontFamilyKind::Ui,
-                            TextAlignKind::Natural,
-                            tokens.muted,
-                            &state.locale,
-                        )?;
-                        self.draw_text_ellipsized(
-                            &val_txt,
-                            RectF {
-                                x: ctrl.rect.x + lbl_w,
-                                y: ctrl.rect.y,
-                                width: (ctrl.rect.width - lbl_w - 10.0).max(20.0),
-                                height: ctrl.rect.height,
-                            },
-                            11.5,
-                            DWRITE_FONT_WEIGHT_MEDIUM,
-                            FontFamilyKind::Mono,
-                            if ctrl.rect.width < 180.0 {
-                                TextAlignKind::Trailing
-                            } else {
-                                TextAlignKind::Natural
-                            },
-                            if ctrl.active { tokens.fg_emphasis } else { tokens.fg },
-                            &state.locale,
-                        )?;
+                        if lbl_w > 0.0 {
+                            self.draw_text_ellipsized(
+                                &ctrl.label,
+                                RectF {
+                                    x: ctrl.rect.x + 10.0,
+                                    y: ctrl.rect.y,
+                                    width: (lbl_w - 16.0).max(24.0),
+                                    height: ctrl.rect.height,
+                                },
+                                11.0,
+                                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                tokens.muted,
+                                &state.locale,
+                            )?;
+                            self.draw_text_ellipsized(
+                                &ctrl.value_label,
+                                RectF {
+                                    x: ctrl.rect.x + lbl_w,
+                                    y: ctrl.rect.y,
+                                    width: (ctrl.rect.width - lbl_w - 10.0).max(20.0),
+                                    height: ctrl.rect.height,
+                                },
+                                11.5,
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                FontFamilyKind::Mono,
+                                TextAlignKind::Natural,
+                                tokens.fg,
+                                &state.locale,
+                            )?;
+                        } else {
+                            self.draw_text(
+                                &ctrl.value_label,
+                                RectF {
+                                    x: ctrl.rect.x + 12.0,
+                                    y: ctrl.rect.y,
+                                    width: (ctrl.rect.width - 24.0).max(20.0),
+                                    height: ctrl.rect.height,
+                                },
+                                12.5,
+                                DWRITE_FONT_WEIGHT_MEDIUM,
+                                FontFamilyKind::Mono,
+                                TextAlignKind::Natural,
+                                tokens.fg,
+                                &state.locale,
+                            )?;
+                        }
                     }
                 }
                 PanelControlKind::KeycapRow => {
@@ -9505,6 +9517,250 @@ impl ZeroCopyGpuPipeline {
         Ok(layout)
     }
 
+    fn editable_text_layout(
+        &self,
+        text: &str,
+        locale: &str,
+        geom: EditableTextBoxGeometry,
+    ) -> Result<IDWriteTextLayout> {
+        let family = if geom.monospace {
+            FontFamilyKind::Mono
+        } else {
+            FontFamilyKind::Ui
+        };
+        let weight = if geom.monospace {
+            DWRITE_FONT_WEIGHT_MEDIUM
+        } else {
+            DWRITE_FONT_WEIGHT_NORMAL
+        };
+        let wrap = if geom.multiline {
+            TextWrapMode::WrapTop
+        } else {
+            TextWrapMode::SingleLineCenter
+        };
+        self.create_styled_text_layout(
+            text,
+            locale,
+            geom.font_size,
+            weight,
+            family,
+            TextAlignKind::Natural,
+            wrap,
+            geom.inner_rect.width.max(16.0),
+            geom.inner_rect.height.max(16.0),
+        )
+    }
+
+    /// DirectWrite pixel-accurate mouse hit-test inside any native `<input>` / `<textarea>`,
+    /// returning the exact UTF-8 character index under client coordinates `(px, py)`.
+    pub fn hit_test_text_box(
+        &self,
+        text: &str,
+        locale: &str,
+        geom: EditableTextBoxGeometry,
+        px: f32,
+        py: f32,
+    ) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        let Ok(tl) = self.editable_text_layout(text, locale, geom) else {
+            return text.chars().count();
+        };
+        let mut is_trailing = BOOL(0);
+        let mut is_inside = BOOL(0);
+        let mut metrics = DWRITE_HIT_TEST_METRICS::default();
+        let lx = px - geom.inner_rect.x;
+        let ly = py - geom.inner_rect.y;
+        let hr = unsafe {
+            tl.HitTestPoint(lx, ly, &mut is_trailing, &mut is_inside, &mut metrics)
+        };
+        if hr.is_err() {
+            return text.chars().count();
+        }
+        let u16_pos = metrics.textPosition + u32::from(is_trailing.as_bool());
+        utf16_offset_to_char_idx(text, u16_pos)
+    }
+
+    /// Move caret one visual wrapped line up (`delta_lines = -1`) or down (`delta_lines = 1`)
+    /// inside a multi-line textarea using DirectWrite's exact layout metrics.
+    pub fn move_caret_vertical(
+        &self,
+        text: &str,
+        locale: &str,
+        geom: EditableTextBoxGeometry,
+        caret_char: usize,
+        delta_lines: i32,
+    ) -> usize {
+        let total = text.chars().count();
+        if total == 0 {
+            return 0;
+        }
+        let Ok(tl) = self.editable_text_layout(text, locale, geom) else {
+            return if delta_lines < 0 { 0 } else { total };
+        };
+        let u16_pos = char_idx_to_utf16_offset(text, caret_char.min(total));
+        let mut cx = 0.0_f32;
+        let mut cy = 0.0_f32;
+        let mut metrics = DWRITE_HIT_TEST_METRICS::default();
+        if unsafe { tl.HitTestTextPosition(u16_pos, false, &mut cx, &mut cy, &mut metrics) }
+            .is_err()
+        {
+            return caret_char.min(total);
+        }
+        let step_h = metrics.height.max(geom.font_size * 1.25);
+        let target_y = cy + (delta_lines as f32) * step_h + step_h * 0.35;
+        if target_y < 0.0 {
+            return 0;
+        }
+        let mut is_trailing = BOOL(0);
+        let mut is_inside = BOOL(0);
+        let mut hit = DWRITE_HIT_TEST_METRICS::default();
+        if unsafe { tl.HitTestPoint(cx, target_y, &mut is_trailing, &mut is_inside, &mut hit) }
+            .is_err()
+        {
+            return caret_char.min(total);
+        }
+        let new_u16 = hit.textPosition + u32::from(is_trailing.as_bool());
+        utf16_offset_to_char_idx(text, new_u16)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_editable_text_box(
+        &self,
+        state: &EditorPilotState,
+        geom: EditableTextBoxGeometry,
+        text: &str,
+        placeholder: &str,
+        focused: bool,
+        text_col: RgbaColor,
+        placeholder_col: RgbaColor,
+        tokens: &crate::theme::ThemeTokens,
+    ) -> Result<()> {
+        let inner = geom.inner_rect;
+        if text.is_empty() {
+            if !placeholder.is_empty() {
+                if let Ok(tl) = self.editable_text_layout(placeholder, &state.locale, geom) {
+                    let pb = self.make_brush(placeholder_col)?;
+                    self.d2d_context.DrawTextLayout(
+                        D2D_POINT_2F { x: inner.x, y: inner.y },
+                        &tl,
+                        &pb,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    );
+                }
+            }
+            if focused {
+                let blink_on = (state.text_blink_epoch.elapsed().as_millis() / 530).is_multiple_of(2);
+                if blink_on {
+                    let caret_h = (geom.font_size * 1.35).min(inner.height.max(12.0));
+                    let cy0 = if geom.multiline {
+                        inner.y
+                    } else {
+                        inner.y + (inner.height - caret_h) * 0.5
+                    };
+                    let cb = self.make_brush(tokens.brand)?;
+                    self.d2d_context.DrawLine(
+                        D2D_POINT_2F { x: inner.x + 0.5, y: cy0 },
+                        D2D_POINT_2F { x: inner.x + 0.5, y: cy0 + caret_h },
+                        &cb,
+                        1.6,
+                        None,
+                    );
+                }
+            }
+            return Ok(());
+        }
+
+        let tl = self.editable_text_layout(text, &state.locale, geom)?;
+
+        // 1. Crisp selection highlight rectangles via DirectWrite `HitTestTextRange`
+        if focused {
+            if let Some((lo, hi)) = state.text_sel_range() {
+                let u16_lo = char_idx_to_utf16_offset(text, lo);
+                let u16_hi = char_idx_to_utf16_offset(text, hi);
+                if u16_hi > u16_lo {
+                    let mut count = 0_u32;
+                    let _ = tl.HitTestTextRange(u16_lo, u16_hi - u16_lo, 0.0, 0.0, None, &mut count);
+                    if count > 0 {
+                        let mut ranges = vec![DWRITE_HIT_TEST_METRICS::default(); count as usize];
+                        if tl
+                            .HitTestTextRange(
+                                u16_lo,
+                                u16_hi - u16_lo,
+                                0.0,
+                                0.0,
+                                Some(&mut ranges),
+                                &mut count,
+                            )
+                            .is_ok()
+                        {
+                            let sel_b = self.make_brush(tokens.brand.with_alpha(0.32))?;
+                            for m in &ranges[..(count as usize).min(ranges.len())] {
+                                let rx = (inner.x + m.left).max(inner.x);
+                                let ry = (inner.y + m.top).max(inner.y);
+                                let rx2 = (inner.x + m.left + m.width)
+                                    .min(inner.x + inner.width);
+                                let ry2 = (inner.y + m.top + m.height)
+                                    .min(inner.y + inner.height);
+                                if rx2 > rx && ry2 > ry {
+                                    self.fill_round(
+                                        RectF {
+                                            x: rx,
+                                            y: ry,
+                                            width: (rx2 - rx).max(2.0),
+                                            height: (ry2 - ry).max(2.0),
+                                        },
+                                        3.0,
+                                        &sel_b,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Render actual text cleanly (no fake `|` suffix!)
+        let tb = self.make_brush(text_col)?;
+        self.d2d_context.DrawTextLayout(
+            D2D_POINT_2F { x: inner.x, y: inner.y },
+            &tl,
+            &tb,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+        );
+
+        // 3. Pixel-exact blinking DirectWrite caret
+        if focused {
+            let blink_on = (state.text_blink_epoch.elapsed().as_millis() / 530).is_multiple_of(2);
+            if blink_on {
+                let caret_u16 = char_idx_to_utf16_offset(text, state.text_caret_clamped());
+                let mut cx = 0.0_f32;
+                let mut cy = 0.0_f32;
+                let mut m = DWRITE_HIT_TEST_METRICS::default();
+                if tl
+                    .HitTestTextPosition(caret_u16, false, &mut cx, &mut cy, &mut m)
+                    .is_ok()
+                {
+                    let px = (inner.x + cx).clamp(inner.x + 0.5, inner.x + inner.width - 1.0);
+                    let py0 = (inner.y + cy).clamp(inner.y, inner.y + inner.height - 2.0);
+                    let py1 = (py0 + m.height.max(geom.font_size * 1.25))
+                        .min(inner.y + inner.height);
+                    let cb = self.make_brush(tokens.brand)?;
+                    self.d2d_context.DrawLine(
+                        D2D_POINT_2F { x: px, y: py0 },
+                        D2D_POINT_2F { x: px, y: py1 },
+                        &cb,
+                        1.6,
+                        None,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn get_or_create_styled_text_layout(
         &self,
@@ -10251,4 +10507,26 @@ fn compile_hlsl(entry_nul: &str, target_nul: &str) -> Result<ID3DBlob> {
         anyhow::bail!("D3DCompile failed ({entry_nul}): {e} {msg}");
     }
     code.context("D3DCompile returned null code blob")
+}
+
+fn char_idx_to_utf16_offset(s: &str, char_idx: usize) -> u32 {
+    let mut u16_pos = 0_u32;
+    for (i, ch) in s.chars().enumerate() {
+        if i >= char_idx {
+            break;
+        }
+        u16_pos += ch.len_utf16() as u32;
+    }
+    u16_pos
+}
+
+fn utf16_offset_to_char_idx(s: &str, target_u16: u32) -> usize {
+    let mut u16_pos = 0_u32;
+    for (i, ch) in s.chars().enumerate() {
+        if u16_pos >= target_u16 {
+            return i;
+        }
+        u16_pos += ch.len_utf16() as u32;
+    }
+    s.chars().count()
 }

@@ -1112,6 +1112,7 @@ pub fn splice_inserted_speech_clip(
         visible: true,
         width: host_cam_dims.and_then(|d| d.0),
         height: host_cam_dims.and_then(|d| d.1),
+        ..Default::default()
     });
 
     doc.assets.push(AxcutAsset {
@@ -1304,6 +1305,7 @@ pub fn replace_inserted_speech_clip(
             visible: true,
             width: host_cam_dims.and_then(|d| d.0),
             height: host_cam_dims.and_then(|d| d.1),
+            ..Default::default()
         });
     }
 
@@ -1517,59 +1519,21 @@ pub fn attach_generated_avatar_clip_to_doc(
             .iter_mut()
             .find(|a| a.id == target_aid)
             .ok_or_else(|| anyhow::anyhow!("target asset `{target_aid}` not found"))?;
-        asset.camera_track = Some(AxcutCameraTrack {
-            source_path: vpath,
-            start_ms: 0.0,
-            offset_ms: 0,
-            visible: true,
-            width: Some(width.max(320)),
-            height: Some(height.max(180)),
-        });
-        // `camera_track` is video-only in the compositor/mixer; attach synced voiceover audio so
-        // silent screen recordings play the avatar's spoken narration seamlessly.
-        if let Some(apath) = audio_path.map(str::trim).filter(|s| !s.is_empty()) {
-            let audio_asset_id = format!("ext:{}", next_unique_id("avatar_vo"));
-            doc.assets.push(AxcutAsset {
-                id: audio_asset_id.clone(),
-                kind: AssetKind::Audio,
-                label: format!("Avatar: {}", short_speech_label(&clean_text)),
-                original_path: apath.to_owned(),
-                proxy_path: None,
-                waveform_path: None,
-                duration_sec: Some(dur),
-                size_bytes: std::fs::metadata(apath).ok().map(|m| m.len()),
-                video: None,
-                audio: Some(AxcutAssetAudio {
-                    codec: "pcm_s16le".into(),
-                    sample_rate: 48_000,
-                    channels: 1,
-                }),
-                transcription_failure: None,
-                camera_track: None,
-            });
-            doc.audio_tracks.push(AxcutAudioTrack {
-                id: next_unique_id("audio_avatar"),
-                track_id: Some("voiceover".into()),
-                start_ms: tl_start * 1000.0,
-                end_ms: (tl_start + dur) * 1000.0,
-                clip_id: Some(target_cid.clone()),
-                source_start_sec: Some(0.0),
-                source_end_sec: Some(dur),
-                asset_id: audio_asset_id,
-                kind: AudioTrackKind::Voiceover,
-                duration_sec: dur,
-                offset_ms: 0,
-                gain_db: 0.0,
-                loop_enabled: false,
-                fade_in_ms: 30,
-                fade_out_ms: 50,
-                end_overflow_ms: None,
-                muted: false,
-                label: format!("Avatar: {}", short_speech_label(&clean_text)),
-                origin: RegionOrigin::Agent,
-            });
-        }
-        // Make sure the newly attached camera overlay is visible if layout was stuck on `no-webcam`.
+        let clean_audio = audio_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        // Pure SSOT camera source attachment: preserves any filmed `recorded_source_path` and
+        // binds optional generated narration WAV directly onto `camera_track.avatar_audio_path`
+        // (zero orphan voiceover pills; switching back to Recorded restores original mic audio!).
+        let cam = asset.camera_track.get_or_insert_with(AxcutCameraTrack::default);
+        cam.set_avatar_source(
+            vpath,
+            clean_audio,
+            Some(width.max(320)),
+            Some(height.max(180)),
+        );
+        // Make sure the newly attached camera source is visible if layout was stuck on `no-webcam`.
         let legacy = doc
             .legacy_editor
             .get_or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));

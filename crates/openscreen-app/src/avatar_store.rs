@@ -565,10 +565,11 @@ pub fn generate_from_scratch_avatar_clip(
     let mut used_cloned_voice = false;
     if has_sample && fal_voice_model_uses_cloning(&voice_model) {
         if let Some(cached) = profile.cached_voice_clone_for(&voice_model) {
+            on_progress("[2/5] Voice ready (cached) · Synthesizing speech…");
             effective_voice = cached.to_owned();
             used_cloned_voice = true;
         } else {
-            on_progress("Step 1/3 · Cloning your avatar voice…");
+            on_progress("[1/5] Cloning your voice on fal.ai…");
             let sample_path = PathBuf::from(profile.voice_sample_path.as_deref().unwrap());
             let ref_txt = (!profile.voice_transcript.trim().is_empty())
                 .then_some(profile.voice_transcript.as_str());
@@ -578,7 +579,7 @@ pub fn generate_from_scratch_avatar_clip(
                 &sample_path,
                 ref_txt,
                 cancel,
-                &mut |p| on_progress(&format!("Step 1/3 · {p}")),
+                &mut |p| on_progress(&format!("[1/5] {p}")),
             )?;
             if cancel.load(Ordering::Relaxed) {
                 bail!("Avatar generation cancelled");
@@ -595,7 +596,7 @@ pub fn generate_from_scratch_avatar_clip(
     }
 
     // Step 2: Synthesize spoken script WAV.
-    on_progress("Generating speech…");
+    on_progress("[2/5] Synthesizing speech…");
     let tts_out = synthesize_tts_take_with_options(
         config_dir,
         "fal",
@@ -619,8 +620,10 @@ pub fn generate_from_scratch_avatar_clip(
         requested_res
     };
 
-    // Step 3: Upload portrait + audio and generate talking presenter MP4 (Pipeline B).
-    on_progress("Generating avatar video…");
+    // Step 3: Upload portrait + audio to fal.ai storage.
+    on_progress(&format!(
+        "[3/5] Uploading portrait & speech ({dur_sec:.1}s)…"
+    ));
     let portrait_bytes = fs::read(&portrait_path)?;
     let (p_ext, p_mime) = detect_image_ext_and_mime(&portrait_path, &portrait_bytes)?;
     let image_url = fal_upload_bytes(api_key, &format!("portrait.{p_ext}"), p_mime, &portrait_bytes)?;
@@ -644,8 +647,10 @@ pub fn generate_from_scratch_avatar_clip(
         style_prompt,
     );
 
+    // Step 4: Queue & render talking avatar video on fal.ai GPU.
+    on_progress(&format!("[4/5] Submitting to fal.ai ({eff_res})…"));
     let val = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |p| {
-        on_progress(&format!("Generating avatar video · {p}"))
+        on_progress(&format!("[4/5] {p}"))
     })?;
     if cancel.load(Ordering::Relaxed) {
         bail!("Avatar generation cancelled");
@@ -658,6 +663,8 @@ pub fn generate_from_scratch_avatar_clip(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow::anyhow!("fal.ai avatar response missing video.url"))?;
 
+    // Step 5: Download rendered HD MP4 locally.
+    on_progress(&format!("[5/5] Downloading {eff_res} avatar video…"));
     let (dl_st, dl_bytes) =
         http_request_bytes("GET", out_url, &[], None, Duration::from_secs(180))?;
     if !(200..300).contains(&dl_st) || dl_bytes.len() < 1024 {
@@ -720,7 +727,7 @@ pub fn generate_avatar_from_clip_audio(
     )
     .to_owned();
 
-    on_progress("Extracting clip audio…");
+    on_progress("[1/4] Extracting clip audio…");
     let cache_dir = config_dir.join("tts_cache");
     fs::create_dir_all(&cache_dir)?;
     let wav_path = cache_dir.join(format!("{}.wav", next_unique_id("avatar_clip_audio")));
@@ -736,7 +743,9 @@ pub fn generate_avatar_from_clip_audio(
         requested_res
     };
 
-    on_progress("Generating avatar webcam…");
+    on_progress(&format!(
+        "[2/4] Uploading portrait & audio ({dur_sec:.1}s)…"
+    ));
     let portrait_bytes = fs::read(&portrait_path)?;
     let (p_ext, p_mime) = detect_image_ext_and_mime(&portrait_path, &portrait_bytes)?;
     let image_url = fal_upload_bytes(api_key, &format!("portrait.{p_ext}"), p_mime, &portrait_bytes)?;
@@ -758,8 +767,9 @@ pub fn generate_avatar_from_clip_audio(
         style_prompt,
     );
 
+    on_progress(&format!("[3/4] Submitting to fal.ai ({eff_res})…"));
     let val = fal_queue_run(api_key, endpoint, &payload, cancel, &mut |p| {
-        on_progress(&format!("Generating avatar webcam · {p}"))
+        on_progress(&format!("[3/4] {p}"))
     })?;
     if cancel.load(Ordering::Relaxed) {
         bail!("Avatar generation cancelled");
@@ -772,6 +782,7 @@ pub fn generate_avatar_from_clip_audio(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow::anyhow!("fal.ai avatar response missing video.url"))?;
 
+    on_progress(&format!("[4/4] Downloading {eff_res} avatar video…"));
     let (dl_st, dl_bytes) =
         http_request_bytes("GET", out_url, &[], None, Duration::from_secs(180))?;
     if !(200..300).contains(&dl_st) || dl_bytes.len() < 1024 {

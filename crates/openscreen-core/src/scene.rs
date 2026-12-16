@@ -663,10 +663,16 @@ pub fn build_native_clip_list(doc: &AxcutDocument) -> Vec<SceneClip> {
                     _ => (String::new(), 0.0),
                 }
             };
+            let has_avatar_audio_override = asset
+                .camera_track
+                .as_ref()
+                .and_then(|c| c.active_override_audio_path())
+                .is_some();
             let clip_has_audio = if clip
                 .inserted_speech
                 .as_ref()
                 .is_some_and(|m| m.mode == InsertedSpeechMode::SubtitleOnly)
+                || has_avatar_audio_override
             {
                 false
             } else {
@@ -1249,7 +1255,7 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
         .iter()
         .map(|a| (a.id.as_str(), a))
         .collect();
-    let audio_tracks: Vec<SceneAudioTrack> = doc
+    let mut audio_tracks: Vec<SceneAudioTrack> = doc
         .audio_tracks
         .iter()
         .filter(|t| !t.muted)
@@ -1274,6 +1280,40 @@ pub fn build_scene_description(doc: &AxcutDocument, output: SceneOutput) -> Scen
             })
         })
         .collect();
+    // SSOT camera-source audio override: when a clip's active camera source is `Avatar` and
+    // carries a generated voice WAV (`avatar_audio_path`), that narration cleanly replaces the
+    // clip's recorded mic audio (already muted via `SceneClip.has_audio = false`) without
+    // creating any orphan voiceover pill on the timeline!
+    if !mute_recording {
+        for clip in &visible {
+            if let Some(asset) = assets_by_id.get(clip.asset_id.as_str()) {
+                if let Some(ap) = asset
+                    .camera_track
+                    .as_ref()
+                    .and_then(|c| c.active_override_audio_path())
+                {
+                    let prog_start = crate::audio_live::project_doc_raw_to_programme_sec(
+                        doc,
+                        clip.timeline_start_sec.max(0.0),
+                    );
+                    let src_end = clip
+                        .source_end_sec
+                        .or(asset.duration_sec)
+                        .unwrap_or(clip.source_start_sec + (clip.timeline_end_sec - clip.timeline_start_sec));
+                    audio_tracks.push(SceneAudioTrack {
+                        path: ap.to_owned(),
+                        start_sec: prog_start.max(0.0),
+                        gain_db: 0.0,
+                        trim_start_sec: clip.source_start_sec.max(0.0),
+                        trim_end_sec: Some(src_end),
+                        fade_in_sec: 0.02,
+                        fade_out_sec: 0.04,
+                        kind: SceneAudioTrackKind::Voiceover,
+                    });
+                }
+            }
+        }
+    }
 
     let aspect_ratio_str = legacy
         .and_then(|m| m.get("aspectRatio"))
@@ -2852,6 +2892,7 @@ mod tests {
                 visible: true,
                 width: Some(1280),
                 height: Some(720),
+                ..Default::default()
             }),
         });
         doc.timeline.clips.push(AxcutClip {
@@ -3146,6 +3187,7 @@ mod tests {
                 visible: true,
                 width: Some(1280),
                 height: Some(720),
+                ..Default::default()
             }),
         });
         doc.assets.push(AxcutAsset {
@@ -3336,5 +3378,98 @@ mod tests {
             synth_reg.preset, "camera-only",
             "Animated inserted clip must receive the surrounding CameraOnly layout overlay"
         );
+    }
+
+    #[test]
+    fn round24_camera_source_switch_swaps_webcam_and_audio_cleanly() {
+        use crate::document::{
+            create_empty_document, AssetKind, AxcutAsset, AxcutAssetVideo, AxcutCameraTrack,
+            AxcutClip, CameraTrackSource, RegionOrigin,
+        };
+
+        let mut doc = create_empty_document("r24_cam", "Round 24 Cam Switch", "2026-12-16T00:00:00Z");
+        let mut cam = AxcutCameraTrack {
+            source_path: "filmed_cam.mp4".into(),
+            visible: true,
+            width: Some(1280),
+            height: Some(720),
+            ..Default::default()
+        };
+        cam.set_avatar_source(
+            "avatar_cam.mp4".into(),
+            Some("avatar_voice.wav".into()),
+            Some(1920),
+            Some(1080),
+        );
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Screen".into(),
+            original_path: "screen.mp4".into(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(10.0),
+            size_bytes: None,
+            video: Some(AxcutAssetVideo {
+                codec: "h264".into(),
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+            }),
+            audio: None,
+            transcription_failure: None,
+            camera_track: Some(cam),
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 10.0,
+            source_start_sec: 0.0,
+            source_end_sec: Some(10.0),
+            word_refs: Vec::new(),
+            origin: RegionOrigin::User,
+            reason: "Clip".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+        doc.legacy_editor = Some(serde_json::json!({
+            "showWebcam": true,
+            "webcamLayoutPreset": "picture-in-picture"
+        }));
+
+        // 1. Active source == Avatar: webcam_path = avatar_cam.mp4, recorded mic muted,
+        //    and virtual Voiceover SceneAudioTrack injected for avatar_voice.wav!
+        let scene_av = build_scene_description(
+            &doc,
+            SceneOutput { width: 1920, height: 1080, fps: Some(30.0) },
+        );
+        assert_eq!(scene_av.clips[0].webcam_path, "avatar_cam.mp4");
+        assert!(
+            !scene_av.clips[0].has_audio,
+            "Clip's recorded mic must be muted while AI Avatar narration overrides it"
+        );
+        assert_eq!(scene_av.audio_tracks.len(), 1);
+        assert_eq!(scene_av.audio_tracks[0].path, "avatar_voice.wav");
+        assert_eq!(scene_av.audio_tracks[0].kind, SceneAudioTrackKind::Voiceover);
+
+        // 2. Switch back to Recorded: filmed_cam.mp4 + original clip mic audio restored,
+        //    zero virtual avatar audio tracks!
+        assert!(doc.assets[0]
+            .camera_track
+            .as_mut()
+            .unwrap()
+            .switch_source(CameraTrackSource::Recorded));
+        let scene_rec = build_scene_description(
+            &doc,
+            SceneOutput { width: 1920, height: 1080, fps: Some(30.0) },
+        );
+        assert_eq!(scene_rec.clips[0].webcam_path, "filmed_cam.mp4");
+        assert!(
+            scene_rec.clips[0].has_audio,
+            "Switching back to Recorded must restore original clip mic audio"
+        );
+        assert!(scene_rec.audio_tracks.is_empty());
     }
 }

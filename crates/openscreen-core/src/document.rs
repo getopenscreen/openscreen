@@ -137,6 +137,23 @@ pub struct AssetTranscriptionFailure {
     pub at: Option<String>,
 }
 
+/// SSOT active camera source on an [`AxcutCameraTrack`] (`Recorded` filmed webcam vs `Avatar`
+/// generated presenter). All downstream layers (preview, export, layout, and inline transcript
+/// lip-sync) read `source_path` agnostically.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CameraTrackSource {
+    #[default]
+    Recorded,
+    Avatar,
+}
+
+impl CameraTrackSource {
+    pub fn is_recorded(&self) -> bool {
+        matches!(self, Self::Recorded)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AxcutCameraTrack {
@@ -151,6 +168,156 @@ pub struct AxcutCameraTrack {
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "CameraTrackSource::is_recorded")]
+    pub active_source: CameraTrackSource,
+    /// Original filmed webcam video path preserved when switching to an AI Avatar source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_source_path: Option<String>,
+    /// Generated AI Avatar video path preserved when switching back to the filmed webcam.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_source_path: Option<String>,
+    /// Optional synthesized voice WAV tied to `avatar_source_path` (when generated from script).
+    /// When `active_source == Avatar`, this replaces the clip's recorded mic audio cleanly;
+    /// switching back to `Recorded` immediately restores the clip's original recorded mic audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_audio_path: Option<String>,
+}
+
+impl Default for AxcutCameraTrack {
+    fn default() -> Self {
+        Self {
+            source_path: String::new(),
+            start_ms: 0.0,
+            offset_ms: 0,
+            visible: true,
+            width: None,
+            height: None,
+            active_source: CameraTrackSource::Recorded,
+            recorded_source_path: None,
+            avatar_source_path: None,
+            avatar_audio_path: None,
+        }
+    }
+}
+
+impl AxcutCameraTrack {
+    pub fn recorded_path(&self) -> Option<&str> {
+        self.recorded_source_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                (self.active_source == CameraTrackSource::Recorded && !self.source_path.trim().is_empty())
+                    .then_some(self.source_path.trim())
+            })
+    }
+
+    pub fn avatar_path(&self) -> Option<&str> {
+        self.avatar_source_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                (self.active_source == CameraTrackSource::Avatar && !self.source_path.trim().is_empty())
+                    .then_some(self.source_path.trim())
+            })
+    }
+
+    pub fn has_both_sources(&self) -> bool {
+        self.recorded_path().is_some() && self.avatar_path().is_some()
+    }
+
+    /// Active avatar narration WAV that replaces the clip's recorded mic audio (only when
+    /// `active_source == Avatar` and a script-synthesized WAV is present).
+    pub fn active_override_audio_path(&self) -> Option<&str> {
+        (self.active_source == CameraTrackSource::Avatar)
+            .then(|| {
+                self.avatar_audio_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .flatten()
+    }
+
+    /// Attach or replace the generated AI Avatar source while preserving any existing recorded
+    /// webcam path so the user can always toggle back and forth cleanly.
+    pub fn set_avatar_source(
+        &mut self,
+        avatar_video_path: String,
+        avatar_audio_path: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) {
+        if self.recorded_source_path.is_none()
+            && self.active_source == CameraTrackSource::Recorded
+            && !self.source_path.trim().is_empty()
+        {
+            self.recorded_source_path = Some(self.source_path.clone());
+        }
+        self.avatar_source_path = Some(avatar_video_path.clone());
+        self.avatar_audio_path = avatar_audio_path
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        self.source_path = avatar_video_path;
+        self.active_source = CameraTrackSource::Avatar;
+        self.visible = true;
+        if width.is_some() {
+            self.width = width;
+        }
+        if height.is_some() {
+            self.height = height;
+        }
+    }
+
+    /// Switch the active SSOT camera source (`Recorded` <-> `Avatar`). Returns `true` if switched.
+    pub fn switch_source(&mut self, target: CameraTrackSource) -> bool {
+        if self.active_source == target {
+            return false;
+        }
+        match target {
+            CameraTrackSource::Recorded => {
+                let Some(rec) = self.recorded_path().map(ToOwned::to_owned) else {
+                    return false;
+                };
+                if self.avatar_source_path.is_none() && !self.source_path.trim().is_empty() {
+                    self.avatar_source_path = Some(self.source_path.clone());
+                }
+                self.source_path = rec;
+                self.active_source = CameraTrackSource::Recorded;
+                self.visible = true;
+                true
+            }
+            CameraTrackSource::Avatar => {
+                let Some(av) = self.avatar_path().map(ToOwned::to_owned) else {
+                    return false;
+                };
+                if self.recorded_source_path.is_none() && !self.source_path.trim().is_empty() {
+                    self.recorded_source_path = Some(self.source_path.clone());
+                }
+                self.source_path = av;
+                self.active_source = CameraTrackSource::Avatar;
+                self.visible = true;
+                true
+            }
+        }
+    }
+}
+
+impl AxcutAsset {
+    /// SSOT audio file path for this clip asset: returns `camera_track.avatar_audio_path` when
+    /// the clip's active camera source is an avatar with its own generated narration (cleanly
+    /// replacing the clip's recorded mic audio), otherwise returns `original_path`.
+    pub fn effective_audio_source_path(&self) -> &str {
+        if let Some(ap) = self
+            .camera_track
+            .as_ref()
+            .and_then(AxcutCameraTrack::active_override_audio_path)
+        {
+            return ap;
+        }
+        &self.original_path
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

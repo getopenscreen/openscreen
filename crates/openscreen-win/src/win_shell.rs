@@ -2544,13 +2544,20 @@ impl Win32PilotSession {
             }
             if let Some(prog) = ai.layout_avatar_progress.take() {
                 if self.ctx.state.layout_avatar_busy {
-                    self.ctx.state.layout_avatar_progress = prog;
+                    let (stage_opt, clean_msg) = EditorPilotState::parse_avatar_gen_stage(&prog);
+                    if let Some((step, total)) = stage_opt {
+                        self.ctx.state.layout_avatar_step = step;
+                        self.ctx.state.layout_avatar_total_steps = total;
+                    }
+                    self.ctx.state.layout_avatar_progress = clean_msg.to_owned();
                     self.ctx.layout_dirty = true;
                     self.ctx.needs_render = true;
                 }
             }
             if let Some(av_res) = ai.pending_layout_avatar.take() {
                 self.ctx.state.layout_avatar_busy = false;
+                self.ctx.state.layout_avatar_started = None;
+                self.ctx.state.layout_avatar_step = 0;
                 self.ctx.state.layout_avatar_progress.clear();
                 match av_res {
                     Ok(res) => {
@@ -2594,6 +2601,7 @@ impl Win32PilotSession {
                                 }
                                 self.ctx.state.timeline_sec = attached.timeline_start_sec;
                                 self.ctx.gpu.reset_compositor_session();
+                                self.ctx.cam_sidebar_path = None;
                                 spawn_decode_audio_for_doc_opts(
                                     &self.ctx.state.doc,
                                     &self.ctx.audio,
@@ -3174,15 +3182,32 @@ impl Win32PilotSession {
                 self.ctx.needs_render = true;
             }
         }
-        let active_cam_src = self.ctx.state.doc.assets.iter().find_map(|a| {
-            a.camera_track
-                .as_ref()
-                .filter(|c| c.visible && !c.source_path.trim().is_empty())
-                .map(|c| {
-                    let sample_sec = a.duration_sec.map_or(1.0, |d| (d * 0.5).clamp(0.0, 1.0));
-                    (c.source_path.clone(), sample_sec)
+        let active_cam_src = self
+            .ctx
+            .state
+            .active_camera_asset_index()
+            .and_then(|idx| self.ctx.state.doc.assets.get(idx))
+            .and_then(|a| {
+                a.camera_track
+                    .as_ref()
+                    .filter(|c| c.visible && !c.source_path.trim().is_empty())
+                    .map(|c| {
+                        let sample_sec = a.duration_sec.map_or(1.0, |d| (d * 0.5).clamp(0.0, 1.0));
+                        (c.source_path.clone(), sample_sec)
+                    })
+            })
+            .or_else(|| {
+                self.ctx.state.doc.assets.iter().find_map(|a| {
+                    a.camera_track
+                        .as_ref()
+                        .filter(|c| c.visible && !c.source_path.trim().is_empty())
+                        .map(|c| {
+                            let sample_sec =
+                                a.duration_sec.map_or(1.0, |d| (d * 0.5).clamp(0.0, 1.0));
+                            (c.source_path.clone(), sample_sec)
+                        })
                 })
-        });
+            });
         match active_cam_src {
             Some((cam_path, sample_sec)) => {
                 if self.ctx.cam_sidebar_path.as_deref() != Some(cam_path.as_str())
@@ -3211,6 +3236,11 @@ impl Win32PilotSession {
                     self.ctx.gpu.clear_webcam_sidebar_bitmaps();
                 }
             }
+        }
+
+        // Smooth 60fps animation tick for the engaging AI Avatar progress card (spinner, shimmer, timer).
+        if self.ctx.state.layout_avatar_busy && self.ctx.state.facet == InspectorFacet::Layout {
+            self.ctx.needs_render = true;
         }
 
         // F6-3: Preview playback inside Edit Clip modal (loops cleanly inside [source_start..source_end]).
@@ -5505,16 +5535,46 @@ unsafe extern "system" fn editor_wnd_proc(
                 } else if ctrl && vk == 0x5A /* Z */ {
                     let clips_before = ctx.state.doc.timeline.clips.len();
                     let tracks_before = ctx.state.doc.audio_tracks.len();
+                    let cam_before: Vec<(Option<String>, Option<String>)> = ctx
+                        .state
+                        .doc
+                        .assets
+                        .iter()
+                        .map(|a| {
+                            (
+                                a.camera_track.as_ref().map(|c| c.source_path.clone()),
+                                a.camera_track
+                                    .as_ref()
+                                    .and_then(|c| c.active_override_audio_path().map(ToOwned::to_owned)),
+                            )
+                        })
+                        .collect();
                     if shift {
                         let _ = ctx.state.redo();
                     } else {
                         let _ = ctx.state.undo();
                     }
                     sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                    let cam_after: Vec<(Option<String>, Option<String>)> = ctx
+                        .state
+                        .doc
+                        .assets
+                        .iter()
+                        .map(|a| {
+                            (
+                                a.camera_track.as_ref().map(|c| c.source_path.clone()),
+                                a.camera_track
+                                    .as_ref()
+                                    .and_then(|c| c.active_override_audio_path().map(ToOwned::to_owned)),
+                            )
+                        })
+                        .collect();
                     if ctx.state.doc.timeline.clips.len() != clips_before
                         || ctx.state.doc.audio_tracks.len() != tracks_before
+                        || cam_after != cam_before
                     {
                         ctx.gpu.reset_compositor_session();
+                        ctx.cam_sidebar_path = None;
                         spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
                     }
                     ctx.layout_dirty = true;
@@ -5524,12 +5584,42 @@ unsafe extern "system" fn editor_wnd_proc(
                 } else if ctrl && vk == 0x59 /* Y */ {
                     let clips_before = ctx.state.doc.timeline.clips.len();
                     let tracks_before = ctx.state.doc.audio_tracks.len();
+                    let cam_before: Vec<(Option<String>, Option<String>)> = ctx
+                        .state
+                        .doc
+                        .assets
+                        .iter()
+                        .map(|a| {
+                            (
+                                a.camera_track.as_ref().map(|c| c.source_path.clone()),
+                                a.camera_track
+                                    .as_ref()
+                                    .and_then(|c| c.active_override_audio_path().map(ToOwned::to_owned)),
+                            )
+                        })
+                        .collect();
                     let _ = ctx.state.redo();
                     sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                    let cam_after: Vec<(Option<String>, Option<String>)> = ctx
+                        .state
+                        .doc
+                        .assets
+                        .iter()
+                        .map(|a| {
+                            (
+                                a.camera_track.as_ref().map(|c| c.source_path.clone()),
+                                a.camera_track
+                                    .as_ref()
+                                    .and_then(|c| c.active_override_audio_path().map(ToOwned::to_owned)),
+                            )
+                        })
+                        .collect();
                     if ctx.state.doc.timeline.clips.len() != clips_before
                         || ctx.state.doc.audio_tracks.len() != tracks_before
+                        || cam_after != cam_before
                     {
                         ctx.gpu.reset_compositor_session();
+                        ctx.cam_sidebar_path = None;
                         spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
                     }
                     ctx.layout_dirty = true;
@@ -7717,6 +7807,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         UiControlHit::Undo => {
             if ctx.state.undo().is_some() {
                 ctx.gpu.reset_compositor_session();
+                ctx.cam_sidebar_path = None;
                 spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
                 sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                 ctx.uia_deferred = true;
@@ -7725,6 +7816,7 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
         UiControlHit::Redo => {
             if ctx.state.redo().is_some() {
                 ctx.gpu.reset_compositor_session();
+                ctx.cam_sidebar_path = None;
                 spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
                 sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
                 ctx.uia_deferred = true;
@@ -8856,6 +8948,16 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                     ctx.needs_render = true;
                     ctx.uia_deferred = true;
                 }
+                InspectorControlAction::SwitchClipCameraSource(_) => {
+                    ctx.state.apply_panel_action(act);
+                    ctx.gpu.reset_compositor_session();
+                    ctx.cam_sidebar_path = None;
+                    spawn_decode_audio_for_doc_opts(&ctx.state.doc, &ctx.audio, false);
+                    sync_audio_settings_to_mixer(&ctx.state, &ctx.audio);
+                    ctx.layout_dirty = true;
+                    ctx.needs_render = true;
+                    ctx.uia_deferred = true;
+                }
                 InspectorControlAction::GenerateLayoutAvatarFromAudio => {
                     spawn_layout_avatar_job(ctx, true);
                     ctx.layout_dirty = true;
@@ -8871,6 +8973,8 @@ fn handle_ui_hit(hwnd: HWND, ctx: &mut EditorWindowCtx, hit: UiControlHit) {
                 InspectorControlAction::CancelLayoutAvatarGen => {
                     ctx.tts_cancel.store(true, Ordering::Relaxed);
                     ctx.state.layout_avatar_busy = false;
+                    ctx.state.layout_avatar_started = None;
+                    ctx.state.layout_avatar_step = 0;
                     ctx.state.layout_avatar_progress.clear();
                     ctx.state.status_banner = Some("Cancelled AI Avatar generation".into());
                     ctx.layout_dirty = true;
@@ -13856,6 +13960,10 @@ fn spawn_layout_avatar_job(ctx: &mut EditorWindowCtx, from_clip_audio: bool) {
         let target_cid = clip.id.clone();
 
         ctx.state.layout_avatar_busy = true;
+        ctx.state.layout_avatar_from_script = false;
+        ctx.state.layout_avatar_step = 1;
+        ctx.state.layout_avatar_total_steps = 4;
+        ctx.state.layout_avatar_started = Some(Instant::now());
         ctx.state.layout_avatar_error.clear();
         ctx.state.layout_avatar_progress = "Extracting clip audio…".into();
 
@@ -13896,21 +14004,21 @@ fn spawn_layout_avatar_job(ctx: &mut EditorWindowCtx, from_clip_audio: bool) {
             ctx.state.layout_avatar_error = "Enter a script for your avatar first.".into();
             return;
         }
-        let placement = if ctx.state.layout_avatar_placement == 0 {
-            if active_clip.is_none() {
-                ctx.state.layout_avatar_error =
-                    "No clip on timeline for PiP overlay — switch to New Clip.".into();
-                return;
-            }
-            crate::transcript_ops::AvatarClipPlacement::CameraOverlay
-        } else {
-            crate::transcript_ops::AvatarClipPlacement::AppendClip
+        let Some(clip) = active_clip else {
+            ctx.state.layout_avatar_error =
+                "Add or record a clip first to attach an AI Avatar camera track.".into();
+            return;
         };
-        let target_cid = active_clip.map(|c| c.id);
+        let placement = crate::transcript_ops::AvatarClipPlacement::CameraOverlay;
+        let target_cid = Some(clip.id);
 
         ctx.state.layout_avatar_busy = true;
+        ctx.state.layout_avatar_from_script = true;
+        ctx.state.layout_avatar_step = 1;
+        ctx.state.layout_avatar_total_steps = 5;
+        ctx.state.layout_avatar_started = Some(Instant::now());
         ctx.state.layout_avatar_error.clear();
-        ctx.state.layout_avatar_progress = "Generating avatar…".into();
+        ctx.state.layout_avatar_progress = "Cloning your voice…".into();
 
         std::thread::spawn(move || {
             let mut on_prog = |msg: &str| {

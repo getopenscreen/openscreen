@@ -1101,8 +1101,16 @@ mod tests {
         assert_eq!(doc.timeline.clips[0].id, out_pre.clip_id);
         assert!((doc.timeline.clips[1].timeline_start_sec - 2.5).abs() < 1e-4);
 
-        // CameraOverlay attaches video to `camera_track`, synced voiceover WAV to `audio_tracks`,
-        // AND upgrades layout from `no-webcam` -> `picture-in-picture`.
+        // CameraOverlay attaches avatar video + optional narration WAV directly onto the clip's
+        // SSOT `camera_track` (preserving any filmed webcam in `recorded_source_path`, zero
+        // orphan voiceover pills in `doc.audio_tracks`), AND upgrades `no-webcam` -> `picture-in-picture`.
+        if let Some(a) = doc.assets.iter_mut().find(|a| a.id == out_app.asset_id) {
+            a.camera_track = Some(openscreen_core::document::AxcutCameraTrack {
+                source_path: "filmed_webcam.mp4".into(),
+                visible: true,
+                ..Default::default()
+            });
+        }
         doc.legacy_editor = Some(serde_json::json!({
             "showWebcam": false,
             "webcamLayoutPreset": "no-webcam"
@@ -1122,16 +1130,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out_ov.clip_id, out_app.clip_id);
+        assert!(
+            doc.audio_tracks.is_empty(),
+            "CameraOverlay must keep avatar narration on SSOT camera_track, not as an orphan timeline pill"
+        );
         let target_asset = doc.assets.iter().find(|a| a.id == out_app.asset_id).unwrap();
-        assert_eq!(
-            target_asset.camera_track.as_ref().map(|c| c.source_path.as_str()),
-            Some("avatar_cam.mp4")
-        );
-        assert_eq!(doc.audio_tracks.len(), 1);
-        assert_eq!(
-            doc.audio_tracks[0].kind,
-            openscreen_core::document::AudioTrackKind::Voiceover
-        );
+        let ct = target_asset.camera_track.as_ref().expect("camera_track");
+        assert_eq!(ct.source_path, "avatar_cam.mp4");
+        assert_eq!(ct.active_source, openscreen_core::document::CameraTrackSource::Avatar);
+        assert_eq!(ct.recorded_path(), Some("filmed_webcam.mp4"));
+        assert_eq!(ct.avatar_path(), Some("avatar_cam.mp4"));
+        assert!(ct.has_both_sources());
+        assert_eq!(ct.active_override_audio_path(), Some("avatar_cam.wav"));
+        assert_eq!(target_asset.effective_audio_source_path(), "avatar_cam.wav");
         assert_eq!(
             doc.legacy_editor
                 .as_ref()
@@ -1139,6 +1150,17 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("picture-in-picture")
         );
+
+        // Switching camera source back to Recorded restores BOTH filmed webcam AND original mic audio!
+        let target_mut = doc.assets.iter_mut().find(|a| a.id == out_app.asset_id).unwrap();
+        assert!(target_mut
+            .camera_track
+            .as_mut()
+            .unwrap()
+            .switch_source(openscreen_core::document::CameraTrackSource::Recorded));
+        assert_eq!(target_mut.camera_track.as_ref().unwrap().source_path, "filmed_webcam.mp4");
+        assert_eq!(target_mut.camera_track.as_ref().unwrap().active_override_audio_path(), None);
+        assert_eq!(target_mut.effective_audio_source_path(), target_mut.original_path.as_str());
 
         let _ = fs::remove_dir_all(&dir);
     }

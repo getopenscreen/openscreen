@@ -828,6 +828,7 @@ pub fn append_recording_to_document(doc: &mut AxcutDocument, rec: &FinishedRecor
         visible: true,
         width: Some(1280),
         height: Some(720),
+        ..Default::default()
     });
 
     doc.assets.push(AxcutAsset {

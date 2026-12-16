@@ -1588,6 +1588,7 @@ pub fn import_capture_into_store(
                 visible: true,
                 width: cam_probe.as_ref().map(|p| p.width).filter(|&w| w > 0),
                 height: cam_probe.as_ref().map(|p| p.height).filter(|&h| h > 0),
+                ..Default::default()
             });
         }
         let cloned_asset = asset.clone();
@@ -1643,6 +1644,7 @@ pub fn append_capture_to_document(
             visible: true,
             width: cam_probe.as_ref().map(|p| p.width).filter(|&w| w > 0),
             height: cam_probe.as_ref().map(|p| p.height).filter(|&h| h > 0),
+            ..Default::default()
         }
     });
     let video = probed

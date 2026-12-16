@@ -5130,6 +5130,290 @@ impl ZeroCopyGpuPipeline {
                             self.stroke_round(ctrl.rect, 12.0, &border_b, 1.0);
                         }
                     }
+                    ControlVisual::AvatarGenProgress {
+                        step_index,
+                        total_steps,
+                        from_script,
+                    } => {
+                        let r = ctrl.rect;
+                        let is_fr = state.locale.to_ascii_lowercase().starts_with("fr");
+                        let elapsed = state
+                            .layout_avatar_started
+                            .map(|t| t.elapsed().as_secs_f32())
+                            .unwrap_or(ctrl.slider_frac);
+                        let mins = (elapsed as u32) / 60;
+                        let secs = (elapsed as u32) % 60;
+                        let timer_txt = if state.layout_avatar_started.is_some() {
+                            format!("{mins}:{secs:02}")
+                        } else if !ctrl.value_label.is_empty() {
+                            ctrl.value_label.clone()
+                        } else {
+                            format!("{mins}:{secs:02}")
+                        };
+
+                        // Elevated studio card with emerald accent stroke
+                        self.fill_round(r, 10.0, &s2_b);
+                        let accent_brd = self.make_brush(tokens.brand.with_alpha(0.45))?;
+                        self.stroke_round(r, 10.0, &accent_brd, 1.1);
+
+                        // Rotating 60fps emerald arc spinner (top-left)
+                        let scx = r.x + 21.0;
+                        let scy = r.y + 21.0;
+                        let srad = 8.0_f32;
+                        let track_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.11))?;
+                        self.d2d_context.DrawEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: scx, y: scy },
+                                radiusX: srad,
+                                radiusY: srad,
+                            },
+                            &track_b,
+                            2.0,
+                            None,
+                        );
+                        let arc_b = self.make_brush(tokens.brand)?;
+                        let base_angle = elapsed * 4.2;
+                        let arc_segs = 14usize;
+                        let sweep = std::f32::consts::PI * 1.18;
+                        for seg in 0..arc_segs {
+                            let a0 = base_angle + sweep * (seg as f32 / arc_segs as f32);
+                            let a1 = base_angle + sweep * ((seg + 1) as f32 / arc_segs as f32);
+                            self.d2d_context.DrawLine(
+                                D2D_POINT_2F {
+                                    x: scx + srad * a0.cos(),
+                                    y: scy + srad * a0.sin(),
+                                },
+                                D2D_POINT_2F {
+                                    x: scx + srad * a1.cos(),
+                                    y: scy + srad * a1.sin(),
+                                },
+                                &arc_b,
+                                2.2,
+                                None,
+                            );
+                        }
+
+                        // Card title + live tabular elapsed timer
+                        let title_txt = if is_fr {
+                            "Génération avatar"
+                        } else {
+                            "Generating Avatar Cam"
+                        };
+                        self.draw_text(
+                            title_txt,
+                            RectF {
+                                x: r.x + 36.0,
+                                y: r.y + 10.0,
+                                width: (r.width - 88.0).max(60.0),
+                                height: 22.0,
+                            },
+                            12.0,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.fg_emphasis,
+                            &state.locale,
+                        )?;
+                        self.draw_text(
+                            &timer_txt,
+                            RectF {
+                                x: r.x + r.width - 52.0,
+                                y: r.y + 10.0,
+                                width: 40.0,
+                                height: 22.0,
+                            },
+                            11.5,
+                            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                            FontFamilyKind::UiTabular,
+                            TextAlignKind::Trailing,
+                            tokens.brand,
+                            &state.locale,
+                        )?;
+
+                        // Live backend status detail (e.g. fal.ai queue / GPU state)
+                        let detail = if ctrl.label.trim().is_empty() {
+                            if is_fr { "Initialisation…" } else { "Starting pipeline…" }
+                        } else {
+                            ctrl.label.trim()
+                        };
+                        self.draw_text(
+                            detail,
+                            RectF {
+                                x: r.x + 12.0,
+                                y: r.y + 34.0,
+                                width: (r.width - 24.0).max(40.0),
+                                height: 18.0,
+                            },
+                            10.5,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            FontFamilyKind::Ui,
+                            TextAlignKind::Natural,
+                            tokens.muted,
+                            &state.locale,
+                        )?;
+
+                        // Subtle divider above step checklist
+                        let div_y = r.y + 56.0;
+                        self.d2d_context.DrawLine(
+                            D2D_POINT_2F { x: r.x + 12.0, y: div_y },
+                            D2D_POINT_2F { x: r.x + r.width - 12.0, y: div_y },
+                            &border_b,
+                            1.0,
+                            None,
+                        );
+
+                        // Real vertical backend pipeline checklist
+                        let steps_en_script: [&str; 5] = [
+                            "Clone your voice",
+                            "Synthesize speech",
+                            "Upload portrait & speech",
+                            "Render avatar on fal.ai",
+                            "Download HD video",
+                        ];
+                        let steps_fr_script: [&str; 5] = [
+                            "Clonage de votre voix",
+                            "Synthèse vocale",
+                            "Envoi portrait et voix",
+                            "Rendu avatar sur fal.ai",
+                            "Téléchargement vidéo HD",
+                        ];
+                        let steps_en_audio: [&str; 4] = [
+                            "Extract clip audio",
+                            "Upload portrait & audio",
+                            "Render avatar on fal.ai",
+                            "Download HD video",
+                        ];
+                        let steps_fr_audio: [&str; 4] = [
+                            "Extraction audio du clip",
+                            "Envoi portrait et audio",
+                            "Rendu avatar sur fal.ai",
+                            "Téléchargement vidéo HD",
+                        ];
+                        let labels: &[&str] = match (*from_script, is_fr) {
+                            (true, true) => &steps_fr_script,
+                            (true, false) => &steps_en_script,
+                            (false, true) => &steps_fr_audio,
+                            (false, false) => &steps_en_audio,
+                        };
+                        let n_steps = (*total_steps as usize).clamp(1, labels.len());
+                        let cur_step = (*step_index as usize).clamp(1, n_steps);
+                        let pulse = 0.18 + 0.22 * (elapsed * 3.8).sin().abs();
+                        let halo_b = self.make_brush(tokens.brand.with_alpha(pulse))?;
+                        let check_fg = RgbaColor::from_hex(0x052e16, 1.0);
+                        let pending_ring_b = self.make_brush(RgbaColor::from_hex(0xffffff, 0.20))?;
+
+                        for (i, &step_lbl) in labels.iter().take(n_steps).enumerate() {
+                            let one_based = i + 1;
+                            let row_y = r.y + 63.0 + (i as f32) * 20.0;
+                            let dot_x = r.x + 19.0;
+                            let dot_y = row_y + 9.0;
+                            if one_based < cur_step {
+                                self.d2d_context.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: dot_x, y: dot_y },
+                                        radiusX: 5.5,
+                                        radiusY: 5.5,
+                                    },
+                                    &arc_b,
+                                );
+                                self.draw_text(
+                                    "✓",
+                                    RectF {
+                                        x: dot_x - 5.5,
+                                        y: dot_y - 6.0,
+                                        width: 11.0,
+                                        height: 12.0,
+                                    },
+                                    8.5,
+                                    DWRITE_FONT_WEIGHT_BOLD,
+                                    FontFamilyKind::Ui,
+                                    TextAlignKind::Center,
+                                    check_fg,
+                                    &state.locale,
+                                )?;
+                            } else if one_based == cur_step {
+                                self.d2d_context.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: dot_x, y: dot_y },
+                                        radiusX: 7.5,
+                                        radiusY: 7.5,
+                                    },
+                                    &halo_b,
+                                );
+                                self.d2d_context.FillEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: dot_x, y: dot_y },
+                                        radiusX: 4.0,
+                                        radiusY: 4.0,
+                                    },
+                                    &arc_b,
+                                );
+                            } else {
+                                self.d2d_context.DrawEllipse(
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: dot_x, y: dot_y },
+                                        radiusX: 4.0,
+                                        radiusY: 4.0,
+                                    },
+                                    &pending_ring_b,
+                                    1.2,
+                                    None,
+                                );
+                            }
+                            let (txt_col, txt_w) = if one_based < cur_step {
+                                (tokens.muted, DWRITE_FONT_WEIGHT_NORMAL)
+                            } else if one_based == cur_step {
+                                (tokens.fg_emphasis, DWRITE_FONT_WEIGHT_SEMI_BOLD)
+                            } else {
+                                (tokens.muted.with_alpha(0.55), DWRITE_FONT_WEIGHT_NORMAL)
+                            };
+                            self.draw_text(
+                                step_lbl,
+                                RectF {
+                                    x: r.x + 32.0,
+                                    y: row_y,
+                                    width: (r.width - 44.0).max(40.0),
+                                    height: 18.0,
+                                },
+                                11.0,
+                                txt_w,
+                                FontFamilyKind::Ui,
+                                TextAlignKind::Natural,
+                                txt_col,
+                                &state.locale,
+                            )?;
+                        }
+
+                        // Bottom stepped progress bar with live animated shimmer on active segment
+                        let bar_x = r.x + 12.0;
+                        let bar_y = r.y + r.height - 16.0;
+                        let bar_w = (r.width - 24.0).max(40.0);
+                        let seg_gap = 4.0_f32;
+                        let seg_w =
+                            ((bar_w - seg_gap * ((n_steps - 1) as f32)) / n_steps as f32).max(6.0);
+                        let seg_bg = self.make_brush(RgbaColor::from_hex(0xffffff, 0.08))?;
+                        let shimmer_b = self.make_brush(tokens.brand.with_alpha(0.85))?;
+                        for i in 0..n_steps {
+                            let one_based = i + 1;
+                            let sx = bar_x + (i as f32) * (seg_w + seg_gap);
+                            let seg_r = RectF { x: sx, y: bar_y, width: seg_w, height: 5.0 };
+                            if one_based < cur_step {
+                                self.fill_round(seg_r, 2.5, &arc_b);
+                            } else if one_based == cur_step {
+                                self.fill_round(seg_r, 2.5, &seg_bg);
+                                let phase = (elapsed * 0.72).fract();
+                                let hi_w = (seg_w * 0.55).max(8.0);
+                                let hi_x = sx + (seg_w - hi_w) * phase;
+                                self.fill_round(
+                                    RectF { x: hi_x, y: bar_y, width: hi_w, height: 5.0 },
+                                    2.5,
+                                    &shimmer_b,
+                                );
+                            } else {
+                                self.fill_round(seg_r, 2.5, &seg_bg);
+                            }
+                        }
+                    }
                     _ => {
                         let is_major_hdr = ctrl.id == "dlg.set.tr.hdr"
                             || ctrl.id == "dlg.set.mcp.hdr"
@@ -6268,6 +6552,7 @@ impl ZeroCopyGpuPipeline {
                         self.stroke_round(ctrl.rect, rad, &dbrd, 1.0);
                         let danger_icon = match ctrl.action {
                             InspectorControlAction::VoiceoverBarStop => VectorIcon::Square,
+                            InspectorControlAction::CancelLayoutAvatarGen => VectorIcon::Close,
                             _ if ctrl.id == "dlg.unsaved.discard" => VectorIcon::Close,
                             _ => VectorIcon::Trash2,
                         };

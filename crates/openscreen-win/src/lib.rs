@@ -3475,6 +3475,7 @@ mod tests {
                 start_ms: 0.0,
                 width: Some(960),
                 height: Some(720),
+                ..Default::default()
             });
         }
         assert!(!has_layout_lane(&doc));
@@ -3794,6 +3795,7 @@ mod tests {
                 start_ms: 0.0,
                 width: Some(480),
                 height: Some(270),
+                ..Default::default()
             });
         }
 
@@ -4970,6 +4972,7 @@ mod tests {
             visible: true,
             width: Some(1280),
             height: Some(720),
+            ..Default::default()
         });
         doc.transcripts.push(openscreen_core::document::AxcutTranscript {
             asset_id: "a1".into(),
@@ -5562,12 +5565,58 @@ mod tests {
         state.layout_avatar_script = "Welcome to OpenScreen!".into();
         let lay_script = compute_editor_layout(&state, 1440.0, 900.0);
         assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.script" && c.active));
-        assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.place.pip" && c.active));
-        assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.place.clip"));
+        assert!(
+            !lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.place.pip" || c.id == "lay.av.place.clip"),
+            "Camera layout must NOT expose PiP Overlay | New Clip placement toggles"
+        );
         assert!(lay_script.inspector_controls.iter().any(|c| c.id == "lay.av.genScript" && c.active));
 
-        // Pairwise non-overlap across all `lay.av.*` controls
-        let av_ctrls: Vec<_> = lay_script
+        // 3. Round 24: Pure SSOT Camera Source switch (Recorded cam <-> AI Avatar) when both exist!
+        if let Some(asset) = state.doc.assets.first_mut() {
+            let mut cam = openscreen_core::document::AxcutCameraTrack {
+                source_path: "filmed_cam.mp4".into(),
+                visible: true,
+                ..Default::default()
+            };
+            cam.set_avatar_source(
+                "avatar_cam.mp4".into(),
+                Some("avatar_voice.wav".into()),
+                Some(1920),
+                Some(1080),
+            );
+            asset.camera_track = Some(cam);
+        }
+        let lay_switch = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_switch.inspector_controls.iter().any(|c| c.id == "lay.av.src.recorded" && !c.active));
+        assert!(lay_switch.inspector_controls.iter().any(|c| c.id == "lay.av.src.avatar" && c.active));
+        assert!(lay_switch.inspector_controls.iter().any(|c| c.id == "lay.av.src.audioNote"));
+        assert_eq!(state.doc.assets[0].effective_audio_source_path(), "avatar_voice.wav");
+
+        state.apply_panel_action(InspectorControlAction::SwitchClipCameraSource(
+            openscreen_core::document::CameraTrackSource::Recorded,
+        ));
+        assert_eq!(
+            state.active_camera_track().map(|c| c.source_path.as_str()),
+            Some("filmed_cam.mp4")
+        );
+        assert_eq!(
+            state.doc.assets[0].effective_audio_source_path(),
+            state.doc.assets[0].original_path.as_str()
+        );
+        let lay_rec = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_rec.inspector_controls.iter().any(|c| c.id == "lay.av.src.recorded" && c.active));
+        assert!(lay_rec.inspector_controls.iter().any(|c| c.id == "lay.av.src.avatar" && !c.active));
+
+        // Undo restores AI Avatar source + narration override cleanly
+        assert!(state.undo().is_some());
+        assert_eq!(
+            state.active_camera_track().map(|c| c.source_path.as_str()),
+            Some("avatar_cam.mp4")
+        );
+        assert_eq!(state.doc.assets[0].effective_audio_source_path(), "avatar_voice.wav");
+
+        // Pairwise non-overlap across all `lay.av.*` controls (with source switch visible!)
+        let av_ctrls: Vec<_> = lay_switch
             .inspector_controls
             .iter()
             .filter(|c| c.id.starts_with("lay.av."))
@@ -5586,10 +5635,47 @@ mod tests {
                 );
             }
         }
+
+        // 4. Round 24: Stage parser + engaging Studio Progress Card rendering & non-overlap
+        assert_eq!(
+            EditorPilotState::parse_avatar_gen_stage("[3/5] Uploading portrait & speech…"),
+            (Some((3, 5)), "Uploading portrait & speech…")
+        );
+        assert_eq!(
+            EditorPilotState::parse_avatar_gen_stage("Plain message"),
+            (None, "Plain message")
+        );
+        state.layout_avatar_busy = true;
+        state.layout_avatar_from_script = true;
+        state.layout_avatar_step = 4;
+        state.layout_avatar_total_steps = 5;
+        state.layout_avatar_progress = "Rendering avatar on fal.ai (IN_PROGRESS)…".into();
+        let lay_busy = compute_editor_layout(&state, 1440.0, 900.0);
+        assert!(lay_busy.inspector_controls.iter().any(|c| c.id == "lay.av.progressCard"));
+        assert!(lay_busy.inspector_controls.iter().any(|c| c.id == "lay.av.cancel"));
+        let busy_ctrls: Vec<_> = lay_busy
+            .inspector_controls
+            .iter()
+            .filter(|c| c.id.starts_with("lay.av."))
+            .collect();
+        for i in 0..busy_ctrls.len() {
+            for j in (i + 1)..busy_ctrls.len() {
+                let a = busy_ctrls[i].rect;
+                let b = busy_ctrls[j].rect;
+                let ox = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let oy = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(
+                    ox <= 0.5 || oy <= 0.5,
+                    "Busy avatar controls `{}` and `{}` overlap ({ox:.1}x{oy:.1})",
+                    busy_ctrls[i].id,
+                    busy_ctrls[j].id
+                );
+            }
+        }
         let pipeline = crate::win_gpu::ZeroCopyGpuPipeline::new().expect("GPU init");
         let _ = pipeline
             .render_to_bgra_pixels(1440, 900, 96.0, &state)
-            .expect("Direct2D render of Camera layout AI Avatar card failed");
+            .expect("Direct2D render of Camera layout AI Avatar progress card failed");
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 

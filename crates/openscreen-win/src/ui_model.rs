@@ -940,6 +940,11 @@ pub enum ControlVisual {
     GhostButton,
     GhostIconButton(crate::lucide_data::VectorIcon),
     AvatarStudioFrame,
+    AvatarGenProgress {
+        step_index: u8,
+        total_steps: u8,
+        from_script: bool,
+    },
     BgSegmentedTab,
     InlineLabeledInput,
 }
@@ -1055,7 +1060,7 @@ pub enum InspectorControlAction {
     AvatarClearProfile,
     OpenAvatarStudioSettings,
     SelectLayoutAvatarMode(u8),
-    SelectLayoutAvatarPlacement(u8),
+    SwitchClipCameraSource(openscreen_core::document::CameraTrackSource),
     GenerateLayoutAvatarFromAudio,
     GenerateLayoutAvatarFromScript,
     CancelLayoutAvatarGen,
@@ -3815,9 +3820,12 @@ pub struct EditorPilotState {
     pub avatar_capture_elapsed_sec: f32,
     pub avatar_status_msg: String,
     pub layout_avatar_mode: u8,
-    pub layout_avatar_placement: u8,
     pub layout_avatar_script: String,
     pub layout_avatar_busy: bool,
+    pub layout_avatar_from_script: bool,
+    pub layout_avatar_step: u8,
+    pub layout_avatar_total_steps: u8,
+    pub layout_avatar_started: Option<std::time::Instant>,
     pub layout_avatar_progress: String,
     pub layout_avatar_error: String,
     // Round 19 — Free-caret & substring selection inside inline transcript drafts
@@ -4443,14 +4451,67 @@ impl EditorPilotState {
             avatar_capture_elapsed_sec: 0.0,
             avatar_status_msg: String::new(),
             layout_avatar_mode: 0,
-            layout_avatar_placement: 0,
             layout_avatar_script: String::new(),
             layout_avatar_busy: false,
+            layout_avatar_from_script: false,
+            layout_avatar_step: 0,
+            layout_avatar_total_steps: 4,
+            layout_avatar_started: None,
             layout_avatar_progress: String::new(),
             layout_avatar_error: String::new(),
             inline_caret_char: 0,
             inline_sel_anchor_char: None,
         }
+    }
+
+    /// Parse structured backend avatar progress strings like `"[3/5] Uploading portrait…"` into
+    /// `(Some((3, 5)), "Uploading portrait…")`.
+    pub fn parse_avatar_gen_stage(msg: &str) -> (Option<(u8, u8)>, &str) {
+        let trimmed = msg.trim();
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            if let Some((tag, tail)) = rest.split_once(']') {
+                if let Some((a, b)) = tag.split_once('/') {
+                    if let (Ok(step), Ok(total)) = (a.trim().parse::<u8>(), b.trim().parse::<u8>()) {
+                        if step >= 1 && total >= step {
+                            return (Some((step, total)), tail.trim());
+                        }
+                    }
+                }
+            }
+        }
+        (None, trimmed)
+    }
+
+    /// Resolve the asset index backing the active clip (selected clip -> clip under playhead ->
+    /// first non-synth clip -> first asset with a camera track).
+    pub fn active_camera_asset_index(&self) -> Option<usize> {
+        let clip_asset_id = self
+            .selected_id
+            .as_deref()
+            .and_then(|sid| self.doc.timeline.clips.iter().find(|c| c.id == sid))
+            .or_else(|| {
+                let t = self.timeline_sec;
+                self.doc
+                    .timeline
+                    .clips
+                    .iter()
+                    .find(|c| !c.is_synth_speech() && t >= c.timeline_start_sec && t <= c.timeline_end_sec)
+            })
+            .or_else(|| self.doc.timeline.clips.iter().find(|c| !c.is_synth_speech()))
+            .map(|c| c.asset_id.as_str());
+        if let Some(aid) = clip_asset_id {
+            if let Some(idx) = self.doc.assets.iter().position(|a| a.id == aid) {
+                return Some(idx);
+            }
+        }
+        self.doc.assets.iter().position(|a| a.camera_track.is_some())
+    }
+
+    /// Return the active clip's SSOT `AxcutCameraTrack`, if any.
+    pub fn active_camera_track(&self) -> Option<&openscreen_core::document::AxcutCameraTrack> {
+        self.active_camera_asset_index()
+            .and_then(|idx| self.doc.assets.get(idx))
+            .and_then(|a| a.camera_track.as_ref())
     }
 
     /// Project-cached Qwen3-TTS `.safetensors` speaker embedding URL (`doc.legacy_editor["falQwenSpeakerEmbeddingUrl"]`).
@@ -8289,9 +8350,98 @@ impl EditorPilotState {
                     self.focused_input = None;
                 }
             }
-            InspectorControlAction::SelectLayoutAvatarPlacement(pl) => {
-                self.layout_avatar_placement = pl.min(1);
-                self.layout_avatar_error.clear();
+            InspectorControlAction::SwitchClipCameraSource(target) => {
+                if let Some(idx) = self.active_camera_asset_index() {
+                    let can_switch = self
+                        .doc
+                        .assets
+                        .get(idx)
+                        .and_then(|a| a.camera_track.as_ref())
+                        .is_some_and(|ct| {
+                            ct.active_source != target
+                                && match target {
+                                    openscreen_core::document::CameraTrackSource::Recorded => {
+                                        ct.recorded_path().is_some()
+                                    }
+                                    openscreen_core::document::CameraTrackSource::Avatar => {
+                                        ct.avatar_path().is_some()
+                                    }
+                                }
+                        });
+                    if can_switch {
+                        let prev = self.doc.clone();
+                        let has_audio_override = if let Some(ct) =
+                            self.doc.assets.get_mut(idx).and_then(|a| a.camera_track.as_mut())
+                        {
+                            if ct.switch_source(target) {
+                                Some(ct.avatar_audio_path.is_some())
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(had_av_audio) = has_audio_override {
+                            let is_fr = self.locale.to_ascii_lowercase().starts_with("fr");
+                            let undo_lbl = match target {
+                                openscreen_core::document::CameraTrackSource::Avatar => {
+                                    "Switch camera source to AI Avatar"
+                                }
+                                openscreen_core::document::CameraTrackSource::Recorded => {
+                                    "Switch camera source to Recorded webcam"
+                                }
+                            };
+                            self.history.push_snapshot(undo_lbl, prev);
+                            self.sync_cached_fields_from_doc();
+                            self.dirty = true;
+                            self.scene_dirty = true;
+                            self.layout_avatar_error.clear();
+                            self.status_banner = Some(match (target, had_av_audio, is_fr) {
+                                (
+                                    openscreen_core::document::CameraTrackSource::Avatar,
+                                    true,
+                                    true,
+                                ) => "Source caméra : Avatar IA (vidéo + voix)".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Avatar,
+                                    true,
+                                    false,
+                                ) => "Camera source: AI Avatar (video + voice)".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Avatar,
+                                    false,
+                                    true,
+                                ) => "Source caméra : Avatar IA".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Avatar,
+                                    false,
+                                    false,
+                                ) => "Camera source: AI Avatar".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Recorded,
+                                    true,
+                                    true,
+                                ) => "Source caméra : Caméra filmée (micro d'origine restauré)"
+                                    .into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Recorded,
+                                    true,
+                                    false,
+                                ) => "Camera source: Recorded cam (original mic restored)".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Recorded,
+                                    false,
+                                    true,
+                                ) => "Source caméra : Caméra filmée".into(),
+                                (
+                                    openscreen_core::document::CameraTrackSource::Recorded,
+                                    false,
+                                    false,
+                                ) => "Camera source: Recorded cam".into(),
+                            });
+                        }
+                    }
+                }
             }
             InspectorControlAction::RefreshElevenLabsVoices
             | InspectorControlAction::CloneVoiceFromRecording

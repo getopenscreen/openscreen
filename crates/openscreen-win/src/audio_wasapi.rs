@@ -223,8 +223,24 @@ pub fn spawn_decode_audio_for_doc(
         // Retain only assets still referenced by this document so old projects don't leak RAM.
         let valid_ids: HashSet<&str> = doc.assets.iter().map(|a| a.id.as_str()).collect();
         g.asset_pcm.retain(|id, _| valid_ids.contains(id.as_str()));
+        g.asset_pcm_source
+            .retain(|id, _| valid_ids.contains(id.as_str()));
         g.asset_waveform_peaks
             .retain(|id, _| valid_ids.contains(id.as_str()));
+        // Invalidate any cached asset whose SSOT effective audio source changed (e.g. toggling
+        // between `Recorded` mic audio and `Avatar` synthesized narration on `camera_track`).
+        for aid in &needed_ids {
+            if let Some(asset) = doc.assets.iter().find(|a| &a.id == aid) {
+                let resolved = crate::settings_store::resolve_bundled_asset_path(
+                    asset.effective_audio_source_path(),
+                );
+                if g.asset_pcm_source.get(aid).map(String::as_str) != Some(resolved.as_str()) {
+                    g.asset_pcm.remove(aid);
+                    g.asset_waveform_peaks.remove(aid);
+                    g.asset_pcm_source.remove(aid);
+                }
+            }
+        }
         if reset_clock {
             g.decoded_pcm = None;
             g.waveform_peaks = None;
@@ -248,7 +264,9 @@ pub fn spawn_decode_audio_for_doc(
                 continue;
             }
             if let Some(asset) = doc.assets.iter().find(|a| &a.id == aid) {
-                let resolved = crate::settings_store::resolve_bundled_asset_path(&asset.original_path);
+                let resolved = crate::settings_store::resolve_bundled_asset_path(
+                    asset.effective_audio_source_path(),
+                );
                 if Path::new(&resolved).is_file() {
                     let clip_span = doc
                         .timeline
@@ -305,6 +323,7 @@ pub fn spawn_decode_audio_for_doc(
                     if !peaks.is_empty() {
                         guard.asset_waveform_peaks.insert(asset_id.clone(), peaks);
                     }
+                    guard.asset_pcm_source.insert(asset_id.clone(), resolved);
                     guard.asset_pcm.insert(asset_id, Arc::new(pcm));
                 }
             }
@@ -485,6 +504,9 @@ pub struct SharedAudioMixerState {
     hp_prev_out: [f32; 2],
     /// Per-asset decoded PCM keyed by `asset_id` (supports multi-clip + voiceover/TTS/music tracks).
     pub asset_pcm: HashMap<String, Arc<DecodedAssetPcm>>,
+    /// Resolved audio source file path last decoded into `asset_pcm[asset_id]` (allows instant
+    /// invalidation when toggling a clip's camera source between Recorded mic and AI Avatar voice).
+    pub asset_pcm_source: HashMap<String, String>,
     /// Per-asset normalized waveform peaks (`AUD-4`: enables waveforms on every audio/voiceover pill).
     pub asset_waveform_peaks: HashMap<String, Vec<f32>>,
     /// Legacy single-clip fallback (used only by unit tests when `asset_pcm` is empty).
@@ -547,6 +569,7 @@ impl SharedAudioMixerState {
             hp_prev_in: [0.0; 2],
             hp_prev_out: [0.0; 2],
             asset_pcm: HashMap::new(),
+            asset_pcm_source: HashMap::new(),
             asset_waveform_peaks: HashMap::new(),
             decoded_pcm: None,
             waveform_peaks: None,
@@ -2548,5 +2571,118 @@ mod tests {
             "tail sample must come from post-cut segment 2 (0.65, NOT silent!), got {}",
             buf[479 * 2]
         );
+    }
+
+    #[test]
+    fn round24_live_mixer_swaps_pcm_between_recorded_mic_and_avatar_voice() {
+        use openscreen_core::document::{
+            create_empty_document, AssetKind, AxcutAsset, AxcutCameraTrack, AxcutClip,
+            CameraTrackSource, RegionOrigin,
+        };
+
+        let write_const_wav = |path: &std::path::Path, sample_i16: i16| {
+            let sr: u32 = 16_000;
+            let n_samples: usize = 1600;
+            let data_bytes = (n_samples * 2) as u32;
+            let mut buf = Vec::with_capacity(44 + data_bytes as usize);
+            buf.extend_from_slice(b"RIFF");
+            buf.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+            buf.extend_from_slice(b"WAVEfmt ");
+            buf.extend_from_slice(&16u32.to_le_bytes());
+            buf.extend_from_slice(&1u16.to_le_bytes());
+            buf.extend_from_slice(&1u16.to_le_bytes());
+            buf.extend_from_slice(&sr.to_le_bytes());
+            buf.extend_from_slice(&(sr * 2).to_le_bytes());
+            buf.extend_from_slice(&2u16.to_le_bytes());
+            buf.extend_from_slice(&16u16.to_le_bytes());
+            buf.extend_from_slice(b"data");
+            buf.extend_from_slice(&data_bytes.to_le_bytes());
+            for _ in 0..n_samples {
+                buf.extend_from_slice(&sample_i16.to_le_bytes());
+            }
+            std::fs::write(path, &buf).unwrap();
+        };
+
+        let tmp = std::env::temp_dir().join(format!("os_r24_audio_swap_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let mic_wav = tmp.join("recorded_mic.wav");
+        let av_wav = tmp.join("avatar_voice.wav");
+        write_const_wav(&mic_wav, 8192); // ~0.25
+        write_const_wav(&av_wav, 24576); // ~0.75
+
+        let mut doc = create_empty_document("r24_aud", "Round 24 Audio", "2026-12-16T00:00:00Z");
+        let mut cam = AxcutCameraTrack {
+            source_path: "filmed_cam.mp4".into(),
+            visible: true,
+            ..Default::default()
+        };
+        cam.set_avatar_source(
+            "avatar_cam.mp4".into(),
+            Some(av_wav.to_string_lossy().into_owned()),
+            Some(1280),
+            Some(720),
+        );
+        doc.assets.push(AxcutAsset {
+            id: "a1".into(),
+            kind: AssetKind::Video,
+            label: "Clip".into(),
+            original_path: mic_wav.to_string_lossy().into_owned(),
+            proxy_path: None,
+            waveform_path: None,
+            duration_sec: Some(0.1),
+            size_bytes: None,
+            video: None,
+            audio: None,
+            transcription_failure: None,
+            camera_track: Some(cam),
+        });
+        doc.timeline.clips.push(AxcutClip {
+            id: "c1".into(),
+            asset_id: "a1".into(),
+            source_start_sec: 0.0,
+            source_end_sec: Some(0.1),
+            timeline_start_sec: 0.0,
+            timeline_end_sec: 0.1,
+            word_refs: Vec::new(),
+            origin: RegionOrigin::System,
+            reason: "primary".into(),
+            crop_region: None,
+            rotation: None,
+            inserted_speech: None,
+        });
+
+        let audio = Arc::new(Mutex::new(SharedAudioMixerState::new(doc.clone(), 16_000)));
+        let wait_decoded = |expected_suffix: &str| {
+            for _ in 0..100 {
+                if let Ok(g) = audio.lock() {
+                    if g.asset_pcm_source
+                        .get("a1")
+                        .is_some_and(|p| p.ends_with(expected_suffix))
+                        && g.asset_pcm.contains_key("a1")
+                    {
+                        return g.asset_pcm["a1"].sample_linear(0.01).0;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("timed out waiting for decoded audio ending with {expected_suffix}");
+        };
+
+        // 1. Active source == Avatar -> plays avatar_voice.wav (~0.75)
+        spawn_decode_audio_for_doc(&doc, &audio, false);
+        let av_amp = wait_decoded("avatar_voice.wav");
+        assert!((av_amp - 0.75).abs() < 0.02, "expected ~0.75 avatar PCM, got {av_amp}");
+
+        // 2. Switch back to Recorded -> invalidates cache and plays recorded_mic.wav (~0.25)
+        assert!(doc.assets[0]
+            .camera_track
+            .as_mut()
+            .unwrap()
+            .switch_source(CameraTrackSource::Recorded));
+        spawn_decode_audio_for_doc(&doc, &audio, false);
+        let mic_amp = wait_decoded("recorded_mic.wav");
+        assert!((mic_amp - 0.25).abs() < 0.02, "expected ~0.25 recorded mic PCM, got {mic_amp}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

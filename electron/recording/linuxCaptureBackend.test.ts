@@ -104,6 +104,30 @@ describe("X11 source resolution", () => {
 			height: 1080,
 		});
 	});
+	it("matches a display_id truncated to the low 32 bits of a 64-bit screen id (#1810)", () => {
+		const docked = [
+			{
+				id: 2_785_062_953_156_674,
+				bounds: { x: 1920, y: 0, width: 1920, height: 1080 },
+				scaleFactor: 1,
+			},
+			{
+				id: 8_695_433_221_238_084,
+				bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+				scaleFactor: 1,
+			},
+		];
+		expect(resolveX11CaptureSource({ id: "screen:411:0", display_id: "66" }, docked)).toEqual({
+			kind: "display",
+			x: 1920,
+			y: 0,
+			width: 1920,
+			height: 1080,
+		});
+		expect(
+			resolveX11CaptureSource({ id: "screen:412:0", display_id: "1347546436" }, docked),
+		).toEqual({ kind: "display", x: 0, y: 0, width: 1920, height: 1080 });
+	});
 	it("rejects stale, missing and malformed sources instead of recording something else", () => {
 		expect(() => resolveX11CaptureSource(null, displays)).toThrow();
 		expect(() =>

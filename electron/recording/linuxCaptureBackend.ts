@@ -96,12 +96,14 @@ export function resolveX11CaptureSource(
 	// EDID logic, which falls back to the output index for an output id above 0xff
 	// (NVIDIA): it then matches no `screen` id (#1629). A single display is still the
 	// one picked. Elsewhere the display_id is the `screen` id truncated to its low 32 bits,
-	// so a 64-bit EDID-based id only matches once truncated the same way (#1810).
+	// so a 64-bit EDID-based id only matches once truncated the same way (#1810). Two
+	// full ids can share their low 32 bits, so the truncated match must be unique.
+	const truncatedMatches = displays.filter(
+		(candidate) => String(BigInt(candidate.id) & 0xffffffffn) === source.display_id,
+	);
 	const display =
 		displays.find((candidate) => String(candidate.id) === source.display_id) ??
-		displays.find(
-			(candidate) => String(BigInt(candidate.id) & 0xffffffffn) === source.display_id,
-		) ??
+		(truncatedMatches.length === 1 ? truncatedMatches[0] : undefined) ??
 		(displays.length === 1 ? displays[0] : undefined);
 	if (!display) throw new Error("The selected X11 display is no longer available.");
 	const { bounds, scaleFactor } = display;

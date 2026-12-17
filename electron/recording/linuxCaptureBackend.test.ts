@@ -128,6 +128,23 @@ describe("X11 source resolution", () => {
 			resolveX11CaptureSource({ id: "screen:412:0", display_id: "1347546436" }, docked),
 		).toEqual({ kind: "display", x: 0, y: 0, width: 1920, height: 1080 });
 	});
+	it("refuses a truncated display_id shared by two screens but keeps an exact match first", () => {
+		const colliding = [
+			{ id: 0x1_0000_0042, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+			{ id: 0x2_0000_0042, bounds: { x: 1920, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+		];
+		expect(() =>
+			resolveX11CaptureSource({ id: "screen:411:0", display_id: "66" }, colliding),
+		).toThrow("no longer available");
+		const exact = [
+			...colliding,
+			{ id: 66, bounds: { x: 3840, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 },
+		];
+		expect(resolveX11CaptureSource({ id: "screen:411:0", display_id: "66" }, exact)).toMatchObject({
+			x: 3840,
+			y: 0,
+		});
+	});
 	it("rejects stale, missing and malformed sources instead of recording something else", () => {
 		expect(() => resolveX11CaptureSource(null, displays)).toThrow();
 		expect(() =>

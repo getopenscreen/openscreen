@@ -1348,7 +1348,7 @@ fn avatar_thumbnails(ffmpeg: &Path, path: &Path, start: f64, count: usize) -> Ve
 }
 
 fn best_idle_phase(idle: &[u8], targets: &[(usize, Vec<u8>)]) -> usize {
-    let frames = idle.chunks_exact(THUMB_BYTES).len();
+    let frames = idle.len() / THUMB_BYTES;
     if frames < 2 || targets.is_empty() {
         return 0;
     }

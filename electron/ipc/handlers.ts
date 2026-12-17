@@ -2545,7 +2545,24 @@ export function registerIpcHandlers(
 	async function linuxX11Source(): Promise<{ source?: NativeLinuxCaptureSource }> {
 		const helperPath = findLinuxCaptureHelperPath();
 		if (!helperPath || (await linuxCaptureBackend(helperPath, process.env)) !== "x11") return {};
-		return { source: resolveX11CaptureSource(selectedSource, screen.getAllDisplays()) };
+		// A screen pick is re-checked against the screens listed now, so a monitor that
+		// changed since the pick fails the take instead of recording another one.
+		const liveScreens = selectedSource?.id?.startsWith("screen:")
+			? (
+					await withDeadline(
+						desktopCapturer.getSources({
+							types: ["screen"],
+							thumbnailSize: { width: 0, height: 0 },
+							fetchWindowIcons: false,
+						}),
+						GET_SOURCES_TIMEOUT_MS,
+						`Desktop source enumeration did not return within ${GET_SOURCES_TIMEOUT_MS}ms.`,
+					)
+				).map((live) => ({ id: live.id, display_id: live.display_id }))
+			: [];
+		return {
+			source: resolveX11CaptureSource(selectedSource, screen.getAllDisplays(), liveScreens),
+		};
 	}
 
 	ipcMain.handle("open-source-selector", async () => {

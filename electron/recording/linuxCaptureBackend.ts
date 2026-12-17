@@ -77,10 +77,43 @@ type Display = {
 	scaleFactor: number;
 };
 
-/** Resolve only the explicitly selected source; never substitute the whole desktop. */
+/** A screen source as `desktopCapturer.getSources()` lists it when the take starts. */
+type LiveScreenSource = { id: string; display_id: string };
+
+const X11_DISPLAY_ID_RANGE = 0x1_0000_0000;
+
+/**
+ * The live display an X11 `display_id` names. Electron 41.2.1 emits the `screen` id's low
+ * 32 bits as an unsigned decimal string, or leaves it empty (#1810). A match counts only
+ * when exactly one display truncates to it: an id below 2^32 truncates to itself, so a
+ * small full id that equals another display's truncated id is ambiguous too. An id above
+ * 2^53 has already lost low bits to rounding, so no match can be proven unique.
+ */
+function displayForX11DisplayId(
+	displayId: string,
+	displays: readonly Display[],
+): Display | "ambiguous" | undefined {
+	if (!/^\d{1,10}$/.test(displayId)) return undefined;
+	const target = Number(displayId);
+	if (target >= X11_DISPLAY_ID_RANGE) return undefined;
+	if (displays.some((candidate) => !Number.isSafeInteger(candidate.id) || candidate.id < 0)) {
+		return "ambiguous";
+	}
+	const matches = displays.filter((candidate) => candidate.id % X11_DISPLAY_ID_RANGE === target);
+	if (matches.length > 1) return "ambiguous";
+	return matches[0];
+}
+
+/**
+ * Resolve only the explicitly selected source; never substitute the whole desktop.
+ * `liveScreens` is the screen list enumerated when the take starts: a screen selection
+ * must still be listed with the same `display_id`, so a monitor that was unplugged or
+ * swapped since the pick is refused rather than mapped onto another display.
+ */
 export function resolveX11CaptureSource(
 	source: { id?: string; display_id?: string } | null,
 	displays: readonly Display[],
+	liveScreens: readonly LiveScreenSource[],
 ): NativeLinuxCaptureSource {
 	if (!source?.id) throw new Error("Select an X11 display or window before recording.");
 	const window = /^window:(\d+):/.exec(source.id);
@@ -92,20 +125,24 @@ export function resolveX11CaptureSource(
 		return { kind: "window", windowId };
 	}
 	if (!source.id.startsWith("screen:")) throw new Error("Unsupported X11 recording source.");
+	const live = liveScreens.find((candidate) => candidate.id === source.id);
+	if (!live || live.display_id !== (source.display_id ?? "")) {
+		throw new Error("The selected X11 display is no longer available.");
+	}
 	// Electron derives desktopCapturer's X11 display_id with its own copy of Chromium's
 	// EDID logic, which falls back to the output index for an output id above 0xff
 	// (NVIDIA): it then matches no `screen` id (#1629). A single display is still the
-	// one picked. Elsewhere the display_id is the `screen` id truncated to its low 32 bits,
-	// so a 64-bit EDID-based id only matches once truncated the same way (#1810). Two
-	// full ids can share their low 32 bits, so the truncated match must be unique.
-	const truncatedMatches = displays.filter(
-		(candidate) => String(BigInt(candidate.id) & 0xffffffffn) === source.display_id,
-	);
-	const display =
-		displays.find((candidate) => String(candidate.id) === source.display_id) ??
-		(truncatedMatches.length === 1 ? truncatedMatches[0] : undefined) ??
-		(displays.length === 1 ? displays[0] : undefined);
-	if (!display) throw new Error("The selected X11 display is no longer available.");
+	// one picked, now that the selection itself was found live above.
+	const match = displayForX11DisplayId(live.display_id, displays);
+	if (match === "ambiguous" && displays.length > 1) {
+		throw new Error(
+			"The selected X11 display cannot be told apart from another display; select a window instead.",
+		);
+	}
+	const display = displays.length === 1 ? displays[0] : match;
+	if (!display || display === "ambiguous") {
+		throw new Error("The selected X11 display is no longer available.");
+	}
 	const { bounds, scaleFactor } = display;
 	if (displays.some((candidate) => candidate.scaleFactor !== scaleFactor)) {
 		throw new Error(
